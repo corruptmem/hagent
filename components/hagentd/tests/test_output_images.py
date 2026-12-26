@@ -4,7 +4,9 @@ from there to HA and to the management UI."""
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
+import os
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,11 @@ import aiohttp
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.outputs import images
-from hagent_app.outputs.spec import parse_spec
+from hagent_app.outputs.spec import (
+    OutputValueError,
+    check_platform_attributes,
+    parse_spec,
+)
 from hagent_app.tools.stores import StoreError
 from test_link import Env as LinkEnv
 from test_link import command, receive
@@ -159,6 +165,34 @@ async def test_a_failed_write_leaves_the_old_image(
     assert _files(tmp_path) == [f"plot-{_sha(PNG)}"]
 
 
+@pytest.mark.parametrize(
+    ("number", "text"),
+    [
+        (errno.ENOSPC, "the disk of the app is full"),
+        (errno.EIO, "the disk of the app does not take it"),
+    ],
+)
+async def test_a_disk_that_takes_no_image(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int, text: str
+) -> None:
+    agent = await _agent(env)
+    await _send(env, agent, PNG)
+    before = await _row(env, agent)
+
+    def broken(_handle: int) -> None:
+        raise OSError(number, "no")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", broken)
+        status, answer = await _send(env, agent, JPEG)
+    assert (status, answer["error"]["code"]) == (502, "upstream_error")
+    assert text in answer["error"]["message"]
+    assert "The old image stays" in answer["error"]["message"]
+    assert await _row(env, agent) == before
+    assert _files(tmp_path) == [f"plot-{_sha(PNG)}"]
+    assert (await _send(env, agent, JPEG))[0] == 200
+
+
 async def test_other_routes_do_not_take_an_image(env: Env) -> None:
     agent = await _agent(env)
     value = {"sha256": _sha(PNG), "content_type": "text/html", "size": 1}
@@ -176,6 +210,36 @@ async def test_other_routes_do_not_take_an_image(env: Env) -> None:
     assert (await _send(env, other, PNG))[0] == 404
 
 
+async def test_a_device_with_the_key_image_keeps_its_route(env: Env) -> None:
+    """``PUT /outputs/devices/image`` makes a device, as before the image outputs. So
+    no image output can have the key ``devices``."""
+    agent = await env.machine_agent()
+    device = {"name": "Camera"}
+    status, row = await env.call(agent.id, "PUT", "/outputs/devices/image", device)
+    assert (status, row["key"], row["name"]) == (201, "image", "Camera")
+    status, answer = await env.call(agent.id, "PUT", "/outputs/devices", PLOT)
+    assert (status, answer["error"]["code"]) == (400, "bad_request")
+    assert "devices" in answer["error"]["message"]
+    # Another platform can have the key, as before.
+    sensor = {"name": "S", "platform": "sensor"}
+    assert (await env.call(agent.id, "PUT", "/outputs/devices", sensor))[0] == 201
+
+
+async def test_no_write_gives_an_image_an_access_token(env: Env) -> None:
+    spec = parse_spec({**PLOT, "key": "plot"})
+    with pytest.raises(OutputValueError, match="access_token"):
+        check_platform_attributes(spec, {"access_token": "x"})
+    agent = await _agent(env)
+    await _send(env, agent, PNG)
+    token = {"access_token": "x"}
+    for path, body in (
+        ("/outputs/plot/value", {"value": None, "attributes": token}),
+        ("/outputs/values", {"values": {"plot": None}, "attributes": {"plot": token}}),
+    ):
+        assert (await env.call(agent.id, "POST", path, body))[0] == 400
+    assert (await _row(env, agent))["attributes"] == {}
+
+
 async def test_an_unavailable_image_keeps_its_value(env: Env) -> None:
     agent = await _agent(env)
     await _send(env, agent, PNG)
@@ -186,6 +250,33 @@ async def test_an_unavailable_image_keeps_its_value(env: Env) -> None:
     _, answer = await _send(env, agent, PNG)
     assert answer["changed"] is True
     assert "available" not in await _row(env, agent)
+
+
+async def test_the_way_back_without_a_new_value(env: Env) -> None:
+    """``{"available": true}`` alone, for the kinds that keep their value."""
+    agent = await _agent(env)
+    await _send(env, agent, PNG)
+    bell = {"name": "Bell", "platform": "event", "event_types": ["ring"]}
+    sensor = {"name": "S", "platform": "sensor"}
+    await env.call(agent.id, "PUT", "/outputs/bell", bell)
+    await env.call(agent.id, "PUT", "/outputs/s", sensor)
+    for key in ("plot", "bell"):
+        before = await _row(env, agent, key)
+        path = f"/outputs/{key}/value"
+        for available, changed in ((True, False), (False, True), (True, True)):
+            body = {"available": available}
+            status, answer = await env.call(agent.id, "POST", path, body)
+            assert (status, answer["changed"]) == (200, changed)
+        assert await _row(env, agent, key) == before
+        bad = {"available": True, "attributes": {"a": 1}}
+        assert (await env.call(agent.id, "POST", path, bad))[0] == 400
+    # Another output loses its value, so it needs a new one.
+    body = {"available": True}
+    assert (await env.call(agent.id, "POST", "/outputs/s/value", body))[0] == 400
+    assert (await env.call(agent.id, "POST", "/outputs/none/value", body))[0] in {
+        400,
+        404,
+    }
 
 
 async def test_the_management_route(env: Env) -> None:

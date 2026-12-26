@@ -272,6 +272,14 @@ def set_unavailable(conn: sqlite3.Connection, item_id: str, now: str) -> None:
     )
 
 
+def set_available(conn: sqlite3.Connection, item_id: str, now: str) -> None:
+    """The output is available again, with the value that it has."""
+    conn.execute(
+        "UPDATE managed_outputs SET state = NULL, updated_at = ? WHERE id = ?",
+        (now, item_id),
+    )
+
+
 def confirm(conn: sqlite3.Connection, item_id: str, now: str) -> None:
     """Record an unchanged value: only ``last_confirmed`` changes."""
     conn.execute(

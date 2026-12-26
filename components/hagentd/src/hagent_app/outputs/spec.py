@@ -47,6 +47,7 @@ from pydantic import (
     ValidationInfo,
     model_validator,
 )
+from yarl import URL
 
 from hagent_app.entities import fan, location, times, todo, units
 from hagent_app.entities.fields import FieldError, is_text, one_of
@@ -55,6 +56,8 @@ KEY_PATTERN = r"^[a-z][a-z0-9_]{0,47}$"
 # HA limits a state to 255 characters.
 TEXT_MAX_CHARS = 255
 MAX_OPTIONS = 100
+# The event types of an event, and each mode list of a climate or a fan.
+MAX_MODES = 50
 # The total UTF-8 size of the options of one output (review M2). It keeps the
 # link form of one output small, so the agent snapshot stays small.
 MAX_OPTIONS_BYTES = 4096
@@ -119,6 +122,8 @@ LAST_RESET_ROOM_BYTES = 60
 # The attributes that HA sets for one platform only.
 _PLATFORM_ATTRIBUTES: Mapping[str, frozenset[str]] = {
     "event": frozenset({"event_type", "event_types"}),
+    # An image takes no attributes now. HA gives a browser the image for this token.
+    "image": frozenset({"access_token"}),
     "device_tracker": frozenset(
         {
             "gps_accuracy",
@@ -260,7 +265,7 @@ def _modes(options: list[str]) -> list[str]:
 
 Modes = Annotated[
     list[Option],
-    Field(min_length=1, max_length=MAX_OPTIONS),
+    Field(min_length=1, max_length=MAX_MODES),
     AfterValidator(_modes),
 ]
 
@@ -440,6 +445,14 @@ class ImageSpec(OutputBase):
 
     platform: Literal["image"]
 
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        # ``PUT /outputs/devices/image`` makes the device ``image``.
+        if self.key == "devices":
+            msg = "an image output cannot have the key devices"
+            raise ValueError(msg)
+        return self
+
 
 type OutputSpec = (
     SensorSpec | FanOutputSpec | TodoOutputSpec | EventSpec | TrackerSpec | ImageSpec
@@ -462,6 +475,8 @@ def _web_url(value: str) -> str:
         parts = urlsplit(value)
         good = parts.scheme in {"http", "https"} and bool(parts.hostname)
         good = good and (parts.port is None or parts.port > 0)
+        # HA reads the URL with yarl, and drops one whose host has no valid form.
+        good = good and bool(URL(value).host)
     except ValueError:
         good = False
     if not good or any(c.isspace() for c in value) or "\\" in value:

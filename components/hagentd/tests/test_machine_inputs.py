@@ -20,8 +20,8 @@ from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.metadata import _INPUT_FIELDS
 from hagent_app.router.errors import RouterNotRunningError
+from hagent_app.router.models import MAX_WAITING_INPUTS, InvocationRequest
 from hagent_app.tools.stores import StoreError
-from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -383,7 +383,7 @@ async def test_a_refused_change_keeps_the_value_and_makes_no_item(
     assert await _refused(env, "0" * 32, "target", 21) == "agent_not_found"
 
     with monkeypatch.context() as patch:
-        patch.setattr(inbox_rows, "MAX_WAITING_ITEMS", 0)
+        patch.setattr(inbox_rows, "MAX_WAITING_INPUTS", 0)
         assert await _refused(env, agent.id, "target", 21) == "inbox_full"
 
     async def stopped(_request: Any) -> Any:
@@ -404,21 +404,45 @@ async def test_a_refused_change_keeps_the_value_and_makes_no_item(
     assert rows[0][0] == 0
 
 
-async def test_a_full_queue_refuses_a_press_and_puts_the_value_back(env: Env) -> None:
-    """``concurrency.queue_size`` counts the items with no ack."""
-    agent = await env.machine_agent(concurrency={"queue_size": 2})
-    await _put(env, agent.id, "cold", BUTTON)
+async def test_the_changes_of_inputs_have_a_limit_of_their_own(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They do not count against ``concurrency.queue_size``, and they do not take
+    the room of another source."""
+    monkeypatch.setattr(inbox_rows, "MAX_WAITING_INPUTS", 4)
+    agent = await env.machine_agent(concurrency={"queue_size": 1})
+    await _put(env, agent.id, "cold", {**BUTTON, "inbox": "people"})
     await _put(env, agent.id, "away", AWAY)
-    await _change(env, agent.id, "cold", None)
-    await _change(env, agent.id, "cold", None)
-    items = await _waiting(env, agent.id, 2)
-    assert await _refused(env, agent.id, "cold", None) == "queue_full"
-    assert await _refused(env, agent.id, "away", True) == "queue_full"
-    [away, _] = await env.inputs.rows(agent.id)
-    assert (away.value, away.value_at, away.user_id) == (None, None, None)
-    await env.ack(agent.id, *[i["id"] for i in items])
-    await wait_until(lambda: not env.router.running_count(agent.id))
+    for _ in range(3):
+        await _change(env, agent.id, "cold", None)
     await _change(env, agent.id, "away", True)
+    await _put_in(env, agent.id, 4)
+    before = await env.inputs.rows(agent.id)
+    # The limit counts all inboxes of the agent. The old value comes back.
+    with pytest.raises(StoreError, match="changes wait for the agent") as err:
+        await _change(env, agent.id, "cold", None)
+    assert err.value.code == "inbox_full"
+    assert await env.inputs.rows(agent.id) == before
+    # A change that merges into a waiting one needs no room.
+    await _change(env, agent.id, "away", False)
+    # Another source still has its one place in the queue, and no more.
+    request = InvocationRequest(agent_id=agent.id, source="schedule")
+    first = await env.router.submit(request)
+    await first.taken()
+    refused = await (await env.router.submit(request)).result()
+    assert refused.error_code == "queue_full"
+    # The full queue of the other source stops no change.
+    items = await env.read(agent.id, inbox="people", limit=100)
+    await env.ack(agent.id, *[i["id"] for i in items])
+    await _change(env, agent.id, "cold", None)
+
+
+async def test_a_person_can_tick_many_items_before_the_agent_reads(env: Env) -> None:
+    agent = await env.machine_agent(guardrails={"max_output_changes": 500})
+    await _put(env, agent.id, "cold", BUTTON)
+    for _ in range(MAX_WAITING_INPUTS):
+        await _change(env, agent.id, "cold", None)
+    assert await _refused(env, agent.id, "cold", None) == "inbox_full"
 
 
 async def test_a_full_inbox_still_merges_and_never_drops_a_change(
@@ -429,7 +453,7 @@ async def test_a_full_inbox_still_merges_and_never_drops_a_change(
     await _put(env, agent.id, "cold", BUTTON)
     await _change(env, agent.id, "target", 20)
     await _put_in(env, agent.id, 1)
-    monkeypatch.setattr(inbox_rows, "MAX_WAITING_ITEMS", 1)
+    monkeypatch.setattr(inbox_rows, "MAX_WAITING_INPUTS", 1)
     assert await _refused(env, agent.id, "cold", None) == "inbox_full"
     await _change(env, agent.id, "target", 21)
 

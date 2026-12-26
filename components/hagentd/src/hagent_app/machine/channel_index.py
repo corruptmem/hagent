@@ -48,12 +48,15 @@ TEXTS: Mapping[str, str] = {
         "Make or change an output: {name, platform, unit, device_class,"
         " state_class, options, icon, device, suggested_display_precision,"
         " suggested_unit, entity_category, enabled_default, visible_default,"
-        " attribution}. key and platform stay."
+        " attribution}. key and platform stay. platform: sensor, binary_sensor, fan,"
+        " todo, event, image or device_tracker. The last five have fields of their"
+        " own: see hagent-cli output set --help."
     ),
     "DELETE /outputs/<key>": "Delete an output and its HA entity.",
     "POST /outputs/<key>/value": (
         "Publish a value: {value, attributes, last_reset}, or {available: false}."
-        " Each write of an event output fires the event."
+        " An event and an image also take {available: true}."
+        " Each write of an event output fires the event. An image has its own route."
         " At most"
         " guardrails.max_output_changes changes in 60 s (default 120)."
     ),
@@ -62,7 +65,8 @@ TEXTS: Mapping[str, str] = {
         " stores nothing."
     ),
     "PUT /outputs/devices/<key>": (
-        "Make or change a device: {name, suggested_area, model}."
+        "Make or change a device: {name, suggested_area, model, manufacturer,"
+        " model_id, sw_version, hw_version, serial_number, configuration_url}."
     ),
     "DELETE /outputs/devices/<key>": (
         "Delete a device that no output and no input names."

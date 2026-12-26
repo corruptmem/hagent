@@ -10,14 +10,22 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any
+from pathlib import Path
+from typing import Any, get_args
 
 import pytest
 from hagent_app.entities import pattern, times, units
 from hagent_app.inputs import changes
+from hagent_app.inputs import spec as input_spec
 from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
-from hagent_app.link.protocol import for_revision, integration_revision, parse_input
+from hagent_app.link.protocol import (
+    for_revision,
+    integration_revision,
+    old_warning,
+    parse_input,
+)
 from hagent_app.outputs import OutputsComponent
+from hagent_app.outputs import spec as output_spec
 from hagent_app.tools.stores import StoreError
 from pydantic import ValidationError
 from test_machine_chat import Env
@@ -322,6 +330,12 @@ def test_a_small_pattern(good: str) -> None:
         r"\Z",
         "(?i)a",
         "a{,5}",
+        "[--]",
+        "[a~~]",
+        "[a&&b]",
+        "[^a||b]",
+        r"[\&&]",
+        r"[\--]",
         "a{0}",
         "a{5,2}",
         "a{256}",
@@ -1081,7 +1095,7 @@ async def test_the_route_of_an_event(
     await _output(env, agent.id, "bell", **BELL)
     sent: list[dict[str, Any]] = []
 
-    async def send(_agent_id: str, event: dict[str, Any]) -> None:
+    async def send(_agent_id: str, event: dict[str, Any], _prepare: Any) -> None:
         sent.append(event)
         if code is not None:
             raise StoreError(code, "no")
@@ -1225,7 +1239,7 @@ def test_an_older_integration_gets_no_new_kind_and_keeps_the_others() -> None:
         sensor,
         {**sensor, "device_class": "timestamp"},
         {**sensor, "device_class": "date"},
-        {**sensor, "device_class": "uptime"},
+        {**sensor, "device_class": "uptime", "value": "2026-01-01T00:00:00+00:00"},
         {**sensor, "state_class": "measurement_angle"},
         {"key": "e", "platform": "event"},
     ]
@@ -1301,3 +1315,308 @@ def test_the_command_takes_an_object_with_a_bound() -> None:
     for bad in ([1], {"a": "x" * 70_000}):
         with pytest.raises(LinkError):
             parse_input({**message, "value": bad})
+
+
+RECREATED = {
+    "platform": "climate",
+    "name": "It",
+    "hvac_modes": ["off", "heat"],
+    "preset_modes": ["a"],
+    "min_temp": 5,
+    "max_temp": 30,
+}
+
+
+async def _last(env: Env, agent_id: str) -> dict[str, Any]:
+    """The change in the newest item of the agent."""
+    data: dict[str, Any] = (await env.read(agent_id, limit=100))[-1]["data"]["data"]
+    return data
+
+
+async def test_an_input_that_was_made_again_does_not_merge(env: Env) -> None:
+    for spec, patch in (
+        ({"platform": "fan", "name": "It"}, {"on": True}),
+        (RECREATED, {"hvac_mode": "heat"}),
+    ):
+        agent = await env.machine_agent(name=spec["platform"])
+        await _put(env, agent.id, "it", RECREATED)
+        await _change(env, agent.id, "it", {"preset_mode": "a"})
+        await env.call(agent.id, "DELETE", "/inputs/it")
+        await _put(env, agent.id, "it", spec)
+        await _change(env, agent.id, "it", patch)
+        items = await env.read(agent.id, limit=100)
+        assert [i["data"]["data"]["changes"] for i in items] == [
+            {"preset_mode": "a"},
+            patch,
+        ]
+        # The agent sees the key only.
+        assert items[0]["data"]["trigger"] == {"input": "it"}
+
+
+async def test_the_changes_of_a_merged_item_have_the_values_of_now(env: Env) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", RECREATED)
+    await _change(env, agent.id, "it", {"target_temperature": 20})
+    await _set(env, agent.id, "it", {"target_temperature": 25})
+    await _change(env, agent.id, "it", {"preset_mode": "a"})
+    # A field that the new spec does not have goes away.
+    await _put(env, agent.id, "it", {**RECREATED, "preset_modes": None})
+    await _change(env, agent.id, "it", {"hvac_mode": "heat"})
+    data = await _last(env, agent.id)
+    assert data["changes"] == {"target_temperature": 25, "hvac_mode": "heat"}
+    assert data["value"]["target_temperature"] == 25
+
+
+@pytest.mark.parametrize(
+    ("group", "spec", "field"),
+    [
+        ("outputs", {"platform": "event"}, "event_types"),
+        ("outputs", {"platform": "fan"}, "preset_modes"),
+        ("inputs", {"platform": "fan"}, "preset_modes"),
+        *(
+            ("inputs", RECREATED, field)
+            for field in (
+                "preset_modes",
+                "fan_modes",
+                "swing_modes",
+                "swing_horizontal_modes",
+            )
+        ),
+    ],
+)
+async def test_a_list_of_modes_has_at_most_50(
+    env: Env, group: str, spec: dict[str, Any], field: str
+) -> None:
+    agent = await env.machine_agent()
+    modes = [f"m{n}" for n in range(51)]
+    for count, status in ((51, 400), (50, 201)):
+        body = {**spec, "name": "It", field: modes[:count]}
+        got, answer = await env.call(agent.id, "PUT", f"/{group}/it", body)
+        assert got == status, answer
+
+
+async def test_a_link_with_no_valid_host_is_refused(env: Env) -> None:
+    agent = await env.machine_agent()
+    for host, status in (("xn--", 400), ("bücher.example", 201), ("[::1]:80", 200)):
+        body = {"name": "D", "configuration_url": f"https://{host}/"}
+        got, _ = await env.call(agent.id, "PUT", "/outputs/devices/d", body)
+        assert got == status, host
+
+
+def test_an_old_integration_keeps_an_uptime_sensor_with_no_value() -> None:
+    row = {"key": "up", "platform": "sensor", "device_class": "uptime", "value": None}
+    timed = {**row, "value": "2026-02-28T00:00:00+00:00"}
+    agent = {"outputs": [row, timed], "inputs": []}
+    sent = for_revision({"type": "agent", "agent": agent}, 0)
+    assert sent["agent"]["outputs"] == [row]
+    # The agent still learns that a value will not show.
+    assert old_warning("outputs", row) is not None
+
+
+async def test_a_password_has_no_first_value(env: Env) -> None:
+    """The spec is not secret: the management API shows it."""
+    agent = await env.machine_agent()
+    spec = {"name": "Code", "platform": "text", "initial": "first-secret"}
+    body = {**spec, "mode": "password"}
+    assert (await env.call(agent.id, "PUT", "/inputs/code", body))[0] == 400
+    # A text with a first value cannot become a password with it either.
+    assert (await env.call(agent.id, "PUT", "/inputs/code", spec))[0] == 201
+    assert (await env.call(agent.id, "PUT", "/inputs/code", body))[0] == 400
+
+
+@pytest.mark.parametrize("half", ["\ud800", "a\udfff"])
+async def test_half_a_character_in_an_event_or_a_tracker(env: Env, half: str) -> None:
+    agent = await env.machine_agent()
+    await _output(env, agent.id, "bell", **BELL)
+    await _output(env, agent.id, "van", name="Van", platform="device_tracker")
+    sent: list[Any] = []
+
+    async def send(_agent_id: str, event: dict[str, Any], _prepare: Any) -> None:
+        sent.append(event)
+
+    _outputs(env).send_event = send
+    bad: list[tuple[str, str, Any]] = [
+        ("PUT", "/outputs/b", {**BELL, "event_types": [half]}),
+        ("POST", "/outputs/bell/value", {"value": half}),
+        ("POST", "/outputs/bell/value", {"value": "ring", "attributes": {"a": half}}),
+        ("POST", "/outputs/bell/value", {"value": "ring", "attributes": {half: 1}}),
+        (
+            "POST",
+            "/outputs/bell/value",
+            {"value": "ring", "attributes": {"a": [{half: 1}]}},
+        ),
+        ("POST", "/outputs/van/value", {"value": {"in_zones": [half]}}),
+        ("POST", "/outputs/van/value", {"value": {"in_zones": [f"zone.{half}"]}}),
+        ("POST", "/outputs/van/value", {"value": {half: 1}}),
+    ]
+    for method, path, body in bad:
+        status, answer = await env.call(agent.id, method, path, body)
+        assert (status, answer["error"]["code"]) == (400, "bad_request"), body
+    assert sent == []
+
+
+# -------------------------------------------------------- the option table
+
+ANY = {
+    "name": "It",
+    "icon": "mdi:cog",
+    "device": "box",
+    "enabled_default": False,
+    "visible_default": False,
+    "attribution": "Data of a test",
+}
+ANY_INPUT = {
+    **ANY,
+    "inbox": "people",
+    "assumed_state": True,
+    "entity_category": "config",
+}
+ANY_OUTPUT = {**ANY, "entity_category": "diagnostic"}
+ALL_FAN = {
+    "speed_count": 4,
+    "preset_modes": ["eco"],
+    "oscillate": True,
+    "direction": True,
+}
+ALL_CLIMATE = {
+    "hvac_modes": ["off", "heat_cool"],
+    "unit": "°F",
+    "target": "both",
+    "min_temp": 41,
+    "max_temp": 86,
+    "target_temp_step": 0.5,
+    "precision": 0.1,
+    "target_humidity": True,
+    "min_humidity": 20,
+    "max_humidity": 80,
+    "target_humidity_step": 5,
+    "preset_modes": ["eco"],
+    "fan_modes": ["low"],
+    "swing_modes": ["on"],
+    "swing_horizontal_modes": ["wide"],
+}
+ENERGY = {"unit": "Wh", "device_class": "energy", "state_class": "total"}
+# Together, the specs of one kind have each of its options.
+FULL_INPUTS: list[dict[str, Any]] = [
+    {"platform": "button", "device_class": "restart"},
+    {"platform": "select", "options": ["a", "b"], "initial": "b"},
+    {
+        "platform": "number",
+        "min": 1,
+        "max": 9,
+        "step": 0.5,
+        "unit": "°C",
+        "mode": "box",
+        "device_class": "temperature",
+        "initial": 2,
+    },
+    {
+        "platform": "text",
+        "min": 2,
+        "max": 4,
+        "mode": "text",
+        "pattern": "[a-z]+",
+        "initial": "abc",
+    },
+    {"platform": "text", "mode": "password"},
+    {"platform": "switch", "device_class": "outlet", "initial": True},
+    {"platform": "date", "initial": "2026-02-01"},
+    {"platform": "time", "initial": "07:30:00"},
+    {"platform": "datetime", "initial": "2026-02-01T07:30:00+00:00"},
+    {"platform": "climate", **ALL_CLIMATE},
+    {"platform": "fan", **ALL_FAN},
+    {"platform": "todo", "features": ["create", "move"]},
+]
+FULL_OUTPUTS: list[dict[str, Any]] = [
+    {
+        "platform": "sensor",
+        **ENERGY,
+        "suggested_display_precision": 1,
+        "suggested_unit": "kWh",
+    },
+    {"platform": "sensor", "options": ["a", "b"], "device_class": "enum"},
+    {"platform": "binary_sensor", "device_class": "door"},
+    {"platform": "fan", **ALL_FAN},
+    {"platform": "todo"},
+    {"platform": "event", "event_types": ["ring"], "device_class": "doorbell"},
+    {"platform": "image"},
+    {"platform": "device_tracker", "source_type": "bluetooth_le"},
+]
+FULL_DEVICE = {
+    "name": "Box",
+    "suggested_area": "Attic",
+    "model": "M",
+    "manufacturer": "Maker",
+    "model_id": "M-1",
+    "sw_version": "1.2",
+    "hw_version": "B",
+    "serial_number": "42",
+    "configuration_url": "https://example.com/box",
+}
+
+
+@pytest.mark.parametrize(
+    ("group", "spec"),
+    [
+        *(("inputs", {**ANY_INPUT, **s}) for s in FULL_INPUTS),
+        *(("outputs", {**ANY_OUTPUT, **s}) for s in FULL_OUTPUTS),
+    ],
+    ids=lambda v: v if isinstance(v, str) else v["platform"],
+)
+async def test_each_option_reaches_the_agent_and_the_link(
+    env: Env, group: str, spec: dict[str, Any]
+) -> None:
+    agent = await env.machine_agent()
+    status, _ = await env.call(agent.id, "PUT", "/outputs/devices/box", FULL_DEVICE)
+    assert status == 201
+    status, row = await env.call(agent.id, "PUT", f"/{group}/it", spec)
+    assert (status, {k: row.get(k) for k in spec}) == (201, spec)
+    _, listed = await env.call(agent.id, "GET", f"/{group}")
+    [row] = listed[group]
+    assert {k: row.get(k) for k in spec} == spec
+    assert env.machine.outputs is not None
+    if group == "inputs":
+        [sent] = await env.inputs.link_inputs(agent.id)
+    else:
+        [sent] = await env.machine.outputs.link_outputs(agent.id)
+    # The first value and the inbox are for the app only.
+    want = {k: v for k, v in spec.items() if k not in {"initial", "inbox"}}
+    assert {k: sent.get(k) for k in want} == want
+    [device] = await env.machine.outputs.link_devices(agent.id)
+    assert {k: device.get(k) for k in FULL_DEVICE} == FULL_DEVICE
+
+
+def test_the_specs_above_have_each_option() -> None:
+    inputs = {s: set(m.model_fields) for s, m in _input_models().items()}
+    outputs = {s: set(m.model_fields) for s, m in output_spec._MODELS.items()}
+    # One model has the options of both sensors.
+    outputs["binary_sensor"] = {*ANY_OUTPUT, "device_class", "platform", "key"}
+    for models, common, specs in (
+        (inputs, ANY_INPUT, FULL_INPUTS),
+        (outputs, ANY_OUTPUT, FULL_OUTPUTS),
+    ):
+        for platform, fields in models.items():
+            used = {"key", *common}
+            for spec in specs:
+                used |= set(spec) if spec["platform"] == platform else set()
+            assert used == fields, platform
+    assert {"key", *FULL_DEVICE} == set(output_spec.DeviceSpec.model_fields)
+
+
+def _input_models() -> dict[str, Any]:
+    models = get_args(get_args(input_spec.InputSpec.__value__)[0])
+    return {get_args(m.model_fields["platform"].annotation)[0]: m for m in models}
+
+
+def test_the_option_table_has_each_field_and_each_kind() -> None:
+    """``docs/ha-entities.md`` names each kind and each field of each spec."""
+    text = (Path(__file__).parents[3] / "docs" / "ha-entities.md").read_text()
+    # The fields that are no option of HA.
+    own = {"key", "platform", "inbox"}
+    inputs = _input_models()
+    models = [*output_spec._MODELS.values(), *inputs.values()]
+    for model in [*models, output_spec.DeviceSpec]:
+        for field in set(model.model_fields) - own:
+            assert f"`{field}`" in text, (model.__name__, field)
+    for platform in {*output_spec._MODELS, *inputs}:
+        assert f"`{platform}`" in text, platform

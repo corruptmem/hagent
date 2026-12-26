@@ -621,13 +621,19 @@ class LinkComponent:
         text = await asyncio.to_thread(lambda: base64.b64encode(data).decode())
         return {"sha256": sha256, "content_type": kind, "data": text}
 
-    async def send_event(self, agent_id: str, event: dict[str, Any]) -> None:
+    async def send_event(
+        self,
+        agent_id: str,
+        event: dict[str, Any],
+        prepare: Callable[[], Awaitable[None]],
+    ) -> None:
         """Fire an event of an event output in HA (TASK-272). Raise ``StoreError``
         when HA did not take it.
 
         First goes a new snapshot of the agent on the same connection, so that HA
-        knows the entity. The app sends the event one time: an answer that does not
-        come is ``delivery_unknown``, because HA can have the event."""
+        knows the entity. ``prepare`` runs before it, and only when a connected
+        integration can take the event. The app sends the event one time: an answer
+        that does not come is ``delivery_unknown``, because HA can have the event."""
         able = [c for c in self._connections if c.revision >= KINDS_REVISION]
         if not able:
             why = "is too old for events" if self._connections else "is not connected"
@@ -637,6 +643,7 @@ class LinkComponent:
         agent = await self._agents().get(agent_id)
         if agent is None:
             raise StoreError("agent_not_found", "the agent is gone")
+        await prepare()
         ident = new_context_id()
         async with self._sending:
             snapshot = await self._snapshot(agent, {})

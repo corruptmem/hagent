@@ -130,6 +130,7 @@ from hagent_app.pins import store as pin_store
 from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL, CallSpec
 from hagent_app.providers.prices import TokenUsage, to_pusd
+from hagent_app.router.models import MAX_WAITING_INPUTS
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentDefinition
@@ -755,11 +756,14 @@ class MachineComponent:
         delivery, spec = self.delivery(), item_spec(request, "none")
         if delivery is None or spec is None:
             return "harness_unavailable", "the machine harness does not run"
-        if await delivery.inbox.has_room(
+        if await delivery.inbox.has_input_room(
             request.agent_id, request.inbox, spec.merge_key
         ):
             return None
-        return INBOX_FULL, f"the inbox {request.inbox} of the agent is full"
+        return INBOX_FULL, (
+            f"{MAX_WAITING_INPUTS} changes wait for the agent, the limit. Try again "
+            "when the agent has read them"
+        )
 
     # ------------------------------------------------- chat (TASK-210.16)
 

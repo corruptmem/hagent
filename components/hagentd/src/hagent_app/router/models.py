@@ -62,6 +62,12 @@ ROOM_SOURCE = "room"
 MESSAGE_SOURCES = frozenset({PEER_SOURCE, ROOM_SOURCE})
 # A change of a managed input in HA (TASK-271).
 INPUT_SOURCE = "input"
+# The caller field with the time when the agent made the input. Only the app sees it.
+INPUT_MADE_KEY = "input_created_at"
+# The most changes of inputs that wait for one agent (TASK-272). They have a limit of
+# their own, so a person who works on a to-do list and the other sources do not take
+# the room of each other.
+MAX_WAITING_INPUTS = 200
 # The sources that mode ``restart`` never cancels: their sender got "queued"
 # and does not learn of a loss.
 KEPT_SOURCES = MESSAGE_SOURCES | {INPUT_SOURCE}

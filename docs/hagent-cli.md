@@ -999,7 +999,7 @@ Route: `POST /outputs/<key>/value`
 | `KEY` | The output. |
 | `VALUE` | A number, true, false, null or a text. A date is YYYY-MM-DD, a timestamp ISO 8601 with an offset. A fan takes a JSON object, and a todo the full list as a JSON array. An event takes its type, and each call fires it. A device_tracker takes {"latitude", "longitude", "accuracy"} or {"in_zones": ["zone.home"]}. - reads stdin. |
 | `--attributes JSON` | The attributes. Without them, the old ones go. - reads stdin. |
-| `--available true|false` | false, with no VALUE: HA shows the output as unavailable until the next value. |
+| `--available true|false` | false, with no VALUE: HA shows the output as unavailable until the next value. true, with no VALUE: an event or an image is available again. |
 | `--last-reset TIME` | When a sensor with the state class total started again: ISO 8601 with an offset. |
 | `--as-text` | Send the value as a text, for example 42 or true. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |

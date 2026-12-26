@@ -655,6 +655,9 @@ of its own error shape that best fits it.
 | `peer_*` | A peer check refused an A2A call. The codes of design section 7.7. The A2A error format carries the code (section 5.5). | 403 | n/a | n/a | n/a | n/a |
 | `egress_denied` | The egress proxy refused a request (section 10). It is the text of the answer of the proxy, not a channel error. | 403, and 429 for a limit | n/a | n/a | n/a | n/a |
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
+| `not_ready` | HA does not have the entity of an event output yet (section 5.3.2). | 503 | n/a | n/a | n/a | n/a |
+| `entity_disabled` | A person disabled the entity of an event output in HA (section 5.3.2). | 409 | n/a | n/a | n/a | n/a |
+| `delivery_unknown` | HA gave no answer to an event (section 5.3.2). Do not send it again when a second event does harm. | 504 | n/a | n/a | n/a | n/a |
 | `radio_unavailable` | The radio store does not run: a broken store file at the start, or the app stops (section 5.12). | 503 | n/a | n/a | n/a | n/a |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
 | `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
@@ -1081,16 +1084,17 @@ new value to HA (`docs/link.md`, "Managed outputs").
 | Request | Body | Response |
 |---|---|---|
 | `GET /outputs` | none | `{"outputs": [<output>], "devices": [<device>]}` |
-| `PUT /outputs/<key>` | the output spec: `name`, `platform`, `unit`, `device_class`, `state_class`, `options`, `icon`, `device` | `201` or `200` with `<output>` |
+| `PUT /outputs/<key>` | the output spec: `name`, `platform`, `icon`, `device` and the options of the platform (`docs/ha-entities.md`) | `201` or `200` with `<output>` |
 | `DELETE /outputs/<key>` | none | `204` |
-| `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}}` | `200` with `{"changed": true or false, "value_at": "<time>", "context_id": "<id>"}` |
+| `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}, "last_reset": "<time>"}`, or `{"available": false}` (an `event` and an `image` also take `true`) | `200` with `{"changed": true or false, "value_at": "<time>", "context_id": "<id>"}` |
 | `POST /outputs/values` | `{"values": {"<key>": <value>}, "attributes": {"<key>": {...}}}` | `200` with `{"changed": ["<key>"], "confirmed": ["<key>"], "value_at": "<time>", "context_id": "<id>"}` |
-| `PUT /outputs/devices/<key>` | the device spec: `name`, `suggested_area`, `model` | `201` or `200` with `<device>` |
+| `PUT /outputs/<key>/image` | the bytes of the image | `200` with `{"changed", "value", "value_at", "context_id"}` |
+| `PUT /outputs/devices/<key>` | the device spec: `name`, `suggested_area`, `model`, `manufacturer`, `model_id`, `sw_version`, `hw_version`, `serial_number`, `configuration_url` | `201` or `200` with `<device>` |
 | `DELETE /outputs/devices/<key>` | none | `204`, or `device_in_use` |
 
 - `<output>` has the fields of `docs/link.md`, "Managed outputs".
   `<device>` has the fields of `docs/link.md`, "Managed devices": `key`,
-  `name`, `suggested_area` and `model`.
+  `name`, `suggested_area` and `model`, and the other fields that the agent set.
 - The path holds the key. A body may leave out `key`. A body `key` that
   is not the key of the path fails.
 - `PUT` makes the output or the device (`201`), or changes it (`200`).
@@ -1106,6 +1110,10 @@ new value to HA (`docs/link.md`, "Managed outputs").
   one value or the rate bound fails, the write stores nothing. Each key of
   `attributes` needs a value in `values`. `changed` and `confirmed` list
   the keys.
+- `{"available": false}` makes the entity unavailable until the next write. An `event`
+  and an `image` keep their last value. `{"available": true}` alone makes them
+  available again with no new event and no new image.
+- `event` and `image` outputs have rules of their own (section 5.3.2).
 - `context_id` is the HA context ID of the write. The state change of each
   changed output carries it. A confirmation sends nothing to HA. A program
   can compare the ID with later state changes and so find its own writes.
@@ -1118,7 +1126,10 @@ The errors are the codes of the output tools, in the shape of section 4:
 | `not_found` | The agent has no output or no device with this key. |
 | `rate_limited` | The write passes the bound of `guardrails.max_output_changes` value changes in 60 s (default 120). It stores nothing. `retry_after` is the wait in whole seconds until the oldest change leaves the window (at least 1). It is 60 when the store gives no wait. |
 | `outputs_too_large` | The change makes the outputs list of the link larger than 1 MiB. |
+| `upstream_error` | The disk of the app did not take an image, for example because it is full. The old image stays. |
 | `device_in_use` | An output or an input still names the device. Move or delete them first. |
+| `too_large` | An image has more than 4 MiB, or all images of the agent have more than 32 MiB. |
+| `ha_unavailable`, `not_ready`, `entity_disabled`, `delivery_unknown` | HA did not take an event (section 5.3.2). |
 
 #### 5.3.1 Inputs: `/inputs/...`
 
@@ -1132,23 +1143,30 @@ an item in an inbox of the agent (section 5.7.6).
 | `GET /inputs` | none | `{"inputs": [<input>]}` |
 | `PUT /inputs/<key>` | the input spec (below) | `201` or `200` with `<input>` |
 | `DELETE /inputs/<key>` | none | `204` |
-| `POST /inputs/<key>/value` | `{"value": <value>}` | `200` with `{"changed": true or false, "value": <value>, "value_at": "<time>", "context_id": "<id>"}` |
+| `POST /inputs/<key>/value` | `{"value": <value>, "expected_value_at": "<time or null>"}` | `200` with `{"changed": true or false, "value": <value>, "value_at": "<time>", "context_id": "<id>"}` |
+| `POST /inputs/<key>/items` | a to-do item: `summary`, `status`, `due`, `description` | `201` with `{"item": <item>, "value_at": "<time>"}` |
+| `PATCH /inputs/<key>/items/<uid>` | the fields that change | `200` with `{"item": <item>, "value_at": "<time>"}` |
+| `DELETE /inputs/<key>/items/<uid>` | none | `204` |
 
-The input spec:
+The input spec (`docs/ha-entities.md` lists each option):
 
 | Field | Platform | Rules |
 |---|---|---|
 | `name` | all | Required. The rules of an output name. |
-| `platform` | all | Required. `button`, `select`, `number`, `text` or `switch`. |
+| `platform` | all | Required. `button`, `select`, `number`, `text`, `switch`, `date`, `time`, `datetime`, `climate`, `fan` or `todo`. Section 5.3.2 has the rules of the last three. |
+| `entity_category` | all | `config` or `diagnostic`. |
+| `enabled_default`, `visible_default` | all | Whether HA enables and shows the entity when it first registers it. |
+| `attribution`, `assumed_state` | all | The options of HA with these names. |
 | `icon` | all | An `mdi:` icon. |
 | `device` | all | The key of a managed device of the agent. Default: the agent device. |
 | `inbox` | all | The inbox that gets each change. Default: `default`. |
-| `device_class` | `button`, `switch` | `identify`, `restart` or `update` for a button. `outlet` or `switch` for a switch. |
+| `device_class` | `button`, `switch`, `number` | `identify`, `restart` or `update` for a button. `outlet` or `switch` for a switch. An HA number class that permits `unit` for a number. |
 | `options` | `select` | Required. The permitted texts. The rules of the options of an output. |
 | `min`, `max` | `number`, `text` | Required for a number: the range. For a text: the range of its length, 0 to 255 characters, default 0 and 100. |
 | `step` | `number` | Default 1. HA uses it. The app does not check a value against it. |
 | `unit`, `mode` | `number` | The unit, and the HA display mode: `auto` (default), `box` or `slider`. |
-| `initial` | all but `button` | The value before the first change. Default: no value, and HA shows `unknown`. |
+| `mode`, `pattern` | `text` | `text` or `password`, and a pattern for the full text. `docs/link.md` gives its small grammar. |
+| `initial` | all but `button`, `climate`, `fan`, `todo` and a password | The value before the first change. Default: no value, and HA shows `unknown`. |
 
 - `<input>` has the fields of `docs/link.md`, "Managed inputs". It also has
   `inbox`, `initial`, `user_name`, `unique_id`, `created_at` and `updated_at`.
@@ -1163,6 +1181,8 @@ The input spec:
 - The agent ID comes from the socket. A key of another agent is an unknown key
   (`not_found`).
 - `DELETE` leaves the items that wait in an inbox.
+- `expected_value_at` is the `value_at` of the last read. When the input has another
+  one now, the write fails with `conflict` and changes nothing.
 - The errors are the codes of section 5.3. `outputs_too_large` counts the
   inputs list of the link on its own.
 
@@ -1185,9 +1205,13 @@ the rate and the room of the inbox before it takes a change. It then waits until
 the item is in the inbox. When the item does not get there, the old value comes
 back and HA shows an error to the person. This wait is at most 5 s. After it, the
 change waits in the queue of the router, which survives a restart of the app.
-After the app took a change, the item goes into the inbox also at the limit of
-1000. The
-mode `restart` of `concurrency` cancels no such item.
+The mode `restart` of `concurrency` cancels no such item.
+
+The changes of inputs have a limit of their own: 200 changes wait for one agent, in all
+its inboxes together. They do not count against `concurrency.queue_size` or the limit
+of 1000 items of an inbox. So a person can tick many items of a list before the agent
+reads, and other work does not take this room. At the limit, HA shows an error and
+keeps the old value. A change that merges into a waiting item needs no room.
 
 The database backup of the app holds the inputs and their values. An export, a
 copy or a revert of the machine holds none, as for the outputs: the agent sends
@@ -1195,6 +1219,74 @@ its specs at its next start. The delete of the agent deletes its inputs.
 
 The operator sees the inputs on the /outputs panel. The operator can delete one
 with `DELETE api/agents/{id}/inputs/{key}`.
+
+#### 5.3.2 Kinds with rules of their own
+
+TASK-272. ADR 2026-12-26 gives the reasons.
+
+**Climate and fan inputs.** The value is an object. A **patch** is an object with only
+the fields that change. HA and the agent both send patches, and the app applies each
+one to the current value. So a change of the preset keeps the temperature. A report of
+the agent, for example `{"current_temperature": 20.5}`, never changes a target that a
+person set. Only the agent can write `current_temperature`, `current_humidity` and
+`hvac_action`. `value` of the inbox item is the full new value, and `changes` has the
+fields that changed. When items merge, `changes` names the fields of all of them. Each
+value in `changes` is the one in `value`, and a field that `value` does not have goes
+away. A change of an input that the agent deleted and made again never merges with a
+change of the old input.
+
+**To-do list inputs.** Each change of a person is one inbox item. It has `op`
+(`create`, `update`, `delete` or `move`) and the items of the change, and never the
+full list. Such items do not merge. The agent changes one item with the routes
+`/inputs/<key>/items`. A write of the full list replaces all items, so it needs
+`expected_value_at`. When a person added an item since that read, the write fails with
+`conflict`. The agent then reads the list again.
+
+**Password texts.** An input with the `mode` `password` gives its value to the agent
+only: in the inbox item and in `GET /inputs`. The management API, the chat and the
+traces show `value: null` and `value_set`. The value is plain text in the database, in
+its backup and on the link.
+
+Home Assistant does not keep such a text secret. The mode hides only the characters in
+the text field. The state of the entity and its history in HA hold the text. When HA
+2026.10 refuses a text, for example one that is too long, its error message holds the
+text too. So do not use this input for a password that must stay secret from the users
+of HA.
+
+**Event outputs.** Each write fires one event in HA, also when the type is the same as
+before. The app waits for HA before it answers the agent. The answer is one of:
+
+| Answer | Meaning |
+|---|---|
+| `200` | The event fired. |
+| `ha_unavailable` | No integration with these kinds is connected. The event did not fire. |
+| `not_ready` | HA does not have the entity yet. The event did not fire. |
+| `entity_disabled` | A person disabled the entity in HA. The event did not fire. |
+| `delivery_unknown` | HA gave no answer in 5 s. The event can have fired or not. |
+
+A fire makes an unavailable event output available, also when HA then refuses the
+event. With `ha_unavailable` it stays unavailable. HA then shows two state changes: first the
+old event comes back, and then the new event shows. An automation that starts at each
+change of the state can run two times.
+
+The app never sends an event again. The app stores an event only after HA took it.
+`POST /outputs/values` refuses an event, because it writes all values or none.
+
+**Image outputs.** The body of `PUT /outputs/<key>/image` is the bytes. The app reads
+the type from the first bytes: PNG, JPEG, WebP or GIF. It ignores the header
+`Content-Type`. It refuses each other type, also SVG, because an SVG image can hold a
+program. The app keeps only the newest image, in the folder `output-images` of its
+data. The same bytes again are a confirmation.
+
+**Device tracker outputs.** The value is a position, a list of zones or `null`. A
+position is sensitive: no log and no write history holds it. A person in HA uses a
+tracker only when the user links the tracker to the person in the HA settings.
+
+**Fan and to-do outputs.** They show a value and have no control in HA. For a control,
+use an input.
+
+**An older integration.** It gets none of the new kinds. The `PUT` then stores the
+entity and answers with the field `warning` with the code `integration_too_old`.
 
 ### 5.4 Facts: `/self` and `/agents/...`
 
@@ -1746,6 +1838,9 @@ entity. `trigger` is `{"input": "<key>"}`. `data` of the item then has:
  "user_id": "<HA user ID or null>", "user_name": "<name or null>"}
 ```
 
+A climate and a fan also have `changes`. A to-do list has `op` and its items and no
+`value`. A password has `value_set` (section 5.3.2).
+
 `user_id` and `user_name` are `null` when HA knows no user, for example for an
 automation. With an integration before link revision 20, only `user_name` is
 `null`. The integration gives both, and the user can be any HA user, not only
@@ -1878,14 +1973,14 @@ Merges and limits:
   operator message past the limit fails in the UI with `inbox_full`, an
   invocation ends with the fallback result and the code `inbox_full`
   (section 18.4). A `question_expired` item and a `request_decision` item go
-  into the inbox also at the limit. A change of a managed input is never
-  dropped: the app refuses it before it takes it, and HA shows the error. When
-  the app took the change, its item goes into the inbox also at the limit.
+  into the inbox also at the limit. A change of a managed input does not count
+  against this limit. It has a limit of its own and is never dropped (section
+  5.3.1).
 - **Events never block the operator or the app.** For an event, the limit of
-  1000 counts each waiting item of the inbox. For each other item, it counts
-  only the items that are no events. So a loop that fills `default` with events
+  1000 counts each waiting item of the inbox, also the changes of inputs. For each
+  other item, it counts only the items that are no events and no changes of inputs. So a loop that fills `default` with events
   cannot stop an operator message or a trigger. One inbox can hold at most about
-  2000 items.
+  2200 items.
 - All inboxes of an agent hold at most 10,000 waiting events together. The add
   then gives `inbox_full`. An agent can add 600 events in 60 s
   (`rate_limited`). A merge counts, and a repeated key does not. The app keeps
@@ -3160,7 +3255,8 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Named people | 50 on one message | message service | `bad_request` |
 | Steps | 600 in one hour | message service | `rate_limited` |
 | Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
-| Inbox items waiting | 1000 queued or leased for each inbox; events count only against events | inbox | trigger and peer items are dropped and counted; the app refuses a change of an input before it takes it; other kinds fail with `inbox_full` |
+| Inbox items waiting | 1000 queued or leased for each inbox; events count only against events; changes of inputs count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
+| Changes of inputs waiting (section 5.3.1) | 200 in all inboxes of the agent | inbox | the app refuses the change before it takes it, and HA shows an error |
 | Events waiting | 10,000 in all inboxes of the agent | inbox | `inbox_full` |
 | Event adds | 600 in 60 s, merges included | inbox | `rate_limited` |
 | Stored ended events (section 5.7.6) | 1 GiB for each agent, 1 KiB for each row included | inbox | the app deletes the oldest ended events |

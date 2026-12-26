@@ -68,7 +68,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with harness(tmp_path) as h, short_dir() as folder:
         assert h.outputs is not None
         outputs = OutputsComponent(h.outputs.events)
-        outputs.bind(h.db)
+        outputs.bind(h.db, tmp_path)
 
         async def facts(_agent_id: str) -> dict[str, Any] | None:
             return {}

@@ -27,6 +27,9 @@ MAX_OPEN = 2
 MAX_REPEAT = 255
 _META = frozenset("()|^$*+?{}[]\\")
 _ESCAPES = frozenset("dws") | frozenset(string.punctuation)
+# Python can give these another meaning in a character class later. The integration
+# refuses them too.
+_SET_OPERATION = re.compile(r"--|&&|\|\||~~")
 _REPEAT = re.compile(r"\{([0-9]{1,3})(?:,([0-9]{1,3}))?\}")
 
 
@@ -51,6 +54,9 @@ def _class(pattern: str, at: int) -> int:
         at = _escape(pattern, at) if pattern[at] == "\\" else at + 1
     if at >= len(pattern) or at == start:
         msg = "the pattern has a character class that is empty or has no end"
+        raise ValueError(msg)
+    if found := _SET_OPERATION.search(pattern, start, at):
+        msg = f"the pattern does not permit {found[0]} in a character class"
         raise ValueError(msg)
     return at + 1
 

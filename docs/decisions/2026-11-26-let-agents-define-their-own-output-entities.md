@@ -158,3 +158,5 @@ condition that ignores these changes.
   the tools and the routes. Design section 11 describes the behaviour.
 - A later task (task-65) adds a maximum age and answer checks on top of
   `last_confirmed`.
+- 2026-12-26: extended by ADR 2026-12-26
+  ["Let agents define each useful kind of HA entity"](2026-12-26-let-agents-define-each-useful-kind-of-ha-entity.md).
