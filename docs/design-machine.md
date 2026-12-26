@@ -1086,7 +1086,7 @@ new value to HA (`docs/link.md`, "Managed outputs").
 | `GET /outputs` | none | `{"outputs": [<output>], "devices": [<device>]}` |
 | `PUT /outputs/<key>` | the output spec: `name`, `platform`, `icon`, `device` and the options of the platform (`docs/ha-entities.md`) | `201` or `200` with `<output>` |
 | `DELETE /outputs/<key>` | none | `204` |
-| `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}, "last_reset": "<time>"}`, or `{"available": false}` | `200` with `{"changed": true or false, "value_at": "<time>", "context_id": "<id>"}` |
+| `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}, "last_reset": "<time>"}`, or `{"available": false}` (an `event` and an `image` also take `true`) | `200` with `{"changed": true or false, "value_at": "<time>", "context_id": "<id>"}` |
 | `POST /outputs/values` | `{"values": {"<key>": <value>}, "attributes": {"<key>": {...}}}` | `200` with `{"changed": ["<key>"], "confirmed": ["<key>"], "value_at": "<time>", "context_id": "<id>"}` |
 | `PUT /outputs/<key>/image` | the bytes of the image | `200` with `{"changed", "value", "value_at", "context_id"}` |
 | `PUT /outputs/devices/<key>` | the device spec: `name`, `suggested_area`, `model`, `manufacturer`, `model_id`, `sw_version`, `hw_version`, `serial_number`, `configuration_url` | `201` or `200` with `<device>` |
@@ -1110,7 +1110,9 @@ new value to HA (`docs/link.md`, "Managed outputs").
   one value or the rate bound fails, the write stores nothing. Each key of
   `attributes` needs a value in `values`. `changed` and `confirmed` list
   the keys.
-- `{"available": false}` makes the entity unavailable until the next write.
+- `{"available": false}` makes the entity unavailable until the next write. An `event`
+  and an `image` keep their last value. `{"available": true}` alone makes them
+  available again with no new event and no new image.
 - `event` and `image` outputs have rules of their own (section 5.3.2).
 - `context_id` is the HA context ID of the write. The state change of each
   changed output carries it. A confirmation sends nothing to HA. A program
@@ -1253,6 +1255,9 @@ before. The app waits for HA before it answers the agent. The answer is one of:
 | `not_ready` | HA does not have the entity yet. The event did not fire. |
 | `entity_disabled` | A person disabled the entity in HA. The event did not fire. |
 | `delivery_unknown` | HA gave no answer in 5 s. The event can have fired or not. |
+
+A fire makes an unavailable event output available, also when HA then refuses the
+event. With `ha_unavailable` it stays unavailable.
 
 The app never sends an event again. The app stores an event only after HA took it.
 `POST /outputs/values` refuses an event, because it writes all values or none.

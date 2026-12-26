@@ -602,7 +602,7 @@ async def test_an_agent_runs_each_new_kind_of_output(
         lost = await cli(sock, "output", "set-value", "it", value)
         refused(lost, "ha_unavailable", 10)
 
-        async def send(_agent_id: str, _event: dict[str, Any]) -> None:
+        async def send(*_args: Any) -> None:
             return
 
         outputs.send_event = send

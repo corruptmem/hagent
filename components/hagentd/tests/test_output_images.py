@@ -222,6 +222,33 @@ async def test_an_unavailable_image_keeps_its_value(env: Env) -> None:
     assert "available" not in await _row(env, agent)
 
 
+async def test_the_way_back_without_a_new_value(env: Env) -> None:
+    """``{"available": true}`` alone, for the kinds that keep their value."""
+    agent = await _agent(env)
+    await _send(env, agent, PNG)
+    bell = {"name": "Bell", "platform": "event", "event_types": ["ring"]}
+    sensor = {"name": "S", "platform": "sensor"}
+    await env.call(agent.id, "PUT", "/outputs/bell", bell)
+    await env.call(agent.id, "PUT", "/outputs/s", sensor)
+    for key in ("plot", "bell"):
+        before = await _row(env, agent, key)
+        path = f"/outputs/{key}/value"
+        for available, changed in ((True, False), (False, True), (True, True)):
+            body = {"available": available}
+            status, answer = await env.call(agent.id, "POST", path, body)
+            assert (status, answer["changed"]) == (200, changed)
+        assert await _row(env, agent, key) == before
+        bad = {"available": True, "attributes": {"a": 1}}
+        assert (await env.call(agent.id, "POST", path, bad))[0] == 400
+    # Another output loses its value, so it needs a new one.
+    body = {"available": True}
+    assert (await env.call(agent.id, "POST", "/outputs/s/value", body))[0] == 400
+    assert (await env.call(agent.id, "POST", "/outputs/none/value", body))[0] in {
+        400,
+        404,
+    }
+
+
 async def test_the_management_route(env: Env) -> None:
     agent = await _agent(env, "plot", "empty")
     await _send(env, agent, PNG)

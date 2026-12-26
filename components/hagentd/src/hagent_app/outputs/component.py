@@ -111,6 +111,13 @@ _OWN_WAY = {
 }
 
 
+# Sends one event of an agent to HA (``LinkComponent.send_event``). The third argument
+# runs before the snapshot, and only when an integration can take the event.
+type SendEvent = Callable[
+    [str, dict[str, Any], Callable[[], Awaitable[None]]], Awaitable[None]
+]
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -290,7 +297,7 @@ class OutputsComponent:
         self.harnesses: HarnessRuntimes | None = None
         # Fires an event in HA (the app sets it from the link): agent ID and the
         # fields of the event.
-        self.send_event: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
+        self.send_event: SendEvent | None = None
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._images: ImageFiles | None = None
         self._sweeps: set[asyncio.Task[None]] = set()
@@ -805,9 +812,11 @@ class OutputsComponent:
         if count:
             self._changes.setdefault(agent_id, deque()).extend([now] * count)
 
-    async def make_unavailable(self, agent_id: str, key: str) -> dict[str, Any]:
-        """Show an output that keeps its value as unavailable. Return as
-        ``set_values``."""
+    async def set_available(
+        self, agent_id: str, key: str, *, available: bool
+    ) -> dict[str, Any]:
+        """Show an event or image output as available or not. It keeps its value.
+        Return as ``set_values``."""
         now = _now()
 
         def write(conn: sqlite3.Connection) -> bool:
@@ -819,15 +828,19 @@ class OutputsComponent:
                 )
                 if row is None:
                     raise StoreError("unknown_output", f"you have no output {key!r}")
-                if row.state.get("available") is False:
+                if row.state.get("available", True) is available:
                     return False
                 limit = agent.definition.guardrails.max_output_changes
                 self._check_rate(agent_id, limit, 1, at)
-                store.set_unavailable(conn, row.id, now)
+                put = store.set_available if available else store.set_unavailable
+                put(conn, row.id, now)
             self._count(agent_id, 1, at)
             return True
 
-        changed = await self._db().run(write)
+        # After an event that waits for its answer: the event makes the output
+        # available when it ends.
+        async with self._lock(agent_id):
+            changed = await self._db().run(write)
         if changed:
             self._publish("value", agent_id, key)
         return {"changed": [key] if changed else [], "confirmed": [], "at": now}
@@ -882,11 +895,17 @@ class OutputsComponent:
             self._count(agent_id, 1, at)
             return attrs, bool(row.state)
 
-        def show(conn: sqlite3.Connection, available: bool) -> None:
+        def show(conn: sqlite3.Connection) -> None:
             with transaction(conn):
                 row = _own_row(conn, agent_id, key, "event")
-                put = store.set_available if available else store.set_unavailable
-                put(conn, row.id, now)
+                store.set_available(conn, row.id, now)
+
+        async def prepare() -> None:
+            # HA fires no event of an unavailable entity. So the snapshot before the
+            # event must make it available. It stays so when HA refuses the event.
+            if hidden:
+                await self._db().run(show)
+                self._publish("value", agent_id, key)
 
         def keep(conn: sqlite3.Connection) -> None:
             with transaction(conn):
@@ -921,18 +940,7 @@ class OutputsComponent:
                 "context_id": context_id,
                 "at": now,
             }
-            if hidden:
-                # HA shows no event of an unavailable entity. So the snapshot before
-                # the event must make it available.
-                await self._db().run(lambda conn: show(conn, True))
-            try:
-                await self.send_event(agent_id, event)
-            except StoreError:
-                if hidden:
-                    with contextlib.suppress(StoreError):
-                        await self._db().run(lambda conn: show(conn, False))
-                    self._publish("value", agent_id, key)
-                raise
+            await self.send_event(agent_id, event, prepare)
             # The event is in HA. An output that went away since then has no last
             # event.
             with contextlib.suppress(StoreError):

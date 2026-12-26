@@ -1084,7 +1084,7 @@ async def test_the_route_of_an_event(
     await _output(env, agent.id, "bell", **BELL)
     sent: list[dict[str, Any]] = []
 
-    async def send(_agent_id: str, event: dict[str, Any]) -> None:
+    async def send(_agent_id: str, event: dict[str, Any], _prepare: Any) -> None:
         sent.append(event)
         if code is not None:
             raise StoreError(code, "no")
@@ -1324,7 +1324,7 @@ async def test_half_a_character_in_an_event_or_a_tracker(env: Env, half: str) ->
     await _output(env, agent.id, "van", name="Van", platform="device_tracker")
     sent: list[Any] = []
 
-    async def send(_agent_id: str, event: dict[str, Any]) -> None:
+    async def send(_agent_id: str, event: dict[str, Any], _prepare: Any) -> None:
         sent.append(event)
 
     _outputs(env).send_event = send

@@ -255,7 +255,12 @@ class OutputRoutes:
         agent_id = self._agent_of(request)
         key = checked_key(request)
         body = await read_json(request)
-        off = isinstance(body, dict) and body.get("available") is False
+        row = (await self._outputs.specs(agent_id)).get(key)
+        platform = None if row is None else row.spec["platform"]
+        # These keep their value, so the agent also needs a way back without one.
+        keeps = platform in {"event", "image"}
+        shown = body.get("available") if isinstance(body, dict) else None
+        off = shown is False or (shown is True and keeps and "value" not in body)
         if not isinstance(body, dict) or ("value" in body) is off:
             raise RefusedError(
                 "bad_request",
@@ -268,10 +273,10 @@ class OutputRoutes:
         # The store checks the value and the attributes against the spec,
         # the rate bound and the link bound, in one transaction.
         context_id = new_context_id()
-        row = (await self._outputs.specs(agent_id)).get(key)
-        platform = None if row is None else row.spec["platform"]
-        if off and platform in {"event", "image"} and set(body) == {"available"}:
-            result = await self._outputs.make_unavailable(agent_id, key)
+        if keeps and set(body) == {"available"}:
+            result = await self._outputs.set_available(
+                agent_id, key, available=bool(shown)
+            )
         elif platform == "event" and not set(body) & set(_STATE_FIELDS):
             result = await self._outputs.fire(
                 agent_id,

@@ -702,8 +702,8 @@ Integration to app, one time for each event:
 - The answer is not a command: the app sends no `response` to it.
 - The app sends a snapshot of the agent on the same connection just before the
   event, so the integration knows the entity.
-- That snapshot makes an unavailable event output available. When HA does not take the
-  event, one more snapshot makes it unavailable again.
+- That snapshot makes an unavailable event output available. It stays
+  available when HA does not take the event.
 - The app sends the events of one agent one after the other, and waits for each
   answer. Two equal events are two events with two IDs.
 - The integration fires the event at most 3 s after it got the message, never later.
