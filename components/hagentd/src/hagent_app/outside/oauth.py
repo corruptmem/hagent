@@ -338,7 +338,7 @@ class OAuthServer:
     def _keep_ask(self, ask: _Ask) -> None:
         _drop_old(self._asks, self._clock())
         mine = [k for k, a in self._asks.items() if a.person_id == ask.person_id]
-        for ident in mine[: len(mine) - MAX_ASKS + 1]:
+        for ident in mine[: max(0, len(mine) - MAX_ASKS + 1)]:
             del self._asks[ident]
         self._asks[ask.id] = ask
 
@@ -624,7 +624,8 @@ def _opened(request: web.Request) -> bool:
     request has the cookie of the person when the page is on another port."""
     headers = request.headers
     return (
-        headers.get("Sec-Fetch-Mode", "navigate") == "navigate"
+        "Sec-Purpose" not in headers  # A browser loads the page before a click.
+        and headers.get("Sec-Fetch-Mode", "navigate") == "navigate"
         and headers.get("Sec-Fetch-Dest", "document") == "document"
     )
 

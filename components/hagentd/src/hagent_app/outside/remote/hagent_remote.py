@@ -96,7 +96,7 @@ SERVER_FAULT = 500
 # C0 without tab and line feed, DEL, C1, and the marks that change the direction
 # of a text.
 _CONTROL = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]"
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
 )
 
 
@@ -248,6 +248,9 @@ def config_dir() -> Path:
     return root / "hagent-remote"
 
 
+_SECRETS = ("access_token", "refresh_token")
+
+
 class Store:
     """The logins of this user, one for each hagent.
 
@@ -302,7 +305,14 @@ class Store:
 
     def login(self, origin: str) -> dict[str, Any] | None:
         found = self.read()["logins"].get(origin)
-        return found if isinstance(found, dict) else None
+        if not isinstance(found, dict):
+            return None
+        if not all(isinstance(found.get(n), str) for n in _SECRETS) or not isinstance(
+            found.get("expires_at"), (int, float)
+        ):
+            msg = f"{self.path} is damaged. Delete it and sign in again"
+            raise RemoteError(SIGN_IN, "bad_store", msg)
+        return found
 
     def put(self, origin: str, login: Mapping[str, Any] | None) -> None:
         """Write or remove a login. Call it with the lock."""
@@ -1062,6 +1072,10 @@ def cmd_git_credential(args: argparse.Namespace) -> int:
 
 def credential_login(host: str) -> Login | None:
     """The login for exactly this host and port."""
+    # git decodes a host, so "hagent.example/.evil.com" can come from an address of
+    # another host.
+    if not re.fullmatch(r"[A-Za-z0-9.:\[\]_-]+", host):
+        return None
     try:
         origin = origin_of("https://" + host)
     except RemoteError:

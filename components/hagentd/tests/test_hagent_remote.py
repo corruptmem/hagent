@@ -709,6 +709,9 @@ async def test_the_git_credential(fake: Fake, laptop: Computer) -> None:
     for other in (
         "protocol=https\nhost=github.com\n\n",
         "protocol=https\nhost=localhost\n\n",
+        # git decodes %2f in the address of another host.
+        f"protocol=https\nhost={host}/.evil.example\n\n",
+        f"protocol=https\nhost={host}#.evil.example\n\n",
         f"protocol=http\nhost={host}\n\n",
         "\n",
     ):
@@ -736,6 +739,18 @@ async def test_git_drops_a_refused_access_token(real: Real, laptop: Computer) ->
     done = await laptop.run("git-credential", "get", text=f"{asked}\n\n")
     assert token() != first
     assert token() in done.out
+
+
+async def test_a_damaged_login(fake: Fake, laptop: Computer) -> None:
+    laptop.store.parent.mkdir(parents=True, exist_ok=True)
+    laptop.store.write_text(
+        json.dumps({"default": fake.url, "logins": {fake.url: {"expires_at": 1}}})
+    )
+    laptop.env |= {"HAGENT_URL": "", "HAGENT_TOKEN": ""}
+    done = await laptop.run("agents")
+    assert done.code == 3
+    assert "bad_store" in done.err
+    assert "Traceback" not in done.err
 
 
 async def test_an_output_that_fails(fake: Fake, laptop: Computer) -> None:

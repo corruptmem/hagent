@@ -899,7 +899,11 @@ class Proposals:
             return False
         try:
             await self._service.deliver(
-                access, row.agent_id, _message(row, found.path), row.notice_id
+                access,
+                row.agent_id,
+                _message(row, found.path),
+                permission=PROPOSE,
+                invocation_id=row.notice_id,
             )
         except OutsideError as err:
             _LOG.info("the message of the proposal %s waits: %s", row.id, err.code)

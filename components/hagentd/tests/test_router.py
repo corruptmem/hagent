@@ -357,6 +357,19 @@ async def test_restart_cancels_the_running_invocation(env: Env) -> None:
     assert (await env.row(old.invocation_id))["status"] == "cancelled"
 
 
+async def test_a_cancel_before_the_first_step_is_recorded(env: Env) -> None:
+    """The row must not stay ``queued``: it would run after a restart."""
+    agent = await env.agent()
+    handle = await env.router.submit(req(agent, "a"))
+    (job,) = next(iter(env.router._lanes.values())).running
+    assert not job.begun
+    assert await env.router.cancel(handle.invocation_id)
+    result = await asyncio.wait_for(handle.result(), 5)
+    assert result.status == "cancelled"
+    assert (await env.row(handle.invocation_id))["status"] == "cancelled"
+    assert env.turns.calls == []
+
+
 async def test_cancel_stops_a_queued_or_running_invocation(env: Env) -> None:
     agent = await env.agent()
     env.turns.gated = True

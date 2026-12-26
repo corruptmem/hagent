@@ -25,7 +25,7 @@ import logging
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
@@ -236,11 +236,13 @@ class OutsideService:
         sender: Access,
         agent_id: str,
         text: str,
+        permission: str = MESSAGE,
         invocation_id: str | None = None,
     ) -> str:
         """Put a message of ``sender`` into the inbox of the agent. Return the ID
-        of the item. The caller checked the access. ``invocation_id``: a new ID that
-        the caller stored (``proposals.py``)."""
+        of the item. The caller checked the access. ``permission``: the
+        message waits only as long as the access has it. ``invocation_id``: a new ID
+        that the caller stored (``proposals.py``)."""
         handle = await self._submit(
             InvocationRequest(
                 agent_id,
@@ -251,6 +253,7 @@ class OutsideService:
                 caller={
                     OUTSIDE_KEY: {
                         "access_id": sender.id,
+                        "permission": permission,
                         "program": sender.program,
                         **person_fields(sender.person),
                     }
@@ -258,6 +261,10 @@ class OutsideService:
             ),
             invocation_id=invocation_id,
         )
+        # The access can end during the submit, before ``drop_waiting`` sees the row.
+        if not self._allows(sender.id, agent_id, permission):
+            await self._cancel(str(handle.invocation_id))
+            raise OutsideError("access_ended", "the person ended this access")
         item = await self._machine.chat_item(str(handle.invocation_id), handle.done)
         if item is None:
             if handle.done():
@@ -269,13 +276,22 @@ class OutsideService:
             raise OutsideError("busy", msg)
         return item
 
-    async def drop_waiting(self, ended: Collection[str]) -> None:
-        """Take back the messages of ended accesses that no agent read yet."""
-        for access_id in ended:
-            self._sent.pop(access_id, None)
-        waiting = await self._db.run(lambda c: _waiting(c, ended))
-        for invocation_id in waiting:
-            await self._cancel(invocation_id)
+    def _allows(self, access_id: str, agent_id: str, permission: str) -> bool:
+        access = self._accesses.live(access_id)
+        return (
+            access is not None
+            and permission in access.permissions
+            and agent_id in access.agents
+        )
+
+    async def drop_waiting(self) -> None:
+        """Take back each message that no agent read yet and that its access does
+        not allow any more: the access ended, or a person changed it."""
+        for access_id in [i for i in self._sent if self._accesses.live(i) is None]:
+            del self._sent[access_id]
+        for invocation_id, *needs in await self._db.run(_waiting):
+            if not self._allows(*needs):
+                await self._cancel(invocation_id)
 
     def count(self, access_id: str) -> None:
         """Count one message or one push. Raise ``OutsideError`` at the limit."""
@@ -428,17 +444,19 @@ def git_url(origin: str, agent_id: str, repository: str) -> str:
     return f"{origin}/git/{agent_id}/{repository}.git"
 
 
-def _waiting(conn: sqlite3.Connection, ended: Collection[str]) -> list[str]:
-    """The open invocations of these accesses whose item no agent has."""
+def _waiting(conn: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
+    """The open invocations whose item no agent has: the ID, the access, the agent and
+    the permission."""
     rows = conn.execute(
-        "SELECT i.id, json_extract(i.request, '$.caller.outside.access_id')"
+        "SELECT i.id, json_extract(i.request, '$.caller.outside.access_id'),"
+        " i.agent_id, json_extract(i.request, '$.caller.outside.permission')"
         " FROM invocations i WHERE i.source = ?"
         " AND i.status IN ('queued', 'running') AND NOT EXISTS ("
         "SELECT 1 FROM machine_inbox m WHERE m.invocation_id = i.id"
         " AND m.state <> 'queued')",
         (OUTSIDE_SOURCE,),
     ).fetchall()
-    return [row[0] for row in rows if row[1] in ended]
+    return [(row[0], row[1], row[2], row[3]) for row in rows]
 
 
 def _path(path: str) -> str:
