@@ -89,22 +89,24 @@ The options come from HA Core 2026.10.4 and 2026.11.1.
 
 | Kind | HA option | hagent | Field or reason |
 |---|---|---|---|
-| each but `button` | the value | supported | `initial` for the first value. `climate`, `fan` and `todo` have no `initial`: the agent sets the value with a write. |
+| each but `button` | the value (`native_value`, `is_on`) | supported | `initial` for the first value. `climate`, `fan` and `todo` have no `initial`: the agent sets the value with a write. |
 | `button` | `device_class` | supported | `device_class`. |
 | `switch` | `device_class` | supported | `device_class`. |
-| `select` | `options` | supported | `options`. |
+| `select` | `options`, `current_option` | supported | `options` and the value. |
 | `number` | `native_min_value`, `native_max_value`, `native_step` | supported | `min`, `max`, `step`. |
 | `number` | `native_unit_of_measurement`, `device_class`, `mode` | supported | `unit`, `device_class`, `mode`. |
 | `number` | `min_value`, `max_value`, `step`, `value`, `unit_of_measurement` | not a field | HA makes them from the native options. |
-| `text` | `native_min`, `native_max`, `mode`, `pattern` | supported | `min`, `max`, `mode`, `pattern`. |
+| `text` | `native_min`, `native_max`, `mode`, `pattern` | supported | `min`, `max`, `mode`, `pattern`. The mode `password` hides only the text field: the state and the history in HA hold the text. |
 | `date`, `time`, `datetime` | `device_class` | left out | HA has no device class for them. |
 | `climate` | `hvac_modes`, `hvac_mode` | supported | `hvac_modes`. |
-| `climate` | `temperature_unit` | supported | `unit`. |
+| `climate` | `native_temperature_unit` | supported | `unit`. |
+| `climate` | `temperature_unit`, `current_temperature`, `target_temperature`, `target_temperature_low`, `target_temperature_high` | not a field | HA makes them from the native options, in the unit of the HA system. Older versions of HA have only these names. |
 | `climate` | `min_temp`, `max_temp`, `target_temperature_step`, `precision` | supported | `min_temp`, `max_temp`, `target_temp_step`, `precision`. |
-| `climate` | `target_temperature`, `target_temperature_low`, `target_temperature_high` | supported | `target` chooses them. |
+| `climate` | `native_target_temperature`, `native_target_temperature_low`, `native_target_temperature_high` | supported | `target` chooses them. |
 | `climate` | `target_humidity`, `min_humidity`, `max_humidity`, `target_humidity_step` | supported | The same names. |
-| `climate` | `preset_modes`, `fan_modes`, `swing_modes`, `swing_horizontal_modes` and their modes | supported | The same names. |
-| `climate` | `current_temperature`, `current_humidity`, `hvac_action` | supported | The agent reports them in the value. |
+| `climate` | `preset_modes`, `fan_modes`, `swing_modes`, `swing_horizontal_modes` | supported | The same names. |
+| `climate` | `preset_mode`, `fan_mode`, `swing_mode`, `swing_horizontal_mode` | supported | The same names in the value. |
+| `climate` | `native_current_temperature`, `current_humidity`, `hvac_action` | supported | The agent reports them in the value. |
 | `fan` | `speed_count`, `percentage` | supported | `speed_count`. |
 | `fan` | `preset_modes`, `preset_mode` | supported | `preset_modes`. |
 | `fan` | `oscillating`, `current_direction` | supported | `oscillate`, `direction`. |

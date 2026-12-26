@@ -65,6 +65,22 @@ async def _answer(
     return event
 
 
+async def _before_event(ws: aiohttp.ClientWebSocketResponse) -> dict[str, Any]:
+    """The event output in the last snapshot before the next event."""
+    output: dict[str, Any] = {}
+    while (message := await receive(ws))["type"] != "output_event":
+        if message["type"] == "agent":
+            [output] = message["agent"]["outputs"]
+    return {"available": True, **output}
+
+
+def _result(env: Env, code: str) -> dict[str, Any]:
+    """A refusal of the event that waits for its answer."""
+    [ident] = [i for c in env.link._connections for i in c.fired]
+    error = {"code": code, "message": "no"}
+    return {"type": "output_event_result", "id": ident, "ok": False, "error": error}
+
+
 async def _code(task: asyncio.Task[Any]) -> str:
     with pytest.raises(StoreError) as err:
         await task
@@ -266,6 +282,19 @@ async def test_an_unavailable_event_output_keeps_its_last_event(env: Env) -> Non
     assert await _bell(env, agent) == {**first, "available": False}
     again = await env.outputs.make_unavailable(agent.id, "bell")
     assert again["changed"] == []
+    # HA shows no event of an entity that is unavailable. So the snapshot before the
+    # event already makes the entity available.
+    refused = _fire(env, agent)
+    assert await _before_event(ws) == {**first, "available": True}
+    await ws.send_json(_result(env, "not_ready"))
+    assert await _code(refused) == "not_ready"
+    # The event did not fire, so the entity is unavailable again, also in HA.
+    assert (await _bell(env, agent))["available"] is False
+    async with asyncio.timeout(5):
+        while True:
+            message = await receive_type(ws, "agent")
+            if message["agent"]["outputs"][0].get("available") is False:
+                break
     task = _fire(env, agent)
     await _answer(ws)
     await task

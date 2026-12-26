@@ -1306,7 +1306,199 @@ def test_the_command_takes_an_object_with_a_bound() -> None:
             parse_input({**message, "value": bad})
 
 
+async def test_a_password_has_no_first_value(env: Env) -> None:
+    """The spec is not secret: the management API shows it."""
+    agent = await env.machine_agent()
+    spec = {"name": "Code", "platform": "text", "initial": "first-secret"}
+    body = {**spec, "mode": "password"}
+    assert (await env.call(agent.id, "PUT", "/inputs/code", body))[0] == 400
+    # A text with a first value cannot become a password with it either.
+    assert (await env.call(agent.id, "PUT", "/inputs/code", spec))[0] == 201
+    assert (await env.call(agent.id, "PUT", "/inputs/code", body))[0] == 400
+
+
+@pytest.mark.parametrize("half", ["\ud800", "a\udfff"])
+async def test_half_a_character_in_an_event_or_a_tracker(env: Env, half: str) -> None:
+    agent = await env.machine_agent()
+    await _output(env, agent.id, "bell", **BELL)
+    await _output(env, agent.id, "van", name="Van", platform="device_tracker")
+    sent: list[Any] = []
+
+    async def send(_agent_id: str, event: dict[str, Any]) -> None:
+        sent.append(event)
+
+    _outputs(env).send_event = send
+    bad: list[tuple[str, str, Any]] = [
+        ("PUT", "/outputs/b", {**BELL, "event_types": [half]}),
+        ("POST", "/outputs/bell/value", {"value": half}),
+        ("POST", "/outputs/bell/value", {"value": "ring", "attributes": {"a": half}}),
+        ("POST", "/outputs/bell/value", {"value": "ring", "attributes": {half: 1}}),
+        (
+            "POST",
+            "/outputs/bell/value",
+            {"value": "ring", "attributes": {"a": [{half: 1}]}},
+        ),
+        ("POST", "/outputs/van/value", {"value": {"in_zones": [half]}}),
+        ("POST", "/outputs/van/value", {"value": {"in_zones": [f"zone.{half}"]}}),
+        ("POST", "/outputs/van/value", {"value": {half: 1}}),
+    ]
+    for method, path, body in bad:
+        status, answer = await env.call(agent.id, method, path, body)
+        assert (status, answer["error"]["code"]) == (400, "bad_request"), body
+    assert sent == []
+
+
 # -------------------------------------------------------- the option table
+
+ANY = {
+    "name": "It",
+    "icon": "mdi:cog",
+    "device": "box",
+    "enabled_default": False,
+    "visible_default": False,
+    "attribution": "Data of a test",
+}
+ANY_INPUT = {
+    **ANY,
+    "inbox": "people",
+    "assumed_state": True,
+    "entity_category": "config",
+}
+ANY_OUTPUT = {**ANY, "entity_category": "diagnostic"}
+ALL_FAN = {
+    "speed_count": 4,
+    "preset_modes": ["eco"],
+    "oscillate": True,
+    "direction": True,
+}
+ALL_CLIMATE = {
+    "hvac_modes": ["off", "heat_cool"],
+    "unit": "°F",
+    "target": "both",
+    "min_temp": 41,
+    "max_temp": 86,
+    "target_temp_step": 0.5,
+    "precision": 0.1,
+    "target_humidity": True,
+    "min_humidity": 20,
+    "max_humidity": 80,
+    "target_humidity_step": 5,
+    "preset_modes": ["eco"],
+    "fan_modes": ["low"],
+    "swing_modes": ["on"],
+    "swing_horizontal_modes": ["wide"],
+}
+ENERGY = {"unit": "Wh", "device_class": "energy", "state_class": "total"}
+# Together, the specs of one kind have each of its options.
+FULL_INPUTS: list[dict[str, Any]] = [
+    {"platform": "button", "device_class": "restart"},
+    {"platform": "select", "options": ["a", "b"], "initial": "b"},
+    {
+        "platform": "number",
+        "min": 1,
+        "max": 9,
+        "step": 0.5,
+        "unit": "°C",
+        "mode": "box",
+        "device_class": "temperature",
+        "initial": 2,
+    },
+    {
+        "platform": "text",
+        "min": 2,
+        "max": 4,
+        "mode": "text",
+        "pattern": "[a-z]+",
+        "initial": "abc",
+    },
+    {"platform": "text", "mode": "password"},
+    {"platform": "switch", "device_class": "outlet", "initial": True},
+    {"platform": "date", "initial": "2026-02-01"},
+    {"platform": "time", "initial": "07:30:00"},
+    {"platform": "datetime", "initial": "2026-02-01T07:30:00+00:00"},
+    {"platform": "climate", **ALL_CLIMATE},
+    {"platform": "fan", **ALL_FAN},
+    {"platform": "todo", "features": ["create", "move"]},
+]
+FULL_OUTPUTS: list[dict[str, Any]] = [
+    {
+        "platform": "sensor",
+        **ENERGY,
+        "suggested_display_precision": 1,
+        "suggested_unit": "kWh",
+    },
+    {"platform": "sensor", "options": ["a", "b"], "device_class": "enum"},
+    {"platform": "binary_sensor", "device_class": "door"},
+    {"platform": "fan", **ALL_FAN},
+    {"platform": "todo"},
+    {"platform": "event", "event_types": ["ring"], "device_class": "doorbell"},
+    {"platform": "image"},
+    {"platform": "device_tracker", "source_type": "bluetooth_le"},
+]
+FULL_DEVICE = {
+    "name": "Box",
+    "suggested_area": "Attic",
+    "model": "M",
+    "manufacturer": "Maker",
+    "model_id": "M-1",
+    "sw_version": "1.2",
+    "hw_version": "B",
+    "serial_number": "42",
+    "configuration_url": "https://example.com/box",
+}
+
+
+@pytest.mark.parametrize(
+    ("group", "spec"),
+    [
+        *(("inputs", {**ANY_INPUT, **s}) for s in FULL_INPUTS),
+        *(("outputs", {**ANY_OUTPUT, **s}) for s in FULL_OUTPUTS),
+    ],
+    ids=lambda v: v if isinstance(v, str) else v["platform"],
+)
+async def test_each_option_reaches_the_agent_and_the_link(
+    env: Env, group: str, spec: dict[str, Any]
+) -> None:
+    agent = await env.machine_agent()
+    status, _ = await env.call(agent.id, "PUT", "/outputs/devices/box", FULL_DEVICE)
+    assert status == 201
+    status, row = await env.call(agent.id, "PUT", f"/{group}/it", spec)
+    assert (status, {k: row.get(k) for k in spec}) == (201, spec)
+    _, listed = await env.call(agent.id, "GET", f"/{group}")
+    [row] = listed[group]
+    assert {k: row.get(k) for k in spec} == spec
+    assert env.machine.outputs is not None
+    if group == "inputs":
+        [sent] = await env.inputs.link_inputs(agent.id)
+    else:
+        [sent] = await env.machine.outputs.link_outputs(agent.id)
+    # The first value and the inbox are for the app only.
+    want = {k: v for k, v in spec.items() if k not in {"initial", "inbox"}}
+    assert {k: sent.get(k) for k in want} == want
+    [device] = await env.machine.outputs.link_devices(agent.id)
+    assert {k: device.get(k) for k in FULL_DEVICE} == FULL_DEVICE
+
+
+def test_the_specs_above_have_each_option() -> None:
+    inputs = {s: set(m.model_fields) for s, m in _input_models().items()}
+    outputs = {s: set(m.model_fields) for s, m in output_spec._MODELS.items()}
+    # One model has the options of both sensors.
+    outputs["binary_sensor"] = {*ANY_OUTPUT, "device_class", "platform", "key"}
+    for models, common, specs in (
+        (inputs, ANY_INPUT, FULL_INPUTS),
+        (outputs, ANY_OUTPUT, FULL_OUTPUTS),
+    ):
+        for platform, fields in models.items():
+            used = {"key", *common}
+            for spec in specs:
+                used |= set(spec) if spec["platform"] == platform else set()
+            assert used == fields, platform
+    assert {"key", *FULL_DEVICE} == set(output_spec.DeviceSpec.model_fields)
+
+
+def _input_models() -> dict[str, Any]:
+    models = get_args(get_args(input_spec.InputSpec.__value__)[0])
+    return {get_args(m.model_fields["platform"].annotation)[0]: m for m in models}
 
 
 def test_the_option_table_has_each_field_and_each_kind() -> None:
@@ -1314,11 +1506,10 @@ def test_the_option_table_has_each_field_and_each_kind() -> None:
     text = (Path(__file__).parents[3] / "docs" / "ha-entities.md").read_text()
     # The fields that are no option of HA.
     own = {"key", "platform", "inbox"}
-    inputs = get_args(get_args(input_spec.InputSpec.__value__)[0])
-    models = [*output_spec._MODELS.values(), *inputs]
+    inputs = _input_models()
+    models = [*output_spec._MODELS.values(), *inputs.values()]
     for model in [*models, output_spec.DeviceSpec]:
         for field in set(model.model_fields) - own:
             assert f"`{field}`" in text, (model.__name__, field)
-    kinds = {get_args(m.model_fields["platform"].annotation)[0] for m in inputs}
-    for platform in {*output_spec._MODELS, *kinds}:
+    for platform in {*output_spec._MODELS, *inputs}:
         assert f"`{platform}`" in text, platform

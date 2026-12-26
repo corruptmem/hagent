@@ -1163,7 +1163,7 @@ The input spec (`docs/ha-entities.md` lists each option):
 | `step` | `number` | Default 1. HA uses it. The app does not check a value against it. |
 | `unit`, `mode` | `number` | The unit, and the HA display mode: `auto` (default), `box` or `slider`. |
 | `mode`, `pattern` | `text` | `text` or `password`, and a pattern for the full text. `docs/link.md` gives its small grammar. |
-| `initial` | all but `button`, `climate`, `fan` and `todo` | The value before the first change. Default: no value, and HA shows `unknown`. |
+| `initial` | all but `button`, `climate`, `fan`, `todo` and a password | The value before the first change. Default: no value, and HA shows `unknown`. |
 
 - `<input>` has the fields of `docs/link.md`, "Managed inputs". It also has
   `inbox`, `initial`, `user_name`, `unique_id`, `created_at` and `updated_at`.
@@ -1236,6 +1236,12 @@ full list. Such items do not merge. The agent changes one item with the routes
 only: in the inbox item and in `GET /inputs`. The management API, the chat and the
 traces show `value: null` and `value_set`. The value is plain text in the database, in
 its backup and on the link.
+
+Home Assistant does not keep such a text secret. The mode hides only the characters in
+the text field. The state of the entity and its history in HA hold the text. When HA
+2026.10 refuses a text, for example one that is too long, its error message holds the
+text too. So do not use this input for a password that must stay secret from the users
+of HA.
 
 **Event outputs.** Each write fires one event in HA, also when the type is the same as
 before. The app waits for HA before it answers the agent. The answer is one of:

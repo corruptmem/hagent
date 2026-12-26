@@ -702,6 +702,8 @@ Integration to app, one time for each event:
 - The answer is not a command: the app sends no `response` to it.
 - The app sends a snapshot of the agent on the same connection just before the
   event, so the integration knows the entity.
+- That snapshot makes an unavailable event output available. When HA does not take the
+  event, one more snapshot makes it unavailable again.
 - The app sends the events of one agent one after the other, and waits for each
   answer. Two equal events are two events with two IDs.
 - The integration fires the event at most 3 s after it got the message, never later.
@@ -794,7 +796,8 @@ characters. The integration checks the text too, with a match of the full text.
 
 **The password**: the link and the database hold the value as plain text. The app
 gives it to the agent only. The management API sends `value: null` and
-`value_set`.
+`value_set`. HA hides only the characters in the text field: the state and the history
+in HA hold the text. An error message of HA 2026.10 about a refused text holds it too.
 
 ## Approval delivery
 
@@ -1037,6 +1040,7 @@ settings; the app does not send them to the integration. The option
 | `hello` | Once, after the upgrade. | See above. |
 | `agent` | An agent is created or changed, an invocation starts or ends, a managed output of the agent changes, the status of a machine agent gets a new value (a chat event alone sends nothing), or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
+| `output_event` | Revision 21. An agent wrote an event output. | See "Event outputs". |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |
 | `database` | Revision 13. The large state of the database size changed. | `database`: the database object (see "Database size"). |
@@ -1070,7 +1074,8 @@ The app can send the `result` message of an invocation before the
 
 Each command has `type` and an integer `id`. The integration chooses the
 `id`. The app runs the commands at the same time, so the responses can
-arrive in another order.
+arrive in another order. `output_event_result` is no command: it answers an
+`output_event`, its `id` is a text, and it gets no response (see "Event outputs").
 
 ### invoke
 
@@ -1194,6 +1199,10 @@ An app before TASK-255.4 answers differently when the router refuses the
 invocation at once: the data is the result, and the value stays stored. The
 integration raises an HA error for a result with the status `error` or
 `cancelled`.
+
+### output_image
+
+Revision 21. The integration asks for the bytes of an image output. See "Image outputs".
 
 ### radio_records
 

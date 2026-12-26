@@ -3069,8 +3069,8 @@ Each item of `inputs` in `GET api/agents/{id}/outputs` has these fields:
   button, `value` is `null` and `value_at` is the time of the last press. A
   `climate` and a `fan` have an object, and a `todo` has the list of its items.
 - `value_set`: only for a text with the `mode` `password`. `value` is then always
-  `null`, and `value_set` is `true` when the input has a text. No management route
-  and no event sends the text.
+  `null`, and `value_set` is `true` when the input has a text. A password has
+  no `initial`. No management route and no event sends the text.
 - `user_id` and `user_name`: the HA user of the last change, or `null` when no
   user is known or when the agent set the value.
 - `context_id`: the HA context ID of the last change, or `null`.

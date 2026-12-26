@@ -119,6 +119,8 @@ LAST_RESET_ROOM_BYTES = 60
 # The attributes that HA sets for one platform only.
 _PLATFORM_ATTRIBUTES: Mapping[str, frozenset[str]] = {
     "event": frozenset({"event_type", "event_types"}),
+    # An image takes no attributes now. HA gives a browser the image for this token.
+    "image": frozenset({"access_token"}),
     "device_tracker": frozenset(
         {
             "gps_accuracy",
@@ -439,6 +441,14 @@ class ImageSpec(OutputBase):
     """An image (``hagent_app.outputs.images``)."""
 
     platform: Literal["image"]
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        # ``PUT /outputs/devices/image`` makes the device ``image``.
+        if self.key == "devices":
+            msg = "an image output cannot have the key devices"
+            raise ValueError(msg)
+        return self
 
 
 type OutputSpec = (

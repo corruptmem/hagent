@@ -863,7 +863,7 @@ class OutputsComponent:
         context_id: str,
         attributes: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
-        def check(conn: sqlite3.Connection) -> dict[str, Any]:
+        def check(conn: sqlite3.Connection) -> tuple[dict[str, Any], bool]:
             at = self._clock()
             agent = check_agent(conn, agent_id)
             row = _own_row(conn, agent_id, key, "event")
@@ -880,7 +880,13 @@ class OutputsComponent:
             self._check_rate(agent_id, limit, 1, at)
             # A refused event counts too: it also makes work in HA.
             self._count(agent_id, 1, at)
-            return attrs
+            return attrs, bool(row.state)
+
+        def show(conn: sqlite3.Connection, available: bool) -> None:
+            with transaction(conn):
+                row = _own_row(conn, agent_id, key, "event")
+                put = store.set_available if available else store.set_unavailable
+                put(conn, row.id, now)
 
         def keep(conn: sqlite3.Connection) -> None:
             with transaction(conn):
@@ -904,20 +910,29 @@ class OutputsComponent:
 
         # One event at a time for each agent keeps the order.
         async with self._lock(agent_id):
-            attrs = await self._db().run(check)
+            attrs, hidden = await self._db().run(check)
             if self.send_event is None:
                 raise StoreError("ha_unavailable", "the link to HA is not ready")
             now = _now()
-            await self.send_event(
-                agent_id,
-                {
-                    "key": key,
-                    "event_type": value,
-                    "attributes": attrs,
-                    "context_id": context_id,
-                    "at": now,
-                },
-            )
+            event = {
+                "key": key,
+                "event_type": value,
+                "attributes": attrs,
+                "context_id": context_id,
+                "at": now,
+            }
+            if hidden:
+                # HA shows no event of an unavailable entity. So the snapshot before
+                # the event must make it available.
+                await self._db().run(lambda conn: show(conn, True))
+            try:
+                await self.send_event(agent_id, event)
+            except StoreError:
+                if hidden:
+                    with contextlib.suppress(StoreError):
+                        await self._db().run(lambda conn: show(conn, False))
+                    self._publish("value", agent_id, key)
+                raise
             # The event is in HA. An output that went away since then has no last
             # event.
             with contextlib.suppress(StoreError):

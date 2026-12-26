@@ -12,7 +12,11 @@ import aiohttp
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.outputs import images
-from hagent_app.outputs.spec import parse_spec
+from hagent_app.outputs.spec import (
+    OutputValueError,
+    check_platform_attributes,
+    parse_spec,
+)
 from hagent_app.tools.stores import StoreError
 from test_link import Env as LinkEnv
 from test_link import command, receive
@@ -174,6 +178,36 @@ async def test_other_routes_do_not_take_an_image(env: Env) -> None:
     # Another agent cannot reach the output.
     other = await env.machine_agent()
     assert (await _send(env, other, PNG))[0] == 404
+
+
+async def test_a_device_with_the_key_image_keeps_its_route(env: Env) -> None:
+    """``PUT /outputs/devices/image`` makes a device, as before the image outputs. So
+    no image output can have the key ``devices``."""
+    agent = await env.machine_agent()
+    device = {"name": "Camera"}
+    status, row = await env.call(agent.id, "PUT", "/outputs/devices/image", device)
+    assert (status, row["key"], row["name"]) == (201, "image", "Camera")
+    status, answer = await env.call(agent.id, "PUT", "/outputs/devices", PLOT)
+    assert (status, answer["error"]["code"]) == (400, "bad_request")
+    assert "devices" in answer["error"]["message"]
+    # Another platform can have the key, as before.
+    sensor = {"name": "S", "platform": "sensor"}
+    assert (await env.call(agent.id, "PUT", "/outputs/devices", sensor))[0] == 201
+
+
+async def test_no_write_gives_an_image_an_access_token(env: Env) -> None:
+    spec = parse_spec({**PLOT, "key": "plot"})
+    with pytest.raises(OutputValueError, match="access_token"):
+        check_platform_attributes(spec, {"access_token": "x"})
+    agent = await _agent(env)
+    await _send(env, agent, PNG)
+    token = {"access_token": "x"}
+    for path, body in (
+        ("/outputs/plot/value", {"value": None, "attributes": token}),
+        ("/outputs/values", {"values": {"plot": None}, "attributes": {"plot": token}}),
+    ):
+        assert (await env.call(agent.id, "POST", path, body))[0] == 400
+    assert (await _row(env, agent))["attributes"] == {}
 
 
 async def test_an_unavailable_image_keeps_its_value(env: Env) -> None:
