@@ -40,8 +40,10 @@ text of an attacker, and its secret lies on another computer.
   it too, so there is no second API.
 - **A message of a program is a normal invocation with its own source.** The agent sees the
   program and the person. The budget of the agent applies.
-- **A program reads the last commit, not the machine.** The machine can hold files that nobody
-  committed, for example keys.
+- **A program reads what the agent committed, not the machine.** The machine can hold files that
+  nobody committed, for example keys. The MCP tools read the last commit of `main` and hide the
+  secrets that the app knows. `git clone` gives the full history and hides nothing. The consent
+  page says so.
 - **A program changes files only through a proposal.** It pushes a branch to a separate
   repository of the app. The agent fetches the branch, reviews it, tests it and merges it.
 
