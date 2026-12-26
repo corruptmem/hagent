@@ -71,6 +71,8 @@ class HagentInputSwitch(HagentInputEntity, SwitchEntity):
     """A managed switch input. Each change becomes an inbox item of the
     agent."""
 
+    item_platform = "switch"
+
     @property
     def is_on(self) -> bool | None:
         """The value from the app, or ``None`` (unknown)."""

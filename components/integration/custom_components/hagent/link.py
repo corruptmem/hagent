@@ -24,8 +24,11 @@ from . import const
 from .const import (
     LINK_PATH,
     MAX_MESSAGE_BYTES,
+    PROTOCOL_REVISION,
     PROTOCOL_VERSION,
+    REVISION_HEADER,
 )
+from .values import decode_json
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,7 +84,10 @@ async def open_link(
     try:
         ws = await session.ws_connect(
             url,
-            headers={"Authorization": f"Bearer {secret}"},
+            headers={
+                "Authorization": f"Bearer {secret}",
+                REVISION_HEADER: str(PROTOCOL_REVISION),
+            },
             heartbeat=heartbeat,
             max_msg_size=MAX_MESSAGE_BYTES,
             timeout=aiohttp.ClientWSTimeout(ws_close=10),
@@ -97,7 +103,9 @@ async def open_link(
         raise LinkUnavailableError(msg) from err
     try:
         frame = await ws.receive(timeout=HELLO_TIMEOUT)
-        hello = json.loads(frame.data) if frame.type == aiohttp.WSMsgType.TEXT else None
+        hello = (
+            decode_json(frame.data) if frame.type == aiohttp.WSMsgType.TEXT else None
+        )
     except (TimeoutError, ValueError) as err:
         await ws.close()
         msg = "the app sent no hello"
@@ -207,7 +215,7 @@ class LinkClient:
 
     def _handle(self, text: str) -> None:
         try:
-            msg = json.loads(text)
+            msg = decode_json(text)
         except ValueError:
             _LOGGER.warning("hagent link: a message is not JSON")
             return

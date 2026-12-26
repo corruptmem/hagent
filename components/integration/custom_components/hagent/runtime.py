@@ -123,7 +123,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Context, HomeAssistant, callback
@@ -167,13 +167,19 @@ from .const import (
 )
 from .link import LinkClient
 from .radio import RadioTap, tap_settings
+from .values import text, web_url
 
 _LOGGER = logging.getLogger(__name__)
 
 type Agent = dict[str, Any]
 
+# The HA platforms of the managed outputs and inputs. ``fan`` and ``todo``
+# are in both lists: the unique ID tells an output from an input.
 OUTPUT_PLATFORMS = ("sensor", "binary_sensor")
 INPUT_PLATFORMS = ("button", "select", "number", "text", "switch")
+
+OUTPUT_PART = "output_"
+INPUT_PART = "input_"
 
 
 def output_unique_id(agent_id: str, key: str) -> str:
@@ -189,6 +195,31 @@ def device_identifier(agent_id: str, key: str) -> str:
     return f"{agent_id}{DEVICE_PART}{key}"
 
 
+def item_part(unique_id: str) -> str:
+    """The part of an entity unique ID after the agent ID. An agent ID has no
+    underscore, and a key can hold ``_output_`` or ``_input_``, so only the
+    start of this part tells an output from an input."""
+    return unique_id.partition("_")[2]
+
+
+def device_fields(item: Mapping[str, Any]) -> DeviceFields:
+    """The registry fields of a managed device, except its name.
+
+    The runtime and the entities give HA the same fields, so that they never
+    flip. A field that the agent does not set is ``None``, so that HA clears
+    the old text. An app before revision 21 sends only ``model``.
+    """
+    return {
+        "manufacturer": text(item.get("manufacturer")) or MANUFACTURER,
+        "model": text(item.get("model")) or DEVICE_MODEL,
+        "model_id": text(item.get("model_id")),
+        "sw_version": text(item.get("sw_version")),
+        "hw_version": text(item.get("hw_version")),
+        "serial_number": text(item.get("serial_number")),
+        "configuration_url": web_url(item.get("configuration_url")),
+    }
+
+
 def agent_of(ident: str) -> str:
     """The agent ID of an agent device or a managed device identifier. An
     agent ID is 32 hex characters, so it never holds ``_device_``."""
@@ -196,6 +227,18 @@ def agent_of(ident: str) -> str:
 
 
 type Item = Mapping[str, Any]
+
+
+class DeviceFields(TypedDict):
+    """The device registry fields that an agent can set."""
+
+    manufacturer: str
+    model: str
+    model_id: str | None
+    sw_version: str | None
+    hw_version: str | None
+    serial_number: str | None
+    configuration_url: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,7 +262,7 @@ def _by_key(items: Any) -> dict[str, Item]:
     """The mappings of ``items`` by their text key. The first item of a key
     wins."""
     found: dict[str, Item] = {}
-    for item in items or ():
+    for item in items if isinstance(items, list) else ():
         if isinstance(item, Mapping):
             key = item.get("key")
             if isinstance(key, str):
@@ -986,9 +1029,8 @@ class HagentRuntime:
                 config_entry_id=self.entry.entry_id,
                 identifiers=identifiers,
                 name=self.managed_device_name(agent, key),
-                manufacturer=MANUFACTURER,
-                model=str(item.get("model") or DEVICE_MODEL),
                 via_device_id=parent.id,
+                **device_fields(item),
             )
             area_id = self._area_id(item.get("suggested_area"))
             if not existed and device.area_id is None and area_id is not None:
@@ -1097,10 +1139,8 @@ class HagentRuntime:
         """
         agent_id = str(agent["id"])
         entities = er.async_get(self.hass)
-        for output in agent.get("outputs") or ():
-            if not isinstance(output, Mapping):
-                continue
-            unique_id = output_unique_id(agent_id, str(output.get("key")))
+        for output_key, output in self.index(agent).outputs.items():
+            unique_id = output_unique_id(agent_id, output_key)
             entity_id = entities.async_get_entity_id(
                 str(output.get("platform")), DOMAIN, unique_id
             )
@@ -1155,15 +1195,15 @@ class HagentRuntime:
         removes the entities of a removed device, so the move comes first."""
         agent_id = str(agent["id"])
         entities = er.async_get(self.hass)
-        devices = self.index(agent).devices
+        index = self.index(agent)
+        devices = index.devices
         items = [
-            (item, unique_id(agent_id, str(item.get("key"))))
-            for field, unique_id in (
-                ("outputs", output_unique_id),
-                ("inputs", input_unique_id),
+            (item, unique_id(agent_id, key))
+            for found, unique_id in (
+                (index.outputs, output_unique_id),
+                (index.inputs, input_unique_id),
             )
-            for item in agent.get(field) or ()
-            if isinstance(item, Mapping)
+            for key, item in found.items()
         ]
         for item, unique_id in items:
             entity_id = entities.async_get_entity_id(
@@ -1210,7 +1250,7 @@ class HagentRuntime:
             wanted |= ids
         entities = er.async_get(self.hass)
         for entry in er.async_entries_for_config_entry(entities, self.entry.entry_id):
-            if "_output_" not in (entry.unique_id or ""):
+            if not item_part(entry.unique_id or "").startswith(OUTPUT_PART):
                 continue
             if entry.domain not in OUTPUT_PLATFORMS:
                 continue
@@ -1250,7 +1290,9 @@ class HagentRuntime:
         entities = er.async_get(self.hass)
         for entry in er.async_entries_for_config_entry(entities, self.entry.entry_id):
             unique_id = entry.unique_id or ""
-            if "_input_" not in unique_id or entry.domain not in INPUT_PLATFORMS:
+            if not item_part(unique_id).startswith(INPUT_PART):
+                continue
+            if entry.domain not in INPUT_PLATFORMS:
                 continue
             if unique_id.startswith(tuple(kept)):
                 continue

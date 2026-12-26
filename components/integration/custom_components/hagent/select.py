@@ -7,6 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import HagentConfigEntry, HagentInputEntity, setup_input_platform
+from .values import texts
 
 
 async def async_setup_entry(
@@ -21,11 +22,12 @@ async def async_setup_entry(
 class HagentInputSelect(HagentInputEntity, SelectEntity):
     """A select. Each change becomes an inbox item of the agent."""
 
+    item_platform = "select"
+
     @property
     def options(self) -> list[str]:
         """The options of the input."""
-        options = (self.spec or {}).get("options")
-        return [str(o) for o in options] if isinstance(options, list) else []
+        return texts(self.option("options"))
 
     @property
     def current_option(self) -> str | None:
