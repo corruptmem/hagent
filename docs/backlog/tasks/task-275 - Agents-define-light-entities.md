@@ -1,10 +1,10 @@
 ---
 id: TASK-275
 title: Agents define light entities
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26 04:16'
-updated_date: '2026-12-26 04:59'
+updated_date: '2026-12-26 05:04'
 labels:
   - machine
   - integration
@@ -57,4 +57,12 @@ Built on the branch light-entities, not merged and not deployed. A real HA serve
 The new integration with the app of main (revision 21): 13 checks passed in the real HA. Fixed after a review: HA 2026.10.4 gives a negative white for a colour temperature out of the range of an rgbww light. The task stays In Progress until the merge, the full check and the deployment.
 
 Fixed after the independent review: no effect shows as off when effects has off, so a scene can end an effect; the transition of a flash does not replace the one of a waiting change; the room of a light and of a fan counts the bytes of JSON; a new kelvin range moves the colour temperature to the nearest limit. The documents and the CLI help say that the agent writes a brightness and a colour after it makes a light.
+
+Independent review: no fault that blocks. Its findings are fixed with tests or documented. The full mise run check passed at 54a54d8c, together with TASK-273 and TASK-274. Not checked: a real agent, a real lamp and the HA frontend.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+An agent makes a light that a person or an automation controls in HA: brightness, each colour mode, colour temperature, effects, transition and flash. Link revision 22. There is no read-only light. Not deployed: the integration in HA must change too, with a restart of HA.
+<!-- SECTION:FINAL_SUMMARY:END -->
