@@ -126,10 +126,11 @@ export function detailText(
     const high = degrees(v.target_temperature_high);
     facts = [
       words(v.hvac_action),
+      // An entity can have one target, a range, or both.
+      named("target", degrees(v.target_temperature)),
       named(
-        "target",
-        degrees(v.target_temperature) ??
-          (low !== null && high !== null ? `${low} to ${high}` : null),
+        "range",
+        low !== null && high !== null ? `${low} to ${high}` : null,
       ),
       named("now", degrees(v.current_temperature)),
       named("target humidity", percent(v.target_humidity)),

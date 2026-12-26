@@ -34,12 +34,13 @@ describe("the values of the entity kinds (TASK-272)", () => {
     vi.unstubAllEnvs();
   });
 
-  it("shows the same day in each time zone", () => {
+  it("shows the same day in each time zone", async () => {
     for (const zone of ["America/Los_Angeles", "UTC", "Pacific/Auckland"]) {
       vi.stubEnv("TZ", zone);
-      const local = new Date(2026, 11, 26);
-      expect(dayText("2026-12-26")).toBe(formatDate(local, "date"));
-      expect(dayText("2026-12-26")).toMatch(/26/);
+      // The formatter keeps the zone of its first use, as in one browser.
+      vi.resetModules();
+      const fresh = await import("./values");
+      expect(fresh.dayText("2026-12-26")).toMatch(/\b26\b/);
     }
     for (const bad of ["2026-02-31", "2026-13-01", "26 Dec", "", 5, null])
       expect(dayText(bad)).toBe("unknown");
@@ -90,7 +91,18 @@ describe("the values of the entity kinds (TASK-272)", () => {
         { target_temperature_low: 60, target_temperature_high: 70 },
         "°F",
       ),
-    ).toBe("Target 60 to 70 °F");
+    ).toBe("Range 60 to 70 °F");
+    expect(
+      detailText(
+        "climate",
+        {
+          target_temperature: 21,
+          target_temperature_low: 18,
+          target_temperature_high: 24,
+        },
+        "°C",
+      ),
+    ).toBe("Target 21 °C · range 18 to 24 °C");
     expect(
       detailText("climate", { target_temperature: null }, "°C"),
     ).toBeNull();
