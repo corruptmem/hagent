@@ -92,8 +92,8 @@ async def test_a_list_shows_its_items(world: World) -> None:
     state = world.state("input", "todo", "shop")
     assert state.state == STATE_UNKNOWN
     assert state.attributes["supported_features"] == 1
-    # An empty list has no open item.
-    await world.push(inputs=[LIST | {"value": []}])
+    # A new input starts with an empty list and no value time.
+    await world.push(inputs=[LIST | {"value": [], "value_at": None}])
     assert world.state("input", "todo", "shop").state == "0"
 
 

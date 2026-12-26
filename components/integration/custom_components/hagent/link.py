@@ -313,6 +313,21 @@ class LinkClient:
         finally:
             self._pending.pop(msg_id, None)
 
+    async def send(self, message: Message) -> None:
+        """Send one message that gets no response.
+
+        Raise ``LinkUnavailableError`` if the link is down.
+        """
+        ws = self._ws
+        if ws is None or ws.closed:
+            msg = "the hagent app is not connected"
+            raise LinkUnavailableError(msg)
+        try:
+            await ws.send_str(json.dumps(message))
+        except (ConnectionError, RuntimeError, aiohttp.ClientError) as err:
+            msg = f"cannot send to the hagent app: {err}"
+            raise LinkUnavailableError(msg) from err
+
     async def stop(self) -> None:
         """Close the connection and stop the reconnect loop."""
         self._stopped = True

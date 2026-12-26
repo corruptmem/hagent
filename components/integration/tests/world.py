@@ -8,8 +8,9 @@ test plugin supports 2026.11 yet. This module must not import ``conftest``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pytest
@@ -83,6 +84,19 @@ class World:
     async def settle(self, key: str, value: str) -> None:
         """Wait until the output sensor ``key`` shows ``value``."""
         raise NotImplementedError
+
+    async def until(self, ready: Callable[[], bool]) -> None:
+        """Wait until ``ready()`` is true."""
+        async with asyncio.timeout(5):
+            while not ready():  # noqa: ASYNC110 - ready() reads a plain list
+                await asyncio.sleep(0.01)
+
+    async def answers(self, count: int) -> list[Json]:
+        """Wait until the app has ``count`` one-way messages."""
+        await self.until(lambda: len(self.messages) >= count)
+        await self.hass.async_block_till_done()
+        assert len(self.messages) == count
+        return self.messages
 
     async def push(
         self,

@@ -8,8 +8,10 @@ from custom_components.hagent.runtime import HagentRuntime
 from homeassistant.core import HomeAssistant
 from tests.test_items_climate_fan import *  # noqa: F403
 from tests.test_items_dates import *  # noqa: F403
+from tests.test_items_event import *  # noqa: F403
 from tests.test_items_options import *  # noqa: F403
 from tests.test_items_todo import *  # noqa: F403
+from tests.test_items_tracker import *  # noqa: F403
 
 from .harness import DirectWorld, start
 from .test_devices import hass, runtime  # noqa: F401 - fixtures

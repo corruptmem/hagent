@@ -108,6 +108,10 @@ sends. It keeps HA in step with the app:
   runtime starts, changes or stops the tap with them. A ``hello`` without
   the field stops it, and so does a link drop: the app sends the settings
   again after each connect.
+- More kinds (link revision 21, TASK-272): more platforms and options of the
+  outputs and inputs. An item with a new platform under an old key is a new
+  item: the runtime removes the old entity. The message ``output_event`` fires
+  the entity of an event output (``events.py``). A snapshot never fires.
 - State writes (TASK-179): a dispatcher signal is an HA event inside one
   process that the runtime sends to its entities. The signal
   ``signal_agents`` tells the platforms to add the entities of new agents,
@@ -165,6 +169,7 @@ from .const import (
     signal_agents,
     signal_connection,
 )
+from .events import EventInbox
 from .link import LinkClient
 from .radio import RadioTap, tap_settings
 from .values import text, web_url
@@ -175,7 +180,14 @@ type Agent = dict[str, Any]
 
 # The HA platforms of the managed outputs and inputs. ``fan`` and ``todo``
 # are in both lists: the unique ID tells an output from an input.
-OUTPUT_PLATFORMS = ("sensor", "binary_sensor", "fan", "todo")
+OUTPUT_PLATFORMS = (
+    "sensor",
+    "binary_sensor",
+    "fan",
+    "todo",
+    "event",
+    "device_tracker",
+)
 INPUT_PLATFORMS = (
     "button",
     "select",
@@ -510,6 +522,7 @@ class HagentRuntime:
         # The index of the last snapshot of each agent, with that snapshot.
         # The cache holds the snapshot, so its identity stays unique.
         self._indexes: dict[str, tuple[Mapping[str, Any], AgentIndex]] = {}
+        self.events = EventInbox(self)
 
     # ------------------------------------------------------------ state
 
@@ -541,6 +554,16 @@ class HagentRuntime:
         self._indexes[key] = (agent, index)
         return index
 
+    def event_output(self, agent_id: Any, key: Any) -> str | None:
+        """The unique ID of an event output that the snapshot of the agent
+        lists, or ``None``."""
+        if not isinstance(agent_id, str) or not isinstance(key, str):
+            return None
+        found = self.index(self.agents.get(agent_id, {})).outputs.get(key)
+        if found is None or found.get("platform") != "event":
+            return None
+        return output_unique_id(agent_id, key)
+
     @callback
     def _signal_agent(self, agent_id: str) -> None:
         """Tell the entities of one agent that its snapshot changed."""
@@ -555,6 +578,8 @@ class HagentRuntime:
         """The link opened or closed."""
         if not connected and self.radio is not None:
             self.radio.apply(None)
+        if not connected:
+            self.events.drop()
         async_dispatcher_send(
             self.hass, signal_connection(self.entry.entry_id), connected
         )
@@ -615,7 +640,7 @@ class HagentRuntime:
 
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
-        """Handle an ``agent``, ``agent_removed``, ``result``,
+        """Handle an ``agent``, ``agent_removed``, ``output_event``, ``result``,
         ``approval_delivery``, ``credit``, ``database``,
         ``installation_budgets`` or ``radio`` message."""
         kind = msg.get("type")
@@ -647,6 +672,8 @@ class HagentRuntime:
             self._sync_installation_issue()
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
             self._signal_agent(agent_id)
+        elif kind == "output_event":
+            self.events.receive(msg)
         elif kind == "result" and not msg.get("delivered"):
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
         elif kind == ISSUE_APPROVAL_DELIVERY and isinstance(msg.get("problems"), list):
