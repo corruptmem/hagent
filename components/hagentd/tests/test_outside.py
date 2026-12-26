@@ -277,8 +277,10 @@ async def test_a_person_gives_a_program_access(out: Outside) -> None:
     assert "<script" not in text
     policy = page.headers["Content-Security-Policy"]
     assert "frame-ancestors 'none'" in policy
-    assert "form-action 'self' http://localhost:4711;" in policy
-    # Two agents: the person must select one.
+    # A browser applies form-action also to a redirect of the program.
+    assert "form-action" not in policy
+    assert CLIENT in text
+    assert "localhost:4711" in text
     assert not re.search(rf'value="{AGENT}" checked', text)
     answer = _query(await out.decide(browser, text))
     assert (answer["state"], answer["iss"]) == ("s1", UI)
@@ -343,6 +345,56 @@ async def test_a_fault_of_the_request_goes_back(
     assert (answer["error"], answer["state"], answer["iss"]) == (code, "s1", UI)
 
 
+async def test_the_page_never_selects_an_agent(out: Outside) -> None:
+    """A double click on another page must not give access."""
+    out.agents[:] = [(AGENT, "Only one")]
+    text = await (await out.ask(await out.env.signed_in())).text()
+    assert f'value="{AGENT}">' in text
+
+
+async def test_a_second_try_keeps_the_choice_of_the_person(out: Outside) -> None:
+    browser = await out.env.signed_in()
+    page = await (await out.ask(browser)).text()
+    again = await out.decide(browser, page, agent=[], permission=["message"])
+    text = await again.text()
+    assert 'value="message" checked' in text
+    assert 'value="read" checked' not in text
+    again = await out.decide(browser, page, permission=[])
+    text = await again.text()
+    assert f'value="{AGENT}" checked' in text
+    assert 'value="message" checked' not in text
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "same-site"},
+        {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"},
+    ],
+)
+async def test_a_script_or_a_frame_opens_no_request(
+    out: Outside, headers: dict[str, str]
+) -> None:
+    browser = await out.env.signed_in()
+    for path in ("/oauth/authorize?client_id=x", "/oauth/device?user_code=x"):
+        answer = await browser.send("GET", path, {**ORIGIN, **headers})
+        assert answer.status == 400
+        assert "Open this page in a tab" in await answer.text()
+    assert not out.fetcher.urls
+    assert not out.part.oauth._asks
+
+
+async def test_an_error_leads_to_no_foreign_page_by_itself(out: Outside) -> None:
+    answer = await out.ask(
+        await out.env.signed_in(),
+        redirect_uri="https://vendor.example/back",
+        response_type="token",
+    )
+    assert answer.status == 400
+    assert "Location" not in answer.headers
+    assert 'href="https://vendor.example/back?error=' in await answer.text()
+
+
 async def test_the_form_cannot_widen_the_request(out: Outside) -> None:
     """Another person, another page, an agent that does not exist, and no choice."""
     browser = await out.env.signed_in()
@@ -396,6 +448,51 @@ async def test_a_stolen_code_ends_the_access(out: Outside) -> None:
     _, tokens = await out.exchange(code)
     assert (await out.exchange(code))[0] == 400
     assert (await out.mcp(tokens["access_token"])).status == 401
+
+
+async def test_two_uses_of_a_code_at_one_time_end_the_access(out: Outside) -> None:
+    code = await out.code(await out.env.signed_in())
+    connect = out.accesses.connect
+    gate = asyncio.Event()
+
+    async def slow(*args: Any, **more: Any) -> Any:
+        await gate.wait()
+        return await connect(*args, **more)
+
+    out.accesses.connect = slow  # type: ignore[method-assign]
+    first = asyncio.create_task(out.exchange(code))
+    while not next(iter(out.part.oauth._codes.values())).used:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    assert (await out.exchange(code))[0] == 400
+    gate.set()
+    assert (await first)[0] == 400
+    assert len(out.accesses) == 0
+
+
+async def test_one_access_cannot_make_tokens_without_end(
+    out: Outside, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(access_rows, "MAX_PAIRS", 2)
+    tokens = await out.connected()
+    value = tokens["refresh_token"]
+    assert (await out.refresh(value))[0] == 200
+    assert (await out.refresh(value))[0] == 200
+    status, answer = await out.refresh(value)
+    assert (status, answer["error"]) == (429, "slow_down")
+    assert (await out.mcp(tokens["access_token"])).status == 200
+
+
+@pytest.mark.parametrize("charset", ["nope", "hex", "utf-8"])
+async def test_a_form_that_is_no_text(out: Outside, charset: str) -> None:
+    headers = {"Content-Type": f"application/x-www-form-urlencoded; charset={charset}"}
+    for path in ("/oauth/token", "/oauth/revoke", "/oauth/device_authorization"):
+        answer = await out.env.browser().send("POST", path, headers, data=b"\xff=%ff")
+        assert answer.status in {200, 400}
+    browser = await out.env.signed_in()
+    answer = await browser.send(
+        "POST", "/api/oauth/consent", {**ORIGIN, **headers}, data=b"\xff=%ff"
+    )
+    assert answer.status == 400
 
 
 async def test_an_old_code_ends(out: Outside, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -536,6 +633,18 @@ async def test_a_computer_with_no_browser_uses_a_short_code(out: Outside) -> Non
     assert used.status == 400
 
 
+async def test_many_callers_drop_no_open_short_code(
+    out: Outside, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "MAX_DEVICES", 1)
+    _, device = await _device(out)
+    status, answer = await _device(out)
+    assert (status, answer["error"]) == (400, "temporarily_unavailable")
+    browser = await out.env.signed_in()
+    page = await browser.send("GET", f"/oauth/device?user_code={device['user_code']}")
+    assert page.status == 200
+
+
 async def test_a_refused_or_old_short_code_gives_nothing(out: Outside) -> None:
     assert (await _device(out, client_id=CLIENT))[1]["error"] == "unauthorized_client"
     browser = await out.env.signed_in()
@@ -651,6 +760,38 @@ async def test_a_removed_user_loses_each_program(out: Outside) -> None:
     assert (await out.mcp(secret)).status == 401
     assert (await out.mcp(tokens["access_token"])).status == 401
     assert (await out.refresh(tokens["refresh_token"]))[0] == 400
+
+
+async def test_a_failed_write_brings_no_access_back(
+    out: Outside, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    accesses, db = out.accesses, out.accesses._db
+    parts: dict[str, Any] = {"agents": [AGENT], "permissions": ["message", "read"]}
+    who = Person("u", "U")
+    gone, gone_value = await accesses.make_token(who, "x", **parts, expires_at=None)
+    less, less_value = await accesses.make_token(who, "y", **parts, expires_at=None)
+
+    class Full:
+        async def run(self, _work: Any) -> Any:
+            msg = "disk full"
+            raise OSError(msg)
+
+    accesses._db = Full()  # type: ignore[assignment]
+    with pytest.raises(OSError, match="disk full"):
+        await accesses.end([gone.id])
+    with pytest.raises(OSError, match="disk full"):
+        await accesses.change(less.id, [AGENT], ["message"])
+    assert accesses.find(gone_value, UI) is None
+    accesses._db = db
+    # A second press of the button works too.
+    assert await accesses.end([gone.id]) == 1
+    await accesses.sweep()
+    again = Accesses(db)
+    await again.load()
+    assert again.find(gone_value, UI) is None
+    found = again.find(less_value, UI)
+    assert found is not None
+    assert found.permissions == {"message"}
 
 
 async def test_no_file_and_no_log_holds_a_secret(
