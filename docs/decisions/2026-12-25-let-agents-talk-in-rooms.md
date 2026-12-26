@@ -97,6 +97,8 @@ ports. The app carries and records all three.
 
 ## More Information
 
+- ADR 2026-12-26 ["Let agents hear each room message"](2026-12-26-let-agents-hear-each-room-message.md)
+  replaces the rule "Only a mention wakes an agent".
 - Extends ADR 2026-11-24
   ["Let peer agents send asynchronous messages"](2026-11-24-let-peer-agents-send-asynchronous-messages.md).
   Its links, costs and limits stay.

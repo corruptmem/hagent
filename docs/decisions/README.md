@@ -47,3 +47,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Start machine agents from published images](2026-12-25-start-machine-agents-from-published-images.md) (2026-12-25)
 - [Let agents define each useful kind of HA entity](2026-12-26-let-agents-define-each-useful-kind-of-ha-entity.md) (2026-12-26)
 - [Let outside programs reach agents](2026-12-26-let-outside-programs-reach-agents.md) (2026-12-26)
+- [Let agents hear each room message](2026-12-26-let-agents-hear-each-room-message.md) (2026-12-26)
