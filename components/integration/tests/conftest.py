@@ -22,6 +22,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from .world import World
+
 FIXTURE = Path(__file__).resolve().parents[3] / "docs" / "link-messages.json"
 SECRET = "test-secret-0123456789abcdefghijklmnopqrstuvwxyz"
 # The limit of a wait for an event that comes at once. It is long, because a
@@ -63,7 +65,10 @@ COMMAND_FIELDS = {
         "context_id",
     },
     "radio_records": {"type", "id", "source", "scanners"},
+    "output_image": {"type", "id", "agent_id", "key", "sha256"},
 }
+# The messages of the integration that get no response.
+ONE_WAY_FIELDS = {"output_event_result": {"type", "id", "ok", "error"}}
 
 
 def messages() -> dict[str, Any]:
@@ -90,6 +95,10 @@ class FakeApp:
         self.bad_commands: list[dict[str, Any]] = []
         self.handlers: dict[str, Handler] = {}
         self.sockets: list[web.WebSocketResponse] = []
+        # The one-way messages of the integration.
+        self.one_way: list[dict[str, Any]] = []
+        # The headers of the last upgrade request.
+        self.headers: dict[str, str] = {}
         self.refused = 0
         self.connects = 0
         self._runner: web.AppRunner | None = None
@@ -134,6 +143,7 @@ class FakeApp:
         if request.headers.get("Authorization") != f"Bearer {self.secret}":
             self.refused += 1
             return web.json_response({"error": {"code": "unauthorized"}}, status=401)
+        self.headers = dict(request.headers)
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         self.connects += 1
@@ -153,6 +163,11 @@ class FakeApp:
                 if msg.type != WSMsgType.TEXT:
                     continue
                 command = json.loads(msg.data)
+                if command.get("type") in ONE_WAY_FIELDS:
+                    self.one_way.append(command)
+                    if not set(command) <= ONE_WAY_FIELDS[command["type"]]:
+                        self.bad_commands.append(command)
+                    continue
                 self.commands.append(command)
                 allowed = COMMAND_FIELDS.get(command.get("type"), set())
                 if not set(command) <= allowed:
@@ -233,3 +248,46 @@ async def wait_for(
         while not check():
             await asyncio.sleep(0.01)
             await hass.async_block_till_done()
+
+
+class LinkWorld(World):
+    """The world with a real link to the fake app."""
+
+    def __init__(self, hass: HomeAssistant, app: FakeApp) -> None:
+        super().__init__(hass)
+        self.app = app
+
+    async def deliver(self, message: dict[str, Any]) -> None:
+        await self.app.push(message)
+
+    async def settle(self, key: str, value: str) -> None:
+        def shown() -> bool:
+            entity_id = self.entity_id("output", "sensor", key)
+            state = None if entity_id is None else self.hass.states.get(entity_id)
+            return state is not None and state.state == value
+
+        await wait_for(self.hass, shown)
+        await self.hass.async_block_till_done()
+
+
+@pytest.fixture
+async def world(hass: HomeAssistant, fake_app: FakeApp) -> LinkWorld:
+    """HA with the integration and a link of revision 21 to the fake app."""
+    found = LinkWorld(hass, fake_app)
+
+    async def answer(command: dict[str, Any]) -> dict[str, Any]:
+        found.commands.append(command)
+        if found.error is not None:
+            code, message = found.error
+            error = {"code": code, "message": message}
+            return {"type": "response", "success": False, "error": error}
+        return {"type": "response", "success": True, "data": found.reply}
+
+    fake_app.revision = 21
+    fake_app.agents = [agent(outputs=[], inputs=[], devices=[])]
+    for kind in ("input", "output_image"):
+        fake_app.handlers[kind] = answer
+    fake_app.one_way = found.messages
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: fake_app.connects == 1)
+    return found
