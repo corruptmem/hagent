@@ -485,6 +485,7 @@ describe("settings sidebar", () => {
       ["Appearance", "/settings/general/appearance"],
       ["Providers", "/settings/general/providers"],
       ["GitHub", "/settings/general/github"],
+      ["Connected programs", "/settings/general/programs"],
       ["Pricing", "/settings/general/pricing"],
       ["Notifications", "/settings/general/notifications"],
       ["System", "/settings/general/system"],

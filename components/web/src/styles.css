@@ -4699,6 +4699,58 @@ button.ghost.machine-step-trace:hover {
   gap: 4px;
 }
 
+/* The message of a connected program (TASK-274). It is on the side of the agent,
+ * with a line on its left: no bubble of a person and no text of the agent. */
+.machine-program {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 86%;
+}
+
+.machine-program-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  max-width: 100%;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
+}
+
+.machine-program-head .icon {
+  flex: none;
+}
+
+.machine-program-name,
+.machine-program-by {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-program-name {
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.machine-program-name + .machine-program-by::before {
+  content: " ";
+}
+
+.machine-program-text {
+  max-width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--hg-color-border);
+  border-left: 3px solid var(--hg-color-border-control);
+  border-radius: 4px 14px 14px 4px;
+  overflow-wrap: anywhere;
+}
+
+.machine-program .machine-chips {
+  justify-content: flex-start;
+}
+
 /* The time and the cost. They lie in the gap below the row, so a hidden
  * line leaves no empty space. */
 .machine-meta {
@@ -9073,4 +9125,142 @@ button.ghost.room-members {
   button.ghost.room-members {
     min-height: 44px;
   }
+}
+
+/* ------------------------------------- Connected programs (TASK-274) */
+
+.setting-card-aside button {
+  color: var(--hg-color-text);
+}
+
+.program-list {
+  padding: 0;
+  list-style: none;
+}
+
+.program-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--hg-space-3);
+  padding: var(--hg-space-4) 0;
+}
+
+.program-list > li:first-child {
+  padding-top: 0;
+}
+
+.program-list > li:last-child {
+  padding-bottom: 0;
+}
+
+.program-list > li + li {
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.program-main {
+  display: flex;
+  flex: 1 1 300px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.program-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--hg-space-2);
+}
+
+.program-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px var(--hg-space-3);
+  margin: 0;
+  font-size: var(--hg-font-size-s);
+}
+
+.program-facts dt {
+  color: var(--hg-color-text-muted);
+}
+
+.program-facts dd {
+  margin: 0;
+}
+
+.program-facts ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--hg-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.program-facts li {
+  min-width: 0;
+}
+
+.program-said:empty {
+  display: none;
+}
+
+.program-said:focus {
+  outline: none;
+}
+
+.copy-text {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.copy-text code {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-code);
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.copy-text button {
+  flex: none;
+}
+
+.copy-said {
+  margin: 6px 0 0;
+}
+
+.copy-said:empty {
+  display: none;
+}
+
+.program-rights {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-4);
+}
+
+.program-rights fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.program-rights .field {
+  margin: 0;
+}
+
+.program-rights label small {
+  display: block;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
 }

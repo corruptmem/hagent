@@ -33,7 +33,14 @@ const ROWS: [number, NewestMessage | null][] = [
       at: ago(40 * MINUTE),
     },
   ],
-  [0, { role: "agent", text: "Nothing to do.", at: ago(6 * DAY) }],
+  [
+    0,
+    {
+      role: "program",
+      text: "The branch with the new valve table is ready.",
+      at: ago(6 * DAY),
+    },
+  ],
 ];
 
 export const chatSummaries = (): ChatSummary[] =>

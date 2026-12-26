@@ -23,11 +23,14 @@ import {
   machineChatKeys,
   type InboxCount,
   type MachineInboxItem,
+  type ProgramSender,
 } from "../../../api/machineChat";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
+import { PROGRAM_TEXT } from "../../../help";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
 import { ago, chatTime } from "../../../screens/inspect/format";
+import { ProgramName } from "../ProgramName";
 import { useRowFocus } from "../rowFocus";
 import type { PanelProps } from "./registry";
 
@@ -51,7 +54,14 @@ const KIND: Record<string, string> = {
 };
 
 const kindOf = (item: MachineInboxItem) =>
-  item.cause === "schedule" ? "Schedule" : (KIND[item.kind] ?? item.kind);
+  item.cause === "schedule"
+    ? "Schedule"
+    : isProgram(item)
+      ? PROGRAM_TEXT.kind
+      : (KIND[item.kind] ?? item.kind);
+
+/** A connected program sent the item (TASK-274). */
+const isProgram = (item: MachineInboxItem) => item.cause === "outside";
 
 /** Who sent the item. */
 function senderOf(item: MachineInboxItem): string {
@@ -85,12 +95,16 @@ function RoomLink({ item }: { item: MachineInboxItem }) {
   );
 }
 
+/** The line of the app before the text of a program. It tells the agent who sent
+ * the text; the panel shows the sender itself. A name has no line end, so the
+ * first empty line ends the line of the app. */
+const NOTE = /^\[This message comes from the program .*\]\n\n/;
+
 function textOf(item: MachineInboxItem): string {
   const { text } = item.data;
-  return nameText(
-    typeof text === "string" && text ? text : item.cause_text,
-    MAX_TEXT,
-  );
+  if (typeof text !== "string" || !text)
+    return nameText(item.cause_text, MAX_TEXT);
+  return nameText(isProgram(item) ? text.replace(NOTE, "") : text, MAX_TEXT);
 }
 
 const inboxOf = (item: { inbox?: string }) => item.inbox ?? "default";
@@ -213,7 +227,15 @@ export default function InboxPanel({ agentId }: PanelProps) {
                 <span className="machine-kind" data-kind={item.kind}>
                   {kindOf(item)}
                 </span>
-                <span className="meta">{nameText(senderOf(item), 80)}</span>
+                <span className="meta">
+                  {isProgram(item) ? (
+                    <ProgramName
+                      of={item.data.outside as ProgramSender | undefined}
+                    />
+                  ) : (
+                    nameText(senderOf(item), 80)
+                  )}
+                </span>
                 <RoomLink item={item} />
                 <span className="meta">
                   {`· ${ago(item.created_at)}${
