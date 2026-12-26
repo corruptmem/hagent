@@ -127,13 +127,14 @@ class TooFastError(Exception):
     """An access got ``MAX_PAIRS`` pairs of tokens in ``PAIR_SECONDS``."""
 
 
-async def _nothing(_ended: Collection[str]) -> None:
+async def _nothing() -> None:
     pass
 
 
 class Accesses:
     """The connected programs of the installation. ``changed`` runs after each
-    change that the UI shows. ``on_end`` gets the IDs of ended accesses."""
+    change that the UI shows. ``on_less`` runs after an access ended or
+    changed, and with each ``sweep``."""
 
     def __init__(
         self,
@@ -152,7 +153,7 @@ class Accesses:
         self._ending: set[str] = set()
         self._unsaved: set[str] = set()
         self._pairs: dict[str, deque[float]] = {}
-        self.on_end: Callable[[Collection[str]], Awaitable[None]] = _nothing
+        self.on_less: Callable[[], Awaitable[None]] = _nothing
         # One use of a refresh token at a time.
         self._lock = asyncio.Lock()
 
@@ -387,6 +388,7 @@ class Accesses:
         self._unsaved.add(access_id)
         await self._save_changes()
         self._changed()
+        await self.on_less()
         return access
 
     async def _save_changes(self) -> None:
@@ -435,7 +437,7 @@ class Accesses:
         await self._db.run(delete)
         self._ending -= ended
         self._changed()
-        await self.on_end(ended)
+        await self.on_less()
         return len(ended)
 
     async def end_secret(self, value: str) -> bool:
@@ -494,6 +496,7 @@ class Accesses:
                 )
             )
         await self.store_used(USED_SECONDS)
+        await self.on_less()
 
     async def store_used(self, older: float = 0.0) -> None:
         """Write each ``used_at`` that is more than ``older`` seconds newer

@@ -303,7 +303,7 @@ async def out(env: Env, tmp_path: Path) -> AsyncIterator[Git]:
         secrets=lambda: ["sk-secret-of-the-app"],
         proposals=proposals.of_program,
     )
-    accesses.on_end = service.drop_waiting
+    accesses.on_less = service.drop_waiting
     app = web.Application(middlewares=[_error_middleware])
     app.add_routes(GitEndpoint(lambda: accesses, lambda _r: ORIGIN, proposals).routes())
     app.add_routes(
@@ -359,7 +359,7 @@ async def test_a_proposal_goes_from_the_program_to_main(out: Git) -> None:
     (message,) = await out.messages(agent, 1)
     assert message["outside"]["program"] == "Coder"
     assert 'connected by "Kim"' in message["text"]
-    assert f"hagent-cli proposal bundle {row.id}" in message["text"]
+    assert f"/hagent/bin/hagent-cli proposal bundle {row.id}" in message["text"]
     # No command holds a text of the program.
     commands = [x for x in message["text"].splitlines() if x.startswith("  ")]
     assert len(commands) == 5
@@ -1106,9 +1106,9 @@ async def test_a_full_inbox_gets_the_message_later(
     calls: list[str] = []
     deliver = out.service.deliver
 
-    async def counted(*args: Any) -> str:
-        calls.append(args[-1])
-        return await deliver(*args)
+    async def counted(*args: Any, **more: Any) -> str:
+        calls.append(more["invocation_id"])
+        return await deliver(*args, **more)
 
     monkeypatch.setattr(out.service, "deliver", counted)
     await out.env.db("UPDATE agents SET enabled = 0 WHERE id = ?", agent.id)

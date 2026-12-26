@@ -219,6 +219,8 @@ class _Job:
     task: asyncio.Task[None] | None = None
     # "cancelled" (restart mode or ``cancel``) or "app_stopped".
     cancel_reason: str | None = None
+    # The task ran its first step.
+    begun: bool = False
     agent: Agent | None = None
     # The live guard of the parent invocation that waits for this sub-agent
     # invocation (task-51.5), or None. Never a context variable: the job
@@ -857,12 +859,15 @@ class RouterComponent:
             lane.waiting.remove(job)
             # The job records "cancelled" in its own task.
             self._start(lane, job)
-        elif job.task is not None:
+        elif job.task is not None and job.begun:
             job.task.cancel()
+        # A task that did not begin reads ``cancel_reason`` first. A cancel of it
+        # would skip ``_run``, and nothing would record the end.
 
     # ------------------------------------------------------------ one run
 
     async def _run(self, job: _Job) -> None:
+        job.begun = True
         # Each task has its own context, so the value stays in this run and
         # in the tasks that it starts (for example the summary update).
         current_invocation.set(job.id)

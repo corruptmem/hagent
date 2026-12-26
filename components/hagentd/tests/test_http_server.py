@@ -233,6 +233,7 @@ async def test_default_components_serve_the_api(
         "inspect",
         "chat",
         # TASK-254.2: the radio store starts before the link and stops after it.
+        "outside",
         "radio",
         "link",
         "ha_catalog",

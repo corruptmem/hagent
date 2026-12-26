@@ -370,6 +370,7 @@ async def test_a_second_try_keeps_the_choice_of_the_person(out: Outside) -> None
     [
         {"Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "same-site"},
         {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"},
+        {"Sec-Fetch-Mode": "navigate", "Sec-Purpose": "prefetch"},
     ],
 )
 async def test_a_script_or_a_frame_opens_no_request(
@@ -382,6 +383,17 @@ async def test_a_script_or_a_frame_opens_no_request(
         assert "Open this page in a tab" in await answer.text()
     assert not out.fetcher.urls
     assert not out.part.oauth._asks
+
+
+async def test_the_open_requests_have_a_limit_for_each_person(
+    out: Outside, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "MAX_ASKS", 4)
+    browser = await out.env.signed_in()
+    pages = [await (await out.ask(browser)).text() for _ in range(5)]
+    assert len(out.part.oauth._asks) == 4
+    assert (await out.decide(browser, pages[0])).status == 400
+    assert (await out.decide(browser, pages[1])).status == 303
 
 
 async def test_an_error_leads_to_no_foreign_page_by_itself(out: Outside) -> None:

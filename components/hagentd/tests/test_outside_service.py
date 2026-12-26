@@ -131,7 +131,7 @@ async def out(env: Env) -> AsyncIterator[Outside]:
         secrets=lambda: [SECRET, "short"],
     )
     endpoint = McpEndpoint(lambda: (accesses, service), lambda _r: ORIGIN, "1")
-    accesses.on_end = service.drop_waiting
+    accesses.on_less = service.drop_waiting
     app = web.Application(middlewares=[_error_middleware])
     app.add_routes(endpoint.routes())
     api: TestClient[Any, Any] = TestClient(TestServer(app))
@@ -343,6 +343,44 @@ async def test_the_end_of_an_access_takes_waiting_messages_back(out: Outside) ->
         await asyncio.sleep(0.02)
     assert await left() == ["read", "from another"]
     assert held["data"]["text"].endswith("read")
+
+
+async def test_an_end_during_a_send_takes_the_message_back(out: Outside) -> None:
+    agent = await out.env.machine_agent(name="Garden")
+    program = await out.program(agent)
+    submit = out.service._submit
+
+    async def slow(*args: Any, **more: Any) -> Any:
+        await out.accesses.end([program.access.id])
+        return await submit(*args, **more)
+
+    out.service._submit = slow
+    answer = await program.tool("send_message", agent="Garden", text="x")
+    assert answer.startswith("access_ended")
+    assert await out.env.read(agent.id) == []
+    rows = await out.env.db("SELECT status FROM invocations WHERE source = 'outside'")
+    for _ in range(100):
+        if [r[0] for r in rows] == ["cancelled"]:
+            break
+        await asyncio.sleep(0.02)
+        rows = await out.env.db(
+            "SELECT status FROM invocations WHERE source = 'outside'"
+        )
+    assert [r[0] for r in rows] == ["cancelled"]
+
+
+async def test_less_access_takes_waiting_messages_back(out: Outside) -> None:
+    one = await out.env.machine_agent(name="One")
+    two = await out.env.machine_agent(name="Two")
+    program = await out.program(one, two)
+    for name in ("One", "Two"):
+        await program.tool("send_message", agent=name, text="x")
+    await out.accesses.change(program.access.id, [two.id], PERMISSIONS)
+    assert await out.env.read(one.id) == []
+    assert len(await out.env.read(two.id)) == 1
+    await program.tool("send_message", agent="Two", text="y")
+    await out.accesses.change(program.access.id, [two.id], ["read"])
+    assert await out.env.read(two.id) == []
 
 
 async def test_an_agent_that_is_off_gets_no_message(out: Outside) -> None:

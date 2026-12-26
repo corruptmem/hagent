@@ -369,7 +369,10 @@ decision. It holds the person, the agents and the permissions:
 - An access of OAuth ends after 30 days without use, and 180 days after the
   consent. Each person of the UI can end any access at once. When HA removes or turns
   off the user, the app ends each access of this user. A sign-out ends none.
-  The app takes back each message of an ended access that no agent read yet.
+  The app takes back each message that no agent read yet and that the access does
+  not allow any more. A smaller access has the same effect.
+- A caller in the address list can open many short codes and so block new ones for 15
+  minutes. The sign-in in the browser and the access tokens still work.
 - Connected programs need the login. With the login off, the app refuses them.
 - The address list and the Origin check also apply. A program sends no `Origin`,
   or the one of the app.

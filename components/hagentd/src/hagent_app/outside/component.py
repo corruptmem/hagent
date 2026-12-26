@@ -98,7 +98,9 @@ class OutsideComponent:
                 secrets=self._secrets,
                 proposals=self.proposals.of_program,
             )
-            accesses.on_end = self.service.drop_waiting
+            accesses.on_less = self.service.drop_waiting
+            # The app can stop between the end of an access and this step.
+            await self.service.drop_waiting()
             self.accesses = accesses
         await self.proposals.start(
             ctx.db, ctx.config.data_dir, self.accesses, self.service
