@@ -16,7 +16,7 @@ import os
 import shutil
 import struct
 import subprocess
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -94,6 +94,10 @@ def _git(folder: Path, *args: str, data: bytes | None = None) -> bytes:
 async def git(folder: Path, *args: str, data: bytes | None = None) -> str:
     out = await asyncio.to_thread(_git, folder, *args, data=data)
     return out.decode().strip()
+
+
+def _rmtree(path: Path) -> Callable[[], None]:
+    return lambda: shutil.rmtree(path)
 
 
 async def commit(
@@ -806,13 +810,14 @@ async def test_a_program_without_read_learns_nothing(out: Git) -> None:
     }
     assert len({a.replace(good, "").replace("1" * 40, "") for a in answers}) == 1
     # In main, an old commit of main, and another history: one answer.
+    first = await git(source, "rev-parse", "main~1")
     lone = out.root / "lone"
     lone.mkdir()
     await git(lone, "init", "-q", "-b", "main")
     other = await commit(lone, "z.txt")
     said = {
         await program.raw_push(agent, fix.format(c), pack=await _pack(repo, c))
-        for repo, c in ((clone, main), (clone, f"{main}"), (lone, other))
+        for repo, c in ((clone, main), (clone, first), (lone, other))
     }
     assert len(said) == 1
     assert NO_CHANGE in said.pop()
@@ -1136,6 +1141,150 @@ async def test_a_full_inbox_gets_the_message_later(
     await out.proposals.tell_agents()
     await out.messages(agent, 1)
     assert calls == [row.notice_id, now.notice_id]
+
+
+# ------------------------------------------------------- faults
+
+
+@pytest.mark.parametrize(
+    "title", ["x" + "\u0301" * 60_000, "\u200b" * 60_000, "y" * 3_000_000]
+)
+async def test_a_hostile_title_stops_no_other_program(out: Git, title: str) -> None:
+    agent = await out.agent()
+    # The store of the hostile program comes first.
+    first, second = sorted(
+        [await out.program(agent), await out.program(agent)],
+        key=lambda p: p.access.id,
+    )
+    bad, good = await first.clone(agent), await second.clone(agent)
+    await commit(good, "g.txt")
+    await git(good, "push", "-q", "origin", "HEAD:good")
+    await commit(bad, "b.txt")
+    await git(bad, "commit", "-q", "--amend", "-F", "-", data=title.encode())
+    await git(bad, "push", "-q", "origin", "HEAD:bad")
+    rows = {r.branch: r for r in await out.rows(agent)}
+    assert 0 < len(rows["bad"].title) <= 200
+    source = out.source(agent)
+    await git(source, "pull", "-q", "--no-rebase", str(good), "main")
+    await out.mirror(agent)
+    states = {r.branch: r.state for r in await out.rows(agent)}
+    assert states == {"bad": "open", "good": "merged"}
+
+
+async def test_a_broken_store_stops_no_other_program(out: Git) -> None:
+    agent = await out.agent()
+    first, second = sorted(
+        [await out.program(agent), await out.program(agent)],
+        key=lambda p: p.access.id,
+    )
+    for program in (first, second):
+        clone = await program.clone(agent)
+        await commit(clone, "c.txt", program.access.id)
+        await git(clone, "push", "-q", "origin", "HEAD:fix")
+    config = out.store(agent, first.access) / "config"
+    await asyncio.to_thread(config.write_text, "[broken")
+    await git(out.source(agent), "pull", "-q", "--no-rebase", str(clone), "main")
+    await out.mirror(agent)
+    states = {r.access_id: r.state for r in await out.rows(agent)}
+    assert states[second.access.id] == "merged"
+
+
+async def test_a_kill_leaves_locks(out: Git) -> None:
+    """The app died during ``update-ref``."""
+    agent = await out.agent()
+    program, clone, row = await _proposed(out, agent)
+    store_dir, main = out.store(agent, program.access), out.folder(agent) / "main.git"
+    await out.proposals.stop()
+    for name in ("packed-refs.lock", "refs/heads/fix.lock", "HEAD.lock"):
+        (store_dir / name).touch()
+    (main / "refs/heads/main.lock").touch()
+    await out.start()
+    await commit(out.source(agent), "n.txt")
+    await out.mirror(agent)
+    await git(clone, "fetch", "-q", "origin")
+    await commit(clone, "d.txt")
+    await git(clone, "push", "-q", "origin", "HEAD:fix")
+    async with out.channel(agent) as channel:
+        status, _ = await channel.call(
+            "POST", f"/proposals/{row.id}/decline", {"note": "n"}
+        )
+        assert status == 200
+    await out.proposals.tidy()
+    assert await git(store_dir, "for-each-ref") == ""
+
+
+@pytest.mark.parametrize("part", ["refs", "objects", "HEAD"])
+async def test_a_kill_during_a_delete(out: Git, part: str) -> None:
+    """A half of the clean copy, or of a store, is on the disk."""
+    agent = await out.agent()
+    program, clone, _row = await _proposed(out, agent)
+    for path in (out.folder(agent) / "main.git", out.store(agent, program.access)):
+        await out.proposals.stop()
+        gone = path / part
+        await asyncio.to_thread(gone.unlink if part == "HEAD" else _rmtree(gone))
+        await out.start()
+        await out.proposals.tidy()
+        await git(clone, "fetch", "-q", "origin")
+        await commit(clone, "c.txt", os.urandom(20))
+        await git(clone, "push", "-q", "--force", "origin", "HEAD:fix")
+        assert (await out.rows(agent))[0].state == "open"
+
+
+async def test_an_open_branch_tells_nothing_about_main(out: Git) -> None:
+    """With no ``read``: a commit in main and a foreign one do the same."""
+    agent = await out.agent()
+    source = out.source(agent)
+    program = await out.program(agent, permissions=["propose"])
+    clone = out.root / "own"
+    await git(out.root, "clone", "-q", str(source), str(clone))
+    old = await git(clone, "rev-parse", "main~1")
+    good = await commit(clone, "c.txt")
+    lone = out.root / "lone"
+    lone.mkdir()
+    await git(lone, "init", "-q", "-b", "main")
+    other = await commit(lone, "z.txt")
+    ref = "refs/heads/fix"
+    said = await program.raw_push(
+        agent, f"{ZERO} {good} {ref}", pack=await _pack(clone, good)
+    )
+    assert "ok " in said
+    seen = set()
+    for repo, one in ((clone, old), (lone, other)):
+        said = await program.raw_push(
+            agent, f"{good} {one} {ref}", pack=await _pack(repo, one)
+        )
+        refs = await program.raw(agent.id, "info/refs?service=git-receive-pack")
+        listed = await program.tool("list_proposals")
+        seen.add((said, await refs.text(), json.dumps(listed)))
+    assert len(seen) == 1
+    assert (await out.rows(agent))[0].state == "open"
+
+
+async def test_an_agent_that_left_the_access(out: Git) -> None:
+    agent, other = await out.agent(), await out.agent("Kitchen")
+    program = await out.program(agent, other)
+    clone = await program.clone(agent)
+    await commit(clone, "c.txt")
+    await git(clone, "push", "-q", "origin", "HEAD:fix")
+    await out.accesses.change(
+        program.access.id, agents=[other.id], permissions=PERMISSIONS
+    )
+    assert await program.tool("list_proposals") == {"proposals": []}
+
+
+async def test_a_name_that_does_not_exist_leaves_nothing(out: Git) -> None:
+    agent = await out.agent()
+    program = await out.program(agent)
+    for service in ("git-receive-pack", "git-upload-pack"):
+        response = await out.api.get(
+            f"/git/{agent.id}/invented.git/info/refs?service={service}",
+            headers={
+                "Authorization": f"Bearer {program.value}",
+                "Git-Protocol": "version=2",
+            },
+        )
+        assert response.status == 404
+    assert (agent.id, "invented") not in out.proposals._locks
 
 
 # ------------------------------------------------------- the parser

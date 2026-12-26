@@ -402,7 +402,7 @@ class Proposals:
                     return
                 head = await self._follow(agent_id, name)
                 for access_id in stores.accesses(agent_id, name):
-                    await self._settle(agent_id, name, access_id, head)
+                    await self._settle_one(agent_id, name, access_id, head)
             except MirrorError as err:
                 _LOG.warning(
                     "proposals for %s/%s: git failed (%s)", agent_id, name, err.code
@@ -501,8 +501,8 @@ class Proposals:
             )
         )
         for row in rows:
-            head = stores.store(agent_id, name, row.access_id) / "HEAD"
-            if not await asyncio.to_thread(head.is_file):
+            store = stores.store(agent_id, name, row.access_id)
+            if not await stores.whole(store):
                 await self._shut(row.id, WITHDRAWN)
 
     # ------------------------------------------------------------ settle
@@ -541,8 +541,10 @@ class Proposals:
             stores.store(agent_id, name, access_id),
             stores.main(agent_id, name),
         )
-        if not (store / "HEAD").is_file():
+        if not await stores.whole(store):
+            await self._withdraw_lost(agent_id, name)
             return {}
+        await stores.unlock(store)
         refused: dict[str, str] = {}
         latest: dict[str, Proposal] = {}
         for row in await self._of_store(agent_id, name, access_id):
@@ -552,9 +554,14 @@ class Proposals:
             last = latest.get(branch)
             if last is not None and last.commit == commit and last.state != WITHDRAWN:
                 continue
-            reason = await self._take(
-                agent_id, name, access_id, head, last, ref, commit
-            )
+            try:
+                reason = await self._take(
+                    agent_id, name, access_id, head, last, ref, commit
+                )
+            except MirrorError as err:
+                # The ref goes. Else each later settle of this store fails too.
+                _LOG.warning("a push of %s is refused: %s", access_id, err.code)
+                reason = _FAULT
             if reason is not None:
                 refused[branch] = reason
         # The rows decide from here.
@@ -565,7 +572,11 @@ class Proposals:
         ]
         kept: dict[str, str] = {}
         for row in rows:
-            if not await stores.has(store, row.commit):
+            if not (
+                await stores.has(store, row.commit)
+                # ``main`` got a new history while the clean copy was broken.
+                and await stores.has(main, row.base)
+            ):
                 await self._shut(row.id, WITHDRAWN)
             elif await stores.reached(store, row.commit, head, main):
                 await self._shut(row.id, MERGED)
@@ -576,6 +587,21 @@ class Proposals:
         if not kept and self._may(access_id, agent_id) is None:
             await stores.remove(store)
         return refused
+
+    async def _settle_one(
+        self, agent_id: str, name: str, access_id: str, head: str
+    ) -> None:
+        """``_settle`` for the upkeep: a broken store stops no other program."""
+        try:
+            await self._settle(agent_id, name, access_id, head)
+        except MirrorError as err:
+            _LOG.warning(
+                "the proposals of the access %s for %s/%s: git failed (%s)",
+                access_id,
+                agent_id,
+                name,
+                err.code,
+            )
 
     async def _write_refs(
         self, stores: Stores, store: Path, wanted: dict[str, str]
@@ -613,11 +639,16 @@ class Proposals:
         if base is None:
             return NO_CHANGE
         if base == commit:
-            if old is not None:
-                # The program moved its branch back to main.
+            if old is not None and READ in access.permissions:
+                # The program moved its branch back to main. With no ``read``, the
+                # state would tell it that main has this commit.
                 await self._shut(old.id, WITHDRAWN)
             return NO_CHANGE
-        title = await stores.title(store, commit, main)
+        try:
+            title = await stores.title(store, commit, main)
+        except MirrorError:
+            # A line of many bytes that takes no place on a screen.
+            title = ""
         if self._service is not None:
             title = self._service.clean(title)
         values = {
@@ -640,6 +671,8 @@ class Proposals:
     async def advertise(self, access: Access, agent_id: str, name: str) -> bytes:
         """The refs that ``git push`` of this access sees: its own branches."""
         _db, stores = self._parts()
+        # Before the lock: a name that does not exist gets none.
+        await self._head(agent_id, name)
         async with self._lock(agent_id, name):
             store = await self._ready_store(access, agent_id, name)
             return await stores.advertise(
@@ -666,6 +699,7 @@ class Proposals:
         """One checked push. ``body`` starts with the command list. Raise
         ``PushError`` for a refusal before git runs."""
         _db, stores = self._parts()
+        await self._head(agent_id, name)
         async with self._lock(agent_id, name):
             store = await self._ready_store(access, agent_id, name)
             # The upload and the wait for the lock can take minutes.

@@ -6948,7 +6948,8 @@ A new commit on the branch then makes a new proposal.
 A store has no `alternates` file. The app lends the objects of the clean copy to a push
 only when the access has `read`. A program with `propose` and no `read` must push the
 whole history. It gets one answer for each commit that the app does not take, so it
-learns nothing about `main`.
+cannot ask if `main` holds a commit. An accepted push still shows that the two share some
+history.
 
 **States.**
 
@@ -6957,7 +6958,7 @@ learns nothing about `main`.
 | `open` | The agent did not decide yet |
 | `merged` | `main` of the mirror holds the commit |
 | `declined` | The agent refused it, with a note for the program |
-| `withdrawn` | The program moved the branch back to `main`, the repository went, or `main` got a new history |
+| `withdrawn` | A program with `read` moved the branch back to `main`, the repository went, or `main` got a new history |
 
 A proposal outlives its access. The store of an ended access stays until its last open
 proposal closes. The app deletes a closed proposal after 180 days.
@@ -6973,7 +6974,8 @@ yet. The proposal stays `open`, and no message follows. The agent finds it with
 **Restarts.** git moves the ref first, and the row follows. One step, `_settle`, makes the
 rows and the refs of a store equal. It runs after a push, before git shows the refs, and
 at start. The row holds the ID of the invocation before the app sends the message, and a
-mark after it. So no proposal is lost, and no message comes two times.
+mark after it. So no proposal is lost, and no message comes two times. `_settle` first removes
+the lock files of a killed git. A fault of one store stops no other store.
 
 **The channel.**
 

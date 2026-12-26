@@ -30,6 +30,7 @@ import contextlib
 import os
 import re
 import shutil
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -209,7 +210,18 @@ class Stores:
         return [m[1] for m in found if m is not None]
 
     async def remove(self, path: Path) -> None:
-        await run_to_end(shutil.rmtree, path, ignore_errors=True)
+        """Move the folder away, then delete it. So a stop of the app leaves no half of
+        a repository: ``prepare`` deletes the rest."""
+        await run_to_end(_remove, path, self.work / f"{uuid.uuid4().hex}.old")
+
+    async def whole(self, repo: Path) -> bool:
+        """True when the folder is a repository with all its parts."""
+        return await asyncio.to_thread(_whole, repo)
+
+    async def unlock(self, repo: Path) -> None:
+        """Remove what a killed git left. The caller holds the lock of the
+        repository."""
+        await run_to_end(_clean, repo)
 
     async def remove_repository(self, agent_id: str, name: str) -> None:
         await self.remove(self.folder(agent_id, name))
@@ -291,7 +303,7 @@ class Stores:
     # ------------------------------------------------------------ writes
 
     async def init(self, repo: Path) -> None:
-        if (repo / "HEAD").is_file():
+        if await self.whole(repo):
             return
         await self.remove(repo)
         await asyncio.to_thread(_home(repo).mkdir, parents=True, exist_ok=True)
@@ -318,7 +330,8 @@ class Stores:
         from nothing, so it keeps no old commit. ``rewritten`` runs before the new
         copy takes its place: a stop of the app between the two repeats both."""
         old = None
-        if (main / "HEAD").is_file():
+        if await self.whole(main):
+            await self.unlock(main)
             old = (await self.refs(main, MAIN)).get(MAIN)
             if old == head:
                 return
@@ -392,7 +405,7 @@ class Stores:
         """Give a checked push to git. git keeps the new objects apart until it
         checked them. Raise ``MirrorError``. No error is no success: the caller reads
         the ref."""
-        await run_to_end(_clean, store)
+        await self.unlock(store)
         try:
             async with GIT_WRITES.write():
                 await self._push_git.run(
@@ -410,7 +423,7 @@ class Stores:
                     watch=True,
                 )
         finally:
-            await run_to_end(_clean, store)
+            await self.unlock(store)
 
     async def make_room(
         self, agent_id: str, store: Path, more: int, borrow: Path | None
@@ -463,6 +476,21 @@ class Stores:
             f"^{head}",
             borrow=borrow,
         )
+
+
+def _whole(repo: Path) -> bool:
+    return (
+        (repo / "HEAD").is_file()
+        and (repo / "config").is_file()
+        and (repo / "objects").is_dir()
+        and (repo / "refs").is_dir()
+    )
+
+
+def _remove(path: Path, trash: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        path.rename(trash)
+        shutil.rmtree(trash, ignore_errors=True)
 
 
 def _url(repo: Path) -> str:

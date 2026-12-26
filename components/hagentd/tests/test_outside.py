@@ -33,6 +33,7 @@ from hagent_app.outside.clients import (
     same_uri,
     usable_uri,
 )
+from hagent_app.outside.proposals import _save
 from hagent_app.skills.fetch import Download, FetchError
 from hagent_app.storage import Database
 from helpers.fake_ha import FakeHA
@@ -825,13 +826,27 @@ async def test_the_export_leaves_the_programs_out(db: Database) -> None:
     await accesses.make_token(
         Person("u", "U"), "x", agents=[AGENT], permissions=["read"], expires_at=None
     )
+    row = {
+        "agent_id": AGENT,
+        "repository": "work",
+        "access_id": "a" * 32,
+        "branch": "fix",
+        "commit_id": "1" * 40,
+        "base_id": "2" * 40,
+        "title": "Fix",
+        "program": "x",
+        "user_id": "u",
+        "user_name": "U",
+    }
+    await db.run(lambda c: _save(c, None, row, 1.0))
     path = Path(
         (await db.run(lambda c: c.execute("PRAGMA database_list").fetchone()))[2]
     )
     await asyncio.to_thread(_drop_keys, path)
     sql = "SELECT (SELECT COUNT(*) FROM outside_access),"
+    sql += " (SELECT COUNT(*) FROM outside_proposals),"
     sql += " (SELECT COUNT(*) FROM outside_tokens)"
-    assert tuple(await db.run(lambda c: c.execute(sql).fetchone())) == (0, 0)
+    assert tuple(await db.run(lambda c: c.execute(sql).fetchone())) == (0, 0, 0)
 
 
 async def test_the_number_of_programs_has_a_limit(
