@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 from custom_components.hagent.runtime import HagentRuntime
 from homeassistant.core import HomeAssistant
+from tests.test_items_dates import *  # noqa: F403
 from tests.test_items_options import *  # noqa: F403
 
 from .harness import DirectWorld, start

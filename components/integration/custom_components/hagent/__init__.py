@@ -60,6 +60,9 @@ PLATFORMS = [
     "select",
     "number",
     "text",
+    "date",
+    "time",
+    "datetime",
     "ai_task",
     "conversation",
 ]
