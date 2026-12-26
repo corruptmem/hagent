@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 21.
+integration. It describes the link protocol, version 1, revision 22.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -42,8 +42,8 @@ default port is 8099.
 - The upgrade request must carry `Authorization: Bearer <secret>`.
 - Since revision 21, the upgrade request carries the header
   `X-Hagent-Integration-Revision` with the revision of the integration, for
-  example `21`. A missing or bad header means an older integration (see
-  "Kinds of revision 21").
+  example `22`. A missing or bad header means an older integration (see
+  "Kinds of revision 21" and "The light of revision 22").
 - If the secret is wrong or missing, the app answers HTTP 401 with the
   error code `unauthorized`. The app does not open the WebSocket.
 - The app compares the secret in constant time.
@@ -463,7 +463,7 @@ Each item of `inputs` has these fields:
 |---|---|
 | `key` | The key of the input inside its agent. |
 | `name` | The entity name. HA shows it after the device name. |
-| `platform` | `button`, `select`, `number`, `text` or `switch`. Revision 21 adds more (see "Kinds of revision 21"). |
+| `platform` | `button`, `select`, `number`, `text` or `switch`. Revision 21 adds more (see "Kinds of revision 21"), and revision 22 adds `light`. |
 | `icon` | An `mdi:` icon, or `null`. |
 | `device_class` | `identify`, `restart` or `update` for a button, `outlet` or `switch` for a switch, else `null`. |
 | `options` | The options of a select, else `null`. |
@@ -804,6 +804,79 @@ not after a backslash. The integration checks the text too, with a match of the 
 gives it to the agent only. The management API sends `value: null` and
 `value_set`. HA hides only the characters in the text field: the state and the history
 in HA hold the text. An error message of HA 2026.10 about a refused text holds it too.
+
+## The light of revision 22
+
+Revision 22 (TASK-275) adds the input `light`.
+
+- **An older integration** (revision 21 or lower): the app leaves each light out of its
+  snapshots. The other entities of the agent stay. The `PUT` of the agent answers with
+  the `warning` `integration_too_old`, and the message names revision 22.
+- **An older app** never sends a light. The integration works with it as before.
+- **There is no light output.** HA permits `light.turn_on` for each light, so HA would
+  show a control that always fails.
+
+A **color mode** is one way to give a colour, with the names of HA. The spec of a
+`light`:
+
+| Field | Value |
+|---|---|
+| `color_modes` | A list of `onoff`, `brightness`, `color_temp`, `hs`, `xy`, `rgb`, `rgbw`, `rgbww` and `white`. Always in the snapshot. Default: `["onoff"]`. `onoff` and `brightness` stand alone. `white` needs one of `hs`, `xy`, `rgb`, `rgbw` and `rgbww`. |
+| `min_color_temp_kelvin`, `max_color_temp_kelvin` | Whole numbers from 1000 to 40000. Only with the color mode `color_temp` or `rgbww`, and then always in the snapshot. Default: 2000 and 6535. |
+| `effects` | A list of 1 to 50 texts, at most 4096 bytes. Optional. |
+| `transition` | `true`: a person can give a transition time. Optional. |
+| `flash` | `true`: a person can make the light flash. Optional. |
+
+The value of a `light` is an object. It has each field that the spec permits, with
+`null` for a field that nobody set yet:
+
+| Field | In the value when | Value |
+|---|---|---|
+| `on` | always | A boolean. |
+| `brightness` | `color_modes` is not `["onoff"]` | A whole number from 1 to 255. |
+| `color_mode` | the spec has a color mode with a field below | The color mode in use. |
+| `color_temp_kelvin` | the spec has `color_temp` | A whole number in the range of the spec. |
+| `hs_color` | the spec has `hs` | `[0 to 360, 0 to 100]`, with at most 3 decimals. |
+| `xy_color` | the spec has `xy` | `[0 to 1, 0 to 1]`, with at most 6 decimals. |
+| `rgb_color`, `rgbw_color`, `rgbww_color` | the spec has the color mode | 3, 4 or 5 whole numbers from 0 to 255. |
+| `effect` | the spec has `effects` | One of them. |
+
+The command `input` holds a patch, as for a climate. The rules:
+
+- The brightness 0 means off. The light keeps its last brightness.
+- Off changes only `on`. The value keeps the brightness, the colour and the effect. So
+  `{"on": true}` alone brings them back.
+- A patch with a brightness above 0, a color mode, a colour or an effect, and with no
+  `on`, turns the light on. A patch with `"on": false` can set these fields for the next
+  time.
+- A colour field sets `color_mode` and sets the other colour fields to `null`. The app
+  refuses a patch with two colours, or with a `color_mode` that does not agree with
+  the colour.
+- `white` has no field: its value is the brightness. The patch is
+  `{"color_mode": "white", "brightness": 128}`.
+- A change of the colour keeps the effect. `{"effect": null}` ends it. An action of HA
+  cannot send `null`, so put `off` in `effects` when a person or a scene must be able to
+  end an effect. The integration then shows `null` as the effect `off`.
+- A new spec with another range moves the colour temperature to the nearest limit.
+
+**The action.** A patch from HA can also hold `transition` (0 to 6553 seconds) and
+`flash` (`short` or `long`), when the spec permits them. They tell the agent how to make
+this one change. They are no state: they are never in the value and never in a
+snapshot. The app refuses them in a write of the agent.
+
+- The inbox item holds them in the field `action`, next to `changes`, for example
+  `{"transition": 2.5}`. An item with none of them has no `action`.
+- A flash with no other change also makes an item. `changes` is then `{}`, and the value
+  and its time stay. A transition with no change makes no item.
+- When changes merge in one item, `changes` names the fields of all of them. The newest
+  flash stays, also when a later change has none. The transition is the one of the
+  newest change of the value. When that change has none, the item has none. So a slow
+  sunrise that waits does not slow down a later "off". The transition of a flash with no
+  other change counts only when no change of the value waits.
+
+The integration sets a colour temperature that is out of the range to the nearest limit
+before it sends the patch, because HA does not check the range. The app refuses a value
+out of the range.
 
 ## Approval delivery
 
@@ -1177,7 +1250,7 @@ Revision 4. A managed input changed in HA.
 |---|---|
 | `agent_id` | Required. The agent. |
 | `key` | Required. The key of the input. |
-| `value` | The new value: `null` for a button, an option for a select, a number for a number, a text for a text, `true` or `false` for a switch. Revision 21 adds more forms (see "Kinds of revision 21"). An object has at most 64 KiB as JSON. |
+| `value` | The new value: `null` for a button, an option for a select, a number for a number, a text for a text, `true` or `false` for a switch. Revision 21 adds more forms (see "Kinds of revision 21"), and revision 22 adds the patch of a light. An object has at most 64 KiB as JSON. |
 | `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
 | `user_name` | Revision 20. The name of this user in HA, or `null`. An older integration does not send it. The app makes it one line of at most 100 characters. It drops a name with no `user_id`. |
 | `context_id` | The HA context ID of the change, or `null`. |
@@ -1443,3 +1516,4 @@ knows. A new protocol number therefore stops every older integration.
 | 19 | The inbox of an invocation: the field `inbox` of the command `invoke` (TASK-266.2). |
 | 20 | Inputs of machine agents: the input field `device`, the field `user_name` of the command `input`, and its error codes `agent_off`, `rate_limited`, `inbox_full`, `queue_full`, `harness_unavailable`, `runtime_unavailable` and `unavailable` (TASK-271). |
 | 21 | More kinds of outputs and inputs, and more options of each kind: the header `X-Hagent-Integration-Revision` (TASK-272). See "Kinds of revision 21". |
+| 22 | The input `light` (TASK-275). See "The light of revision 22". |

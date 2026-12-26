@@ -79,6 +79,6 @@ async def start(hass: HomeAssistant, runtime: HagentRuntime) -> DirectWorld:
     for platform in platforms:
         assert await async_setup_component(hass, platform, {})
     await hass.config_entries.async_forward_entry_setups(runtime.entry, platforms)
-    runtime.on_hello({"revision": 21, "agents": []})
+    runtime.on_hello({"revision": 22, "agents": []})
     await hass.async_block_till_done()
     return world

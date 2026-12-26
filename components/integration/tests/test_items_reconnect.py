@@ -24,13 +24,14 @@ VALUES: dict[str, Json] = {
     "datetime": {"value": AT},
     "climate": {"hvac_modes": ["heat"], "value": {"hvac_mode": "heat"}},
     "fan": {"value": {"on": True}},
+    "light": {"value": {"on": True}},
     "todo": {"value": []},
     "event": {"event_types": ["ring"], "value": "ring"},
     "device_tracker": {"value": {"in_zones": []}},
     "image": {"value": {"sha256": "a" * 64}},
 }
 # Written out: a platform that is missing in the runtime must fail here.
-INPUTS = "button select number text switch date time datetime climate fan todo"
+INPUTS = "button select number text switch date time datetime climate fan light todo"
 OUTPUTS = "sensor binary_sensor event image device_tracker fan todo"
 KINDS = [("input", p) for p in INPUTS.split()] + [
     ("output", p) for p in OUTPUTS.split()

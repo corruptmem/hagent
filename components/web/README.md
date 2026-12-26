@@ -179,11 +179,14 @@ To test the build with the app, run `npm run build`. The app serves
   changes an input in HA. The event topic `inputs` refetches the outputs key.
 - TASK-272: `src/screens/outputs/values.ts` makes the short text of each
   entity kind, and `EntityMore` shows the rest below the row: the facts of a
-  climate or fan entity, the to-do items, the picture and the position. The
+  climate, fan or light entity, the to-do items, the picture and the position. The
   current value comes from `value` of the output, because a write in the
   history holds only a reduced form for some kinds. A value of a wrong form
   shows as "unknown", never as JSON. A password shows only "hidden" or "not
   set". The coordinates of a tracker are in the page only after a press.
+- TASK-275: a light that is on shows a swatch of its colour, the colour
+  temperature and the effect. `lightColor` makes the colour of the swatch from
+  checked numbers only, so no text of an agent gets into a style.
 - TASK-245: the card "Entities the agent changed" (`ChangedEntities`) is
   in the /outputs panel of a machine agent. It reads
   `GET api/agents/{id}/outputs/changed`, and the HA catalogue for the name

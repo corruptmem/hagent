@@ -5,8 +5,10 @@ write of the agent both use it, under the lock of the agent. So two changes of
 different fields cannot overwrite each other.
 
 - A **simple input** (each kind but the ones below) takes its full value.
-- A **climate** or **fan** input takes a **patch**: an object with the fields to
-  change. The inbox item gets ``changes`` with the fields that changed.
+- A **climate**, **fan** or **light** input takes a **patch**: an object with the
+  fields to change. The inbox item gets ``changes`` with the fields that changed. The
+  item of a light also gets ``action``: the transition and the flash, which are no
+  state.
 - A **todo** input takes an **operation** (``hagent_app.entities.todo``). The inbox
   item gets the operation with its to-do item, never the full list.
 
@@ -21,13 +23,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from hagent_app.entities import climate, fan, todo
+from hagent_app.entities import climate, fan, light, todo
 from hagent_app.entities.fields import FieldError
 from hagent_app.inputs.spec import (
     ClimateSpec,
     FanSpec,
     InputSpec,
     InputValueError,
+    LightSpec,
     TodoSpec,
     check_value,
     initial_value,
@@ -40,13 +43,15 @@ type Writer = Literal["ha", "agent"]
 
 @dataclass(frozen=True, slots=True)
 class Change:
-    """The result of ``apply``: the full new value, whether it is new, the fields
-    that the inbox item gets next to ``value``, and the new memory."""
+    """The result of ``apply``: the full new value, whether the agent gets an item,
+    the fields that the item gets next to ``value``, and the new memory. ``stored``
+    is false for a flash that changes no value."""
 
     value: Any
     changed: bool
     item: Mapping[str, Any] = field(default_factory=dict)
     memory: Mapping[str, Any] = field(default_factory=dict)
+    stored: bool = True
 
 
 def apply(
@@ -57,19 +62,26 @@ def apply(
     writer: Writer,
 ) -> Change:
     """Apply ``change`` to the value ``current``. Raise ``InputValueError``."""
-    if isinstance(spec, ClimateSpec | FanSpec):
+    if isinstance(spec, ClimateSpec | FanSpec | LightSpec):
         old = current or {}
+        by_agent = writer == "agent"
+        action: Mapping[str, Any] = {}
+        kept: Mapping[str, Any] = {}
         try:
             if isinstance(spec, FanSpec):
                 new, kept = fan.apply(spec, old, memory, change)
+            elif isinstance(spec, LightSpec):
+                new, action = light.apply(spec, old, change, by_agent=by_agent)
             else:
-                by_agent = writer == "agent"
                 new, kept = climate.apply(spec, old, memory, change, by_agent=by_agent)
         except FieldError as err:
             msg = f"{spec.key}: {err}"
             raise InputValueError(msg) from None
         changes = {k: v for k, v in new.items() if v != old.get(k)}
-        return Change(new, bool(changes), {"changes": changes}, kept)
+        item = {"changes": changes} | ({"action": action} if action else {})
+        # A flash is an event, so it reaches the agent also with no new value.
+        changed = bool(changes) or "flash" in action
+        return Change(new, changed, item, kept, stored=bool(changes))
     if isinstance(spec, TodoSpec):
         items = current or []
         features = spec.features if writer == "ha" else None
@@ -104,6 +116,8 @@ def fit(
     if isinstance(spec, FanSpec):
         value = fan.fit(spec, current or {})
         return Fitted(value, True, fan.fit_memory(spec, memory))
+    if isinstance(spec, LightSpec):
+        return Fitted(light.fit(spec, current or {}), True)
     if isinstance(spec, ClimateSpec):
         current = current or {}
         if isinstance(old, ClimateSpec) and old.unit != spec.unit:
@@ -122,6 +136,8 @@ def value_room(spec: InputSpec) -> int:
     255 characters is at most 1530 bytes (``\\u`` escapes)."""
     if isinstance(spec, FanSpec):
         return len(json.dumps(fan.widest(spec)))
+    if isinstance(spec, LightSpec):
+        return len(json.dumps(light.widest(spec)))
     if isinstance(spec, ClimateSpec):
         return len(json.dumps(climate.widest(spec)))
     if isinstance(spec, TodoSpec):

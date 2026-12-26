@@ -1248,7 +1248,8 @@ def test_an_older_integration_gets_no_new_kind_and_keeps_the_others() -> None:
     old = {"id": "1", "outputs": outputs[:1], "inputs": inputs[:1], "devices": []}
     message: dict[str, Any] = {"type": "agent", "agent": agent}
     hello: dict[str, Any] = {"type": "hello", "agents": [agent, {"id": "2"}]}
-    assert for_revision(message, 21) is message
+    assert for_revision(message, 22) is message
+    assert for_revision(message, 21) == message
     assert for_revision(message, 20)["agent"] == old
     assert for_revision(hello, 0)["agents"] == [old, {"id": "2"}]
     # The original stays: another connection gets it.
@@ -1258,7 +1259,7 @@ def test_an_older_integration_gets_no_new_kind_and_keeps_the_others() -> None:
 async def test_a_put_warns_about_an_older_integration(env: Env) -> None:
     agent = await env.machine_agent()
     assert "warning" not in await _put(env, agent.id, "day", DATE)
-    env.inputs.integration_too_old = lambda: True
+    env.inputs.integration_revision = lambda: 20
     made = await _put(env, agent.id, "day", DATE)
     assert made["warning"]["code"] == "integration_too_old"
     away = {"name": "Away", "platform": "switch"}
@@ -1373,6 +1374,7 @@ async def test_the_changes_of_a_merged_item_have_the_values_of_now(env: Env) -> 
         ("outputs", {"platform": "event"}, "event_types"),
         ("outputs", {"platform": "fan"}, "preset_modes"),
         ("inputs", {"platform": "fan"}, "preset_modes"),
+        ("inputs", {"platform": "light"}, "effects"),
         *(
             ("inputs", RECREATED, field)
             for field in (
@@ -1410,7 +1412,7 @@ def test_an_old_integration_keeps_an_uptime_sensor_with_no_value() -> None:
     sent = for_revision({"type": "agent", "agent": agent}, 0)
     assert sent["agent"]["outputs"] == [row]
     # The agent still learns that a value will not show.
-    assert old_warning("outputs", row) is not None
+    assert old_warning("outputs", row, 0) is not None
 
 
 async def test_a_password_has_no_first_value(env: Env) -> None:
@@ -1525,6 +1527,15 @@ FULL_INPUTS: list[dict[str, Any]] = [
     {"platform": "datetime", "initial": "2026-02-01T07:30:00+00:00"},
     {"platform": "climate", **ALL_CLIMATE},
     {"platform": "fan", **ALL_FAN},
+    {
+        "platform": "light",
+        "color_modes": ["color_temp", "rgbww", "white"],
+        "min_color_temp_kelvin": 2200,
+        "max_color_temp_kelvin": 6000,
+        "effects": ["off", "candle"],
+        "transition": True,
+        "flash": True,
+    },
     {"platform": "todo", "features": ["create", "move"]},
 ]
 FULL_OUTPUTS: list[dict[str, Any]] = [

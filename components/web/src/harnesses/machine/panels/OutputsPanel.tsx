@@ -17,8 +17,8 @@
  * the value, the time and the person of the last change. They have no
  * history and no control: a person changes them in HA.
  *
- * A climate, fan, to-do, image or tracker entity shows more below its row
- * (`EntityMore`, TASK-272).
+ * A climate, fan, light, to-do, image or tracker entity shows more below its row
+ * (`EntityMore`, TASK-272, TASK-275).
  *
  * The managed outputs and inputs come from `GET api/agents/{id}/outputs`. The HA
  * entities of the definition field `outputs` are entities that the agent

@@ -4,6 +4,7 @@ import { nameText } from "../../components/plainText";
 import {
   detailText,
   imageHash,
+  lightColor,
   positionText,
   todoItems,
   type TodoItem,
@@ -11,7 +12,7 @@ import {
 
 /**
  * What a row of the /outputs panel shows below its one value (TASK-272): the
- * facts of a climate or fan entity, the items of a to-do list, the picture of
+ * facts of a climate, fan or light entity, the items of a to-do list, the picture of
  * an image, and the position of a tracker behind a press. The texts are from
  * the agent or from a person: they show as text only. There is no control,
  * because a person changes an input in HA.
@@ -39,6 +40,24 @@ export function EntityMore({
       const detail = detailText(platform, value, unit);
       return detail ? (
         <p className="entity-more muted">{nameText(detail, 200)}</p>
+      ) : null;
+    }
+    case "light": {
+      const detail = detailText(platform, value, unit);
+      const color = lightColor(value);
+      return detail || color ? (
+        <p className="entity-more entity-light muted">
+          {color ? (
+            <span
+              className="entity-swatch"
+              role="img"
+              aria-label={`Colour ${color}`}
+              title={color}
+              style={{ backgroundColor: color }}
+            />
+          ) : null}
+          {detail ? <span>{nameText(detail, 200)}</span> : null}
+        </p>
       ) : null;
     }
     case "todo":

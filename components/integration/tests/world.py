@@ -100,7 +100,7 @@ class World:
         """Send the full agent list, as after a connect."""
         found = {"id": self.agent_id, "name": "Heating", "version": 1}
         items = {"inputs": inputs or [], "outputs": outputs or [], "devices": []}
-        self.runtime.on_hello({"revision": 21, "agents": [found | items]})
+        self.runtime.on_hello({"revision": 22, "agents": [found | items]})
         await self.hass.async_block_till_done()
 
     async def until(self, ready: Callable[[], bool]) -> None:

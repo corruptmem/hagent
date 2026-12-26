@@ -504,7 +504,7 @@ class HagentInputEntity(HagentItemEntity):
 
 
 class HagentObjectInput(HagentInputEntity):
-    """An input whose value is an object: climate and fan."""
+    """An input whose value is an object: climate, fan and light."""
 
     def field(self, name: str) -> Any:
         """The raw field ``name`` of the value. The reader checks it."""

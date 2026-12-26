@@ -2,10 +2,11 @@
 
 An agent can make its own entities in Home Assistant (HA). This document lists each
 kind of entity and each option of HA. For each option it says if hagent supports it,
-or why not (TASK-272).
+or why not (TASK-272, TASK-275).
 
 `docs/design-machine.md` sections 5.3 to 5.3.2 give the routes and the rules.
-`docs/link.md`, "Kinds of revision 21", gives the exact values.
+`docs/link.md`, "Kinds of revision 21" and "The light of revision 22", gives the exact
+values.
 
 ## Terms
 
@@ -13,10 +14,12 @@ or why not (TASK-272).
 |---|---|
 | Output | An HA entity that shows a value of the agent. A person cannot change it. |
 | Input | An HA entity that a person or an automation changes. The agent gets each change. |
+| Action | A call that a person or an automation makes in HA, for example `light.turn_on`. |
 | Option | A property that the code of an HA entity can set. In HA Core it is an attribute with the prefix `_attr_`. |
 | Field | The name of an option in the spec or in the value of hagent. |
 
-The options come from HA Core 2026.10.4 and 2026.11.1.
+The options come from HA Core 2026.10.4 and 2026.11.1. For a light, they also come from
+HA Core 2026.12.3.
 
 ## Kinds
 
@@ -30,6 +33,7 @@ The options come from HA Core 2026.10.4 and 2026.11.1.
 | `fan` | yes, read-only | yes |
 | `todo` | yes, read-only | yes |
 | `climate` | no: a `sensor` shows a temperature with no control that does nothing | yes |
+| `light` | no: HA permits `light.turn_on` for each light, so a light with no control would show a control that always fails. Use a `binary_sensor` or a `sensor` | yes |
 | `date`, `time`, `datetime` | no: a `sensor` with the device class `date` or `timestamp` shows them. For a time of day, use a text `sensor` | yes |
 | `button`, `select`, `number`, `text`, `switch` | no: a `sensor` or a `binary_sensor` shows the value | yes |
 
@@ -89,7 +93,7 @@ The options come from HA Core 2026.10.4 and 2026.11.1.
 
 | Kind | HA option | hagent | Field or reason |
 |---|---|---|---|
-| each but `button` | the value (`native_value`, `is_on`) | supported | `initial` for the first value. `climate`, `fan` and `todo` have no `initial`: the agent sets the value with a write. |
+| each but `button` | the value (`native_value`, `is_on`) | supported | `initial` for the first value. `climate`, `fan`, `light` and `todo` have no `initial`: the agent sets the value with a write. |
 | `button` | `device_class` | supported | `device_class`. |
 | `switch` | `device_class` | supported | `device_class`. |
 | `select` | `options`, `current_option` | supported | `options` and the value. |
@@ -110,8 +114,41 @@ The options come from HA Core 2026.10.4 and 2026.11.1.
 | `fan` | `speed_count`, `percentage` | supported | `speed_count`. |
 | `fan` | `preset_modes`, `preset_mode` | supported | `preset_modes`. |
 | `fan` | `oscillating`, `current_direction` | supported | `oscillate`, `direction`. |
+| `light` | `is_on`, `brightness` | supported | `on` and `brightness` of the value. |
+| `light` | `supported_color_modes`, `color_mode` | supported | `color_modes` in the spec, `color_mode` in the value. |
+| `light` | `color_temp_kelvin`, `hs_color`, `xy_color`, `rgb_color`, `rgbw_color`, `rgbww_color` | supported | The same names in the value. |
+| `light` | `min_color_temp_kelvin`, `max_color_temp_kelvin` | supported | The same names. |
+| `light` | `effect_list`, `effect` | supported | `effects` in the spec, `effect` in the value. |
+| `light` | the features `TRANSITION` and `FLASH` | supported | `transition` and `flash`. The agent gets them with the change. They are no part of the value. |
+| `light` | `brightness_pct`, `brightness_step`, `brightness_step_pct`, `color_name`, `profile`, `white` of an action | not a field | HA changes them into the brightness and a colour of the light. `white` becomes `color_mode` `white` with a brightness. |
 | `todo` | `todo_items` | supported | The value. |
 | `todo` | the features of a list | supported | `features`. |
+
+### Facts of HA for a light
+
+HA Core 2026.10.4, 2026.11.1 and 2026.12.3 do this:
+
+- **Transition.** `light.turn_on` takes a transition of 0 to 6553 seconds. HA makes a
+  longer one 6553. hagent has the same limit, so a slow sunrise works.
+- **Range of the colour temperature.** HA uses `min_color_temp_kelvin` and
+  `max_color_temp_kelvin` for two color modes. For `color_temp` they are the limits of
+  the control. For `rgbww` HA uses them to change a colour into cold and warm white. So
+  hagent permits both fields with either color mode.
+- **Kelvin out of the range.** HA sends the colour temperature of an action as it is,
+  also when it is out of the range of the light. Only 2026.12.3 limits a colour that it
+  changes into a colour temperature. For a light with `rgbww` and no `color_temp`, HA
+  changes the colour temperature into cold and warm white. 2026.10.4 then gives a
+  negative number for one of them. A group of two lights sends one value to both. So
+  the integration sets the value to the nearest limit, as a lamp does. The app refuses a
+  value out of the range.
+- **Kelvin with no brightness.** 2026.10.4 fails with a `TypeError` when an action gives
+  only a colour temperature to a light with `rgbww`, no `color_temp` and no known
+  brightness. The agent gets no change. 2026.11.1 and 2026.12.3 use the brightness 255.
+  The agent prevents the error when it writes a brightness after it makes the light.
+- **Scenes.** A scene leaves out an attribute with no value. So the integration shows
+  no effect as `off` when `effects` has `off`, and the scene can end an effect. A light
+  that was on with a color mode and no known colour gets no command from the scene. So the
+  agent writes a brightness and a colour after it makes the light.
 
 ## Options of a device
 

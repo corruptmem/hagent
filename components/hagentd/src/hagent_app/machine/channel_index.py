@@ -86,15 +86,15 @@ TEXTS: Mapping[str, str] = {
         " entity_category, enabled_default, visible_default, attribution,"
         " assumed_state}. platform:"
         " button, select, number, text, switch, date, time, datetime, climate,"
-        " fan or todo. The last three have more fields: see"
+        " fan, light or todo. The last four have more fields: see"
         " hagent-cli input set --help."
         " Each change in HA is an item of the inbox. The same body changes nothing."
     ),
     "DELETE /inputs/<key>": "Delete an input and its HA entity.",
     "POST /inputs/<key>/value": (
-        "Set the value yourself: {value}. No inbox item. A climate or a fan takes"
-        " an object with the fields to change. A to-do list takes the full list"
-        " and needs expected_value_at, the value_at of your last read."
+        "Set the value yourself: {value}. No inbox item. A climate, a fan or"
+        " a light takes an object with the fields to change. A to-do list takes the"
+        " full list and needs expected_value_at, the value_at of your last read."
     ),
     "POST /inputs/<key>/items": (
         "Add an item to your to-do list: {summary, status, due, description}."

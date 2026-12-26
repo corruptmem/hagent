@@ -13,4 +13,4 @@ async def test_the_link_names_the_revision_of_the_integration(
 ) -> None:
     await setup_entry(hass, fake_app)
     await wait_for(hass, lambda: fake_app.connects == 1)
-    assert fake_app.headers["X-Hagent-Integration-Revision"] == "21"
+    assert fake_app.headers["X-Hagent-Integration-Revision"] == "22"

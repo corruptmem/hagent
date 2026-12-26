@@ -1137,6 +1137,7 @@ export type InputPlatform =
   | "datetime"
   | "climate"
   | "fan"
+  | "light"
   | "todo";
 
 /** A managed output: an HA entity that the agent defines (task-64). */

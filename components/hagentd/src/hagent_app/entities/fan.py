@@ -11,6 +11,7 @@ is ``null`` as long as nobody set it. The rules of HA:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
@@ -114,7 +115,8 @@ def fit_memory(spec: FanLike, memory: Mapping[str, Any]) -> dict[str, Any]:
 
 def widest(spec: FanLike) -> dict[str, Any]:
     """A value that is at least as long as each real one."""
-    longest = max(spec.preset_modes or [""], key=lambda m: len(m.encode()) + len(m) * 6)
-    wide: dict[str, Any] = {"on": False, "percentage": 100, "oscillating": False}
+    # ``null`` is longer than each percentage and than a preset of one letter.
+    longest = max([None, *(spec.preset_modes or [])], key=lambda m: len(json.dumps(m)))
+    wide: dict[str, Any] = {"on": False, "percentage": None, "oscillating": False}
     wide |= {"preset_mode": longest, "direction": "forward"}
     return {k: wide[k] for k in fields(spec)}

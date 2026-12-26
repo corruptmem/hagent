@@ -521,6 +521,10 @@ async def _removed(sock: Path, noun: str, value: Any) -> None:
 
 
 CLIMATE = "--hvac-mode off --hvac-mode heat --min-temp 5 --max-temp 25 --unit °C"
+LIGHT = (
+    "--color-mode hs --color-mode color_temp --min-kelvin 2200 --max-kelvin 6000"
+    " --effect off --effect candle --transition --flash"
+)
 
 
 @pytest.mark.parametrize(
@@ -531,8 +535,9 @@ CLIMATE = "--hvac-mode off --hvac-mode heat --min-temp 5 --max-temp 25 --unit °
         ("datetime", "2026-02-01T07:30:00Z", "2026-02-01T07:30:00+00:00"),
         (f"climate {CLIMATE}", '{"hvac_mode": "heat"}', {"hvac_mode": "heat"}),
         ("fan --speed-count 4", '{"percentage": 50}', {"on": True, "percentage": 50}),
+        (f"light {LIGHT}", '{"hs_color": [30, 80]}', {"on": True, "color_mode": "hs"}),
     ],
-    ids=["date", "time", "datetime", "climate", "fan"],
+    ids=["date", "time", "datetime", "climate", "fan", "light"],
 )
 async def test_an_agent_runs_each_new_kind_of_input(
     chat_env: ChatEnv,  # noqa: F811

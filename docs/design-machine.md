@@ -1154,7 +1154,7 @@ The input spec (`docs/ha-entities.md` lists each option):
 | Field | Platform | Rules |
 |---|---|---|
 | `name` | all | Required. The rules of an output name. |
-| `platform` | all | Required. `button`, `select`, `number`, `text`, `switch`, `date`, `time`, `datetime`, `climate`, `fan` or `todo`. Section 5.3.2 has the rules of the last three. |
+| `platform` | all | Required. `button`, `select`, `number`, `text`, `switch`, `date`, `time`, `datetime`, `climate`, `fan`, `light` or `todo`. Section 5.3.2 has the rules of the last four. |
 | `entity_category` | all | `config` or `diagnostic`. |
 | `enabled_default`, `visible_default` | all | Whether HA enables and shows the entity when it first registers it. |
 | `attribution`, `assumed_state` | all | The options of HA with these names. |
@@ -1167,7 +1167,7 @@ The input spec (`docs/ha-entities.md` lists each option):
 | `step` | `number` | Default 1. HA uses it. The app does not check a value against it. |
 | `unit`, `mode` | `number` | The unit, and the HA display mode: `auto` (default), `box` or `slider`. |
 | `mode`, `pattern` | `text` | `text` or `password`, and a pattern for the full text. `docs/link.md` gives its small grammar. |
-| `initial` | all but `button`, `climate`, `fan`, `todo` and a password | The value before the first change. Default: no value, and HA shows `unknown`. |
+| `initial` | all but `button`, `climate`, `fan`, `light`, `todo` and a password | The value before the first change. Default: no value, and HA shows `unknown`. |
 
 - `<input>` has the fields of `docs/link.md`, "Managed inputs". It also has
   `inbox`, `initial`, `user_name`, `unique_id`, `created_at` and `updated_at`.
@@ -1236,6 +1236,35 @@ value in `changes` is the one in `value`, and a field that `value` does not have
 away. A change of an input that the agent deleted and made again never merges with a
 change of the old input.
 
+**Light inputs.** TASK-275. The value and the patch follow the rules of a climate and a
+fan. `docs/link.md`, "The light of revision 22", has the fields. An example:
+
+```json
+{"key": "lamp", "platform": "light",
+ "value": {"on": true, "brightness": 128, "color_mode": "color_temp",
+           "color_temp_kelvin": 2700, "hs_color": null, "effect": null},
+ "changes": {"on": true, "color_mode": "color_temp", "color_temp_kelvin": 2700},
+ "action": {"transition": 2.5}}
+```
+
+- Off keeps the brightness, the colour and the effect in the value. When the light goes
+  on again, `value` has the look that the agent must show.
+- `action` is there when a person asked for a transition (in seconds) or a flash (`short`
+  or `long`). Do it one time. It is no state, so `GET /inputs` does not have it.
+- `changes` is empty for a flash with no other change.
+- When changes merge, the newest flash stays. The transition is the one of the newest
+  change of the value, or there is none. The transition of a flash with no other change
+  counts only when no change of the value waits.
+- After the agent makes a light, it writes a brightness and a colour, for example
+  `{"value": {"on": false, "brightness": 255, "color_temp_kelvin": 2700}}`. A **scene** of HA
+  saves the states of entities and restores them later. It cannot restore a light that
+  was on with no known colour: HA then sends no command.
+- When a new spec has another range of the colour temperature, the value moves to the
+  nearest limit.
+- The agent writes what the lamp really does with `POST /inputs/<key>/value`, for example
+  `{"value": {"on": false}}`. It gets no item for its own write.
+- There is no light output, because HA has no light without a control.
+
 **To-do list inputs.** Each change of a person is one inbox item. It has `op`
 (`create`, `update`, `delete` or `move`) and the items of the change, and never the
 full list. Such items do not merge. The agent changes one item with the routes
@@ -1286,7 +1315,8 @@ tracker only when the user links the tracker to the person in the HA settings.
 **Fan and to-do outputs.** They show a value and have no control in HA. For a control,
 use an input.
 
-**An older integration.** It gets none of the new kinds. The `PUT` then stores the
+**An older integration.** It gets none of the new kinds. A light needs link revision 22,
+and the other new kinds need revision 21. The `PUT` then stores the
 entity and answers with the field `warning` with the code `integration_too_old`.
 
 ### 5.4 Facts: `/self` and `/agents/...`
