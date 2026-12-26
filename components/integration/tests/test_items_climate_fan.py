@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 import pytest
+from custom_components.hagent import PLATFORMS
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
@@ -314,21 +315,7 @@ async def test_a_read_only_fan(world: World) -> None:
 
 
 @pytest.mark.parametrize(
-    "name",
-    [
-        "climate",
-        "fan",
-        "todo",
-        "sensor",
-        "number",
-        "text",
-        "date",
-        "time",
-        "datetime",
-        "event",
-        "device_tracker",
-        "image",
-    ],
+    "name", [p for p in PLATFORMS if p not in {"ai_task", "conversation"}]
 )
 def test_a_platform_uses_nothing_deprecated(
     name: str, caplog: pytest.LogCaptureFixture

@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from aiohttp import WSMsgType, web
 from custom_components.hagent.const import CONF_SECRET, DOMAIN, LINK_PATH
+from custom_components.hagent.runtime import HagentRuntime
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -256,6 +257,12 @@ class LinkWorld(World):
     def __init__(self, hass: HomeAssistant, app: FakeApp) -> None:
         super().__init__(hass)
         self.app = app
+
+    @property
+    def runtime(self) -> HagentRuntime:
+        [entry] = self.hass.config_entries.async_entries(DOMAIN)
+        found: HagentRuntime = entry.runtime_data
+        return found
 
     async def deliver(self, message: dict[str, Any]) -> None:
         await self.app.push(message)

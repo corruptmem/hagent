@@ -4,10 +4,12 @@ These tests also run on HA Core 2026.11 (``tests/world.py``)."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 from custom_components.hagent import events
+from custom_components.hagent.event import HagentOutputEvent
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import Event, callback
 from homeassistant.helpers import entity_registry as er
@@ -110,8 +112,59 @@ async def test_a_new_entity_shows_the_last_event_of_the_snapshot(
     assert world.state("output", "event", "bell").state == STATE_UNKNOWN
 
 
-async def test_an_event_waits_for_its_entity(world: World) -> None:
-    """The snapshot and the events arrive without a pause between them."""
+def hold(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Make HA wait before it adds an event entity. Set the result to go on."""
+    release = asyncio.Event()
+    add = HagentOutputEvent.async_added_to_hass
+
+    async def held(self: HagentOutputEvent) -> None:
+        await release.wait()
+        await add(self)
+
+    monkeypatch.setattr(HagentOutputEvent, "async_added_to_hass", held)
+    return release
+
+
+async def deliver_before_the_entity(world: World, count: int) -> None:
+    """Send the snapshot and then the events, while HA adds the entity."""
+    agent = {"id": "agent-1", "name": "Heating", "version": 1, "outputs": [BELL]}
+    world.runtime.on_message({"type": "agent", "agent": agent})
+    for number in range(1, count + 1):
+        world.runtime.on_message(event(number))
+    await asyncio.sleep(0)
+    entity_id = world.entity_id("output", "event", "bell")
+    assert entity_id is None or world.hass.states.get(entity_id) is None
+
+
+async def test_an_event_waits_until_ha_added_the_entity(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = hold(monkeypatch)
+    changes = watch(world)
+    await deliver_before_the_entity(world, 2)
+    assert world.messages == []
+    release.set()
+    assert await world.answers(2) == [ok(1), ok(2)]
+    # The first state of the entity comes before the events.
+    shown = [c.data["new_state"] for c in changes]
+    assert shown[0].state == STATE_UNKNOWN
+    assert [s.attributes.get("number") for s in shown] == [None, 1, 2]
+
+
+async def test_an_event_whose_entity_never_comes_gets_an_error(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(events, "EVENT_WAIT", 0.05)
+    release = hold(monkeypatch)
+    await deliver_before_the_entity(world, 1)
+    await world.until(lambda: len(world.messages) == 1)
+    assert codes(world.messages) == ["not_ready"]
+    release.set()
+    await world.hass.async_block_till_done()
+    assert world.state("output", "event", "bell").state == STATE_UNKNOWN
+
+
+async def test_an_event_waits_until_its_entity_is_available(world: World) -> None:
     changes = watch(world)
     await world.push(outputs=[BELL | {"available": False}])
     for number in (1, 2):

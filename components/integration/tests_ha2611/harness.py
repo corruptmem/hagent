@@ -48,10 +48,14 @@ class DirectWorld(World):
 
     def __init__(self, hass: HomeAssistant, runtime: HagentRuntime) -> None:
         super().__init__(hass)
-        self.runtime = runtime
+        self._runtime = runtime
+
+    @property
+    def runtime(self) -> HagentRuntime:
+        return self._runtime
 
     async def deliver(self, message: dict[str, Any]) -> None:
-        self.runtime.on_message(decode_json(json.dumps(message)))
+        self._runtime.on_message(decode_json(json.dumps(message)))
 
     async def settle(self, key: str, value: str) -> None:
         await self.hass.async_block_till_done()
