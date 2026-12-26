@@ -86,6 +86,30 @@ describe("the connection bar", () => {
     expect(bar()).toBeVisible();
   });
 
+  it("gives up a socket that does not open, also on a hidden page (TASK-273)", async () => {
+    await start();
+    const hidden = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    // A socket that opened stays: a hidden page gets no exact pulse.
+    let sockets = FakeWebSocket.instances.length;
+    await wait(SILENT_MS + 7000);
+    expect(FakeWebSocket.instances).toHaveLength(sockets);
+    act(() => {
+      last().onclose?.();
+    });
+    await wait(1000);
+    sockets = FakeWebSocket.instances.length;
+    const stuck = last();
+    const close = vi.spyOn(stuck, "close");
+    await wait(SILENT_MS + 7000);
+    expect(close).toHaveBeenCalled();
+    expect(FakeWebSocket.instances).toHaveLength(sockets + 1);
+    ready();
+    expect(lostContact()).toBeNull();
+    hidden.mockRestore();
+  });
+
   it("connects at once when the phone shows the page or has a network", async () => {
     await start();
     for (const wake of [

@@ -5347,6 +5347,9 @@ Rules for the UI:
 - An event says only what changed. Load the record again through the API.
 - After a reconnect, load all data again. The app does not repeat the events
   that the UI missed.
+- Give up a WebSocket that does not open in 15 seconds, also in a hidden tab,
+  and try again. A browser opens the WebSockets to one address one at a time, so
+  a socket that hangs blocks the other tabs (TASK-273).
 - If a client reads too slowly, the app closes its connection. The client
   then reconnects. A full queue skips a pulse and does not close the
   connection.

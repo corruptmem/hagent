@@ -40,6 +40,13 @@ PodmanArgs=--ulimit=nofile=65536:65536
 StopTimeout=40
 
 [Service]
+# Podman listens on each published port itself, for a moment, before it
+# forwards the port to the container. A connection of that moment gets no
+# answer and no error, so the browser or HA waits. This step closes these
+# connections, and the client tries again. The connections of the app are in
+# the network namespace of the container, so this step does not see them. Do
+# not use it with Network=host.
+ExecStartPost=-/usr/bin/ss -K state connected cgroup /system.slice/%n
 Restart=always
 RestartSec=10
 TimeoutStartSec=300

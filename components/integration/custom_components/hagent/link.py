@@ -32,6 +32,10 @@ from .values import decode_json
 
 _LOGGER = logging.getLogger(__name__)
 
+# The app must answer the upgrade request in this time. A connection can get no
+# answer and no error: Podman accepts it before the port leads to the app
+# (TASK-273). The session of HA would wait for 5 minutes.
+CONNECT_TIMEOUT = 10.0
 HELLO_TIMEOUT = 10.0
 
 
@@ -82,23 +86,27 @@ async def open_link(
     A one-time check (the config flow) passes ``heartbeat=None``.
     """
     try:
-        ws = await session.ws_connect(
-            url,
-            headers={
-                "Authorization": f"Bearer {secret}",
-                REVISION_HEADER: str(PROTOCOL_REVISION),
-            },
-            heartbeat=heartbeat,
-            max_msg_size=MAX_MESSAGE_BYTES,
-            timeout=aiohttp.ClientWSTimeout(ws_close=10),
-        )
+        async with asyncio.timeout(CONNECT_TIMEOUT):
+            ws = await session.ws_connect(
+                url,
+                headers={
+                    "Authorization": f"Bearer {secret}",
+                    REVISION_HEADER: str(PROTOCOL_REVISION),
+                },
+                heartbeat=heartbeat,
+                max_msg_size=MAX_MESSAGE_BYTES,
+                timeout=aiohttp.ClientWSTimeout(ws_close=10),
+            )
     except aiohttp.WSServerHandshakeError as err:
         if err.status == 401:  # noqa: PLR2004 - HTTP unauthorized
             msg = "the app refused the secret"
             raise LinkAuthError(msg) from err
         msg = f"the app refused the link: {err.status}"
         raise LinkUnavailableError(msg) from err
-    except (aiohttp.ClientError, OSError, TimeoutError) as err:
+    except TimeoutError as err:
+        msg = f"cannot reach the app: no answer in {CONNECT_TIMEOUT:g} s"
+        raise LinkUnavailableError(msg) from err
+    except (aiohttp.ClientError, OSError) as err:
         msg = f"cannot reach the app: {err}"
         raise LinkUnavailableError(msg) from err
     try:
