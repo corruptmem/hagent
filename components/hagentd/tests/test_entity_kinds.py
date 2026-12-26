@@ -14,10 +14,15 @@ from pathlib import Path
 from typing import Any, get_args
 
 import pytest
-from hagent_app.entities import pattern, times, units
+from hagent_app.entities import climate, pattern, times, units
 from hagent_app.inputs import changes
 from hagent_app.inputs import spec as input_spec
-from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
+from hagent_app.inputs.spec import (
+    ClimateSpec,
+    InputValueError,
+    check_value,
+    parse_spec,
+)
 from hagent_app.link.protocol import (
     for_revision,
     integration_revision,
@@ -773,6 +778,16 @@ def test_the_room_of_an_object_value_is_its_worst_case() -> None:
     small = parse_spec({**FAN, "key": "x", "preset_modes": [wild]})
     value = changes.apply(small, None, {}, {"preset_mode": wild}, "agent").value
     assert len(json.dumps(value)) <= changes.value_room(small)
+
+
+def test_the_room_of_a_climate_counts_the_escapes() -> None:
+    """A short text of other letters can be longer in JSON than a long plain one."""
+    plain, other = "a" * 64, "\u6f22" * 49
+    modes = [plain, other]
+    spec = parse_spec({**CLIMATE, "key": "x", "preset_modes": modes})
+    assert isinstance(spec, ClimateSpec)
+    room = climate.widest(spec)["preset_mode"]
+    assert len(json.dumps(room)) >= len(json.dumps(other))
 
 
 # ----------------------------------------------------------- to-do lists

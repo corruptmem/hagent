@@ -10,6 +10,7 @@ long as nobody set it. There are two groups:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
@@ -168,7 +169,8 @@ def widest(spec: ClimateLike) -> dict[str, Any]:
     for name in (*settable(spec), *REPORTED):
         if name in _LISTS:
             modes = getattr(spec, _LISTS[name])
-            value[name] = max(modes, key=lambda m: len(m.encode()) + len(m) * 6)
+            # ``null`` is longer than a mode of one letter.
+            value[name] = max([None, *modes], key=lambda m: len(json.dumps(m)))
         else:
             # The longest JSON number has 24 characters.
             value[name] = "x" * 24
