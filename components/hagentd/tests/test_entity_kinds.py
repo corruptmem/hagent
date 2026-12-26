@@ -10,14 +10,17 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any
+from pathlib import Path
+from typing import Any, get_args
 
 import pytest
 from hagent_app.entities import pattern, times, units
 from hagent_app.inputs import changes
+from hagent_app.inputs import spec as input_spec
 from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
 from hagent_app.link.protocol import for_revision, integration_revision, parse_input
 from hagent_app.outputs import OutputsComponent
+from hagent_app.outputs import spec as output_spec
 from hagent_app.tools.stores import StoreError
 from pydantic import ValidationError
 from test_machine_chat import Env
@@ -1301,3 +1304,21 @@ def test_the_command_takes_an_object_with_a_bound() -> None:
     for bad in ([1], {"a": "x" * 70_000}):
         with pytest.raises(LinkError):
             parse_input({**message, "value": bad})
+
+
+# -------------------------------------------------------- the option table
+
+
+def test_the_option_table_has_each_field_and_each_kind() -> None:
+    """``docs/ha-entities.md`` names each kind and each field of each spec."""
+    text = (Path(__file__).parents[3] / "docs" / "ha-entities.md").read_text()
+    # The fields that are no option of HA.
+    own = {"key", "platform", "inbox"}
+    inputs = get_args(get_args(input_spec.InputSpec.__value__)[0])
+    models = [*output_spec._MODELS.values(), *inputs]
+    for model in [*models, output_spec.DeviceSpec]:
+        for field in set(model.model_fields) - own:
+            assert f"`{field}`" in text, (model.__name__, field)
+    kinds = {get_args(m.model_fields["platform"].annotation)[0] for m in inputs}
+    for platform in {*output_spec._MODELS, *kinds}:
+        assert f"`{platform}`" in text, platform

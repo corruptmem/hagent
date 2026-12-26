@@ -274,7 +274,7 @@ every default value.
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs and managed inputs of the agent, counted together (see "Managed outputs" and "Managed inputs"). 0 refuses each new one. |
 | `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, through the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. The changes of the managed inputs in HA, and the input values that the agent sets, have the same bound with counts of their own (TASK-271). 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one repository has one bound for all of them. |
 | `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
-| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor`, `button`, `select`, `number`, `text` and `switch`. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`. |
+| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor`, `button`, `select`, `number`, `text`, `switch`, `date`, `time`, `datetime`, `climate`, `fan`, `todo`, `event`, `image` and `device_tracker`. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
@@ -2844,10 +2844,10 @@ Unknown keys fail with `invalid_spec`.
 |---|---|
 | `key` | Required. `a-z`, `0-9` and `_`, at most 48 characters, starts with a letter. Unique for the agent. The HA unique ID is `<agent ID>_output_<key>`. |
 | `name` | Required. 1 to 64 characters. HA shows it after the device name. No control or format characters (Unicode classes Cc and Cf). |
-| `platform` | Required. `sensor` or `binary_sensor`. |
+| `platform` | Required. `sensor`, `binary_sensor`, `fan`, `todo`, `event`, `image` or `device_tracker`. `docs/ha-entities.md` lists the options of each platform. The rows below are the options of a `sensor` and a `binary_sensor`. |
 | `unit` | Optional. The unit of a numeric sensor. 1 to 32 characters, no control or format characters. |
-| `device_class` | Optional. An HA device class of the platform, for example `temperature` or `occupancy`. The app accepts the classes of HA Core 2026.10 only. `date` and `timestamp` are not supported. HA can log a warning for a pair of `device_class` and `unit` that it does not expect. |
-| `state_class` | Optional. `measurement`, `total` or `total_increasing`. |
+| `device_class` | Optional. An HA device class of the platform, for example `temperature` or `occupancy`. The app accepts the classes of HA Core 2026.10 only. The value of `date`, `timestamp` and `uptime` is a time. HA can log a warning for a pair of `device_class` and `unit` that it does not expect. |
+| `state_class` | Optional. `measurement`, `measurement_angle`, `total` or `total_increasing`. |
 | `options` | Optional. 1 to 100 unique texts of 1 to 100 characters, at most 4096 bytes (UTF-8) in total, no control or format characters. It makes an **enum sensor**: the device class becomes `enum`, and `unit` and `state_class` must be empty. |
 | `icon` | Optional. An `mdi:` icon. |
 | `device` | Optional (TASK-137). The `key` of one managed device of the agent (see "Managed devices"). HA then shows the output on that device. Without it, the output is on the agent device. An unknown key fails with `unknown_device`. A change of `device` moves the entity in HA. |
@@ -2861,10 +2861,14 @@ The kind of the value follows from the spec:
 |---|---|
 | `binary_sensor` | `true` or `false` |
 | Enum sensor | One of `options` |
-| Sensor with `unit`, `state_class`, or a `device_class` other than `enum` | A finite number of at most 255 characters |
+| Sensor with the `device_class` `date` | `YYYY-MM-DD` |
+| Sensor with the `device_class` `timestamp` or `uptime` | ISO 8601 with an offset. The app stores UTC with whole seconds |
+| Sensor with `unit`, `state_class`, or another `device_class` than `enum` | A finite number of at most 255 characters |
 | Other sensor | A text of at most 255 characters |
 
-Each output also takes `null`: HA then shows `unknown`. When a spec change
+`docs/link.md`, "Kinds of revision 21", gives the values of the other platforms.
+
+Each output but `event` and `image` also takes `null`: HA then shows `unknown`. When a spec change
 refuses the current value, the value becomes `null`.
 
 ### Output attributes
@@ -2981,6 +2985,13 @@ managed devices. Each item also has these fields:
 - `last`: the **current write**: the newest live write, or `null`. The
   Outputs tab shows this write.
 - `changed_at`: the time when the value in HA changed, or `null`.
+- `value`: the full current value. `last` and the history hold a short form for some
+  platforms: a `todo` has `{"items": <count>, "open": <count>}`, and a
+  `device_tracker` has `null`, because a position is sensitive. An `image` has the
+  same value in both: `sha256`, `content_type` and `size`.
+- `available`: `false` when the agent made the entity unavailable. Absent: `true`.
+- For an `event`, `value` is the last type, `value_at` is its time, and `attributes`
+  are its attributes.
 - `freshness`: `fresh`, `stale`, `missing`, `unavailable` or `null`. It
   uses the current write, in this order of check:
   1. `missing`: the output has no live write.
@@ -3023,6 +3034,19 @@ The app keeps the write history in the table `output_writes`: one row for
 each write. It keeps at most 2000 rows for each output and mode, and
 deletes the rows of an output with the output.
 
+`GET api/agents/{id}/outputs/{key}/image?sha256=<hash>` returns the bytes of the newest
+image of an `image` output (TASK-272). `sha256` comes from `value` of the item. Errors:
+`agent_not_found` (404), `not_found` (404: the agent has no such output, the output has
+no image, or it has another image now). The headers of the response:
+
+| Header | Value |
+|---|---|
+| `Content-Type` | `image/png`, `image/jpeg`, `image/webp` or `image/gif`. The app reads the type from the bytes. |
+| `X-Content-Type-Options` | `nosniff` |
+| `Content-Security-Policy` | `sandbox` |
+| `Content-Disposition` | `inline` |
+| `Cache-Control` | `private, no-cache` |
+
 `DELETE api/agents/{id}/outputs/{key}` deletes one output. The response is
 `{"deleted": "<key>"}`. HA removes the entity. Errors: `agent_not_found`
 (404), `not_found` (404, the agent has no output with this key).
@@ -3039,9 +3063,14 @@ through its channel. The management API only lists and deletes them.
 Each item of `inputs` in `GET api/agents/{id}/outputs` has these fields:
 
 - `key`, `name`, `platform`, `icon`, `device_class`, `options`, `min`, `max`,
-  `step`, `unit`, `mode`, `device`, `inbox` and `initial`: the spec.
+  `step`, `unit`, `mode`, `device`, `inbox` and `initial`: the spec. The other options
+  of the platform (`docs/ha-entities.md`) are there when the agent set them.
 - `value` and `value_at`: the value and the time of the last change. For a
-  button, `value` is `null` and `value_at` is the time of the last press.
+  button, `value` is `null` and `value_at` is the time of the last press. A
+  `climate` and a `fan` have an object, and a `todo` has the list of its items.
+- `value_set`: only for a text with the `mode` `password`. `value` is then always
+  `null`, and `value_set` is `true` when the input has a text. No management route
+  and no event sends the text.
 - `user_id` and `user_name`: the HA user of the last change, or `null` when no
   user is known or when the agent set the value.
 - `context_id`: the HA context ID of the last change, or `null`.

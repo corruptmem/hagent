@@ -391,7 +391,7 @@ async def _run_examples(sock: Path, folder: Path, *nouns: str) -> dict[str, Done
     """Run the examples and check that the channel accepts their form: a
     target of an example can be absent or not allowed."""
     plot = folder / "plot.png"
-    plot.write_bytes(b"x")
+    plot.write_bytes(b"\x89PNG\r\n\x1a\n")
     limit = asyncio.Semaphore(4)
 
     async def run(words: list[str]) -> tuple[str, Done]:
@@ -496,6 +496,136 @@ async def test_an_agent_runs_an_input_of_each_kind(
     assert item["data"]["data"]["user_name"] == "Ann"
     assert (await cli(sock, "input", "remove", "it")).code == 0
     refused(await cli(sock, "input", "remove", "it"), "not_found", 5)
+
+
+async def _made(sock: Path, noun: str, spec: str) -> None:
+    """Make ``it`` on the managed device ``box`` and change its name."""
+    box = await cli(sock, "output", "set-device", "box", "--name", "Box")
+    assert box.code == 0
+    line = ("set", "it", "--device", "box", *shlex.split(spec))
+    for name in ("First", "Second"):
+        done = await cli(sock, noun, *line, "--name", name, "--json")
+        assert done.code == 0, done.err
+        assert (done.json["name"], done.json["device"]) == (name, "box")
+
+
+async def _removed(sock: Path, noun: str, value: Any) -> None:
+    """``it`` has ``value`` in the list. Then it goes."""
+    listed = (await cli(sock, noun, "list", "--json")).json[f"{noun}s"]
+    assert [i["value"] for i in listed] == [value]
+    assert (await cli(sock, noun, "remove", "it")).code == 0
+    assert (await cli(sock, noun, "list", "--json")).json[f"{noun}s"] == []
+
+
+CLIMATE = "--hvac-mode off --hvac-mode heat --min-temp 5 --max-temp 25 --unit °C"
+
+
+@pytest.mark.parametrize(
+    ("spec", "value", "part"),
+    [
+        ("date", "2026-02-01", "2026-02-01"),
+        ("time", "07:30:00", "07:30:00"),
+        ("datetime", "2026-02-01T07:30:00Z", "2026-02-01T07:30:00+00:00"),
+        (f"climate {CLIMATE}", '{"hvac_mode": "heat"}', {"hvac_mode": "heat"}),
+        ("fan --speed-count 4", '{"percentage": 50}', {"on": True, "percentage": 50}),
+    ],
+    ids=["date", "time", "datetime", "climate", "fan"],
+)
+async def test_an_agent_runs_each_new_kind_of_input(
+    chat_env: ChatEnv,  # noqa: F811
+    spec: str,
+    value: str,
+    part: Any,
+) -> None:
+    """TASK-272: make, change, set, read and remove, on a managed device."""
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    await _made(sock, "input", f"--platform {spec}")
+    done = await cli(sock, "input", "set-value", "it", value, "--json")
+    assert done.code == 0, done.err
+    full = done.json["value"]
+    if isinstance(part, dict):
+        assert {k: full[k] for k in part} == part
+    else:
+        assert full == part
+    await _removed(sock, "input", full)
+
+
+async def test_an_agent_runs_a_todo_list(chat_env: ChatEnv) -> None:  # noqa: F811
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    await _made(sock, "input", "--platform todo --feature create")
+    line = ("add-item", "it", "Clean", "--due", "2026-02-01", "--json")
+    item = (await cli(sock, "input", *line)).json["item"]
+    line = ("change-item", "it", item["uid"], "--status", "completed", "--json")
+    done = (await cli(sock, "input", *line)).json
+    assert (done["item"]["status"], done["item"]["due"]) == ("completed", "2026-02-01")
+    # The full list needs the time of the last read.
+    write = ("input", "set-value", "it", '[{"summary": "New"}]')
+    refused(await cli(sock, *write), "bad_request", 4)
+    refused(await cli(sock, *write, "--expected-value-at", "old"), "conflict", 9)
+    at = done["value_at"]
+    new = await cli(sock, *write, "--expected-value-at", at, "--json")
+    (item,) = new.json["value"]
+    assert (await cli(sock, "input", "remove-item", "it", item["uid"])).code == 0
+    await _removed(sock, "input", [])
+
+
+@pytest.mark.parametrize(
+    ("spec", "value", "sent"),
+    [
+        ("fan --oscillate", '{"on": true}', {"on": True, "oscillating": None}),
+        ("todo", "[]", []),
+        (
+            "device_tracker --source-type router",
+            '{"in_zones": ["zone.home"]}',
+            {"in_zones": ["zone.home"]},
+        ),
+        ("sensor --device-class date", "2026-02-01", "2026-02-01"),
+        ("event --event-type ring --device-class doorbell", "ring", "ring"),
+    ],
+    ids=["fan", "todo", "device_tracker", "date", "event"],
+)
+async def test_an_agent_runs_each_new_kind_of_output(
+    chat_env: ChatEnv,  # noqa: F811
+    spec: str,
+    value: str,
+    sent: Any,
+) -> None:
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    outputs = chat_env.machine.outputs
+    assert outputs is not None
+    await _made(sock, "output", f"--platform {spec}")
+    if spec.startswith("event"):
+        # With no integration, the event does not fire.
+        lost = await cli(sock, "output", "set-value", "it", value)
+        refused(lost, "ha_unavailable", 10)
+
+        async def send(_agent_id: str, _event: dict[str, Any]) -> None:
+            return
+
+        outputs.send_event = send
+    done = await cli(sock, "output", "set-value", "it", value, "--json")
+    assert done.code == 0, done.err
+    await _removed(sock, "output", sent)
+
+
+async def test_an_agent_sets_an_image(
+    chat_env: ChatEnv,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    await _made(sock, "output", "--platform image")
+    plot = tmp_path / "plot.bin"
+    plot.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(70_000))
+    done = (await cli(sock, "output", "set-image", "it", str(plot), "--json")).json
+    assert (done["changed"], done["value"]["content_type"]) == (True, "image/png")
+    assert done["value"]["size"] == 70_008
+    plot.write_bytes(b"<svg/>")
+    refused(await cli(sock, "output", "set-image", "it", str(plot)), "bad_request", 4)
+    await _removed(sock, "output", done["value"])
 
 
 async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:
