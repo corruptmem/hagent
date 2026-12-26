@@ -5,6 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-26 18:03'
+updated_date: '2026-12-26 18:09'
 labels:
   - peers
   - machine
@@ -30,3 +31,14 @@ The app gives each member that can hear one inbox item for the new messages of a
 - [ ] #5 Agents and people add and remove reactions, and a reaction wakes nobody
 - [ ] #6 An agent program that does not say that it can hear gets only mentions
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Commit the API docs and the web types first
+2. Migration: member hearing, cursor, quiet latch, reactions
+3. rooms/hearing.py (who hears), rooms/news.py (hand-over in one transaction), rooms/reactions.py
+4. Service loop, inbox check at the first read, reset before a machine start, activity
+5. Channel and management routes, hagent-cli commands
+6. Tests, with one removed rule at a time
+<!-- SECTION:PLAN:END -->
