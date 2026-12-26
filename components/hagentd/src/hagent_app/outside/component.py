@@ -13,7 +13,7 @@ program. The parts:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Final
 
 from aiohttp import web
@@ -38,23 +38,26 @@ TOPIC: Final = "programs"
 
 
 class OutsideComponent:
-    """Build it after the login. ``submit`` is ``RouterComponent.submit``."""
+    """Build it after the login. ``submit`` and ``cancel`` are the ones of
+    ``RouterComponent``."""
 
     name = "outside"
     # The routes that check their caller themselves.
     open_routes: Final = (*OPEN_ROUTES, MCP_PATH, REMOTE_PATH)
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only parts
         self,
         events: ChangeEvents,
         *,
         submit: Submit,
+        cancel: Callable[[str], Awaitable[object]],
         machine: Machine,
         secrets: Callable[[], Sequence[str]],
         clients: Clients | None = None,
     ) -> None:
         self._events = events
         self._submit = submit
+        self._cancel = cancel
         self._machine = machine
         self._secrets = secrets
         self._options: LoginOptions | None = None
@@ -85,9 +88,11 @@ class OutsideComponent:
                 ctx.db,
                 accesses,
                 submit=self._submit,
+                cancel=self._cancel,
                 machine=self._machine,
                 secrets=self._secrets,
             )
+            accesses.on_end = self.service.drop_waiting
             self.accesses = accesses
         self._options = options
 

@@ -15,12 +15,15 @@ code makes a ``Person`` of a request from it: only the parts in this package
 look at it.
 
 The app keeps each access in memory and writes each change to the database. So
-a check needs no ``await``, and an end works at once, also when the write fails.
+a check needs no ``await``, and an end works at once. When a write fails, the next
+``sweep`` tries it again, so an ended access does not come back after a restart.
 
 **OAuth.** The access token lives one hour. A refresh token works once and gives
 the next pair. Two processes of one program can use the same refresh token at
 the same time, so a second use in the first ``GRACE_SECONDS`` also works. A later
-one means that somebody copied the token: the app ends the access.
+one means that somebody copied the token: the app ends the access. A copy that
+somebody uses inside this time does not show. The person sees the last use and can
+end the access.
 """
 
 from __future__ import annotations
@@ -31,7 +34,8 @@ import logging
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections import deque
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -59,6 +63,9 @@ GRACE_SECONDS: Final = 60.0
 # The table gets a new ``used_at`` only when it is this much newer.
 USED_SECONDS: Final = 3600.0
 MAX_ACCESSES: Final = 200
+# A runaway limit: a normal program needs one new pair in an hour.
+MAX_PAIRS: Final = 60
+PAIR_SECONDS: Final = 3600.0
 
 type Kind = Literal["oauth", "token"]
 type SecretKind = Literal["access", "refresh", "token"]
@@ -116,9 +123,17 @@ class TooManyError(Exception):
     """The installation has ``MAX_ACCESSES`` connected programs."""
 
 
+class TooFastError(Exception):
+    """An access got ``MAX_PAIRS`` pairs of tokens in ``PAIR_SECONDS``."""
+
+
+async def _nothing(_ended: Collection[str]) -> None:
+    pass
+
+
 class Accesses:
     """The connected programs of the installation. ``changed`` runs after each
-    change that the UI shows."""
+    change that the UI shows. ``on_end`` gets the IDs of ended accesses."""
 
     def __init__(
         self,
@@ -132,6 +147,12 @@ class Accesses:
         self._by_id: dict[str, Access] = {}
         self._secrets: dict[str, _Secret] = {}
         self._stored_use: dict[str, float] = {}
+        # The accesses that ended or changed only in the memory: the write to the
+        # table failed, and ``sweep`` tries it again.
+        self._ending: set[str] = set()
+        self._unsaved: set[str] = set()
+        self._pairs: dict[str, deque[float]] = {}
+        self.on_end: Callable[[Collection[str]], Awaitable[None]] = _nothing
         # One use of a refresh token at a time.
         self._lock = asyncio.Lock()
 
@@ -275,6 +296,7 @@ class Accesses:
                 )
                 await self.end([access.id])
                 return None
+            self._count(access.id)
             if secret.used_at is None:
                 # In the table before the answer: a restart must not make the
                 # token new again.
@@ -291,6 +313,15 @@ class Accesses:
             access = replace(access, used_at=now)
             self._by_id[access.id] = access
             return await self._pair(access, new=False)
+
+    def _count(self, access_id: str) -> None:
+        now = self._clock()
+        made = self._pairs.setdefault(access_id, deque())
+        while made and made[0] <= now - PAIR_SECONDS:
+            made.popleft()
+        if len(made) >= MAX_PAIRS:
+            raise TooFastError
+        made.append(now)
 
     async def _pair(self, access: Access, *, new: bool) -> Tokens:
         now = self._clock()
@@ -353,25 +384,47 @@ class Accesses:
         # Less access works at once, more access too: both are the wish of a
         # person.
         self._by_id[access_id] = access
-        values = (_list(access.agents), _list(access.permissions), access_id)
-        await self._db.run(
-            lambda c: c.execute(
-                "UPDATE outside_access SET agents = ?, permissions = ? WHERE id = ?",
-                values,
-            )
-        )
+        self._unsaved.add(access_id)
+        await self._save_changes()
         self._changed()
         return access
 
+    async def _save_changes(self) -> None:
+        found = {i: a for i in self._unsaved if (a := self._by_id.get(i)) is not None}
+        self._unsaved &= set(found)
+        if not found:
+            return
+        rows = [(_list(a.agents), _list(a.permissions), i) for i, a in found.items()]
+        await self._db.run(
+            lambda c: c.executemany(
+                "UPDATE outside_access SET agents = ?, permissions = ? WHERE id = ?",
+                rows,
+            )
+        )
+        for ident, saved in found.items():
+            now = self._by_id.get(ident)
+            if now is None or (now.agents, now.permissions) == (
+                saved.agents,
+                saved.permissions,
+            ):
+                self._unsaved.discard(ident)
+
     async def end(self, access_ids: Iterable[str]) -> int:
-        """End accesses. Return the number of the ones that existed."""
-        ended = {i for i in access_ids if self._by_id.pop(i, None) is not None}
+        """End accesses. Return the number of the ones that existed. They stop at
+        once. When the write to the table fails, the next call for the same ID or
+        the next ``sweep`` tries it again."""
+        ended = set()
+        for ident in access_ids:
+            if self._by_id.pop(ident, None) is not None or ident in self._ending:
+                ended.add(ident)
         if not ended:
             return 0
+        self._ending |= ended
         for key in [k for k, s in self._secrets.items() if s.access_id in ended]:
             del self._secrets[key]
         for access_id in ended:
             self._stored_use.pop(access_id, None)
+            self._pairs.pop(access_id, None)
         rows = [(i,) for i in ended]
 
         def delete(conn: sqlite3.Connection) -> None:
@@ -380,7 +433,9 @@ class Accesses:
                 conn.executemany("DELETE FROM outside_access WHERE id = ?", rows)
 
         await self._db.run(delete)
+        self._ending -= ended
         self._changed()
+        await self.on_end(ended)
         return len(ended)
 
     async def end_secret(self, value: str) -> bool:
@@ -420,7 +475,10 @@ class Accesses:
     async def sweep(self) -> None:
         """End the accesses that are too old, and forget their old secrets."""
         now = self._clock()
-        await self.end([a.id for a in self._by_id.values() if a.ended(now)])
+        await self.end(
+            {a.id for a in self._by_id.values() if a.ended(now)} | self._ending
+        )
+        await self._save_changes()
         old = [
             k
             for k, s in self._secrets.items()

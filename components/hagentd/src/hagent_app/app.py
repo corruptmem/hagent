@@ -385,7 +385,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
 
     # The connected programs (TASK-274): OAuth, the MCP endpoint and their page.
     outside = OutsideComponent(
-        http.events, submit=router.submit, machine=machine, secrets=inspect_secrets
+        http.events,
+        submit=router.submit,
+        cancel=router.cancel,
+        machine=machine,
+        secrets=inspect_secrets,
     )
     login.followers.append(outside)
     http.add_routes(outside.routes())

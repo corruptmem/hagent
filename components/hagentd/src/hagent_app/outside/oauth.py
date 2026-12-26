@@ -31,7 +31,7 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, NoReturn
 from urllib.parse import urlencode, urlsplit
@@ -49,6 +49,7 @@ from hagent_app.outside.access import (
     READ,
     Accesses,
     Tokens,
+    TooFastError,
     TooManyError,
 )
 from hagent_app.outside.clients import (
@@ -57,7 +58,6 @@ from hagent_app.outside.clients import (
     ClientError,
     Clients,
     is_loopback,
-    origin_of,
     usable_uri,
 )
 
@@ -84,7 +84,12 @@ ASK_SECONDS: Final = 1800.0
 CODE_SECONDS: Final = 60.0
 DEVICE_SECONDS: Final = 900.0
 DEVICE_INTERVAL: Final = 5
+# For each person: a full table drops the oldest one.
 MAX_ASKS: Final = 100
+MAX_CODES: Final = 100
+# For all callers: a full table takes no new one. So a caller with no secret cannot
+# drop the short code of a person.
+MAX_DEVICES: Final = 1000
 # No vowels and no digits: no words, and no letters that look the same.
 _LETTERS: Final = "BCDFGHJKLMNPQRSTVWXZ"
 _CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -137,6 +142,7 @@ class _Code:
     # The access that the code gave. A second use ends it.
     access_id: str | None = None
     used: bool = False
+    copied: bool = False
 
 
 @dataclass(slots=True)
@@ -239,6 +245,8 @@ class OAuthServer:
         person = person_of(request)
         if origin is None or person is None:
             return _off()
+        if not _opened(request):
+            return pages.message_page("Open this page in a tab.", error=True)
         query = request.query
         if any(len(query.getall(name)) > 1 for name in query):
             return pages.message_page("The program sent a bad request.", error=True)
@@ -259,11 +267,20 @@ class OAuthServer:
             _check_resource(query.get("resource"), origin)
             wanted = _wanted(query.get("scope"))
         except OAuthError as err:
-            return _back(
+            back = _back(
                 redirect_uri,
                 state,
                 origin,
                 {"error": err.code, "error_description": err.text},
+            )
+            if is_loopback(redirect_uri):
+                return back
+            # Nobody allowed this program yet, and anybody can publish one: hagent
+            # must not send the person to its page by itself.
+            return pages.message_page(
+                "The program sent a bad request.",
+                error=True,
+                link=back.headers["Location"],
             )
         ask = _Ask(
             id=secrets.token_urlsafe(24),
@@ -276,7 +293,7 @@ class OAuthServer:
             state=state,
             person_id=person.id,
         )
-        _keep(self._asks, ask.id, ask, self._clock())
+        self._keep_ask(ask)
         return await self._ask_person(ask, person)
 
     async def _device_page(self, request: web.Request) -> web.Response:
@@ -285,6 +302,8 @@ class OAuthServer:
         person = person_of(request)
         if origin is None or person is None:
             return _off()
+        if not _opened(request):
+            return pages.message_page("Open this page in a tab.", error=True)
         typed = request.query.get("user_code")
         if not typed:
             return pages.code_page()
@@ -313,33 +332,39 @@ class OAuthServer:
             device=device,
             person_id=person.id,
         )
-        _keep(self._asks, ask.id, ask, now)
+        self._keep_ask(ask)
         return await self._ask_person(ask, person)
 
+    def _keep_ask(self, ask: _Ask) -> None:
+        _drop_old(self._asks, self._clock())
+        mine = [k for k, a in self._asks.items() if a.person_id == ask.person_id]
+        for ident in mine[: len(mine) - MAX_ASKS + 1]:
+            del self._asks[ident]
+        self._asks[ask.id] = ask
+
     async def _ask_person(
-        self, ask: _Ask, person: Person, error: str | None = None
+        self,
+        ask: _Ask,
+        person: Person,
+        error: str | None = None,
+        chosen: Collection[str] = (),
     ) -> web.Response:
         uri = ask.redirect_uri
-        place = None
-        if uri:
-            place = (
-                "a program on this computer"
-                if is_loopback(uri)
-                else (urlsplit(uri).hostname or "")
-            )
         code = ask.device.user_code if ask.device is not None else None
         return pages.consent_page(
             pages.Ask(
                 id=ask.id,
                 program=ask.client.name,
+                client=ask.client.id,
                 proof=ask.client.host,
-                place=place,
+                place=urlsplit(uri).netloc if uri else None,
+                local=bool(uri) and is_loopback(uri),
                 code=None if code is None else f"{code[:4]}-{code[4:]}",
                 person=person.name,
                 wanted=ask.wanted,
                 agents=await self._agents(),
+                chosen=chosen,
             ),
-            origin_of(uri) if uri else "",
             error=error,
         )
 
@@ -352,7 +377,10 @@ class OAuthServer:
         person = person_of(request)
         if self._origin_for(request) is None or person is None:
             return _off()
-        form = await request.post()
+        try:
+            form = await request.post()
+        except (LookupError, ValueError) as err:
+            raise ApiError(400, "bad_request", "the form is not a text") from err
         ident = str(form.get("request", ""))
         ask = self._asks.get(ident)
         if (
@@ -382,8 +410,10 @@ class OAuthServer:
             str(v) for v in form.getall("permission", [])
         ) & frozenset(PERMISSIONS)
         if not agents or not permissions:
+            # Exactly the choice of the person, not the wish of the program again.
+            ask.wanted = tuple(p for p in PERMISSIONS if p in permissions)
             return await self._ask_person(
-                ask, person, "Choose at least one agent and one permission."
+                ask, person, "Choose at least one agent and one permission.", agents
             )
         if self._asks.pop(ident, None) is None:
             return pages.message_page("This request has an answer.", error=True)
@@ -412,7 +442,10 @@ class OAuthServer:
                 "The program has access. You can close this page."
             )
         value = secrets.token_urlsafe(32)
-        _keep(self._codes, key_of(value), code, self._clock())
+        _drop_old(self._codes, self._clock())
+        while len(self._codes) >= MAX_CODES:
+            del self._codes[next(iter(self._codes))]
+        self._codes[key_of(value)] = code
         return _back(ask.redirect_uri, ask.state, ask.origin, {"code": value})
 
     # ------------------------------------------------------------ the tokens
@@ -439,6 +472,9 @@ class OAuthServer:
             return _refuse(err)
         except TooManyError as err:
             return _refuse(OAuthError("invalid_grant", str(err)))
+        except TooFastError:
+            # Not "invalid_grant": the program must keep its refresh token.
+            return _refuse(OAuthError("slow_down", "too many new tokens"), 429)
         return json_response(
             {
                 "access_token": tokens.access_token,
@@ -464,6 +500,7 @@ class OAuthServer:
             raise OAuthError("invalid_grant", "the code is not known")
         if code.used:
             # Somebody else has the code too.
+            code.copied = True
             if code.access_id is not None:
                 await self._accesses().end([code.access_id])
             raise OAuthError("invalid_grant", "the code was used")
@@ -492,6 +529,10 @@ class OAuthServer:
             permissions=code.permissions,
         )
         code.access_id = tokens.access.id
+        if code.copied:
+            # The second use came during the first one.
+            await self._accesses().end([tokens.access.id])
+            raise OAuthError("invalid_grant", "the code was used")
         return tokens
 
     async def _revoke(self, request: web.Request) -> web.Response:
@@ -516,6 +557,9 @@ class OAuthServer:
                 _no("unauthorized_client")
             wanted = _wanted(form.get("scope"))
             client = await self._clients.find(CLI)
+            _drop_old(self._devices, self._clock())
+            if len(self._devices) >= MAX_DEVICES:
+                _no("temporarily_unavailable", "too many codes are open")
         except OAuthError as err:
             return _refuse(err)
         user_code = "".join(secrets.choice(_LETTERS) for _ in range(8))
@@ -523,7 +567,7 @@ class OAuthServer:
         device = _Device(
             user_code, client, origin, wanted, self._clock() + DEVICE_SECONDS
         )
-        _keep(self._devices, key_of(value), device, self._clock())
+        self._devices[key_of(value)] = device
         shown = f"{user_code[:4]}-{user_code[4:]}"
         page = origin + DEVICE_PAGE_PATH
         return json_response(
@@ -570,15 +614,19 @@ class OAuthServer:
         self._devices.clear()
 
 
-def _keep[T: (_Ask, _Code, _Device)](
-    kept: dict[str, T], key: str, value: T, now: float
-) -> None:
-    """Add an entry. Drop the ones that ended, then the oldest above the limit."""
+def _drop_old[T: (_Ask, _Code, _Device)](kept: dict[str, T], now: float) -> None:
     for old in [k for k, v in kept.items() if v.expires <= now]:
         del kept[old]
-    while len(kept) >= MAX_ASKS:
-        del kept[next(iter(kept))]
-    kept[key] = value
+
+
+def _opened(request: web.Request) -> bool:
+    """False when a script or a frame of another page asks for the page. Such a
+    request has the cookie of the person when the page is on another port."""
+    headers = request.headers
+    return (
+        headers.get("Sec-Fetch-Mode", "navigate") == "navigate"
+        and headers.get("Sec-Fetch-Dest", "document") == "document"
+    )
 
 
 def _off() -> web.Response:
@@ -632,17 +680,20 @@ def _wanted(scope: str | None) -> tuple[str, ...]:
 async def _form(request: web.Request) -> dict[str, str]:
     if request.content_type != "application/x-www-form-urlencoded":
         raise OAuthError("invalid_request", "the body must be a form")
-    form = await request.post()
+    try:
+        form = await request.post()
+    except LookupError, ValueError:
+        raise OAuthError("invalid_request", "the body is not a text") from None
     if any(len(form.getall(name)) > 1 for name in form):
         raise OAuthError("invalid_request", "a parameter came two times")
     return {k: v for k, v in form.items() if isinstance(v, str)}
 
 
-def _refuse(err: OAuthError) -> web.Response:
+def _refuse(err: OAuthError, status: int = 400) -> web.Response:
     body: dict[str, Any] = {"error": err.code}
     if err.text:
         body["error_description"] = err.text
-    return json_response(body, status=400, headers=NO_STORE)
+    return json_response(body, status=status, headers=NO_STORE)
 
 
 def _back(

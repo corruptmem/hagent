@@ -25,7 +25,7 @@ import logging
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
@@ -33,6 +33,7 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.common.people import person_fields
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.inspection.api import REDACTED
+from hagent_app.logredact import PROGRAM_SECRET
 from hagent_app.machine.mirror import MirrorError, TreeEntry
 from hagent_app.machine.repos import MachineRepos, list_repos
 from hagent_app.outside.access import MESSAGE, READ, Access, Accesses
@@ -54,8 +55,8 @@ MAX_REPLIES: Final = 50
 MAX_FILE: Final = 512 * 1024
 MAX_ENTRIES: Final = 2000
 MAX_PATH: Final = 4096
-# All messages of the programs to one agent run in this order.
-CONVERSATION: Final = "outside"
+# Each file call starts git processes.
+MAX_GIT: Final = 3
 _STATES: Final = {
     "queued": "waiting",
     "leased": "working",
@@ -104,6 +105,7 @@ class OutsideService:
         accesses: Accesses,
         *,
         submit: Submit,
+        cancel: Callable[[str], Awaitable[object]],
         machine: Machine,
         secrets: Callable[[], Sequence[str]],
         clock: Callable[[], float] = time.monotonic,
@@ -111,11 +113,13 @@ class OutsideService:
         self._db = db
         self._accesses = accesses
         self._submit = submit
+        self._cancel = cancel
         self._machine = machine
         self._secrets = secrets
         self._clock = clock
         self._reader = AgentReader(db)
         self._sent: dict[str, deque[float]] = {}
+        self._git = asyncio.Semaphore(MAX_GIT)
 
     # ------------------------------------------------------------ the check
 
@@ -155,11 +159,11 @@ class OutsideService:
         return found[0]
 
     def clean(self, text: str) -> str:
-        """The text without the secrets of the app."""
+        """The text without the secrets of the app and of each connected program."""
         for secret in self._secrets():
             if len(secret) >= 8:  # noqa: PLR2004 - a shorter one is a word
                 text = text.replace(secret, REDACTED)
-        return text
+        return PROGRAM_SECRET.sub(REDACTED, text)
 
     # ------------------------------------------------------------ the agents
 
@@ -202,7 +206,8 @@ class OutsideService:
                 agent.id,
                 OUTSIDE_SOURCE,
                 text=text,
-                conversation_id=CONVERSATION,
+                # A queue for each access: one program cannot fill it for the others.
+                conversation_id=access.id,
                 caller={
                     OUTSIDE_KEY: {
                         "access_id": sender.id,
@@ -222,6 +227,14 @@ class OutsideService:
             msg = "the agent has many messages that wait; try again later"
             raise OutsideError("busy", msg)
         return {"message_id": item, "agent_id": agent.id, "status": "waiting"}
+
+    async def drop_waiting(self, ended: Collection[str]) -> None:
+        """Take back the messages of ended accesses that no agent read yet."""
+        for access_id in ended:
+            self._sent.pop(access_id, None)
+        waiting = await self._db.run(lambda c: _waiting(c, ended))
+        for invocation_id in waiting:
+            await self._cancel(invocation_id)
 
     def _count(self, access_id: str) -> None:
         now = self._clock()
@@ -288,6 +301,12 @@ class OutsideService:
         self, access: Access, agent_name: str, repository: str, path: str = ""
     ) -> dict[str, Any]:
         """The entries of a folder of the last commit on ``main``."""
+        async with self._git:
+            return await self._files(access, agent_name, repository, path)
+
+    async def _files(
+        self, access: Access, agent_name: str, repository: str, path: str
+    ) -> dict[str, Any]:
         path = _path(path)
         agent, repos, name, commit = await self._repo(access, agent_name, repository)
         try:
@@ -314,6 +333,12 @@ class OutsideService:
         self, access: Access, agent_name: str, repository: str, path: str
     ) -> dict[str, Any]:
         """The text of a file of the last commit on ``main``."""
+        async with self._git:
+            return await self._read(access, agent_name, repository, path)
+
+    async def _read(
+        self, access: Access, agent_name: str, repository: str, path: str
+    ) -> dict[str, Any]:
         path = _path(path)
         if not path:
             raise OutsideError("bad_request", "path must name a file")
@@ -354,6 +379,19 @@ class OutsideService:
         if entry is None or entry.kind != kind:
             raise OutsideError("not_found", f"the commit has no {kind} at this path")
         return entry
+
+
+def _waiting(conn: sqlite3.Connection, ended: Collection[str]) -> list[str]:
+    """The open invocations of these accesses whose item no agent has."""
+    rows = conn.execute(
+        "SELECT i.id, json_extract(i.request, '$.caller.outside.access_id')"
+        " FROM invocations i WHERE i.source = ?"
+        " AND i.status IN ('queued', 'running') AND NOT EXISTS ("
+        "SELECT 1 FROM machine_inbox m WHERE m.invocation_id = i.id"
+        " AND m.state <> 'queued')",
+        (OUTSIDE_SOURCE,),
+    ).fetchall()
+    return [row[0] for row in rows if row[1] in ended]
 
 
 def _path(path: str) -> str:
