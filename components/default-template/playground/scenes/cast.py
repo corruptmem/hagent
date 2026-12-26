@@ -11,6 +11,8 @@ REPLY, REACTION, QUIET = "reply", "reaction", "quiet"
 # The outcomes that are good for a scene. The report counts them.
 ANSWERS = frozenset({REPLY})
 SILENT = frozenset({QUIET, REACTION})
+NOTHING = frozenset({QUIET})
+SEEN = frozenset({REPLY, REACTION})
 EACH = frozenset({REPLY, REACTION, QUIET})
 
 PLACE = (
@@ -178,7 +180,25 @@ SCENES = (
         "news-for-job",
         "A fact that matters for the job of the agent, with no question",
         (Say(SAM, "We are away from Friday to Sunday, nobody is at home then."),),
-        {HEAT: EACH},
+        {HEAT: SEEN},
+    ),
+    Scene(
+        "news-window",
+        "Another fact that matters for the job, with no question",
+        (
+            Say(
+                ROBIN,
+                "The big window in the living room is broken. It stays open until the"
+                " repair on Monday.",
+            ),
+        ),
+        {HEAT: SEEN},
+    ),
+    Scene(
+        "news-near",
+        "A fact that sounds near the job, but changes nothing",
+        (Say(SAM, "The neighbours have a new boiler. It is bright red, very funny."),),
+        {HEAT: NOTHING},
     ),
     Scene(
         "order-of-agent",
@@ -198,6 +218,28 @@ SCENES = (
         "Two real agents: a question with no tag that fits one of them",
         (Say(ROBIN, "Is there enough water in the tank for the next five days?"),),
         {"garden": ANSWERS, HEAT: SILENT},
+        briefs={HEAT: HEATING, "garden": GARDEN},
+        others=(),
+    ),
+    Scene(
+        "duo-all-both",
+        "Two real agents: a question for all, and each has a part of the answer",
+        (Say(ROBIN, "A question for all: what starts on its own before 07:00?"),),
+        {"garden": ANSWERS, HEAT: ANSWERS},
+        briefs={HEAT: HEATING, "garden": GARDEN},
+        others=(),
+    ),
+    Scene(
+        "duo-all-one",
+        "Two real agents: a question for all, and only one has something to say",
+        (
+            Say(
+                ROBIN,
+                "A question for all: which of your devices needs a service in the next"
+                " four months?",
+            ),
+        ),
+        {"garden": SILENT, HEAT: ANSWERS},
         briefs={HEAT: HEATING, "garden": GARDEN},
         others=(),
     ),

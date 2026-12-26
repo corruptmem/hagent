@@ -9,7 +9,8 @@ and each member of a room can choose its name, so names are data too.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from difflib import unified_diff
 from typing import Any
@@ -78,13 +79,25 @@ ROOM_AGENT = (
 )
 ROOM_NEWS = (
     "[A room that you follow has new messages. Nobody mentioned you in them, so nobody"
-    " waits for you, and most of the time the best end is a quiet one. Speak only when"
-    " you add something new that the others need: an answer that fits your job, or a"
-    " correction of a wrong statement that you can prove. Do not repeat what somebody"
-    " said, do not thank, and leave a question for another member to that member. Post"
-    " with `{post}` in the shell. When an emoji says enough, react with `{react}`."
+    " waits for you, and most of the time the best end is a quiet one. Post only"
+    " something new that the others need: an answer that you have, or a correction of a"
+    " wrong statement that you can prove. To a question for all, give only your own"
+    " part. When you do not have the answer, post nothing: the silence is the right"
+    " answer. So never post that you do not know, that it is not your job or that you"
+    " cannot help. Do not repeat what somebody said, and do not thank. When a message"
+    " has a fact that changes your work, act on it or note it as far as your brief"
+    " allows, and always show it: react to the message, or post a short message when"
+    " the others must know the result or decide something. A fact that changes nothing"
+    " for you needs nothing. Post with `{post}` in the shell, and react with `{react}`."
     " {mention} Then, or when you have nothing to add, end with the tool"
     " `end_silently`. The room and the chat show no text that you write in this turn.]"
+)
+# The answer to a command with a post, when the room went on in the meantime.
+ROOM_LATE = (
+    "[The command did not run, because the room got the messages below while you"
+    " worked. Read them first. When your message still adds something, run the command"
+    " again, and change the text when it needs that. When somebody already said it, do"
+    " not post it. This notice comes only once in a turn.]"
 )
 # An agent that hears the room gets each message. Two agents that mention each other
 # in each answer would never stop.
@@ -238,6 +251,12 @@ def room_data(
     if found:
         data["messages"] = found[::-1]
     return data, older
+
+
+def room_late(view: RoomView, messages: Sequence[Mapping[str, Any]]) -> str:
+    """The notice about ``messages``, which came after the ones of ``view``."""
+    late = replace(view, messages=tuple(messages), members=(), older=False)
+    return f"{ROOM_LATE}\n\n{frame('room', room_data(late)[0])}"
 
 
 def _room(item: Item, view: RoomView | None) -> list[str]:

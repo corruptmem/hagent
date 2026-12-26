@@ -167,6 +167,8 @@ class Result:
     start: int = 1
     checks: Counter[str] = field(default_factory=Counter)
     calls: int = 0
+    # The posts that waited one time, because the room had newer messages.
+    held: int = 0
     usd: float = 0.0
     seconds: float = 0.0
     problem: str = ""
@@ -348,6 +350,11 @@ class Stage:
                 result.usd += cost_of(call["model"], call["usage"])
                 if call["request"].get("tools"):
                     result.calls += 1
+                    # The key of the Responses API, or the one of the other two.
+                    request = call["request"]
+                    talk = request.get("input") or request.get("messages") or []
+                    said = json.dumps(talk[-1:])
+                    result.held += "The command did not run, because" in said
                 else:
                     # Only a text: the encrypted reasoning can hold each word.
                     said = json.dumps(call["output"]).lower()
@@ -417,7 +424,8 @@ def report(results: Sequence[Result], options: argparse.Namespace, usd: float) -
         lines += ["", f"## {scene}", "", tries[0].scene.about + "."]
         for r in tries:
             ends = ", ".join(f"{a}: {e}" for a, e in r.ends.items())
-            extra = " The room is quiet." if r.quiet else ""
+            extra = f" Posts that waited for newer messages: {r.held}." * (r.held > 0)
+            extra += " The room is quiet." if r.quiet else ""
             lines += ["", f"### Try {r.number}: {ends}", ""]
             lines += [
                 f"{r.seconds:.0f} s, {r.usd:.5f} USD, {r.calls} main calls, quick check"

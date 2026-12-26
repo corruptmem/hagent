@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
@@ -33,6 +34,9 @@ def _output(body: dict[str, Any], number: int) -> dict[str, Any]:
     if not body.get("tools"):
         return text("no" if "Good morning" in _texts(items) else "yes")
     if items[-1].get("type") == "function_call_output":
+        if "The command did not run" in _texts(items[-1]):
+            calls = [i for i in items if i.get("type") == "function_call"]
+            return call("shell", json.loads(calls[-1]["arguments"]))
         return call("end_silently", {})
     prompt = _texts(items[-1])
     thanks = "Thank you" in prompt.rpartition('\\"text\\":')[2]
@@ -57,6 +61,9 @@ class FakeProvider(BaseHTTPRequestHandler):
         FakeProvider.count += 1
         number = FakeProvider.count
         item = _output(body, number)
+        if body.get("tools") and number % 2:
+            # Two agents must not work at the same speed: one posts first.
+            time.sleep(0.3)
         usage = {
             "input_tokens": 1000,
             "input_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 0},

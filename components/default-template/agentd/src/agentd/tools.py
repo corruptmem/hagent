@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import time
@@ -20,7 +21,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from pydantic_ai import ModelRetry, RunContext, TextOutput, ToolOutput
+from pydantic_ai import (
+    ModelRetry,
+    RunContext,
+    SkipToolExecution,
+    TextOutput,
+    ToolOutput,
+)
 from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
 from pydantic_ai.messages import (
     Authority,
@@ -35,11 +42,14 @@ from pydantic_ai_harness import Shell
 
 from agentd.answer import Answer
 from agentd.channel import Channel, ChannelError, Item
-from agentd.prompts import room_post, room_react
-from agentd.rooms import RoomView
+from agentd.prompts import room_late, room_post, room_react
+from agentd.rooms import TALK_MESSAGES, RoomView
 from agentd.trace import traceparent
 
 log = logging.getLogger(__name__)
+
+# The time for the look into the room before a post.
+LATE_SECONDS = 5.0
 
 
 @dataclass(slots=True)
@@ -48,7 +58,8 @@ class Turn:
     is the text for the operator in a turn of the chat. ``reply`` is true when
     the operator waits for it. ``called`` is true after the first model call
     that worked. ``view`` is the room of a room item. ``reminded`` is true after the
-    one reminder for a turn that wants to end with nothing."""
+    one reminder for a turn that wants to end with nothing. ``held`` is true after
+    the one post that waited for newer messages."""
 
     channel: Channel
     item: Item
@@ -57,6 +68,40 @@ class Turn:
     called: bool = False
     view: RoomView | None = None
     reminded: bool = False
+    held: bool = False
+
+    async def late(self, command: str) -> str | None:
+        """The notice for a ``command`` that posts in the room of this turn, when
+        others wrote there after the model read it. The command must not run then.
+
+        It holds back one post of a turn at most, so it cannot loop. When the app
+        does not answer soon, the post goes out."""
+        view = self.view
+        if view is None or self.held:
+            return None
+        if not re.search(rf"\broom\s+post\s+['\"]?{re.escape(view.room)}\b", command):
+            return None
+        try:
+            async with asyncio.timeout(LATE_SECONDS):
+                page = await asyncio.to_thread(
+                    self.channel.room_messages,
+                    view.room,
+                    after=view.last,
+                    limit=TALK_MESSAGES,
+                )
+        except (ChannelError, TimeoutError) as err:
+            log.info("cannot look for newer messages before a post: %r", err)
+            return None
+        newer = [
+            m
+            for m in page.get("messages") or ()
+            if view.is_new(m) and not m.get("withheld")
+        ]
+        # Another command of the same answer can be faster.
+        if not newer or self.held:
+            return None
+        self.held = True
+        return room_late(view, newer)
 
     def acted(self) -> bool:
         """True when the agent posted or reacted in the room in this turn. When the
@@ -280,7 +325,8 @@ class EmptyEnd(AbstractCapability[Turn]):
 
 @dataclass
 class Steps(AbstractCapability[Turn]):
-    """Post a step before each tool call, and give a command the trace of its
+    """Hold back a post when the room has newer messages (``Turn.late``). Post a step
+    before each other tool call, and give a command the trace of its
     call. The hook runs inside the span of the
     tool call, so the step links to this span."""
 
@@ -293,6 +339,10 @@ class Steps(AbstractCapability[Turn]):
         args: dict[str, Any],
     ) -> dict[str, Any]:
         del tool_def
+        if call.tool_name == "shell":
+            late = await ctx.deps.late(str(args.get("command") or ""))
+            if late is not None:
+                raise SkipToolExecution(late)
         text = step_text(call.tool_name, args)
         if text is not None:
             try:

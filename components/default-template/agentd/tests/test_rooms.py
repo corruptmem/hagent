@@ -530,6 +530,61 @@ async def test_only_an_agent_that_hears_nothing_gets_a_mention(
         assert other["hears"] is not mention
 
 
+def _posts(fake: FakeChannel, room: str, *, late: int, down: bool = False) -> Script:
+    """A main model that tries to post until the command runs. Before each of the
+    first ``late`` tries, another agent writes."""
+    tries = 0
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        nonlocal tries
+        found = _returned(messages)
+        if found is not None and "The command did not run" not in str(found):
+            return SILENT
+        tries += 1
+        if tries <= late:
+            fake.write("room-1", BOILER, f"Late {tries}")
+        if down:
+            fake.refuse["GET /rooms/room-1/messages"] = (503, "unavailable")
+        return {
+            "shell": {"command": f"echo ran {tries} # hagent-cli room post {room} -"}
+        }
+
+    return script
+
+
+@pytest.mark.parametrize(
+    ("room", "late", "down", "held"),
+    [
+        ("room-1", 0, False, False),
+        ("room-1", 1, False, True),
+        ("room-1", 9, False, True),  # Only one time in a turn.
+        ("room-2", 1, False, False),  # A post in another room.
+        ("room-1", 1, True, False),  # The app does not tell it: the post goes out.
+    ],
+)
+async def test_a_post_waits_one_time_for_newer_messages(
+    settings: Settings,  # noqa: F811
+    room: str,
+    late: int,
+    *,
+    down: bool,
+    held: bool,
+) -> None:
+    fake = _fake()
+    fake.write("room-1", ANN, "Is it warm?")
+    item = fake.news(1, 1)
+    main = _posts(fake, room, late=late, down=down)
+    model = await _do(settings, fake, _script("yes", main), item)
+    calls = _main_calls(model)
+    assert len(calls) == (3 if held else 2)
+    if held:
+        notice = str(calls[1][-1])
+        assert "Late 1" in notice
+        assert "Is it warm?" not in notice
+        assert "ran 1" not in notice
+    assert f"ran {2 if held else 1}" in str(calls[-1][-1])
+
+
 def test_news_never_mention_the_sender() -> None:
     fake = _fake()
     fake.news(1, 1)
