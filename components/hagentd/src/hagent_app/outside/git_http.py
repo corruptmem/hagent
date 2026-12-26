@@ -27,6 +27,7 @@ import binascii
 import contextlib
 import io
 import logging
+import socket
 import time
 import uuid
 from collections import Counter
@@ -76,6 +77,9 @@ STALL_SECONDS: Final = 60.0
 # speed. It is shorter than the wait for a place, so a slow client stops nobody.
 SLOW_SECONDS: Final = 20.0
 MIN_SPEED: Final = 32 * 1024
+# The send buffer of the connection of a fetch. The default one takes some MB at once
+# and then nothing for a long time, so an honest slow client looks like one that stops.
+SEND_BUFFER: Final = 128 * 1024
 # How often a transfer looks if its access still allows it.
 LOOK_SECONDS: Final = 0.5
 _READ_BYTES: Final = 256 * 1024
@@ -319,6 +323,9 @@ class GitEndpoint:
         response = web.StreamResponse(headers=_HEADERS)
         response.content_type = f"application/x-{UPLOAD}-result"
         left = SLOW_SECONDS
+        connection = request.get_extra_info("socket")
+        if connection is not None:
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SEND_BUFFER)
         try:
             async with (
                 allowed,

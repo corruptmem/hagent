@@ -6937,7 +6937,8 @@ commit, for example one with a key, is gone for each program.
    shallow push and SHA-256. It counts the push here, also one that fails later.
 2. It writes the body to a file, with a limit for its size and its time. The end of the
    access stops the upload.
-3. It waits for the lock of the repository, and then for a place. It checks the access
+3. It waits for the lock of the repository, and then for a place. The agent waits for its bundle in
+   this time, at most 30 s for each push. It checks the access
    again, because the waits can take minutes.
 4. It gives the file to `git receive-pack` on the store of the access. The options are
    those of the mirror: `fsck`, no hooks, no inherited settings, a memory limit and a
@@ -7010,7 +7011,7 @@ gives `conflict`.
 | Each git process of a push that depends on the pack or the store | 60 s |
 | The git processes for the pushes of one access | 300 s in an hour |
 | One fetch | 900 s |
-| The average speed of a fetch | 32 KiB/s, with 20 s of delay |
+| The average speed of a fetch | 32 KiB/s, with 20 s of delay. The send buffer of the connection is 128 KiB, so that a steady slow client passes |
 | One store | 512 MiB |
 | All stores of one agent | 4 GiB |
 | Open proposals of one access | 20 |

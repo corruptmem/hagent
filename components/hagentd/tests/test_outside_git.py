@@ -16,6 +16,7 @@ import os
 import shutil
 import struct
 import subprocess
+import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -1611,6 +1612,44 @@ async def test_a_reader_that_stops_gives_its_place_back(
     await asyncio.wait(tasks)
     for response in opened:
         response.close()
+
+
+async def test_a_steady_slow_reader_gets_all(
+    out: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proxy reads all the time at twice the smallest speed."""
+    monkeypatch.setattr(git_http, "SLOW_SECONDS", 1.0)
+    monkeypatch.setattr(git_http, "MIN_SPEED", MIB // 2)
+    agent = await out.agent()
+    await commit(out.source(agent), "large", os.urandom(12 * MIB))
+    await out.mirror(agent)
+    program = await out.program(agent)
+    base = out.api.make_url("/")
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        source, sink = await asyncio.open_connection(base.host, base.port, limit=8192)
+
+        async def up() -> None:
+            while data := await reader.read(65_536):
+                sink.write(data)
+            sink.close()
+
+        async def down() -> None:
+            start, done = time.monotonic(), 0
+            while data := await source.read(8192):
+                writer.write(data)
+                await writer.drain()
+                done += len(data)
+                late = done / MIB - (time.monotonic() - start)
+                await asyncio.sleep(max(0.0, late))
+            writer.close()
+
+        await asyncio.gather(up(), down(), return_exceptions=True)
+
+    async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        url = program.url(agent).replace(f":{base.port}/", f":{port}/")
+        await git(out.root, "clone", "-q", url, str(out.root / "slow"))
 
 
 async def test_the_end_of_an_access_frees_its_places(
