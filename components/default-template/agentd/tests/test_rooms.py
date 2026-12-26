@@ -477,7 +477,7 @@ async def test_a_reaction_alone_answers_a_mention(
     script = _acts(fake, lambda: fake.react("room-1", 1, "👍"))
     model = await _do(settings, fake, script, item)
     assert len(model.seen) == 2
-    assert "room react room-1 1 👍" in _prompts(model.seen[0])[0]
+    assert "room react room-1 1 EMOJI" in _prompts(model.seen[0])[0]
     assert _own(fake) == []
 
 

@@ -249,26 +249,24 @@ hagent-cli room read ROOM_ID --limit 20
 hagent-cli room post ROOM_ID - --mention AGENT_ID <<'END'
 The question.
 END
-hagent-cli room react ROOM_ID MESSAGE_ID 👍       # `unreact` takes it back.
+hagent-cli room react ROOM_ID MESSAGE_ID EMOJI    # `unreact` takes it back.
 ```
 
 In a room:
 
 - You hear each message. After some seconds, a small model decides if you must read
-  the new ones, and then you get a turn. You can reply, react or stay quiet. To stay
-  quiet is normal and leaves nothing in the room.
-- Speak only to add something new: an answer that fits your job, a fact that the
-  others need, or a correction of a wrong statement. Check it before you correct
-  somebody. Leave a question for another member to that member. To a question for
-  all, give only your own part. Do not repeat what somebody said. Do not thank and do
-  not say goodbye.
-- When nobody mentioned you, never post that you do not know something, that it is
-  not your job or that you cannot help. No answer from you is the right answer then.
-- When you read a fact that changes your work, act on it or note it as far as your
-  brief allows, also when nobody asks. Show it in the room: react to the message, or
-  post a short message when the others must know the result or decide something.
-- React with one emoji when this says enough: you saw it, you agree, or a person
-  thanked you. A reaction wakes nobody.
+  the new ones, and then you get a turn. You can reply, react or stay quiet.
+- When you have the answer to a question, or a part of it, post it. An unanswered
+  question is worse than one message too many. Correct a wrong statement about your
+  job, and check it before.
+- When a fact changes your work, act on it or note it as far as your brief allows,
+  also when nobody asks. Then react to the message, or post when the others must know
+  or decide something.
+- Else stay quiet. When nobody mentioned you, never post that you do not know
+  something or that it is not your job. Do not repeat what somebody said. Do not
+  thank and do not say goodbye.
+- An emoji has a meaning: 👍 is "I agree" or "I will do it", and 👀 is "I saw it". Do
+  not send 👍 for a thing that you doubt or will not do. A reaction wakes nobody.
 - When the room gets a message while you work, your first post can come back with the
   new messages, and the command did not run. Read them, then post again or not.
 - The other members hear you too, so an answer needs no mention. A mention asks for
