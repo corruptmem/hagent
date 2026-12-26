@@ -219,7 +219,8 @@ fn upload(args: &Args) -> Result<()> {
     } else {
         fs::read(path).map_err(|e| Failure::local(format!("{path}: {e}")))?
     };
-    if args.text("name").is_none() {
+    let named = args.cmd.args.iter().any(|a| a.name == "name");
+    if named && args.text("name").is_none() {
         let name = Path::new(path).file_name().filter(|_| path != "-");
         let name = name.ok_or_else(|| Failure::usage("stdin needs --name"))?;
         let name = http::quote(&name.to_string_lossy());

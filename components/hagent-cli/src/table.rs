@@ -1107,7 +1107,7 @@ config/area_registry/list and recorder/statistics_during_period.",
         args: &[
             pos("key", "KEY", To::Path, Ty::Word, "a-z, 0-9 and _, a letter first, at most 48."),
             SPEC_NAME,
-            arg("platform", "PLATFORM", To::Body("platform"), Ty::Word, "sensor, binary_sensor, fan, todo, event or device_tracker. It cannot change later.").req(),
+            arg("platform", "PLATFORM", To::Body("platform"), Ty::Word, "sensor, binary_sensor, fan, todo, event, image or device_tracker. It cannot change later.").req(),
             arg("unit", "UNIT", To::Body("unit"), Ty::Word, "The unit of a number."),
             arg("device-class", "CLASS", To::Body("device_class"), Ty::Word, "The HA device class."),
             arg("state-class", "CLASS", To::Body("state_class"), Ty::Word, "measurement, measurement_angle, total or total_increasing."),
@@ -1178,6 +1178,23 @@ config/area_registry/list and recorder/statistics_during_period.",
         example: "hagent-cli output set-values tank_level=73.5 pump_on=false",
         notes: "One bad value stores nothing.",
         check: "hagent-cli output list shows the values. A second write of the same values is safe.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "output",
+        verb: "set-image",
+        about: "Set the image of an output with the platform image.",
+        routes: &["PUT /outputs/<key>/image"],
+        args: &[
+            pos("key", "KEY", To::Path, Ty::Word, "The output."),
+            pos("path", "PATH", To::Local, Ty::Word, "The file, or - for stdin. PNG, JPEG, WebP or GIF, at most 4 MiB."),
+        ],
+        errors: &["bad_request", "not_found", "rate_limited", "too_large"],
+        example: "hagent-cli output set-image plot /srv/jobs/plot.png",
+        notes: "The app keeps only the newest image. All your images have at most 32 MiB together.",
+        check: "hagent-cli output list shows the sha256. A second call with the same image is safe.",
+        run: Run::Upload,
+        wait: 120,
         ..DEFAULT
     },
     Command {

@@ -712,6 +712,33 @@ Integration to app, one time for each event:
 - With no connected integration of revision 21, the agent gets `ha_unavailable`.
 - With more than one connection, only the newest one gets the event.
 
+### Image outputs
+
+An `image` has no more spec fields. The value is `null` or this object:
+
+| Field | Value |
+|---|---|
+| `sha256` | The hash of the bytes, 64 hex digits. |
+| `content_type` | `image/png`, `image/jpeg`, `image/webp` or `image/gif`. The app reads it from the first bytes. |
+| `size` | The bytes, at most 4 MiB. |
+
+`value_at` is the time of the image. A snapshot never holds the bytes. The integration
+asks for them with a command, for example when HA opens the image:
+
+```json
+{"id": 7, "type": "output_image", "agent_id": "…", "key": "plot", "sha256": "…"}
+```
+
+The `data` of the response:
+
+```json
+{"sha256": "…", "content_type": "image/png", "data": "<base64>"}
+```
+
+The app keeps only the newest image. It answers `not_found` for another `sha256`: a new
+snapshot is then on its way. The integration checks the hash, the size and the first
+bytes, and keeps the bytes of the newest image.
+
 ### Device tracker outputs
 
 The spec of a `device_tracker` has `source_type`: `gps`, `router`, `bluetooth` or

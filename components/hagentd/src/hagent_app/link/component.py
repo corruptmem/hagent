@@ -38,6 +38,7 @@ Terms:
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -74,6 +75,7 @@ from hagent_app.link.protocol import (
     NOT_FOUND,
     OUTPUT_EVENT,
     OUTPUT_EVENT_RESULT,
+    OUTPUT_IMAGE,
     OUTPUTS_WITHHELD,
     PROTOCOL_REVISION,
     PROTOCOL_VERSION,
@@ -154,6 +156,12 @@ class OutputSource(Protocol):
 
     async def link_devices(self, agent_id: str) -> list[dict[str, Any]]:
         """The managed devices (TASK-137), in the link form."""
+        ...
+
+    async def image(
+        self, agent_id: str, key: str, sha256: str
+    ) -> tuple[str, bytes] | None:
+        """The type and the bytes of an image, or ``None``."""
         ...
 
 
@@ -473,6 +481,8 @@ class LinkComponent:
                 data = await self._set_enabled(msg)
             elif kind == "input":
                 data = await self._input(msg)
+            elif kind == OUTPUT_IMAGE:
+                data = await self._output_image(msg)
             elif kind == RADIO_RECORDS:
                 data = self._radio_records(msg)
             elif kind == "ping":
@@ -587,6 +597,29 @@ class LinkComponent:
             raise LinkError(err.code, err.message) from err
         except RouterNotRunningError as err:
             raise LinkError(NOT_RUNNING, str(err)) from err
+
+    async def _output_image(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """The bytes of the newest image of an image output (TASK-272)."""
+        names = ("agent_id", "key", "sha256")
+        agent_id, key, sha256 = (msg.get(n) for n in names)
+        if not (
+            isinstance(agent_id, str)
+            and isinstance(key, str)
+            and isinstance(sha256, str)
+        ):
+            raise LinkError(INVALID_MESSAGE, f"output_image needs {', '.join(names)}")
+        await self._refuse_sub_agent(agent_id)
+        found = None
+        if self._outputs is not None:
+            try:
+                found = await self._outputs.image(agent_id, key, sha256)
+            except StoreError as err:
+                raise LinkError(err.code, err.message) from err
+        if found is None:
+            raise LinkError(NOT_FOUND, "the output has no image with this sha256")
+        kind, data = found
+        text = await asyncio.to_thread(lambda: base64.b64encode(data).decode())
+        return {"sha256": sha256, "content_type": kind, "data": text}
 
     async def send_event(self, agent_id: str, event: dict[str, Any]) -> None:
         """Fire an event of an event output in HA (TASK-272). Raise ``StoreError``

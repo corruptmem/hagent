@@ -937,7 +937,7 @@ Route: `PUT /outputs/<key>`
 |---|---|
 | `KEY` | a-z, 0-9 and _, a letter first, at most 48. |
 | `--name TEXT` | The name in HA. Required. |
-| `--platform PLATFORM` | sensor, binary_sensor, fan, todo, event or device_tracker. It cannot change later. Required. |
+| `--platform PLATFORM` | sensor, binary_sensor, fan, todo, event, image or device_tracker. It cannot change later. Required. |
 | `--unit UNIT` | The unit of a number. |
 | `--device-class CLASS` | The HA device class. |
 | `--state-class CLASS` | measurement, measurement_angle, total or total_increasing. |
@@ -1031,6 +1031,27 @@ One bad value stores nothing.
 
 ```sh
 hagent-cli output set-values tank_level=73.5 pump_on=false
+```
+
+### hagent-cli output set-image
+
+Set the image of an output with the platform image.
+
+Route: `PUT /outputs/<key>/image`
+
+| Argument | Meaning |
+|---|---|
+| `KEY` | The output. |
+| `PATH` | The file, or - for stdin. PNG, JPEG, WebP or GIF, at most 4 MiB. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 120. |
+
+Errors: `bad_request`, `not_found`, `rate_limited`, `too_large`.
+
+The app keeps only the newest image. All your images have at most 32 MiB together.
+
+```sh
+hagent-cli output set-image plot /srv/jobs/plot.png
 ```
 
 ### hagent-cli output set-device

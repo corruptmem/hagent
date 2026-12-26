@@ -40,7 +40,8 @@ from pydantic import ValidationError
 from hagent_app.entities.fields import shown
 from hagent_app.http.errors import json_response
 from hagent_app.link.protocol import old_warning
-from hagent_app.machine.bodies import read_json
+from hagent_app.machine.bodies import Bodies, BodyError, read_body, read_json
+from hagent_app.outputs.images import MAX_IMAGE_BYTES
 from hagent_app.outputs.spec import KEY_PATTERN, DeviceSpec, parse_spec
 from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.stores import StoreError
@@ -68,6 +69,7 @@ CODES: Mapping[str, str] = {
     "unknown_input": "not_found",
     "unknown_item": "not_found",
     "conflict": "conflict",
+    "too_large": "too_large",
     "ha_unavailable": "ha_unavailable",
     "delivery_unknown": "delivery_unknown",
     "entity_disabled": "entity_disabled",
@@ -180,8 +182,10 @@ class OutputRoutes:
         outputs: OutputsComponent,
         error: Callable[..., web.Response],
         agent_of: Callable[[web.Request], str],
+        bodies: Bodies,
     ) -> None:
         self._outputs = outputs
+        self._bodies = bodies
         self._error = error
         self._agent_of = agent_of
 
@@ -194,6 +198,7 @@ class OutputRoutes:
         app.router.add_put("/outputs/{key}", self._wrap(self._put))
         app.router.add_delete("/outputs/{key}", self._wrap(self._delete))
         app.router.add_post("/outputs/{key}/value", self._wrap(self._value))
+        app.router.add_put("/outputs/{key}/image", self._wrap(self._image))
 
     def _wrap(
         self, handler: Callable[[web.Request], Any]
@@ -286,6 +291,27 @@ class OutputRoutes:
         return json_response(
             {
                 "changed": key in result["changed"],
+                "value_at": result["at"],
+                "context_id": context_id,
+            }
+        )
+
+    async def _image(self, request: web.Request) -> web.Response:
+        """Store the image of an image output. The body is the bytes."""
+        key = checked_key(request)
+        with self._bodies.hold() as hold:
+            try:
+                data = bytes(await read_body(request, hold, MAX_IMAGE_BYTES))
+            except BodyError as err:
+                raise RefusedError(err.code, err.message) from None
+            context_id = new_context_id()
+            result = await self._outputs.set_image(
+                self._agent_of(request), key, data, context_id=context_id
+            )
+        return json_response(
+            {
+                "changed": key in result["changed"],
+                "value": result["value"],
                 "value_at": result["at"],
                 "context_id": context_id,
             }

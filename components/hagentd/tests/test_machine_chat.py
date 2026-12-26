@@ -161,7 +161,9 @@ class Env:
 
 
 @pytest.fixture
-async def env(tmp_path: Path) -> AsyncIterator[Env]:
+async def env(  # noqa: PLR0915 - one start for each part
+    tmp_path: Path,
+) -> AsyncIterator[Env]:
     async with (
         short_dir() as folder,
         fake_incus(folder) as fake,
@@ -211,7 +213,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         machine.rooms = rooms.service
         # The managed inputs and the devices (TASK-271).
         machine.outputs = OutputsComponent()
-        machine.outputs.bind(h.db)
+        machine.outputs.bind(h.db, tmp_path)
         machine.inputs = inputs = InputsComponent(h.agents._events)
         inputs.bind(h.db)
         inputs.submit = router.submit
@@ -226,6 +228,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         machine.messages.now = clock
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(MachineChatApi(machine, chat).routes())
+        http.add_routes(machine.outputs.routes())
         http.add_routes(pins.routes())
         http.add_routes(chat.routes())
         api = TestClient(TestServer(http.make_app()))

@@ -67,6 +67,10 @@ TEXTS: Mapping[str, str] = {
     "DELETE /outputs/devices/<key>": (
         "Delete a device that no output and no input names."
     ),
+    "PUT /outputs/<key>/image": (
+        "Set the image of an image output. The body is the bytes: PNG, JPEG, WebP or"
+        " GIF, at most 4 MiB, and 32 MiB for all your images."
+    ),
     "GET /inputs": "Your managed inputs: HA entities that a person changes.",
     "PUT /inputs/<key>": (
         "Make or change an input: {name, platform, inbox, device, icon,"

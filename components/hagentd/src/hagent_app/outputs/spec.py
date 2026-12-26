@@ -435,7 +435,15 @@ class TrackerSpec(OutputBase):
     source_type: Literal["gps", "router", "bluetooth", "bluetooth_le"] = "gps"
 
 
-type OutputSpec = SensorSpec | FanOutputSpec | TodoOutputSpec | EventSpec | TrackerSpec
+class ImageSpec(OutputBase):
+    """An image (``hagent_app.outputs.images``)."""
+
+    platform: Literal["image"]
+
+
+type OutputSpec = (
+    SensorSpec | FanOutputSpec | TodoOutputSpec | EventSpec | TrackerSpec | ImageSpec
+)
 # The model of each platform.
 _MODELS: Mapping[str, type[OutputSpec]] = {
     "sensor": SensorSpec,
@@ -444,6 +452,7 @@ _MODELS: Mapping[str, type[OutputSpec]] = {
     "todo": TodoOutputSpec,
     "event": EventSpec,
     "device_tracker": TrackerSpec,
+    "image": ImageSpec,
 }
 
 
@@ -513,12 +522,14 @@ class OutputValueError(ValueError):
     """A value does not fit its output."""
 
 
-def check_value(  # noqa: PLR0911 - one return for each kind
+def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
     spec: OutputSpec, value: Any
 ) -> Any:
     """Return ``value`` in its stored form. Raise ``OutputValueError``."""
     if value is None:
         return None
+    if isinstance(spec, ImageSpec):
+        return value  # only ``OutputsComponent.set_image`` makes it
     if not isinstance(spec, SensorSpec):
         return _object_value(spec, value)
     kind = spec.value_kind
@@ -777,6 +788,7 @@ __all__ = [
     "EventSpec",
     "FanFields",
     "FanOutputSpec",
+    "ImageSpec",
     "Modes",
     "OutputBase",
     "OutputSpec",

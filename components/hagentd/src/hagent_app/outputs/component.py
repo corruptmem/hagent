@@ -50,13 +50,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
+import logging
 import sqlite3
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
@@ -65,7 +68,8 @@ from aiohttp import web
 from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inputs import store as input_store
-from hagent_app.outputs import changed, history, store
+from hagent_app.outputs import changed, history, images, store
+from hagent_app.outputs.images import ImageFiles
 from hagent_app.outputs.overview import LinkState
 from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.spec import (
@@ -88,8 +92,10 @@ from hagent_app.tools.stores import Guard, StateKind, StoreError
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.harness.interface import HarnessRuntimes
-    from hagent_app.http.events import ChangeEvents
+    from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.storage import Database
+
+_LOG = logging.getLogger(__name__)
 
 TOPIC = "outputs"
 _ID = "{agent_id:[a-f0-9]{32}}"
@@ -100,6 +106,8 @@ RATE_WINDOW_SECONDS = 60.0
 _OWN_WAY = {
     "event": "an event fires alone, with POST /outputs/<key>/value "
     "(hagent-cli output set-value)",
+    "image": "an image comes with PUT /outputs/<key>/image "
+    "(hagent-cli output set-image)",
 }
 
 
@@ -232,13 +240,17 @@ class _Write:
         )
 
 
-def _event_row(conn: sqlite3.Connection, agent_id: str, key: str) -> OutputRow:
-    """The event output of the agent with the key ``key``."""
+def _own_row(
+    conn: sqlite3.Connection, agent_id: str, key: str, platform: str
+) -> OutputRow:
+    """The output of the agent with the key ``key`` and with ``platform``."""
     row = next((r for r in store.list_for(conn, agent_id) if r.key == key), None)
     if row is None:
         raise StoreError("unknown_output", f"you have no output {key!r}")
-    if row.spec["platform"] != "event":
-        raise StoreError("invalid_value", f"{key} is not an event output")
+    if row.spec["platform"] != platform:
+        raise StoreError(
+            "invalid_value", f"{key} is no output of the platform {platform}"
+        )
     return row
 
 
@@ -280,18 +292,30 @@ class OutputsComponent:
         # fields of the event.
         self.send_event: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._images: ImageFiles | None = None
+        self._sweeps: set[asyncio.Task[None]] = set()
+        self._unsubscribe: Callable[[], None] | None = None
 
-    def bind(self, database: Database | None) -> None:
-        """Use ``database``, or none."""
+    def bind(self, database: Database | None, data_dir: Path | None = None) -> None:
+        """Use ``database``, or none, and the images in ``data_dir``."""
         self._database = database
+        self._images = None if data_dir is None else ImageFiles(data_dir)
 
     async def start(self, ctx: AppContext) -> None:
-        """Bind the database."""
-        self.bind(ctx.db)
+        """Bind the database and delete the images that no output names."""
+        self.bind(ctx.db, Path(ctx.config.data_dir))
+        for agent_id in await asyncio.to_thread(self._image_files().agents):
+            await self._sweep_agent(agent_id)
+        if self._events is not None:
+            self._unsubscribe = self._events.subscribe(self._on_event)
 
     async def stop(self) -> None:
         """Release the database."""
-        self._database = None
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        await asyncio.gather(*self._sweeps)
+        self.bind(None)
 
     def _db(self) -> Database:
         if self._database is None:
@@ -509,6 +533,7 @@ class OutputsComponent:
                 return current.key
 
         key = await self._db().run(delete)
+        await self._sweep_agent(agent_id)
         self._publish("deleted", agent_id, key)
 
     # ------------------------------------------------------------ devices
@@ -841,7 +866,7 @@ class OutputsComponent:
         def check(conn: sqlite3.Connection) -> dict[str, Any]:
             at = self._clock()
             agent = check_agent(conn, agent_id)
-            row = _event_row(conn, agent_id, key)
+            row = _own_row(conn, agent_id, key, "event")
             spec = row.parsed()
             try:
                 # ``null`` is no event type.
@@ -859,7 +884,7 @@ class OutputsComponent:
 
         def keep(conn: sqlite3.Connection) -> None:
             with transaction(conn):
-                row = _event_row(conn, agent_id, key)
+                row = _own_row(conn, agent_id, key, "event")
                 store.set_value(
                     conn,
                     row.id,
@@ -900,6 +925,135 @@ class OutputsComponent:
         self._publish("value", agent_id, key)
         return {"changed": [key], "confirmed": [], "at": now}
 
+    # ------------------------------------------------------------- images
+
+    def _image_files(self) -> ImageFiles:
+        if self._images is None:
+            raise StoreError("unavailable", "the images are not available yet")
+        return self._images
+
+    async def set_image(
+        self, agent_id: str, key: str, data: bytes, *, context_id: str
+    ) -> dict[str, Any]:
+        """Store the new image of an image output (TASK-272). The type comes from the
+        bytes, never from the agent. Equal bytes are a confirmation."""
+        kind = images.content_type(data)
+        if len(data) > images.MAX_IMAGE_BYTES:
+            limit = images.MAX_IMAGE_BYTES // 1024**2
+            raise StoreError("too_large", f"an image has at most {limit} MiB")
+        if kind is None:
+            raise StoreError(
+                "invalid_value", f"{key}: the image must be PNG, JPEG, WebP or GIF"
+            )
+        # The agent can end its request. The file and the row still agree.
+        return await asyncio.shield(
+            asyncio.create_task(self._set_image(agent_id, key, data, kind, context_id))
+        )
+
+    async def _set_image(
+        self, agent_id: str, key: str, data: bytes, kind: str, context_id: str
+    ) -> dict[str, Any]:
+        files = self._image_files()
+        sha256 = await asyncio.to_thread(lambda: hashlib.sha256(data).hexdigest())
+        value = {"sha256": sha256, "content_type": kind, "size": len(data)}
+        now = _now()
+
+        def check(conn: sqlite3.Connection) -> bool:
+            """True when the image is the one that the output has."""
+            agent = check_agent(conn, agent_id)
+            row = _own_row(conn, agent_id, key, "image")
+            if row.value == value and not row.state:
+                return True
+            limit = agent.definition.guardrails.max_output_changes
+            self._check_rate(agent_id, limit, 1, self._clock())
+            others = sum(
+                r.value["size"]
+                for r in store.list_for(conn, agent_id)
+                if r.spec["platform"] == "image" and r.value and r.key != key
+            )
+            if others + len(data) > images.MAX_AGENT_BYTES:
+                most = images.MAX_AGENT_BYTES // 1024**2
+                raise StoreError(
+                    "too_large", f"all your images have at most {most} MiB together"
+                )
+            return False
+
+        def keep(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = _own_row(conn, agent_id, key, "image")
+                if same:
+                    store.confirm(conn, row.id, now)
+                else:
+                    store.set_value(conn, row.id, value, context_id=context_id, now=now)
+                history.record(
+                    conn,
+                    agent_id=agent_id,
+                    writes=[(key, value, not same)],
+                    invocation_id=None,
+                    written_at=now,
+                    shadow=False,
+                )
+            if not same:
+                self._count(agent_id, 1, self._clock())
+
+        async with self._lock(agent_id):
+            same = await self._db().run(check)
+            name = images.file_name(key, sha256)
+            try:
+                if not (same and await asyncio.to_thread(files.exists, agent_id, name)):
+                    await asyncio.to_thread(files.write, agent_id, name, data)
+                await self._db().run(keep)
+            finally:
+                await self._sweep(agent_id)
+        if not same:
+            self._publish("value", agent_id, key)
+        return {
+            "changed": [] if same else [key],
+            "confirmed": [key] if same else [],
+            "at": now,
+            "value": value,
+        }
+
+    async def image(
+        self, agent_id: str, key: str, sha256: str
+    ) -> tuple[str, bytes] | None:
+        """The type and the bytes of the image, or ``None`` when the output has no
+        image or another one now."""
+        row = (await self.specs(agent_id)).get(key)
+        if row is None or row.spec["platform"] != "image" or not row.value:
+            return None
+        if row.value["sha256"] != sha256:
+            return None
+        name = images.file_name(key, sha256)
+        data = await asyncio.to_thread(self._image_files().read, agent_id, name)
+        return None if data is None else (row.value["content_type"], data)
+
+    async def _sweep(self, agent_id: str) -> None:
+        """Delete the files that no output names. The caller has the lock."""
+        if self._images is None:
+            return
+        rows = await self.specs(agent_id)
+        names = {
+            images.file_name(key, row.value["sha256"])
+            for key, row in rows.items()
+            if row.spec["platform"] == "image" and row.value
+        }
+        try:
+            await asyncio.to_thread(self._images.sweep, agent_id, names)
+        except OSError:
+            # The next change or the next start tries again.
+            _LOG.exception("cannot delete old images of agent %s", agent_id)
+
+    async def _sweep_agent(self, agent_id: str) -> None:
+        async with self._lock(agent_id):
+            await self._sweep(agent_id)
+
+    def _on_event(self, event: ChangeEvent) -> None:
+        if event.topic == "agents" and event.action == "deleted":
+            task = asyncio.create_task(self._sweep_agent(event.id))
+            self._sweeps.add(task)
+            task.add_done_callback(self._sweeps.discard)
+
     def _lock(self, agent_id: str) -> asyncio.Lock:
         lock = self._locks.get(agent_id)
         if lock is None:
@@ -920,6 +1074,7 @@ class OutputsComponent:
             web.get(f"{_BASE}/changed", self._changed),
             web.get(f"{_BASE}/changed/calls", self._changed_history),
             web.get(f"{_BASE}/{_KEY}/history", self._history),
+            web.get(f"{_BASE}/{_KEY}/image", self._image),
             web.delete(f"{_BASE}/{_KEY}", self._delete),
         ]
 
@@ -1052,6 +1207,29 @@ class OutputsComponent:
             raise ApiError(503, err.code, err.message) from err
         return json_response(
             {"items": [c.public() for c in calls], "next_before": next_before}
+        )
+
+    async def _image(self, request: web.Request) -> web.Response:
+        """The newest image of an image output, by its hash. It never runs as a page
+        on the origin of the UI."""
+        key = request.match_info["key"]
+        try:
+            agent_id = await self._agent(request)
+            found = await self.image(agent_id, key, request.query.get("sha256", ""))
+        except StoreError as err:
+            raise ApiError(503, err.code, err.message) from err
+        if found is None:
+            raise ApiError(404, "not_found", f"{key!r} has no image with this sha256")
+        kind, data = found
+        return web.Response(
+            body=data,
+            headers={
+                "Content-Type": kind,
+                "Content-Disposition": "inline",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "private, no-cache",
+            },
         )
 
     async def _delete(self, request: web.Request) -> web.Response:

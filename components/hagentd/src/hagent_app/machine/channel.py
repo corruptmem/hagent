@@ -378,9 +378,9 @@ class ChannelServer:
                 app
             )
         if services.outputs is not None:
-            OutputRoutes(services.outputs, channel_error, lambda r: r.app[AGENT]).add(
-                app
-            )
+            OutputRoutes(
+                services.outputs, channel_error, lambda r: r.app[AGENT], Bodies(share)
+            ).add(app)
         if services.inputs is not None:
             InputRoutes(services.inputs, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.repos is not None:

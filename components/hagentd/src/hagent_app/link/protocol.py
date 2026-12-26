@@ -66,6 +66,8 @@ OUTPUT_EVENT_RESULT = "output_event_result"
 # The longest wait for the answer. The integration fires at most 3 s after it got the
 # message, so an answer that is not here then does not come.
 EVENT_SECONDS = 5.0
+# The command of the integration for the bytes of an image output.
+OUTPUT_IMAGE = "output_image"
 _EVENT_ERRORS = frozenset(
     {"unknown_output", "entity_disabled", "not_ready", "invalid_event"}
 )
