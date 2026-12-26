@@ -5,6 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-26 18:03'
+updated_date: '2026-12-26 18:18'
 labels:
   - web
 dependencies: []
@@ -21,8 +22,24 @@ The operator sees which agent reads, reacts to messages and sets an agent to men
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Reactions work on a phone and with a keyboard
-- [ ] #2 The page shows which agent reads or waits
-- [ ] #3 A person sets each member to every message or only when tagged
-- [ ] #4 The page works with an app that has no new fields
+- [x] #1 Reactions work on a phone and with a keyboard
+- [x] #2 The page shows which agent reads or waits
+- [x] #3 A person sets each member to every message or only when tagged
+- [x] #4 The page works with an app that has no new fields
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Types and API calls: reactions, hears, can_hear, activity, quiet. All optional, so an older app works.
+2. A reaction event loads only its message.
+3. Room page: chips and picker, the activity line, the quiet line, typing @ to tag, new words.
+4. Members dialog: every message or only when tagged.
+5. Harness seed, tests, screenshots, README and fragment.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+eslint, prettier, tsc and vitest pass (928 tests). A Chrome script tested reactions, tags and tap areas at 390 and 1440 px against the fake API of the harness. Not checked with the real app: the task stays In Progress until then. Typing @ is new; before, the page had only chips.
+<!-- SECTION:NOTES:END -->

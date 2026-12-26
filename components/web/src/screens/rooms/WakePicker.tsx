@@ -1,13 +1,25 @@
-import type { RoomMember } from "../../api/rooms";
+import { hearsAll, type RoomMember } from "../../api/rooms";
 import { ROOMS_TEXT } from "../../help";
-import { agentName, listOf } from "./names";
+import { agentName, listOf, MOST_NAMES } from "./names";
 
-/** With all agents picked, a longer list of names says less than "all". */
-const MOST_NAMES = 4;
+/** Who gets a message with no tag. */
+function readers(members: RoomMember[]): string {
+  const on = members.filter((m) => m.enabled);
+  const hear = on.filter(hearsAll);
+  if (hear.length === 0) return ROOMS_TEXT.wakesNone;
+  if (hear.length === on.length) return ROOMS_TEXT.readsAll;
+  return hear.length > MOST_NAMES
+    ? ROOMS_TEXT.readsMany(hear.length)
+    : ROOMS_TEXT.reads(
+        listOf(hear.map((m) => agentName(m.name))),
+        hear.length === 1,
+      );
+}
 
 /**
- * The agents that the next message wakes (TASK-268.3). A sentence names them
- * before the person sends. With no pick, it says that no agent wakes.
+ * The agents that the next message tags (TASK-268.3). A sentence names them
+ * before the person sends. With no tag, it names the agents that read each
+ * message (TASK-276.2).
  */
 export function WakePicker({
   members,
@@ -74,12 +86,10 @@ export function WakePicker({
           : members.length === 0
             ? ROOMS_TEXT.wakesNoMember
             : picked.length === 0
-              ? ROOMS_TEXT.wakesNone
+              ? readers(members)
               : all && ids.length > MOST_NAMES
-                ? ROOMS_TEXT.wakesAll(ids.length)
-                : ROOMS_TEXT.wakes(
-                    listOf(picked.map((m) => agentName(m.name))),
-                  )}
+                ? ROOMS_TEXT.tagsAll(ids.length)
+                : ROOMS_TEXT.tags(listOf(picked.map((m) => agentName(m.name))))}
       </p>
     </div>
   );

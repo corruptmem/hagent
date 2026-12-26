@@ -2,7 +2,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   appended,
   isOwn,
@@ -10,6 +10,7 @@ import {
   trimMessages,
   roomKeys,
   type Room,
+  type RoomMember,
   type RoomMention,
   type RoomMessage,
   type RoomPage,
@@ -19,6 +20,8 @@ import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { layout } from "../../test/layout";
 import { renderApp } from "../../test/render";
 import { FakeWebSocket } from "../../test/setup";
+import { isEmoji } from "./emoji";
+import { picksAfter, tagsIn } from "./tags";
 
 const ADA = AGENT_ID;
 const BEN = "b".repeat(32);
@@ -27,12 +30,29 @@ const ROOM = `room-${"1".repeat(32)}`;
 const KIM = { id: "kim", name: "Kim" };
 const AT = "2026-12-10T09:00:00+00:00";
 
+beforeEach(() => {
+  Element.prototype.scrollIntoView = () => undefined;
+});
+
 const member = (agent_id: string, name: string, enabled = true) => ({
   agent_id,
   name,
   enabled,
   added_by: "person" as const,
   added_at: AT,
+});
+
+/** A member of an app with TASK-276. */
+const hearing = (
+  agent_id: string,
+  name: string,
+  change: Partial<RoomMember> = {},
+): RoomMember => ({
+  ...member(agent_id, name),
+  hears: "all",
+  can_hear: true,
+  activity: null,
+  ...change,
 });
 
 function message(id: number, change: Partial<RoomMessage> = {}): RoomMessage {
@@ -152,11 +172,44 @@ function app({
       state.rooms = [room, ...state.rooms];
       return { status: 201, body: room };
     }
+    const reacted = /messages\/(\d+)\/reactions$/.exec(path);
+    if (reacted) {
+      const add = call.method === "PUT";
+      const emoji = add
+        ? (call.body as { emoji: string }).emoji
+        : (url.searchParams.get("emoji") ?? "");
+      const found = state.messages.find((m) => m.id === Number(reacted[1]));
+      if (!found) return undefined;
+      const me = { kind: "person" as const, ...KIM };
+      const all = found.reactions ?? [];
+      const others = (all.find((r) => r.emoji === emoji)?.by ?? []).filter(
+        (p) => p.id !== KIM.id,
+      );
+      const next = {
+        ...found,
+        reactions: [
+          ...all.filter((r) => r.emoji !== emoji),
+          { emoji, by: add ? [...others, me] : others },
+        ].filter((r) => r.by.length > 0),
+      };
+      state.messages = state.messages.map((m) => (m === found ? next : m));
+      // Only the history has this field.
+      return { status: 200, body: { ...next, withheld_from: undefined } };
+    }
     const parts = /^\/api\/rooms\/(room-\w+)(?:\/(\w+))?(?:\/(\w+))?$/.exec(
       path,
     );
     if (!parts) return undefined;
     const [, id = "", part, agent = ""] = parts;
+    if (part === "members" && call.method === "PATCH")
+      return change(id, (r) => ({
+        ...r,
+        members: r.members.map((m) =>
+          m.agent_id === agent
+            ? { ...m, ...(call.body as Partial<RoomMember>) }
+            : m,
+        ),
+      }));
     if (part === "members")
       return change(id, (r) => ({
         ...r,
@@ -385,9 +438,9 @@ describe("a room", () => {
       ]);
     });
     await userEvent.click(picker.getByRole("button", { name: "Ben" }));
-    expect(screen.getByText("Wakes Ben.")).toBeVisible();
+    expect(screen.getByText("Tags Ben.")).toBeVisible();
     await userEvent.click(picker.getByRole("button", { name: "All" }));
-    expect(screen.getByText("Wakes Ada and Ben.")).toBeVisible();
+    expect(screen.getByText("Tags Ada and Ben.")).toBeVisible();
     await waitFor(async () => {
       expect(await box()).toHaveValue("");
     });
@@ -411,10 +464,10 @@ describe("a room", () => {
     app({ rooms: [makeRoom({ members })] });
     open();
     await userEvent.click(await screen.findByRole("button", { name: "All" }));
-    expect(screen.getByText(ROOMS_TEXT.wakesAll(5))).toBeVisible();
+    expect(screen.getByText(ROOMS_TEXT.tagsAll(5))).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Agent 5" }));
     expect(
-      screen.getByText("Wakes Agent 1, Agent 2, Agent 3 and Agent 4."),
+      screen.getByText("Tags Agent 1, Agent 2, Agent 3 and Agent 4."),
     ).toBeVisible();
   });
 
@@ -425,7 +478,7 @@ describe("a room", () => {
     // Ben leaves, and the page does not know it yet.
     state.rooms = [makeRoom({ members: [member(ADA, "Ada")] })];
     await userEvent.type(await box(), "hi{Enter}");
-    expect(await screen.findByText(ROOMS_TEXT.notWoken("Ben"))).toBeVisible();
+    expect(await screen.findByText(ROOMS_TEXT.notTagged("Ben"))).toBeVisible();
     emit("rooms", "members");
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Ben" })).toBeNull();
@@ -697,6 +750,324 @@ describe("a room", () => {
     await screen.findByText("text 381");
     // The oldest message of before is still there.
     expect(screen.getByText("text 151")).toBeInTheDocument();
+  });
+});
+
+describe("reactions (TASK-276.2)", () => {
+  const ada = { kind: "agent" as const, id: ADA, name: "Ada" };
+  const lee = { kind: "person" as const, id: "lee", name: "Lee" };
+  const kim = { kind: "person" as const, ...KIM };
+  const chip = (name: string) => screen.findByRole("button", { name });
+  const picker = async () => {
+    await userEvent.click(
+      await screen.findByRole("button", { name: ROOMS_TEXT.react("Ada") }),
+    );
+    return within(await screen.findByRole("dialog"));
+  };
+
+  it("shows who reacted, marks the own one, and a tap changes it", async () => {
+    const { api } = app({
+      messages: [
+        message(1, {
+          reactions: [
+            { emoji: "👍", by: [ada, lee] },
+            { emoji: "❤️", by: [kim] },
+          ],
+          withheld_from: [{ agent_id: BEN, name: "Ben" }],
+        }),
+      ],
+    });
+    open();
+    const thumb = await chip("👍 2: Ada and Lee");
+    expect(thumb).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^❤️ 1/ })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+    await userEvent.click(thumb);
+    expect(await chip("👍 3: Ada, Lee and Kim")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    // The answer has no `withheld_from`, and the note stays.
+    expect(screen.getByText(ROOMS_TEXT.withheld("Ben", "Ada"))).toBeVisible();
+    await userEvent.click(await chip("❤️ 1: Kim"));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^❤️/ })).toBeNull();
+    });
+    // The focus has a place after the chip went.
+    expect(
+      screen.getByRole("button", { name: ROOMS_TEXT.react("Ada") }),
+    ).toHaveFocus();
+    expect(
+      api.calls
+        .filter((c) => c.path.includes("/reactions"))
+        .map((c) => [c.method, c.path.split("/reactions")[1], c.body]),
+    ).toEqual([
+      ["PUT", "", { emoji: "👍" }],
+      ["DELETE", `?emoji=${encodeURIComponent("❤️")}`, undefined],
+    ]);
+  });
+
+  it("works with the keyboard only", async () => {
+    app({ messages: [message(1, { reactions: [] })] });
+    open();
+    const button = await chip(ROOMS_TEXT.react("Ada"));
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "React with 👍" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(button).toHaveFocus();
+    await userEvent.keyboard("{Enter}{ArrowRight}{ArrowRight}{Enter}");
+    expect(await chip("❤️ 1: Kim")).toBeVisible();
+    expect(button).toHaveFocus();
+  });
+
+  it("takes one other emoji, and no other text", async () => {
+    const { sent } = app({ messages: [message(1, { reactions: [] })] });
+    open();
+    const dialog = await picker();
+    const field = dialog.getByRole("textbox", { name: ROOMS_TEXT.otherEmoji });
+    await userEvent.type(field, "ok{Enter}");
+    expect(dialog.getByText(ROOMS_TEXT.notEmoji)).toBeVisible();
+    await userEvent.clear(field);
+    await userEvent.type(field, "👩🏽‍💻{Enter}");
+    expect(await chip("👩🏽‍💻 1: Kim")).toBeVisible();
+    expect(sent("PUT", "/reactions")).toEqual([{ emoji: "👩🏽‍💻" }]);
+  });
+
+  it("shows a hostile emoji and name as text", async () => {
+    app({
+      messages: [
+        message(1, {
+          reactions: [
+            { emoji: "<b>\u202e", by: [{ ...ada, name: "<i>\u202eA" }] },
+          ],
+        }),
+      ],
+    });
+    open();
+    expect(await chip("<b>⟨U+202E⟩ 1: <i>⟨U+202E⟩A")).toBeVisible();
+  });
+
+  it("says why a reaction failed", async () => {
+    const { state } = app({
+      messages: [message(1, { reactions: [{ emoji: "👍", by: [ada] }] })],
+    });
+    state.fail = (key) => key.endsWith("/reactions");
+    open();
+    await userEvent.click(await chip("👍 1: Ada"));
+    expect(await screen.findByText(/broken/)).toBeVisible();
+    expect(await chip("👍 1: Ada")).toBeVisible();
+  });
+
+  it("loads only the message of a reaction event", async () => {
+    const { state, api, emit } = app({
+      messages: many(150).map((m) => ({ ...m, reactions: [] })),
+    });
+    open();
+    await screen.findByText("text 150");
+    const react = (emoji: string, id: number) => {
+      state.messages = state.messages.map((m) =>
+        m.id === id ? { ...m, reactions: [{ emoji, by: [ada] }] } : m,
+      );
+      emit("rooms", "reaction", ROOM, { message_id: id });
+    };
+    await waitFor(() => {
+      expect(api.calls.some((c) => c.path.endsWith("/read"))).toBe(true);
+    });
+    api.calls.length = 0;
+    // The second one comes while the first request runs: the last one wins.
+    react("👀", 140);
+    react("✅", 140);
+    // The page does not have this one.
+    react("👍", 3);
+    expect(await chip("✅ 1: Ada")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^👀/ })).toBeNull();
+    expect(new Set(api.calls.map((c) => c.path))).toEqual(
+      new Set([`/api/rooms/${ROOM}/messages?limit=1&after=139`]),
+    );
+  });
+
+  it("knows one emoji", () => {
+    for (const emoji of ["👍", "👍🏽", "❤️", "❤", "🇬🇧", "1️⃣", "👩🏽‍💻", "👁️‍🗨️", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"])
+      expect(isEmoji(emoji), emoji).toBe(true);
+    for (const text of [
+      "",
+      "1",
+      "ok",
+      "👍👍",
+      "👍 ",
+      "🇬",
+      "👍\u200d",
+      "👍\u{e0041}",
+    ])
+      expect(isEmoji(text), text).toBe(false);
+  });
+});
+
+describe("agents that hear the room (TASK-276.2)", () => {
+  const status = (text: string) => screen.findByText(text);
+
+  it("says which agent reads and which one waits", async () => {
+    const { state, emit } = app({
+      rooms: [
+        makeRoom({
+          members: [
+            hearing(ADA, "Ada", { activity: "reading" }),
+            hearing(BEN, "Ben", { activity: "waiting" }),
+          ],
+        }),
+      ],
+    });
+    open();
+    expect(await status("Ada is reading…")).toBeVisible();
+    expect(await status("Waiting to read: Ben")).toBeVisible();
+    state.rooms = [
+      makeRoom({ members: [hearing(ADA, "Ada"), hearing(BEN, "Ben")] }),
+    ];
+    emit("rooms", "activity");
+    await waitFor(() => {
+      expect(screen.queryByText(/reading…|Waiting/)).toBeNull();
+    });
+  });
+
+  it("names the agents that read a message with no tag", async () => {
+    const { state, emit } = app({
+      rooms: [
+        makeRoom({ members: [hearing(ADA, "Ada"), hearing(BEN, "Ben")] }),
+      ],
+    });
+    open();
+    expect(await status(ROOMS_TEXT.readsAll)).toBeVisible();
+    state.rooms = [
+      makeRoom({
+        members: [
+          hearing(ADA, "Ada"),
+          hearing(BEN, "Ben", { hears: "mentions" }),
+          hearing(CID, "Cid", { can_hear: false }),
+        ],
+      }),
+    ];
+    emit("rooms", "members");
+    expect(await status(ROOMS_TEXT.reads("Ada", true))).toBeVisible();
+  });
+
+  it("sets what a member reads", async () => {
+    const { sent } = app({
+      rooms: [
+        makeRoom({
+          members: [
+            hearing(ADA, "Ada"),
+            hearing(BEN, "Ben", { can_hear: false }),
+          ],
+        }),
+      ],
+    });
+    open();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Agents in this room/ }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    // The program of Ben is older: it has no choice.
+    expect(dialog.getAllByRole("combobox")).toHaveLength(1);
+    expect(
+      dialog.getByText(ROOMS_TEXT.hears.mentions, { selector: "span" }),
+    ).toBeVisible();
+    const choice = dialog.getByRole("combobox", {
+      name: ROOMS_TEXT.hearsLabel("Ada"),
+    });
+    expect(choice).toHaveValue("all");
+    await userEvent.selectOptions(choice, ROOMS_TEXT.hears.mentions);
+    expect(
+      await dialog.findByText(ROOMS_TEXT.hearsNow.mentions("Ada")),
+    ).toBeVisible();
+    expect(choice).toHaveValue("mentions");
+    expect(sent("PATCH", ADA)).toEqual([{ hears: "mentions" }]);
+  });
+
+  it("says that the room is quiet", async () => {
+    const { state, emit } = app({ rooms: [makeRoom({ quiet: true })] });
+    open();
+    expect(await status(ROOMS_TEXT.quietLine)).toBeVisible();
+    state.rooms = [makeRoom({ quiet: false })];
+    emit("rooms", "updated");
+    await waitFor(() => {
+      expect(screen.queryByText(ROOMS_TEXT.quietLine)).toBeNull();
+    });
+  });
+
+  it("works with an app that has no new fields", async () => {
+    app({ messages: [message(1)] });
+    open();
+    expect(await screen.findByText("text 1")).toBeVisible();
+    expect(screen.getByText(ROOMS_TEXT.wakesNone)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^React/ })).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Agents in this room/ }),
+    );
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByText(ROOMS_TEXT.hears.mentions)).toBeNull();
+  });
+
+  it("tags an agent with @, and takes the tag away with the text", async () => {
+    const { sent } = app({
+      rooms: [
+        makeRoom({
+          members: [
+            hearing(ADA, "Ada"),
+            hearing(BEN, "Ben Two"),
+            hearing(CID, "Cid", { enabled: false }),
+          ],
+        }),
+      ],
+    });
+    open();
+    const field = await box();
+    await userEvent.type(field, "Hi @");
+    const list = within(
+      await screen.findByRole("listbox", { name: ROOMS_TEXT.tagList }),
+    );
+    // An agent that is off gets no tag.
+    expect(list.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Ada",
+      "Ben Two",
+    ]);
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(field).toHaveValue("Hi @Ben Two ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(await status("Tags Ben Two.")).toBeVisible();
+    await userEvent.keyboard("{Backspace}{Backspace}");
+    expect(await status(ROOMS_TEXT.readsAll)).toBeVisible();
+    // Escape closes the list and keeps the text. A whole name needs no list.
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await userEvent.keyboard("o now{Enter}");
+    await waitFor(() => {
+      expect(sent("POST", "/messages")).toEqual([
+        { text: "Hi @Ben Two now", mention: [BEN] },
+      ]);
+    });
+  });
+
+  it("finds the tags of a text", () => {
+    const two = [
+      member(ADA, "Heat"),
+      member(BEN, "Heat plan"),
+      member(CID, "Twin"),
+      member("d".repeat(32), "twin"),
+    ];
+    expect(tagsIn("@heat, go", two)).toEqual([ADA]);
+    expect(tagsIn("(@Heat plan)", two)).toEqual([BEN]);
+    expect(tagsIn("a@heat @heating @twin", two)).toEqual([]);
+    // The tag of a chip stays, and the longer name takes the place.
+    expect(picksAfter([CID, ADA], "@Heat", "@Heat plan", two)).toEqual([
+      CID,
+      BEN,
+    ]);
   });
 });
 

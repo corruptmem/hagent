@@ -27,6 +27,13 @@ export interface RoomMention {
   reason?: string | null;
 }
 
+/** One emoji on a message, and who put it there (TASK-276). */
+export interface RoomReaction {
+  /** The app checks that it is one emoji. */
+  emoji: string;
+  by: RoomSender[];
+}
+
 export interface RoomMessage {
   /** The number of the message in the room. It has no gaps. */
   id: number;
@@ -36,7 +43,12 @@ export interface RoomMessage {
   mentions: RoomMention[];
   /** The agents that did not get the text. Only the history has it. */
   withheld_from?: { agent_id: string; name: string | null }[];
+  /** The oldest emoji first. An app from before TASK-276 has no reactions. */
+  reactions?: RoomReaction[];
 }
+
+/** The messages that an agent gets: each one, or only the ones that tag it. */
+export type Hears = "all" | "mentions";
 
 export interface RoomMember {
   agent_id: string;
@@ -44,6 +56,11 @@ export interface RoomMember {
   enabled: boolean;
   added_by: "person" | "agent";
   added_at: string;
+  // An app from before TASK-276 does not send the next three.
+  hears?: Hears;
+  /** The program of the agent knows how to take each message. */
+  can_hear?: boolean;
+  activity?: "waiting" | "reading" | null;
 }
 
 export interface Room {
@@ -58,7 +75,13 @@ export interface Room {
   newest: RoomMessage | null;
   read: number;
   unread: number;
+  /** Only agents talked for a while: no message of an agent wakes another one. */
+  quiet?: boolean;
 }
+
+/** The agent gets each message of the room, also without a tag. */
+export const hearsAll = (m: RoomMember) =>
+  m.enabled && m.can_hear === true && m.hears === "all";
 
 /** A page of the history, the oldest message first. */
 export interface RoomPage {
@@ -73,6 +96,8 @@ export const ROOM_PAGE = 100;
 const MOST = 200;
 
 const base = (id: string) => `api/rooms/${encodeURIComponent(id)}`;
+const reactions = (id: string, messageId: number) =>
+  `${base(id)}/messages/${String(messageId)}/reactions`;
 const member = (id: string, agentId: string) =>
   `${base(id)}/members/${encodeURIComponent(agentId)}`;
 
@@ -87,6 +112,15 @@ export const roomsApi = {
     request<Room>("DELETE", member(id, agentId)),
   post: (id: string, text: string, mention: string[]) =>
     request<RoomMessage>("POST", `${base(id)}/messages`, { text, mention }),
+  hears: (id: string, agentId: string, hears: Hears) =>
+    request<Room>("PATCH", member(id, agentId), { hears }),
+  react: (id: string, messageId: number, emoji: string) =>
+    request<RoomMessage>("PUT", reactions(id, messageId), { emoji }),
+  unreact: (id: string, messageId: number, emoji: string) =>
+    request<RoomMessage>(
+      "DELETE",
+      `${reactions(id, messageId)}?emoji=${encodeURIComponent(emoji)}`,
+    ),
   read: (id: string, messageId: number) =>
     request<Room>("PUT", `${base(id)}/read`, { message_id: messageId }),
 };
@@ -195,6 +229,83 @@ export function appended(data: Pages, more: RoomMessage[]): Pages {
     }
   }
   return { pages, pageParams };
+}
+
+/** Put the reactions of an answer into the history. The other fields stay: only
+ * the history says which agents did not get the text. */
+export function storeReactions(
+  client: QueryClient,
+  id: string,
+  message: RoomMessage,
+): void {
+  client.setQueryData<Pages>(
+    roomKeys.messages(id),
+    (data) =>
+      data && {
+        ...data,
+        pages: data.pages.map((p) =>
+          p.messages.some((m) => m.id === message.id)
+            ? {
+                ...p,
+                messages: p.messages.map((m) =>
+                  m.id === message.id
+                    ? { ...m, reactions: message.reactions ?? [] }
+                    : m,
+                ),
+              }
+            : p,
+        ),
+      },
+  );
+}
+
+/** The messages that load now. True: the reactions changed again after that. */
+const loading = new Map<string, boolean>();
+
+/**
+ * The reactions of a message changed: load only this message. One request runs
+ * at a time for each message, so an older answer never comes last.
+ */
+export async function reloadReactions(
+  client: QueryClient,
+  id: string,
+  messageId: number,
+): Promise<void> {
+  const queryKey = roomKeys.messages(id);
+  const query = client.getQueryCache().find<Pages>({ queryKey });
+  if (!query) return;
+  if (!query.isActive()) {
+    // A room that nobody shows loads again when it opens.
+    void client.invalidateQueries({ queryKey, refetchType: "none" });
+    return;
+  }
+  const key = `${id}/${String(messageId)}`;
+  if (loading.has(key)) {
+    loading.set(key, true);
+    return;
+  }
+  try {
+    do {
+      loading.set(key, false);
+      // A load of the history can give the reactions from before the change.
+      if (query.state.fetchStatus === "fetching")
+        await query.fetch().catch(() => undefined);
+      const shown = query.state.data?.pages.some((p) =>
+        p.messages.some((m) => m.id === messageId),
+      );
+      if (!shown) return;
+      const { messages } = await page(
+        id,
+        `limit=1&after=${String(messageId - 1)}`,
+      );
+      const found = messages.find((m) => m.id === messageId);
+      if (found) storeReactions(client, id, found);
+    } while (loading.get(key));
+  } catch {
+    // The connection is gone: a reconnect loads each page again.
+  } finally {
+    loading.delete(key);
+  }
 }
 
 /** Forget the older pages when the room closes: it then opens fast again. */

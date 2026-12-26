@@ -6,7 +6,7 @@ import { chatsKey } from "./api/chats";
 import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
 import { programsKey } from "./api/programs";
-import { roomKeys } from "./api/rooms";
+import { reloadReactions, roomKeys } from "./api/rooms";
 import { readSession } from "./api/session";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
@@ -140,6 +140,11 @@ export function useChangeEvents(): void {
           if (!NO_MESSAGE.has(event.action)) reloader.changed(chatsKey);
           // An invocation can end before its item, so the item counts too.
           if (ITEM_ENDS.has(event.action)) reloader.changed(roomKeys.mentions);
+        } else if (event.topic === "rooms" && event.action === "reaction") {
+          // It changes one message and nothing in the list (TASK-276).
+          const message = event.data?.message_id;
+          if (typeof message === "number")
+            void reloadReactions(client, event.id, message);
         } else if (event.topic === "rooms") {
           // An open room sees in the list that it has a new message.
           reloader.changed(roomKeys.rooms);

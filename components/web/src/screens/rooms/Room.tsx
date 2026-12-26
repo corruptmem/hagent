@@ -1,6 +1,7 @@
 /**
- * A room (TASK-268.3): a conversation of agents and people. Only the agents that
- * a person picks wake. The room screen opens at the newest message and loads
+ * A room (TASK-268.3): a conversation of agents and people. Each agent
+ * reads each message, unless a person sets it to "Only when tagged" (TASK-276).
+ * The room screen opens at the newest message and loads
  * older pages at the top.
  */
 import {
@@ -40,9 +41,11 @@ import { useDraft } from "../../harnesses/machine/chatDraft";
 import { ROOMS_TEXT } from "../../help";
 import { ChatComposer } from "../chat/ChatComposer";
 import { useReadMark } from "../chat/useReadMark";
+import { Activity } from "./Activity";
 import { MembersDialog } from "./MembersDialog";
 import { Message } from "./Message";
 import { agentName, listOf, senderName } from "./names";
+import { picksAfter, tagsIn } from "./tags";
 import { usePlace } from "./usePlace";
 import { WakePicker } from "./WakePicker";
 
@@ -115,6 +118,11 @@ function OpenRoom({ room }: { room: RoomData }) {
           <StatusChip tone="warning">{ROOMS_TEXT.paused}</StatusChip>
           <span>{ROOMS_TEXT.pausedLine}</span>
         </p>
+      ) : room.quiet ? (
+        <p className="room-paused" role="status">
+          <StatusChip>{ROOMS_TEXT.quiet}</StatusChip>
+          <span>{ROOMS_TEXT.quietLine}</span>
+        </p>
       ) : null}
       <ErrorMessage error={pause.error} />
       <Conversation room={room} covered={members} />
@@ -145,7 +153,8 @@ function Conversation({
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const height = useFillHeight(sectionRef);
   const [text, setText] = useDraft(room.id);
-  const [picks, setPicks] = useState<string[]>([]);
+  // The browser keeps the text of a draft, so its tags come back with it.
+  const [picks, setPicks] = useState(() => tagsIn(text, room.members));
   const session = useQuery(sessionQuery()).data;
 
   const pages = useInfiniteQuery(roomMessagesQuery(room.id));
@@ -184,10 +193,13 @@ function Conversation({
     },
   );
 
-  // An agent that left or that is off wakes no more.
-  const picked = room.paused
-    ? []
-    : room.members.filter((m) => m.enabled && picks.includes(m.agent_id));
+  // An agent that left or that is off gets no tag.
+  const ready = room.paused ? [] : room.members.filter((m) => m.enabled);
+  const picked = ready.filter((m) => picks.includes(m.agent_id));
+  const write = (next: string) => {
+    setText(next);
+    setPicks((now) => picksAfter(now, text, next, room.members));
+  };
   const send = useMutation({
     mutationFn: (message: { text: string; mention: RoomMember[] }) =>
       roomsApi.post(
@@ -213,7 +225,7 @@ function Conversation({
     e.preventDefault();
     if (!text.trim() || send.isPending) return;
     toEnd();
-    // The IDs and not "all": an agent that joins now must not wake.
+    // The IDs and not "all": an agent that joins now gets no tag.
     send.mutate({ text, mention: picked });
   };
   // The history does not have this refusal: say it here.
@@ -281,6 +293,7 @@ function Conversation({
                   message={m}
                   who={senderName(m.sender, session)}
                   own={isOwn(m.sender, session)}
+                  session={session}
                 />
               </div>
             ))}
@@ -306,14 +319,19 @@ function Conversation({
       </p>
       {lost.length > 0 ? (
         <p className="room-paused" role="alert">
-          {ROOMS_TEXT.notWoken(listOf(lost))}
+          {ROOMS_TEXT.notTagged(listOf(lost))}
         </p>
       ) : null}
+      <Activity members={room.members} />
       <ChatComposer
         boxRef={boxRef}
         text={text}
-        setText={setText}
+        setText={write}
         commands={[]}
+        tags={ready.map((m) => ({ id: m.agent_id, name: agentName(m.name) }))}
+        onTag={(id) => {
+          setPicks((now) => (now.includes(id) ? now : [...now, id]));
+        }}
         disabled={false}
         pending={send.isPending}
         error={send.error}

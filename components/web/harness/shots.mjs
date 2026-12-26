@@ -106,6 +106,23 @@ const SCREENS = [
       page.getByRole("button", { name: /^Agents in this room/ }).click(),
   ],
   ["room-paused", room(2)],
+  ["room-quiet", room(4)],
+  // TASK-276.2: the picker of the last message, and the list of "@".
+  [
+    "room-react",
+    room(1),
+    async (page) => {
+      const row = page.locator("[data-message]").nth(-2);
+      await row.getByRole("button", { name: /^React to/ }).click();
+      await page.getByRole("dialog").waitFor();
+    },
+  ],
+  [
+    "room-tag",
+    room(1),
+    (page) =>
+      page.getByRole("textbox", { name: "Message" }).pressSequentially("@h"),
+  ],
   [
     "room-many",
     room(3),

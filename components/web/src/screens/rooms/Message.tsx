@@ -6,35 +6,55 @@ import {
   type RoomMention,
   type RoomMessage,
 } from "../../api/rooms";
+import type { SessionState } from "../../api/session";
+import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
 import { nameText, visible } from "../../components/plainText";
 import { Icon, StatusChip, type Tone } from "../../components/ui";
 import { MENTION_REASONS, MENTION_STATES, ROOMS_TEXT } from "../../help";
 import { chatTime, when } from "../inspect/format";
 import { agentName, listOf } from "./names";
+import { ReactButton, ReactionChips } from "./Reactions";
+import { useReactions } from "./useReactions";
 
-/** One message: who, when, the text, and the agents that it wakes. */
+/** One message: who, when, the text, the reactions and the tagged agents. */
 export const Message = memo(function Message({
   roomId,
   message,
   who,
   own,
+  session,
 }: {
   roomId: string;
   message: RoomMessage;
   who: string;
   own: boolean;
+  session: SessionState | undefined;
 }) {
+  const { shown, toggle, button, busy, error } = useReactions(
+    roomId,
+    message,
+    session,
+  );
   const text = message.text ?? "";
   const withheld = message.withheld_from ?? [];
   return (
     <div className={own ? "traffic-message is-own" : "traffic-message"}>
-      <p className="traffic-meta">
+      <div className="traffic-meta">
         <strong>{who}</strong>
         <time dateTime={message.at} title={when(message.at)}>
           {chatTime(message.at)}
         </time>
-      </p>
+        {/* An app from before TASK-276 has no reactions. */}
+        {message.reactions ? (
+          <ReactButton
+            who={who}
+            shown={shown}
+            toggle={toggle}
+            button={button}
+          />
+        ) : null}
+      </div>
       <div className="traffic-bubble">
         {message.sender.kind === "agent" ? (
           <Markdown text={text} />
@@ -42,6 +62,8 @@ export const Message = memo(function Message({
           <p className="chat-user-text">{visible(text)}</p>
         )}
       </div>
+      <ReactionChips shown={shown} toggle={toggle} busy={busy} />
+      <ErrorMessage error={error} />
       {message.mentions.length > 0 ? (
         <Mentions roomId={roomId} message={message} />
       ) : null}

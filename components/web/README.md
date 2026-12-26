@@ -649,9 +649,20 @@ It is beside the agents, not in the chat of one agent. The code is in
 - The mentions that wait have an own query (`mentionsQuery`), one for each 100
   messages. The events `invocations` `finished` and `machine_chat` (`acked`, `ended`, `failed`,
   `removed`) load it again. The app sends no `rooms` event for this state.
-- The person picks the agents that wake (`WakePicker`). A sentence names them. The
-  UI sends their IDs and never `mention_all`: an agent that joins at that moment
-  must not wake.
+- Each agent reads each message, unless a person sets it to "Only when tagged" in
+  the members dialog, or its program is older (`can_hear` is false). A tag asks the
+  agent for a response (TASK-276).
+- The person tags agents with a chip (`WakePicker`) or with "@" in the text. A
+  sentence names them. The composer shows the list of names (`tags` of
+  `ChatComposer`), and `tags.ts` finds the names in the text. The UI sends the IDs
+  and never `mention_all`: an agent that joins at that moment gets no tag.
+- `Reactions.tsx` has the chips below a message and the picker. `emoji.ts` checks
+  that a text is one emoji. Show the emoji of a reaction with `emojiText`: another
+  text then shows its hidden characters.
+- The event `rooms` `reaction` loads only its message (`reloadReactions`).
+- `Activity` names the agents that read now and the ones that wait.
+- The fields `reactions`, `hears`, `can_hear`, `activity` and `quiet` are optional.
+  An app from before TASK-276 does not send them, and the page then hides their parts.
 - The name of a room, of an agent and of a person is text that nobody checked. Show
   it with `nameText`, or with `agentName` and `senderName` of `names.ts`.
 - `MENTION_REASONS` in `src/help.ts` has the words for each code. An unknown code

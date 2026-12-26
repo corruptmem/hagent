@@ -1,13 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { agentsQuery } from "../../api/queries";
-import { roomsApi, storeRoom, type Room } from "../../api/rooms";
+import {
+  roomsApi,
+  storeRoom,
+  type Hears,
+  type Room,
+  type RoomMember,
+} from "../../api/rooms";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Dialog, StatusChip } from "../../components/ui";
 import { ROOMS_TEXT } from "../../help";
 import { agentName } from "./names";
 
-/** The agents of a room: add one, remove one. */
+/** The agents of a room: add one, remove one, and what each one reads. */
 export function MembersDialog({
   room,
   onClose,
@@ -65,6 +71,7 @@ export function MembersDialog({
                     <span className="meta">{ROOMS_TEXT.byAgent}</span>
                   ) : null}
                 </span>
+                <HearsSetting roomId={room.id} member={m} onSaid={setSaid} />
                 <button
                   type="button"
                   className="small"
@@ -108,5 +115,53 @@ export function MembersDialog({
         </>
       ) : null}
     </Dialog>
+  );
+}
+
+/** Every message, or only when tagged (TASK-276.2). It saves on a change. */
+function HearsSetting({
+  roomId,
+  member,
+  onSaid,
+}: {
+  roomId: string;
+  member: RoomMember;
+  onSaid: (text: string) => void;
+}) {
+  const client = useQueryClient();
+  const name = agentName(member.name);
+  const change = useMutation({
+    // One after the other, so that the last choice wins.
+    scope: { id: `hears-${roomId}` },
+    mutationFn: (hears: Hears) =>
+      roomsApi.hears(roomId, member.agent_id, hears),
+    onMutate: () => {
+      onSaid("");
+    },
+    onSuccess: (after, hears) => {
+      storeRoom(client, after);
+      onSaid(ROOMS_TEXT.hearsNow[hears](name));
+    },
+  });
+  // An app from before TASK-276.
+  if (member.hears === undefined) return null;
+  // An older program gets only its tags.
+  if (!member.can_hear)
+    return <span className="meta">{ROOMS_TEXT.hears.mentions}</span>;
+  return (
+    <>
+      <select
+        aria-label={ROOMS_TEXT.hearsLabel(name)}
+        aria-busy={change.isPending}
+        value={change.isPending ? change.variables : member.hears}
+        onChange={(e) => {
+          change.mutate(e.target.value as Hears);
+        }}
+      >
+        <option value="all">{ROOMS_TEXT.hears.all}</option>
+        <option value="mentions">{ROOMS_TEXT.hears.mentions}</option>
+      </select>
+      <ErrorMessage error={change.error} />
+    </>
   );
 }

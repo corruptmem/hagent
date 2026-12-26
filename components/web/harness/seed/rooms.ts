@@ -5,6 +5,7 @@ import type {
   RoomMention,
   RoomMessage,
   RoomPage,
+  RoomReaction,
   RoomSender,
 } from "../../src/api/rooms";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
@@ -19,10 +20,20 @@ const member = (n: number, name: string, enabled = true): RoomMember => ({
   added_by: n === 3 ? "agent" : "person",
   added_at: ago(2 * DAY),
 });
-const HEATING = member(1, "Heating planner");
-const WATER = member(2, "Hot water");
-const TARIFF = member(3, "Tariff watcher");
-const OFF = member(4, "Night report", false);
+const hears = (
+  m: RoomMember,
+  change: Partial<RoomMember> = {},
+): RoomMember => ({
+  ...m,
+  hears: "all",
+  can_hear: true,
+  activity: null,
+  ...change,
+});
+const HEATING = hears(member(1, "Heating planner"), { activity: "reading" });
+const WATER = hears(member(2, "Hot water"), { activity: "waiting" });
+const TARIFF = hears(member(3, "Tariff watcher"), { hears: "mentions" });
+const OFF = hears(member(4, "Night report", false), { can_hear: false });
 
 const from = (m: RoomMember): RoomSender => ({
   kind: "agent",
@@ -38,6 +49,11 @@ const mention = (
   code: string | null = null,
 ): RoomMention => ({ agent_id: m.agent_id, name: m.name, state, code });
 
+const reaction = (emoji: string, ...by: RoomSender[]): RoomReaction => ({
+  emoji,
+  by,
+});
+
 type Seed = Omit<RoomMessage, "id" | "at" | "withheld_from"> & {
   age: number;
   hidden?: RoomMember[];
@@ -49,6 +65,7 @@ const TALK: Seed[] = [
     sender: ME,
     text: "Can we heat the tank tonight and still keep the rooms at 19 °C?",
     mentions: [mention(HEATING, "done"), mention(WATER, "done")],
+    reactions: [reaction("👀", from(HEATING), from(WATER))],
   },
   {
     age: 3 * HOUR - 4 * MINUTE,
@@ -72,6 +89,10 @@ const TALK: Seed[] = [
     sender: OTHER,
     text: "The guests come at 6, so please have hot water by then.",
     mentions: [],
+    reactions: [
+      reaction("👍", ME, from(HEATING), from(WATER)),
+      reaction("❤️", OTHER),
+    ],
   },
   {
     age: 4 * MINUTE,
@@ -93,6 +114,7 @@ const OLD = Array.from({ length: 300 }, (_, i): Seed => {
 
 const messages = (seeds: Seed[]): RoomMessage[] =>
   seeds.map(({ age, hidden, ...rest }, i) => ({
+    reactions: [],
     ...rest,
     id: i + 1,
     at: ago(age),
@@ -105,7 +127,13 @@ const messages = (seeds: Seed[]): RoomMessage[] =>
 const HISTORY: Record<string, RoomMessage[]> = {
   [roomId(1)]: messages([...OLD, ...TALK]),
   [roomId(2)]: messages(OLD.slice(0, 3)),
-  [roomId(3)]: [],
+  // An app from before TASK-276 has no reactions.
+  [roomId(3)]: messages(OLD.slice(0, 2)).map((m) => {
+    const old = { ...m };
+    delete old.reactions;
+    return old;
+  }),
+  [roomId(4)]: messages(OLD.slice(0, 8)),
 };
 
 function room(
@@ -148,7 +176,34 @@ export const ROOMS: Room[] = [
       member(i + 10, `Agent of part ${String(i + 1)}`, i !== 5),
     ),
   ),
+  room(
+    4,
+    "Night shift",
+    [HEATING, WATER].map((m) => hears(m)),
+    {
+      quiet: true,
+    },
+  ),
 ];
+
+/** The change of a reaction, as the app does it. */
+export function react(
+  id: string,
+  messageId: number,
+  emoji: string,
+  add: boolean,
+): RoomMessage | undefined {
+  const message = HISTORY[id]?.find((m) => m.id === messageId);
+  if (!message) return undefined;
+  const all = message.reactions ?? [];
+  const now = all.find((r) => r.emoji === emoji) ?? reaction(emoji);
+  const by = now.by.filter((p) => p.id !== ME.id);
+  const next = { emoji, by: add ? [...by, ME] : by };
+  message.reactions = (
+    all.includes(now) ? all.map((r) => (r === now ? next : r)) : [...all, next]
+  ).filter((r) => r.by.length > 0);
+  return message;
+}
 
 /** A page of the history, as the app gives it. */
 export function roomPage(id: string, q: URLSearchParams): RoomPage {

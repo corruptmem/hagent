@@ -45,6 +45,8 @@ export function RoomRow({ room }: { room: Room }) {
           <span className="room-link-members">
             {room.paused ? (
               <StatusChip tone="warning">{ROOMS_TEXT.paused}</StatusChip>
+            ) : room.quiet ? (
+              <StatusChip>{ROOMS_TEXT.quiet}</StatusChip>
             ) : null}
             <span>
               {room.members.length > 0

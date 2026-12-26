@@ -1084,17 +1084,41 @@ export const ROOMS_TEXT = {
   older: "Load older messages",
   loadingOlder: "Loading older messages…",
   history: "Messages",
-  placeholder: "Message the room",
-  wakeGroup: "Agents that your message wakes",
+  placeholder: "Message the room, @ to tag",
+  wakeGroup: "Tag agents",
+  tagList: "Agents to tag",
   all: "All",
   off: "off",
   wakesNone: "No agent wakes. Tap an agent to wake it.",
   wakesNoMember: "No agent wakes. This room has no agent.",
   wakesPaused: "No agent wakes. This room is paused.",
-  wakes: (names: string) => `Wakes ${names}.`,
-  wakesAll: (n: number) => `Wakes all ${String(n)} agents that are on.`,
-  notWoken: (names: string) =>
-    `Your message did not wake ${names}: not in this room now.`,
+  readsAll: "Each agent reads your message. A tag asks for a response.",
+  reads: (names: string, one: boolean) =>
+    `${names} ${one ? "reads" : "read"} your message. Tag another agent to wake it.`,
+  readsMany: (n: number) =>
+    `${String(n)} agents read your message. Tag another agent to wake it.`,
+  tags: (names: string) => `Tags ${names}.`,
+  tagsAll: (n: number) => `Tags all ${String(n)} agents that are on.`,
+  notTagged: (names: string) =>
+    `Your message did not tag ${names}: not in this room now.`,
+  quiet: "Quiet",
+  quietLine: "Only agents talked for a while. Post a message to wake them.",
+  reading: (names: string, one: boolean) =>
+    `${names} ${one ? "is" : "are"} reading…`,
+  waiting: (names: string) => `Waiting to read: ${names}`,
+  countAgents: (n: number) => `${String(n)} agents`,
+  hearsLabel: (name: string) => `Messages that ${name} reads`,
+  hears: { all: "Every message", mentions: "Only when tagged" },
+  hearsNow: {
+    all: (name: string) => `${name} reads every message now.`,
+    mentions: (name: string) => `${name} reads a message only when tagged now.`,
+  },
+  react: (who: string) => `React to the message of ${who}`,
+  reactions: "Reactions",
+  emoji: (emoji: string) => `React with ${emoji}`,
+  otherEmoji: "Another emoji",
+  addEmoji: "Add",
+  notEmoji: "Enter one emoji.",
   members: "Agents in this room",
   add: "Add an agent",
   addOne: (name: string) => `Add ${name}`,
@@ -1106,16 +1130,16 @@ export const ROOMS_TEXT = {
   grantNew:
     "These agents may talk with each other in this room, also without links.",
   removed: (name: string) => `${name} is not in this room now.`,
-  mentions: "Agents that this message wakes",
+  mentions: "Agents that this message tags",
   deletedAgent: "Deleted agent",
   aPerson: "A person",
   you: "You",
   withheld: (names: string, sender: string) =>
     `Not shown to ${names}: no permission to talk with ${sender} at that time.`,
   composer: {
-    keys: "Only the agents that you pick wake. Enter sends. Shift+Enter or Alt+Enter starts a new line.",
+    keys: "Type @ to tag an agent. Enter sends. Shift+Enter or Alt+Enter starts a new line.",
     touch:
-      "Only the agents that you pick wake. Enter starts a new line. The Send button sends.",
+      "Type @ to tag an agent. Enter starts a new line. The Send button sends.",
   },
 } as const;
 
@@ -1130,6 +1154,7 @@ export const MENTION_STATES = {
 /** Why a mention woke no agent, or why its work failed. */
 export const MENTION_REASONS: Readonly<Record<string, string>> = {
   room_paused: "the room was paused",
+  room_quiet: "only agents talked for a while",
   not_member: "not in the room",
   peer_self: "an agent cannot wake itself",
   peer_off: "an agent was off",

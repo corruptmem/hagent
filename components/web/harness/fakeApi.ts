@@ -16,7 +16,7 @@ import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
 import { pushState } from "./push";
 import { chatSummaries } from "./seed/chats";
 import { programList, proposalList } from "./seed/programs";
-import { ROOMS, roomPage } from "./seed/rooms";
+import { react, ROOMS, roomPage } from "./seed/rooms";
 import {
   machineAnswer,
   machineOutputs,
@@ -371,6 +371,18 @@ export function answer(
   if (method === "POST" && check) {
     checkedAgain = true;
     return ok(harnessList().harnesses.find((h) => h.kind === check[1]));
+  }
+  // The reactions of a message (TASK-276.2).
+  const reacted = /^api\/rooms\/(room-\w+)\/messages\/(\d+)\/reactions$/.exec(
+    path,
+  );
+  if (reacted) {
+    const add = method === "PUT";
+    const emoji = add
+      ? (JSON.parse(String(body)) as { emoji: string }).emoji
+      : (url.searchParams.get("emoji") ?? "");
+    const found = react(reacted[1] ?? "", Number(reacted[2]), emoji, add);
+    return found ? ok(structuredClone(found)) : notFound("The message");
   }
   const read = /^api\/rooms\/(room-\w+)\/read$/.exec(path);
   if (method === "PUT" && read) return ok(ROOMS.find((r) => r.id === read[1]));

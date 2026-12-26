@@ -19,5 +19,8 @@ export function senderName(
 
 const LIST = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
+/** A longer list of names says less than its count. */
+export const MOST_NAMES = 4;
+
 /** "Ada, Ben and Cid". */
 export const listOf = (names: string[]) => LIST.format(names);
