@@ -24,6 +24,7 @@ from typing import Any
 from hagent_app.peers.rules import sender_refusal
 from hagent_app.rooms.store import (
     NOT_FOUND,
+    Known,
     Member,
     Refusal,
     RoomError,
@@ -45,9 +46,13 @@ class Heard:
 
 
 def heard(
-    conn: sqlite3.Connection, room_id: str, me: Member, after: int, last: int
+    conn: sqlite3.Connection,
+    room_id: str,
+    me: Member,
+    span: tuple[int, int],
+    known: Known | None = None,
 ) -> list[Heard]:
-    """The messages after ``after`` and up to ``last`` that are news for ``me``,
+    """The messages after ``span[0]`` and up to ``span[1]`` that are news for ``me``,
     the oldest first: messages of others that it can read. A mention has its own
     item, so its message is no news, but a refused mention has none. The sender
     must have the permission now, as for a mention."""
@@ -61,12 +66,12 @@ def heard(
         " AND NOT EXISTS (SELECT 1 FROM room_mentions n WHERE n.room_id = m.room_id"
         " AND n.message_id = m.id AND n.agent_id = ? AND n.state != 'refused')"
         " ORDER BY m.id",
-        (room_id, after, last, agent_id, agent_id, agent_id),
+        (room_id, *span, agent_id, agent_id, agent_id),
     ).fetchall()
     senders = {str(r["sender_id"]) for r in rows if r["sender_kind"] == "agent"}
     talking = {
         other.agent.id
-        for other in _members(conn, room_id, sorted(senders)).values()
+        for other in _members(conn, room_id, senders, known).values()
         if (sender_refusal(other.agent) or pair_refusal(other, me)) is None
     }
     return [
@@ -80,7 +85,8 @@ def news_refusal(
     conn: sqlite3.Connection, agent_id: str, data: Mapping[str, Any]
 ) -> Refusal | None:
     """Why the news ``data`` must not reach ``agent_id`` now, or ``None``: as
-    ``store.wake_refusal`` for a mention."""
+    ``store.wake_refusal`` for a mention. After ``peer_off`` the item waits: the
+    agent can be on again."""
     room_id = str(data["room"]["id"])
     row = conn.execute(
         "SELECT r.paused_at, m.hears FROM room_members m JOIN rooms r"
@@ -96,7 +102,7 @@ def news_refusal(
         return "mentions_only", "a person set the agent to mentions only"
     if not me.agent.enabled:
         return "peer_off", "the agent is turned off"
-    if not heard(conn, room_id, me, int(data["from"]) - 1, int(data["to"])):
+    if not heard(conn, room_id, me, (int(data["from"]) - 1, int(data["to"]))):
         return "no_message", "no message of the item may reach the agent now"
     return None
 
@@ -122,14 +128,28 @@ def set_hears(
         start_at_newest(conn, room_id, agent_id)
 
 
-def set_hearing(conn: sqlite3.Connection, agent_id: str, *, hears: bool) -> list[str]:
-    """The program of the agent says if it knows news. Return the rooms of the
-    agent when this changed.
+def can_hear(conn: sqlite3.Connection, agent_id: str) -> bool:
+    """The program of the agent said that it knows news."""
+    row = conn.execute(
+        "SELECT hears FROM room_hearing WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    return row is not None and bool(row["hears"])
+
+
+def set_hearing(
+    conn: sqlite3.Connection, agent_id: str, *, hears: bool, starting: bool = False
+) -> tuple[bool, list[str]]:
+    """The program of the agent says if it knows news. Return if this changed, and
+    the rooms of the agent that it changed.
 
     The first ``True`` starts each room at the newest message: old messages are
     no news. ``False`` takes back the items that no read took, so that their
     messages are in the news after the next ``True``. The item that the agent has
-    stays."""
+    stays.
+
+    ``starting``: the app says it, before a start of the machine. The start of an
+    agent that could hear is unconfirmed until the machine runs (``news.woke``) or
+    its program calls."""
     with transaction(conn):
         rooms = [
             str(r[0])
@@ -140,8 +160,14 @@ def set_hearing(conn: sqlite3.Connection, agent_id: str, *, hears: bool) -> list
         row = conn.execute(
             "SELECT hears FROM room_hearing WHERE agent_id = ?", (agent_id,)
         ).fetchone()
+        if row is not None:
+            conn.execute(
+                "UPDATE room_hearing SET unconfirmed = ? AND (hears OR unconfirmed)"
+                " WHERE agent_id = ?",
+                (int(starting), agent_id),
+            )
         if (row is not None and bool(row["hears"])) == hears:
-            return []
+            return False, []
         if row is None:
             for room_id in rooms:
                 start_at_newest(conn, room_id, agent_id)
@@ -157,7 +183,7 @@ def set_hearing(conn: sqlite3.Connection, agent_id: str, *, hears: bool) -> list
             " ON CONFLICT (agent_id) DO UPDATE SET hears = excluded.hears",
             (agent_id, int(hears)),
         )
-    return rooms
+    return True, rooms
 
 
 def mark_reading(

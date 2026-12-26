@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 import pytest
 from hagent_app.agents import Agent
-from hagent_app.rooms import reactions
+from hagent_app.rooms import reactions, service
 from hagent_app.rooms.reactions import checked_emoji
 from hagent_app.rooms.store import RoomError
 from test_machine_a2a import _peers
@@ -164,6 +164,26 @@ async def test_the_limits_of_a_message(
     await rooms.person("PUT", _path(room), {"emoji": "😀"}, status=409)
     # An emoji that is there takes more senders.
     await _react(rooms, b, room, "👍")
+
+
+async def test_the_changes_of_reactions_have_a_limit(
+    rooms: Rooms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "MAX_CHANGES", 2)
+    a, b = await _linked(rooms.env, "Ada", "Ben")
+    room = await rooms.room(a, b)
+    await rooms.post(a, room)
+    # A call that changes nothing does not count.
+    for emoji in "👍👍🎉":
+        await _react(rooms, a, room, emoji)
+    refused = await _react(rooms, a, room, "🔥", 429)
+    assert refused["error"]["code"] == "rate_limited"
+    gone = f"{_path(room)}?emoji={quote('👍')}"
+    await rooms.agent(a, "DELETE", gone, status=429)
+    # The limit is of one agent. A person has none.
+    await _react(rooms, b, room, "👍")
+    for emoji in "👍🎉🔥":
+        await rooms.person("PUT", _path(room), {"emoji": emoji})
 
 
 @pytest.mark.parametrize(

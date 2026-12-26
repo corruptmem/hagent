@@ -443,7 +443,13 @@ const ROOM_ERRORS: &[&str] = &[
     "rate_limited",
     "unavailable",
 ];
-const REACTION_ERRORS: &[&str] = &["bad_request", "not_found", "conflict", "unavailable"];
+const REACTION_ERRORS: &[&str] = &[
+    "bad_request",
+    "not_found",
+    "conflict",
+    "rate_limited",
+    "unavailable",
+];
 const INVITE_ERRORS: &[&str] = &[
     "bad_request",
     "not_found",
@@ -1712,7 +1718,7 @@ again changes nothing.",
         args: &[
             pos("hears", "STATE", To::Body("hears"), Ty::OnOff, "on or off. With on, you also get the new messages with no mention."),
         ],
-        errors: &["bad_request", "unavailable"],
+        errors: &["bad_request", "rate_limited", "unavailable"],
         example: "hagent-cli room hearing on",
         notes: "This is for the program that reads your inbox, at each start. The app sets it to off \
 before each start of the machine. With off, you get only mentions.",

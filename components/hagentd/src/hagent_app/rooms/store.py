@@ -60,6 +60,8 @@ MAX_LIMIT: Final = 200
 
 NOT_FOUND: Final = "no room of yours has this ID"
 
+# The agents that one run read already: an agent has a large definition.
+type Known = dict[str, Agent | None]
 type Refusal = tuple[str, str]
 
 
@@ -225,16 +227,24 @@ def checked_fields(body: Any, *names: str) -> dict[str, Any]:
 
 
 def _members(
-    conn: sqlite3.Connection, room_id: str, only: Sequence[str] | None = None
+    conn: sqlite3.Connection,
+    room_id: str,
+    only: Iterable[str] | None = None,
+    known: Known | None = None,
 ) -> dict[str, Member]:
-    """The members in the order of their joins: all, or the ones of ``only``."""
+    """The members in the order of their joins: all, or the ones of ``only``. An
+    agent that is in ``known`` is not read again."""
+    known = {} if known is None else known
     found = {}
     for row in conn.execute(
         "SELECT * FROM room_members WHERE room_id = ? AND (? IS NULL"
         " OR agent_id IN (SELECT value FROM json_each(?))) ORDER BY joined",
-        (room_id, *[None if only is None else json.dumps(only)] * 2),
+        (room_id, *[None if only is None else json.dumps(list(only))] * 2),
     ).fetchall():
-        agent = agent_store.find_agent(conn, row["agent_id"])
+        agent_id = str(row["agent_id"])
+        if agent_id not in known:
+            known[agent_id] = agent_store.find_agent(conn, agent_id)
+        agent = known[agent_id]
         if agent is not None:
             found[agent.id] = Member(agent, int(row["joined"]), bool(row["granted"]))
     return found
