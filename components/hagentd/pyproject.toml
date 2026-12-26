@@ -25,6 +25,7 @@ dependencies = [
     "googleapis-common-protos>=1.70,<2",
     "cryptography>=46",
     "http-ece>=1.2.3,<2",
+    "regex>=2026.11",
 ]
 
 [build-system]

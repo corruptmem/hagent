@@ -8,18 +8,24 @@ A post has two steps:
 
 When the app stops between the steps, the next start does step 2. The ID is the
 same, so an agent never gets a mention two times.
+
+One task hands over the news (TASK-276): the messages that an agent hears without a
+mention (``news.py``). Each change that can make news wakes it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sqlite3
 from collections.abc import Callable, Coroutine, Sequence
+from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from hagent_app.rooms import store
+from hagent_app.common.traces import utc_text
+from hagent_app.rooms import hearing, news, reactions, store
 from hagent_app.rooms.store import Page, Pending, RoomError, Sender
 from hagent_app.router.models import ROOM_KEY, ROOM_SOURCE, InvocationRequest
 
@@ -70,14 +76,25 @@ class RoomService:
         self._db: Database | None = None
         self._submit: Submit | None = None
         self._posts: set[asyncio.Task[Any]] = set()
+        self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
+        # Tells the machine harness about news in the inbox of an agent, and if
+        # it went into an item that waits. ``MachineComponent`` sets it.
+        self.deliver: Callable[[str, bool], None] | None = None
+        self._news: asyncio.Task[None] | None = None
+        self._poke = asyncio.Event()
 
     async def start(self, db: Database, submit: Submit) -> None:
         """Bind the service, then send the mentions that the last run left."""
         self._db, self._submit = db, submit
         async with self._lock:
             await self._send()
+        self._news = asyncio.create_task(self._hand_over(), name="room-news")
 
     async def stop(self) -> None:
+        if self._news is not None:
+            self._news.cancel()
+            await asyncio.wait([self._news])
+            self._news = None
         if self._posts:
             await asyncio.wait(self._posts)
         self._db = self._submit = None
@@ -90,6 +107,56 @@ class RoomService:
     def _publish(self, action: str, room_id: str, **data: Any) -> None:
         if self._events is not None:
             self._events.publish(TOPIC, action, room_id, data)
+
+    def activity(self, room_id: str, agent_id: str) -> None:
+        """The activity of a member can have changed."""
+        self._publish("activity", room_id, agent_id=agent_id)
+
+    # ------------------------------------------------------------- news
+
+    async def _hand_over(self) -> None:
+        """Hand over the news when it is due. A fault does not end the task."""
+        while True:
+            self._poke.clear()
+            wait: float | None = news.RETRY_SECONDS
+            try:
+                wait = await self._hand_over_due()
+            except Exception:
+                _LOG.exception("the hand-over of the room news failed")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._poke.wait(), wait)
+
+    async def _hand_over_due(self) -> float | None:
+        """Hand over what is due now. Return the seconds to the next news."""
+        now = self.now()
+        handed, wait = await self._run(lambda c: news.hand_over(c, now))
+        for one in handed:
+            if self.deliver is not None:
+                self.deliver(one.agent_id, one.merged)
+            self.activity(one.room_id, one.agent_id)
+        return wait
+
+    async def set_hearing(self, agent_id: str, *, hears: bool) -> None:
+        """The program of the agent says if it knows news."""
+        self._heard_changed(
+            await self._run(lambda c: hearing.set_hearing(c, agent_id, hears=hears))
+        )
+
+    async def forget_hearing(self, db: Database, agent_id: str) -> None:
+        """The machine of the agent starts now. It can start before the service, so
+        the caller gives the database."""
+        self._heard_changed(
+            await db.run(lambda c: hearing.set_hearing(c, agent_id, hears=False))
+        )
+
+    def _heard_changed(self, rooms: Sequence[str]) -> None:
+        self._poke.set()
+        for room_id in rooms:
+            self._publish("members", room_id)
+
+    async def set_hears(self, room_id: str, agent_id: str, hears: str) -> None:
+        await self._run(lambda c: hearing.set_hears(c, room_id, agent_id, hears))
+        self._publish("members", room_id)
 
     # ------------------------------------------------------------ rooms
 
@@ -133,7 +200,37 @@ class RoomService:
     async def history(
         self, room_id: str, reader: str | None, page: Page
     ) -> dict[str, Any]:
-        return await self._run(lambda c: store.history(c, room_id, reader, page))
+        """One page. The read of an agent that has an item of the room starts its
+        activity ``reading``."""
+        now = utc_text(self.now())
+
+        def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], bool]:
+            found = store.history(conn, room_id, reader, page)
+            reads = reader is not None and hearing.mark_reading(
+                conn, room_id, reader, now
+            )
+            return found, reads
+
+        found, reads = await self._run(run)
+        if reads and reader is not None:
+            self.activity(room_id, reader)
+        return found
+
+    async def react(
+        self, room_id: str, message_id: int, by: Sender, emoji: str, *, on: bool
+    ) -> dict[str, Any]:
+        """Add or remove a reaction. Return the message."""
+        change = reactions.add if on else reactions.remove
+        reader = by.id if by.kind == "agent" else None
+
+        def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], bool]:
+            changed = change(conn, room_id, message_id, by, emoji)
+            return store.message(conn, room_id, message_id, reader), changed
+
+        found, changed = await self._run(run)
+        if changed:
+            self._publish("reaction", room_id, message_id=message_id)
+        return found
 
     # ------------------------------------------------------------ posts
 
@@ -172,13 +269,15 @@ class RoomService:
         *,
         mention_all: bool,
     ) -> dict[str, Any]:
+        now = self.now()
         async with self._lock:
             posted = await self._run(
                 lambda c: store.post(
-                    c, room_id, by, text, mention, mention_all=mention_all
+                    c, room_id, by, text, mention, mention_all=mention_all, now=now
                 )
             )
             await self._send()
+        self._poke.set()
         self._publish("message", room_id, message_id=posted.id)
         found = await self._run(lambda c: store.message(c, room_id, posted.id))
         found["mentions"] = [
