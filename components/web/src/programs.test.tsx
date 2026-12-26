@@ -85,6 +85,7 @@ describe("Settings > Connected programs", () => {
         `claude mcp add --transport http hagent ${window.location.origin}/mcp`,
       ),
     ).toBeVisible();
+    expect(screen.getByText("claude mcp login hagent")).toBeVisible();
 
     state.programs = [program({ name: "New program" })];
     act(() => {
@@ -113,6 +114,7 @@ describe("Settings > Connected programs", () => {
     });
     await userEvent.click(button);
     const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/takes back its messages that wait/)).toBeVisible();
     expect(sent("DELETE")).toEqual([]);
     await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     expect(sent("DELETE")).toEqual([]);
@@ -237,7 +239,9 @@ describe("Settings > Connected programs", () => {
     renderApp(PAGE);
     const user = userEvent.setup();
     vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error());
-    await user.click(await screen.findByRole("button", { name: /^Copy: / }));
+    await user.click(
+      await screen.findByRole("button", { name: "Copy: Login command" }),
+    );
     expect(await screen.findByText(/did not copy it/)).toBeVisible();
   });
 });
@@ -321,7 +325,10 @@ describe("a message of a connected program", () => {
     expect(activityOf([message({ item_state: "acked" })])).toBeNull();
   });
 
-  it("shows its sender and its own text in the inbox", async () => {
+  it.each([
+    ["quoted names", 'the program "Job]", connected by "Ann".'],
+    ["plain names", "the program Job], connected by Ann."],
+  ])("shows its sender and its own text in the inbox: %s", async (_, names) => {
     const item = (n: number, data: Record<string, unknown>) => ({
       id: `inbox-${String(n)}`,
       kind: "message",
@@ -332,8 +339,7 @@ describe("a message of a connected program", () => {
       data,
       removable: true,
     });
-    const note =
-      "[This message comes from the program Job], connected by Ann. The program reads your answer.]\n\n";
+    const note = `[This message comes from ${names} The program reads your answer.]\n\n`;
     chat(
       [],
       [
