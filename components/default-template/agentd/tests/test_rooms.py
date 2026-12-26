@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -39,7 +40,7 @@ from test_prompt_cache import Chat, _prompt
 
 from agentd import check
 from agentd.channel import Item
-from agentd.history import History, RoomReads
+from agentd.history import HOLD_SECONDS, History, RoomReads
 from agentd.models import BlockedError, small_model
 from agentd.prompts import room_post
 from agentd.settings import Settings
@@ -653,6 +654,86 @@ async def test_a_second_try_still_reads_the_rest_of_the_news(
     (call,) = _main_calls(model)
     shown = _frame(_last(call))["messages"]
     assert [m["text"] for m in shown if m.get("new")] == ["And outside?"]
+
+
+@pytest.mark.parametrize("died", ["check", "turn", "posted"])
+@pytest.mark.parametrize("answers", [True, False])
+async def test_newer_news_before_an_open_item_comes_back(
+    settings: Settings,  # noqa: F811
+    died: str,
+    *,
+    answers: bool,
+) -> None:
+    """The agent died in the turn of message 1. The turn of message 2 comes first."""
+    fake = _fake()
+    fake.write("room-1", ANN, "Is it cold?")
+    first = fake.news(1, 1)
+
+    def stops(messages: list[ModelMessage], info: AgentInfo) -> Reply:
+        del messages
+        if _is_check(info) and died != "check":
+            return "yes"
+        if died == "posted":
+            fake.write("room-1", MINE, "4 degrees.")
+        raise asyncio.CancelledError
+
+    channel = fake.channel()
+    (item,) = channel.read()
+    with pytest.raises(asyncio.CancelledError):
+        await Turns(settings, channel, FakeModel(stops).make).chat(item, reply=False)
+    fake.write("room-1", ANN, "And outside?")
+    newest = len(fake.rooms["room-1"])
+    fake.items[first]["state"] = "leased"
+    second = fake.news(newest, newest)
+
+    def write() -> None:
+        if answers:
+            fake.write("room-1", MINE, "Both are cold.")
+
+    model = await _do(settings, fake, _script("yes", _acts(fake, write)), second)
+    shown = _frame(_last(_main_calls(model)[0]))["messages"]
+    new = [m["text"] for m in shown if m.get("new")]
+    # The agent answered message 1 before it died, so this one is not new.
+    old = [] if died == "posted" else ["Is it cold?"]
+    assert new == [*old, "And outside?"]
+    # Now the first item comes back: its message had a turn, so no call runs.
+    posts = len(_own(fake))
+    fake.items[first]["state"] = "queued"
+    model = await _do(settings, fake, lambda *_: "never", first)
+    assert model.seen == []
+    assert len(_own(fake)) == posts == answers + (died == "posted")
+
+
+async def test_an_item_that_never_comes_back_holds_nothing(
+    settings: Settings,  # noqa: F811
+) -> None:
+    fake = _fake()
+    reads = RoomReads(settings.state)
+    reads.hold("room-1", 0)
+    for number in range(1, 4):
+        fake.write("room-1", ANN, f"Message {number}")
+    script = _script("yes", lambda *_: SILENT)
+    news = []
+    for number in (2, 3):
+        model = await _do(settings, fake, script, fake.news(number, number))
+        # The newest message of the room is part of the first turn.
+        news.append(len(model.seen))
+    assert news == [2, 0]
+    fake.write("room-1", ANN, "Message 4")
+    model = await _do(settings, fake, script, fake.news(4, 4))
+    shown = _frame(_last(_main_calls(model)[0]))["messages"]
+    assert [m["id"] for m in shown if m.get("new")] == [4]
+
+
+def test_a_hold_ends_after_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = RoomReads(tmp_path)
+    reads.hold("room-1", 3)
+    assert RoomReads(tmp_path).held("room-1") == 3
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + HOLD_SECONDS + 1)
+    assert RoomReads(tmp_path).held("room-1") is None
 
 
 async def test_a_second_try_after_no_post_runs_again(

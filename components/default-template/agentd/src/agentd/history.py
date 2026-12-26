@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import os
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -306,12 +307,22 @@ class Briefs:
         _try_write(self._path, {"last": self.last, "item": item, "shown": shown})
 
 
+# The longest time that open news holds its messages as new. An item comes back
+# after 10 minutes at the latest.
+HOLD_SECONDS = 3600.0
+
+
 class RoomReads:
     """The newest message that the agent read in each room.
 
     ``show`` notes what a running turn shows. ``settle`` moves the cursor of the room
     when the item ended. So a second attempt gets the same messages as new, and it
-    finds out what the first one did in the room (``Mark.acted``)."""
+    finds out what the first one did in the room (``Mark.acted``).
+
+    ``hold`` notes where the messages of a news item start. When the turn of the item
+    dies, newer news can come before the item comes back. The turn of the newer news
+    then gets all messages after this place as new. The first turn that ends in the
+    room ends the hold, so an item that never comes back does not keep it."""
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / "room-reads.json"
@@ -319,6 +330,8 @@ class RoomReads:
         data = found if isinstance(found, dict) else {}
         self._read: dict[str, int] = {}
         self._open: dict[str, Mark] = {}
+        # For each room: the newest message before the open news, and the time.
+        self._holds: dict[str, tuple[int, float]] = {}
         try:
             self._read = {str(k): int(v) for k, v in data.get("read", {}).items()}
             for item, m in data.get("open", {}).items():
@@ -326,6 +339,8 @@ class RoomReads:
                 self._open[item] = Mark(
                     m["room"], m["own"], m["first"], m["last"], mine
                 )
+            for room, (number, at) in data.get("holds", {}).items():
+                self._holds[room] = (int(number), float(at))
         except (AttributeError, KeyError, TypeError, ValueError) as err:
             log.warning("%s has a wrong form: %r", self._path, err)
 
@@ -336,6 +351,26 @@ class RoomReads:
     def shown(self, item_id: str) -> Mark | None:
         """What an earlier attempt of the item showed."""
         return self._open.get(item_id)
+
+    def shown_in(self, room: str) -> list[Mark]:
+        """What the open items of the room showed."""
+        return [m for m in self._open.values() if m.room == room]
+
+    def held(self, room: str) -> int | None:
+        """The newest message before the news that a turn did not end."""
+        number, at = self._holds.get(room, (None, 0.0))
+        return number if abs(time.time() - at) < HOLD_SECONDS else None
+
+    def hold(self, room: str, number: int) -> None:
+        self._holds[room] = (number, time.time())
+        self._save()
+
+    def free(self, room: str, last: int = 0) -> None:
+        """No open news holds the room. The agent read all up to ``last``."""
+        self._holds.pop(room, None)
+        if last:
+            self._read[room] = max(self.read(room) or 0, last)
+        self._save()
 
     def show(self, item_id: str, mark: Mark) -> None:
         # An item that the app gave up never comes back: drop the oldest.
@@ -351,8 +386,7 @@ class RoomReads:
     def settle(self, item_id: str) -> None:
         mark = self._open.pop(item_id, None)
         if mark is not None:
-            self._read[mark.room] = max(self.read(mark.room) or 0, mark.last)
-            self._save()
+            self.free(mark.room, mark.last)
 
     def _save(self) -> None:
         opened = {
@@ -365,7 +399,9 @@ class RoomReads:
             }
             for item, m in self._open.items()
         }
-        _try_write(self._path, {"read": self._read, "open": opened})
+        _try_write(
+            self._path, {"read": self._read, "open": opened, "holds": self._holds}
+        )
 
 
 class ReadyAnswers:

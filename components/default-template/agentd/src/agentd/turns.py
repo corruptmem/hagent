@@ -569,11 +569,41 @@ class Turns:
         """The room of ``item``. The turn also runs without it."""
         # The messages before the news, and before the first mention, are old.
         start = item.data.get("from") or item.data.get("message_id") or 1
+        news = item.kind == "room_news"
+        held = await self._held(item.room)
         read = self._reads.read(item.room)
-        if read is None or item.kind == "room_news":
+        if read is None or news:
             read = max(read or 0, int(start) - 1)
+        if held is not None:
+            read = min(read, held)
+        if news:
+            # Before the check: the agent can also stop there.
+            await asyncio.to_thread(self._reads.hold, item.room, read)
         own = str(basis.facts.get("agent_id") or "")
-        return await look(self._channel, item, own, read)
+        view = await look(self._channel, item, own, read)
+        if view is None:
+            await asyncio.to_thread(self._reads.free, item.room)
+        return view
+
+    async def _held(self, room: str) -> int | None:
+        """Where the messages of an open news item start: its turn died, and it did
+        not come back yet. When that turn already acted in the room, its messages are
+        not new: a second answer would come."""
+        held = self._reads.held(room)
+        if held is None:
+            return None
+        for mark in self._reads.shown_in(room):
+            try:
+                acted = await asyncio.to_thread(mark.acted, self._channel)
+            except ChannelUnavailableError:
+                raise
+            except ChannelError as err:
+                log.warning("no messages of the room %s: %s", room, err)
+                continue
+            if acted:
+                await asyncio.to_thread(self._reads.free, room, mark.last)
+                held = None
+        return held
 
     async def _must_read(self, item: Item, basis: Basis, view: RoomView | None) -> bool:
         """True when the chat model must read the news of a room."""
