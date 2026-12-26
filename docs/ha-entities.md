@@ -136,7 +136,9 @@ HA Core 2026.10.4, 2026.11.1 and 2026.12.3 do this:
   hagent permits both fields with either color mode.
 - **Kelvin out of the range.** HA sends the colour temperature of an action as it is,
   also when it is out of the range of the light. Only 2026.12.3 limits a colour that it
-  changes into a colour temperature. A group of two lights sends one value to both. So
+  changes into a colour temperature. For a light with `rgbww` and no `color_temp`, HA
+  changes the colour temperature into cold and warm white. 2026.10.4 then gives a
+  negative number for one of them. A group of two lights sends one value to both. So
   the integration sets the value to the nearest limit, as a lamp does. The app refuses a
   value out of the range.
 

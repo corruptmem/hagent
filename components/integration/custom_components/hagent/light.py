@@ -196,6 +196,13 @@ class HagentInputLight(HagentObjectInput, LightEntity):
             # of its lights.
             low, high = self._kelvin_range
             patch["color_temp_kelvin"] = max(low, min(high, math.floor(kelvin)))
+        if "rgbww_color" in patch:
+            # HA 2026.10 makes it from a colour temperature with no check of the
+            # range: one white is then below 0, and their sum is the brightness.
+            *rgb, cold, warm = patch["rgbww_color"]
+            whites = cold + warm
+            cold = max(0, min(whites, cold))
+            patch["rgbww_color"] = [*rgb, cold, whites - cold]
         if "white" in kwargs:
             # The value of ``white`` is the brightness. It is None for a light
             # with no known brightness.

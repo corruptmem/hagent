@@ -232,6 +232,28 @@ async def test_a_colour_on_a_light_with_only_a_temperature(world: World) -> None
         assert 2200 <= sent["color_temp_kelvin"] <= 6000
 
 
+async def test_a_temperature_out_of_the_range_on_a_light_with_two_whites(
+    world: World,
+) -> None:
+    """HA 2026.10 gives a negative part for it, and the app would refuse the action."""
+    warm = lamp("rgbww", on=True, brightness=100) | {
+        "min_color_temp_kelvin": 2700,
+        "max_color_temp_kelvin": 5000,
+    }
+    await world.push(inputs=[warm])
+    for kelvin, want in (
+        (2000, [0, 0, 0, 0, 100]),
+        (9000, [0, 0, 0, 100, 0]),
+        (2700, [0, 0, 0, 0, 100]),
+    ):
+        data = {"color_temp_kelvin": kelvin, "brightness": 100}
+        sent = await again(world, data)
+        assert sent == ON | {"brightness": 100, "rgbww_color": want}
+    # Two strong whites stay as they are.
+    sent = await again(world, {"rgbww_color": [9, 0, 0, 255, 200]})
+    assert sent == ON | {"rgbww_color": [9, 0, 0, 255, 200]}
+
+
 async def test_the_light_that_is_off_keeps_its_brightness(world: World) -> None:
     await world.push(inputs=[LAMP | {"value": LAMP["value"] | {"on": False}}])
     assert await world.sent("light", "toggle", "lamp") == ON
