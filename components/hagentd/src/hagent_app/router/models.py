@@ -34,6 +34,7 @@ type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation", "m
 # ``room`` is the mention of an agent in a room (TASK-268.2): only the room
 # service makes it, and the link refuses it.
 # ``input`` is a change of a managed input in HA (TASK-271).
+# ``outside`` is a message of a connected program (TASK-274).
 # Old rows also hold ``test``, ``fork`` and ``operator``: the
 # harnesses that made them are removed (TASK-255.3, TASK-255.4).
 SOURCES = frozenset(
@@ -53,13 +54,17 @@ SOURCES = frozenset(
         "room",
         "fork",
         "input",
+        "outside",
         "operator",
     }
 )
 PEER_SOURCE = "peer"
 ROOM_SOURCE = "room"
-# The sources of a message from another agent: a restart never cancels them.
-MESSAGE_SOURCES = frozenset({PEER_SOURCE, ROOM_SOURCE})
+# A message of a connected program outside hagent (TASK-274).
+OUTSIDE_SOURCE = "outside"
+# The sources of a message from another agent or from a connected program: a
+# restart never cancels them.
+MESSAGE_SOURCES = frozenset({PEER_SOURCE, ROOM_SOURCE, OUTSIDE_SOURCE})
 # A change of a managed input in HA (TASK-271).
 INPUT_SOURCE = "input"
 # The caller field with the time when the agent made the input. Only the app sees it.
@@ -79,6 +84,9 @@ PEER_KEY = "peer"
 # The key of the block of a mention in the caller data: the room, the message
 # and the sender (TASK-268.2).
 ROOM_KEY = "room"
+# The key of the connected program in the caller data of its message: the ID of
+# its access, its name, and the person who connected it (TASK-274).
+OUTSIDE_KEY = "outside"
 # The key of the person of the session in the caller data of a chat message
 # (TASK-267.2). ``user_id`` in the caller data of the integration is another
 # fact: HA gives that user. No code copies one to the other.

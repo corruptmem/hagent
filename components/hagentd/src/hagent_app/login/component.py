@@ -41,10 +41,10 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import quote, unquote, urlsplit
 
 from aiohttp import web
@@ -95,6 +95,20 @@ _OWN_SITE = frozenset({"same-origin", "none"})
 # The check of a request on another listener: a block that raises
 # ``LoginRequiredError``. The request belongs to the session during the block.
 type SessionCheck = Callable[[web.Request], AbstractContextManager[None]]
+
+
+class Follower(Protocol):
+    """Something that belongs to people and ends with them, as a session does:
+    the access of a program (``hagent_app.outside``)."""
+
+    def __len__(self) -> int: ...
+
+    async def match_users(self, names: Mapping[str, str], asked_at: float) -> int:
+        """End what belongs to a user who is not in ``names``. See
+        ``Sessions.match_users``."""
+
+    async def sweep(self) -> None:
+        """End what is too old."""
 
 
 class LoginRequiredError(Exception):
@@ -209,6 +223,7 @@ class LoginComponent:
         self._attempts: dict[str, _Attempt] = {}
         self._watcher: asyncio.Task[None] | None = None
         self._users_fault = False
+        self.followers: list[Follower] = []
 
     # -------------------------------------------------------- lifecycle
 
@@ -452,15 +467,19 @@ class LoginComponent:
             try:
                 if self.sessions is not None:
                     await self.sessions.sweep()
+                    for follower in self.followers:
+                        await follower.sweep()
                 await self.check_users()
             except Exception:
                 _LOG.exception("the check of the sessions failed")
 
     async def check_users(self) -> None:
-        """Compare the sessions with the user list of HA. A session stays when
-        HA is down or gives no list."""
+        """Compare the sessions and the followers with the user list of HA. Each
+        stays when HA is down or gives no list."""
         ctx, sessions = self._ctx, self.sessions
-        if ctx is None or sessions is None or not len(sessions):
+        if ctx is None or sessions is None:
+            return
+        if not len(sessions) and not any(len(f) for f in self.followers):
             return
         if not ctx.ha.connected:
             return
@@ -484,6 +503,14 @@ class LoginComponent:
         ended = await sessions.match_users(names, asked_at)
         if ended:
             _LOG.info("ended %d sessions of users that HA removed or turned off", ended)
+        ended = 0
+        for follower in self.followers:
+            ended += await follower.match_users(names, asked_at)
+        if ended:
+            _LOG.info(
+                "ended the access of %d programs whose person is no HA user now",
+                ended,
+            )
 
 
 def _from_other_origin(request: web.Request) -> bool:

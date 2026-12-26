@@ -77,7 +77,8 @@ def newest(conn: sqlite3.Connection, agent_id: str) -> Newest | None:
     item = next((items[i] for i in ids if i in items and not items[i].removed), None)
     if item is None or (found is not None and found.at >= item.created_at):
         return found
-    return Newest("operator", str(operator_json(item)["text"]), item.created_at)
+    sent = operator_json(item)
+    return Newest(str(sent["role"]), str(sent["text"]), item.created_at)
 
 
 def preview(text: str, secret_forms: Iterable[str]) -> str:

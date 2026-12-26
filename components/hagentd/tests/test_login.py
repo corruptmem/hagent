@@ -216,7 +216,18 @@ def _paths(http: HttpServer) -> list[tuple[str, str, str]]:
     return found
 
 
-OPEN = {"/api/login", "/api/login/callback", "/api/link/ws", *HOOK_ROUTES}
+OPEN = {
+    "/api/login",
+    "/api/login/callback",
+    "/api/link/ws",
+    *HOOK_ROUTES,
+    # The programs outside hagent (TASK-274): test_outside.py.
+    "/.well-known/{tail}",
+    "/oauth/token",
+    "/oauth/revoke",
+    "/oauth/device_authorization",
+    "/mcp",
+}
 
 
 async def test_each_route_needs_a_session(env: Env) -> None:

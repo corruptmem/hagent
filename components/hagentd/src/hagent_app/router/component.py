@@ -81,6 +81,7 @@ from hagent_app.router.models import (
     MAX_WAITING_INPUTS,
     NO_LAST_RESULT,
     NOT_RUNNING,
+    OUTSIDE_SOURCE,
     PARENT_NOT_FOUND,
     PARENT_OFF,
     PEER_KEY,
@@ -1090,12 +1091,13 @@ class RouterComponent:
             # again: it records the fallback with ``app_restart``, as a
             # running invocation does.
             old = row.dry_run or row.request.source in REMOVED_SOURCES
-            # The harness can resume a chat message or a mention in a room
-            # after a restart: its item still waits in the inbox of the agent.
+            # The harness can resume a chat message, a mention in a room or a
+            # message of a connected program after a restart: its item still
+            # waits in the inbox of the agent.
             resume = (
                 row.status == "running"
                 and not old
-                and row.request.source in {CHAT_SOURCE, ROOM_SOURCE}
+                and row.request.source in {CHAT_SOURCE, ROOM_SOURCE, OUTSIDE_SOURCE}
                 and await self._resumes(reader, row.request)
             )
             if (row.status == "running" and not resume) or old:

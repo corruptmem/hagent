@@ -1,0 +1,144 @@
+"""The pages where a person gives a program access. They have no script."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+from html import escape
+from typing import Final
+
+from aiohttp import web
+
+from hagent_app.login.pages import page
+from hagent_app.outside.access import MESSAGE, PERMISSIONS, PROPOSE, READ
+
+LABELS: Final = {
+    MESSAGE: ("Send messages", "It can write to the agents and read their replies."),
+    READ: ("Read repositories", "It can read the committed files of the agents."),
+    PROPOSE: (
+        "Propose changes",
+        "It can send a branch. The agent decides if it uses the change.",
+    ),
+}
+_STYLE = """
+main{max-width:460px;text-align:left}
+main>svg{display:block;margin:0 auto}h1{text-align:center}
+fieldset{border:0;padding:0;margin:0 0 20px;min-width:0}
+legend{padding:0;margin:0 0 8px;font-weight:600}
+label{display:flex;gap:12px;align-items:flex-start;min-height:44px;padding:10px 0;
+border-top:1px solid var(--line);cursor:pointer;overflow-wrap:anywhere}
+label span{min-width:0}label small{display:block;color:var(--muted);font-size:14px}
+input[type=checkbox]{flex:none;width:20px;height:20px;margin:2px 0;
+accent-color:var(--fill)}
+input[type=text]{width:100%;min-height:48px;padding:10px 14px;margin:0 0 20px;
+border:1px solid var(--line);border-radius:10px;background:var(--bg);
+color:var(--text);font:inherit;letter-spacing:.12em;text-transform:uppercase}
+dl{margin:0 0 20px;padding:12px 14px;border:1px solid var(--line);
+border-radius:10px}dt{color:var(--muted);font-size:14px}
+dd{margin:0 0 8px;overflow-wrap:anywhere}dd:last-child{margin:0}
+button+button{margin-top:10px}button.plain{background:none;color:var(--text);
+border:1px solid var(--line)}
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Ask:
+    """What the consent page shows. ``proof`` is the host of the client ID,
+    ``place`` the address that gets the answer, ``code`` the short code."""
+
+    id: str
+    program: str
+    proof: str | None
+    place: str | None
+    code: str | None
+    person: str
+    wanted: Collection[str]
+    agents: Sequence[tuple[str, str]]
+
+
+def consent_page(
+    ask: Ask, form_target: str, *, error: str | None = None
+) -> web.Response:
+    """The question to the person. It always comes, also for a known program."""
+    facts = []
+    if ask.proof is not None:
+        facts.append(("Published by", ask.proof))
+    if ask.code is not None:
+        facts.append(("Code", ask.code))
+    if ask.place is not None:
+        facts.append(("Goes to", ask.place))
+    facts.append(("Signed in as", ask.person))
+    if ask.code is not None:
+        note = "Only allow this if you see the same code on your own computer."
+    else:
+        note = "Only allow this if you started it a moment ago."
+    agents = "".join(
+        _box("agent", ident, name, "", len(ask.agents) == 1)
+        for ident, name in ask.agents
+    )
+    permissions = "".join(
+        _box("permission", p, *LABELS[p], p in ask.wanted) for p in PERMISSIONS
+    )
+    alert = f'<p role="alert">{escape(error)}</p>' if error else ""
+    if not ask.agents:
+        alert = '<p role="alert">There is no agent to connect.</p>'
+    listed = "".join(f"<dt>{escape(k)}</dt><dd>{escape(v)}</dd>" for k, v in facts)
+    allow = (
+        '<button type="submit" name="decision" value="allow">Allow</button>'
+        if ask.agents
+        else ""
+    )
+    return page(
+        f"<p>{escape(ask.program)} wants to reach your agents. {note}</p>"
+        f"<dl>{listed}</dl>{alert}"
+        '<form method="post" action="/api/oauth/consent">'
+        f'<input type="hidden" name="request" value="{escape(ask.id)}">'
+        f"<fieldset><legend>Agents</legend>{agents}</fieldset>"
+        f"<fieldset><legend>Permissions</legend>{permissions}</fieldset>{allow}"
+        '<button type="submit" name="decision" value="deny" class="plain">'
+        "Cancel</button></form>",
+        form_target,
+        title="Connect a program to hagent",
+        heading="Connect a program",
+        style=_STYLE,
+        status=400 if error else 200,
+    )
+
+
+def _box(name: str, value: str, label: str, text: str, checked: bool) -> str:
+    small = f"<small>{escape(text)}</small>" if text else ""
+    on = " checked" if checked else ""
+    return (
+        f'<label><input type="checkbox" name="{name}" value="{escape(value)}"{on}>'
+        f"<span>{escape(label)}{small}</span></label>"
+    )
+
+
+def code_page(code: str = "", *, error: str | None = None) -> web.Response:
+    """The page that asks for the short code of the command-line program."""
+    alert = f'<p role="alert">{escape(error)}</p>' if error else ""
+    return page(
+        f"<p>Type the code that the program shows.</p>{alert}"
+        '<form method="get" action="/oauth/device">'
+        '<input type="text" name="user_code" aria-label="Code" autocomplete="off"'
+        ' autocapitalize="characters" spellcheck="false" maxlength="20" required'
+        f' value="{escape(code)}"><button type="submit">Next</button></form>',
+        "",
+        title="Connect a program to hagent",
+        heading="Connect a program",
+        style=_STYLE,
+        status=400 if error else 200,
+    )
+
+
+def message_page(text: str, *, error: bool = False) -> web.Response:
+    """A page with one message."""
+    role = ' role="alert"' if error else ""
+    return page(
+        f"<p{role}>{escape(text)}</p>",
+        "",
+        title="Connect a program to hagent",
+        heading="Connect a program",
+        style=_STYLE,
+        status=400 if error else 200,
+    )

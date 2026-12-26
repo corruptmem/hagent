@@ -42,6 +42,7 @@ from typing import Any, Protocol
 
 from hagent_app import json_text
 from hagent_app.common.inboxes import DEFAULT_INBOX
+from hagent_app.common.outside import outside_note, program_fields
 from hagent_app.common.people import Person, person_fields, stored_fields
 from hagent_app.common.traces import touch
 from hagent_app.machine import chat_reads
@@ -264,8 +265,10 @@ def file_json(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def operator_json(item: inbox_rows.Item) -> dict[str, Any]:
-    """An operator message or answer as a message object of a chat read."""
+    """An operator message, an answer, or a message of a connected program
+    (role ``program``) as a message object of a chat read."""
     data = item.data
+    sender = data.get("outside")
     if item.kind == "answer":
         choice = data.get("choice") or {}
         text = str(choice.get("label") or "")
@@ -277,6 +280,8 @@ def operator_json(item: inbox_rows.Item) -> dict[str, Any]:
         }
     else:
         text = str(data.get("text") or "")
+        if sender is not None:
+            text = text.removeprefix(outside_note(sender))
         quoted = data.get("in_reply_to")
         reply = quoted.get("id") if isinstance(quoted, Mapping) else None
         extra = {
@@ -285,7 +290,7 @@ def operator_json(item: inbox_rows.Item) -> dict[str, Any]:
         }
     return {
         "id": item.id,
-        "role": "operator",
+        "role": "operator" if sender is None else "program",
         "kind": item.kind,
         "inbox": item.inbox,
         "text": text,
@@ -296,6 +301,7 @@ def operator_json(item: inbox_rows.Item) -> dict[str, Any]:
         "created_at": item.created_at,
         "updated_at": item.updated_at,
         **extra,
+        **({} if sender is None else {"program": program_fields(sender)}),
     }
 
 

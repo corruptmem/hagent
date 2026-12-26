@@ -62,6 +62,20 @@ def other_address_page(origins: Sequence[str], ha_origin: str) -> web.Response:
 
 
 def _page(body: str, ha_origin: str, status: int) -> web.Response:
+    return page(body, ha_origin, status=status)
+
+
+def page(  # noqa: PLR0913 - keyword-only parts
+    body: str,
+    form_target: str,
+    *,
+    title: str = "Sign in to hagent",
+    heading: str = "hagent",
+    style: str = "",
+    status: int = 200,
+) -> web.Response:
+    """A page with no script. ``body`` and ``style`` are HTML and CSS of the app.
+    ``form_target`` is the one other origin where a form can lead."""
     return web.Response(
         status=status,
         content_type="text/html",
@@ -69,17 +83,17 @@ def _page(body: str, ha_origin: str, status: int) -> web.Response:
         text=(
             '<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f"<title>Sign in to hagent</title><style>{_STYLE}</style></head>"
-            f"<body><main>{_LOGO}<h1>hagent</h1>{body}</main></body></html>"
+            f"<title>{escape(title)}</title><style>{_STYLE}{style}</style></head>"
+            f"<body><main>{_LOGO}<h1>{escape(heading)}</h1>{body}</main></body></html>"
         ),
         headers={
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
             # A browser applies form-action also to the redirect of the form, so
-            # the policy names the origin of HA.
+            # the policy names the origin where the form leads.
             "Content-Security-Policy": (
                 "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
-                f"form-action 'self' {ha_origin}; frame-ancestors 'none'"
+                f"form-action 'self' {form_target}; frame-ancestors 'none'"
             ),
             # With "no-referrer", a browser sends "Origin: null" with the form,
             # and the Origin guard refuses it.

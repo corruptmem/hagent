@@ -90,6 +90,9 @@ TEMPLATE_KEYS = "machine_template_keys"
 SESSIONS = "login_sessions"
 # The devices that get Web Push notices (TASK-267.4). Each belongs to a session.
 PUSH_DEVICES = "push_devices"
+# The connected programs and their secrets (TASK-274).
+OUTSIDE_TOKENS = "outside_tokens"
+OUTSIDE_ACCESS = "outside_access"
 # The export ends with an error when the pause of the git writes is this
 # close to its end (``PAUSE_MAX_SECONDS``): the app could then commit
 # during the copy of the repositories.
@@ -296,8 +299,9 @@ def _write_tar(
 
 def _drop_keys(database: Path) -> None:
     """Remove the provider API keys, the deploy keys of the machine templates
-    (TASK-210.30), the login sessions (TASK-267.1) and the devices of Web Push
-    (TASK-267.4) from the copy, and their bytes."""
+    (TASK-210.30), the login sessions (TASK-267.1), the devices of Web Push
+    (TASK-267.4) and the connected programs (TASK-274) from the copy, and their
+    bytes."""
     conn = sqlite3.connect(database, autocommit=True)
     try:
         conn.execute("PRAGMA secure_delete = ON")
@@ -305,7 +309,13 @@ def _drop_keys(database: Path) -> None:
             "DELETE FROM app_settings WHERE substr(key, 1, ?) = ?",
             (len(KEY_PREFIX), KEY_PREFIX),
         )
-        for table in (TEMPLATE_KEYS, PUSH_DEVICES, SESSIONS):
+        for table in (
+            TEMPLATE_KEYS,
+            PUSH_DEVICES,
+            SESSIONS,
+            OUTSIDE_TOKENS,
+            OUTSIDE_ACCESS,
+        ):
             found = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
                 (table,),

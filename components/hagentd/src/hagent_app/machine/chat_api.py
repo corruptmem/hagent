@@ -164,7 +164,7 @@ def chat_entries(
     seen: set[str] = set()
     for row in reversed(rows):
         cursor = row.pop("cursor")
-        if row["role"] == "operator":
+        if row["role"] in {"operator", "program"}:
             if row["kind"] == "message":
                 row["chips"] = declaration.chips(row.get("options") or {})
             row["failed"] = row.get("item_state") == "failed"

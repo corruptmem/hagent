@@ -57,7 +57,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -99,6 +99,8 @@ ERROR_CHARS = 500
 # The delay before the next sync after a failure, and the longest delay.
 BASE_DELAY = 60.0
 MAX_DELAY = 3600.0
+# The largest list of one folder of a commit.
+LIST_BYTES = 1 * MIB
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +195,32 @@ def store_state(folder: Path, state: MirrorState) -> None:
     temp = path.with_name(f".{STATE_FILE}.{os.getpid()}")
     temp.write_text(json.dumps(state.to_data(), sort_keys=True), encoding="utf-8")
     temp.replace(path)
+
+
+@dataclass(frozen=True, slots=True)
+class TreeEntry:
+    """One entry of a commit. ``kind`` is ``file``, ``folder``, ``link`` or
+    ``submodule``. ``path`` starts at the root of the repository."""
+
+    path: str
+    kind: str
+    ident: str
+    size: int | None
+
+
+def _entry(line: bytes) -> TreeEntry:
+    """One record of ``git ls-tree -z --long``."""
+    facts, _, path = line.partition(b"\t")
+    mode, _type, ident, size = facts.decode("ascii").split()
+    kind = {"040000": "folder", "120000": "link", "160000": "submodule"}.get(
+        mode, "file"
+    )
+    return TreeEntry(
+        path.decode("utf-8", "replace"),
+        kind,
+        ident,
+        int(size) if size.isdigit() else None,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,6 +462,29 @@ class MirrorGit(GitFetcher):
     ) -> str:
         """Run ``git <args>`` on ``git_dir``. Raise ``MirrorError``. With
         ``watch``, git stops when ``git_dir`` grows past the byte limit."""
+        command, env = self._step(home, git_dir, args, options)
+        try:
+            if watch:
+                return await self._run(command, env, repo=git_dir, watch=True)
+            return await self._run(command, env, repo=None)
+        except FetchError as err:
+            raise MirrorError(err.code, err.message) from None
+
+    async def output(
+        self, home: Path, git_dir: Path, *args: str, max_output: int
+    ) -> bytes:
+        """The output of ``git <args>`` on ``git_dir``, at most ``max_output``
+        bytes. Raise ``MirrorError``."""
+        command, env = self._step(home, git_dir, args, ())
+        try:
+            return await self._run_bytes(command, env, repo=None, max_output=max_output)
+        except FetchError as err:
+            raise MirrorError(err.code, err.message) from None
+
+    def _step(
+        self, home: Path, git_dir: Path, args: Sequence[str], options: Sequence[str]
+    ) -> tuple[list[str], dict[str, str]]:
+        """The command line and the environment of one step."""
         command = [self._git]
         for option in (*_OPTIONS, *options):
             command += ["-c", option]
@@ -444,12 +495,7 @@ class MirrorGit(GitFetcher):
             "GIT_NO_REPLACE_OBJECTS": "1",
             "GIT_OPTIONAL_LOCKS": "0",
         }
-        try:
-            if watch:
-                return await self._run(command, env, repo=git_dir, watch=True)
-            return await self._run(command, env, repo=None)
-        except FetchError as err:
-            raise MirrorError(err.code, err.message) from None
+        return command, env
 
 
 def _now() -> datetime:
@@ -597,6 +643,35 @@ class Mirror:
         if not (paths.mirror / "HEAD").is_file():
             return None
         return await self._resolve(paths, paths.mirror, MAIN)
+
+    async def entries(
+        self, agent_id: str, name: str, commit: str, path: str, *, inside: bool
+    ) -> list[TreeEntry]:
+        """The entry at ``path`` of a commit, or with ``inside`` the entries of
+        the folder at ``path`` (an empty ``path`` is the root). git takes the
+        path as it is, with no pattern."""
+        paths = self.paths(agent_id, name)
+        where = [] if not path else [f"{path}/" if inside else path]
+        out = await self._git.output(
+            paths.home,
+            paths.mirror,
+            "ls-tree",
+            "-z",
+            "--long",
+            "--full-tree",
+            "--end-of-options",
+            commit,
+            *where,
+            max_output=LIST_BYTES,
+        )
+        return [_entry(line) for line in out.split(b"\0") if line]
+
+    async def blob(self, agent_id: str, name: str, ident: str, size: int) -> bytes:
+        """The content of a file object of at most ``size`` bytes."""
+        paths = self.paths(agent_id, name)
+        return await self._git.output(
+            paths.home, paths.mirror, "cat-file", "blob", ident, max_output=size
+        )
 
     # -------------------------------------------------------------- sync
 

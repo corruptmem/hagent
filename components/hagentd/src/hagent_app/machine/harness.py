@@ -34,6 +34,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.common.inboxes import ANSWERS
+from hagent_app.common.outside import outside_name, outside_note
 from hagent_app.common.people import stored_fields
 from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun
 from hagent_app.harness.kinds import MACHINE
@@ -43,6 +44,7 @@ from hagent_app.machine.inbox import Inbox, InboxError, Item
 from hagent_app.router.models import (
     INPUT_MADE_KEY,
     INPUT_SOURCE,
+    OUTSIDE_KEY,
     PEER_KEY,
     PERSON_KEY,
     ROOM_KEY,
@@ -266,6 +268,27 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 **({ANSWERS: answers} if answers else {}),
             },
         )
+    if source == "outside":
+        block = caller.get(OUTSIDE_KEY)
+        program = dict(block) if isinstance(block, Mapping) else {}
+        return ItemSpec(
+            "message",
+            "outside",
+            f"Message from {outside_name(program)}",
+            {
+                # An older agent shows only this text to its model. So the line
+                # that names the sender is a part of it.
+                "text": outside_note(program) + (request.text or ""),
+                "options": {},
+                "options_version": 0,
+                "attachments": [],
+                "in_reply_to": None,
+                # No person of a session wrote it.
+                "user_id": None,
+                "user_name": None,
+                "outside": program,
+            },
+        )
     if source in TRIGGER_SOURCES:
         trigger = {k: v for k, v in _caller(request).items() if k in _TRIGGER_KEYS}
         return ItemSpec(
@@ -364,9 +387,10 @@ class MachineHarness(BaseHarness):
         return None
 
     def resumes(self, request: InvocationRequest) -> bool:
-        """A chat message and a mention in a room wait for their item across an
-        app restart: the item is a database row, so the run finds it again."""
-        return request.source in {"chat", "room"}
+        """A chat message, a mention in a room and a message of a connected
+        program wait for their item across an app restart: the item is a
+        database row, so the run finds it again."""
+        return request.source in {"chat", "room", "outside"}
 
     def keeps_on_stop(self, run: HarnessRun) -> bool:
         """The invocation stays running when the app stops: its item stays in

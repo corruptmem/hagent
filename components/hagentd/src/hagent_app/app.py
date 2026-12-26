@@ -130,6 +130,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         TrafficApi,
     )
     from hagent_app.outputs import OutputsComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.outside import OutsideComponent  # noqa: PLC0415 - import cycle
     from hagent_app.peers.component import (  # noqa: PLC0415 - import cycle
         PeersComponent,
     )
@@ -166,7 +167,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_middleware(origin.middleware)
     # The login (TASK-267.1). Each route needs a session, but not these: they
     # check their caller themselves.
-    login = LoginComponent(open_routes={*LinkComponent.exempt_paths, *HOOK_ROUTES})
+    login = LoginComponent(
+        open_routes={
+            *LinkComponent.exempt_paths,
+            *HOOK_ROUTES,
+            *OutsideComponent.open_routes,
+        }
+    )
     http.add_middleware(login.middleware)
     http.add_routes(login.routes())
     # The Web Push notices (TASK-267.4). A device belongs to a login session.
@@ -376,6 +383,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(TrafficApi(machine.db_parts, inspect_secrets).routes())
     http.add_routes(RoomsApi(rooms.service, inspect_secrets).routes())
 
+    # The connected programs (TASK-274): OAuth, the MCP endpoint and their page.
+    outside = OutsideComponent(
+        http.events, submit=router.submit, machine=machine, secrets=inspect_secrets
+    )
+    login.followers.append(outside)
+    http.add_routes(outside.routes())
+
     # The inspect views of the harnesses (TASK-243): the inbox items of
     # machine agents.
     trace_views = (MachineTraceView(),)
@@ -484,6 +498,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         scheduler,
         inspect_area,
         chat,
+        outside,
         radio,
         link,
         catalog,
