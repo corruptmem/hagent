@@ -1,10 +1,11 @@
 ---
 id: TASK-274
 title: Let outside programs reach agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-26 03:26'
+updated_date: '2026-12-26 04:57'
 labels: []
 dependencies: []
 priority: high
@@ -20,5 +21,17 @@ Programs outside hagent (Claude Code, scripts, other agents) have no good way in
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each subtask is done and an independent security review found no open serious fault
+- [x] #1 Each subtask is done and an independent security review found no open serious fault
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Security review by an independent reviewer: two rounds for the core and two for git. No serious fault was found. All medium faults are fixed, each with a test. Accepted: a push can make the agent wait at most 30 s for a bundle, two slow fetches of approved programs can hold the git places for 15 minutes, and the two limits in design.md 6.1.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Outside programs reach agents through MCP with OAuth, access tokens, hagent-remote and git proposals. One page lists and ends each connection. Not deployed.
+<!-- SECTION:FINAL_SUMMARY:END -->
