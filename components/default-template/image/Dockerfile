@@ -48,6 +48,9 @@ RUN mkdir -p /hagent/ipc /hagent/bin /hagent/run; \
     ln -s /hagent/run/AGENTS.md /root/AGENTS.md; \
     # A container cannot load kernel modules. \
     systemctl mask systemd-modules-load.service; \
+    # /tmp stays on the disk. The tmpfs of systemd takes the memory of the \
+    # machine, and one large folder there can stop the agent. \
+    systemctl mask tmp.mount; \
     systemctl enable agentd.service
 
 # The packages of the agent. uv checks the hash of each one and takes only

@@ -57,6 +57,7 @@ LINKS = {
     "usr/local/bin/hagent-cli": "/hagent/bin/hagent-cli",
     "root/AGENTS.md": "/hagent/run/AGENTS.md",
     "etc/systemd/system/systemd-modules-load.service": "/dev/null",
+    "etc/systemd/system/tmp.mount": "/dev/null",
 }
 # Traces of Docker, of the build host and of the build.
 GONE = (
