@@ -1049,6 +1049,9 @@ describe("/subscriptions (TASK-210.28)", () => {
           sub("registry", {
             last_event: denied("registry_unavailable", "light.test_lamp"),
           }),
+          sub("changing", {
+            last_event: denied("registry_changing", "light.test_lamp"),
+          }),
           // A paused trigger gets no event: no old reason shows.
           sub("off", {
             enabled: false,
@@ -1058,13 +1061,17 @@ describe("/subscriptions (TASK-210.28)", () => {
       },
     });
     const panel = await open("subscriptions", "Subscriptions");
-    const [ha, scope, registry, off] = within(
+    const [ha, scope, registry, changing, off] = within(
       await panel.findByRole("list", { name: "Subscriptions" }),
     ).getAllByRole("listitem");
     expect(ha).toHaveTextContent(
       "Home Assistant refused the event type test_event",
     );
     expect(ha).toHaveTextContent("Reason: not allowed⟨U+202E⟩ for you");
+    expect(changing).toHaveTextContent(
+      "The app could not check the scope for this event (light.test_lamp)",
+    );
+    expect(changing).toHaveTextContent("changes this entity or its device");
     expect(ha).toHaveTextContent("Ask the agent to use another event type.");
     expect(scope).toHaveTextContent(
       "The scope of the agent does not permit this event (light.test_lamp)",

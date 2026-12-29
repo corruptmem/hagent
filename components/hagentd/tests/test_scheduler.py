@@ -28,6 +28,7 @@ from hagent_app.ha import HAClient
 from hagent_app.http.events import ChangeEvents
 from hagent_app.router import InvocationRequest, InvocationResult, RouterNotRunningError
 from hagent_app.scheduler import SchedulerComponent, contains_secret, redact
+from hagent_app.scheduler import component as scheduler_component
 from hagent_app.scheduler import store as sched_store
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.scheduler.specs import SPEC_CHECKS, TimeTriggerSpec, trigger_dump
@@ -36,6 +37,7 @@ from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError, FakeHA
+from helpers.gate import Gate, Pause
 from helpers.home import populate
 from helpers.jump_clock import jump_clock
 from helpers.scheduling import keep_limits, set_limits
@@ -983,6 +985,168 @@ async def test_a_subscription_outside_the_current_scope_is_not_delivered(
         assert env.router.requests == []
         rows = await env.events(agent)
         assert rows[0]["detail"] == "out_of_scope"
+
+
+async def _doubt_kitchen(env: Env, home: FakeHA) -> Any:
+    """An agent with a trigger on the kitchen light, which is in doubt."""
+    kitchen = {"level": "read", "scope": {"areas": ["kitchen"]}}
+    agent = await env.agent(
+        tools__self=True, tools__ha=kitchen, scheduling__debounce_seconds=0
+    )
+    await env.create(agent, "subscription", {"entity_ids": ["light.kitchen"]})
+    registry = env.tools.registry_handle.registry
+    assert registry is not None
+    await home.registry_changed("entity", "light.kitchen")
+    await wait_until(lambda: registry.state == "changing")
+    return agent
+
+
+async def test_a_change_waits_until_the_registries_are_loaded(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-277: a trigger does not lose a change of an entity in doubt."""
+    monkeypatch.setattr(scheduler_component, "REGISTRY_CHECK_SECONDS", 0.05)
+    async with scheduler_env(home, tmp_path) as env:
+        with Gate(home):
+            agent = await _doubt_kitchen(env, home)
+            for state in ("on", "off", "on"):
+                await home.set_state("light.kitchen", state)
+            await asyncio.sleep(0.3)  # several checks
+            assert env.router.requests == []
+            assert await env.events(agent) == []
+        await wait_until(lambda: bool(env.router.requests))
+        [request] = env.router.requests
+        assert request.data is not None
+        states = [c["new_state"]["state"] for c in request.data["changes"]]
+        assert states == ["on", "off", "on"]
+        assert request.data["count"] == 3
+
+
+async def test_a_change_does_not_wait_without_an_end(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scheduler_component, "REGISTRY_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(scheduler_component, "REGISTRY_WAIT_SECONDS", 0.2)
+    async with scheduler_env(home, tmp_path) as env:
+        with Gate(home):
+            agent = await _doubt_kitchen(env, home)
+            await home.set_state("light.kitchen", "on")
+
+            async def denied() -> bool:
+                return bool(await env.events(agent))
+
+            await eventually(denied)
+            [row] = await env.events(agent)
+            assert (row["outcome"], row["detail"]) == ("denied", "registry_changing")
+        assert env.router.requests == []
+
+
+async def test_a_denial_does_not_use_up_the_wait_of_the_next_change(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scheduler_component, "REGISTRY_CHECK_SECONDS", 0.05)
+    async with scheduler_env(home, tmp_path) as env:
+        now = 1000.0
+        env.scheduler._monotonic = lambda: now
+        registry = env.tools.registry_handle.registry
+        assert registry is not None
+        light = home.entry("entity", "light.kitchen")
+        with Gate(home):
+            agent = await _doubt_kitchen(env, home)
+            light["area_id"] = "lounge"
+            await home.registry_changed("entity", "light.kitchen")
+            await home.set_state("light.kitchen", "on")
+            [sub] = env.scheduler._subs.values()
+            await wait_until(lambda: sub.unsure_since == now)
+
+        async def denied() -> bool:
+            return bool(await env.events(agent))
+
+        await eventually(denied)
+        [row] = await env.events(agent)
+        assert (row["outcome"], row["detail"]) == ("denied", "out_of_scope")
+        now += 310
+        await wait_until(lambda: registry.settled() is not None)
+        with Gate(home):
+            light["area_id"] = "kitchen"
+            await home.registry_changed("entity", "light.kitchen")
+            await wait_until(lambda: registry.state == "changing")
+            await home.set_state("light.kitchen", "off")
+            await wait_until(lambda: sub.unsure_since == now)
+            assert len(await env.events(agent)) == 1
+        await wait_until(lambda: bool(env.router.requests))
+        assert len(await env.events(agent)) >= 1
+        assert env.router.requests[0].data is not None
+
+
+@pytest.mark.parametrize("change", ["registry", "definition", "off"])
+async def test_a_trigger_is_checked_just_before_its_turn(
+    home: FakeHA, tmp_path: Path, change: str
+) -> None:
+    """The light leaves the scope after the first check of the delivery."""
+    async with scheduler_env(home, tmp_path) as env:
+        kitchen = {"level": "read", "scope": {"areas": ["kitchen"]}}
+        agent = await env.agent(
+            tools__self=True, tools__ha=kitchen, scheduling__debounce_seconds=0
+        )
+        await env.create(agent, "subscription", {"entity_ids": ["light.kitchen"]})
+        registry = env.tools.registry_handle.registry
+        assert registry is not None
+        with Pause(env.scheduler, "_permitted") as pause:
+            await home.set_state("light.kitchen", "on")
+            async with asyncio.timeout(WAIT_SECONDS):
+                await pause.waiting.wait()
+            if change == "registry":
+                home.entry("entity", "light.kitchen")["area_id"] = "lounge"
+                await home.registry_changed("entity", "light.kitchen")
+                await wait_until(lambda: not registry.current().doubt)
+                loads = registry.reload_count
+                assert loads >= 1
+                await wait_until(lambda: registry.settled() is not None)
+            elif change == "off":
+                await env.agents.set_enabled(agent.id, False)
+            else:
+                data = json.loads(agent.definition.model_dump_json())
+                data["tools"]["ha"] = {"level": "read", "scope": {"areas": ["lounge"]}}
+                new = AgentDefinition.from_json(json.dumps(data))
+                await env.agents.update(agent.id, new)
+
+        async def denied() -> bool:
+            return bool(await env.events(agent))
+
+        await eventually(denied)
+        [row] = await env.events(agent)
+        expected = ("denied", "out_of_scope")
+        if change == "off":
+            expected = ("dropped", "agent_unavailable")
+        assert (row["outcome"], row["detail"]) == expected
+        assert env.router.requests == []
+
+
+async def test_a_turn_off_during_the_last_read_counts(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app reads the agent as on, and then the operator turns it off. This
+    adds no version."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **READ_HALL)
+        await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
+        [sub] = env.scheduler._subs.values()
+        real = env.scheduler._reader
+
+        class Reader:
+            async def get(self, agent_id: str) -> Any:
+                return await real.get(agent_id)
+
+        slow = Reader()
+        monkeypatch.setattr(type(env.scheduler), "_reader", slow)
+        with Pause(slow, "get") as pause:
+            work = asyncio.create_task(env.scheduler._permitted(sub))
+            async with asyncio.timeout(WAIT_SECONDS):
+                await pause.waiting.wait()
+            await env.agents.set_enabled(agent.id, False)
+            pause.open.set()
+            assert await work == (None, "")
 
 
 async def test_a_turned_off_agent_gets_no_events(home: FakeHA, tmp_path: Path) -> None:

@@ -27,6 +27,8 @@ from hagent_app.machine.request_kinds import KINDS, parse_request
 from hagent_app.machine.undo import Plan, Version
 from hagent_app.pins.notify import PinNotice, notice_text
 from helpers.agents import definition
+from helpers.gate import Gate
+from helpers.wait import wait_until
 from test_machine_request_undo import _open_pins, _undo
 from test_machine_requests import KITCHEN, REASON, Env, env
 
@@ -740,3 +742,24 @@ def test_the_new_kinds_need_no_ha() -> None:
     assert merged == new
     history = [Version(1, old), Version(2, new)]
     assert kind.undo_plan(history, [A], [], NO_HA) == Plan(old, (A,), ())
+
+
+async def test_only_the_ha_kind_waits_for_changed_registries(env: Env) -> None:
+    """TASK-277: HA changed a registry entry, and the app loads it. An undo of
+    HA access compares whole scopes, so it says "try again". Hosts and radio
+    need no registry."""
+    agent = await env.agent(KITCHEN)
+    ha = await env.ask(agent, control={"entities": ["light.hall"]})
+    assert (await env.decide(agent, ha, "approve"))[0] == 200
+    with Gate(env.h.ha):
+        await env.h.ha.registry_changed("entity", "lock.front")
+        await wait_until(lambda: env.h.registry.state == "changing")
+        for kind, field in (("egress", {"egress": [A]}), ("radio", {})):
+            found = await _ask(env, agent, kind, **field)
+            assert (await env.decide(agent, found, "approve"))[0] == 200
+            assert (await _undo(env, agent, found))[0] == 200
+        status, body = await _undo(env, agent, ha)
+        assert status == 503
+        assert "try again in a few seconds" in json.dumps(body)
+    await wait_until(lambda: env.h.registry.settled() is not None)
+    assert (await _undo(env, agent, ha))[0] == 200

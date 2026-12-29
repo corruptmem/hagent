@@ -84,7 +84,8 @@ from hagent_app.scheduler.specs import (
 )
 from hagent_app.storage import transaction
 from hagent_app.tools.base import ToolContext, ToolEnv
-from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.basis import Definitions, Grounds
+from hagent_app.tools.scope import REGISTRY_CHANGING, ScopeDeniedError
 from hagent_app.tools.stores import (
     Guard,
     ItemStore,
@@ -132,6 +133,14 @@ async def fire_job(key: str, job_id: str) -> None:
 
 # The margin after the minimum interval before a deferred run fires.
 DEFER_MARGIN_SECONDS = 1.0
+# The refusals of a scope check that a load of the HA registries can end
+# (TASK-277): the time between two checks of the changes that wait, and the
+# longest wait.
+_UNSURE = frozenset({"registry_unavailable", REGISTRY_CHANGING})
+REGISTRY_CHECK_SECONDS = 2.0
+REGISTRY_WAIT_SECONDS = 300.0
+# The reads of an agent before a delivery gives up: each one was old already.
+MAX_READS = 5
 
 
 @dataclass(slots=True)
@@ -337,6 +346,8 @@ class _Sub:
     # the buffer is held, and ``extra`` counts the changes that it dropped.
     held: bool = False
     extra: int = 0
+    # The time (monotonic) since when changes wait for the HA registries.
+    unsure_since: float | None = None
     # The reason why HA refused the event type, when a record has it.
     refused: str | None = None
 
@@ -518,6 +529,7 @@ class SchedulerComponent:
         self.calls = _CallObserver(self)
         self.tracker: OwnWriteTracker[Payload] | None = None
         self._ctx: AppContext | None = None
+        self._grounds: Grounds
         self._config = SchedulerConfig()
         self._tz: tzinfo = UTC
         self._key = ""
@@ -554,6 +566,11 @@ class SchedulerComponent:
     async def start(self, ctx: AppContext) -> None:
         """Restore the jobs and subscriptions, and apply the missed-run policy."""
         self._ctx = ctx
+        self._grounds = Grounds(
+            Definitions(self._reader, self._events),
+            ctx.ha,
+            lambda: None if self._tools is None else self._tools.registry,
+        )
         self._config = ctx.config.section("scheduler", SchedulerConfig)
         self._tz = (
             ZoneInfo(self._config.timezone)
@@ -1667,7 +1684,12 @@ class SchedulerComponent:
         registry = None if self._tools is None else self._tools.registry
         if registry is None or self._ctx is None:
             return None
-        return ToolEnv(ha=self._ctx.ha, states=self._ctx.states, registry=registry)
+        return ToolEnv(
+            ha=self._ctx.ha,
+            states=self._ctx.states,
+            registry=registry,
+            grounds=self._grounds,
+        )
 
     def _recheck(self, agent: Agent, sub: _Sub) -> str | None:
         """Check the event trigger against the current scope. Return a
@@ -1690,7 +1712,27 @@ class SchedulerComponent:
     async def _deliver(
         self, sub: _Sub, changes: list[Classified[Payload]], extra: int = 0
     ) -> None:
-        agent = await self._reader.get(sub.agent_id)
+        if not await self._deliver_batch(sub, changes, extra):
+            # The batch ended. The next one gets the whole wait time.
+            sub.unsure_since = None
+
+    async def _permitted(self, sub: _Sub) -> tuple[Agent | None, str]:
+        """The agent and the denial (or "") as they are now. ``None`` when
+        the agent is gone or off. It returns with no wait after the check."""
+        changes = self._grounds.definitions.changes
+        for _ in range(MAX_READS):
+            seen = changes(sub.agent_id)
+            agent = await self._reader.get(sub.agent_id)
+            if agent is None or not agent.enabled:
+                break
+            if changes(sub.agent_id) == seen:
+                return agent, self._recheck(agent, sub) or ""
+        return None, ""
+
+    async def _deliver_batch(  # noqa: PLR0911 - one outcome for each return
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int
+    ) -> bool:
+        """Deliver the changes. Return true when they wait for the registries."""
 
         async def record(
             outcome: str, detail: str | None = None, invocation_id: str | None = None
@@ -1701,26 +1743,40 @@ class SchedulerComponent:
             ]
             await self._db.run(lambda c: store.insert_events(c, rows))
 
-        if agent is None or not agent.enabled:
-            await record("dropped", "agent_unavailable")
-            return
-        denial = self._recheck(agent, sub)
-        if denial is not None:
+        async def refused(denial: str) -> bool:
+            if denial in _UNSURE and self._wait_for_registry(sub, changes, extra):
+                return True
             await record("denied", denial)
-            return
+            return False
+
+        agent, denial = await self._permitted(sub)
+        if agent is None:
+            await record("dropped", "agent_unavailable")
+            return False
+        if denial:
+            return await refused(denial)
         item = await self._db.run(lambda c: store.get_item(c, sub.item_id))
         if item is None or not item.enabled:
             await record("dropped", "trigger_gone")
-            return
+            return False
         if _to_conversation(item):
             wait = await self._wait_for_slot(agent, item.spec)
             if wait is not None:
                 await self._hold_event(item, changes, extra, wait)
-                return
-            data = redact(self._payload(sub, changes, extra))
+                return False
+        data = redact(self._payload(sub, changes, extra))
+        # The reads above waited: check again. Here the trigger accepts the
+        # event. The router can wait before the turn starts, and the turn then
+        # still gets the event (``tools/basis.py``).
+        agent, denial = await self._permitted(sub)
+        if agent is None:
+            await record("dropped", "agent_unavailable")
+            return False
+        if denial:
+            return await refused(denial)
+        if _to_conversation(item):
             await self._deliver_event_turn(agent, item, data, record)
-            return
-        data = redact(self._payload(sub, changes))
+            return False
         request = InvocationRequest(
             agent.id,
             "event",
@@ -1732,8 +1788,9 @@ class SchedulerComponent:
             handle: Handle = await self._router.submit(request)
         except Exception as err:
             await record("dropped", type(err).__name__)
-            return
+            return False
         await record("delivered", invocation_id=handle.invocation_id)
+        return False
 
     async def _deliver_event_turn(
         self,
@@ -1777,17 +1834,7 @@ class SchedulerComponent:
         sub = self._subs.get(item.id)
         if sub is None:
             return
-        # Two deliveries of the trigger can hold in either order: keep the
-        # order of arrival.
-        sub.pending = sorted([*changes, *sub.pending], key=lambda c: c.payload[1])
-        sub.extra += extra
-        self._trim(sub)
-        if sub.timer is not None:
-            sub.timer.cancel()
-        loop = asyncio.get_running_loop()
-        sub.timer = loop.call_later(
-            wait + DEFER_MARGIN_SECONDS, self._flush, sub.item_id
-        )
+        self._put_back(sub, changes, extra, wait + DEFER_MARGIN_SECONDS)
         if sub.held:
             return
         sub.held = True
@@ -1805,6 +1852,38 @@ class SchedulerComponent:
             )
         )
         _LOG.info("event trigger %s comes too soon; it waits %.0f s", item.id, wait)
+
+    def _put_back(
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int, wait: float
+    ) -> None:
+        """Put the changes back into the buffer, and flush it after ``wait``."""
+        # Two deliveries of the trigger can hold in either order: keep the
+        # order of arrival.
+        sub.pending = sorted([*changes, *sub.pending], key=lambda c: c.payload[1])
+        sub.extra += extra
+        self._trim(sub)
+        if sub.timer is not None:
+            sub.timer.cancel()
+        loop = asyncio.get_running_loop()
+        sub.timer = loop.call_later(wait, self._flush, sub.item_id)
+
+    def _wait_for_registry(
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int
+    ) -> bool:
+        """Keep changes that the app cannot check now, because the HA
+        registries changed or are not loaded (TASK-277). Else an agent would
+        miss a change of an entity in its scope. Return false after
+        ``REGISTRY_WAIT_SECONDS``: the changes then count as denied."""
+        if self._subs.get(sub.item_id) is not sub:
+            return False
+        now = self._monotonic()
+        if sub.unsure_since is None:
+            sub.unsure_since = now
+        if now - sub.unsure_since >= REGISTRY_WAIT_SECONDS:
+            return False
+        sub.held = True  # the buffer keeps the newest changes only
+        self._put_back(sub, changes, extra, REGISTRY_CHECK_SECONDS)
+        return True
 
     def _trim(self, sub: _Sub) -> None:
         """Keep the newest changes of a held buffer; count the others."""

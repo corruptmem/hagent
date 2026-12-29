@@ -169,6 +169,7 @@ class InspectComponent:
             "agent_id": agent.id,
             "version": agent.version,
             "registry_stale": stale,
+            "registry_state": "loading" if registry is None else registry.state,
             "ha": ha,
             "tools": tools,
         }

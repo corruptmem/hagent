@@ -182,7 +182,13 @@ class HAScope(RequestKind[Access]):
         view: HAView,
     ) -> undo.Plan:
         found = [undo.LaterGrant.from_json(ident, given) for ident, given in later]
-        return undo.plan(history, found, view.snapshot, view.known or ())
+        return undo.plan(
+            history,
+            found,
+            view.snapshot,
+            view.known or (),
+            changing=view.changing,
+        )
 
     def entities(self, access: Access) -> list[str]:
         return sorted({*access.read.entities, *access.control.entities})

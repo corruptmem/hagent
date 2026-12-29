@@ -176,6 +176,7 @@ class ListScanners(Tool):
 
     name = "radio.list_scanners"
     group = GROUP
+    checks_registry = False
     description = (
         "List the radio scanners (HA Bluetooth adapters and proxies). Each has "
         "its source (the scanner ID of the other radio tools), kind, name, HA "
@@ -209,6 +210,7 @@ class ListDevices(Tool):
 
     name = "radio.list_devices"
     group = GROUP
+    checks_registry = False
     description = (
         "List the radio devices (addresses), the last heard first. Filters: "
         "since (heard at or after this ISO 8601 time), identity (the ID of a resolved "
@@ -263,6 +265,7 @@ class GetDevice(Tool):
 
     name = "radio.get_device"
     group = GROUP
+    checks_registry = False
     description = (
         "Read one radio device by its address: its times, its resolved "
         "identity, name, manufacturer_ids, its last payload, and each scanner "
@@ -370,6 +373,7 @@ class GetHistory(Tool):
 
     name = "radio.get_history"
     group = GROUP
+    checks_registry = False
     description = (
         "Read the RSSI history (dBm) of one device, one scanner, or one pair "
         "(both), from since up to until (default: now; ISO 8601 times), in "
@@ -491,6 +495,7 @@ class ListPresent(Tool):
 
     name = "radio.list_present"
     group = GROUP
+    checks_registry = False
     description = (
         "List the radio devices and the resolved identities that are present "
         "now: heard in the last gone_after_seconds (300 s by default). "

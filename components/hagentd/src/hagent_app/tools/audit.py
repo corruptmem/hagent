@@ -190,6 +190,18 @@ class AuditLog:
 
         return await self._db.run(run)
 
+    async def refused(self, row_id: int, code: str, reason: str) -> None:
+        """Turn the row of a permitted call into a denied one: a new check
+        after ``begin`` refused the call, so it did not run."""
+        await self._db.run(
+            lambda c: c.execute(
+                "UPDATE tool_audit SET decision = 'denied', status = 'denied',"
+                " reason_code = ?, reason = ?, code_read = 0, finished_at = ?"
+                " WHERE id = ?",
+                (code, reason, _now(), row_id),
+            )
+        )
+
     async def finish(
         self,
         row_id: int,

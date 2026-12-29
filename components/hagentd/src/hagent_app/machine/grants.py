@@ -331,12 +331,12 @@ def current_scope(
     except RegistryUnavailableError:
         ha = definition.tools.ha
         control = ResolvedScope(
-            entities=frozenset(ha.control.entities),
+            listed=frozenset(ha.control.entities),
             domains=frozenset(ha.control.domains),
         )
         inputs = frozenset(definition.inputs.entities)
         read = ResolvedScope(
-            entities=frozenset(ha.read.entities) | inputs,
+            listed=frozenset(ha.read.entities) | inputs,
             domains=frozenset(ha.read.domains),
         )
         return AgentScope(
@@ -493,6 +493,17 @@ class HAView:
 
     snapshot: RegistrySnapshot | None
     known: frozenset[str] | None
+    # True when there is no snapshot only because HA changed its registries
+    # a moment ago (TASK-277).
+    changing: bool = False
+
+
+# A grant and an undo compare whole scopes, so they wait until nothing is in
+# doubt.
+CHANGING_TEXT = (
+    "HA changed its registries a moment ago, and the app loads the changes; "
+    "try again in a few seconds"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -527,7 +538,9 @@ class Grant:
         }
 
 
-def _unavailable() -> RequestError:
+def _unavailable(*, changing: bool) -> RequestError:
+    if changing:
+        return RequestError("ha_unavailable", CHANGING_TEXT)
     return RequestError(
         "ha_unavailable",
         "the HA entities are not loaded, so the app cannot show what the "
@@ -570,7 +583,7 @@ def merge(
         text = ("No change: the agent has admin access",)
         return Grant(version, changes=text), definition
     if view.snapshot is None and _needs_registry(definition):
-        raise _unavailable()
+        raise _unavailable(changing=view.changing)
     before = agent_scope(definition, view.snapshot)
     control_add = Targets(
         tuple(e for e in access.control.entities if not before.control.contains(e)),
