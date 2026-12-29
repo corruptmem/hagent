@@ -35,8 +35,8 @@ use case. Agents build use-case logic from the generic primitives.
   each machine and the management UI back end). A machine is the system
   container of one agent.
 - `components/default-template/`: the default agent, its machine image and
-  its playground. The channel API is the only contract with an agent.
-  Keep imports separate in both directions (ADR 2026-12-29).
+  its scenes (tests in a room with real models). The channel API is the only
+  contract with an agent. Keep imports separate in both directions (ADR 2026-12-29).
 - `deploy/standalone/`: the image and the install guide of the app.
   `deploy/machine/`: the set-up of Incus.
 - `components/integration/custom_components/hagent/`: the HA integration. HA
@@ -85,7 +85,7 @@ Run `mise run check` before you commit. It runs:
 - `pytest`: tests.
 - the checks of hagent-cli (`check-cli`): rustfmt, clippy, `cargo test` and
   the tests against the channel of the app.
-- `check-agent` for the default agent and its playground.
+- `check-agent` for the default agent and its scenes.
 - the integration type check and tests (`typecheck-integration`,
   `test-integration`).
 - `npm run check` in `components/web/`: eslint, prettier, tsc and vitest.
