@@ -44,13 +44,13 @@ const BUDGET_LIMIT: ValidationIssue = {
 };
 
 const MODEL_HOSTILE: ValidationIssue = {
-  loc: ["models", "chat"],
+  loc: ["budget", "daily_usd"],
   msg: 'the installation setting allowed_models does not allow openai/bad\u202e<img src=x onerror="alert(1)">',
   type: "model_not_allowed",
 };
 
 const UNKNOWN_KEY: ValidationIssue = {
-  loc: ["models", "chat", "extra_key"],
+  loc: ["budget", "daily_usd", "extra_key"],
   msg: "Extra inputs are not permitted",
   type: "extra_forbidden",
 };
@@ -114,9 +114,9 @@ describe("ErrorMessage", () => {
     render(<ErrorMessage error={invalid([UNKNOWN_KEY])} />);
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
-      "Chat model, extra_key: Extra inputs are not permitted",
+      "Daily budget, extra_key: Extra inputs are not permitted",
     );
-    expect(alert.textContent).not.toContain("models.chat.extra_key");
+    expect(alert.textContent).not.toContain("budget.daily_usd.extra_key");
   });
 
   const unknownPaths: [string[], string][] = [
@@ -125,7 +125,7 @@ describe("ErrorMessage", () => {
     "toString",
   ].flatMap((name) => [
     [[name], name],
-    [["models", "chat", name], `Chat model, ${name}`],
+    [["budget", "daily_usd", name], `Daily budget, ${name}`],
     [[name, "nested"], `${name}.nested`],
   ]);
 

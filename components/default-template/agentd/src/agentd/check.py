@@ -24,6 +24,7 @@ from agentd.models import (
     call_state,
     check_settings,
     error_text,
+    has_cap,
     small_model,
 )
 from agentd.prompts import frame, room_data
@@ -101,7 +102,9 @@ async def must_read(  # noqa: PLR0913 - the facts of one check
                 question(view, item_data, facts, brief),
                 model=model,
                 instructions=RULES,
-                model_settings=check_settings(key, model, settings),
+                model_settings=check_settings(
+                    key, model, settings, capped=has_cap(facts, key)
+                ),
             )
     except Exception as err:
         if isinstance(err, ModelHTTPError) and all_blocked(err):

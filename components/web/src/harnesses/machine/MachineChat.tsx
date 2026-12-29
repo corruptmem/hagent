@@ -41,7 +41,6 @@ import {
   BudgetMeter,
   FileChips,
   MAX_FILES,
-  ModelButton,
   OptionControls,
 } from "./ComposerTools";
 import { ChatBlock } from "./ChatBlock";
@@ -448,7 +447,6 @@ function Conversation({
                 upload.mutate(chosen.slice(0, MAX_FILES - files.length));
               }}
             />
-            <ModelButton agentId={agentId} />
             <OptionControls
               options={options.data ?? []}
               values={values}

@@ -20,17 +20,6 @@ export const GARDEN = hexId(0xa001, 5);
 export const NIGHT = hexId(0xa001, 6);
 export const MACHINE = hexId(0xa001, 7);
 
-const MODEL = {
-  provider: "openrouter" as const,
-  model: "vendor/model-large",
-  reasoning_effort: "medium" as const,
-};
-const MINI = {
-  provider: "openrouter" as const,
-  model: "vendor/model-mini",
-  reasoning_effort: null,
-};
-
 const ALL = {
   all: true,
   entities: [],
@@ -45,7 +34,6 @@ const NONE = { ...ALL, all: false };
 function definition(change: Partial<AgentDefinition>): AgentDefinition {
   return {
     ...DEFAULTS,
-    models: { chat: MODEL },
     tools: {
       ...DEFAULTS.tools,
       ha: {
@@ -171,7 +159,6 @@ const seeds: AgentSeed[] = [
     },
     definition: definition({
       name: "Garden watering",
-      models: { chat: MINI },
       instructions:
         "Water the beds at dawn when the soil sensor reads below 30 % and no rain is due.",
     }),
@@ -188,7 +175,6 @@ const seeds: AgentSeed[] = [
     },
     definition: definition({
       name: "Night check (sub-agent)",
-      models: { chat: MINI },
       instructions: "Check that the doors and windows are closed.",
     }),
   },
@@ -208,7 +194,6 @@ const seeds: AgentSeed[] = [
         notify_critical: true,
         egress: ["api.example.org:443", "github.com:443", "pypi.org:443"],
       },
-      models: { chat: MINI },
       operator_instructions:
         "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",
       // `?fault=no-skills`: a machine agent with no skills (TASK-210.29).

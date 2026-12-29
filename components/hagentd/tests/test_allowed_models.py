@@ -8,15 +8,15 @@ import sqlite3
 from typing import Any
 
 import pytest
-from hagent_app.agents.component import DefinitionChecker
+from hagent_app.agents.component import AgentsComponent
 from hagent_app.agents.definition import AgentDefinition, default_definition_data
+from hagent_app.app import default_components
 from hagent_app.providers.allowed_models import (
     DEFAULT_ALLOWED_MODELS,
     ModelNotAllowedError,
     ModelUnknownError,
-    definition_errors,
+    first_offers,
     model_allowed,
-    new_agent_model,
 )
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.decisions import (
@@ -29,6 +29,7 @@ from hagent_app.providers.decisions import (
 from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.openrouter_prices import ListFacts
 from hagent_app.providers.service import ProvidersComponent
+from hagent_app.settings.component import HarnessSettings
 from hagent_app.settings.model import (
     SettingsPatchError,
     parse_patch,
@@ -149,43 +150,44 @@ def test_the_migration_changes_a_stored_empty_list() -> None:
 
 
 @pytest.mark.parametrize(
-    ("patterns", "model"),
+    ("patterns", "keys"),
     [
-        (("*",), ("openai", "gpt-5-mini")),
-        (("openrouter/a/b", "openai/*"), ("openai", "gpt-5-mini")),
-        # The first entry that names one model.
-        (("openrouter/a/*", "openrouter/a/b", "openai/c"), ("openrouter", "a/b")),
-        # No entry names one: the save tells that the list does not allow the default.
-        (("openrouter/a/*",), ("openai", "gpt-5-mini")),
+        (("*",), ["openai/gpt-5-mini"]),
+        (("openrouter/a/b", "openai/*"), ["openai/gpt-5-mini", "openrouter/a/b"]),
+        (
+            ("openrouter/a/*", "openrouter/a/b", "openai/c"),
+            ["openrouter/a/b", "openai/c"],
+        ),
+        (("openai/gpt-5-mini",), ["openai/gpt-5-mini"]),
+        # Only catalogue matches can supply a model for this pattern.
+        (("openrouter/a/*",), []),
     ],
 )
-def test_a_new_agent_gets_a_model_of_the_list(
-    patterns: tuple[str, ...], model: tuple[str, str]
+def test_the_first_offers_follow_the_list(
+    patterns: tuple[str, ...], keys: list[str]
 ) -> None:
-    assert new_agent_model(patterns, "openai", "gpt-5-mini") == model
+    assert first_offers(patterns) == keys
 
 
-def test_definition_errors_name_each_model_out_of_the_list() -> None:
-    definition = _definition(
-        models={
-            "chat": {"provider": "openrouter", "model": "vendor/big"},
-        },
-        # An old allowlist: the definition drops it (TASK-157).
-        guardrails={"models": [{"provider": "openrouter", "model": "vendor/other"}]},
-    )
-    assert definition_errors(DEFAULT_ALLOWED_MODELS, definition) == []
-    errors = definition_errors(("openai/*",), definition)
-    assert [e["loc"] for e in errors] == [["models", "chat"]]
-    assert all(e["type"] == "model_not_allowed" for e in errors)
-
-
-def test_the_definition_check_uses_the_current_list() -> None:
-    patterns: list[str] = ["*"]
-    check = DefinitionChecker(lambda _kind: patterns)
-    definition = _definition()
-    assert check(definition) == []
-    patterns[:] = ["openrouter/*"]
-    assert [e["loc"] for e in check(definition)] == [["models", "chat"]]
+@pytest.mark.parametrize(
+    ("key", "known"),
+    [("openai/gpt-5.2", True), ("openai/gpt-that-left-the-catalogue", False)],
+)
+def test_a_cap_with_no_effect_blocks_no_save(
+    monkeypatch: pytest.MonkeyPatch, key: str, known: bool
+) -> None:
+    """TASK-247 review S7: a cap has no effect for a model that the list does not
+    allow, or that the app does not know. A narrower list, or a model that leaves
+    the catalogue, must not stop each later save of the agent, for example the
+    approval of a request. The test uses the wiring of the app."""
+    monkeypatch.setattr(HarnessSettings, "allowed_models", lambda _: ("anthropic/*",))
+    parts = {type(c): c for c in default_components()}
+    agents, providers = parts[AgentsComponent], parts[ProvidersComponent]
+    assert isinstance(agents, AgentsComponent)
+    assert isinstance(providers, ProvidersComponent)
+    assert providers.model_known(*key.split("/", 1)) is known
+    definition = _definition(machine={"effort_caps": {key: "low"}})
+    assert agents.definition_check(definition) == []
 
 
 class _Settings:
@@ -285,8 +287,8 @@ async def test_each_built_in_model_is_known(providers_env: Any) -> None:
     env = await providers_env()
     providers = env.component
     defaults = AgentDefinition.from_json(json.dumps(default_definition_data()))
-    chat = defaults.models.chat
-    assert providers.model_known(chat.provider, chat.model)
+    assert "models" not in defaults.to_data()
+    assert providers.model_known("openai", "gpt-5-mini")
     for model in DEFAULT_DECISION_MODELS:
         assert providers.model_known(model.provider, model.model, decision=True)
 
@@ -308,19 +310,3 @@ async def test_a_near_miss_openrouter_id_is_unknown(providers_env: Any) -> None:
     # The OpenAI typing errors stay unknown.
     for model in ("gpt-6.2-sool", "gpt-6-lunaa", "gpt-7"):
         assert not providers.model_known("openai", model)
-
-
-def test_a_save_refuses_a_model_that_the_app_does_not_know() -> None:
-    """TASK-156 review S2: the definition check refuses an unknown
-    chat model with model_unknown."""
-    known = {("openai", "gpt-6-luna")}
-    check = DefinitionChecker(None, lambda p, m: (p, m) in known)
-    definition = _definition()
-    chat = definition.models.chat
-    known.add((chat.provider, chat.model))
-    assert check(definition) == []
-    known.clear()
-    errors = check(definition)
-    assert [e["type"] for e in errors] == ["model_unknown"]
-    assert errors[0]["loc"] == ["models", "chat"]
-    assert "self.list_models" in errors[0]["msg"]

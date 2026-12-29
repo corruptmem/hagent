@@ -67,10 +67,6 @@ class Api:
 CACHE_TABLE = CacheTable(catalogue=ModelCatalogue(PriceTable()))
 
 
-# A model ID that the app does not know.
-TYPO = "gpt-6.2-sool"
-
-
 @pytest.fixture
 async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     CACHE_TABLE.set_overrides({})
@@ -79,8 +75,6 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     agents = AgentsComponent(
         http.events,
         default_budget=lambda _kind: 0.75,
-        # The app knows each model but this typing error (TASK-157).
-        model_known=lambda _provider, model: model != TYPO,
     )
     http.add_routes(agents.routes())
     events: list[ChangeEvent] = []
@@ -108,25 +102,6 @@ async def test_create_rejects_invalid_definition(api: Api) -> None:
     assert data["error"]["code"] == "definition_invalid"
     assert data["error"]["details"][0]["msg"]
     assert (await api.call("GET", "/api/agents"))[1]["agents"] == []
-
-
-async def test_a_save_refuses_a_model_that_the_app_does_not_know(api: Api) -> None:
-    """TASK-156 review S2: a typing error in a model fails at the save
-    (model_unknown), not at each turn."""
-    typo = {"provider": "openai", "model": TYPO}
-    status, data = await api.call(
-        "POST", "/api/agents", {"definition": definition(models={"chat": typo})}
-    )
-    assert status == 422
-    assert data["error"]["code"] == "definition_invalid"
-    assert data["error"]["details"] == [
-        {
-            "loc": ["models", "chat"],
-            "msg": data["error"]["details"][0]["msg"],
-            "type": "model_unknown",
-        }
-    ]
-    assert TYPO in data["error"]["details"][0]["msg"]
 
 
 async def test_bad_bodies(api: Api) -> None:
@@ -171,21 +146,13 @@ async def test_list_schema_and_defaults(api: Api) -> None:
     assert defaults["definition"]["budget"]["daily_usd"] == 0.75
 
 
-def test_the_defaults_have_a_model_that_the_list_allows() -> None:
-    allowed = ["*"]
+def test_creation_and_reset_leave_the_model_to_the_program() -> None:
     agents = AgentsComponent(
         HttpServer(host="127.0.0.1", port=0).events,
-        allowed_models=lambda _kind: allowed,
     )
-    data = agents.new_agent_defaults("machine")
-    built_in = data["models"]["chat"]
-    allowed[:] = ["openrouter/vendor/model", "openai/another"]
-    data = agents.new_agent_defaults("machine")
-    chat = {"provider": "openrouter", "model": "vendor/model"}
-    assert data["models"]["chat"] == built_in | chat
-    assert agents.definition_check(parse_definition(json.dumps(data))) == []
-    # A reset saves the same model, or its save fails.
-    assert agents._api._reset_defaults()["models"] == data["models"]
+    for data in (agents.new_agent_defaults("machine"), agents._api._reset_defaults()):
+        assert "models" not in data
+        assert agents.definition_check(parse_definition(json.dumps(data))) == []
 
 
 # ----------------------------------------------------- edit, versions
@@ -222,25 +189,12 @@ async def test_unchanged_edit_adds_no_version(api: Api) -> None:
     assert len(api.events) == count
 
 
-def _drop_effort(data: dict[str, Any]) -> dict[str, Any]:
-    """The definition as a client from before task-40 sends it."""
-    data = json.loads(json.dumps(data))
-    for ref in data["models"].values():
-        if isinstance(ref, dict):
-            ref.pop("reasoning_effort", None)
-    return data
-
-
-async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchanged(
-    api: Api,
-) -> None:
-    """Task-40 AC6: a stored definition without the field loads, and a save
-    of the same definition adds no version."""
-    agent = await api.create(
-        models={"chat": {"provider": "openai", "model": "gpt-5-mini"}}
-    )
-    old = _drop_effort(agent["definition"])
-    assert "reasoning_effort" not in json.dumps(old)
+async def test_an_old_definition_drops_chat_without_a_new_version(api: Api) -> None:
+    agent = await api.create()
+    old = {
+        **agent["definition"],
+        "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+    }
 
     def store_old(conn: Any) -> None:
         conn.execute(
@@ -251,8 +205,8 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
     await api.ctx.db.run(store_old)
     status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
     assert status == 200
-    assert loaded["definition"]["models"]["chat"]["reasoning_effort"] is None
-    # An old client sends no field; a new client sends null. Neither is a change.
+    assert "models" not in loaded["definition"]
+    # Both clients can save an unchanged version.
     for body in (old, loaded["definition"]):
         status, same = await api.call(
             "PUT",
@@ -261,10 +215,14 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
         )
         assert status == 200, same
         assert same["version"] == 1
-    status, changed = await api.put(loaded, models__chat__reasoning_effort="high")
+    status, changed = await api.put(
+        loaded, machine__effort_caps={"openai/gpt-5-mini": "high"}
+    )
     assert status == 200
     assert changed["version"] == 2
-    assert changed["definition"]["models"]["chat"]["reasoning_effort"] == "high"
+    assert (
+        changed["definition"]["machine"]["effort_caps"]["openai/gpt-5-mini"] == "high"
+    )
 
 
 async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
@@ -299,23 +257,21 @@ async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
     assert status == 422, bad
 
 
-async def test_reasoning_effort_is_validated(api: Api) -> None:
-    """Task-40 AC1: provider-neutral values only, and none on the decision
-    model. The schema describes the field."""
+async def test_reasoning_caps_are_validated(api: Api) -> None:
     agent = await api.create()
-    status, data = await api.put(agent, models__chat__reasoning_effort="extreme")
+    key = "openai/gpt-5-mini"
+    status, data = await api.put(agent, machine__effort_caps={key: "extreme"})
     assert status == 422
-    assert ["models", "chat", "reasoning_effort"] in [
+    assert ["machine", "effort_caps", key] in [
         e["loc"] for e in data["error"]["details"]
     ]
-    for value in ("minimal", "low", "medium", "high", None):
-        status, agent = await api.put(agent, models__chat__reasoning_effort=value)
+    for value in ("minimal", "low", "medium", "high"):
+        status, agent = await api.put(agent, machine__effort_caps={key: value})
         assert status == 200, agent
-        assert agent["definition"]["models"]["chat"]["reasoning_effort"] == value
+        assert agent["definition"]["machine"]["effort_caps"] == {key: value}
     status, schema = await api.call("GET", "/api/agents/schema")
-    ref = schema["$defs"]["ModelRef"]["properties"]["reasoning_effort"]
-    assert ref["anyOf"][0]["enum"] == ["minimal", "low", "medium", "high"]
-    assert "AllowedModel" not in schema["$defs"]
+    assert "models" not in schema["properties"]
+    assert "effort_caps" in schema["$defs"]["MachineFields"]["properties"]
     assert "models" not in schema["$defs"]["Guardrails"]["properties"]
 
 

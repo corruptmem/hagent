@@ -1,6 +1,6 @@
 import { appUrl } from "../base";
 import { request, sendForm } from "./client";
-import type { ValidationIssue } from "./types";
+import type { ReasoningEffort, ValidationIssue } from "./types";
 
 // The chat of a machine agent (TASK-210.16, docs/api.md "Chat of a machine
 // agent"). The agent posts messages, steps and questions; each operator
@@ -437,7 +437,21 @@ const base = (id: string) => `api/agents/${encodeURIComponent(id)}`;
 /** Entries of the newest page. */
 export const PAGE = 100;
 
+interface ModelAccess {
+  model_problem: string | null;
+  allowed_models: {
+    key: string;
+    callable: boolean;
+    problem: string | null;
+    /** `budget_spent` passes with no action. */
+    problem_code: "model_not_callable" | "budget_spent" | null;
+    effort_cap: ReasoningEffort | null;
+  }[];
+}
+
 export const machineChatApi = {
+  models: (agentId: string) =>
+    request<ModelAccess>("GET", `${base(agentId)}/machine/models`),
   page: (agentId: string, before?: string) =>
     request<MachineChatPage>(
       "GET",
@@ -574,6 +588,7 @@ export const getMachinePool = () =>
   request<MachinePool>("GET", "api/machine/pool");
 
 export const machineChatKeys = {
+  models: (agentId: string) => ["machine-chat", agentId, "models"] as const,
   pool: ["machine-pool"] as const,
   all: ["machine-chat"] as const,
   agent: (agentId: string) => ["machine-chat", agentId] as const,

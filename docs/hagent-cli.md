@@ -1368,7 +1368,7 @@ Route: `POST /llm/openai/v1/chat/completions`, `POST /llm/anthropic/v1/messages`
 | Argument | Meaning |
 |---|---|
 | `TEXT` | The question. - reads stdin. |
-| `--model MODEL` | A key of model list. The default is your chat model. |
+| `--model MODEL` | A key of model list. The default is the first allowed model of /self. |
 | `--system TEXT` | The system instructions. - reads stdin. |
 | `--max-tokens N` | The output limit. The default is 4096 for anthropic/ models, else the limit of the app. |
 | `--json` | Print the exact answer of the channel. |

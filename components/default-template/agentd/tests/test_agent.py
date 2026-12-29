@@ -60,6 +60,7 @@ from agentd.models import (
     build_model,
     model_client,
     model_key,
+    reasoning_effort,
 )
 from agentd.prompts import (
     APPROVED,
@@ -433,6 +434,22 @@ async def test_the_agent_waits_for_the_channel(settings: Settings) -> None:
 # ------------------------------------------------------------------ failures
 
 
+@pytest.mark.parametrize("cause", ["model is not allowed", "effort exceeds cap low"])
+async def test_the_operator_sees_a_channel_refusal(
+    settings: Settings, cause: str
+) -> None:
+    fake = FakeChannel()
+    key = "openai/gpt-5.2"
+    fake.facts["allowed_models"] = [{"key": "other/model", "callable": True}]
+    item = fake.put("message", {"text": "Hi"})
+    refusal = ModelHTTPError(403, key, {"error": {"message": cause}})
+    model = await _do(replace(settings, model=key), fake, lambda *_: refusal, item)
+    assert model.keys == [key]
+    (message,) = fake.posted()
+    assert cause in message["text"]
+    assert message["in_reply_to"] == item
+
+
 async def test_a_failure_is_an_answer_with_its_cause(settings: Settings) -> None:
     problem = "the provider openai is not set up in this installation"
     fake = FakeChannel()
@@ -691,13 +708,36 @@ def _starts(model: FakeModel) -> int:
     return sum(_returned(seen) is None for seen in model.seen)
 
 
+class SpendingChannel(FakeChannel):
+    """An app with ``allowed_models``. Each paid run spends the budget, and each
+    second look at it finds it free again, as after a hold of the app."""
+
+    looks = 0
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        if (request.method, request.url.path) == ("GET", "/self"):
+            self.looks += 1
+            spent = self.looks % 2 == 0
+            row = {
+                "key": self.facts["chat_model"]["key"],
+                "callable": not spent,
+                "problem": "daily budget is spent" if spent else None,
+                "problem_code": "budget_spent" if spent else None,
+                "effort_cap": None,
+            }
+            self.facts["budget"]["spent"] = spent
+            self.facts["allowed_models"] = [row]
+        return super().handle(request)
+
+
 @pytest.mark.usefixtures("_rounds")
+@pytest.mark.parametrize("app", [FakeChannel, SpendingChannel])
 @pytest.mark.parametrize("change", ["day", "budget", "model"])
 async def test_paid_work_starts_again_only_two_times_for_a_free_budget(
-    settings: Settings, change: str
+    settings: Settings, change: str, app: type[FakeChannel]
 ) -> None:
     """The budget is free for the first call, and too small for the second."""
-    fake = FakeChannel()
+    fake = app()
     budget = {"daily_usd": 0.5, "day_ends": "2026-12-11T00:00:00+00:00", "spent": False}
     fake.facts["budget"] = budget
     model = FakeModel(_paid_then_spent)
@@ -2683,6 +2723,43 @@ def test_the_model_setting_wins_over_self() -> None:
     for bad in ({"models": ["x/y"]}, {}, {"chat_model": {"key": ""}}):
         with pytest.raises(NoModelError, match="no chat model"):
             model_key(Settings(), bad)
+
+
+def test_select_the_first_offer_without_skipping_a_blocked_model() -> None:
+    first: dict[str, Any] = {"key": "x/a", "problem": None}
+    facts: dict[str, Any] = {
+        "chat_model": {"key": "old/model", "reasoning_effort": "high"},
+        "allowed_models": [first, {"key": "x/b"}],
+    }
+    assert model_key(Settings(), facts) == "x/a"
+    assert reasoning_effort(Settings(), facts) is None
+    # A machine from before TASK-247 keeps the effort of its saved model.
+    facts["chat_model"]["key"] = "x/a"
+    assert reasoning_effort(Settings(), facts) == "high"
+    assert reasoning_effort(Settings(effort="low"), facts) == "low"
+    assert reasoning_effort(Settings(model="x/b"), facts) is None
+    # The effort belongs to the choice of the operator, not to a local one.
+    assert reasoning_effort(Settings(model="x/a"), facts) is None
+    facts["chat_model"]["key"] = "old/model"
+    # A spent budget passes with no action, so it is no problem of the model.
+    first |= {"problem": "daily budget is spent", "problem_code": "budget_spent"}
+    assert model_key(Settings(), facts) == "x/a"
+    first |= {"problem": "no key", "problem_code": "model_not_callable"}
+    with pytest.raises(NoModelError, match=r"x/a.*no key"):
+        model_key(Settings(), facts)
+    facts["allowed_models"] = []
+    with pytest.raises(NoModelError, match="no allowed model"):
+        model_key(Settings(), facts)
+    facts["model_problem"] = "saved choice no longer allowed"
+    with pytest.raises(NoModelError, match="saved choice"):
+        model_key(Settings(), facts)
+    local = Settings.from_env({"AGENTD_MODEL": " x/b ", "AGENTD_EFFORT": " low "})
+    assert model_key(local, facts) == "x/b"
+    assert reasoning_effort(local, facts) == "low"
+    del facts["allowed_models"]
+    assert model_key(Settings(), facts) == "old/model"
+    assert reasoning_effort(Settings(), facts) == "high"
+    assert reasoning_effort(local, facts) == "low"
 
 
 async def test_model_keys_pick_the_api_family() -> None:

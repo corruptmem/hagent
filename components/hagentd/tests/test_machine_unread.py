@@ -28,7 +28,7 @@ from helpers.wait import polls, wait_until
 # These names are fixtures.
 from test_machine_chat import Env
 from test_machine_chat import env as chat_env  # noqa: F401
-from test_machine_responses import Calls, _key, _model_call, _works, calls  # noqa: F401
+from test_machine_responses import OTHER, Calls, _model_call, _works, calls  # noqa: F401
 
 NOW = datetime(2026, 12, 11, 12, tzinfo=UTC)
 OLD, NEW = NOW - UNREAD_AGE, NOW - UNREAD_AGE + timedelta(seconds=1)
@@ -279,7 +279,7 @@ async def test_a_spent_budget_hides_the_warning_and_self_names_it(
     upstream.reply = _works
     meter = providers.meter
     agent = await _agent(env)
-    key = _key(agent)
+    key = OTHER
     assert (await _self(env, agent.id))["spent"] is False
 
     def budget(usd: float) -> None:
@@ -400,7 +400,7 @@ async def test_an_agent_gets_time_after_a_spent_budget_that_nobody_saw(
     providers.meter._clock = env.clock
     if by == "call":
         _budget(providers, 0.0000001)
-        assert await _model_call(env, agent.id, _key(agent)) == 402
+        assert await _model_call(env, agent.id, OTHER) == 402
     else:
         _budget(providers, 0)
         assert (await _self(env, agent.id))["spent"] is True
@@ -427,7 +427,7 @@ async def test_the_time_counts_from_the_start_of_the_day(calls: Calls) -> None:
     await _put(env, agent.id)
     providers.meter._clock = env.clock
     _budget(providers, 0.0000001)
-    assert await _model_call(env, agent.id, _key(agent)) == 402
+    assert await _model_call(env, agent.id, OTHER) == 402
     env.clock.shift += timedelta(days=1, hours=1)
     assert await _warns(env, agent.id)
 
@@ -436,7 +436,7 @@ async def test_a_refused_call_does_not_stop_another_agent(calls: Calls) -> None:
     env, upstream, providers = calls
     upstream.reply = _works
     greedy, other = await _agent(env), await _agent(env)
-    key = _key(other)
+    key = OTHER
     # A small call fits, and the large one does not. It costs nothing.
     small = {"model": key, "input": "Hi", "max_output_tokens": 16}
     _budget(providers, 0.05)
@@ -468,7 +468,7 @@ async def test_a_refused_call_does_not_stop_another_agent(calls: Calls) -> None:
 async def test_a_402_gives_no_amount_of_another_budget(calls: Calls) -> None:
     env, _upstream, providers = calls
     agent = await _agent(env)
-    body = {"model": _key(agent), "input": "Hi"}
+    body = {"model": OTHER, "input": "Hi"}
 
     async def refused() -> str:
         status, found = await env.call(

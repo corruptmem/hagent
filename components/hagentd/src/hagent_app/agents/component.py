@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -14,7 +14,6 @@ from hagent_app.agents.models import Agent
 from hagent_app.agents.service import AgentKinds, AgentService
 from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
-from hagent_app.providers.allowed_models import definition_errors, unknown_errors
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -24,23 +23,18 @@ _LOG = logging.getLogger(__name__)
 
 
 class DefinitionChecker:
-    """The checks of a definition against outside data: the known and the
-    allowed models.
+    """The checks of a definition against outside data: the settings of a
+    harness. An effort cap has no check: a cap for a model that the app does
+    not know or not allow has no effect, and must block no save (TASK-247).
 
     It holds only the checks. The router gets this object, not the agents
     component, so that it leads to no definition writer (task-31.2 review
     N1).
     """
 
-    __slots__ = ("_allowed", "_known", "kind_checks")
+    __slots__ = ("kind_checks",)
 
-    def __init__(
-        self,
-        allowed_models: Callable[[str], Sequence[str]] | None = None,
-        model_known: Callable[[str, str], bool] | None = None,
-    ) -> None:
-        self._allowed = allowed_models
-        self._known = model_known
+    def __init__(self) -> None:
         # The checks of one harness against its own settings, by kind: for
         # example the limits of a machine (TASK-210.30).
         self.kind_checks: dict[
@@ -48,20 +42,9 @@ class DefinitionChecker:
         ] = {}
 
     def __call__(self, definition: AgentDefinition) -> list[dict[str, Any]]:
-        """The errors of the checks, or an empty list. ``allowed_models``
-        gives the list of allowed models of the harness of a kind (TASK-109,
-        TASK-208.4).
-        ``model_known`` refuses a model that the app does not know
-        (``model_unknown``, TASK-157)."""
-        errors: list[dict[str, Any]] = []
-        if self._known is not None:
-            errors += unknown_errors(self._known, definition)
-        if self._allowed is not None:
-            errors += definition_errors(self._allowed(definition.kind), definition)
+        """The errors of the checks, or an empty list."""
         kind_check = self.kind_checks.get(definition.kind)
-        if kind_check is not None:
-            errors += kind_check(definition)
-        return errors
+        return [] if kind_check is None else kind_check(definition)
 
 
 class AgentsComponent:
@@ -74,25 +57,13 @@ class AgentsComponent:
         events: ChangeEvents,
         *,
         default_budget: Callable[[str], float | None] | None = None,
-        allowed_models: Callable[[str], Sequence[str]] | None = None,
-        model_known: Callable[[str, str], bool] | None = None,
     ) -> None:
-        """Each settings callable takes the kind of an agent, and gives the
-        harness setting of that harness (TASK-208.4).
-
-        ``default_budget`` gives the default agent budget (task-20).
-
-        ``allowed_models`` gives the list of allowed models (TASK-109). A
-        save refuses a model that the list does not allow. A new agent gets a
-        model of the list.
-
-        ``model_known`` tells whether the app knows a model (TASK-157). A
-        save refuses a model that it does not know (``model_unknown``).
-        """
+        """``default_budget`` takes the kind of an agent, and gives the
+        default agent budget of that harness (task-20, TASK-208.4)."""
         self._events = events
         self._service: AgentService | None = None
-        self.definition_check = DefinitionChecker(allowed_models, model_known)
-        self._api = AgentsApi(self.service, default_budget, allowed_models)
+        self.definition_check = DefinitionChecker()
+        self._api = AgentsApi(self.service, default_budget)
         # The kind of each agent (TASK-208.4): the settings read the harness
         # settings of an agent with it.
         self.kinds = AgentKinds()

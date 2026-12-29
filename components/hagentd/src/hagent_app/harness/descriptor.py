@@ -159,6 +159,7 @@ HARNESS_FIELDS = frozenset(
         "machine.egress",
         # TASK-210.30: the limits of the machine of a machine agent.
         "machine.limits",
+        "machine.effort_caps",
         # TASK-241.7: the remotes of the repositories of a machine agent.
         "machine.repos",
     }

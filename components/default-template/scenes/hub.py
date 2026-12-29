@@ -85,7 +85,6 @@ class Hub:
         self.agent, self.room, self.changed = agent, room, changed
         self.room.members[agent["id"]].put = self.put_room
         self.model = "openai/gpt-6-luna"
-        self.effort = "low"
         self.brief = ""
         self.messages: dict[str, dict[str, Any]] = {}
         # The model calls of the agent (``run.py``).
@@ -289,12 +288,15 @@ class Hub:
                 return {
                     "agent_id": self.agent["id"],
                     "name": self.agent["name"],
-                    "chat_model": {
-                        "key": self.model,
-                        "problem": None,
-                        "reasoning_effort": self.effort or None,
-                    },
-                    "models": list(dict.fromkeys((self.model, *SMALL))),
+                    "allowed_models": [
+                        {
+                            "key": key,
+                            "callable": True,
+                            "problem": None,
+                            "effort_cap": None,
+                        }
+                        for key in dict.fromkeys((self.model, *SMALL))
+                    ],
                     "operator_instructions": self.brief,
                 }
             case "GET", ["inbox"]:

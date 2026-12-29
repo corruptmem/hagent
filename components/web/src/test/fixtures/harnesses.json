@@ -6,6 +6,7 @@
       "title": "Machine",
       "features": ["inbox", "pins"],
       "definition_fields": [
+        "machine.effort_caps",
         "machine.egress",
         "machine.limits",
         "machine.notify_critical",
@@ -17,7 +18,6 @@
       "shown_fields": [
         "name",
         "kind",
-        "models.chat",
         "tools.ha.read.all",
         "tools.ha.read.entities",
         "tools.ha.read.devices",

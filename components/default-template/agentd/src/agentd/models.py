@@ -17,6 +17,7 @@ from pydantic_ai.models.openai import (
     OpenAIResponsesModel,
     OpenAIResponsesModelSettings,
 )
+from pydantic_ai.profiles.openai import openai_model_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings, ThinkingLevel, merge_model_settings
@@ -37,6 +38,8 @@ PAYMENT_REQUIRED = 402
 # The start of the message of an HTTP 402 of the app. Each other 402 comes
 # from the provider: its account has no credit.
 BUDGET_SPENT = "daily budget of "
+# The code of the same cause in a row of ``allowed_models`` (``GET /self``).
+BUDGET_CODE = "budget_spent"
 # The start of the message that the channel sends in place of an HTTP 401 or
 # 403 of the provider, also in an older app. The status of this
 # reply is 502.
@@ -166,13 +169,29 @@ def model_client() -> httpx2.AsyncClient:
 
 
 def model_key(settings: Settings, facts: Mapping[str, Any]) -> str:
-    """The model key of a run. Raise ``NoModelError`` with the cause.
-
-    ``AGENTD_MODEL`` wins. Else the agent uses only the chat model of
-    ``GET /self``. It never falls back to another model: the operator chose
-    the chat model."""
+    """Use the local choice or the first offer. Never skip a blocked choice."""
+    if settings.effort and settings.effort not in THINKING_TOKENS:
+        msg = f"unknown AGENTD_EFFORT: {settings.effort}"
+        raise NoModelError(msg)
     if settings.model:
+        # The relay also knows priced models outside the catalogue.
         return settings.model
+    if "allowed_models" in facts:
+        if problem := facts.get("model_problem"):
+            raise NoModelError(str(problem))
+        offered = facts["allowed_models"]
+        if not offered:
+            msg = "the app offers no allowed model"
+            raise NoModelError(msg)
+        first = offered[0]
+        # A spent budget does not block the model. ``CallState.spent`` has it. As a
+        # problem, each change of it would start work that paid too often again.
+        spent = first.get("problem_code") == BUDGET_CODE
+        if (problem := first.get("problem")) and not spent:
+            msg = f"the model {first['key']} is not callable: {problem}"
+            raise NoModelError(msg)
+        return str(first["key"])
+    # An older app gives the operator's choice separately.
     chat = facts.get("chat_model")
     key = chat.get("key") if isinstance(chat, Mapping) else None
     if not isinstance(chat, Mapping) or not isinstance(key, str) or not key:
@@ -187,8 +206,8 @@ def model_key(settings: Settings, facts: Mapping[str, Any]) -> str:
 def small_model(settings: Settings, facts: Mapping[str, Any]) -> str | None:
     """The model key of the quick check, or ``None`` for no check.
 
-    ``AGENTD_SMALL_MODEL`` wins. Else it is a small model of ``GET /self``, which
-    lists only callable models. It has the provider of the chat model, so no other
+    ``AGENTD_SMALL_MODEL`` wins. Else it is a callable small model of ``GET /self``.
+    It has the provider of the chat model, so no other
     company gets the texts of a room."""
     if settings.small_model:
         return None if settings.small_model == "off" else settings.small_model
@@ -196,8 +215,15 @@ def small_model(settings: Settings, facts: Mapping[str, Any]) -> str | None:
         provider = model_key(settings, facts).partition("/")[0]
     except NoModelError:
         return None
-    offered = facts.get("models")
-    keys = [str(k) for k in offered] if isinstance(offered, list) else []
+    if "allowed_models" in facts:
+        keys = [
+            str(row["key"])
+            for row in facts["allowed_models"]
+            if row["callable"] or row.get("problem_code") == BUDGET_CODE
+        ]
+    else:
+        offered = facts.get("models")
+        keys = [str(k) for k in offered] if isinstance(offered, list) else []
     for form in SMALL_MODELS:
         found = [
             ((int(match[1]), int(match[2] or 0)), key)
@@ -220,30 +246,65 @@ def all_blocked(err: ModelHTTPError) -> bool:
     )
 
 
-def check_settings(key: str, model: Model, settings: Settings) -> ModelSettings:
+def has_cap(facts: Mapping[str, Any], key: str) -> bool:
+    """True when the row of ``key`` in ``allowed_models`` has an effort cap."""
+    rows = facts.get("allowed_models") or ()
+    return any(row["key"] == key and row.get("effort_cap") for row in rows)
+
+
+def check_settings(
+    key: str, model: Model, settings: Settings, *, capped: bool
+) -> ModelSettings:
     """The settings of a quick check. No later call has the same start, so
     Anthropic must not write a cache."""
-    found = effort_settings(key, model, SMALL_EFFORT, settings) or ModelSettings()
+    found = (
+        effort_settings(key, model, SMALL_EFFORT, settings, capped=capped)
+        or ModelSettings()
+    )
     if isinstance(model, AnthropicModel):
         found["cache"] = False
     return found
 
 
 def reasoning_effort(settings: Settings, facts: Mapping[str, Any]) -> str | None:
-    """The reasoning effort that the operator set for the chat model, or
-    ``None`` for the default of the provider. ``AGENTD_MODEL`` is
-    another model, so it gets none."""
+    """The local effort. With no local model either, the effort that the app saved
+    for the offered model: a machine from before TASK-247 then keeps its effort."""
+    if settings.effort or settings.model:
+        return settings.effort or None
     chat = facts.get("chat_model")
-    effort = chat.get("reasoning_effort") if isinstance(chat, Mapping) else None
-    return effort if isinstance(effort, str) and not settings.model else None
+    if not isinstance(chat, Mapping):
+        return None
+    try:
+        key = model_key(settings, facts)
+    except NoModelError:
+        return None
+    effort = chat.get("reasoning_effort")
+    return effort if key == chat.get("key") and isinstance(effort, str) else None
+
+
+def _openrouter_level(key: str, effort: str) -> str:
+    """``minimal`` only for a model that is known to have it, else ``low``. The
+    effort cap of the app has the same rule."""
+    if effort != "minimal":
+        return effort
+    model = key.removeprefix(OPENROUTER)
+    if model.startswith(OPENAI):
+        profile = openai_model_profile(model.removeprefix(OPENAI))
+        efforts = profile.get("openai_reasoning_efforts")
+        if isinstance(efforts, set | frozenset) and effort in efforts:
+            return effort
+    return "low"
 
 
 def effort_settings(
-    key: str, model: Model, effort: str | None, settings: Settings
+    key: str, model: Model, effort: str | None, settings: Settings, *, capped: bool
 ) -> ModelSettings | None:
     """The settings that send ``effort`` with each call of ``model``. Pydantic
     AI writes ``thinking`` for the API, and drops it for an OpenAI model with
-    no reasoning."""
+    no reasoning.
+
+    A model with an effort cap (``capped``) needs an explicit effort at or below
+    the cap. With no cap, the request stays as it was before the caps (TASK-247)."""
     if effort is None:
         return None
     if key.startswith(OPENROUTER):
@@ -252,6 +313,8 @@ def effort_settings(
         # what a model does with it. Some models refuse a forced tool call with
         # reasoning, so the result of an invocation forces none.
         level = "low" if effort == "minimal" else effort
+        if capped:
+            level = _openrouter_level(key, effort)
         reasoning = {"effort": level, "enabled": True}
         return ModelSettings(extra_body={"reasoning": reasoning, "tool_choice": "auto"})
     if isinstance(model, AnthropicModel) and not model.profile.get(
@@ -260,21 +323,30 @@ def effort_settings(
         # An older model gets a token budget for its thinking. Anthropic refuses
         # a budget that is not below the output limit.
         budget = min(THINKING_TOKENS.get(effort, 0), settings.max_tokens // 2)
-        if budget < MIN_THINKING_TOKENS:
-            return None
-        return AnthropicModelSettings(
-            anthropic_thinking={"type": "enabled", "budget_tokens": budget}
-        )
+        found = AnthropicModelSettings()
+        if capped and model.profile.get("anthropic_supports_effort"):
+            # Claude Opus 4.5 takes both. With no effort, its default is high.
+            level = "low" if effort == "minimal" else effort
+            found["anthropic_effort"] = cast("Any", level)
+        if budget >= MIN_THINKING_TOKENS:
+            found["anthropic_thinking"] = {"type": "enabled", "budget_tokens": budget}
+        return found or None
     return ModelSettings(thinking=cast("ThinkingLevel", effort))
 
 
-def run_settings(
-    key: str, model: Model, effort: str | None, settings: Settings, *, alone: bool
+def run_settings(  # noqa: PLR0913 - the facts of one run
+    key: str,
+    model: Model,
+    effort: str | None,
+    settings: Settings,
+    *,
+    alone: bool,
+    capped: bool,
 ) -> ModelSettings | None:
     """The settings of one run. A run that is ``alone`` (an invocation) has no
     history, and no later run reads its prompt. So its cache is only for its own
     calls, and it gets the short lifetime with the cheaper write."""
-    found = effort_settings(key, model, effort, settings)
+    found = effort_settings(key, model, effort, settings, capped=capped)
     if alone and isinstance(model, AnthropicModel) and settings.cache != "off":
         return merge_model_settings(found, ModelSettings(cache="5m"))
     return found

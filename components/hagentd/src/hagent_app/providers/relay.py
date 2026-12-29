@@ -61,7 +61,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -70,10 +70,12 @@ import httpx2
 
 from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
+from hagent_app.json_effort import refusal
 from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
+    first_offers,
     model_allowed,
 )
 from hagent_app.providers.config import (
@@ -83,6 +85,7 @@ from hagent_app.providers.config import (
     ProvidersConfig,
     redact,
 )
+from hagent_app.providers.effort_cap import has_effort, real_cap
 from hagent_app.providers.errors import (
     QUOTA_CODES,
     BudgetExceededError,
@@ -645,6 +648,10 @@ class ModelRelay:
         self._caches = caches
         self._allowed = allowed
         self._pins = pins
+        self.effort_cap: Callable[[str, str], Awaitable[str | None]] | None = None
+        # Called for each call to a capped model: the agent, the model key and
+        # the cause of the refusal, or None when the cap permits the call.
+        self.on_effort_checked: Callable[[str, str, str | None], None] | None = None
         # Called before the agent gets a 402 for a budget of hagent: the agent,
         # the payer of the budget and the amount of the call in pico-USD.
         self.on_budget_refused: Callable[[str, str, int], None] | None = None
@@ -662,6 +669,32 @@ class ModelRelay:
             if model_allowed(allowed, entry.provider, entry.model):
                 keys.append(f"{entry.provider}/{entry.model}")
         return keys
+
+    def allowed_keys(self, kind: str, saved: str | None = None) -> list[str]:
+        """The ordered offers of /self. Keep even a literal outside the catalogue."""
+        allowed = self._allowed(kind)
+        keys: dict[str, None] = {}
+        if saved:
+            provider, _, model = saved.partition("/")
+            if model_allowed(allowed, provider, model):
+                keys[saved] = None
+        keys.update(dict.fromkeys(first_offers(allowed)))
+        for item in self._catalogue.entries():
+            if model_allowed(allowed, item.provider, item.model):
+                keys[f"{item.provider}/{item.model}"] = None
+        return list(keys)
+
+    def call_problem(self, key: str, agent_id: str) -> str | None:
+        """The relay checks, including the reserve for a missing price."""
+        if problem := self.model_problem(key, agent_id):
+            return problem
+        provider, _, model = key.partition("/")
+        spec = CallSpec(agent_id, provider, "chat", model, provider)
+        try:
+            self._meter.estimate(spec, TokenUsage(input_tokens=1))
+        except PriceUnknownError:
+            return f"no price is known for {key}"
+        return None
 
     def model_problem(self, key: str, agent_id: str) -> str | None:
         """Why the agent cannot call the model ``key`` (``provider/model``)
@@ -719,6 +752,7 @@ class ModelRelay:
             self._checks.check_allowed(target.provider, target.model, agent_id)
         except (ModelUnknownError, ModelNotAllowedError) as err:
             raise RelayRefusal("model_not_allowed", str(err)) from None
+        await self._check_effort(family, agent_id, target, fields)
         if target.provider == "openrouter" and fields.fallbacks:
             msg = (
                 f"the channel does not pass the OpenRouter fields"
@@ -760,6 +794,32 @@ class ModelRelay:
             },
         )
         return PreparedCall(family, spec, estimate, request, fields.stream, size, plain)
+
+    async def _check_effort(
+        self, family: Family, agent_id: str, target: _Target, fields: Fields
+    ) -> None:
+        """Raise ``RelayRefusal`` for a call that the effort cap of the model does
+        not permit."""
+        if self.effort_cap is None:
+            return
+        provider, model = target.provider, target.model
+        key = f"{provider}/{model}"
+        cap = await self.effort_cap(agent_id, key)
+        if not cap:
+            return
+        cap = real_cap(self._catalogue, provider, model, cap)
+        cause = refusal(
+            fields.effort,
+            f"{provider}/{family}",
+            cap,
+            reasons=has_effort(self._catalogue, provider, model),
+        )
+        if cause is not None:
+            cause = f"{key} needs explicit effort at or below {cap}: {cause}"
+        if self.on_effort_checked is not None:
+            self.on_effort_checked(agent_id, key, cause)
+        if cause is not None:
+            raise RelayRefusal("model_not_allowed", cause)
 
     def _with_cache(
         self, spec: CallSpec, fields: Fields, mark: CacheMark | None

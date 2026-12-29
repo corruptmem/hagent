@@ -90,8 +90,8 @@ describe("the machine agent screen with no tabs (TASK-231.10)", () => {
     expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
     expect(router.state.location.search).toEqual({ view: "versions" });
     expect(
-      await within(panel).findByRole("heading", { name: "Chat model" }),
-    ).toBeVisible();
+      within(panel).queryByRole("heading", { name: "Chat model" }),
+    ).toBeNull();
     expect(await within(panel).findByText("No versions yet.")).toBeVisible();
   });
 

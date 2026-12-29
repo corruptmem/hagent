@@ -79,7 +79,7 @@ class Api:
 
 @pytest.fixture
 async def api(env: Env) -> AsyncIterator[Api]:
-    checker = DefinitionChecker(None)
+    checker = DefinitionChecker()
     checker.kind_checks["machine"] = env.machine.limit_errors
     service = AgentService(env.h.db, env.h.agents._events, checker)
     agents = _Agents(service)

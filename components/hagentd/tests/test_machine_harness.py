@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from hagent_app.machine.pool import DiskUse, PoolState
 from hagent_app.machine.states import Change
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
+from hagent_app.storage import migrate
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.no_machines import NO_MACHINES
 from helpers.router import make_router
@@ -104,6 +106,12 @@ class _Relay:
     def models(self, kind: str) -> list[str]:
         assert kind == "machine"
         return list(self.keys)
+
+    def allowed_keys(self, kind: str, saved: str | None = None) -> list[str]:
+        return list(dict.fromkeys([saved or "openai/gpt-5-mini", *self.models(kind)]))
+
+    def call_problem(self, key: str, agent_id: str) -> str | None:
+        return self.model_problem(key, agent_id)
 
     def model_problem(self, key: str, agent_id: str) -> str | None:
         assert agent_id
@@ -361,31 +369,60 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
     assert not sock.exists()
 
 
-async def test_self_lists_model_keys_with_the_chat_model_first(relayed: Env) -> None:
-    """``GET /self`` lists the concrete model keys that the agent may call,
-    its chat model first: the default agent takes the first key. The
-    default ``allowed_models`` is the pattern ``*``, which is no model
-    (TASK-210.12)."""
+async def test_self_keeps_the_old_image_contract_after_a_save(relayed: Env) -> None:
+    """Start from the stored JSON of an operator choice before TASK-247."""
     agent = await relayed.h.agent(kind="machine")
-    chat = agent.definition.models.chat
     await wait_until(lambda: _status(relayed, agent.id) == "Running")
-    sock = relayed.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
-    facts = await _self(sock)
-    key = f"{chat.provider}/{chat.model}"
-    assert facts["chat_model"] == {
-        "key": key,
-        "problem": None,
-        "reasoning_effort": None,
+    sock = _channel_dir(relayed, agent.id) / "hagent.sock"
+    before = await _self(sock)
+    assert before["chat_model"]["key"] == "openai/gpt-5-mini"
+    assert before["allowed_models"][0]["key"] == "openai/gpt-5-mini"
+    old = agent.definition.to_data()
+    old["models"] = {
+        "chat": {
+            "provider": "openai",
+            "model": "gpt-5.2",
+            "reasoning_effort": "low",
+        }
     }
-    low = chat.model_copy(update={"reasoning_effort": "low"})
-    models = agent.definition.models.model_copy(update={"chat": low})
-    changed = agent.definition.model_copy(update={"models": models})
-    await relayed.h.agents.update(agent.id, changed)
-    facts = await _self(sock)
-    assert facts["chat_model"]["reasoning_effort"] == "low"
-    assert facts["models"][0] == key
-    assert sorted(facts["models"]) == sorted(RELAY_MODELS)
-    assert "*" not in facts["models"]
+
+    def upgrade(conn: sqlite3.Connection) -> None:
+        conn.execute("DROP TABLE machine_legacy_models")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 20261229173537")
+        conn.execute(
+            "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
+            (json.dumps(old), agent.id),
+        )
+        assert migrate(conn) == [20261229173537]
+
+    await relayed.h.db.run(upgrade)
+    expected = b'{"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"}'
+    for edit in (False, True):
+        loaded = await relayed.h.agents.get(agent.id)
+        assert "models" not in loaded.definition.to_data()
+        if edit:
+            changed = loaded.definition.model_copy(
+                update={"operator_instructions": "Hello"}
+            )
+            await relayed.h.agents.update(agent.id, changed)
+        async with (
+            aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=str(sock))
+            ) as client,
+            client.get("http://127.0.0.1:3180/self") as reply,
+        ):
+            raw = await reply.read()
+        assert b'"chat_model": ' + expected in raw
+        facts = json.loads(raw)
+        assert facts["models"][0] == "openai/gpt-5.2"
+        assert sorted(facts["models"]) == sorted(RELAY_MODELS)
+        assert facts["allowed_models"][0] == {
+            "key": "openai/gpt-5.2",
+            "problem": None,
+            "problem_code": None,
+            "callable": True,
+            "effort_cap": None,
+        }
 
 
 async def test_self_names_the_cause_when_the_chat_model_is_not_callable(
@@ -397,13 +434,15 @@ async def test_self_names_the_cause_when_the_chat_model_is_not_callable(
     cause (TASK-210.12)."""
     env = anthropic_only
     agent = await env.h.agent(kind="machine")
-    chat = agent.definition.models.chat
-    assert chat.provider == "openai"
     await wait_until(lambda: _status(env, agent.id) == "Running")
     sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
     facts = await _self(sock)
     assert facts["models"] == []
-    assert facts["chat_model"]["key"] == f"{chat.provider}/{chat.model}"
+    assert facts["chat_model"]["key"] == "openai/gpt-5-mini"
+    first = facts["allowed_models"][0]
+    assert not first["callable"]
+    assert first["problem"] == facts["chat_model"]["problem"]
+    assert facts["allowed_models"][1]["callable"]
     assert "openai is not set up" in facts["chat_model"]["problem"]
 
 

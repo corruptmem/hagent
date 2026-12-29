@@ -537,6 +537,53 @@ fn files_go_through_as_bytes() {
 }
 
 #[test]
+fn model_ask_uses_the_first_offer_and_honours_a_block() {
+    let channel = fake(|_, seen, mut stream| {
+        let body = if seen.line == "GET /self" {
+            r#"{"allowed_models":[{"key":"openai/new"}],"chat_model":{"key":"old/m"}}"#
+        } else {
+            r#"{"choices":[{"message":{"content":"Hi"}}]}"#
+        };
+        stream
+            .write_all(reply(200, "application/json", body).as_bytes())
+            .unwrap();
+    });
+    let args = ["model", "ask", "x"];
+    assert_eq!(channel.run(&args, b"").code, 0);
+    channel.next();
+    assert_eq!(channel.next().json()["model"], "openai/new");
+    let blocked = fixed(
+        200,
+        r#"{"allowed_models":[{"key":"a/b","problem":"no key"},{"key":"a/c"}]}"#,
+    );
+    let failure = blocked.run(&args, b"");
+    assert_eq!(failure.code, 6);
+    assert!(failure.err.contains("no key"));
+}
+
+#[test]
+fn a_spent_budget_does_not_block_the_first_model() {
+    let channel = fake(|_, seen, mut stream| {
+        let (status, body) = if seen.line == "GET /self" {
+            (
+                200,
+                r#"{"allowed_models":[{"key":"a/b","problem":"spent","problem_code":"budget_spent"}]}"#,
+            )
+        } else {
+            (
+                402,
+                r#"{"error":{"message":"daily budget of the agent","code":"budget_spent"}}"#,
+            )
+        };
+        stream
+            .write_all(reply(status, "application/json", body).as_bytes())
+            .unwrap();
+    });
+    let failure = channel.run(&["model", "ask", "x"], b"");
+    assert!(failure.err.contains("budget_spent"), "{}", failure.err);
+}
+
+#[test]
 fn a_model_answer_is_the_text() {
     let channel = fake(|_, seen, mut stream| {
         let body = match seen.line.as_str() {

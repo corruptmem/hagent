@@ -33,7 +33,7 @@ from helpers.wait import wait_until
 # These names are fixtures.
 from test_machine_chat import Env
 from test_machine_chat import env as chat_env  # noqa: F401
-from test_machine_responses import Calls, _key, _model_call, calls  # noqa: F401
+from test_machine_responses import OTHER, Calls, _model_call, calls  # noqa: F401
 from test_machine_unread import _agent, _budget, _get, _put
 
 LATER = UNREAD_AGE + timedelta(minutes=1)
@@ -246,7 +246,7 @@ async def test_a_spent_budget_is_no_build_up_and_hides_no_wrong_name(
     env, _upstream, providers = calls
     agent = await _agent(env)
     _budget(providers, 0.0000001)
-    assert await _model_call(env, agent.id, _key(agent)) == 402
+    assert await _model_call(env, agent.id, OTHER) == 402
     for name in ("default", BOX, "wrong"):
         await _fill(env, agent.id, BEHIND_ITEMS + 5, name)
     env.clock.shift += LONG

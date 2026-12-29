@@ -147,16 +147,15 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     ("empty instructions", definition(instructions=""), "instructions"),
     ("unknown field", definition(colour="red"), "colour"),
     # Models
-    ("no chat model", definition(models={}), "models.chat"),
     (
-        "bad provider",
-        definition(models__chat={"provider": "acme", "model": "m"}),
-        "models.chat.provider",
+        "invalid effort cap",
+        definition(machine__effort_caps={"openai/m": "extreme"}),
+        "machine.effort_caps.openai/m",
     ),
     (
-        "empty model",
-        definition(models__chat={"provider": "openai", "model": " "}),
-        "models.chat.model",
+        "wildcard effort cap",
+        definition(machine__effort_caps={"openai/*": "low"}),
+        "machine.effort_caps.openai/*.[key]",
     ),
     # Inputs
     (

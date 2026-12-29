@@ -279,6 +279,7 @@ class MachineChatApi:
                 f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/remove",
                 self.remove_item,
             ),
+            web.get(f"{_BASE}/models", self.models),
             web.get(f"{_BASE}/problems", self.problems),
             web.get(f"{_BASE}/options", self.options),
             web.post(f"{_BASE}/files", self.upload),
@@ -540,6 +541,18 @@ class MachineChatApi:
         except InboxError as err:
             raise _error(err) from None
         return self._json(item.for_operator())
+
+    async def models(self, request: web.Request) -> web.Response:
+        """GET: the model permissions and current state of this machine."""
+        agent = await self._machine_agent(request)
+        machine = self._parts()
+        facts = await machine.model_facts(agent)
+        return self._json(
+            {
+                "allowed_models": facts["allowed_models"],
+                "model_problem": facts["model_problem"],
+            }
+        )
 
     async def problems(self, request: web.Request) -> web.Response:
         """GET: what stops the work of the agent now (section 18.8).

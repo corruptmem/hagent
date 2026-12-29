@@ -334,7 +334,7 @@ describe("the pins (TASK-210.22)", () => {
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("Buy now")).toBeVisible();
-    await screen.findByRole("button", { name: /^Chat model: / });
+    await composer();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText("Critical")).toBeNull();
   });
@@ -692,16 +692,11 @@ describe("the composer tools (TASK-210.22)", () => {
     ).toHaveTextContent("100%");
   });
 
-  it("shows the chat model and opens the panel that changes it", async () => {
+  it("leaves the choice of model to the program", async () => {
     app();
     renderApp(`/agents/${AGENT_ID}/chat`);
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Chat model: / }),
-    );
-    const panel = await screen.findByRole("dialog", { name: "Permissions" });
-    expect(
-      await within(panel).findByRole("heading", { name: "Chat model" }),
-    ).toBeVisible();
+    await composer();
+    expect(screen.queryByRole("button", { name: /^Chat model: / })).toBeNull();
   });
 });
 

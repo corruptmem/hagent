@@ -71,6 +71,25 @@ function app(agent: Agent, bodies: Record<string, unknown> = {}) {
       entries: [],
     },
     [`${BASE}/machine/requests`]: { requests: [] },
+    [`${BASE}/machine/models`]: {
+      model_problem: null,
+      allowed_models: [
+        {
+          key: "openai/one",
+          callable: true,
+          problem: null,
+          problem_code: null,
+          effort_cap: "low",
+        },
+        {
+          key: "openai/two",
+          callable: false,
+          problem: "No price",
+          problem_code: "model_not_callable",
+          effort_cap: null,
+        },
+      ],
+    },
     [`${BASE}/machine/problems`]: { problems: [], waiting: 0 },
     [`${BASE}/machine/options`]: { options: [], version: 0 },
     [`${BASE}/pins`]: { agent_id: AGENT_ID, pins: [] },
@@ -719,6 +738,14 @@ describe("/permissions (TASK-210.28)", () => {
       await panel.findByRole("generic", { name: "Allowed models" }),
     );
     expect(models.getByText("openai/*")).toBeVisible();
+    const states = await panel.findByRole("list", {
+      name: "Model availability",
+    });
+    expect(states).toHaveTextContent(
+      "openai/oneAvailable · Maximum effort low",
+    );
+    expect(states).toHaveTextContent("openai/twoNo price");
+    expect(within(states).queryByRole("button")).toBeNull();
     expect(
       panel.getByRole("link", { name: "Machine agent settings" }),
     ).toHaveAttribute("href", "/settings/machine/models");

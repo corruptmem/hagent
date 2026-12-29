@@ -1,8 +1,7 @@
 /**
  * The versions of the machine of a machine agent (TASK-210.7,
  * design-machine section 11): the disk use of the versions, the operator
- * revert and the broken version at /mnt/broken. The /versions panel shows
- * them below the chat model (TASK-231.10).
+ * revert and the broken version at /mnt/broken.
  *
  * A version is a snapshot of the root file system of the machine. The
  * agent saves versions itself; the app saves one each day, one before

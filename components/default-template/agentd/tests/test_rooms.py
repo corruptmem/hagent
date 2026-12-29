@@ -355,6 +355,36 @@ async def test_a_check_does_not_break_the_prompt_cache(
     assert newer[: len(older)] == older
 
 
+@pytest.mark.parametrize(("cap", "effort"), [(None, None), ("low", {"effort": "low"})])
+async def test_only_a_cap_adds_an_effort_to_a_check(
+    settings: Settings,  # noqa: F811
+    cap: str | None,
+    effort: dict[str, str] | None,
+) -> None:
+    """TASK-247: with no cap, a check with Claude Opus 4.5 has a budget only."""
+    key = "anthropic/claude-opus-4-5"
+    row = {"key": key, "callable": True, "problem": None, "effort_cap": cap}
+    seen: list[dict[str, Any]] = []
+
+    def handle(request: Any) -> Any:
+        seen.append(json.loads(request.content))
+        return _no(MESSAGES)
+
+    fake = _fake(allowed_models=[row])
+    fake.write("room-1", ANN, "Good morning!")
+    fake.news(1, 1)
+    channel = fake.channel()
+    (item,) = channel.read()
+    chosen = replace(settings, small_model=key)
+    provider = Provider()
+    provider.handle = handle  # type: ignore[method-assign]
+    async with _models(chosen, provider) as make:
+        await Turns(chosen, channel, make).chat(item, reply=False)
+    (body,) = seen
+    assert body["thinking"] == {"type": "enabled", "budget_tokens": 2048}
+    assert body.get("output_config") == effort
+
+
 # --------------------------------------------------------------- the cursor
 
 

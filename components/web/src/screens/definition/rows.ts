@@ -27,7 +27,6 @@ export const SECTIONS: Section[] = [
     title: SECTION.general,
     prefixes: ["name", "kind", "instructions"],
   },
-  { id: "models", title: SECTION.models, prefixes: ["models"] },
   { id: "guardrails", title: SECTION.guardrails, prefixes: ["guardrails"] },
   {
     id: "io",
@@ -77,15 +76,6 @@ export function rowsOf(
   );
 }
 
-/** A model reference as "provider / model", or undefined. */
-function modelText(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const ref = value as { provider?: unknown; model?: unknown };
-  return typeof ref.provider === "string" && typeof ref.model === "string"
-    ? `${ref.provider} / ${ref.model}`
-    : undefined;
-}
-
 /**
  * The value of a row as a short text, or undefined when the generic
  * readable form fits better (lists of objects, JSON values).
@@ -96,7 +86,6 @@ export function rowText(
   agentName?: (id: string) => string,
 ): string | undefined {
   const value = getPath(d, path);
-  if (path === "models.chat") return modelText(value);
   if (path === "budget.daily_usd" && value === null) return "Settings default";
   if (
     path === "guardrails.output_keys" &&
@@ -119,7 +108,5 @@ export function rowText(
     : undefined;
   if (options && typeof value === "string")
     return Object.hasOwn(options, value) ? (options[value] ?? value) : value;
-  if (path === "models.chat.reasoning_effort")
-    return typeof value === "string" ? value : "Provider default";
   return undefined;
 }

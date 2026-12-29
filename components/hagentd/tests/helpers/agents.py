@@ -24,7 +24,6 @@ def definition(**changes: Any) -> dict[str, Any]:
         "kind": "machine",
         "name": "Heating",
         "instructions": "Keep the rooms warm.",
-        "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
     }
     data = copy.deepcopy(data)
     for key, value in changes.items():

@@ -35,8 +35,6 @@ MACHINE_SHOWN_FIELDS = (
     # The router picks the harness by the kind; GET /self names both.
     "name",
     "kind",
-    # GET /self lists the chat model first; the default agent takes it.
-    "models.chat",
     # The HA path of the channel resolves the scope (``agent_scope``,
     # TASK-248).
     *(
@@ -108,6 +106,7 @@ MACHINE = HarnessDescriptor(
             "machine.egress",
             "machine.notify_critical",
             "machine.limits",
+            "machine.effort_caps",
             # TASK-241.7: the remote of each registered repository.
             "machine.repos",
         }

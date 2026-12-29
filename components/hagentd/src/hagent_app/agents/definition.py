@@ -186,12 +186,6 @@ class ModelRef(_Model):
     reasoning_effort: ReasoningEffort | None = None
 
 
-class Models(_Model):
-    """The models of an agent. ``chat`` is the chat model."""
-
-    chat: ModelRef
-
-
 class Inputs(_Model):
     """Entities and devices whose current values go into every invocation."""
 
@@ -887,6 +881,17 @@ class MachineFields(_Model):
         AfterValidator(_no_repeats),
     ] = ()
     notify_critical: bool = False
+    # Exact keys only. A cap cannot allow a model.
+    effort_caps: Annotated[
+        dict[
+            Annotated[
+                str,
+                Field(pattern=r"^(openai|openrouter|anthropic)/[^\s*?\[\]]{1,200}$"),
+            ],
+            ReasoningEffort,
+        ],
+        Field(max_length=MAX_LIST),
+    ] = Field(default_factory=dict)
     # TASK-210.30: the limits of the machine. Only a person sets them.
     limits: MachineLimits = MachineLimits()
     # TASK-241.7: the remote of each repository that the machine registers,
@@ -905,6 +910,8 @@ class MachineFields(_Model):
 # dropped before the validation (``drop_removed_fields``), so such data
 # still loads, and the next save leaves the field out.
 REMOVED_FIELDS = (
+    # TASK-247: programs choose their models in the machine.
+    "models.chat",
     # TASK-255.5: the knowledge stores.
     "knowledge",
     "tools.knowledge",
@@ -961,6 +968,8 @@ def drop_removed_fields(data: Any) -> Any:
         if isinstance(part, Mapping) and key in part:
             kept = {k: v for k, v in part.items() if k != key}
             out = {**out, head: kept}
+    if out.get("models") == {}:
+        out = {k: v for k, v in out.items() if k != "models"}
     return out
 
 
@@ -980,7 +989,6 @@ class AgentDefinition(_Model):
     kind: AgentKind = Field(default=LEGACY_KIND, validate_default=True)
     instructions: Instructions
     operator_instructions: OperatorInstructions | None = None
-    models: Models
     guardrails: Guardrails = Guardrails()
     inputs: Inputs = Inputs()
     result: ResultType = ResultType()
@@ -1018,6 +1026,8 @@ class AgentDefinition(_Model):
             machine.pop("limits", None)
         # No repository settings: no key, so the dump of each agent with
         # none stays the same (TASK-241.7).
+        if isinstance(machine, dict) and not machine.get("effort_caps"):
+            machine.pop("effort_caps", None)
         if isinstance(machine, dict) and not machine.get("repos"):
             machine.pop("repos", None)
         return data
@@ -1026,6 +1036,11 @@ class AgentDefinition(_Model):
     def _check_machine_repos(self) -> Self:
         """The remotes of machine repositories are for machine agents
         (TASK-241.7)."""
+        if self.machine.effort_caps and not DESCRIPTORS.takes(
+            self, "machine.effort_caps"
+        ):
+            msg = _not_a_field("machine.effort_caps", self.kind)
+            raise ValueError(msg)
         if self.machine.repos and not DESCRIPTORS.takes(self, "machine.repos"):
             msg = _not_a_field("machine.repos", self.kind)
             raise ValueError(msg)
@@ -1149,6 +1164,5 @@ def default_definition_data(kind: str | None = None) -> dict[str, Any]:
         kind=kind or DESCRIPTORS.default_kind() or "",
         name="New agent",
         instructions="Describe what the agent is for.",
-        models=Models(chat=ModelRef(provider="openai", model="gpt-5-mini")),
     )
     return sample.to_data()

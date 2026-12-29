@@ -178,6 +178,26 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(text.indexOf("logs")).toBeLessThan(text.indexOf("restart"));
   });
 
+  it("gives the steps to another model (TASK-247)", async () => {
+    const message = "the provider anthropic is not set up";
+    machineApp({
+      problems: [
+        { code: "model_not_callable", message, since: null, until: null },
+      ],
+      waiting: 1,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText(
+      "The default model of the agent is blocked",
+    );
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(message)).toBeVisible();
+    const step = box.getByText(/^Next step: /).textContent;
+    expect(step).toContain("/terminal");
+    expect(step).toContain("AGENTD_MODEL in /srv/agent/settings.env");
+    expect(step).toContain("systemctl restart agentd");
+  });
+
   it("has one title for two kinds of problems", async () => {
     const codes = ["inbox_not_read", "model_not_callable"];
     machineApp({

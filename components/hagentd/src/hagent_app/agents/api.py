@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import copy
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from aiohttp import web
@@ -32,7 +32,6 @@ from hagent_app.harness.descriptor import (
     HarnessDescriptor,
 )
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.providers.allowed_models import new_agent_model
 
 _STATUS = {
     "agent_not_found": 404,
@@ -149,11 +148,9 @@ class AgentsApi:
         self,
         service: Callable[[], AgentService],
         default_budget: Callable[[str], float | None] | None = None,
-        allowed_models: Callable[[str], Sequence[str]] | None = None,
     ) -> None:
         self._service = service
         self._default_budget = default_budget
-        self._allowed_models = allowed_models
         # "Check again" of a harness (TASK-210.10). The component sets the
         # configuration at start. The app binds ``harness_runs``: whether a
         # runtime of a kind is bound to the router.
@@ -235,7 +232,7 @@ class AgentsApi:
         """The definition data of a new agent of ``kind`` (no kind: the
         default harness): the defaults and the default agent budget of the
         settings of its harness."""
-        data = self._defaults(kind)
+        data = default_definition_data(kind)
         if hosts := DESCRIPTORS.get(data["kind"]).new_agent_egress:
             data["machine"]["egress"] = list(hosts)
         if self._default_budget is not None:
@@ -243,25 +240,15 @@ class AgentsApi:
                 data["budget"]["daily_usd"] = self._default_budget(data["kind"])
         return data
 
-    def _defaults(self, kind: str | None = None) -> dict[str, Any]:
-        """The built-in defaults, with a chat model that the list of allowed
-        models of the harness allows."""
-        data = default_definition_data(kind)
-        if self._allowed_models is not None:
-            chat = data["models"]["chat"]
-            chat["provider"], chat["model"] = new_agent_model(
-                self._allowed_models(data["kind"]), chat["provider"], chat["model"]
-            )
-        return data
-
-    def _reset_defaults(self) -> dict[str, Any]:
+    @staticmethod
+    def _reset_defaults() -> dict[str, Any]:
         """The new-agent defaults for a reset.
 
         ``budget.daily_usd`` stays ``None``, so that the agent follows the
         default agent budget of the settings, also after a later change of
         that setting.
         """
-        return self._defaults()
+        return default_definition_data()
 
     async def defaults(self, request: web.Request) -> web.Response:
         """GET /api/agents/defaults?kind=K: a definition with every default

@@ -14,13 +14,17 @@ from typing import Any, cast
 
 import httpx2
 import pytest
-from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.providers.errors import provider_refused
+from hagent_app.machine.problems import EffortChecks
+from hagent_app.providers.catalogue import ModelCatalogue
+from hagent_app.providers.effort_cap import has_effort
+from hagent_app.providers.errors import PriceUnknownError, provider_refused
+from hagent_app.providers.openrouter_prices import ListFacts
 from hagent_app.providers.prices import TokenUsage, to_pusd
 from hagent_app.providers.relay import UpstreamError
 from hagent_app.providers.service import ProvidersComponent
 from helpers.fake_providers import OPENAI_KEY, provider_options, sse_from_json
 from helpers.other_kind import other_kind
+from test_allowed_models import _Settings
 from test_machine_chat import Env as ChatEnv
 
 # These names are fixtures.
@@ -37,6 +41,7 @@ from test_machine_models import (  # noqa: F401
 from test_machine_traces import env  # noqa: F401
 
 MODEL = "openai/gpt-5.2"
+OTHER = "openai/gpt-5-mini"
 PATH = "/llm/openai/v1/responses"
 USAGE = {
     "input_tokens": 1000,
@@ -228,7 +233,10 @@ async def calls(chat_env: ChatEnv) -> Any:
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(upstream.handle))
     providers = ProvidersComponent(http_client=client)
     config = chat_env.ctx.config
-    options = {**config.options, "providers": provider_options()}
+    options = {
+        **config.options,
+        "providers": provider_options(anthropic_api_key=KEYS[2]),
+    }
     ctx = replace(chat_env.ctx, config=replace(config, options=options))
     await providers.start(ctx)
     chat_env.machine._providers = providers
@@ -247,20 +255,326 @@ async def _problems(env: ChatEnv, agent_id: str) -> dict[str, Any]:
 type Calls = tuple[ChatEnv, Upstream, ProvidersComponent]
 
 
-def _with_chat(definition: AgentDefinition, model: str) -> AgentDefinition:
-    chat = definition.models.chat.model_copy(update={"model": model})
-    models = definition.models.model_copy(update={"chat": chat})
-    return definition.model_copy(update={"models": models})
+async def test_a_removed_permission_does_not_switch_the_saved_model(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, upstream, providers = calls
+    monkeypatch.setattr(providers, "_settings", _Settings((OTHER,)))
+    agent = await env.machine_agent()
+
+    def save(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute(
+                "INSERT INTO machine_legacy_models VALUES (?, ?, 'medium')",
+                (agent.id, MODEL),
+            )
+
+    await env.ctx.db.run(save)
+    status, facts = await env.call(agent.id, "GET", "/self")
+    assert status == 200
+    assert facts["models"] == []
+    assert facts["chat_model"]["key"] == MODEL
+    assert facts["chat_model"]["reasoning_effort"] == "medium"
+    assert facts["chat_model"]["problem"] == facts["model_problem"]
+    assert MODEL in facts["model_problem"]
+    assert [row["key"] for row in facts["allowed_models"]] == [OTHER]
+    assert await _model_call(env, agent.id, MODEL) == 403
+    assert not upstream.seen
+
+
+async def test_a_copy_keeps_the_saved_model_and_effort(calls: Calls) -> None:
+    """Review S2: a copy starts from the image of its source, which can read them."""
+    env, _, _ = calls
+    agent = await env.machine_agent()
+    await _save_choice(env, agent.id, OPUS)
+    copy = await env.h.agents.copy(agent.id, "Copy")
+    facts = await env.machine.model_facts(copy, spent=False)
+    assert facts["chat_model"]["key"] == OPUS
+    assert facts["chat_model"]["reasoning_effort"] == "low"
+
+
+async def test_permissions_show_the_same_models_as_the_channel(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, upstream, providers = calls
+    agent = await env.machine_agent(machine__effort_caps={MODEL: "low"})
+    relay = env.machine._model_relay()
+    assert relay is not None
+    ember = "openrouter/meta/muse-ember-1.1"
+    luna = "openai/gpt-6-luna"
+    allowed = [ember, luna, "openai/gpt-5.2*", MODEL]
+    monkeypatch.setattr(relay, "_allowed", lambda _kind: allowed)
+    status, facts = await env.call(agent.id, "GET", "/self")
+    assert status == 200
+    response = await env.api.get(f"/api/agents/{agent.id}/machine/models")
+    assert response.status == 200
+    rows = facts["allowed_models"]
+    assert await response.json() == {"allowed_models": rows, "model_problem": None}
+    keys = [row["key"] for row in rows]
+    assert keys[:3] == [ember, luna, MODEL]
+    assert len(keys) == len(set(keys))
+    assert facts["chat_model"]["key"] == ember
+    assert rows[2] == {
+        "key": MODEL,
+        "effort_cap": "low",
+        "problem": None,
+        "problem_code": None,
+        "callable": True,
+    }
+    allowed.append("openai/*")
+    assert relay.allowed_keys("machine")[0] == OTHER
+    assert relay.allowed_keys("machine", MODEL)[0] == MODEL
+    assert "anthropic/unlisted" not in relay.allowed_keys(
+        "machine", "anthropic/unlisted"
+    )
+
+    def no_price(*_args: Any) -> None:
+        raise PriceUnknownError
+
+    monkeypatch.setattr(providers.meter, "estimate", no_price)
+    allowed[:] = [MODEL]
+    _, facts = await env.call(agent.id, "GET", "/self")
+    assert facts["chat_model"]["problem"] is None
+    (row,) = facts["allowed_models"]
+    assert not row["callable"]
+    assert "no price" in row["problem"]
+    assert not upstream.seen
+
+
+CHAT = "/llm/openai/v1/chat/completions"
+MESSAGES = "/llm/anthropic/v1/messages"
+OPUS = "anthropic/claude-opus-5-5"
+OPUS_45 = "anthropic/claude-opus-4-5"
+HAIKU_45 = "anthropic/claude-haiku-4-5"
+ROUTED = "openrouter/openai/gpt-5.2"
+LOW = {"output_config": {"effort": "low"}}
+
+
+async def _capped(
+    calls: Calls, path: str, key: str, fields: dict[str, Any], cap: str = "low"
+) -> tuple[int, Any]:
+    """The answer to one call of a model with the cap ``cap``."""
+    env, upstream, _ = calls
+    agent = await env.machine_agent(machine__effort_caps={key: cap})
+    upstream.reply = _works
+    body = {"model": key, "max_tokens": 4096, "messages": [], **fields}
+    if path == PATH:
+        del body["max_tokens"], body["messages"]
+    return await env.call(agent.id, "POST", path, body)
+
+
+def _thinks(budget: Any) -> dict[str, Any]:
+    return {"thinking": {"type": "enabled", "budget_tokens": budget}}
+
+
+@pytest.mark.parametrize(
+    ("path", "key", "fields"),
+    [
+        (CHAT, MODEL, {"reasoning_effort": "low", "verbosity": "high"}),
+        (PATH, MODEL, {"reasoning": {"effort": "none", "summary": "auto"}}),
+        (CHAT, ROUTED, {"reasoning": {"max_tokens": 2048}}),
+        (CHAT, ROUTED, {"reasoning": {"effort": "low", "enabled": True}}),
+        (CHAT, ROUTED, {"reasoning_effort": "low"}),
+        (PATH, ROUTED, {"reasoning": {"enabled": False}}),
+        (MESSAGES, OPUS, LOW),
+        (MESSAGES, OPUS, {**LOW, "thinking": {"type": "adaptive"}}),
+        (MESSAGES, OPUS_45, {**LOW, **_thinks(2048)}),
+        # The arguments of a tool call and a schema are data of the agent.
+        (
+            MESSAGES,
+            OPUS,
+            {
+                **LOW,
+                "tools": [{"name": "t", "input_schema": {"effort": "max"}}],
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": [{"type": "tool_use", "input": {"effort": "max"}}],
+                    }
+                ],
+            },
+        ),
+        # These models have no effort (review S6).
+        (MESSAGES, HAIKU_45, {}),
+        (MESSAGES, HAIKU_45, _thinks(2048)),
+        (PATH, "openai/gpt-4o-mini", {}),
+        (CHAT, "openrouter/openai/gpt-4o-mini", {}),
+    ],
+)
+async def test_effort_at_the_cap_reaches_the_provider(
+    calls: Calls, path: str, key: str, fields: dict[str, Any]
+) -> None:
+    status, reply = await _capped(calls, path, key, fields)
+    assert status == 200, reply
+    assert len(calls[1].seen) == 1
+
+
+_UPDATE = {"type": "configuration_update", "reasoning": {"effort": "max"}}
+_EFFORT_MESSAGE = {"role": "system", "content": [], "output_config": {"effort": "max"}}
+
+
+@pytest.mark.parametrize(
+    ("path", "key", "fields"),
+    [
+        (CHAT, MODEL, {"reasoning_effort": "high"}),
+        (PATH, MODEL, {"reasoning": {"effort": "medium"}}),
+        (PATH, MODEL, {"reasoning": {"effort": "unknown"}}),
+        (PATH, MODEL, {"reasoning": {"effort": None}}),
+        (PATH, MODEL, {}),
+        # More work at the same effort, or an effort inside the conversation.
+        (PATH, MODEL, {"reasoning": {"effort": "low", "mode": "pro"}}),
+        (PATH, MODEL, {"reasoning": {"effort": "low", "experimental": {}}}),
+        (PATH, MODEL, {"reasoning": {"effort": "low"}, "input": [_UPDATE]}),
+        (PATH, MODEL, {"reasoning": {"effort": "low"}, "previous_response_id": "r"}),
+        (
+            PATH,
+            MODEL,
+            {
+                "reasoning": {"effort": "low"},
+                "tools": [{"type": "image_generation", "complexity": "high"}],
+            },
+        ),
+        (CHAT, ROUTED, {"reasoning": {"max_tokens": 2049}}),
+        (CHAT, ROUTED, {"reasoning": {"effort": "high", "enabled": True}}),
+        (CHAT, ROUTED, {"reasoning": {"enabled": True}}),
+        (
+            CHAT,
+            ROUTED,
+            {
+                "reasoning_effort": "low",
+                "messages": [{"role": "system", "configuration_update": _UPDATE}],
+            },
+        ),
+        # Review S4: a field of another API.
+        (PATH, ROUTED, {"reasoning_effort": "low"}),
+        (CHAT, MODEL, {"reasoning": {"effort": "low"}}),
+        (PATH, MODEL, {"reasoning": {"effort": "low"}, "reasoning_effort": "low"}),
+        (CHAT, ROUTED, {"reasoning": {"effort": "low"}, "verbosity": "max"}),
+        (
+            PATH,
+            ROUTED,
+            {"reasoning": {"effort": "low"}, "text": {"verbosity": "max"}},
+        ),
+        # Review M4: the default of the model, a budget only, and a message.
+        (MESSAGES, OPUS, {}),
+        (MESSAGES, OPUS, {"thinking": {"type": "disabled"}}),
+        (MESSAGES, OPUS, {"thinking": {"type": "adaptive"}}),
+        (MESSAGES, OPUS, {"output_config": {"effort": "max"}}),
+        (MESSAGES, OPUS, {"output_config": "effort"}),
+        (MESSAGES, OPUS, {**LOW, "messages": [_EFFORT_MESSAGE]}),
+        (MESSAGES, OPUS, {**LOW, "thread": {"type": "create"}}),
+        (MESSAGES, OPUS, {**LOW, "thinking": {"type": "new"}}),
+        (MESSAGES, OPUS_45, _thinks(1024)),
+        (MESSAGES, OPUS_45, {**LOW, **_thinks(2049)}),
+        (MESSAGES, HAIKU_45, _thinks(2049)),
+        (MESSAGES, HAIKU_45, _thinks(True)),
+        (MESSAGES, HAIKU_45, {"thinking": {"type": "adaptive"}}),
+        # A field that a provider adds later.
+        (MESSAGES, OPUS, {**LOW, "future": 1}),
+    ],
+)
+async def test_effort_cap_stops_the_call_before_the_provider(
+    calls: Calls, path: str, key: str, fields: dict[str, Any]
+) -> None:
+    status, error = await _capped(calls, path, key, fields)
+    assert status == 403
+    assert "at or below low" in error["error"]["message"]
+    assert not calls[1].seen
+
+
+@pytest.mark.parametrize(
+    ("path", "key", "effort", "status"),
+    [
+        (PATH, MODEL, "low", 200),
+        (PATH, MODEL, "medium", 403),
+        (PATH, "openai/gpt-5-mini", "minimal", 200),
+        (PATH, "openai/gpt-5-mini", "low", 403),
+        (PATH, "openrouter/openai/gpt-5-mini", "low", 403),
+        (PATH, "openrouter/anthropic/claude-opus-5.5", "low", 200),
+        (MESSAGES, OPUS, "low", 200),
+        (MESSAGES, OPUS, "medium", 403),
+    ],
+)
+async def test_the_cap_minimal_is_low_for_a_model_without_minimal(
+    calls: Calls, path: str, key: str, effort: str, status: int
+) -> None:
+    """Review S6."""
+    _, _, providers = calls
+    facts = ListFacts(context_length=1000, reasoning=True, first_seen=None)
+    providers.catalogue.set_openrouter({"anthropic/claude-opus-5.5": facts})
+    field = "output_config" if path == MESSAGES else "reasoning"
+    fields = {field: {"effort": effort}}
+    assert (await _capped(calls, path, key, fields, "minimal"))[0] == status
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "found"),
+    [
+        *[
+            ("anthropic", m, False)
+            for m in (
+                "claude-3-5-haiku-latest",
+                "claude-opus-4-1",
+                "claude-sonnet-4-20250514",
+                "claude-sonnet-4-5-20250929",
+                "claude-haiku-4-5",
+            )
+        ],
+        *[
+            ("anthropic", m, True)
+            for m in (
+                "claude-opus-4-5-20251101",
+                "claude-sonnet-4-6",
+                "claude-haiku-5-5",
+                "claude-sonnet-9",
+            )
+        ],
+        ("openai", "gpt-4.1-mini", False),
+        ("openai", "gpt-4o-2024-05-13", False),
+        # The profiles of Pydantic AI say "no reasoning" for these.
+        ("openai", "gpt-6-cyber", True),
+        ("openai", "gpt-oss-120b", True),
+        ("openai", "gpt-9", True),
+        ("openrouter", "vendor/plain", False),
+        ("openrouter", "vendor/thinks", True),
+        ("openrouter", "vendor/unknown", True),
+        ("openrouter", "openrouter/auto", True),
+    ],
+)
+def test_only_a_known_old_model_has_no_effort(
+    provider: str, model: str, found: bool
+) -> None:
+    catalogue = ModelCatalogue()
+    plain = ListFacts(context_length=1000, reasoning=False, first_seen=None)
+    catalogue.set_openrouter(
+        {
+            "vendor/plain": plain,
+            "vendor/thinks": replace(plain, reasoning=True),
+            "openrouter/auto": plain,
+        }
+    )
+    assert has_effort(catalogue, provider, model) is found
+
+
+async def test_effort_cap_changes_on_the_next_call(calls: Calls) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent(machine__effort_caps={MODEL: "medium"})
+    upstream.reply = _works
+    body = {"model": "gpt-5.2", "reasoning": {"effort": "medium"}, "input": "Hi"}
+    assert (await env.call(agent.id, "POST", PATH, body))[0] == 200
+    machine = agent.definition.machine.model_copy(
+        update={"effort_caps": {MODEL: "low"}}
+    )
+    await env.h.agents.update(
+        agent.id, agent.definition.model_copy(update={"machine": machine})
+    )
+    assert (await env.call(agent.id, "POST", PATH, body))[0] == 403
+    assert len(upstream.seen) == 1
 
 
 async def _model_call(env: ChatEnv, agent_id: str, model: str) -> int:
     body = {"model": model, "input": "Hi"}
     return (await env.call(agent_id, "POST", PATH, body))[0]
-
-
-def _key(agent: Agent) -> str:
-    chat = agent.definition.models.chat
-    return f"{chat.provider}/{chat.model}"
 
 
 def _works(_request: httpx2.Request) -> httpx2.Response:
@@ -295,8 +609,7 @@ async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
 ) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
-    chat = agent.definition.models.chat
-    key = f"{chat.provider}/{chat.model}"
+    key = OTHER
     nothing = {"problems": [], "waiting": 0, "last_read": None}
     assert await _problems(env, agent.id) == nothing
 
@@ -316,7 +629,7 @@ async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
     )
     assert datetime.fromisoformat(problem["since"]).tzinfo is not None
 
-    # Another model that works does not hide the problem of the chat model.
+    # While items wait, a helper model can work even when another fails.
     upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
     assert await _model_call(env, agent.id, "openai/gpt-5.2") == 200
     assert len((await _problems(env, agent.id))["problems"]) == 1
@@ -341,7 +654,7 @@ async def test_an_error_that_can_pass_is_no_problem(
     agent = await env.machine_agent()
     upstream.reply = _error(status, message)
     await _wait(env, agent.id)
-    assert await _model_call(env, agent.id, _key(agent)) == status
+    assert await _model_call(env, agent.id, OTHER) == status
     assert (await _problems(env, agent.id))["problems"] == []
 
 
@@ -355,12 +668,12 @@ async def test_an_account_with_no_credit_is_a_problem(
     agent = await env.machine_agent()
     error = {"message": "Buy more credit", "type": code, "code": code}
     upstream.reply = lambda _r: _json(status, {"error": error})
-    assert await _model_call(env, agent.id, _key(agent)) == status
+    assert await _model_call(env, agent.id, OTHER) == status
     (problem,) = (await _problems(env, agent.id))["problems"]
-    provider = agent.definition.models.chat.provider
+    provider = "openai"
     assert problem["message"] == (
         f"The account of the app at {provider} has no credit or no quota for"
-        f" {_key(agent)} (HTTP {status}). This is not a budget of hagent:"
+        f" {OTHER} (HTTP {status}). This is not a budget of hagent:"
         " Buy more credit"
     )
 
@@ -372,7 +685,7 @@ async def test_a_spent_budget_of_hagent_has_its_own_text(calls: Calls) -> None:
     agent = await env.machine_agent()
     upstream.reply = _works
     providers.meter.set_agent_budgets({agent.id: 0.0000001})
-    body = {"model": _key(agent), "input": "Hi"}
+    body = {"model": OTHER, "input": "Hi"}
     status, reply = await env.call(agent.id, "POST", PATH, body)
     assert status == 402
     # A part of the contract: agent programs compare the start of this text.
@@ -493,7 +806,7 @@ async def test_an_error_inside_a_stream_is_in_the_records(
     upstream.reply = lambda _r: httpx2.Response(
         200, content=text.encode(), headers=headers
     )
-    body = {"model": _key(agent), "input": "Hi", "messages": [], "stream": True}
+    body = {"model": OTHER, "input": "Hi", "messages": [], "stream": True}
     assert (await env.call(agent.id, "POST", path, body))[0] == 200
     rows = await env.ctx.db.run(
         lambda c: c.execute("SELECT * FROM provider_calls").fetchall()
@@ -538,7 +851,7 @@ async def test_with_waiting_items_only_a_new_refusal_is_a_problem(
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(400, "No")
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     await _age(env, 31)
     # No new call comes, so the app still shows the last one with its time.
     assert len((await _problems(env, agent.id))["problems"]) == 1
@@ -548,17 +861,16 @@ async def test_with_waiting_items_only_a_new_refusal_is_a_problem(
     assert len((await _problems(env, agent.id))["problems"]) == 1
 
 
-async def test_a_program_with_a_bad_call_is_a_problem_only_for_waiting_items(
+async def test_a_refusal_of_any_model_is_visible(
     calls: Calls,
 ) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _works
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     upstream.reply = _error(400, "A bad parameter")
     await _model_call(env, agent.id, MODEL)
-    assert (await _problems(env, agent.id))["problems"] == []
-    # It can also be the own model of the agent (``HAGENT_AGENT_MODEL``).
+    assert len((await _problems(env, agent.id))["problems"]) == 1
     await _wait(env, agent.id)
     assert len((await _problems(env, agent.id))["problems"]) == 1
 
@@ -569,21 +881,119 @@ async def test_an_old_refusal_ends_when_the_agent_uses_another_model(
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(400, "Old")
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     upstream.reply = _works
     await _model_call(env, agent.id, MODEL)
     assert (await _problems(env, agent.id))["problems"] == []
-    # And after a change to the other model and back.
-    await env.h.agents.update(agent.id, _with_chat(agent.definition, "gpt-5.2"))
+    # A later edit cannot revive the refusal.
+    await env.h.agents.update(
+        agent.id, agent.definition.model_copy(update={"operator_instructions": "New"})
+    )
     await env.h.agents.update(agent.id, agent.definition)
     assert (await _problems(env, agent.id))["problems"] == []
+
+
+async def _save_choice(env: ChatEnv, agent_id: str, key: str) -> None:
+    def run(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute(
+                "INSERT INTO machine_legacy_models VALUES (?, ?, 'low')",
+                (agent_id, key),
+            )
+
+    await env.ctx.db.run(run)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+async def test_a_blocked_first_choice_is_a_problem_next_to_a_callable_model(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, saved: bool
+) -> None:
+    """Review M1: the agent never skips its blocked choice, so it stops."""
+    env, _, _ = calls
+    relay = env.machine._model_relay()
+    assert relay is not None
+    keyed = relay._key
+    monkeypatch.setattr(relay, "_key", lambda p: None if p == "anthropic" else keyed(p))
+    agent = await env.machine_agent()
+    if saved:
+        await _save_choice(env, agent.id, OPUS)
+    else:
+        allowed = (OPUS, MODEL)
+        monkeypatch.setattr(relay, "_allowed", lambda _kind: allowed)
+    assert relay.call_problem(MODEL, agent.id) is None
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    assert problem["code"] == "model_not_callable"
+    assert "the provider anthropic is not set up" in problem["message"]
+    assert "with its own setting can still work" in problem["message"]
+    monkeypatch.setattr(relay, "_key", keyed)
+    assert (await _problems(env, agent.id))["problems"] == []
+
+
+async def test_a_refusal_by_the_effort_cap_is_a_problem(calls: Calls) -> None:
+    """Review M1: the meter has no record of such a call."""
+    env, upstream, _ = calls
+    upstream.reply = _works
+    agent = await env.machine_agent(machine__effort_caps={MODEL: "low"})
+    body: dict[str, Any] = {"model": MODEL, "input": "Hi"}
+    assert (await env.call(agent.id, "POST", PATH, body))[0] == 403
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    assert problem["code"] == "model_call_refused"
+    assert f"{MODEL} needs explicit effort at or below low" in problem["message"]
+    assert problem["since"]
+
+    # With no waiting item, only the last call counts. With one, each model counts.
+    assert await _model_call(env, agent.id, OTHER) == 200
+    assert (await _problems(env, agent.id))["problems"] == []
+    await _wait(env, agent.id)
+    assert len((await _problems(env, agent.id))["problems"]) == 1
+
+    body["reasoning"] = {"effort": "low"}
+    assert (await env.call(agent.id, "POST", PATH, body))[0] == 200
+    assert (await _problems(env, agent.id))["problems"] == []
+
+
+async def test_a_refusal_by_the_effort_cap_ends_with_a_change(calls: Calls) -> None:
+    env, _, _ = calls
+    agent = await env.machine_agent(machine__effort_caps={MODEL: "low"})
+    assert await _model_call(env, agent.id, MODEL) == 403
+    assert len((await _problems(env, agent.id))["problems"]) == 1
+    machine = agent.definition.machine.model_copy(update={"effort_caps": {}})
+    await env.h.agents.update(
+        agent.id, agent.definition.model_copy(update={"machine": machine})
+    )
+    assert (await _problems(env, agent.id))["problems"] == []
+
+
+def test_an_old_refusal_by_the_effort_cap_does_not_count() -> None:
+    checks, now = EffortChecks(), datetime.now(UTC)
+    changed = (now - timedelta(days=30)).isoformat()
+    checks.add("a", MODEL, "x", now - timedelta(minutes=31))
+
+    def found(*, waiting: bool, days: int = 0) -> bool:
+        at, caps = now + timedelta(days=days), {MODEL: "low"}
+        problem = checks.problem("a", caps, changed, None, at, waiting=waiting)
+        return problem is not None
+
+    assert not found(waiting=True)
+    assert found(waiting=False)
+    assert not found(waiting=False, days=7)
+
+
+async def test_a_spent_budget_has_its_own_code_in_the_rows(calls: Calls) -> None:
+    """Review M3: the agent must tell it from a blocked model."""
+    env, _, _ = calls
+    agent = await env.machine_agent()
+    free = (await env.machine.model_facts(agent, spent=False))["allowed_models"][0]
+    spent = (await env.machine.model_facts(agent, spent=True))["allowed_models"][0]
+    assert (free["callable"], free["problem_code"]) == (True, None)
+    assert (spent["callable"], spent["problem_code"]) == (False, "budget_spent")
 
 
 async def test_a_switched_off_agent_has_no_refused_call(calls: Calls) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(400, "No")
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     await env.h.agents.set_enabled(agent.id, False)
     assert (await _problems(env, agent.id))["problems"] == []
 
@@ -607,7 +1017,7 @@ async def _cause_of(calls: Calls, body: bytes) -> str:
     agent = await env.machine_agent()
     headers = {"content-type": "application/json"}
     upstream.reply = lambda _r: httpx2.Response(400, content=body, headers=headers)
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     (problem,) = (await _problems(env, agent.id))["problems"]
     return str(problem["message"]).partition("(HTTP 400): ")[2]
 
@@ -647,52 +1057,53 @@ async def test_a_refused_key_never_shows_the_key(calls: Calls) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(401, f"Incorrect API key: sk-...{OPENAI_KEY[-4:]}")
-    chat = agent.definition.models.chat
-    body = {"model": f"{chat.provider}/{chat.model}", "input": "Hi"}
+    body = {"model": OTHER, "input": "Hi"}
     status, reply = await env.call(agent.id, "POST", PATH, body)
     assert status == 502
     # A part of the contract: agent programs compare the start of this text.
     assert reply["error"]["message"].startswith("the provider refused the key ")
     (problem,) = (await _problems(env, agent.id))["problems"]
     assert problem["message"] == (
-        f"The provider refused the key or the access for {_key(agent)} (HTTP 401)"
+        f"The provider refused the key or the access for {OTHER} (HTTP 401)"
     )
     assert OPENAI_KEY[-4:] not in json.dumps(problem)
 
 
-async def test_a_new_chat_model_ends_the_problem_of_the_old_one(calls: Calls) -> None:
+async def test_a_definition_change_clears_an_old_refusal(calls: Calls) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(404, "No such model")
-    chat = agent.definition.models.chat
-    await _model_call(env, agent.id, f"{chat.provider}/{chat.model}")
+    await _model_call(env, agent.id, OTHER)
     assert len((await _problems(env, agent.id))["problems"]) == 1
-    await env.h.agents.update(agent.id, _with_chat(agent.definition, "gpt-5.2"))
+    await env.h.agents.update(
+        agent.id, agent.definition.model_copy(update={"operator_instructions": "New"})
+    )
     assert (await _problems(env, agent.id))["problems"] == []
-    # The agent has its own model (``HAGENT_AGENT_MODEL``): it calls it again.
+    # A new refusal of the same model still counts.
     await _wait(env, agent.id)
-    await _model_call(env, agent.id, f"{chat.provider}/{chat.model}")
+    await _model_call(env, agent.id, OTHER)
     assert len((await _problems(env, agent.id))["problems"]) == 1
 
 
-async def test_a_spent_budget_and_a_model_with_no_price_are_problems(
+async def test_a_spent_budget_blocks_all_models(
     calls: Calls,
 ) -> None:
     env, upstream, providers = calls
     agent = await env.machine_agent()
     upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
     providers.meter.set_agent_budgets({agent.id: 0.0000001})
-    chat = agent.definition.models.chat
-    assert await _model_call(env, agent.id, f"{chat.provider}/{chat.model}") == 402
+    assert await _model_call(env, agent.id, OTHER) == 402
     (problem,) = (await _problems(env, agent.id))["problems"]
     assert problem["code"] == "budget_spent"
     assert problem["message"].startswith("The daily budget of this agent is spent")
     until = datetime.fromisoformat(problem["until"])
     assert until - datetime.now(until.tzinfo) <= timedelta(days=1, hours=1)
 
-    changed = replace(agent, definition=_with_chat(agent.definition, "no-such"))
-    found = await env.machine.problems(changed, waiting=False)
-    assert found[0].code == "model_not_callable"
+    status, facts = await env.call(agent.id, "GET", "/self")
+    assert status == 200
+    assert all(not row["callable"] for row in facts["allowed_models"])
+    assert "budget" in facts["allowed_models"][0]["problem"]
+    assert facts["chat_model"]["problem"] is None
 
 
 async def test_a_refused_openrouter_model_is_found_behind_a_model_that_works(
@@ -701,12 +1112,6 @@ async def test_a_refused_openrouter_model_is_found_behind_a_model_that_works(
     """The model ID of OpenRouter has a slash of its own."""
     env, upstream, _ = calls
     agent = await env.machine_agent()
-    chat = agent.definition.models.chat.model_copy(
-        update={"provider": "openrouter", "model": "openai/gpt-4o-mini"}
-    )
-    models = agent.definition.models.model_copy(update={"chat": chat})
-    changed = agent.definition.model_copy(update={"models": models})
-    await env.h.agents.update(agent.id, changed)
     path = "/llm/openai/v1/chat/completions"
     body = {"model": "openrouter/openai/gpt-4o-mini", "messages": []}
     upstream.reply = _error(404, "No endpoints found")
