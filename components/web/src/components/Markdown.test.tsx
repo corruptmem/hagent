@@ -165,6 +165,22 @@ describe("cutText and cutMarkdown", () => {
 });
 
 describe("Markdown hardening", () => {
+  it.each([
+    ["heading", "#", "<h3>x</h3>"],
+    ["list item", "-", "<li><span>x</span></li>"],
+  ])(
+    "renders a %s with a Unicode line separator quickly",
+    (_, marker, html) => {
+      const text = `${marker} ${" ".repeat(65_000)}\u2028x`;
+      const start = cpuMs();
+      const markup = renderToStaticMarkup(<Markdown text={text} />);
+      const elapsed = cpuMs() - start;
+
+      expect(elapsed).toBeLessThan(1000);
+      expect(markup).toContain(html);
+    },
+  );
+
   it("shows a 1,000-column table as readable source in under one second", () => {
     const header = ["First", ...Array<string>(998).fill(""), "Last"].join("|");
     const separator = Array<string>(1000).fill("-").join("|");

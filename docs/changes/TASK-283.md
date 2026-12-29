@@ -1,1 +1,2 @@
 - Show oversized Markdown tables as readable text so they no longer freeze the chat.
+- Keep chat responsive when Markdown headings and list items contain Unicode line separators.

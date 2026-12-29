@@ -204,10 +204,11 @@ const MAX_TABLE_CELLS = 4096;
 /** The longest inline token (emphasis, code span, link label). */
 const MAX_TOKEN = 500;
 
-// Each pattern is linear: no two parts can match the same characters.
-const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
 const QUOTE = /^ {0,3}>[ \t]?/;
-const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+// splitLines splits at CR and LF. Match other line separators in the
+// content so that long runs of spaces do not make the patterns backtrack.
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/s;
+const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/s;
 
 /** The text of a heading without its closing "#" marks. */
 function headingText(raw: string): string {
