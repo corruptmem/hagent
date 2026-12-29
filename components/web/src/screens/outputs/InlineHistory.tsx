@@ -13,7 +13,7 @@ import { EmptyState, Loading, StatusChip } from "../../components/ui";
 import { callResult, TIMELINE_CHANGES, validTime } from "./changedFormat";
 import { InvocationLink } from "../inspect/common";
 import { when } from "../inspect/format";
-import { isNumeric, valueText } from "./format";
+import { byUnit, isNumeric, valueText } from "./format";
 import { ValueChart } from "./ValueChart";
 
 /**
@@ -21,7 +21,8 @@ import { ValueChart } from "./ValueChart";
  * directly below the row.
  *
  * - A managed output with a numeric value: the chart only. Each point
- *   links to the invocation that wrote it.
+ *   links to the invocation that wrote it. Values of another unit have
+ *   their own chart (TASK-282).
  * - Another managed output: a short timeline of its last 10 changes in
  *   its newest 100 writes. When these writes only confirm the value, a
  *   note says so.
@@ -76,23 +77,27 @@ export function InlineOutputHistory({
       ) : writes.length === 0 ? (
         <EmptyState>No writes yet.</EmptyState>
       ) : numeric ? (
-        <ValueChart
-          writes={writes}
-          unit={typeof output.spec.unit === "string" ? output.spec.unit : null}
-          onOpen={(invocationId) => {
-            void navigate({
-              to: "/agents/$agentId/invocations/$invocationId",
-              params: { agentId, invocationId },
-            });
-          }}
-        />
+        byUnit(writes).map(({ unit, parts }, _, all) => (
+          <ValueChart
+            key={unit === undefined ? "not recorded" : `unit ${unit ?? ""}`}
+            parts={parts}
+            unit={unit}
+            caption={all.length > 1 || unit !== null}
+            onOpen={(invocationId) => {
+              void navigate({
+                to: "/agents/$agentId/invocations/$invocationId",
+                params: { agentId, invocationId },
+              });
+            }}
+          />
+        ))
       ) : changes.length === 0 ? (
         <EmptyState>
           No change in the last {String(writes.length)} writes. The agent
           confirmed the value
           {output.platform === "device_tracker"
             ? null
-            : ` ${nameText(valueText(writes[0]?.value ?? null, output), 80)}`}
+            : ` ${nameText(valueText(writes[0]?.value ?? null, output, writes[0]?.unit ?? null), 80)}`}
           .
         </EmptyState>
       ) : (
@@ -103,7 +108,7 @@ export function InlineOutputHistory({
                 <Time at={w.written_at} invocationId={w.invocation_id} />
               </span>
               <span className="inline-timeline-value">
-                {nameText(valueText(w.value, output), 80)}
+                {nameText(valueText(w.value, output, w.unit ?? null), 80)}
               </span>
               {w.shadow ? <StatusChip tone="info">shadow</StatusChip> : null}
             </li>

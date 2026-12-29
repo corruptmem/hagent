@@ -43,6 +43,23 @@ export function outputHistoryOf(key: string): OutputWrite[] {
       outputWrite(key, 2, 190, 1),
       outputWrite(key, 1, 600, 3),
     ];
+  // The agent changed the unit twice (TASK-282), and the oldest writes are
+  // from before the app recorded the unit.
+  if (key === "sun_elevation")
+    return [
+      ...[14.2, 11.8, 7.5].map((value, i) =>
+        outputWrite(key, 11 - i, 10 + i * 60, value, { unit: "°" }),
+      ),
+      outputWrite(key, 8, 170, null, { unit: "°", invocation_id: null }),
+      ...[0.08, 0.05].map((value, i) =>
+        outputWrite(key, 7 - i, 200 + i * 60, value, { unit: "rad" }),
+      ),
+      outputWrite(key, 5, 300, null, { unit: "rad", invocation_id: null }),
+      outputWrite(key, 4, 330, 2.1, { unit: "°" }),
+      outputWrite(key, 3, 390, 1.4, { unit: "°" }),
+      outputWrite(key, 2, 700, 12.5),
+      outputWrite(key, 1, 760, 16),
+    ];
   if (key === "doorbell")
     return [12, 15, 900].map((minutes, i) =>
       outputWrite(key, 3 - i, minutes, "ring"),
