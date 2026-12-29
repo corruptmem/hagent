@@ -14,6 +14,7 @@ import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.machine import grants
 from hagent_app.machine.grants import Access, HAView, RequestError
+from hagent_app.machine.request_kinds import parse_request
 from hagent_app.tools.scope import NOTHING, agent_scope, service_permitted
 from helpers.agents import definition
 from helpers.home import DEV_THERMO, ENTITIES, snapshot
@@ -79,7 +80,7 @@ def _code(call: Any, *args: Any) -> str:
 )
 def test_a_wrong_access_is_refused(ha: Any, code: str) -> None:
     body = {"kind": "ha_scope", "reason": "I need it.", "ha": ha}
-    assert _code(grants.parse_request, body) == code
+    assert _code(parse_request, body) == code
 
 
 @pytest.mark.parametrize(
@@ -93,7 +94,7 @@ def test_a_wrong_access_is_refused(ha: Any, code: str) -> None:
     ],
 )
 def test_a_wrong_body_is_refused(body: Any, code: str) -> None:
-    assert _code(grants.parse_request, body) == code
+    assert _code(parse_request, body) == code
 
 
 # ------------------------------------------------------------------ held parts
@@ -1027,14 +1028,10 @@ def test_an_old_body_and_a_new_body_give_the_same_access() -> None:
         "services": {"any": False, "allow": ["light.turn_on"]},
     }
     body = {"kind": "ha_scope", "reason": "x"}
-    assert grants.parse_request(body | {"ha": old}) == grants.parse_request(
-        body | {"ha": new}
-    )
+    assert parse_request(body | {"ha": old}) == parse_request(body | {"ha": new})
     # An old body with a read level and a control part works too now.
     old_read = old | {"level": "read"}
-    assert grants.parse_request(body | {"ha": old_read})[1].control.entities == (
-        "light.hall",
-    )
+    assert parse_request(body | {"ha": old_read})[2].control.entities == ("light.hall",)
 
 
 def test_an_old_stored_request_never_asks_for_more_than_its_parts() -> None:

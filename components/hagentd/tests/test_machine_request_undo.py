@@ -378,7 +378,7 @@ async def test_an_undo_of_a_denial_sees_an_old_open_twin(env: Env) -> None:
     }
     await env.h.db.run(
         lambda c: c.execute(
-            "UPDATE machine_requests SET ha = ? WHERE id = ?",
+            "UPDATE machine_requests SET access = ? WHERE id = ?",
             (json.dumps(old), again["id"].removeprefix("req-")),
         ).connection.commit()
     )

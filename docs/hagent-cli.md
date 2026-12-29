@@ -630,7 +630,7 @@ hagent-cli file get file-0123456789abcdef0123456789abcdef --output /tmp/plot.png
 
 ## request
 
-Requests for more Home Assistant access.
+Requests for more access: HA, network hosts, radio.
 
 ### hagent-cli request list
 
@@ -692,6 +692,53 @@ A control target needs a service: name it, or use --any-service. The decision co
 
 ```sh
 hagent-cli request create --reason 'To plan the watering' --read weather.home --control switch.pump --service switch.turn_on
+```
+
+### hagent-cli request create-egress
+
+Ask the operator to let you reach network hosts.
+
+Route: `POST /requests`
+
+| Argument | Meaning |
+|---|---|
+| `--reason TEXT` | Why you need them. - reads stdin. Required. |
+| `--host HOST:PORT` | A host, for example api.example.com:443. *.example.com:443 is each name below example.com. Repeat the flag for more. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Body fields with another name: `host` sets `egress`.
+
+Errors: `bad_request`, `conflict`, `request_not_allowed`, `rate_limited`.
+
+Name each host that you need. The operator sees a warning for a wildcard. The decision comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that you can reach each host already.
+
+```sh
+hagent-cli request create-egress --reason 'To read the tide tables' --host api.example.com:443
+```
+
+### hagent-cli request create-radio
+
+Ask the operator for the Bluetooth radio data.
+
+Route: `POST /requests`
+
+| Argument | Meaning |
+|---|---|
+| `--reason TEXT` | Why you need it. - reads stdin. Required. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `conflict`, `request_not_allowed`, `rate_limited`.
+
+It opens the radio commands and the triggers on radio events. The decision comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that you have the permission already.
+
+```sh
+hagent-cli request create-radio --reason 'To see which tags are at home'
 ```
 
 ### hagent-cli request withdraw

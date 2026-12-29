@@ -16,6 +16,7 @@ from helpers.agents import old_agent
 from helpers.migrations import before
 
 VERSION = 20261210051033
+KINDS_VERSION = 20261229040241
 NOW = "2026-12-10T00:00:00+00:00"
 DEFINITION = {
     "kind": "machine",
@@ -34,7 +35,7 @@ def test_the_migration_adds_the_requests(tmp_path: Path) -> None:
     row = conn.execute("SELECT note, request_id FROM agent_versions").fetchone()
     assert tuple(row) == (None, None)
     insert = (
-        "INSERT INTO machine_requests (id, agent_id, kind, state, reason, ha,"
+        "INSERT INTO machine_requests (id, agent_id, kind, state, reason, access,"
         " message_id, created_at, expires_at, updated_at)"
         " VALUES (?, ?, ?, ?, 'x', '{}', 'm', ?, ?, ?)"
     )
@@ -42,5 +43,53 @@ def test_the_migration_adds_the_requests(tmp_path: Path) -> None:
     for kind, state in (("budget", "open"), ("ha_scope", "lost")):
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(insert, ("b", agent.id, kind, state, NOW, NOW, NOW))
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    conn.close()
+
+
+def test_the_new_kinds_keep_each_old_request(tmp_path: Path) -> None:
+    """TASK-260: the table is built again. Each row stays the same, and the
+    column ``ha`` is now ``access``."""
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, before(tmp_path, KINDS_VERSION))
+    agent = old_agent(conn, DEFINITION)
+    row = {
+        "id": "a",
+        "agent_id": agent.id,
+        "kind": "ha_scope",
+        "state": "revoked",
+        "reason": "x",
+        "ha": '{"read": {}}',
+        "message_id": "m",
+        "decision": '{"by": "operator"}',
+        "created_at": NOW,
+        "expires_at": NOW,
+        "updated_at": NOW,
+        "undos": '[{"by": "operator"}]',
+        "inbox": "sensors",
+    }
+    conn.execute(
+        f"INSERT INTO machine_requests (rowid, {', '.join(row)})"  # noqa: S608
+        f" VALUES (7, {', '.join('?' * len(row))})",
+        tuple(row.values()),
+    )
+    conn.commit()
+    assert KINDS_VERSION in migrate(conn, default_source())
+    found = dict(conn.execute("SELECT rowid AS n, * FROM machine_requests").fetchone())
+    assert found.pop("n") == 7
+    row["access"] = row.pop("ha")
+    assert found == row
+    for kind in ("egress", "radio"):
+        conn.execute(
+            "INSERT INTO machine_requests SELECT ?, agent_id, ?, 'open', reason,"
+            " '[]', message_id, NULL, created_at, expires_at, updated_at, '[]',"
+            " inbox FROM machine_requests WHERE id = 'a'",
+            (kind, kind),
+        )
+    names = {
+        r["name"]
+        for r in conn.execute("SELECT name FROM pragma_index_list('machine_requests')")
+    }
+    assert {"machine_requests_agent", "machine_requests_open"} <= names
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()

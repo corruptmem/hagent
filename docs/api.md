@@ -1519,9 +1519,15 @@ decision D3). The System health page shows them.
 
 ##### Harness requests
 
-A **harness request** is a request of a machine agent for more HA access
-(`design-machine.md` section 5.10, TASK-210.17). The agent makes it on
-its channel. Only the routes of this section decide it.
+A **harness request** is a request of a machine agent for a permission
+(`design-machine.md` section 5.10, TASK-210.17, TASK-260). The agent makes it
+on its channel. Only the routes of this section decide it. `kind` names the
+permission:
+
+- `ha_scope`: more HA access. The field `ha` holds what the agent asks for.
+- `egress`: hosts of the network that the machine can reach. The field
+  `egress` is a list of 1 to 20 hosts (`host:port` or `*.domain:port`).
+- `radio`: the radio data (`tools.radio`). The field `radio` is `true`.
 
 `GET api/agents/{id}/machine/requests?state=<open or all>`
 
@@ -1550,7 +1556,8 @@ of `state` is `open`.
   `expired`, `withdrawn` or `revoked`. An open request expires after 7
   days. `revoked` means that the operator undid a grant after the expiry.
 - `reason` is text of the agent. Show it as text, not as a fact.
-- `ha` holds what the agent asks for (TASK-248.2). `read` and `control`
+- `ha` is there only for `ha_scope`. It holds what the agent asks for
+  (TASK-248.2). `read` and `control`
   hold entities and domains. `services.allow` holds exact service names,
   and `services.any` asks for each service that is not indirect. A request
   has no level. A request from before TASK-248.2 had `level` and a list of
@@ -1589,13 +1596,20 @@ of `state` is `open`.
   the whole request now. `grant_problem` then gives `code` and `message`.
   The app runs the checks of a definition edit for it. So it also shows a
   problem of another field, for example a chat model that is not allowed.
+- For `egress` and `radio`, `entities` is empty and `grant` is
+  `{"base_version", "add", "changes"}`. `add` lists the hosts that an approval
+  adds to `machine.egress`, or it is `["radio"]`. `changes` starts with
+  `Network: <n> hosts` or `Radio: on ...`. A line `Wildcard <host>: ...` says
+  what each wildcard opens. A line `Local address <host>: ...` names each IP
+  address that is not on the internet.
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
   `user_id` and `user_name` name the person (see "The person of a record").
   `version` is the new definition version, or null.
-  `granted` and `not_granted` have the shape of `ha`. Both are null for a
-  denied or expired request. For a full approval, `not_granted` has empty
-  lists and `services.any` false. An old decision comes back in the
+  `granted` and `not_granted` have the shape of the field of the kind (`ha`,
+  `egress` or `radio`). Both are null for a denied or expired request. For a
+  full approval, `not_granted` names nothing: empty lists and `services.any`
+  false for `ha`, `[]` for `egress`, and `false` for `radio`. An old decision comes back in the
   current shape, as `ha` does.
 - `undos` lists the undos of the decisions on the request, oldest first
   (TASK-210.42). Each entry is `{"by", "user_id", "user_name", "at",
@@ -1620,8 +1634,11 @@ of `state` is `open`.
 are optional. The app saves the grant as a new definition version, and puts
 a `request_decision` item into the inbox.
 
-- `subset` is the part that the operator approves, in the shape of `ha`.
-  Without it, the app grants the whole request. A requested control entity
+- `subset` is the part that the operator approves, in the shape of the field
+  of the kind. Without it, the app grants the whole request. For `egress`, it
+  is a list of hosts of the request. The app refuses a list that leaves out a
+  host which a wildcard of the list covers, unless the agent could reach it
+  before. The other rules here are for `ha_scope`. A requested control entity
   can be in `subset.read`: the agent then gets read access only.
   `subset.services.any` can be true only when the request asks for it. The
   app checks an old `level` field and ignores it.
@@ -1675,6 +1692,10 @@ undoes a decision. The channel of the agent has no such route.
   gives the reason in `kept`. The note of the version names the request.
   The version has no `request_id`, so the agent gets a `definition_changed`
   wake.
+- For `egress` and `radio`, the undo removes the hosts or the switch by the rule
+  above, and it needs no HA data. When it would remove nothing and the agent
+  still has a part of the grant, it fails with 409 `conflict`. The next rules
+  are for `ha_scope`.
 - Each entity that a later grant names keeps its current read and control
   access. The app keeps the part (an entity, a domain or `any`) that
   the entity needs, and gives the reason in `kept`.

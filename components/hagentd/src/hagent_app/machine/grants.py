@@ -1,5 +1,8 @@
 """The rules of a harness request for HA scope (design-machine section 5.10).
 
+``request_kinds.py`` lists each kind of a request. This module has the rules
+of the kind ``ha_scope``.
+
 This module is pure: it takes the definition of the agent, a registry
 snapshot and the request, and it does no I/O. It never calls HA.
 
@@ -61,6 +64,10 @@ from hagent_app.tools.scope import (
 )
 
 KIND = "ha_scope"
+CARD_TEXT = (
+    "The agent asks for more access to Home Assistant. "
+    "Approve or deny the request in the chat of the agent."
+)
 MAX_REASON = 2000
 MAX_NOTE = 2000
 MAX_ENTITIES = 200
@@ -299,31 +306,15 @@ def parse_note(value: Any) -> str | None:
     return value.strip() or None
 
 
-def parse_request(body: Any) -> tuple[str, Access]:
-    """The reason and the access of a ``POST /requests`` body. The kind
-    comes first: an unknown kind is ``request_not_allowed``."""
-    if not isinstance(body, Mapping):
-        msg = "the body must be a JSON object"
-        raise _bad(msg)
-    kind = body.get("kind")
-    if not isinstance(kind, str):
-        msg = f"kind must be {KIND!r}"
-        raise _bad(msg)
-    if kind != KIND:
-        msg = f"the only kind of a request is {KIND!r}, not {kind[:80]!r}"
-        raise _not_allowed(msg)
-    unknown = sorted(set(body) - {"kind", "reason", "ha", "inbox"})
-    if unknown:
-        msg = f"the request has the unknown field {unknown[0]!r}"
-        raise _bad(msg)
-    reason = body.get("reason")
-    if not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_REASON:
+def parse_reason(value: Any) -> str:
+    """The reason of the agent. Raise ``RequestError``."""
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_REASON:
         msg = f"reason must be text of 1 to {MAX_REASON} characters"
         raise _bad(msg)
-    if not _encodable(reason):
+    if not _encodable(value):
         msg = "reason has a lone surrogate, which is not valid text"
         raise _bad(msg)
-    return reason.strip(), parse_access(body.get("ha"))
+    return value.strip()
 
 
 # ---------------------------------------------------------------- held parts

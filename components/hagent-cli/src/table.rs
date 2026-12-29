@@ -201,7 +201,10 @@ pub const NOUNS: &[(&str, &str)] = &[
     ("message", "The chat with the operator"),
     ("pin", "The pinned messages"),
     ("file", "The files of the chat"),
-    ("request", "Requests for more Home Assistant access"),
+    (
+        "request",
+        "Requests for more access: HA, network hosts, radio",
+    ),
     ("ha", "Home Assistant (HA)"),
     ("output", "The HA entities and devices that you define"),
     (
@@ -225,6 +228,13 @@ pub const NOUNS: &[(&str, &str)] = &[
 
 // Arguments that more than one command has.
 const LIMIT: Arg = arg("limit", "N", To::Query("limit"), Ty::Int, "The most items.");
+const REQUEST_INBOX: Arg = arg(
+    "inbox",
+    "NAME",
+    To::Body("inbox"),
+    Ty::Word,
+    "The inbox that gets the decision or the end of the request. The default is default.",
+);
 const ENTITY: Arg = arg(
     "entity",
     "ENTITY_ID",
@@ -947,13 +957,49 @@ final with the text so far, with no pin and no notice, and give exit 0.",
             arg("control", "TARGET", To::Part, Ty::Word, "An entity or a domain to control. Repeat the flag for more.").many(),
             arg("service", "SERVICE", To::Part, Ty::Word, "A service to call, for example light.turn_on. Repeat the flag for more.").many(),
             arg("any-service", "", To::Part, Ty::Switch, "Ask for each service that is not indirect."),
-            arg("inbox", "NAME", To::Body("inbox"), Ty::Word, "The inbox that gets the decision or the end of the request. The default is default."),
+            REQUEST_INBOX,
         ],
         fixed: &[("kind", "\"ha_scope\"")],
         errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
         example: "hagent-cli request create --reason 'To plan the watering' --read weather.home --control switch.pump --service switch.turn_on",
         notes: "A control target needs a service: name it, or use --any-service. The decision \
 comes later as an inbox item of the kind request_decision. Do not wait for it.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "request",
+        verb: "create-egress",
+        about: "Ask the operator to let you reach network hosts.",
+        routes: &["POST /requests"],
+        args: &[
+            arg("reason", "TEXT", To::Body("reason"), Ty::Text, "Why you need them.").req(),
+            arg("host", "HOST:PORT", To::Body("egress"), Ty::Word, "A host, for example api.example.com:443. *.example.com:443 is each name below example.com. Repeat the flag for more.").many(),
+            REQUEST_INBOX,
+        ],
+        fixed: &[("kind", "\"egress\"")],
+        errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
+        example: "hagent-cli request create-egress --reason 'To read the tide tables' --host api.example.com:443",
+        notes: "Name each host that you need. The operator sees a warning for a wildcard. The decision \
+comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that you can \
+reach each host already.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "request",
+        verb: "create-radio",
+        about: "Ask the operator for the Bluetooth radio data.",
+        routes: &["POST /requests"],
+        args: &[
+            arg("reason", "TEXT", To::Body("reason"), Ty::Text, "Why you need it.").req(),
+            REQUEST_INBOX,
+        ],
+        fixed: &[("kind", "\"radio\"")],
+        errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
+        example: "hagent-cli request create-radio --reason 'To see which tags are at home'",
+        notes: "It opens the radio commands and the triggers on radio events. The decision comes later as \
+an inbox item of the kind request_decision. Do not wait for it. conflict means that you have the permission already.",
         check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
         ..DEFAULT
     },

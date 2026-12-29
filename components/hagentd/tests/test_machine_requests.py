@@ -34,7 +34,7 @@ from hagent_app.chat import ChatComponent
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.server import HttpServer
-from hagent_app.machine import requests as request_rows
+from hagent_app.machine import grants
 from hagent_app.machine.chat_api import MachineChatApi
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.decisions import RequestDecisions
@@ -345,11 +345,11 @@ async def test_an_old_open_request_counts_once(env: Env) -> None:
     }
     await env.h.db.run(
         lambda c: c.execute(
-            "UPDATE machine_requests SET ha = ?", (json.dumps(old),)
+            "UPDATE machine_requests SET access = ?", (json.dumps(old),)
         ).connection.commit()
     )
-    (row,) = await env.db("SELECT ha FROM machine_requests")
-    assert json.loads(row["ha"])["level"] == "read"
+    (row,) = await env.db("SELECT access FROM machine_requests")
+    assert json.loads(row["access"])["level"] == "read"
     status, body = await env.call(
         agent,
         "POST",
@@ -462,7 +462,7 @@ async def test_the_agent_cannot_change_the_card(env: Env) -> None:
         assert (status, reply["error"]["code"]) == (409, "conflict"), (path, body)
     assert (await env.call(agent, "DELETE", card))[0] in {404, 405}
     (row,) = await env.db("SELECT text FROM code_chat_posts")
-    assert row["text"] == request_rows.CARD_TEXT
+    assert row["text"] == grants.CARD_TEXT
     _, message = await env.call(agent, "GET", card)
     assert message["title"] == "HA access request: read 1 entity"
     assert message["choices"] is None
@@ -883,18 +883,16 @@ async def test_a_request_goes_with_its_card(env: Env) -> None:
     assert [r["state"] for r in listed["requests"]] == ["open"]
 
 
-async def test_an_approval_never_changes_the_egress_list(env: Env) -> None:
-    """TASK-210.39: a harness request asks only for HA access. No request asks
-    for a host, and an approved one leaves the list as it was."""
+async def test_an_ha_approval_never_changes_the_egress_list(env: Env) -> None:
+    """TASK-210.39: an approved request for HA access leaves the list of
+    hosts as it was."""
     agent = await env.agent(KITCHEN, machine={"egress": ["a.example:443"]})
-    body = {"kind": "egress", "reason": REASON, "egress": ["b.example:443"]}
-    status, _ = await env.call(agent, "POST", "/requests", body)
-    assert 400 <= status < 500
     found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
     assert (await env.decide(agent, found, "approve"))[0] == 200
     now = await env.current(agent)
     assert now.version == 2
     assert now.definition.machine.egress == ("a.example:443",)
+    assert now.definition.tools.radio is False
 
 
 MIXED = {
@@ -950,8 +948,8 @@ async def test_an_old_client_body_works(env: Env) -> None:
         "control": {"entities": ["light.hall"], "domains": []},
         "services": {"any": False, "allow": ["light.turn_off"]},
     }
-    (row,) = await env.db("SELECT ha FROM machine_requests")
-    assert "level" not in json.loads(row["ha"])
+    (row,) = await env.db("SELECT access FROM machine_requests")
+    assert "level" not in json.loads(row["access"])
     assert env.ha_calls() == []
 
 
@@ -970,7 +968,7 @@ async def test_an_old_stored_request_never_widens(env: Env) -> None:
     }
     await env.h.db.run(
         lambda c: c.execute(
-            "UPDATE machine_requests SET ha = ?", (json.dumps(old),)
+            "UPDATE machine_requests SET access = ?", (json.dumps(old),)
         ).connection.commit()
     )
     _, mine = await env.call(agent, "GET", f"/requests/{found['id']}")
