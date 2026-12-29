@@ -102,6 +102,13 @@ class Source:
     def __init__(self) -> None:
         self._seen: dict[str, tuple[int, int]] = {}
 
+    def begin(self) -> None:
+        """Start with the files of the image, so the first copy also removes a file
+        that the person removed after the build."""
+        for path in AGENT.glob("src/**/*"):
+            if path.suffix in {".py", ".md"}:
+                self._seen[str(path.relative_to(AGENT))] = (0, 0)
+
     @staticmethod
     def scan() -> dict[str, tuple[int, int]]:
         found = {}
@@ -193,6 +200,7 @@ class Machine:
                 # Only now, so a machine with no agent uses little memory.
                 if not self._filled:
                     await asyncio.to_thread(fill)
+                    self.source.begin()
                     self._filled = True
                 self._on = True
                 await asyncio.to_thread(self.source.copy)
@@ -304,10 +312,13 @@ async def serve(machine: Machine) -> None:
     goes on in the meantime."""
     tasks: set[asyncio.Task[None]] = set()
     contract = Path("/etc/hagent-image").read_text()
+    # The same after a reconnect, and another one in each new container.
+    start = os.urandom(16).hex()
     while True:
         try:
             reader, writer = await asyncio.open_unix_connection(CONTROL)
-            hello = {"hello": os.environ["PLAYGROUND_SLOT"], "image": contract}
+            slot = os.environ["PLAYGROUND_SLOT"]
+            hello = {"hello": slot, "image": contract, "start": start}
             writer.write(json.dumps(hello).encode() + b"\n")
             commands = Commands(machine, writer)
             while line := await reader.readline():

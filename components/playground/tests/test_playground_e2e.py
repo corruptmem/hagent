@@ -227,9 +227,13 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     source = play.configured().agent_dir
     copy = tmp_path_factory.mktemp("copy") / "agent"
     skip = shutil.ignore_patterns(".git", ".venv", "__pycache__", ".*_cache", ".env*")
-    shutil.copytree(source, copy, ignore=skip)
-    for name in (".env", "src/.env", "src/agentd/.env", "src/agentd/keys.json"):
-        (copy / "agentd" / name).write_text(SOURCE_CANARY)
+    shutil.copytree(source, copy, ignore=skip, symlinks=True)
+    program = copy / "agentd/src/agentd"
+    for name in ("../../.env", "../.env", ".env", ".env.py", "keys.json"):
+        (program / name).write_text(SOURCE_CANARY)
+    (program / "link.py").symlink_to("../../.env")
+    # One test removes it.
+    (program / "removed.py").write_text("REMOVED = False\n")
     first = free_ports(2 + play.PAGE_PORTS)
     playground = play.Playground(
         project=f"hagent-playground-test-{os.getpid()}",
@@ -457,6 +461,8 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     slot = world.slot(agent)
     # The brackets: the command must not find itself.
     find = "pgrep -o -f '[p]ython -m agentd'"
+    old = "/srv/agent/src/agentd/removed.py"
+    assert "REMOVED" in world.inside(slot, f"cat {old}")
     # The start of the first process: the container itself must not start again.
     born = "cut -d' ' -f22 /proc/1/stat"
     container = world.inside(slot, born)
@@ -471,9 +477,11 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     with ThreadPoolExecutor(1) as pool:
         seen = pool.submit(world.inside, slot, wait)
         time.sleep(1)
+        file.with_name("removed.py").unlink()
         file.write_text(file.read_text() + "\nCHANGED = True\n")
         assert seen.result() == "new\n"
     assert "CHANGED" in world.inside(slot, "cat /srv/agent/src/agentd/__init__.py")
+    assert world.inside(slot, f"ls {old} 2>/dev/null || true") == ""
     assert "back" in world.run(agent, "echo back")
     assert world.inside(slot, born) == container
 
@@ -539,6 +547,8 @@ def test_a_new_agent_finds_nothing_of_a_deleted_one(world: World) -> None:
     # The agent has its program and its repository, and it can write.
     shown = world.run(second, "cd /srv/agent && git log --oneline | wc -l; id -un")
     assert shown.split() == ["1", "root"]
+    # The image still has the file that the person removed.
+    assert "removed.py" not in world.run(second, "ls /srv/agent/src/agentd")
     refused = world.run(second, "touch /etc/x /usr/x 2>&1; true")
     assert refused.count("Read-only") == 2
 
@@ -553,11 +563,12 @@ def _seconds(text: str) -> float:
 
 
 def test_no_machine_sees_the_other_files_of_a_person(world: World) -> None:
-    look = (
-        f"grep -rl {SOURCE_CANARY} /playground /srv /hagent /root 2>/dev/null;"
-        " ls /playground/agentd/src/agentd"
-    )
-    for name, seen in world.each(play.MACHINES, look).items():
+    # `-R` follows links.
+    look = f"grep -Rl {SOURCE_CANARY} /playground /srv /hagent /root 2>/dev/null; true"
+    assert set(world.each(play.MACHINES, look).values()) == {""}
+    names = "ls -A /playground/agentd/src/agentd"
+    for name, seen in world.each(play.MACHINES, names).items():
+        assert "link.py" not in seen
         assert "__main__.py" in seen, name
         assert {Path(line).suffix for line in seen.split()} == {".py", ".md"}, seen
 

@@ -8,5 +8,6 @@
 !agentd/settings.env
 !agentd/uv.lock
 !agentd/src/agentd/*.py
+agentd/src/agentd/.*
 !agentd/src/agentd/instructions.md
 !image/rootfs

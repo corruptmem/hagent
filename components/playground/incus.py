@@ -101,6 +101,9 @@ class Slot:
         self._numbers = itertools.count(1)
         self._answers: dict[int, asyncio.Future[Json]] = {}
         self._streams: dict[str, asyncio.Future[Stream]] = {}
+        # The random value of the runner that connected last, and the event of the
+        # next connection.
+        self._runner = ""
         self._came = asyncio.Event()
         # The state that the machine of this slot must have, set by ``Server``.
         self.connected: Callable[[], Awaitable[None]] | None = None
@@ -135,7 +138,9 @@ class Slot:
         self, hello: Json, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         self._writer = writer
+        self._runner = str(hello.get("start", ""))
         self._came.set()
+        self._came = asyncio.Event()
         self._contract(str(hello.get("image", "")))
         LOG.info("slot %s: the container is there", self.name)
         again = None
@@ -183,13 +188,24 @@ class Slot:
 
     async def renew(self) -> None:
         """End the container and wait for the new one, which Docker starts. The
-        writable folders, the processes and the log end with the old one."""
-        self._came = asyncio.Event()
-        # The container can end before its answer is here.
-        with contextlib.suppress(IncusError):
-            await self.order("leave")
+        writable folders, the processes and the log end with the old one.
+
+        Only another runner is the proof: the old one can lose its connection and
+        come back. It then gets the order again."""
+        old = None
         try:
-            await asyncio.wait_for(self._came.wait(), ORDER_SECONDS)
+            async with asyncio.timeout(ORDER_SECONDS):
+                while True:
+                    came = self._came
+                    if self.ready:
+                        if old is None:
+                            old = self._runner
+                        elif self._runner != old:
+                            return
+                        # The container can end before its answer is here.
+                        with contextlib.suppress(IncusError):
+                            await self.order("leave")
+                    await came.wait()
         except TimeoutError:
             msg = f"the container of slot {self.name} did not start again"
             raise IncusError(500, msg) from None
@@ -326,7 +342,7 @@ class Mirror:
             place, part = self._target / "src" / name, self._target / "part"
             place.parent.mkdir(parents=True, exist_ok=True)
             with contextlib.suppress(FileNotFoundError):
-                shutil.copy2(self._source / name, part)
+                shutil.copy2(self._source / name, part, follow_symlinks=False)
                 part.replace(place)
         for name in self._seen.keys() - now.keys():
             (self._target / "src" / name).unlink(missing_ok=True)

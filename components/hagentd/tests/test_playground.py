@@ -132,7 +132,8 @@ async def _container(control: Path, machine: FakeMachine) -> None:
 async def _serve(control: Path, machine: FakeMachine) -> None:
     """The loop of ``runner.serve`` with this machine."""
     reader, writer = await asyncio.open_unix_connection(str(control))
-    writer.write(b'{"hello": "1", "image": "IMAGE_VERSION=12\\n"}\n')
+    hello = {"hello": "1", "image": "IMAGE_VERSION=12\n", "start": machine.starts}
+    writer.write(json.dumps(hello).encode() + b"\n")
     commands = wire.Commands(machine, writer)
     tasks = set()
     commands._stream = lambda order: _stream(control, order)
@@ -262,6 +263,53 @@ async def test_a_container_that_does_not_come_back_keeps_its_slot(
     with pytest.raises(IncusError, match="did not start again"):
         await play.machines.remove("one")
     assert machine.name in play.server.instances
+
+
+async def test_only_a_new_runner_frees_a_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runner of the deleted agent can lose its connection and come back."""
+    with tempfile.TemporaryDirectory(prefix="hp-") as name:
+        folder = Path(name)
+        (folder / "ctl").mkdir()
+        slot = incus.Slot(folder, lambda _text: None)
+
+        async def runner(start: str) -> tuple[Any, Any]:
+            path = str(folder / "ctl/ctl.sock")
+            reader, writer = await asyncio.open_unix_connection(path)
+            hello = {"hello": "1", "image": "", "start": start}
+            writer.write(json.dumps(hello).encode() + b"\n")
+            return reader, writer
+
+        async def gone(writer: asyncio.StreamWriter) -> None:
+            writer.close()
+            while slot.ready:
+                await asyncio.sleep(0.01)
+
+        server = await slot.listen()
+        # Nobody is connected at the start of the delete.
+        renewed = asyncio.create_task(slot.renew())
+        try:
+            await asyncio.sleep(0.05)
+            for _ in range(2):
+                reader, writer = await runner("old")
+                line = await asyncio.wait_for(reader.readline(), 5)
+                assert json.loads(line)["op"] == "leave"
+                await gone(writer)
+                assert not renewed.done()
+            _, writer = await runner("new")
+            await renewed
+            await gone(writer)
+
+            monkeypatch.setattr(incus, "ORDER_SECONDS", 0.3)
+            renewed = asyncio.create_task(slot.renew())
+            for _ in range(2):
+                _, writer = await runner("new")
+                await asyncio.sleep(0.05)
+                await gone(writer)
+            with pytest.raises(incus.IncusError, match="did not start again"):
+                await renewed
+        finally:
+            renewed.cancel()
+            server.close()
 
 
 async def test_the_app_hears_the_events_of_the_machines(play: Setup) -> None:
@@ -612,6 +660,13 @@ def test_only_two_containers_are_in_a_network_with_a_way_out() -> None:
         assert "privileged" not in service
         assert "docker.sock" not in json.dumps(service)
     assert compose["services"]["way-out"]["profiles"] == ["real"]
+
+
+def test_the_image_of_the_agent_leaves_out_hidden_programs() -> None:
+    """``*.py`` also takes ``.env.py``. The last line that fits a file counts."""
+    file = FOLDER.parent / "default-template/image/Dockerfile.dockerignore"
+    lines = file.read_text().splitlines()
+    assert lines.index("agentd/src/agentd/.*") > lines.index("!agentd/src/agentd/*.py")
 
 
 def test_a_machine_keeps_nothing_and_sees_no_folder_of_a_person() -> None:
