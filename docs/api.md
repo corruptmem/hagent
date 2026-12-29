@@ -100,6 +100,7 @@ For `definition_invalid`, each item of `details` has these fields:
 | `loc` | The path of the field, as a list. For example, `["tools", "ha", "admin"]`. An empty list means the whole definition. |
 | `msg` | English text for a person. |
 | `type` | A stable identifier of the error kind. |
+| `ctx` | Optional. A `limit_above_setting` issue has `value` (the exact value in the definition), `limit` (the exact limit of the setting) and `kind` (the harness kind). |
 
 A sub-agent core that passes the core of an ancestor (design section 7.6)
 gives one item for each part, with the `type` `exceeds_parent`. A change of
@@ -1450,16 +1451,10 @@ The list is empty when the agent can work.
  "waiting": 10, "last_read": "2026-12-10T10:05:00+00:00"}
 ```
 
-- `code` is `disk_start_failed`, `disk_full`, `image_outdated`,
-  `inbox_not_read`, `model_not_callable`, `budget_spent`,
-  `model_call_refused`, `inbox_behind` or `inbox_limit`. A problem of the disk comes first, then
-  `image_outdated`, then `inbox_not_read` and
+- `code` is `disk_start_failed`, `disk_full`, `inbox_not_read`,
+  `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`
+  or `inbox_limit`. A disk problem comes first, then `inbox_not_read` and
   `inbox_behind`. `inbox_limit` comes last.
-- `image_outdated` (TASK-256): the machine has an image before version 11, so
-  it keeps the layout with `/opt/hagent`. The machine still works. `message`
-  names the version and the next step. The availability check does not make
-  the harness unavailable for an old image. Only the create of a new machine
-  fails, with an error that starts with `image_outdated`.
 - `inbox` is the name of the inbox for `inbox_not_read` and `inbox_behind`, else
   null (TASK-266.3). Each inbox has at most one of the two problems. At most 3 of
   them come: `default` first, then the inbox with the oldest item. The last
@@ -1599,8 +1594,10 @@ of `state` is `open`.
   now.
 - `grant` is null for a decided request, and when the app cannot approve
   the whole request now. `grant_problem` then gives `code` and `message`.
-  The app runs the checks of a definition edit for it. So it also shows a
-  problem of another field, for example a chat model that is not allowed.
+  For `definition_invalid` it also gives `details`, in the shape of the
+  `details` of that error. The app runs the checks of a definition edit
+  for it. So it also shows a problem of another field, for example a chat
+  model that is not allowed.
 - For `egress` and `radio`, `entities` is empty and `grant` is
   `{"base_version", "add", "changes"}`. `add` lists the hosts that an approval
   adds to `machine.egress`, or it is `["radio"]`. `changes` starts with
@@ -1662,8 +1659,8 @@ a `request_decision` item into the inbox.
   targets of the domain.
 - `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
   "grant_problem": <problem or null>}` for the subset. `grant_problem` has
-  the code `definition_invalid`. Each other error is an error response, as
-  for an approval.
+  the code `definition_invalid` and its issue list in `details`. Each other
+  error is an error response, as for an approval.
 - `base_version` is the `base_version` of the grant that the operator saw.
 - `note` is at most 2000 characters. The agent gets it.
 
@@ -2164,7 +2161,8 @@ does not run. A refused Incus request gives 502 `incus_error`.
 ```json
 {"versions": [{"id": "agent-20261209t120000z-a1b2c3",
   "time": "2026-12-09T12:00:00+00:00", "label": "before the new pipeline",
-  "reason": "agent", "bytes": 16384, "broken": false, "mounted": false}],
+  "reason": "agent", "bytes": 16384, "broken": false, "mounted": false,
+  "revert_error": null}],
  "disk_used_bytes": 16384, "disk_cap_bytes": 10737418240,
  "disk_kept_bytes": 16384, "cap_full": false, "broken_mounted": null}
 ```
@@ -2173,6 +2171,10 @@ Newest first. `reason` is `agent`, `schedule`, `definition_change` or
 `before_revert`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
+`revert_error` is `old_layout` if the snapshot has a device named
+`hagent-opt` or `hagent-meta`, or if its `raw.lxc` mounts a directory at
+`/run/hagent`. For these versions the UI hides Revert and keeps Export
+and Delete. For all other versions `revert_error` is null.
 `disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
 a definition-change version, a broken version, the version at
 `/mnt/broken`, or the newest scheduled and agent versions. A save then
@@ -2188,7 +2190,12 @@ definition-change versions, and removes the oldest first.
 {"mount_broken": true}
 ```
 
-The body is optional (default `false`). The app saves the current state
+The body is optional (default `false`). The app checks the devices and the
+`raw.lxc` channel mount of the snapshot again under the agent lock. It
+returns 409 `old_layout` for a version with the old machine layout.
+This leaves the machine and its versions unchanged.
+
+When the check passes, the app saves the current state
 as the broken version, stops the machine, restores the version (newer
 versions stay), mounts the broken version read-only at `/mnt/broken`
 when `mount_broken` is true, and puts a `wake` item with the cause
@@ -2320,15 +2327,21 @@ has the path of the real place.
 {"type": "directory", "name": "agent", "path": "/srv/agent",
  "parents": [{"name": "/", "path": "/"}, {"name": "srv", "path": "/srv"}],
  "entries": [
-   {"name": "skills", "type": "directory", "size": null},
+   {"name": "skills", "type": "link", "target_type": "directory", "size": null},
    {"name": "50%", "token": "50%25", "type": "file", "size": 4},
    {"name": "main.py", "type": "file", "size": 1200}],
  "more": false}
 ```
 
 - `type` of an entry is `directory`, `file`, `link` or `special` (a device, a
-  named pipe or a socket). Directories come first, then the order of the
-  bytes of the names.
+  named pipe or a socket). Directories and links to directories come first,
+  then the order of the bytes of the names.
+- A link entry has `target_type` (`directory`, `file` or `special`) when the
+  app resolves its target inside the machine through SFTP. A broken link, a
+  link loop, a link to `/proc` or `/sys`, a refused target or a link past the
+  listing limits omits `target_type`. The app resolves at most 100 links in
+  one directory (in sorted order), within 2 seconds total. Each link follows
+  at most 40 links and 256 path parts.
 - `more` is true when the directory has more than 2,000 entries, or names of
   more than 256 KiB together. The answer has the first entries that the
   machine gave.
@@ -3041,7 +3054,10 @@ The kind of the value follows from the spec:
 `docs/link.md`, "Kinds of revision 21", gives the values of the other platforms.
 
 Each output but `event` and `image` also takes `null`: HA then shows `unknown`. When a spec change
-refuses the current value, the value becomes `null`.
+refuses the current value, the value becomes `null`. It also becomes `null`
+when a spec change changes `unit`, because the old value is in the old unit
+(TASK-279). A first unit and a removed unit are changes too. Two spellings that
+HA reads as one unit at one scale (for example `m3` and `m³`) are no change.
 
 ### Output attributes
 

@@ -552,9 +552,37 @@ async def test_a_full_list_is_a_problem_before_the_click(env: Env) -> None:
     (shown,) = listed["requests"]
     assert shown["grant"] is None
     assert shown["grant_problem"]["code"] == "definition_invalid"
+    assert shown["grant_problem"]["details"][0]["loc"] == ["machine", "egress"]
     assert (await env.decide(agent, found, "approve"))[0] == 422
     assert (await env.current(agent)).version == 1
     assert (await env.decide(agent, found, "approve", subset=[A]))[0] == 200
+
+
+@pytest.mark.parametrize(("kind", "field"), KIND_FIELDS)
+async def test_a_refused_budget_has_its_details(
+    env: Env, monkeypatch: pytest.MonkeyPatch, kind: str, field: dict[str, Any]
+) -> None:
+    """TASK-278: the card, the dry run and the approval give the issue of the
+    real limit check for these kinds too."""
+    agent = await env.agent(budget__daily_usd=5)
+    env.machine.type_budget = lambda: 2.0
+    monkeypatch.setattr(env.h.agents, "_check", env.machine.limit_check)
+    found = await _ask(env, agent, kind, **field)
+    _, listed = await env.manage(agent, "GET", "/requests")
+    (shown,) = listed["requests"]
+    problem = shown["grant_problem"]
+    assert (shown["grant"], problem["code"]) == (None, "definition_invalid")
+    (issue,) = problem["details"]
+    assert (issue["loc"], issue["type"]) == (
+        ["budget", "daily_usd"],
+        "limit_above_setting",
+    )
+    assert issue["ctx"] == {"value": 5, "limit": 2.0, "kind": "machine"}
+    status, body = await env.decide(agent, found, "approve", dry_run=True)
+    assert (status, body) == (200, {"grant": None, "grant_problem": problem})
+    status, body = await env.decide(agent, found, "approve")
+    assert (status, body["error"]["details"]) == (422, [issue])
+    assert (await env.current(agent)).version == 1
 
 
 # ------------------------------------------------------------ the undo

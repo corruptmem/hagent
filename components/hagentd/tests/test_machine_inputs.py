@@ -17,6 +17,7 @@ from hagent_app.agents.store import delete_agent
 from hagent_app.http import HttpServer
 from hagent_app.inputs.component import InputsComponent
 from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
+from hagent_app.link.protocol import LinkError, parse_input
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.metadata import _INPUT_FIELDS
 from hagent_app.router.errors import RouterNotRunningError
@@ -48,8 +49,14 @@ async def _put(env: Env, agent_id: str, key: str, spec: dict[str, Any]) -> Any:
     return body
 
 
-async def _change(
-    env: Env, agent_id: str, key: str, value: Any, user: str | None = "ann"
+async def _change(  # noqa: PLR0913 - one value for each field of the command
+    env: Env,
+    agent_id: str,
+    key: str,
+    value: Any,
+    user: str | None = "ann",
+    *,
+    unit: tuple[str | None] | None = None,
 ) -> dict[str, Any]:
     return await env.inputs.change(
         agent_id,
@@ -58,6 +65,7 @@ async def _change(
         user_id=user,
         user_name=None if user is None else user.title(),
         context_id="ctx",
+        **({} if unit is None else {"unit": unit}),
     )
 
 
@@ -564,3 +572,138 @@ async def test_the_metadata_names_each_field_of_a_spec(env: Env) -> None:
     agent = await env.machine_agent()
     made = await _put(env, agent.id, "target", TARGET)
     assert set(_INPUT_FIELDS) <= set(made)
+
+
+# ------------------------------------------- a change of the unit (TASK-279)
+
+HEAT = {
+    "name": "Heat",
+    "platform": "number",
+    "device_class": "temperature",
+    "unit": "°C",
+    "min": 0,
+    "max": 200,
+}
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("°C", "°F"), (None, "°C"), ("°C", None)],
+    ids=["changed", "first", "removed"],
+)
+@pytest.mark.parametrize("initial", [None, 68], ids=["no default", "with a default"])
+async def test_a_new_unit_drops_the_number_that_a_person_set(
+    env: Env, old: str | None, new: str | None, initial: int | None
+) -> None:
+    agent = await env.machine_agent()
+    spec = {"name": "Level", "platform": "number", "min": 0, "max": 200}
+    await _put(env, agent.id, "it", {**spec, "unit": old})
+    await _change(env, agent.id, "it", 20)
+    changed = {**spec, "unit": new, "initial": initial}
+    body = await _put(env, agent.id, "it", changed)
+    # The agent reads no value, not 0.
+    assert (body["unit"], body["value"], body["value_at"]) == (new, initial, None)
+    status, found = await env.call(agent.id, "GET", "/inputs")
+    assert (status, found["inputs"][0]["value"]) == (200, initial)
+    # One link form has the new unit and no old value.
+    [sent] = await env.inputs.link_inputs(agent.id)
+    assert (sent["unit"], sent["value"], sent["user_id"]) == (new, initial, None)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{}, {"name": "Water", "icon": "mdi:water", "initial": 30}],
+    ids=["same spec", "other options"],
+)
+async def test_the_same_unit_keeps_the_number(env: Env, change: dict[str, Any]) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", HEAT)
+    await _change(env, agent.id, "it", 20)
+    body = await _put(env, agent.id, "it", {**HEAT, **change})
+    assert (body["value"], body["user_id"]) == (20, "ann")
+
+
+@pytest.mark.parametrize("sent", ["°C", None], ids=["old unit", "no unit"])
+async def test_a_late_number_in_another_unit_is_refused(
+    env: Env, sent: str | None
+) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", HEAT)
+    await _change(env, agent.id, "it", 20)
+    assert len(await _waiting(env, agent.id, 1)) == 1
+    await env.read(agent.id)
+    await _put(env, agent.id, "it", {**HEAT, "unit": "°F"})
+    with pytest.raises(StoreError) as refused:
+        await _change(env, agent.id, "it", 20, unit=(sent,))
+    assert refused.value.code == "unit_changed"
+    assert "°F" in refused.value.message
+    [row] = await env.inputs.rows(agent.id)
+    assert (row.value, row.value_at) == (None, None)
+    assert await env.read(agent.id) == []
+
+
+@pytest.mark.parametrize(
+    ("unit", "sent"),
+    [("m³", ("m3",)), ("°F", ("°F",)), (None, (None,)), ("°F", None)],
+    ids=["other spelling", "same unit", "no unit", "older integration"],
+)
+async def test_a_number_in_the_unit_of_the_input_is_taken(
+    env: Env, unit: str | None, sent: tuple[str | None] | None
+) -> None:
+    agent = await env.machine_agent()
+    spec = {"name": "Level", "platform": "number", "min": 0, "max": 200}
+    await _put(env, agent.id, "it", {**spec, "unit": unit})
+    assert (await _change(env, agent.id, "it", 20, unit=sent))["status"] == "queued"
+
+
+def test_the_command_input_reads_the_unit() -> None:
+    command = {"agent_id": "a", "key": "it", "value": 1}
+    assert parse_input(command).unit is None
+    assert parse_input({**command, "unit": None}).unit == (None,)
+    assert parse_input({**command, "unit": "kW"}).unit == ("kW",)
+    with pytest.raises(LinkError):
+        parse_input({**command, "unit": 1})
+
+
+THERMOSTAT = {
+    "name": "Heat",
+    "platform": "climate",
+    "hvac_modes": ["off", "heat", "heat_cool"],
+    "target": "both",
+    "unit": "°C",
+    "min_temp": 0,
+    "max_temp": 200,
+}
+SINGLE = {"target_temperature": 20}
+RANGE = {"target_temperature_low": 18, "target_temperature_high": 22}
+
+
+@pytest.mark.parametrize("patch", [SINGLE, RANGE], ids=["single", "range"])
+async def test_a_late_temperature_in_another_unit_is_refused(
+    env: Env, patch: dict[str, Any]
+) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", THERMOSTAT)
+    await _put(env, agent.id, "it", {**THERMOSTAT, "unit": "°F"})
+    [before] = await env.inputs.rows(agent.id)
+    with pytest.raises(StoreError) as refused:
+        await _change(env, agent.id, "it", patch, unit=("°C",))
+    assert refused.value.code == "unit_changed"
+    [row] = await env.inputs.rows(agent.id)
+    assert (row.value, row.value_at) == (before.value, before.value_at)
+    assert await env.read(agent.id) == []
+
+
+@pytest.mark.parametrize("patch", [SINGLE, RANGE], ids=["single", "range"])
+@pytest.mark.parametrize(
+    "sent", [("°C",), None], ids=["same unit", "older integration"]
+)
+async def test_a_temperature_in_the_unit_of_the_input_is_taken(
+    env: Env, patch: dict[str, Any], sent: tuple[str] | None
+) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", THERMOSTAT)
+    reply = await _change(env, agent.id, "it", patch, unit=sent)
+    assert reply["status"] == "queued"
+    [row] = await env.inputs.rows(agent.id)
+    assert patch.items() <= row.value.items()

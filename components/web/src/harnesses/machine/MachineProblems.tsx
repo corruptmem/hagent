@@ -27,7 +27,6 @@ const TITLES: Record<string, string> = {
   inbox_not_read: "The agent does not read its messages",
   inbox_behind: "Items build up in an inbox of the agent",
   inbox_limit: "hagent refused inbox items of the agent",
-  image_outdated: "The machine needs an update",
 };
 const NO_MODEL = "The agent cannot call its model";
 const NO_READER = "Nobody reads an inbox of the agent";

@@ -7507,14 +7507,20 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
   background: var(--hg-color-primary-tint-strong);
 }
 
-.machine-fs-row .icon {
+.machine-fs-row > .icon {
   flex: none;
   color: var(--hg-color-text-muted);
 }
 
-.machine-fs-row[data-type="directory"] .icon {
+.machine-fs-row[data-type="directory"] > .icon {
   color: var(--hg-color-primary-text);
   fill: var(--hg-color-primary-tint-strong);
+}
+
+.machine-fs-link {
+  display: inline-flex;
+  flex: none;
+  color: var(--hg-color-text-muted);
 }
 
 .machine-fs-name {

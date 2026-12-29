@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from hagent_app.machine.allowlist import SNAPSHOT_NAME
+from hagent_app.machine.allowlist import SNAPSHOT_NAME, old_mount
 from hagent_app.machine.definition_wake import (
     BUDGET,
     changed_fields,
@@ -72,6 +72,11 @@ MAX_LABEL = 200
 RECORD_DAYS = 2
 _ALPHABET = string.ascii_lowercase + string.digits
 
+OLD_LAYOUT_MESSAGE = (
+    "This version has the old machine layout, from before 2026-12-19. "
+    "hagent cannot start it any more."
+)
+
 
 class VersionError(Exception):
     """A refused version request. ``code`` is a code of section 4.2."""
@@ -93,6 +98,7 @@ class Version:
     bytes: int
     broken: bool
     mounted: bool = False
+    revert_error: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -103,6 +109,7 @@ class Version:
             "bytes": self.bytes,
             "broken": self.broken,
             "mounted": self.mounted,
+            "revert_error": self.revert_error,
         }
 
 
@@ -172,6 +179,7 @@ class _Snap:
     reason: Reason
     time: datetime
     bytes: int
+    revert_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -407,6 +415,7 @@ class MachineVersions:
                     reason,
                     time_of(name),
                     int(size) if isinstance(size, int) and size > 0 else 0,
+                    "old_layout" if old_mount(item) else None,
                 )
             )
         return sorted(found, key=lambda s: (s.time, s.name))
@@ -435,6 +444,7 @@ class MachineVersions:
                 bytes=s.bytes,
                 broken=s.reason == "before_revert",
                 mounted=s.name == mounted,
+                revert_error=s.revert_error,
             )
             for s in reversed(snaps)
         ]
@@ -543,8 +553,12 @@ class MachineVersions:
         to the inbox as soon as the disk is back: also when the machine stays
         off, and before a start that can fail."""
         async with self._lock(agent_id):
-            if version not in {s.name for s in await self._snaps(agent_id)}:
+            snaps = await self._snaps(agent_id)
+            target = next((s for s in snaps if s.name == version), None)
+            if target is None:
                 raise VersionError("not_found", "no version with this ID")
+            if code := target.revert_error:
+                raise VersionError(code, OLD_LAYOUT_MESSAGE)
             broken = await self.save_locked(
                 agent_id, "before_revert", f"before the revert to {version}"
             )

@@ -1,5 +1,6 @@
 import { appUrl } from "../base";
 import { request, sendForm } from "./client";
+import type { ValidationIssue } from "./types";
 
 // The chat of a machine agent (TASK-210.16, docs/api.md "Chat of a machine
 // agent"). The agent posts messages, steps and questions; each operator
@@ -294,6 +295,8 @@ export interface PartGrant extends RequestGrant {
 export interface GrantProblem {
   code: string;
   message: string;
+  /** The issues of a `definition_invalid` problem (TASK-278). */
+  details?: ValidationIssue[] | undefined;
 }
 
 /** The answer of a dry run: the grant, or why there is none. */

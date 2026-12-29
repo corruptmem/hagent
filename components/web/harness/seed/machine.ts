@@ -839,6 +839,7 @@ const VERSIONS: MachineVersions = {
       bytes: 2.1e6,
       broken: false,
       mounted: false,
+      revert_error: null,
     },
     {
       id: "schedule-20261129t030000z-bbbbbb",
@@ -848,6 +849,7 @@ const VERSIONS: MachineVersions = {
       bytes: 48e6,
       broken: false,
       mounted: false,
+      revert_error: null,
     },
   ],
 };
@@ -1218,6 +1220,7 @@ export function machineAnswer(
                 bytes: 10.1e9,
                 broken: false,
                 mounted: false,
+                revert_error: null,
               },
               ...VERSIONS.versions,
             ],

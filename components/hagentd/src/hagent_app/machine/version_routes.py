@@ -41,10 +41,11 @@ class VersionRoutes:
     async def _list(self, request: web.Request) -> web.Response:
         found = await self._versions.listing(self._agent_of(request))
         body = found.to_json()
-        # The agent sees no mount state of the operator screen.
+        # Only the operator can mount a version or revert to it.
         body.pop("broken_mounted", None)
         for version in body["versions"]:
             version.pop("mounted", None)
+            version.pop("revert_error", None)
         return json_response(body)
 
     async def _save(self, request: web.Request) -> web.Response:
@@ -64,6 +65,7 @@ class VersionRoutes:
             return self._error(err.code, err.message, retry_after=retry)
         body = version.to_json()
         body.pop("mounted", None)
+        body.pop("revert_error", None)
         return json_response(body, status=201)
 
     async def _get_backup(self, request: web.Request) -> web.Response:

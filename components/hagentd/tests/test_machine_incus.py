@@ -43,9 +43,7 @@ It covers:
   the directory.
 - TASK-256: ``/hagent`` holds three read-only mounts, ``ipc/``, ``bin/`` and
   ``run/``, and root in the machine cannot change them. A file at ``/hagent``
-  never stops the machine. A machine of the old layout (``/opt/hagent``,
-  ``/run/hagent``) keeps its channel while it runs and moves at its next
-  start, also after a revert to a version of the old layout.
+  never stops the machine.
 - TASK-210.14: the operator reads the files of the machine through the SFTP
   call of Incus. Links to ``/``, to ``/proc``, to a device and to a path of
   the host stay inside the machine, also while the machine changes them. A
@@ -97,7 +95,6 @@ import io
 import ipaddress
 import json
 import os
-import re
 import shlex
 import stat
 import subprocess
@@ -108,7 +105,6 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -140,7 +136,7 @@ from hagent_app.machine.ha_api import HAGateway, HAServices
 from hagent_app.machine.image_tar import inspect
 from hagent_app.machine.images import Image, metadata_tar, size_mib
 from hagent_app.machine.inbox import Inbox
-from hagent_app.machine.incus import IMAGE_FILE, IncusClient, IncusError
+from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import AGENT_UNITS, LogLimits, MachineLogs
 from hagent_app.machine.lifecycle import (
     Machine,
@@ -155,7 +151,7 @@ from hagent_app.machine.pool import FULL_BYTES, SYSFS, PoolState, filesystem_id
 from hagent_app.machine.states import Record, StateRecords, caused, records
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
-from hagent_app.machine.versions import MachineVersions
+from hagent_app.machine.versions import MachineVersions, VersionError
 from helpers.fake_providers import OPENAI_BASE
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
@@ -1363,6 +1359,36 @@ async def _second_machine(live: Live) -> AsyncIterator[Live]:
         await live.machines.remove(agent_id)
 
 
+async def test_a_revert_refuses_a_snapshot_with_the_old_channel_bind(
+    live: Live,
+) -> None:
+    """Real Incus must report the saved config and devices with recursion=1."""
+    async with _second_machine(live) as other:
+        agent_id = other.machine.agent_id
+        await live.machines.stop(agent_id)
+        config = (await live.incus.instance(other.machine.name))["config"]
+        old_bind = (
+            f"lxc.mount.entry = {other.machine.paths.channel_dir} run/hagent none "
+            "bind,ro,create=dir 0 0\n"
+        )
+        await _incus_put_config(other, {**config, "raw.lxc": old_bind})
+        name = "agent-20261220t000000z-aaaaaa"
+        await live.machines.snapshot(agent_id, name)
+        await _incus_put_config(other, config)
+        await live.machines.start(agent_id)
+        await _wait_running(other)
+        started = await sh(other, "cut -d' ' -f22 /proc/1/stat")
+        assert started[0] == 0
+        (snap,) = await live.machines.snapshots(agent_id)
+        assert RUN_DEVICE in snap["devices"]
+        assert snap["config"]["raw.lxc"] == old_bind
+        with pytest.raises(VersionError) as caught:
+            await live.versions.revert(agent_id, name, mount_broken=False)
+        assert caught.value.code == "old_layout"
+        assert await sh(other, "cut -d' ' -f22 /proc/1/stat") == started
+        assert len(await live.machines.snapshots(agent_id)) == 1
+
+
 async def test_a_running_machine_gets_the_metadata_directory(live: Live) -> None:
     """TASK-210.21: the hot-add after a start without the device."""
     await _write_brief(live)
@@ -1527,169 +1553,6 @@ async def test_a_symlink_below_hagent_moves_no_mount(live: Live, plant: str) -> 
             " && cat /hagent/run/brief.md && test -r /hagent/bin/README.md",
         )
         assert code == 0, err
-
-
-async def _put_old_layout(live: Live) -> None:
-    """Give the stopped machine of ``live`` the layout before TASK-256: a
-    tmpfs on /run and the channel at /run/hagent, /opt/hagent and the
-    metadata at /hagent. The allowlist refuses this layout, so the test
-    writes it past the client."""
-    paths = live.machine.paths
-    opt = Path(live.config.root_dir) / "opt"
-    opt.mkdir(mode=0o755, exist_ok=True)
-    (opt / "env").write_text("HAGENT_SOCKET=/run/hagent/hagent.sock\n")
-    path = f"/1.0/instances/{live.machine.name}"
-    etag, data = await live.incus._exchange("GET", path)
-    data = dict(data)
-    config = dict(data["config"])
-    config["raw.lxc"] = (
-        "lxc.mount.entry = tmpfs run tmpfs rw,nosuid,nodev,mode=755,create=dir 0 0\n"
-        f"lxc.mount.entry = {paths.channel_dir} run/hagent none "
-        "bind,ro,create=dir 0 0\n"
-    )
-    devices = dict(data["devices"])
-    devices.pop(BIN_DEVICE)
-    devices.pop(RUN_DEVICE)
-    devices["hagent-opt"] = {
-        "type": "disk",
-        "source": str(opt),
-        "path": "/opt/hagent",
-        "readonly": "true",
-        "shift": "true",
-    }
-    devices["hagent-meta"] = {
-        "type": "disk",
-        "source": paths.meta_dir,
-        "path": "/hagent",
-        "readonly": "true",
-        "shift": "true",
-    }
-    body = {
-        k: data[k]
-        for k in ("architecture", "description", "ephemeral", "profiles", "stateful")
-        if k in data
-    }
-    body["config"], body["devices"] = config, devices
-    await live.incus._request(
-        "PUT", path, body, headers={"If-Match": etag} if etag else None
-    )
-
-
-async def test_a_machine_of_the_old_layout_moves_at_its_next_start(
-    live: Live,
-) -> None:
-    """TASK-256 AC #5 and #6. A machine of the layout before TASK-256 keeps
-    its channel while it runs. Its next start moves it to the three mounts
-    below /hagent. A revert to a version of the old layout keeps the three
-    mounts."""
-    async with _second_machine(live) as other:
-        agent_id = other.machine.agent_id
-        await live.machines.stop(agent_id)
-        await _put_old_layout(other)
-        # Started past the app, so the machine keeps the old layout.
-        await live.incus.set_state(other.machine.name, "start", other.machine.paths)
-        await _wait_running(other)
-        code, _, err = await sh(
-            other,
-            "curl -s -f --unix-socket /run/hagent/hagent.sock http://h/self"
-            " && cat /hagent/brief.md && cat /opt/hagent/env",
-        )
-        assert code == 0, err
-        old = await live.versions.save(agent_id, "agent", "old layout")
-        # The app adds no device below the read-only /hagent of the old layout.
-        other.machines._meta_checked.discard(other.machine.name)
-        assert not await live.machines.mount_metadata(agent_id)
-
-        await _restart(other)
-        devices = (await live.incus.instance(other.machine.name))["devices"]
-        assert {"hagent-opt", "hagent-meta"}.isdisjoint(devices)
-        code, out, err = await sh(
-            other,
-            "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
-            " && cat /hagent/run/brief.md && bash -lc 'printenv HAGENT_SOCKET'",
-        )
-        assert code == 0, err
-        assert out.endswith("one/hagent/ipc/hagent.sock\n")
-        for gone in ("/opt/hagent", "/run/hagent"):
-            code, _, _ = await sh(other, f"mountpoint -q {gone}")
-            assert code != 0, gone
-
-        await live.versions.revert(agent_id, old.id, mount_broken=False)
-        await _wait_running(other)
-        devices = (await live.incus.instance(other.machine.name))["devices"]
-        assert {BIN_DEVICE, RUN_DEVICE} <= set(devices)
-        assert {"hagent-opt", "hagent-meta"}.isdisjoint(devices)
-        code, _, err = await sh(
-            other,
-            "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
-            " && cat /hagent/run/brief.md",
-        )
-        assert code == 0, err
-
-
-async def _put_image_version(live: Live, version: str) -> None:
-    """Set ``IMAGE_VERSION`` in /etc/hagent-image of the machine of ``live``,
-    with the file API of Incus."""
-    paths = live.machine.paths
-    before = await live.incus.read_small_file(live.machine.name, paths, IMAGE_FILE)
-    assert before is not None
-    text = re.sub(
-        r"(?m)^IMAGE_VERSION=.*$", f"IMAGE_VERSION={version}", before.decode()
-    )
-    url = live.incus._url(
-        f"/1.0/instances/{live.machine.name}/files", {"path": IMAGE_FILE}
-    )
-    headers = {
-        "X-Incus-type": "file",
-        "X-Incus-uid": "0",
-        "X-Incus-gid": "0",
-        "X-Incus-mode": "0644",
-        "X-Incus-write": "overwrite",
-        "Content-Type": "application/octet-stream",
-    }
-    async with live.incus._http().post(
-        url, data=text.encode(), headers=headers
-    ) as response:
-        assert response.status == HTTPStatus.OK, await response.text()
-
-
-async def test_a_machine_of_an_old_image_keeps_the_old_layout(live: Live) -> None:
-    """Review of TASK-256: the app reads /etc/hagent-image of a stopped
-    machine through the file API of Incus. A machine of the old layout with
-    an image before version 11 keeps the old layout at its start and still
-    works. With version 11 in the file, its next start moves it."""
-    async with _second_machine(live) as other:
-        agent_id = other.machine.agent_id
-        paths = other.machine.paths
-        await live.machines.stop(agent_id)
-        await _put_old_layout(other)
-        image = await live.incus.read_small_file(other.machine.name, paths, IMAGE_FILE)
-        assert image is not None
-        assert re.search(rb"(?m)^IMAGE_VERSION=1[1-9]$", image), image
-        await _put_image_version(other, "10")
-        await live.machines.start(agent_id)
-        await _wait_running(other)
-        data = await live.incus.instance(other.machine.name)
-        assert "run/hagent" in data["config"]["raw.lxc"]
-        assert {"hagent-opt", "hagent-meta"} <= set(data["devices"])
-        assert {BIN_DEVICE, RUN_DEVICE}.isdisjoint(data["devices"])
-        assert live.machines.old_image.get(agent_id) == 10
-        code, out, err = await sh(
-            other,
-            "curl -s -f --unix-socket /run/hagent/hagent.sock http://h/self"
-            " >/dev/null && cat /opt/hagent/env",
-        )
-        assert code == 0, err
-        assert "HAGENT_SOCKET=/run/hagent/hagent.sock\n" in out
-
-        await live.machines.stop(agent_id)
-        await _put_image_version(other, "11")
-        await live.machines.start(agent_id)
-        await _wait_running(other)
-        devices = (await live.incus.instance(other.machine.name))["devices"]
-        assert {BIN_DEVICE, RUN_DEVICE} <= set(devices)
-        assert {"hagent-opt", "hagent-meta"}.isdisjoint(devices)
-        assert agent_id not in live.machines.old_image
 
 
 def _browser(live: Live, limits: Limits | None = None) -> MachineFiles:

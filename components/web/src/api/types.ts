@@ -685,6 +685,9 @@ export interface ValidationIssue {
   loc: (string | number)[];
   msg: string;
   type: string;
+  /** Optional structured values of the issue. A `limit_above_setting`
+   * issue has `value`, `limit` and `kind` (TASK-278). */
+  ctx?: unknown;
 }
 
 /** The HA catalogue (`GET api/ha/catalog`). The harness serves it. */

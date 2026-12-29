@@ -335,6 +335,15 @@ const TYPES: Partial<Record<MachineDirEntry["type"], string>> = {
   special: "no file",
 };
 
+const TARGET_TYPES: Record<
+  NonNullable<MachineDirEntry["target_type"]>,
+  string
+> = {
+  directory: "link to directory",
+  file: "link to file",
+  special: "link to special file",
+};
+
 /** The list has the handlers: so a step of an arrow key renders 2 rows, not
  * each row of the list. */
 const Row = memo(function Row({
@@ -346,24 +355,31 @@ const Row = memo(function Row({
   picked: boolean;
   stop: boolean;
 }) {
-  const { type } = entry;
+  const { type, target_type: targetType } = entry;
+  const isLink = type === "link";
+  const shown = isLink ? (targetType ?? "link") : type;
+  const label = isLink && targetType ? TARGET_TYPES[targetType] : TYPES[type];
   return (
     <li>
       <button
         type="button"
         className="ghost machine-fs-row"
-        data-type={type}
+        data-type={shown}
+        data-link={isLink ? "true" : undefined}
         tabIndex={stop ? 0 : -1}
         aria-current={picked ? "true" : undefined}
       >
         <PathIcon
-          path={type === "directory" ? FOLDER : type === "link" ? LINK : FILE}
+          path={shown === "directory" ? FOLDER : shown === "link" ? LINK : FILE}
           size={15}
         />
         <span className="machine-fs-name">{nameText(entry.name)}</span>
-        {TYPES[type] ? (
-          <span className="visually-hidden">, {TYPES[type]}</span>
+        {isLink && targetType ? (
+          <span className="machine-fs-link" aria-hidden="true">
+            <PathIcon path={LINK} size={12} />
+          </span>
         ) : null}
+        {label ? <span className="visually-hidden">, {label}</span> : null}
         {entry.size === null ? null : (
           <span className="machine-fs-size">{formatBytes(entry.size)}</span>
         )}
