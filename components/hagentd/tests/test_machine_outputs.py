@@ -566,3 +566,83 @@ async def test_an_agent_never_reaches_the_outputs_of_another(env: Env) -> None:
     assert len(await env.outputs.link_devices(owner.id)) == 1
     (mine,) = await env.outputs.link_outputs(other.id)
     assert (mine["name"], mine["value"]) == ("X", 9)
+
+
+# ------------------------------------------- a change of the unit (TASK-279)
+
+TEMPERATURE = {
+    "name": "Water",
+    "platform": "sensor",
+    "unit": "°C",
+    "device_class": "temperature",
+}
+
+
+async def _written(env: Env, spec: dict[str, Any], **write: Any) -> Agent:
+    """A new agent with the output ``t`` of ``spec`` and the value 20."""
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/t", spec)
+    status, body, _ = await env.call(
+        agent, "POST", "/outputs/t/value", {"value": 20, **write}
+    )
+    assert status == 200, body
+    env.published.clear()
+    return agent
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("°C", "°F"), (None, "°C"), ("°C", None)],
+    ids=["changed", "first", "removed"],
+)
+async def test_a_new_unit_clears_the_value_in_one_step(
+    env: Env, old: str | None, new: str | None
+) -> None:
+    spec = {"name": "Level", "platform": "sensor", "state_class": "measurement"}
+    agent = await _written(env, {**spec, "unit": old}, attributes={"peak": 21})
+    before = (await env.outputs.link_outputs(agent.id))[0]
+    status, body, _ = await env.call(agent, "PUT", "/outputs/t", {**spec, "unit": new})
+    assert status == 200, body
+    assert (body["unit"], body["value"], body["attributes"]) == (new, None, {})
+    assert body["value_at"] > before["value_at"]
+    assert body["context_id"] != before["context_id"]
+    # One event, and its snapshot has the new unit without the old value.
+    assert [e.action for e in env.published] == ["updated"]
+    [sent] = await env.outputs.link_outputs(agent.id)
+    assert (sent["unit"], sent["value"]) == (new, None)
+    # The same number in the new unit is a new value.
+    status, body, _ = await env.call(agent, "POST", "/outputs/t/value", {"value": 20})
+    assert (status, body["changed"]) == (200, True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{}, {"name": "Tank", "icon": "mdi:water"}],
+    ids=["same spec", "name and icon"],
+)
+async def test_the_same_unit_keeps_the_value(env: Env, change: dict[str, Any]) -> None:
+    agent = await _written(env, TEMPERATURE, attributes={"peak": 21})
+    status, body, _ = await env.call(
+        agent, "PUT", "/outputs/t", {**TEMPERATURE, **change}
+    )
+    assert status == 200, body
+    assert (body["value"], body["attributes"]) == (20, {"peak": 21})
+
+
+async def test_another_spelling_of_the_unit_keeps_the_value(env: Env) -> None:
+    spec = {"name": "Dust", "platform": "sensor", "unit": "\u00b5g/m\u00b3"}
+    agent = await _written(env, spec)
+    _, body, _ = await env.call(
+        agent, "PUT", "/outputs/t", {**spec, "unit": "\u03bcg/m\u00b3"}
+    )
+    assert body["value"] == 20
+
+
+async def test_a_value_after_a_new_unit_stays(env: Env) -> None:
+    agent = await _written(env, TEMPERATURE)
+    new = {**TEMPERATURE, "unit": "°F"}
+    await env.call(agent, "PUT", "/outputs/t", new)
+    await env.call(agent, "POST", "/outputs/t/value", {"value": 68})
+    # The agent declares the output again, as at each start.
+    _, body, _ = await env.call(agent, "PUT", "/outputs/t", new)
+    assert (body["unit"], body["value"]) == ("°F", 68)

@@ -564,3 +564,52 @@ async def test_the_metadata_names_each_field_of_a_spec(env: Env) -> None:
     agent = await env.machine_agent()
     made = await _put(env, agent.id, "target", TARGET)
     assert set(_INPUT_FIELDS) <= set(made)
+
+
+# ------------------------------------------- a change of the unit (TASK-279)
+
+HEAT = {
+    "name": "Heat",
+    "platform": "number",
+    "device_class": "temperature",
+    "unit": "°C",
+    "min": 0,
+    "max": 200,
+}
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("°C", "°F"), (None, "°C"), ("°C", None)],
+    ids=["changed", "first", "removed"],
+)
+@pytest.mark.parametrize("initial", [None, 68], ids=["no default", "with a default"])
+async def test_a_new_unit_drops_the_number_that_a_person_set(
+    env: Env, old: str | None, new: str | None, initial: int | None
+) -> None:
+    agent = await env.machine_agent()
+    spec = {"name": "Level", "platform": "number", "min": 0, "max": 200}
+    await _put(env, agent.id, "it", {**spec, "unit": old})
+    await _change(env, agent.id, "it", 20)
+    changed = {**spec, "unit": new, "initial": initial}
+    body = await _put(env, agent.id, "it", changed)
+    # The agent reads no value, not 0.
+    assert (body["unit"], body["value"], body["value_at"]) == (new, initial, None)
+    status, found = await env.call(agent.id, "GET", "/inputs")
+    assert (status, found["inputs"][0]["value"]) == (200, initial)
+    # One link form has the new unit and no old value.
+    [sent] = await env.inputs.link_inputs(agent.id)
+    assert (sent["unit"], sent["value"], sent["user_id"]) == (new, initial, None)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{}, {"name": "Water", "icon": "mdi:water", "initial": 30}],
+    ids=["same spec", "other options"],
+)
+async def test_the_same_unit_keeps_the_number(env: Env, change: dict[str, Any]) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", HEAT)
+    await _change(env, agent.id, "it", 20)
+    body = await _put(env, agent.id, "it", {**HEAT, **change})
+    assert (body["value"], body["user_id"]) == (20, "ann")

@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from hagent_app.entities import climate, fan, light, todo
+from hagent_app.entities import climate, fan, light, todo, units
 from hagent_app.entities.fields import FieldError
 from hagent_app.inputs.spec import (
     ClimateSpec,
@@ -31,6 +31,7 @@ from hagent_app.inputs.spec import (
     InputSpec,
     InputValueError,
     LightSpec,
+    NumberSpec,
     TodoSpec,
     check_value,
     initial_value,
@@ -124,9 +125,17 @@ def fit(
             current = climate.without_temperatures(current)
         value = climate.fit(spec, current)
         return Fitted(value, True, climate.fit_memory(spec, memory))
+    # The number that somebody set is in the old unit (TASK-279).
+    stale = (
+        isinstance(spec, NumberSpec)
+        and isinstance(old, NumberSpec)
+        and units.canonical(old.unit) != units.canonical(spec.unit)
+    )
     try:
         check_value(spec, current)
     except InputValueError:
+        stale = True
+    if stale:
         return Fitted(initial_value(spec), False)
     return Fitted(current, True)
 

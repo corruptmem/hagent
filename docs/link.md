@@ -332,6 +332,11 @@ The integration does this:
   `outputs_withheld: true`. After a `hello` of revision 2, the
   integration then keeps the last output list of the agent, so that the
   entities keep their values.
+- When a spec change changes the `unit` of an output, the app sets `value` to
+  `null` and clears `attributes`, in the same snapshot as the new unit
+  (TASK-279). `value_at` gets the time of the change. So the integration never
+  gets an old value with a new unit. A first unit and a removed unit are
+  changes too.
 - The entity shows the app value when `value_at` is set. Before that, it
   is `unknown`. The integration uses no HA restore: the app holds the
   value.
@@ -480,6 +485,11 @@ Each item of `inputs` has these fields:
 The app sends an `agent` message for the agent after each change: a new,
 changed or removed input, and each new value. `user_id` is `null` for a
 value that the agent sets itself.
+
+When the agent changes the `unit` of a number, the app drops the old value in
+the same snapshot (TASK-279). The value becomes `initial` of the new
+declaration, or `null`. `value_at`, `user_id` and `context_id` become `null`.
+A first unit and a removed unit are changes too.
 
 The integration does this:
 
