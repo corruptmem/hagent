@@ -296,6 +296,16 @@ class ModelCatalogue:
             if provider in (None, key[0])
         ]
 
+    def listed_without_reasoning(self, model: str) -> bool:
+        """True when the OpenRouter list names ``model`` with no reasoning. A
+        router (``openrouter/auto``) picks another model, so it does not count."""
+        facts = self._facts.get(model)
+        return (
+            facts is not None
+            and facts.reasoning is False
+            and not model.startswith("openrouter/")
+        )
+
     def context_window(self, provider: str, model: str) -> int | None:
         """The context window of a model, from its entry or its twin."""
         entry = self.get(provider, model)

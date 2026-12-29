@@ -25,8 +25,9 @@ Rules:
   model that the app knows and that this list allows.
 - The relay offers the built-in model when permitted, then literal
   entries, then catalogue matches. A saved choice takes precedence.
-- Two points check the list: the definition check at each save, and the
-  provider at each model call that it charges to an agent.
+- The provider checks the list at each model call that it charges to an
+  agent. A save does not: an effort cap for a model that the list does not
+  allow has no effect.
 
 A **known model** (TASK-157) is a model that the model catalogue lists
 (``catalogue.py``), that the price table can price, or that a
@@ -121,25 +122,6 @@ def _definition_models(
     return result
 
 
-def definition_errors(
-    patterns: Sequence[str], definition: AgentDefinition
-) -> list[dict[str, Any]]:
-    """The errors (API format) of each model of ``definition`` that
-    ``patterns`` does not allow."""
-    return [
-        {
-            "loc": list(loc),
-            "msg": (
-                f"the installation setting allowed_models does not allow "
-                f"{model_key(provider, model)}"
-            ),
-            "type": "model_not_allowed",
-        }
-        for loc, provider, model in _definition_models(definition)
-        if not model_allowed(patterns, provider, model)
-    ]
-
-
 def unknown_message(provider: str, model: str) -> str:
     """The text of the error ``model_unknown`` of a save."""
     return (
@@ -170,7 +152,6 @@ __all__ = [
     "AllowedModelEntry",
     "ModelNotAllowedError",
     "ModelUnknownError",
-    "definition_errors",
     "first_offers",
     "model_allowed",
     "model_key",

@@ -188,7 +188,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     agents = AgentsComponent(
         http.events,
         default_budget=lambda kind: settings.harness(kind).agent_daily_budget_usd(),
-        allowed_models=lambda kind: settings.harness(kind).allowed_models(),
         model_known=providers.model_known,
     )
     # The settings read the harness of an agent from its kind.

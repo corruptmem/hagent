@@ -17,7 +17,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -221,6 +221,77 @@ def limit_problems(hits: Sequence[inbox_rows.LimitHit]) -> list[Problem]:
         )
         for hit in hits
     ]
+
+
+def choice_problem(cause: str) -> Problem:
+    """The model is blocked that a program with no setting of its own must use. The
+    app cannot know the setting of a program, so the text names both cases."""
+    return Problem(
+        "model_not_callable",
+        f"{cause}. A program in the machine with no model setting of its own uses"
+        " this model and stops. A program with its own setting can still work.",
+    )
+
+
+class EffortChecks:
+    """The last answer of the effort cap of each capped model. The app refuses such
+    a call before the meter, so no record of a call exists. The answers are in
+    memory: after a restart of the app, the next try of the agent gives them again.
+    """
+
+    def __init__(self) -> None:
+        # The agent, then the model key: the time, and the cause of a refusal.
+        # Only a key with a cap comes here, so the size has a limit.
+        self._last: dict[str, dict[str, tuple[datetime, str | None]]] = {}
+
+    def add(self, agent_id: str, key: str, cause: str | None, at: datetime) -> None:
+        self._last.setdefault(agent_id, {})[key] = (at, cause)
+
+    def problem(  # noqa: PLR0913 - the agent and the time window
+        self,
+        agent_id: str,
+        caps: Mapping[str, str],
+        changed_at: str,
+        last_call: datetime | None,
+        now: datetime,
+        *,
+        waiting: bool,
+    ) -> Problem | None:
+        """The newest refusal that still counts. The rules are those of
+        ``refused_call``: with waiting items, each model of the retry window counts.
+        Else only the last call of the agent counts (``last_call``)."""
+        checks = self._last.get(agent_id, {})
+        for key in checks.keys() - caps.keys():
+            del checks[key]
+        oldest = max(
+            datetime.fromisoformat(changed_at),
+            now - (WAITING_AGE if waiting else timedelta(days=DAYS)),
+        )
+        if not waiting and last_call is not None:
+            oldest = max(oldest, last_call)
+        found = [(at, c) for at, c in checks.values() if c is not None and at >= oldest]
+        if not found:
+            return None
+        at, cause = max(found)
+        text = (
+            f"hagent refused a model call: {cause}. Next step: set a permitted effort"
+            " in the program, or change the cap"
+        )
+        return Problem("model_call_refused", text[:MAX_MESSAGE], since=at.isoformat())
+
+
+def last_call(conn: sqlite3.Connection, agent_id: str, today: str) -> datetime | None:
+    """The end of the last recorded model call of the agent in ``DAYS`` days."""
+    first = date.fromisoformat(today)
+    for n in range(DAYS):
+        row = conn.execute(
+            "SELECT finished_at FROM provider_calls WHERE budget_day = ?"
+            " AND agent_id = ? AND purpose = 'machine' ORDER BY id DESC LIMIT 1",
+            ((first - timedelta(days=n)).isoformat(), agent_id),
+        ).fetchone()
+        if row is not None:
+            return datetime.fromisoformat(row["finished_at"])
+    return None
 
 
 def refused_call(  # noqa: PLR0913 - the agent and the time window

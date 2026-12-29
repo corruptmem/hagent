@@ -419,6 +419,7 @@ async def test_self_keeps_the_old_image_contract_after_a_save(relayed: Env) -> N
         assert facts["allowed_models"][0] == {
             "key": "openai/gpt-5.2",
             "problem": None,
+            "problem_code": None,
             "callable": True,
             "effort_cap": None,
         }

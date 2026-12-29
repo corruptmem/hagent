@@ -94,12 +94,15 @@ from hagent_app.machine.pool import (
 )
 from hagent_app.machine.problems import (
     BEHIND_ITEMS,
+    EffortChecks,
     Problem,
     behind_problem,
     budget_problems,
+    choice_problem,
     disk_problem,
     first_problems,
     inbox_problem,
+    last_call,
     limit_problems,
     refused_call,
 )
@@ -247,6 +250,8 @@ class MachineComponent:
         # time and the amount. The holds of the meter do not name the agent. They
         # end at a start of the app, as this does.
         self._refusals: dict[tuple[str, str], tuple[str, datetime, int]] = {}
+        # The effort caps leave no record in the meter (``_effort_checked``).
+        self._efforts = EffortChecks()
         # The work after a start that the app did not make.
         self._after: set[asyncio.Task[None]] = set()
         # The harness requests of the agents (TASK-210.17). Their decisions
@@ -1652,6 +1657,7 @@ class MachineComponent:
                 return None
             self._relay.on_budget_refused = self._budget_refused
             self._relay.effort_cap = self._effort_cap
+            self._relay.on_effort_checked = self._effort_checked
         return self._relay
 
     async def _effort_cap(self, agent_id: str, key: str) -> str | None:
@@ -1661,6 +1667,23 @@ class MachineComponent:
             msg = "the machine agent is not available"
             raise RuntimeError(msg)
         return agent.definition.machine.effort_caps.get(key)
+
+    def _effort_checked(self, agent_id: str, key: str, cause: str | None) -> None:
+        """The relay compared a call of the agent with the effort cap of ``key``."""
+        self._efforts.add(agent_id, key, cause, datetime.now(UTC))
+
+    async def _saved_model(self, agent_id: str) -> sqlite3.Row | None:
+        """The model and the effort from before TASK-247, or ``None``."""
+        if self._db is None:
+            return None
+        row: sqlite3.Row | None = await self._db.run(
+            lambda c: c.execute(
+                "SELECT model_key, effort FROM machine_legacy_models"
+                " WHERE agent_id = ?",
+                (agent_id,),
+            ).fetchone()
+        )
+        return row
 
     async def model_facts(
         self, agent: Agent, *, spent: bool | None = None
@@ -1672,15 +1695,7 @@ class MachineComponent:
                     "spent"
                 )
             )
-        saved = None
-        if self._db is not None:
-            saved = await self._db.run(
-                lambda c: c.execute(
-                    "SELECT model_key, effort FROM machine_legacy_models"
-                    " WHERE agent_id = ?",
-                    (agent.id,),
-                ).fetchone()
-            )
+        saved = await self._saved_model(agent.id)
         previous = saved["model_key"] if saved else None
         relay = self._model_relay()
         keys = relay.allowed_keys(MACHINE.kind, previous) if relay else []
@@ -1704,13 +1719,16 @@ class MachineComponent:
         if relay:
             for name in keys:
                 reason = relay.call_problem(name, agent.id)
+                code = "model_not_callable" if reason else None
+                # A spent budget passes with no action, so it has its own code.
                 if not reason and spent:
-                    reason = "daily budget is spent"
+                    code, reason = "budget_spent", "daily budget is spent"
                 rows.append(
                     {
                         "key": name,
                         "callable": reason is None,
                         "problem": reason,
+                        "problem_code": code,
                         "effort_cap": agent.definition.machine.effort_caps.get(name),
                     }
                 )
@@ -1856,23 +1874,31 @@ class MachineComponent:
             ]
         meter = self._providers.meter
         problems = budget_problems(await self._spent_budgets(agent.id, meter))
-        reason = "no models are allowed"
-        for key in relay.allowed_keys(MACHINE.kind):
-            problem = relay.call_problem(key, agent.id)
-            if problem is None:
-                break
-            reason = problem
-        else:
-            return [Problem("model_not_callable", reason), *problems]
+        # The app does not know the model of a program with its own setting. So it
+        # checks the one that a program with no setting must use.
+        saved = await self._saved_model(agent.id)
+        previous = saved["model_key"] if saved else None
+        keys = [previous] if previous else relay.allowed_keys(MACHINE.kind)
+        cause = relay.call_problem(keys[0], agent.id) if keys else "no model is allowed"
+        if cause is not None:
+            problems = [choice_problem(cause), *problems]
         if not agent.enabled:
             return problems
         now, day = datetime.now(UTC), meter.today()
-        refused = await self._db.run(
-            lambda c: refused_call(
-                c, agent.id, agent.updated_at, now, day, waiting=waiting
+
+        def read(conn: sqlite3.Connection) -> tuple[Problem | None, datetime | None]:
+            changed = agent.updated_at
+            return (
+                refused_call(conn, agent.id, changed, now, day, waiting=waiting),
+                last_call(conn, agent.id, day),
             )
+
+        refused, last = await self._db.run(read)
+        caps = agent.definition.machine.effort_caps
+        capped = self._efforts.problem(
+            agent.id, caps, agent.updated_at, last, now, waiting=waiting
         )
-        return [*problems, *([refused] if refused else [])]
+        return [*problems, *(p for p in (refused, capped) if p is not None)]
 
     async def _budget(self, agent_id: str, daily: float | None) -> dict[str, Any]:
         """The budget part of ``GET /self``."""

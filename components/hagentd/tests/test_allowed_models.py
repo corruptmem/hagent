@@ -8,13 +8,13 @@ import sqlite3
 from typing import Any
 
 import pytest
-from hagent_app.agents.component import DefinitionChecker
+from hagent_app.agents.component import AgentsComponent, DefinitionChecker
 from hagent_app.agents.definition import AgentDefinition, default_definition_data
+from hagent_app.app import default_components
 from hagent_app.providers.allowed_models import (
     DEFAULT_ALLOWED_MODELS,
     ModelNotAllowedError,
     ModelUnknownError,
-    definition_errors,
     first_offers,
     model_allowed,
 )
@@ -29,6 +29,7 @@ from hagent_app.providers.decisions import (
 from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.openrouter_prices import ListFacts
 from hagent_app.providers.service import ProvidersComponent
+from hagent_app.settings.component import HarnessSettings
 from hagent_app.settings.model import (
     SettingsPatchError,
     parse_patch,
@@ -168,29 +169,18 @@ def test_the_first_offers_follow_the_list(
     assert first_offers(patterns) == keys
 
 
-def test_definition_errors_name_each_model_out_of_the_list() -> None:
-    definition = _definition(
-        machine={"effort_caps": {"openrouter/vendor/big": "medium"}},
-        # An old allowlist: the definition drops it (TASK-157).
-        guardrails={"models": [{"provider": "openrouter", "model": "vendor/other"}]},
-    )
-    assert definition_errors(DEFAULT_ALLOWED_MODELS, definition) == []
-    errors = definition_errors(("openai/*",), definition)
-    assert [e["loc"] for e in errors] == [
-        ["machine", "effort_caps", "openrouter/vendor/big"]
-    ]
-    assert all(e["type"] == "model_not_allowed" for e in errors)
-
-
-def test_the_definition_check_uses_the_current_list() -> None:
-    patterns: list[str] = ["*"]
-    check = DefinitionChecker(lambda _kind: patterns)
-    definition = _definition(machine={"effort_caps": {"openai/gpt-5-mini": "medium"}})
-    assert check(definition) == []
-    patterns[:] = ["openrouter/*"]
-    assert [e["loc"] for e in check(definition)] == [
-        ["machine", "effort_caps", "openai/gpt-5-mini"]
-    ]
+def test_a_cap_for_a_model_out_of_the_list_blocks_no_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-247 review S7: the cap has no effect. A narrower list must not stop
+    each later save of the agent, for example the approval of a request. The test
+    uses the wiring of the app."""
+    monkeypatch.setattr(HarnessSettings, "allowed_models", lambda _: ("anthropic/*",))
+    parts = {type(c): c for c in default_components()}
+    agents = parts[AgentsComponent]
+    assert isinstance(agents, AgentsComponent)
+    definition = _definition(machine={"effort_caps": {"openai/gpt-5.2": "low"}})
+    assert agents.definition_check(definition) == []
 
 
 class _Settings:
@@ -319,7 +309,7 @@ def test_a_save_refuses_a_model_that_the_app_does_not_know() -> None:
     """TASK-156 review S2: the definition check refuses an unknown
     model in an effort cap with model_unknown."""
     known = {("openai", "gpt-6-luna")}
-    check = DefinitionChecker(None, lambda p, m: (p, m) in known)
+    check = DefinitionChecker(lambda p, m: (p, m) in known)
     definition = _definition(machine={"effort_caps": {"openai/gpt-5-mini": "medium"}})
     known.add(("openai", "gpt-5-mini"))
     assert check(definition) == []

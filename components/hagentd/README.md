@@ -994,6 +994,19 @@ index. The revert file
 `src/hagent_app/storage/revert/20261223002654_drop_knowledge.sql` builds them
 again, empty. The documents and the embedding models are gone.
 
+Migration `20261229173537_machine_legacy_models` (TASK-247) has a revert file.
+The new release stores no chat model in a definition. The release before it needs
+one in each definition, and one bad definition stops its list of all agents. The
+revert file
+`src/hagent_app/storage/revert/20261229173537_machine_legacy_models.sql` writes the
+saved model and effort into each version with no chat model. An agent that the new
+release made gets the old default, `openai/gpt-5-mini`. The file removes
+`machine.effort_caps`, the table and the row of the migration. Run it with
+`sqlite3 -bail` and the steps above, also if no agent changed after the upgrade.
+Without it, a later upgrade ignores a model that the operator picked in the older
+release. The effort caps are gone. A model that a program chose in its machine
+stays there, and no definition shows it.
+
 To go back over more than one migration, run the revert files from the newest
 to the oldest. Run each with `sqlite3 -bail` and the steps above. A copy of
 the data folder from before the update is the only way back with all rows.

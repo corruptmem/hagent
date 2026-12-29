@@ -176,7 +176,6 @@ async def test_list_schema_and_defaults(api: Api) -> None:
 def test_creation_and_reset_leave_the_model_to_the_program() -> None:
     agents = AgentsComponent(
         HttpServer(host="127.0.0.1", port=0).events,
-        allowed_models=lambda _kind: ["openrouter/vendor/model", "openai/another"],
     )
     for data in (agents.new_agent_defaults("machine"), agents._api._reset_defaults()):
         assert "models" not in data

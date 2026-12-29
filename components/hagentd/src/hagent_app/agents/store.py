@@ -631,6 +631,20 @@ def copy_agent(  # noqa: PLR0913 - keyword-only options
     except ValidationError as err:
         msg = "the agent definition is not valid"
         raise DefinitionInvalidError(msg, validation_details(err)) from err
+
+    def write(conn: sqlite3.Connection, new_id: str) -> None:
+        # The saved model and effort of a machine are not in its definition
+        # (TASK-247). The copy starts from the image of the source, which can read
+        # them.
+        conn.execute(
+            "INSERT INTO machine_legacy_models (agent_id, model_key, effort)"
+            " SELECT ?, model_key, effort FROM machine_legacy_models"
+            " WHERE agent_id = ?",
+            (new_id, source.id),
+        )
+        if also is not None:
+            also(conn, new_id)
+
     return create_agent(
         conn,
         definition,
@@ -638,7 +652,7 @@ def copy_agent(  # noqa: PLR0913 - keyword-only options
         source=(source.id, source.version),
         parent_agent_id=source.parent_agent_id,
         person=person,
-        also=also,
+        also=write,
     )
 
 
