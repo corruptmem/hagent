@@ -641,6 +641,7 @@ describe("/files (TASK-210.14)", () => {
       start: dir("/srv", [
         ["skills", "link", undefined, "directory"],
         ["notes.md", "link", undefined, "file"],
+        ["pipe-link", "link", undefined, "special"],
         ["broken", "link"],
       ]),
       "/srv/skills": dir("/hagent/skills", [["demo", "directory"]]),
@@ -666,6 +667,16 @@ describe("/files (TASK-210.14)", () => {
       "M6 3h8l5 5",
     );
     expect(notes.querySelector(".machine-fs-link")).not.toBeNull();
+
+    const special = panel.getByRole("button", {
+      name: /^pipe-link, link to special file$/,
+    });
+    expect(special).toHaveAttribute("data-type", "special");
+    expect(special).toHaveAttribute("data-link", "true");
+    expect(special.querySelector("svg path")?.getAttribute("d")).toContain(
+      "M6 3h8l5 5",
+    );
+    expect(special.querySelector(".machine-fs-link")).not.toBeNull();
 
     const broken = panel.getByRole("button", { name: /^broken, link$/ });
     expect(broken).toHaveAttribute("data-type", "link");

@@ -13,7 +13,7 @@ import contextlib
 import os
 import stat
 import struct
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -113,6 +113,8 @@ class Disk:
     heads: list[bytes] = field(default_factory=list)
     # Runs before each call: a test changes the disk between two calls.
     before: Callable[[int, bytes], None] = lambda _kind, _path: None
+    # Runs before sending an answer: a test holds a real in-flight request.
+    hold: Callable[[int, bytes], Awaitable[None]] | None = None
     # The server sends this in place of the answer with this number.
     garbage: tuple[int, Callable[[bytes], bytes]] | None = None
     connections: int = 0
@@ -184,6 +186,8 @@ class Disk:
                     101,
                     struct.pack(">I", err.code) + _s(b"open SECRET") + _s(b""),
                 )
+            if self.hold is not None:
+                await self.hold(kind, path)
             await send(answer[0], number + answer[1])
 
     async def _answer(  # noqa: PLR0911, PLR0912 - one return for each call
@@ -715,49 +719,59 @@ async def test_directory_link_resolution_stops_at_count_limit(env: Env) -> None:
 async def test_directory_link_resolution_stops_at_time_limit(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """When the link budget expires while an SFTP answer is in flight, the
+    listing returns 200 with already-resolved links and sends no more calls."""
     env.disk.add(b"/srv/agent/first", link(b"main.py"))
     env.disk.add(b"/srv/agent/second", link(b"slow-target"))
     env.disk.add(b"/srv/agent/third", link(b"main.py"))
+    env.disk.add(b"/srv/agent/slow-target", text("slow"))
+    held = asyncio.Event()
 
-    # Hold readlink on the second link until the link budget expires.
-    real_readlink = SftpClient.readlink
-
-    async def slow_readlink(self: SftpClient, path: bytes) -> bytes:
-        if path == b"/srv/agent/second":
+    async def hold_second(kind: int, path: bytes) -> None:
+        if (kind, path) == (7, b"/srv/agent/slow-target"):
+            held.set()
             await asyncio.Event().wait()
-        return await real_readlink(self, path)
 
-    monkeypatch.setattr(SftpClient, "readlink", slow_readlink)
+    env.disk.hold = hold_second
+    env.disk.calls.clear()
     monkeypatch.setattr(
         env.files, "_limits", replace(LIMITS, list_link_seconds=0.1, seconds=10.0)
     )
     status, body = await env.view(b"/srv/agent")
     assert status == 200
+    assert held.is_set()
     by_name = {e["name"]: e for e in body["entries"]}
     assert by_name["first"]["target_type"] == "file"
     assert "target_type" not in by_name["second"]
     assert "target_type" not in by_name["third"]
+    assert (7, b"/srv/agent/slow-target") in env.disk.calls
+    assert (19, b"/srv/agent/third") not in env.disk.calls
     assert env.files.places() == 0
     await wait_until(lambda: env.disk.live == 0)
 
 
-async def test_outer_timeout_is_not_swallowed_by_link_budget(
+async def test_slow_listing_plus_slow_link_returns_listing(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env.disk.add(b"/srv/agent/slow", link(b"main.py"))
-    real_readlink = SftpClient.readlink
+    """The link budget only uses time left before the view deadline, so a slow
+    listing plus a slow link still returns 200 instead of 504."""
+    env.disk.add(b"/srv/agent/slow", link(b"slow-target"))
+    env.disk.add(b"/srv/agent/slow-target", text("slow"))
 
-    async def slow_readlink(self: SftpClient, path: bytes) -> bytes:
-        if path == b"/srv/agent/slow":
+    async def slow_list_and_link(kind: int, path: bytes) -> None:
+        if (kind, path) == (11, b"/srv/agent"):
+            await asyncio.sleep(0.6)
+        elif (kind, path) == (7, b"/srv/agent/slow-target"):
             await asyncio.Event().wait()
-        return await real_readlink(self, path)
 
-    monkeypatch.setattr(SftpClient, "readlink", slow_readlink)
+    env.disk.hold = slow_list_and_link
     monkeypatch.setattr(
-        env.files, "_limits", replace(LIMITS, seconds=0.1, list_link_seconds=10.0)
+        env.files, "_limits", replace(LIMITS, seconds=1.0, list_link_seconds=0.8)
     )
     status, body = await env.view(b"/srv/agent")
-    assert (status, body["error"]["code"]) == (504, "timeout")
+    assert status == 200
+    by_name = {e["name"]: e for e in body["entries"]}
+    assert "target_type" not in by_name["slow"]
     assert env.files.places() == 0
     await wait_until(lambda: env.disk.live == 0)
 

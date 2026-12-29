@@ -341,7 +341,7 @@ const TARGET_TYPES: Record<
 > = {
   directory: "link to directory",
   file: "link to file",
-  special: "link to no file",
+  special: "link to special file",
 };
 
 /** The list has the handlers: so a step of an arrow key renders 2 rows, not

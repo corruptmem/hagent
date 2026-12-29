@@ -5639,10 +5639,11 @@ one rule holds: no path of the machine ever becomes a path of the host.
   two. The second check then refuses a device. A named pipe blocks the open, and
   the time limit ends the request.
 - **Limits.** 10 seconds for a view, 512 KiB of text, 2,000 entries, 256 KiB
-  of names, and 256 MiB for a download. Each agent has 3 places for views and 3
-  for downloads. All agents together have 8 and 8. So a long download stops no
-  view. A request above the number fails at once. It does not wait for a hostile
-  one.
+  of names, and 256 MiB for a download. A directory listing resolves at most
+  100 symbolic links within 2 seconds total, using only the time left before
+  the view limit ends. Each agent has 3 places for views and 3 for downloads.
+  All agents together have 8 and 8. So a long download stops no view. A request
+  above the number fails at once. It does not wait for a hostile one.
 - **Browser that goes away.** The HTTP server does not stop a request then. The
   app looks at the connection each 0.25 seconds and ends the read. A download
   also ends when the browser takes no byte for 30 seconds.
