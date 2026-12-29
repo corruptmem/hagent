@@ -790,13 +790,28 @@ class HARegistry:
 
     def _on_event(self, event: Event) -> None:
         changed = changed_entries(event)
-        if changed is None:
+        if changed is None or self._unknown_entity(event, changed):
             self._doubt_all()
         else:
             self._changes.add(*changed)
             self._during.add(*changed)
             self._new_view()
         self._schedule()
+
+    def _unknown_entity(
+        self, event: Event, changed: tuple[DoubtKind, tuple[str, ...]]
+    ) -> bool:
+        """True if an update names only an entity that no load and no event
+        showed. The app then missed a change, or the event is a rename that
+        does not name the old ID."""
+        kind, ids = changed
+        if kind != "entities" or event["data"]["action"] != "update":
+            return False
+        loaded = self._loaded_snapshot
+        known = self._changes.ids.get(kind, set())
+        return not any(
+            i in known or (loaded is not None and i in loaded.entities) for i in ids
+        )
 
     async def _on_connect(self) -> None:
         self._linked = True

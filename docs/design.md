@@ -1242,6 +1242,8 @@ A narrowed `admin` would therefore be a false limit.
     after a disconnect, after a refused subscription, after a failed load and
     after an event with no usable ID. A rename must name the old ID in both
     fields of HA (`old_entity_id` and `changes`), else it has no usable ID.
+    An update of an entity that no load and no event showed counts as such an
+    event too.
     Then each check that needs the snapshot fails with `registry_unavailable`,
     and the message gives the cause. No load starts before the client has all
     its subscriptions back.

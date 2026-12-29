@@ -352,6 +352,8 @@ OLD, NEW = "light.kitchen", "light.renamed"
         {"entity_id": NEW, "old_entity_id": 7, "changes": {"entity_id": 7}},
         {"entity_id": NEW, "changes": ["entity_id"]},
         {"entity_id": NEW},
+        # The form of a plain update, but no load and no event showed the ID.
+        {"entity_id": NEW, "changes": {}},
         {"entity_id": "Light Kitchen", "changes": {}},
         {"entity_id": ["light.renamed"], "changes": {}},
         {"changes": {}},

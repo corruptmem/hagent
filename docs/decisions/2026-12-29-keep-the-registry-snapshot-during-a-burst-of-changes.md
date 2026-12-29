@@ -38,7 +38,8 @@ A wrong permission is much worse than a refusal, because the app has administrat
   new connection does not wait.
 - **The whole snapshot is stale** after a connect, a disconnect, a refused subscription, a failed load
   and an event with no usable ID. All checks that need it then fail, as before. A rename that does not
-  name its old ID in both fields of HA counts as an event with no usable ID. After a connect, no load
+  name its old ID in both fields of HA counts as an event with no usable ID. So does an update of an
+  entity that no load and no event showed. After a connect, no load
   starts before all subscriptions are back: before that, HA can change an entry and the app gets no event.
 - **Withheld events wait.** A state change of an entity in doubt goes to the agent after the load, if the
   scope permits it then. After a lost connection, no old event goes out: a list of states starts again,
