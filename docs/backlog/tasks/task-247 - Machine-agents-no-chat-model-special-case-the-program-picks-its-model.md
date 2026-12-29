@@ -1,9 +1,11 @@
 ---
 id: TASK-247
 title: 'Machine agents: no chat-model special case; the program picks its model'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-13 20:33'
+updated_date: '2026-12-29 17:23'
 labels:
   - machine
   - frontend
