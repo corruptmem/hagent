@@ -211,8 +211,11 @@ To test the build with the app, run `npm run build`. The app serves
   `http:`, `https:` or `mailto:` address.
   Each inline token looks at most 500 characters ahead on one line,
   quotes and lists nest at most 10 levels, and a text over 64 KiB shows
-  as plain text. The parse is memoised, and an error boundary shows
-  plain text when a render fails.
+  as plain text. Each text can render up to 4,096 table cells, including
+  the empty cells that fill short rows. A table that exceeds the cells
+  left shows its source as plain text. The same limit applies when a
+  draft grows. The parse is memoised, and an error boundary shows plain
+  text when a render fails.
 - The renderer typesets TeX maths with KaTeX (TASK-250). Inline maths is
   `$…$`, `$$…$$` or `\(…\)` on one line. Block maths is `$$…$$` or
   `\[…\]` at the start of a line. A block can span lines, and can sit in

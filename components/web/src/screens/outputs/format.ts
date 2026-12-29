@@ -60,10 +60,42 @@ export function outputTime(output: OutputState): string | null {
   return output.changed_at ?? written;
 }
 
-/** The value of a write as short text, with the unit. */
+/** The writes of one unit (TASK-282). `unit` is as in `OutputWrite`. */
+export interface UnitWrites {
+  unit: string | null | undefined;
+  /** The writes in time order, in parts: between two parts the output had
+   * another unit. */
+  parts: OutputWrite[][];
+}
+
+/** The number writes for each unit that they had, the newest unit first.
+ * `writes` has the newest write first. */
+export function byUnit(writes: OutputWrite[]): UnitWrites[] {
+  const units = new Map<string | null | undefined, UnitWrites>();
+  let part: OutputWrite[] = [];
+  let before: OutputWrite | null = null;
+  for (const write of writes) {
+    if (!before || before.unit !== write.unit) {
+      part = [];
+      const found = units.get(write.unit);
+      if (found) found.parts.unshift(part);
+      else units.set(write.unit, { unit: write.unit, parts: [part] });
+    }
+    // A write of another value still separates two parts.
+    if (typeof write.value === "number") part.unshift(write);
+    before = write;
+  }
+  return [...units.values()]
+    .map((u) => ({ ...u, parts: u.parts.filter((p) => p.length > 0) }))
+    .filter((u) => u.parts.length > 0);
+}
+
+/** The value of a write as short text, with the unit: the unit of the write,
+ * or the unit of the output for its current value. */
 export function valueText(
   value: OutputWrite["value"],
   output: OutputState,
+  unit: string | null = unitOf(output),
 ): string {
   switch (output.platform) {
     case "sensor": {
@@ -71,7 +103,7 @@ export function valueText(
       if (deviceClass === "date") return dayText(value);
       if (MOMENT_CLASSES.includes(String(deviceClass)))
         return momentText(value);
-      return plainText(value, unitOf(output));
+      return plainText(value, unit);
     }
     case "binary_sensor":
       return plainText(value, null);
