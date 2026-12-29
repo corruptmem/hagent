@@ -1,9 +1,10 @@
 ---
 id: TASK-281
 title: 'One repository: default template and a playground with the full hagent'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-29 06:24'
+updated_date: '2026-12-29 08:38'
 labels:
   - machine
   - tooling
@@ -20,6 +21,12 @@ The operator asked on 2026-12-29 to move hagent-default-template back into this 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Both subtasks are done
+- [x] #1 Both subtasks are done
 - [ ] #2 The operator tried the playground and accepts it
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: both subtasks are done. The operator has not tried the playground yet.
+<!-- SECTION:NOTES:END -->
