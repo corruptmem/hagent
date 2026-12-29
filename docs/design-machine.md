@@ -6213,6 +6213,11 @@ mode (section 20.6) reaches no HA entity. The app reads it from the testing
 output and marks it "would change". The code-agent Outputs tab shows the
 same card.
 
+Below the cards, the section "Limits" edits `guardrails.max_output_changes`
+through `changeDefinition.ts` (TASK-241.5). It also shows
+`guardrails.max_outputs` with the current count of managed outputs and inputs,
+`guardrails.output_keys` and `guardrails.output_platforms` read-only.
+
 ### 18.15 Build notes of TASK-210.42 (undo of a decision)
 
 The spec was silent on these points. The build chose the simplest safe

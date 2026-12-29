@@ -53,9 +53,11 @@ MACHINE_SHOWN_FIELDS = (
     "inputs.devices",
     # The ``/radio`` routes and the radio triggers (TASK-254.3).
     "tools.radio",
-    # The ``/outputs`` routes refuse a value change past this bound
-    # (TASK-241.5).
+    # The ``/outputs`` routes enforce these bounds (TASK-241.5).
+    "guardrails.max_outputs",
     "guardrails.max_output_changes",
+    "guardrails.output_keys",
+    "guardrails.output_platforms",
     # The attached skills go into ``/hagent/skills`` (TASK-210.21).
     "skills",
     # The peer checks read the limits of the receiver. ``peers.send_to``

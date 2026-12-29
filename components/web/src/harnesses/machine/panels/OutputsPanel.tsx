@@ -25,7 +25,7 @@
  * may write but does not own. Their state comes from the HA catalogue.
  */
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { haCatalogQuery } from "../../../api/machinePermissions";
 import {
   outputStatesQuery,
@@ -33,10 +33,14 @@ import {
   type OutputState,
 } from "../../../api/outputs";
 import { agentQuery } from "../../../api/queries";
+import type { Agent } from "../../../api/types";
 import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
+import { Toggletip } from "../../../components/Explain";
 import { nameText } from "../../../components/plainText";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
+import { MACHINE_OUTPUTS_TEXT } from "../../../help";
+import { formatCount } from "../../../screens/inspect/format";
 import { validTime } from "../../../screens/outputs/changedFormat";
 import { ChangedEntities } from "../../../screens/outputs/ChangedEntities";
 import {
@@ -53,6 +57,7 @@ import {
   ChangedHistory,
   InlineOutputHistory,
 } from "../../../screens/outputs/InlineHistory";
+import { useFieldDraft } from "../fieldDraft";
 import type { PanelProps } from "./registry";
 
 export default function OutputsPanel({ agentId }: PanelProps) {
@@ -180,8 +185,199 @@ export default function OutputsPanel({ agentId }: PanelProps) {
         selected={selected}
         onSelect={setSelected}
       />
+      {agent.data ? (
+        <OutputLimits
+          agent={agent.data}
+          managedCount={items.length + inputs.length}
+        />
+      ) : (
+        <ErrorMessage error={agent.error} />
+      )}
       <ErrorMessage error={catalog.error} />
     </div>
+  );
+}
+
+/** A whole number from the field text, or null when empty or not digits. */
+function parseWhole(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  return Number(trimmed);
+}
+
+/** The output guardrails of the agent (TASK-241.5): edits
+ * `guardrails.max_output_changes` and shows the other output guardrails
+ * read-only. */
+function OutputLimits({
+  agent,
+  managedCount,
+}: {
+  agent: Agent;
+  managedCount: number;
+}) {
+  const headingId = useId();
+  const box = useRef<HTMLInputElement>(null);
+  const g = agent.definition.guardrails;
+  const field = useFieldDraft(
+    agent,
+    "guardrails.max_output_changes",
+    (d) => String(d.guardrails.max_output_changes),
+    (d, text) => {
+      const next = parseWhole(text);
+      if (next === null || d.guardrails.max_output_changes === next) return d;
+      return {
+        ...d,
+        guardrails: { ...d.guardrails, max_output_changes: next },
+      };
+    },
+  );
+  const parsed = parseWhole(field.text);
+  const canSave = field.dirty && parsed !== null && !field.pending;
+  return (
+    <section className="machine-output-limits" aria-labelledby={headingId}>
+      <h3 id={headingId} className="machine-previous">
+        {MACHINE_OUTPUTS_TEXT.heading}
+      </h3>
+      <form
+        className="machine-limit machine-output-limit"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!canSave) return;
+          box.current?.focus();
+          field.save(field.text, field.changed);
+        }}
+      >
+        <div className="machine-limit-label">
+          <label htmlFor="machine-max-output-changes">
+            {MACHINE_OUTPUTS_TEXT.maxOutputChangesLabel}
+          </label>
+          <Toggletip name={MACHINE_OUTPUTS_TEXT.maxOutputChangesLabel}>
+            {MACHINE_OUTPUTS_TEXT.maxOutputChanges}
+          </Toggletip>
+        </div>
+        <div className="machine-limit-row">
+          <span className="machine-limit-box machine-limit-box-rate">
+            <input
+              ref={box}
+              id="machine-max-output-changes"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={2000}
+              step={1}
+              required
+              aria-describedby="machine-max-output-changes-note"
+              value={field.text}
+              onChange={(e) => {
+                field.edit(e.target.value);
+              }}
+              onBlur={() => {
+                field.leave();
+              }}
+            />
+            <span aria-hidden="true">/ min</span>
+          </span>
+          {field.dirty ? (
+            <button
+              type="button"
+              disabled={field.pending}
+              onClick={() => {
+                box.current?.focus();
+                field.revert();
+              }}
+            >
+              <Icon name="revert" size={13} />
+              Revert
+            </button>
+          ) : null}
+          <button
+            type="submit"
+            className={canSave ? "primary" : undefined}
+            disabled={!canSave}
+            aria-busy={field.pending}
+          >
+            Save
+          </button>
+        </div>
+        <p className="meta machine-limit-said" role="status">
+          {field.pending
+            ? "Saving…"
+            : field.changed
+              ? `The limit changed in another place to ${field.saved} per min. Save replaces it.`
+              : field.done
+                ? "Saved"
+                : ""}
+        </p>
+        <div id="machine-max-output-changes-note" className="meta">
+          <p className="visually-hidden">
+            {MACHINE_OUTPUTS_TEXT.maxOutputChanges}
+          </p>
+          {parsed === 0 ? <p>{MACHINE_OUTPUTS_TEXT.zeroWarning}</p> : null}
+        </div>
+        <ErrorMessage error={field.error} />
+      </form>
+      <div className="machine-permission-line machine-output-guardrail">
+        <span className="machine-output-guardrail-label">
+          <span className="machine-permission-label">
+            {MACHINE_OUTPUTS_TEXT.maxOutputsLabel}
+          </span>
+          <Toggletip name={MACHINE_OUTPUTS_TEXT.maxOutputsLabel}>
+            {MACHINE_OUTPUTS_TEXT.maxOutputs}
+          </Toggletip>
+        </span>
+        <span className="machine-output-guardrail-value num">
+          {formatCount(managedCount)} of {formatCount(g.max_outputs)}
+        </span>
+      </div>
+      <div className="machine-permission-line machine-output-guardrail">
+        <span className="machine-output-guardrail-label">
+          <span className="machine-permission-label">
+            {MACHINE_OUTPUTS_TEXT.outputKeysLabel}
+          </span>
+          <Toggletip name={MACHINE_OUTPUTS_TEXT.outputKeysLabel}>
+            {MACHINE_OUTPUTS_TEXT.outputKeys}
+          </Toggletip>
+        </span>
+        <span
+          className="machine-chips"
+          aria-label={MACHINE_OUTPUTS_TEXT.outputKeysLabel}
+        >
+          {g.output_keys.length ? (
+            g.output_keys.map((key) => (
+              <code key={key} className="machine-chip">
+                {key}
+              </code>
+            ))
+          ) : (
+            <span className="machine-rows-muted">Any key</span>
+          )}
+        </span>
+      </div>
+      <div className="machine-permission-line machine-output-guardrail">
+        <span className="machine-output-guardrail-label">
+          <span className="machine-permission-label">
+            {MACHINE_OUTPUTS_TEXT.outputPlatformsLabel}
+          </span>
+          <Toggletip name={MACHINE_OUTPUTS_TEXT.outputPlatformsLabel}>
+            {MACHINE_OUTPUTS_TEXT.outputPlatforms}
+          </Toggletip>
+        </span>
+        <span
+          className="machine-chips"
+          aria-label={MACHINE_OUTPUTS_TEXT.outputPlatformsLabel}
+        >
+          {g.output_platforms.length ? (
+            g.output_platforms.map((platform) => (
+              <code key={platform} className="machine-chip">
+                {platform}
+              </code>
+            ))
+          ) : (
+            <span className="machine-rows-muted">Any platform</span>
+          )}
+        </span>
+      </div>
+    </section>
   );
 }
 
