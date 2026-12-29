@@ -497,7 +497,7 @@ async def test_a_value_checked_in_the_old_unit_is_refused(
 ) -> None:
     """TASK-282: the unit changes after ``output.set`` checked the value and before
     it stores it. The number fits both units, so only the unit tells."""
-    agent = await env.agent(guardrails__max_output_changes=2)
+    agent = await env.agent(guardrails__max_output_changes=3)
     await _create(env, agent, FLOW)
     await _create(env, agent, ROOM)
     await _set(env, agent, {"flow": 20.0}, "inv-1")
@@ -518,7 +518,7 @@ async def test_a_value_checked_in_the_old_unit_is_refused(
     assert await _units(api, agent, "flow") == [(20.0, "°C"), (None, "°F")]
     assert await _units(api, agent, "room") == []
     assert (await env.outputs.specs(agent.id))["flow"].value is None
-    # The refused write used no quota: the second change of 2 passes.
+    # The refused write of 2 values used no quota: the second change of 3 passes.
     await _set(env, agent, {"flow": 70.0}, "inv-3")
 
 
