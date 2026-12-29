@@ -8,16 +8,21 @@ Docker.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
+import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import IO, cast
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -29,8 +34,13 @@ KEYS = (
     "HAGENT_OPENROUTER_API_KEY",
 )
 SUDO = "HAGENT_PLAYGROUND_SUDO"
+HOST = "HAGENT_PLAYGROUND_HOST"
+HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 MACHINES = ("machine-1", "machine-2", "machine-3", "machine-4")
 PAGE_PORTS = 8
+# The containers that never end by themselves. Docker starts the machines again.
+PARTS = ("door", "ha", "hagentd", "incus", "model", "recorder", "web")
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 class PlaygroundError(Exception):
@@ -47,6 +57,10 @@ class Playground:
     ha_port: int = 8401
     calls_port: int = 8402
     page_port: int = 8410
+    # The name of this computer for others. A TLS proxy there has the same ports.
+    host: str = ""
+    # The tag of the images. The service has one for each commit.
+    tag: str = "latest"
     scripted: bool = False
     agent_dir: Path = DEFAULT_AGENT_DIR
     # Home Assistant shows this value, so the other programs know that it is the one of
@@ -65,12 +79,20 @@ class Playground:
     def calls_url(self) -> str:
         return f"http://127.0.0.1:{self.calls_port}"
 
+    def address(self, port: int) -> str:
+        """The address of a port for the browser of the person."""
+        if self.host:
+            return f"https://{self.host}:{port}"
+        return f"http://127.0.0.1:{port}"
+
     def variables(self) -> dict[str, str]:
         """The variables of compose.yaml. In the scripted mode no real key goes to
         a container."""
         return {
             AGENT_DIR: str(self.agent_dir),
             "PLAYGROUND_PROJECT": self.project,
+            "PLAYGROUND_TAG": self.tag,
+            "PLAYGROUND_HOST": self.host,
             "PLAYGROUND_PORT": str(self.port),
             "PLAYGROUND_HA_PORT": str(self.ha_port),
             "PLAYGROUND_CALLS_PORT": str(self.calls_port),
@@ -122,6 +144,7 @@ class Playground:
         script = [str(ROOT / "scripts/package-app.sh"), str(ROOT / "build/playground")]
         run(script, {}, quiet=True)
         self.compose("build", "--quiet")
+        self.compose("pull", "--quiet", "--ignore-buildable", "--policy=missing", "ha")
 
     def up(self) -> None:
         """Start everything and wait until a person can use it."""
@@ -132,6 +155,31 @@ class Playground:
             self.compose("logs", "--no-color", "--tail=15", "setup", "hagentd")
             msg = "the set-up failed: the lines above say why"
             raise PlaygroundError(msg) from None
+
+    def wait_for_fault(self, since: float) -> None:
+        """Wait until one of ``PARTS`` ends, or Docker itself, and raise."""
+        process = subprocess.Popen(  # noqa: S603 - fixed commands
+            self.command("events", "--json", f"--since={since:.3f}", *PARTS),
+            env={**os.environ, **self.variables()},
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        lines = cast("IO[str]", process.stdout)
+        try:
+            for line in lines:
+                event = json.loads(line)
+                if event["action"] == "die":
+                    self.compose("logs", "--no-color", "--tail=50", event["service"])
+                    msg = f"the container {event['service']} ended"
+                    raise PlaygroundError(msg)
+        finally:
+            # With sudo, this program cannot end it. The closed pipe does, at the next
+            # event.
+            lines.close()
+            with contextlib.suppress(PermissionError):
+                process.terminate()
+        msg = "Docker ended"
+        raise PlaygroundError(msg)
 
     def down(self) -> None:
         """Delete the containers and all their data."""
@@ -164,6 +212,10 @@ def configured() -> Playground:
     """The playground that the environment names."""
     agent = os.environ.get(AGENT_DIR)
     scripted = not any(os.environ.get(k) for k in KEYS)
+    host = os.environ.get(HOST, "").lower()
+    if host and not HOST_NAME.fullmatch(host):
+        msg = f"{HOST} is not the name of a computer: {host!r}"
+        raise PlaygroundError(msg)
     # A relative path starts at the root of the repository.
     path = ROOT / Path(agent).expanduser() if agent else DEFAULT_AGENT_DIR
     return Playground(
@@ -172,24 +224,37 @@ def configured() -> Playground:
         ha_port=int(os.environ.get("HAGENT_PLAYGROUND_HA_PORT", "8401")),
         calls_port=int(os.environ.get("HAGENT_PLAYGROUND_CALLS_PORT", "8402")),
         page_port=int(os.environ.get("HAGENT_PLAYGROUND_PAGE_PORT", "8410")),
+        host=host,
+        tag=os.environ.get("HAGENT_PLAYGROUND_TAG", "latest"),
         scripted=scripted,
         agent_dir=path.resolve(),
     )
 
 
-def play(playground: Playground) -> None:
-    """Run the playground until Ctrl-C, then delete it."""
+def tell_systemd() -> None:
+    """The service is ready (``Type=notify``). Without systemd this does nothing."""
+    if place := os.environ.get("NOTIFY_SOCKET"):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as line:
+            line.connect(re.sub("^@", "\0", place))
+            line.sendall(b"READY=1")
+
+
+def play(playground: Playground, *, service: bool = False) -> None:
+    """Run the playground until Ctrl-C, then delete it. The service (``service.py``) has
+    its images already. It ends after a fault, and systemd starts it again."""
     playground.check()
     started = time.monotonic()
     # A program that starts this one in the background can turn SIGINT off.
-    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for number in SIGNALS:
         signal.signal(number, signal.default_int_handler)
     try:
         # An earlier run can end with no clean-up, for example after a power cut.
         playground.down()
-        print("Building. The first time takes some minutes.", flush=True)
-        playground.build()
+        if not service:
+            print("Building. The first time takes some minutes.", flush=True)
+            playground.build()
         print("Starting.", flush=True)
+        since = time.time()
         playground.up()
         model = (
             "the scripted model (no key, no cost)"
@@ -198,18 +263,22 @@ def play(playground: Playground) -> None:
         )
         print(
             f"\nThe playground is ready after {time.monotonic() - started:.0f} s:"
-            f" {playground.url}\n\n"
-            f"  Home Assistant: {playground.ha_url}\n"
-            f"  Model calls:    {playground.calls_url}\n"
-            f"  Model:          {model}\n"
-            "  Stop it with Ctrl-C. This deletes all its data.\n",
+            f" {playground.address(playground.port)}\n\n"
+            f"  Home Assistant: {playground.address(playground.ha_port)}\n"
+            f"  Model calls:    {playground.address(playground.calls_port)}\n"
+            f"  Model:          {model}",
             flush=True,
         )
+        if service:
+            tell_systemd()
+            playground.wait_for_fault(since)
+        print("  Stop it with Ctrl-C. This deletes all its data.\n", flush=True)
         signal.pause()
     except KeyboardInterrupt:
         pass
     finally:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        for number in SIGNALS:
+            signal.signal(number, signal.SIG_IGN)
         print("\nDeleting the playground.", flush=True)
         playground.down()
 
@@ -221,14 +290,23 @@ def main() -> None:
     start.add_argument(
         "--scripted", action="store_true", help="use the scripted model also with a key"
     )
+    orders.add_parser("build", help="only build the images")
+    orders.add_parser("serve", help="what the service runs (service.py)")
     orders.add_parser("restart", help="start the app again after a change of its code")
     orders.add_parser("stop", help="delete the containers and all their data")
     logs = orders.add_parser("logs", help="show the logs of the containers")
     logs.add_argument("service", nargs="*")
     args = parser.parse_args()
-    playground = configured()
     try:
-        if args.order == "start":
+        playground = configured()
+        if args.order in {"build", "serve"}:
+            playground = replace(playground, scripted=True)
+            if args.order == "serve":
+                play(playground, service=True)
+            else:
+                playground.check()
+                playground.build()
+        elif args.order == "start":
             if args.scripted:
                 playground = replace(playground, scripted=True)
             play(playground)

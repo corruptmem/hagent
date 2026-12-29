@@ -179,6 +179,12 @@ description = "Playground: delete the containers and all their data"
 tools = { docker-compose = "5.8.1" }
 run = "uv run --no-project python components/playground/play.py stop"
 
+[tasks."playground:service"]
+description = "Playground: a permanent one for the private network (install, update, status, logs, remove)"
+raw = true
+tools = { docker-compose = "5.8.1" }
+run = "uv run --no-project python components/playground/service.py"
+
 # The end-to-end test, with its own playground. It is no part of `mise run check`: it
 # needs Docker. The options go to pytest.
 [tasks."playground:test"]

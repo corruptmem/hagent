@@ -156,8 +156,9 @@ def problem(status: int, message: str) -> web.Response:
 
 class Page:
     """The port for the person. A web site in the same browser must not read it: the
-    host must be this computer. A text of a model never runs: ``page.js`` puts each one
-    on the page as text, and the browser takes only this script."""
+    host must be this computer, or the one name that the person set. A text of a model
+    never runs: ``page.js`` puts each one on the page as text, and the browser takes
+    only this script."""
 
     HEADERS = {  # noqa: RUF012 - a constant
         "Content-Security-Policy": (
@@ -171,13 +172,16 @@ class Page:
         "X-Content-Type-Options": "nosniff",
     }
 
-    def __init__(self, record: Record, port: int) -> None:
+    def __init__(self, record: Record, port: int, host: str = "") -> None:
         self._record = record
-        self._hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        self._name = host or "127.0.0.1"
+        self._hosts = {
+            f"{name}:{port}" for name in ("localhost", "127.0.0.1", self._name)
+        }
 
     async def handle(self, request: web.Request) -> web.Response:
         if request.headers.get("Host") not in self._hosts:
-            answer = web.Response(status=403, text="Open the page at 127.0.0.1.")
+            answer = web.Response(status=403, text=f"Open the page at {self._name}.")
         else:
             answer = await self._answer(request.path, request.query)
         answer.headers.update(self.HEADERS)
@@ -251,7 +255,11 @@ async def main() -> None:
             SCRIPTED if scripted else REAL,
             None if scripted else WAY_OUT,
         )
-        page = Page(record, int(os.environ["PLAYGROUND_CALLS_PORT"]))
+        page = Page(
+            record,
+            int(os.environ["PLAYGROUND_CALLS_PORT"]),
+            os.environ.get("PLAYGROUND_HOST", ""),
+        )
         # Only the network of the playground reaches these ports.
         every = "0.0.0.0"  # noqa: S104
         await serve(forward.handle, "/{provider}/{path:.*}", "*", MODEL_PORT, every)

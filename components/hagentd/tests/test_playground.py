@@ -23,15 +23,17 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from hagent_app.config import Config
+from hagent_app.http.errors import ApiError
 from hagent_app.ingress.config import IngressConfig
+from hagent_app.ingress.origin import check_request, ui_hosts
 from hagent_app.link.config import LinkConfig
 from hagent_app.machine import image_tar
 from hagent_app.machine.check import check_incus
@@ -606,6 +608,49 @@ def test_the_options_are_options_of_a_normal_install(
         config.section("ingress", IngressConfig)
         config.section("link", LinkConfig)
         config.section("machine", MachineConfig)
+
+
+def test_only_the_named_host_reaches_the_app(
+    start: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """TASK-281.5: the real checks of the app, with the options of the playground."""
+    monkeypatch.setenv("PLAYGROUND_ROOT", "/var/lib/hagent-machines")
+    monkeypatch.setenv("PLAYGROUND_INCUS_SOCKET", "/run/incus/unix.socket")
+    host = "box.example.ts.net"
+
+    def refusal(name: str, headers: dict[str, str]) -> str | None:
+        env = {"PLAYGROUND_HOST": name, "PLAYGROUND_PORT": "8500"}
+        options = start.options(
+            scripted=True,
+            hosts=[],
+            first_port=8510,
+            last_port=8517,
+            origin=start.ui_origin(env),
+        )
+        assert ("ui_origins" in options["ingress"]) == bool(name)
+        config = Config("ws://x", "unused", tmp_path, options=options)
+        context: Any = SimpleNamespace(config=config)
+        try:
+            check_request(
+                make_mocked_request("POST", "/api/agents", headers=headers),
+                ui_hosts(context),
+            )
+        except ApiError as err:
+            return err.code
+        return None
+
+    place, page = f"{host}:8500", {"Origin": f"https://{host}:8500"}
+    local = {"Host": "127.0.0.1:8400", "Origin": "http://127.0.0.1:8400"}
+    assert refusal(host, {"Host": place, **page}) is None
+    assert refusal("", {"Host": place, **page}) == "foreign_host"
+    assert refusal("", local) is refusal(host, local) is None
+    for wrong in ("example.com:8500", host, f"{host}:8501", f"x.{place}"):
+        origin = {"Origin": f"https://{wrong}"}
+        assert refusal(host, {"Host": wrong, **origin}) == "foreign_host"
+        assert refusal(host, {"Host": place, **origin}) == "foreign_origin"
+    # The own page of an agent.
+    origin = {"Origin": f"https://{host}:8510"}
+    assert refusal(host, {"Host": place, **origin}) == "foreign_origin"
 
 
 # ------------------------------------------------ no way to a real Home Assistant

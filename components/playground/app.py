@@ -33,7 +33,12 @@ TOKEN_SECONDS = 300
 
 
 def options(
-    *, scripted: bool, hosts: list[str], first_port: int, last_port: int
+    *,
+    scripted: bool,
+    hosts: list[str],
+    first_port: int,
+    last_port: int,
+    origin: str | None = None,
 ) -> dict[str, object]:
     # The app cannot reach the internet, so it asks for no new prices.
     providers: dict[str, object] = {
@@ -43,9 +48,15 @@ def options(
     }
     if scripted:
         providers["openai_api_key"] = DUMMY_KEY
+    ingress: dict[str, object] = {
+        "allowed_addresses": ["127.0.0.1", *hosts],
+        "ui_dir": "/ui",
+    }
+    if origin:
+        ingress["ui_origins"] = [origin]
     return {
         "log_level": os.environ.get("HAGENT_LOG_LEVEL") or "info",
-        "ingress": {"allowed_addresses": ["127.0.0.1", *hosts], "ui_dir": "/ui"},
+        "ingress": ingress,
         "link": {"host": "app.playground.invalid"},
         "machine": {
             "incus_socket": os.environ["PLAYGROUND_INCUS_SOCKET"],
@@ -72,6 +83,12 @@ def scripted_mode(env: dict[str, str]) -> bool:
     return scripted
 
 
+def ui_origin(env: dict[str, str]) -> str | None:
+    """The address of the UI behind a TLS proxy, when the person named a host."""
+    host = env.get("PLAYGROUND_HOST")
+    return f"https://{host}:{env['PLAYGROUND_PORT']}" if host else None
+
+
 def main() -> None:
     data = options(
         scripted=scripted_mode(dict(os.environ)),
@@ -79,6 +96,7 @@ def main() -> None:
         hosts=[address_of(DOOR), address_of(RECORDER)],
         first_port=int(os.environ["PLAYGROUND_PAGE_PORT_FIRST"]),
         last_port=int(os.environ["PLAYGROUND_PAGE_PORT_LAST"]),
+        origin=ui_origin(dict(os.environ)),
     )
     Path("/data/options.json").write_text(json.dumps(data, indent=2))
     end = time.monotonic() + TOKEN_SECONDS

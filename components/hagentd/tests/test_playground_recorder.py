@@ -23,7 +23,7 @@ from typing import Any
 import aiohttp
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestServer
+from aiohttp.test_utils import TestClient, TestServer
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -674,6 +674,24 @@ async def test_only_this_computer_reads_the_page() -> None:
             assert "<script>" not in await answer.text()
         assert (await world.get("/../recorder.py"))[0] == 404
         assert (await world.get("/api/files/x"))[0] == 404
+
+
+async def test_the_page_also_answers_to_the_name_that_the_person_set() -> None:
+    host = "box.example.ts.net"
+    async with running() as world:
+        app = web.Application()
+        app.router.add_get("/", recorder.Page(world.record, PORT, host).handle)
+        async with TestClient(TestServer(app)) as page:
+            for name, status in (
+                (f"{host}:{PORT}", 200),
+                (f"127.0.0.1:{PORT}", 200),
+                (host, 403),
+                (f"{host}:8501", 403),
+                (f"x.{host}:{PORT}", 403),
+                (f"example.com:{PORT}", 403),
+            ):
+                answer = await page.get("/", headers={"Host": name})
+                assert answer.status == status, name
 
 
 def test_the_page_never_writes_html() -> None:
