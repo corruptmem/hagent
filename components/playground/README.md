@@ -213,7 +213,7 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
   `agentd/src/`. No machine sees another file of your folder, for example a `.env`.
 - `runner.py` is the first program of a machine. It starts the agent and connects it
   to the sockets of the app. `wire.py` is its connection to the stand-in.
-- `recorder.py` sends each model call on. `record.py` keeps the copies in memory.
+- `recorder.py` sends each model call on. `call_record.py` keeps the copies in memory.
   `conversation.py` makes the chats and the forks from them. The
   folder `page/` has the page. `withhold.py` looks for the key in each answer. It is in
   `components/default-template/scenes/`, because the scenes use the same rule.

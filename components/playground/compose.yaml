@@ -154,7 +154,7 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ./recorder.py:/playground/recorder.py:ro
-      - ./record.py:/playground/record.py:ro
+      - ./call_record.py:/playground/call_record.py:ro
       - ./conversation.py:/playground/conversation.py:ro
       - ../default-template/scenes/withhold.py:/playground/withhold.py:ro
       - ./page:/playground/page:ro

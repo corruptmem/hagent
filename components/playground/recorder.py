@@ -11,7 +11,7 @@ this network:
   reads.
 
 The recorder sees the key of the provider, because it sends the headers on. It gives no
-header to the record (``record.py``), and it logs none.
+header to the record (``call_record.py``), and it logs none.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ from typing import Any
 
 import aiohttp
 from aiohttp import web
+from call_record import LIMIT_BYTES, Agents, Record
 from multidict import CIMultiDict
-from record import LIMIT_BYTES, Agents, Record
 from yarl import URL
 
 LOG = logging.getLogger("playground.recorder")
