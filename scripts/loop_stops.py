@@ -4,7 +4,8 @@ This is a development script. The app does not import it. It compares four
 **cases** of two interpreter settings:
 
 - ``none``: the defaults of CPython.
-- ``freeze``: ``gc.collect()`` and ``gc.freeze()`` after the start of the app.
+- ``freeze``: ``gc.collect()`` and ``gc.freeze()``, after the load of the
+  modules and again after the start of the app, as ``hagent_app.__main__`` does.
   A frozen object goes to the permanent generation. No later garbage
   collection (GC) visits it again.
 - ``switch``: ``sys.setswitchinterval(0.001)``. The **switch interval** is
@@ -170,9 +171,8 @@ def _entity_ids() -> list[str]:
     return [f"{rng.choice(DOMAINS)}.bench_{n}" for n in range(ENTITIES)]
 
 
-async def ha_main(port_file: Path) -> None:
-    """Serve the fake HA of the tests with a home of several thousand
-    entities, and send ``state_changed`` events at a steady rate."""
+def bench_home() -> Any:
+    """The fake HA of the tests with a home of several thousand entities."""
     sys.path.insert(0, str(REPO / "components" / "hagentd" / "tests"))
     from helpers.fake_ha import FakeHA  # noqa: PLC0415 - test helper
 
@@ -240,6 +240,15 @@ async def ha_main(port_file: Path) -> None:
                 "translation_key": None,
             }
         )
+    return ha
+
+
+async def ha_main(port_file: Path) -> None:
+    """Serve ``bench_home`` and send ``state_changed`` events at a steady
+    rate."""
+    rng = random.Random(5)  # noqa: S311 - a fixed synthetic home
+    ha = bench_home()
+    ids = list(ha.states)
     await ha.start()
     port_file.write_text(ha.url)  # noqa: ASYNC240 - once, before the load
     step = 1 / EVENTS_PER_SECOND
@@ -321,12 +330,17 @@ def seed(template: Path) -> None:
     migrate(conn)
     rng = random.Random(4)  # noqa: S311 - a fixed synthetic home
     for n in range(AGENTS):
+        # One half of the agents can use half of the areas only.
+        half = [f"area_{i}" for i in range(AREAS // 2)]
+        scope = {"areas": half} if n % 2 else {"all": True}
         definition = parse_definition(
             json.dumps(
                 {
+                    "kind": "machine",
                     "name": f"Agent {n}",
                     "instructions": "Keep the rooms warm and report faults. " * 20,
                     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
+                    "tools": {"ha": {"level": "control", "scope": scope}},
                 }
             )
         )
@@ -500,6 +514,7 @@ async def app_main(case: str, data: Path, ha_url: str, phase_s: float) -> None: 
     import logging  # noqa: PLC0415
 
     logging.disable(logging.CRITICAL)
+    from hagent_app.__main__ import settle_heap  # noqa: PLC0415
     from hagent_app.app import App  # noqa: PLC0415
     from hagent_app.config import Config  # noqa: PLC0415
     from hagent_app.machine.channel import ChannelServer, ChannelServices  # noqa: PLC0415
@@ -518,6 +533,8 @@ async def app_main(case: str, data: Path, ha_url: str, phase_s: float) -> None: 
         options={"ingress": {"allowed_addresses": ["127.0.0.1"]}},
     )
     app = App(config)
+    if case in {"freeze", "both"}:
+        settle_heap()
     ctx = await app.start()
     await asyncio.wait_for(ctx.states.wait_ready(), 120)
     traces = Traces(await Database.open(data / "traces.db"))
@@ -532,11 +549,11 @@ async def app_main(case: str, data: Path, ha_url: str, phase_s: float) -> None: 
     sock = data / "machine.sock"
     await channel.open("hostile", sock, None)
     gc.collect()
-    counts["started"] = len(gc.get_objects())
+    # gc.get_objects() leaves out the frozen objects.
+    counts["started"] = len(gc.get_objects()) + gc.get_freeze_count()
     start_s = time.perf_counter() - t0
     if case in {"freeze", "both"}:
-        # The place of the setting in the app: after the start.
-        gc.freeze()
+        settle_heap()
     probe = _Probe()
     loop_tasks = [asyncio.create_task(_turns(data, probe))]
     load = await asyncio.create_subprocess_exec(
@@ -553,7 +570,6 @@ async def app_main(case: str, data: Path, ha_url: str, phase_s: float) -> None: 
     # A turn holds up to 4 parsed histories at a time.
     await asyncio.sleep(9)
     gc.collect()
-    # gc.get_objects() leaves out the frozen objects.
     counts["loaded"] = len(gc.get_objects()) + gc.get_freeze_count()
     gc.callbacks.append(probe.on_gc)
     loop_tasks.append(asyncio.create_task(probe.tick()))

@@ -169,3 +169,42 @@ def test_a_memoryview_reads_as_bytes() -> None:
     """The JSON worker gets a view of the body."""
     raw = b'\xef\xbb\xbf{"a": ["' + "é".encode() * 5000 + b'", 1]}'
     assert json_text.loads_counted(memoryview(raw)) == json_text.loads_counted(raw)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        {},
+        "é",
+        [[], {}, [[1, 2], []], "x", {"a": []}],
+        [{"n": n, "é": [n] * 30} for n in range(70)],
+        [[{"s": n} for n in range(50)], 1, 2, [[[[3]]]], None],
+        {"result": {"sensor.a": [{"mean": 1.5}] * 45, "b": {"c": {"d": {"e": 1}}}}},
+        {1: "a", None: "b"},
+        {"x": [float("nan")] * 25, "y": (1, 2)},
+    ],
+)
+def test_a_large_dump_is_the_same_text(value: Any) -> None:
+    assert json_text.dumps_large(value) == json_text.dumps(value)
+
+
+def test_a_large_dump_goes_to_the_encoder_in_small_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-188: one call of the encoder holds the interpreter lock to its
+    end. A list of rows, a list of lists of rows and the result message with
+    each of them must not go there as a whole."""
+    dumps, sizes = json_text.dumps, list[int]()
+
+    def record(value: Any, **kwargs: Any) -> str:
+        text = dumps(value, **kwargs)
+        sizes.append(len(text))
+        return text
+
+    monkeypatch.setattr(json_text, "dumps", record)
+    rows = [{"entity_id": f"sensor.n{n}", "state": "1"} for n in range(1000)]
+    for value in (rows, [rows, rows], {"id": 1, "result": rows}, {"r": {"a": rows}}):
+        sizes.clear()
+        json_text.dumps_large(value)
+        assert max(sizes) < 1200, value

@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import threading
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8,9 +9,9 @@ from typing import Any
 
 import pytest
 from hagent_app.config import Config, ConfigError
-from hagent_app.ha import HAClient, StateCache
+from hagent_app.ha import HAClient, StateCache, state_cache
 from hagent_app.ha.client import HAError
-from hagent_app.ha.state_cache import StatesConfig
+from hagent_app.ha.state_cache import State, StatesConfig
 from hagent_app.tools.registry import HARegistry
 from helpers.fake_ha import FakeCommandError, FakeHA, make_context
 from helpers.wait import WAIT_SECONDS, wait_until
@@ -491,3 +492,31 @@ async def test_a_registry_with_a_refused_subscription_is_stale(
     finally:
         await registry.stop()
         await client.stop()
+
+
+async def test_the_load_parses_off_the_loop_and_keeps_the_changes_of_that_time(
+    fake_ha: FakeHA, cache: StateCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-188: the parse of all states runs in a thread. A change that comes
+    during the parse must win over the older state of the load."""
+    parse = state_cache._parse_states
+    threads: list[int] = []
+    entered, go = threading.Event(), threading.Event()
+
+    def held(raw: list[dict[str, Any]]) -> dict[str, State]:
+        threads.append(threading.get_ident())
+        entered.set()
+        assert go.wait(WAIT_SECONDS)
+        return parse(raw)
+
+    monkeypatch.setattr(state_cache, "_parse_states", held)
+    load = asyncio.create_task(cache._reload())
+    assert await asyncio.to_thread(entered.wait, WAIT_SECONDS)
+    await fake_ha.set_state("light.one", "on")
+    await wait_until(lambda: bool(cache._held))
+    go.set()
+    await load
+    assert threads != [threading.get_ident()]
+    light = cache.get("light.one")
+    assert light is not None
+    assert light.state == "on"

@@ -1,8 +1,12 @@
 import asyncio
 import itertools
+import json
+import time
 from collections.abc import AsyncIterator
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
+import aiohttp
 import pytest
 from hagent_app.ha import (
     HAClient,
@@ -391,3 +395,38 @@ async def test_a_setup_with_no_answer_connects_again(fake_ha: FakeHA) -> None:
         assert (ha._subs, refused) == ([sub], [])
     finally:
         await ha.stop()
+
+
+async def test_the_loop_runs_in_a_burst_of_events() -> None:
+    """TASK-188: the frames of a burst wait in the WebSocket queue, so the
+    read of the next one never pauses. The loop must run between them."""
+    ha = HAClient("ws://ha.invalid", "token")
+    handled = 0
+    seen: list[int] = []
+
+    def handler(_event: dict[str, Any]) -> None:
+        nonlocal handled
+        handled += 1
+        time.sleep(0.002)  # the work of one event
+
+    class Burst:
+        """A WebSocket whose frames are all there."""
+
+        async def __aiter__(self) -> AsyncIterator[Any]:
+            text = json.dumps({"id": 1, "type": "event", "event": {}})
+            for _ in range(50):
+                yield SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=text)
+
+    async def other() -> None:
+        while True:
+            seen.append(handled)
+            await asyncio.sleep(0)
+
+    await ha.subscribe_events(handler, "state_changed")
+    ha._by_ha_id[1] = ha._subs[0]
+    task = asyncio.create_task(other())
+    await ha._read(cast("Any", Burst()))
+    task.cancel()
+    assert handled == 50
+    # 100 ms of work, a pause after about 5 ms: a slow host pauses more often.
+    assert len({n for n in seen if 0 < n < 50}) >= 5

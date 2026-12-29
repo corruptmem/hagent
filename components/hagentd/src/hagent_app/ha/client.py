@@ -501,7 +501,13 @@ class HAClient:
                 _LOG.exception("listener failed")
 
     async def _read(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        began = time.monotonic()
         async for frame in ws:
+            # A frame that waits comes with no pause. So in a burst of events
+            # the event loop would not run until the last one (TASK-188).
+            if time.monotonic() - began > frames.PIECE_SECONDS:
+                await asyncio.sleep(0)
+                began = time.monotonic()
             if frame.type is not aiohttp.WSMsgType.TEXT:
                 if frame.type is aiohttp.WSMsgType.ERROR:
                     _LOG.warning("WebSocket error: %s", ws.exception())
