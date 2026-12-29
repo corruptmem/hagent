@@ -6,6 +6,9 @@ Each other address gets the rule of an install with no such option."""
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,7 +25,6 @@ from hagent_app.settings.model import (
 from hagent_app.skills.fetch import (
     FetchError,
     HttpFetcher,
-    PublicResolver,
     parse_origin,
 )
 from test_egress_refused_networks import _settings
@@ -106,20 +108,46 @@ async def test_a_redirect_out_of_the_list_gets_the_normal_rule(
     assert err.value.code in {"invalid_url", "address_refused"}
 
 
-async def test_a_private_name_needs_the_listed_port(api: Api) -> None:
-    """The name resolves to a private address: only the listed port goes."""
+async def test_a_private_name_needs_the_whole_listed_origin(api: Api) -> None:
+    """The name resolves to a private address. The scheme, the host and the port
+    must be the ones of the list."""
     port = int(api.files.base.rpartition(":")[2])
     path = api.files.address.removeprefix(api.files.base) + ".sha256"
-    url = f"http://localhost:{port}{path}"
     fetcher = _app_fetcher(api, f"http://localhost:{port}", "http://127.0.0.1:1")
     # The server redirects with a path only, so each hop keeps the origin.
-    assert (await fetcher.get(url)).data
-    with pytest.raises(FetchError):
-        await fetcher.get("https://localhost:9/x")
-    resolver = PublicResolver(private=[("localhost", port)])
-    assert await resolver.resolve("localhost", port)
-    with pytest.raises(OSError, match="not a public address"):
-        await resolver.resolve("localhost", 9)
+    assert (await fetcher.get(f"http://localhost:{port}{path}")).data
+    async with _listener() as (other, connections):
+        # The list has another port, and then the port with the other scheme.
+        for origin in ("http://localhost:1", f"http://localhost:{other}"):
+            with pytest.raises(FetchError, match="Cannot connect"):
+                await _app_fetcher(api, origin).get(f"https://localhost:{other}/a")
+    assert connections == []
+
+
+async def test_a_redirect_to_the_other_scheme_connects_to_nothing(api: Api) -> None:
+    """From a listed http origin to https on a listed host and port."""
+    async with _listener() as (other, connections):
+        api.files.asset = lambda _path: f"https://localhost:{other}/a"
+        fetcher = _app_fetcher(api, api.files.base, f"http://localhost:{other}")
+        with pytest.raises(FetchError, match="Cannot connect"):
+            await fetcher.get(api.files.address)
+    assert connections == []
+
+
+@asynccontextmanager
+async def _listener() -> AsyncIterator[tuple[int, list[str]]]:
+    """A port of this computer, and the connections that it got."""
+    connections: list[str] = []
+
+    async def connected(
+        _reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        connections.append("one")
+        writer.close()
+
+    server = await asyncio.start_server(connected, "localhost", 0)
+    async with server:
+        yield server.sockets[0].getsockname()[1], connections
 
 
 @pytest.mark.parametrize(
@@ -142,6 +170,7 @@ def test_an_origin_has_one_form(text: str, origin: str) -> None:
         ["http://192.0.2.5/images"],
         ["http://192.0.2.5?x"],
         ["ftp://192.0.2.5"],
+        ["http://192.0.2.5:0"],
         ["http://me:secret@192.0.2.5"],
         ["*"],
         [5],

@@ -273,6 +273,10 @@ def check_url(
     except ValueError as err:
         msg = f"not a valid URL: {err}"
         raise FetchError(msg, "invalid_url") from err
+    if port == 0:
+        # Else it would count as a URL with no port.
+        msg = "the URL must not name port 0"
+        raise FetchError(msg, "invalid_url")
     scheme = parts.scheme.lower()
     if scheme not in schemes:
         msg = f"the URL must use {' or '.join(schemes)}"
@@ -352,27 +356,18 @@ class PublicResolver(AbstractResolver):
     aiohttp connects to the addresses that this resolver returns, so the
     check and the connection use the same addresses. aiohttp skips the
     resolver for an IP literal host: ``check_url`` checks those.
-
-    ``private`` names the hosts and ports that can have a private address.
     """
 
-    def __init__(
-        self,
-        *,
-        allow_private: bool = False,
-        private: Collection[tuple[str, int]] = (),
-    ) -> None:
+    def __init__(self, *, allow_private: bool = False) -> None:
         self._allow_private = allow_private
-        self._private = private
 
     async def resolve(
         self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
     ) -> list[ResolveResult]:
         """Resolve ``host``. Raise ``OSError`` if an address is not public."""
         del family
-        allow = self._allow_private or (host.lower(), port) in self._private
         try:
-            found = await resolve_public(host, port, allow_private=allow)
+            found = await resolve_public(host, port, allow_private=self._allow_private)
         except FetchError as err:
             raise OSError(err.message) from err
         return [
@@ -548,6 +543,25 @@ class HttpFetcher:
             await run_to_end(handle.close)
         return Saved(total, plain.hexdigest(), both.hexdigest())
 
+    def _session(
+        self, checked: CheckedUrl, timeout: aiohttp.ClientTimeout, *, raw: bool
+    ) -> aiohttp.ClientSession:
+        """The session of one hop. Each hop has its own one: the permission for a
+        private address belongs to the whole origin of the hop. The resolver sees
+        only the host and the port, so it cannot tell HTTP from HTTPS."""
+        private = self._allow_private or checked.origin in self._origins
+        return aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(
+                resolver=PublicResolver(allow_private=private),
+                use_dns_cache=False,
+                force_close=True,
+            ),
+            trust_env=False,
+            cookie_jar=aiohttp.DummyCookieJar(),
+            timeout=timeout,
+            auto_decompress=not raw,
+        )
+
     @contextlib.asynccontextmanager
     async def _open(
         self, url: str, headers: Mapping[str, str], *, raw: bool = False
@@ -555,17 +569,6 @@ class HttpFetcher:
         """The answer 200 for ``url``, after the checked redirects, and each URL
         on the way. ``raw``: the body as the server sent it, with no limit but
         ``STALL_SECONDS`` for one read; the caller limits the whole time."""
-        connector = aiohttp.TCPConnector(
-            resolver=PublicResolver(
-                allow_private=self._allow_private,
-                private=[
-                    (at.hostname or "", at.port or 0)
-                    for at in map(urlsplit, self._origins)
-                ],
-            ),
-            use_dns_cache=False,
-            force_close=True,
-        )
         timeout = (
             aiohttp.ClientTimeout(
                 total=None, sock_connect=FETCH_SECONDS, sock_read=STALL_SECONDS
@@ -573,37 +576,33 @@ class HttpFetcher:
             if raw
             else aiohttp.ClientTimeout(total=self._timeout)
         )
+        hops: list[str] = []
+        current = url
         try:
-            async with aiohttp.ClientSession(
-                connector=connector,
-                trust_env=False,
-                cookie_jar=aiohttp.DummyCookieJar(),
-                timeout=timeout,
-                auto_decompress=not raw,
-            ) as session:
-                hops: list[str] = []
-                current = url
-                for _ in range(MAX_REDIRECTS + 1):
-                    checked = self._check(current)
-                    hops.append(checked.url)
-                    async with session.get(
+            for _ in range(MAX_REDIRECTS + 1):
+                checked = self._check(current)
+                hops.append(checked.url)
+                async with (
+                    self._session(checked, timeout, raw=raw) as session,
+                    session.get(
                         checked.url,
                         allow_redirects=False,
                         headers={"Accept": "*/*", "User-Agent": USER_AGENT, **headers},
-                    ) as response:
-                        if response.status in {301, 302, 303, 307, 308}:
-                            location = response.headers.get("Location")
-                            if not location:
-                                msg = "a redirect has no Location header"
-                                raise FetchError(msg)
-                            current = urljoin(checked.url, location)
-                            continue
-                        if response.status != 200:  # noqa: PLR2004
-                            raise HttpStatusError(response.status, response.headers)
-                        yield tuple(hops), response
-                        return
-                msg = f"more than {MAX_REDIRECTS} redirects"
-                raise FetchError(msg, "too_many_redirects")
+                    ) as response,
+                ):
+                    if response.status in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("Location")
+                        if not location:
+                            msg = "a redirect has no Location header"
+                            raise FetchError(msg)
+                        current = urljoin(checked.url, location)
+                        continue
+                    if response.status != 200:  # noqa: PLR2004
+                        raise HttpStatusError(response.status, response.headers)
+                    yield tuple(hops), response
+                    return
+            msg = f"more than {MAX_REDIRECTS} redirects"
+            raise FetchError(msg, "too_many_redirects")
         except aiohttp.ClientError as err:
             msg = f"the fetch failed: {err}"
             raise FetchError(msg) from err
