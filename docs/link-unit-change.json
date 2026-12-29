@@ -1,0 +1,81 @@
+{
+  "_comment": "The outputs and the inputs of one agent before and after a change of the unit (TASK-279). The app test test_link_unit_change.py proves that the app sends exactly these. The integration test test_items_units.py gives them to HA. IDs and values are placeholders.",
+  "before": {
+    "outputs": [
+      {
+        "key": "water",
+        "name": "Water",
+        "platform": "sensor",
+        "unit": "°C",
+        "device_class": "temperature",
+        "state_class": null,
+        "options": null,
+        "icon": null,
+        "device": null,
+        "value": 20,
+        "attributes": {},
+        "value_at": "2026-01-01T08:00:00+00:00",
+        "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
+      }
+    ],
+    "inputs": [
+      {
+        "key": "target",
+        "name": "Water",
+        "platform": "number",
+        "icon": null,
+        "device_class": "temperature",
+        "options": null,
+        "min": -100.0,
+        "max": 200.0,
+        "step": 1.0,
+        "unit": "°C",
+        "mode": "auto",
+        "device": null,
+        "value": 20,
+        "value_at": "2026-01-01T08:00:00+00:00",
+        "user_id": "ann",
+        "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
+      }
+    ]
+  },
+  "after": {
+    "outputs": [
+      {
+        "key": "water",
+        "name": "Water",
+        "platform": "sensor",
+        "unit": "°F",
+        "device_class": "temperature",
+        "state_class": null,
+        "options": null,
+        "icon": null,
+        "device": null,
+        "value": null,
+        "attributes": {},
+        "value_at": "2026-01-01T09:00:00+00:00",
+        "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
+      }
+    ],
+    "inputs": [
+      {
+        "key": "target",
+        "name": "Water",
+        "platform": "number",
+        "icon": null,
+        "device_class": "temperature",
+        "options": null,
+        "min": -100.0,
+        "max": 200.0,
+        "step": 1.0,
+        "unit": "°F",
+        "mode": "auto",
+        "device": null,
+        "value": null,
+        "value_at": null,
+        "user_id": null,
+        "context_id": null
+      }
+    ]
+  }
+}

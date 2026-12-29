@@ -1162,7 +1162,7 @@ The input spec (`docs/ha-entities.md` lists each option):
 - `PUT` makes the input or changes it. The same spec again changes nothing and
   keeps the value. So an agent can send its specs at each start. `key` and
   `platform` cannot change. A new spec keeps the value when it permits the
-  value. Else the input gets `initial` again.
+  value. Else the input gets `initial` again. A new `unit` of a number does the same.
 - `POST /inputs/<key>/value` sets the value from the agent. It makes no inbox
   item, so an agent gets no item for its own change. A button has no value
   (`bad_request`).

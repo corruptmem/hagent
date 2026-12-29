@@ -3020,7 +3020,10 @@ The kind of the value follows from the spec:
 `docs/link.md`, "Kinds of revision 21", gives the values of the other platforms.
 
 Each output but `event` and `image` also takes `null`: HA then shows `unknown`. When a spec change
-refuses the current value, the value becomes `null`.
+refuses the current value, the value becomes `null`. It also becomes `null`
+when a spec change changes `unit`, because the old value is in the old unit
+(TASK-279). A first unit and a removed unit are changes too. Two spellings that
+HA reads as one unit at one scale (for example `m3` and `m³`) are no change.
 
 ### Output attributes
 
