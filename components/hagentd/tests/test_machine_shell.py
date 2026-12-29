@@ -861,22 +861,28 @@ async def test_a_removal_refuses_each_old_device(shell: Shell, name: str) -> Non
     assert shell.fake.writes() == []
 
 
-async def test_a_removal_refuses_the_old_raw_lxc(shell: Shell) -> None:
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_a_removal_refuses_an_edited_raw_lxc(shell: Shell, legacy: bool) -> None:
     machine = await shell.machines.provision("a1")
     config = shell.fake.instances[machine.name]["config"]
-    config["raw.lxc"] = _old_raw_lxc(machine.paths)
+    config["raw.lxc"] = (
+        _old_raw_lxc(machine.paths) if legacy else machine.paths.raw_lxc().rstrip()
+    )
     shell.fake.requests.clear()
     with pytest.raises(ForbiddenConfigError, match=r"raw\.lxc"):
         await shell.incus.remove_device(machine.name, RUN_DEVICE, machine.paths)
     assert shell.fake.writes() == []
 
 
-@pytest.mark.parametrize("name", ["hagent-opt", "hagent-meta"])
-async def test_a_restore_refuses_each_old_device(shell: Shell, name: str) -> None:
-    """Do not add mounts to a snapshot that uses a retired disk device."""
+@pytest.mark.parametrize("name", ["hagent-opt", "hagent-meta", "raw.lxc"])
+async def test_a_restore_refuses_each_old_mount(shell: Shell, name: str) -> None:
+    """Do not add mounts to a snapshot that uses the retired layout."""
     machine = await shell.machines.provision("a1")
-    devices = shell.fake.instances[machine.name]["devices"]
-    devices[name] = _old_devices(machine.paths)[name]
+    instance = shell.fake.instances[machine.name]
+    if name == "raw.lxc":
+        instance["config"][name] = _old_raw_lxc(machine.paths)
+    else:
+        instance["devices"][name] = _old_devices(machine.paths)[name]
     shell.fake.requests.clear()
     with pytest.raises(ForbiddenConfigError, match=name):
         await shell.machines.reset_after_restore("a1")

@@ -40,11 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from hagent_app.machine.allowlist import (
-    SNAPSHOT_NAME,
-    ForbiddenConfigError,
-    check_layout,
-)
+from hagent_app.machine.allowlist import SNAPSHOT_NAME, old_mount
 from hagent_app.machine.definition_wake import (
     BUDGET,
     changed_fields,
@@ -56,7 +52,6 @@ from hagent_app.storage.database import transaction
 if TYPE_CHECKING:
     import sqlite3
 
-    from hagent_app.machine.allowlist import MachinePaths
     from hagent_app.machine.config import MachineConfig
     from hagent_app.machine.lifecycle import Machines
     from hagent_app.storage import Database
@@ -77,35 +72,10 @@ MAX_LABEL = 200
 RECORD_DAYS = 2
 _ALPHABET = string.ascii_lowercase + string.digits
 
-
-REVERT_ERRORS = {
-    "old_layout": (
-        "This version has the old machine layout, from before 2026-12-19. "
-        "hagent cannot start it any more."
-    ),
-    "unsupported_layout": "hagent cannot start this version with its saved mounts.",
-}
-
-
-def _revert_error(
-    snapshot: Mapping[str, Any], paths: MachinePaths, config: MachineConfig
-) -> str | None:
-    """Check the saved mounts. Even a new snapshot can hold old devices."""
-    try:
-        check_layout(snapshot, paths, config)
-    except ForbiddenConfigError:
-        devices = snapshot.get("devices")
-        settings = snapshot.get("config")
-        if isinstance(devices, Mapping) and (
-            "hagent-opt" in devices or "hagent-meta" in devices
-        ):
-            return "old_layout"
-        if isinstance(settings, Mapping) and " run/hagent " in str(
-            settings.get("raw.lxc")
-        ):
-            return "old_layout"
-        return "unsupported_layout"
-    return None
+OLD_LAYOUT_MESSAGE = (
+    "This version has the old machine layout, from before 2026-12-19. "
+    "hagent cannot start it any more."
+)
 
 
 class VersionError(Exception):
@@ -433,7 +403,6 @@ class MachineVersions:
 
     async def _snaps(self, agent_id: str) -> list[_Snap]:
         found: list[_Snap] = []
-        paths = self._machines.paths(agent_id)
         for item in await self._machines.snapshots(agent_id):
             name = str(item.get("name", ""))
             reason = reason_of(name)
@@ -446,7 +415,7 @@ class MachineVersions:
                     reason,
                     time_of(name),
                     int(size) if isinstance(size, int) and size > 0 else 0,
-                    _revert_error(item, paths, self._config),
+                    "old_layout" if old_mount(item) else None,
                 )
             )
         return sorted(found, key=lambda s: (s.time, s.name))
@@ -589,7 +558,7 @@ class MachineVersions:
             if target is None:
                 raise VersionError("not_found", "no version with this ID")
             if code := target.revert_error:
-                raise VersionError(code, REVERT_ERRORS[code])
+                raise VersionError(code, OLD_LAYOUT_MESSAGE)
             broken = await self.save_locked(
                 agent_id, "before_revert", f"before the revert to {version}"
             )

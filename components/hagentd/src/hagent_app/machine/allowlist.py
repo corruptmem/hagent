@@ -462,19 +462,23 @@ def check_devices(devices: Mapping[str, Any], paths: MachinePaths) -> None:
             raise ForbiddenConfigError(msg)
 
 
-def check_layout(
-    data: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
-) -> None:
-    """Check the channel bind and devices of an instance or snapshot.
-    Disk devices can be absent after a failed start. Retired ports go
-    before the next start and never pass a write."""
-    devices = data.get("devices")
-    config = data.get("config")
-    if not isinstance(devices, Mapping) or not isinstance(config, Mapping):
-        msg = "missing instance devices or config"
-        raise ForbiddenConfigError(msg)
-    check_devices({k: v for k, v in devices.items() if k not in RETIRED_DEVICES}, paths)
-    check_config({"raw.lxc": config.get("raw.lxc")}, paths, settings)
+def old_mount(data: Mapping[str, Any]) -> str | None:
+    """Return the retired mount of an instance or snapshot, if any.
+
+    Only a mount target counts. A comment or a source path can mention
+    run/hagent without mounting anything there.
+    """
+    devices = data.get("devices") or {}
+    for name in ("hagent-opt", "hagent-meta"):
+        if name in devices:
+            return name
+    raw = (data.get("config") or {}).get("raw.lxc", "")
+    if isinstance(raw, str) and re.search(
+        r"(?m)^[ \t]*lxc\.mount\.entry[ \t]*=[ \t]*\S+[ \t]+/?run/hagent/?(?=[ \t]|$)",
+        raw,
+    ):
+        return "raw.lxc"
+    return None
 
 
 def check_create(

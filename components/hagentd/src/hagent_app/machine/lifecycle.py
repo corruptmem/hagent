@@ -59,9 +59,11 @@ from hagent_app.machine.allowlist import (
     bin_device,
     broken_device,
     broken_snapshot,
-    check_layout,
+    check_config,
+    check_devices,
     egress_device,
     is_port_device,
+    old_mount,
     paths_for,
     run_device,
 )
@@ -263,6 +265,8 @@ class Machines:
         self._meta_checked: set[str] = set()
         # The same for the device of the egress proxy.
         self._egress_checked: set[str] = set()
+        # A reconnect and later invocations can check the same machine.
+        self._layout_warned: set[str] = set()
         # The app calls it when the machine of an agent went off.
         self.stopped: Callable[[str], None] | None = None
         # The app holds it around each stop and restart of the machine of an
@@ -453,7 +457,7 @@ class Machines:
         can put a file there that the mount cannot use."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
-            data = await self._checked_instance(paths)
+            data = await self._checked_instance(agent_id, paths)
             # A disk device with no source stops the start.
             self._meta_dir(paths)
             # No start without the filter: an Incus error here ends the start.
@@ -461,6 +465,12 @@ class Machines:
             # without it restarts.
             if await self._add_filter(paths, data) and await self._runs(paths.machine):
                 await self._restart_for_filter(agent_id, paths)
+            if data["config"].get("raw.lxc") != paths.raw_lxc() and await self._stopped(
+                paths.machine
+            ):
+                await self._incus.patch(
+                    paths.machine, {"config": {"raw.lxc": paths.raw_lxc()}}, paths
+                )
             if self.starting is not None and await self._is_off(paths.machine):
                 await self.starting(agent_id)
             self.start_disk_full.discard(agent_id)
@@ -492,15 +502,53 @@ class Machines:
                     raise
                 return result
 
-    async def _checked_instance(self, paths: MachinePaths) -> dict[str, Any]:
-        """Refuse unsupported mounts before a hot-add or a start."""
+    async def _checked_instance(
+        self, agent_id: str, paths: MachinePaths
+    ) -> dict[str, Any]:
+        """Refuse only the old mounts. A hand edit must not cut the channel."""
         data = await self._incus.instance(paths.machine)
-        try:
-            check_layout(data, paths, self._config)
-        except ForbiddenConfigError as err:
-            msg = f"cannot start {paths.machine} with this machine layout: {err}"
-            raise MachineError(msg) from err
+        if mount := old_mount(data):
+            msg = f"cannot start {paths.machine} with the old machine layout ({mount})"
+            raise MachineError(msg)
+        if paths.machine not in self._layout_warned:
+            difference = self._layout_difference(agent_id, paths, data)
+            if difference:
+                _LOG.warning(
+                    "machine %s has a different configuration (%s), continuing",
+                    paths.machine,
+                    difference,
+                )
+                self._layout_warned.add(paths.machine)
         return data
+
+    def _layout_difference(
+        self, agent_id: str, paths: MachinePaths, data: Mapping[str, Any]
+    ) -> str | None:
+        """Report the first difference without logging any config values."""
+        devices = data["devices"]
+        # Incus adds runtime keys and properties of the image.
+        config = {
+            k: v
+            for k, v in data["config"].items()
+            if not k.startswith(("volatile.", "image."))
+        }
+        try:
+            check_devices(
+                {k: v for k, v in devices.items() if k not in RETIRED_DEVICES}, paths
+            )
+            check_config(config, paths, self._config)
+        except ForbiddenConfigError as err:
+            return str(err)
+        reserve = agent_id in self.reserve_used
+        expected = self._devices(paths, reserve=reserve, agent_id=agent_id)
+        for name, device in expected.items():
+            if devices.get(name) != device:
+                return name
+        base = int(config.get("security.idmap.base", "0"))
+        for key, value in self._instance_config(agent_id, base, paths).items():
+            if config.get(key) != value:
+                return key
+        return None
 
     async def _add_filter(self, paths: MachinePaths, data: Mapping[str, Any]) -> bool:
         """Give the machine the seccomp filter when it lacks it (TASK-210.43):
@@ -660,6 +708,7 @@ class Machines:
         async with self._lock(paths.machine):
             with self.stopping(agent_id):
                 await self._stop_locked(paths, force=force)
+                self._layout_warned.discard(paths.machine)
 
     async def _stop_locked(self, paths: MachinePaths, *, force: bool) -> None:
         """The stop of ``_stop_machine``. The caller holds the lock."""
@@ -687,6 +736,7 @@ class Machines:
         paths = self.paths(agent_id)
         self._meta_checked.discard(paths.machine)
         self._egress_checked.discard(paths.machine)
+        self._layout_warned.discard(paths.machine)
         async with self._lock(paths.machine):
             found = await self.get(agent_id)
         if found is None:
@@ -768,7 +818,7 @@ class Machines:
             return False
         wanted = {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)}
         async with self._lock(paths.machine):
-            data = await self._checked_instance(paths)
+            data = await self._checked_instance(agent_id, paths)
             found = data["devices"]
             missing = {k: v for k, v in wanted.items() if found.get(k) != v}
             if not missing:
@@ -930,7 +980,9 @@ class Machines:
             data = await self._incus.instance(paths.machine)
             base = int((data.get("config") or {})["security.idmap.base"])
             devices = data.get("devices") or {}
-            check_layout(data, paths, self._config)
+            if mount := old_mount(data):
+                msg = f"cannot reset the old machine layout ({mount})"
+                raise ForbiddenConfigError(msg)
             self._meta_dir(paths)
             await self._incus.patch(
                 paths.machine,
@@ -950,6 +1002,7 @@ class Machines:
         # The restore brings back the devices of the version.
         self._meta_checked.discard(paths.machine)
         self._egress_checked.discard(paths.machine)
+        self._layout_warned.discard(paths.machine)
         for attempt in range(1, RESTORE_TRIES + 1):
             try:
                 await self._incus.snapshot_restore(paths.machine, snapshot, paths)

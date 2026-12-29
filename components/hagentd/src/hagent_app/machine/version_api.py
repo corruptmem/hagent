@@ -41,7 +41,6 @@ STATUS = {
     "bad_request": 400,
     "not_found": 404,
     "old_layout": 409,
-    "unsupported_layout": 409,
     "too_large": 413,
     "rate_limited": 429,
 }

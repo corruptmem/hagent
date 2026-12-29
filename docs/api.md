@@ -2134,9 +2134,10 @@ Newest first. `reason` is `agent`, `schedule`, `definition_change` or
 `before_revert`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
-`revert_error` is null when the saved mounts pass the check. Otherwise it
-holds the error code of a revert (below). The UI hides Revert for these
-versions. Export and Delete stay available.
+`revert_error` is `old_layout` if the snapshot has a device named
+`hagent-opt` or `hagent-meta`, or if its `raw.lxc` mounts a directory at
+`/run/hagent`. For these versions the UI hides Revert and keeps Export
+and Delete. For all other versions `revert_error` is null.
 `disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
 a definition-change version, a broken version, the version at
 `/mnt/broken`, or the newest scheduled and agent versions. A save then
@@ -2154,9 +2155,8 @@ definition-change versions, and removes the oldest first.
 
 The body is optional (default `false`). The app checks the devices and the
 `raw.lxc` channel mount of the snapshot again under the agent lock. It
-returns 409 `old_layout` for a version with the old machine layout and
-409 `unsupported_layout` for other mounts that fail the check. Both errors
-leave the machine and its versions unchanged.
+returns 409 `old_layout` for a version with the old machine layout.
+This leaves the machine and its versions unchanged.
 
 When the check passes, the app saves the current state
 as the broken version, stops the machine, restores the version (newer

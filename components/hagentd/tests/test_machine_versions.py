@@ -751,14 +751,17 @@ async def test_a_definition_change_saves_a_version_first(env: Env) -> None:
     assert len(_snaps(env, agent.id)) == 1
 
 
+@pytest.mark.parametrize("running", [True, False])
 @pytest.mark.parametrize("legacy", ["hagent-opt", "hagent-meta", "raw.lxc"])
 async def test_the_api_refuses_an_old_snapshot_before_any_change(
-    env: Env, legacy: str
+    env: Env, legacy: str, running: bool
 ) -> None:
     agent = await env.machine_agent()
     status, saved = await env.channel(agent.id, "POST", "/versions", {})
     assert status == 201
     paths = env.machine._machines().paths(agent.id)
+    if not running:
+        await env.machine._machines().stop(agent.id)
     snap = env.fake.snaps[paths.machine][0]
     if legacy == "raw.lxc":
         snap["config"]["raw.lxc"] = (
@@ -781,20 +784,49 @@ async def test_the_api_refuses_an_old_snapshot_before_any_change(
     assert "before 2026-12-19" in error["message"]
     assert "cannot start" in error["message"]
     assert env.fake.writes() == []
-    assert env.fake.instances[paths.machine]["status"] == "Running"
+    assert env.fake.instances[paths.machine]["status"] == (
+        "Running" if running else "Stopped"
+    )
     assert _snaps(env, agent.id) == [saved["id"]]
     assert (await env.api.delete(f"{base}/{saved['id']}")).status == 204
+
+
+@pytest.mark.parametrize("running", [True, False])
+async def test_a_revert_repairs_edited_mounts_and_limits(
+    box: Box, running: bool
+) -> None:
+    saved = await box.versions.save(AGENT, "agent")
+    if not running:
+        box.on[AGENT] = False
+        await box.machines.stop(AGENT)
+    snap = box.fake.snaps[box.name][0]
+    original = box.fake.instances[box.name]
+    expected_devices = dict(original["devices"])
+    expected_config = dict(original["config"])
+    snap["config"].update({"raw.lxc": "other", "limits.memory": "512MiB"})
+    devices = snap["devices"]
+    devices["root"] = {**devices["root"], "size": "20GiB", "limits.read": "1MiB"}
+    devices["eth0"] = {"type": "nic", "nictype": "bridged"}
+    for name in ("hagent-run", "hagent-bin", "hagent-egress"):
+        devices[name] = {"type": "disk", "source": "other"}
+    assert (await box.versions.listing(AGENT)).versions[0].revert_error is None
+    result = await box.versions.revert(AGENT, saved.id, mount_broken=False)
+    assert result.started == running
+    restored = box.fake.instances[box.name]
+    assert restored["status"] == ("Running" if running else "Stopped")
+    assert restored["config"] == expected_config
+    assert restored["devices"] == {**expected_devices, "eth0": devices["eth0"]}
 
 
 async def test_a_revert_checks_the_snapshot_again_under_the_lock(box: Box) -> None:
     # The test clock predates the change. A current layout still passes.
     saved = await box.versions.save(AGENT, "agent")
     assert (await box.versions.listing(AGENT)).versions[0].revert_error is None
-    box.fake.snaps[box.name][0]["config"]["raw.lxc"] = "other"
+    box.fake.snaps[box.name][0]["devices"]["hagent-opt"] = {"type": "disk"}
     box.fake.requests.clear()
     with pytest.raises(VersionError) as caught:
         await box.versions.revert(AGENT, saved.id, mount_broken=False)
-    assert caught.value.code == "unsupported_layout"
+    assert caught.value.code == "old_layout"
     assert box.fake.writes() == []
     assert box.wakes == []
 

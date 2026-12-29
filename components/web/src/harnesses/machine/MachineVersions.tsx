@@ -32,7 +32,7 @@ export interface MachineVersion {
   bytes: number;
   broken: boolean;
   mounted: boolean;
-  revert_error: "old_layout" | "unsupported_layout" | null;
+  revert_error: "old_layout" | null;
 }
 
 export interface MachineVersions {
@@ -179,9 +179,7 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
                   </span>
                   {v.revert_error ? (
                     <span className="meta">
-                      {v.revert_error === "old_layout"
-                        ? "Old machine layout. hagent cannot start this version."
-                        : "hagent cannot start this version with its saved mounts."}
+                      Old machine layout. hagent cannot start this version.
                     </span>
                   ) : null}
                 </div>

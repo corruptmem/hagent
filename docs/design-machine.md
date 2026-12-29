@@ -234,10 +234,16 @@ with the stock `debian/13` image
   on the VM. Change this text when the test passes.
 - The app gives no signal when LXC skips the bind.
 - systemd mounts its own `/run`.
-- The app checks the channel bind and devices before it adds missing
-  mounts or starts a machine. It refuses an unsupported layout. To remove a
-  device, the app must send the whole instance to Incus. It checks all
-  remaining devices and the `raw.lxc` bind before it sends the request.
+- At a start or reconnect, the app refuses the old layout if it finds
+  a device named `hagent-opt` or `hagent-meta`, or a mount at
+  `/run/hagent` in `raw.lxc`. For other changes to the devices or
+  settings, it logs one warning per machine and start. It continues to
+  open the channel and repair the devices of the tools, the metadata
+  and the egress proxy. It resets a changed `raw.lxc` only when the
+  machine is stopped.
+- To remove a device, the app must send the whole instance to Incus.
+  It checks all remaining devices and the `raw.lxc` bind before it
+  sends the request.
 
 A machine has no Incus profile. The outer shell creates it with exactly
 five devices: the root disk on the machine pool, `/hagent/bin`,
@@ -3992,8 +3998,9 @@ The operator sees the records in the /report panel (`GET
 - **Revert.** Only the operator reverts, from the UI or the management
   API. The app checks the devices and the `raw.lxc` channel mount that
   Incus saved in each snapshot. The date of the snapshot does not tell
-  which mounts it has. The UI offers only Export and Delete for a version
-  that fails the check. The app repeats the check under the agent lock
+  which mounts it has. Only the old layout (section 3.2) prevents a
+  revert. The UI offers only Export and Delete for that layout.
+  The app repeats the check under the agent lock
   before a revert. If it fails, the app changes nothing. Otherwise the
   outer shell performs these steps.
   1. saves the current state as the broken version (`before_revert`);
@@ -4098,12 +4105,12 @@ The operator sees the records in the /report panel (`GET
   a restart saves a version too. When an agent has no version record,
   its first update event saves one version, also for a turn on or off.
 - **Revert.** A restore brings back the config and the devices of the
-  version. So after the restore the outer shell sets its limits and the
-  root disk again, removes a `/mnt/broken` device of the version, and
-  forwards the declared ports again. On the VM, Incus refused a restore
-  just after the stop with "In use" in three runs in a row, then not
-  again; the cause is not known. The
-  outer shell tries the restore up to 5 times, 2 s apart. A revert of an
+  version. The outer shell sets its limits, the channel bind and all
+  five devices from section 3.2 again. It removes a `/mnt/broken` device
+  of the version and forwards the declared ports again. On the VM, Incus
+  refused a restore just after the stop with "In use" in three runs in a
+  row. The cause is unknown. The outer shell tries the restore up to 5
+  times, 2 s apart. A revert of an
   agent that is off restores the version, but does not start the machine.
   The wake item waits in the inbox until the agent is on again.
 - **Revert failures.**
