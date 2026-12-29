@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -11,21 +12,22 @@ from pathlib import Path
 
 import pytest
 from cast import SCENES
-from run import HOUR_WRITE, Spend, cost_of, main, parse
+from models import HOUR_WRITE, Spend, cost_of, read_answer
+from run import main, parse
 
 HERE = Path(__file__).parents[1]
 
 
 @contextmanager
 def _agents(folder: Path) -> Iterator[None]:
-    """The program of the other container, with the hagent-cli of the playground."""
-    # The image of the playground makes hagent-cli executable. The file is not.
+    """The program of the other container, with the hagent-cli of the scenes."""
+    # The image of the agents makes hagent-cli executable. The file is not.
     (folder / "bin").mkdir()
     cli = folder / "bin" / "hagent-cli"
     cli.write_bytes((HERE / "agent" / "hagent-cli").read_bytes())
     cli.chmod(0o755)
     path = f"{folder / 'bin'}:{os.environ['PATH']}"
-    command = [sys.executable, str(HERE / "scenes" / "agents.py")]
+    command = [sys.executable, str(HERE / "agents.py")]
     process = subprocess.Popen(  # noqa: S603 - our own program
         [*command, str(folder / "ipc" / "agents"), str(folder / "work")],
         env=os.environ | {"PATH": path},
@@ -102,6 +104,35 @@ def test_the_cost_of_a_call() -> None:
     }
     usd = 4 + 0.2 + 5 * HOUR_WRITE + 20
     assert cost_of("claude-opus-5-5", anthropic) == pytest.approx(usd)
+
+
+def _stream(*events: object) -> str:
+    return "".join(f"event: x\ndata: {json.dumps(e)}\n\n" for e in events)
+
+
+def test_the_usage_and_the_text_of_an_answer() -> None:
+    usage, text = {"input_tokens": 1, "output_tokens": 2}, {"text": "no"}
+    thought = {"type": "reasoning", "summary": [{"text": "yes"}]}
+    said = {"type": "message", "content": [text]}
+    done = {"output": [thought, said], "usage": usage}
+    delta = {"type": "response.output_text.delta", "delta": "no"}
+    end = {"type": "response.completed", "response": done}
+    choice = {"choices": [{"delta": {"content": "no", "reasoning": "yes"}}]}
+    chat = {"choices": [{"message": {"content": "no"}}], "usage": usage}
+    start = {"type": "message_start", "message": {"usage": {"input_tokens": 1}}}
+    block = {"type": "content_block_delta", "delta": text}
+    stop = {"type": "message_delta", "delta": {}, "usage": {"output_tokens": 2}}
+    for raw in (
+        _stream(delta, end),
+        json.dumps(done),
+        _stream(choice, {"choices": [], "usage": usage}),
+        json.dumps(chat),
+        _stream(start, block, stop),
+        json.dumps({"content": [text], "usage": usage}),
+    ):
+        assert read_answer(raw) == (usage, "no"), raw
+    for raw in ("", "data: {half", '{"error": {"message": "no"}}', "[]"):
+        assert read_answer(raw) == ({}, "")
 
 
 def test_open_calls_count_for_the_limit() -> None:

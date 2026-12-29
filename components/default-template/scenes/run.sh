@@ -3,6 +3,6 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p out
-trap 'docker compose down --volumes --timeout 2 2> /dev/null' EXIT
-SCENES="$*" docker compose up --build --quiet-pull --attach hub --no-log-prefix \
+trap 'docker-compose down --volumes --timeout 2 2> /dev/null' EXIT
+SCENES="$*" docker-compose up --build --quiet-pull --attach hub --no-log-prefix \
     --exit-code-from hub

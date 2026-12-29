@@ -1,4 +1,4 @@
-"""The room of the playground, with the rules of hagent.
+"""The room of a scene, with the rules of hagent.
 
 - An agent whose program hears gets the new messages of the others as one inbox item
   ``room_news``, ``QUIET_SECONDS`` after the last one and at most ``LONGEST_SECONDS``
@@ -102,7 +102,7 @@ class Room:
         members: list[Member],
         creator: dict[str, str],
         *,
-        name: str = "Playground room",
+        name: str = "House",
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.facts = {"id": f"room-{1:032x}", "name": name}

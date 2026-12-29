@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""The hagent-cli of the playground: only the commands `inbox read`, `inbox add`,
+"""The hagent-cli of the scenes: only the commands `inbox read`, `inbox add`,
 `inbox ack`, `inbox renew`, and `room` with `list`, `get`, `read`, `post`, `react`,
 `unreact` and `hearing`. Their arguments, their output and their exit codes are the
 ones of the real program. Each other command says that it does nothing.
@@ -21,9 +21,9 @@ from urllib.parse import quote, urlencode
 
 SOCKET = "/hagent/ipc/hagent.sock"
 NOTHING = (
-    "This is the playground of the agent. It has no hagent and no Home Assistant, so"
-    " hagent-cli does nothing here, except inbox read, add, ack and renew, and room"
-    " list, get, read, post, react, unreact and hearing. Nothing was sent."
+    "There is no hagent and no Home Assistant here, so hagent-cli does nothing, except"
+    " inbox read, add, ack and renew, and room list, get, read, post, react, unreact"
+    " and hearing. Nothing was sent."
 )
 # The other commands of the real program.
 NOUNS = frozenset(
@@ -44,7 +44,7 @@ NOUNS = frozenset(
 )
 VERBS = {"inbox": {"get", "result", "get-file"}, "room": {"create", "invite", "leave"}}
 HELP = """\
-hagent-cli in the playground of the agent. Only these commands work here:
+hagent-cli. Only these commands work here:
 
   inbox read [--inbox NAME] [--wait SECONDS] [--limit N] [--lease SECONDS]
       Take the oldest items of one inbox and lease them. --wait is 0 to 60, the
@@ -103,7 +103,7 @@ CODES = {
     "timeout": (3, ""),
     "bad_request": (4, "correct the request: hagent-cli help shows the form"),
     "too_large": (4, "send less"),
-    "not_supported": (4, "hagent-cli help lists the commands of the playground"),
+    "not_supported": (4, "hagent-cli help lists the commands that work here"),
     "not_found": (5, "make sure that the ID or the name is right"),
     "rate_limited": (8, "wait, then try again; a loop in your code can be the cause"),
     "conflict": (9, "read the target again before the next call"),

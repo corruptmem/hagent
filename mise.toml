@@ -32,20 +32,11 @@ run = [
   "pre-commit install",
 ]
 
-[tasks.play]
-description = "Try the agent in a browser, at http://127.0.0.1:8321"
-dir = "components/default-template/playground"
-run = """
-trap : INT TERM
-docker compose down --volumes --timeout 2 2> /dev/null
-docker compose up --build || true
-docker compose down --volumes --timeout 2
-"""
-
 [tasks.scenes]
 dir = "components/default-template"
 description = "Play scenes in a room with real agents: mise run scenes -- --help"
-run = "playground/scenes/run.sh"
+tools = { docker-compose = "5.8.1" }
+run = "scenes/run.sh"
 
 [tasks.check-agent]
 dir = "components/default-template"
@@ -164,7 +155,7 @@ run = "npm run build"
 description = "Create the build context of the app image: build/app/hagent"
 run = "scripts/package-app.sh"
 
-# The playground (components/playground/README.md). Only its tasks need
+# The playground (components/playground/README.md). Its tasks and `scenes` need
 # docker-compose. `raw` gives them the terminal, for Ctrl-C.
 [tasks.playground]
 description = "Start hagent, Home Assistant and the agent in containers; Ctrl-C deletes them"

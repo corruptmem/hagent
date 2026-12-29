@@ -1,4 +1,4 @@
-"""The rules of the room of the playground. They are the ones of hagent."""
+"""The rules of the room of the scenes. They are the ones of hagent."""
 
 from __future__ import annotations
 
@@ -7,7 +7,14 @@ from typing import Any
 
 import pytest
 from room import Created, Member, RefusedError, Room
-from test_inbox import ROOM, Machine, machine, room  # noqa: F401 - a fixture
+from test_inbox import (  # noqa: F401 - a fixture
+    AGENT,
+    PERSON,
+    ROOM,
+    Machine,
+    machine,
+    room,
+)
 
 ANN = {"kind": "person", "id": "u1", "name": "Ann"}
 A, B = ({"kind": "agent", "id": i, "name": i.upper()} for i in "ab")
@@ -128,15 +135,14 @@ def test_slow_agents_never_make_the_room_quiet() -> None:
 
 
 def test_a_reaction_comes_and_goes(machine: Machine) -> None:  # noqa: F811
-    machine.act("room", {"text": "It is warm.", "as": "person"})
+    machine.write("It is warm.")
     for _ in range(2):
         found = room(machine, "react", ROOM, "1", "👍")
-    by = [{"kind": "agent", "id": "playground", "name": "Playground"}]
-    assert found["reactions"] == [{"emoji": "👍", "by": by}]
-    machine.act("react", {"id": 1, "emoji": "👍"})
-    (shown,) = machine.hub.state(None, None, "")["room"]
-    assert [b["id"] for b in shown["reactions"][0]["by"]] == ["playground", "developer"]
-    machine.act("react", {"id": 1, "emoji": "👍"})
+    assert found["reactions"] == [{"emoji": "👍", "by": [AGENT]}]
+    machine.room.react(PERSON, "1", "👍")
+    (shown,) = machine.room.messages
+    assert shown["reactions"][0]["by"] == [AGENT, PERSON]
+    machine.room.unreact(PERSON, "1", "👍")
     assert room(machine, "unreact", ROOM, "1", "👍")["reactions"] == []
     assert room(machine, "unreact", ROOM, "1", "👍")["reactions"] == []
     assert machine.ids() == []
@@ -155,12 +161,11 @@ def test_a_reaction_comes_and_goes(machine: Machine) -> None:  # noqa: F811
 
 
 def test_the_agent_hears_the_room(machine: Machine) -> None:  # noqa: F811
-    assert not machine.hub.state(None, None, "")["hears"]
     assert room(machine, "hearing", "on") == {"hears": True}
     assert machine.cli("room", "hearing", "maybe").returncode == 2
-    machine.hub.room.quiet_seconds = 0
-    machine.act("room", {"text": "It is warm.", "as": "person"})
-    assert machine.hub.state(None, None, "")["collects"]
+    machine.room.quiet_seconds = 0
+    machine.write("It is warm.")
+    assert machine.room.waits(machine.room.members[AGENT["id"]])
     (item,) = machine.json("read")["items"]
     assert (item["kind"], item["data"]["from"], item["data"]["to"]) == (
         "room_news",
@@ -171,9 +176,6 @@ def test_the_agent_hears_the_room(machine: Machine) -> None:  # noqa: F811
         "members"
     ]
     assert me["can_hear"] is second["can_hear"] is True
-    # The program says it again after each start.
-    machine.act("stop", {})
-    assert not machine.hub.state(None, None, "")["hears"]
 
 
 def test_a_wrong_body_is_refused() -> None:

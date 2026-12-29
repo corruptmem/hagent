@@ -5,7 +5,7 @@ name: agentd-scenes
 services:
   hub:
     image: python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
-    command: ["sh", "-c", "exec python -u /playground/scenes/run.py $$SCENES"]
+    command: ["sh", "-c", "exec python -u /scenes/run.py $$SCENES"]
     init: true
     environment:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -13,25 +13,25 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       SCENES: ${SCENES:-}
     volumes:
-      - ..:/playground:ro
+      - .:/scenes:ro
       - ./out:/out
       - channel:/hagent/ipc
 
   # It has no key: an agent is root here, and it can read each process.
   agents:
     build:
-      context: ../..
-      dockerfile: playground/agent/Dockerfile
-    command: [".venv/bin/python", "-u", "/playground/scenes/agents.py", "/hagent/ipc/agents", "/srv/agents"]
+      context: ..
+      dockerfile: scenes/agent/Dockerfile
+    command: [".venv/bin/python", "-u", "/scenes/agents.py", "/hagent/ipc/agents", "/srv/agents"]
     init: true
     network_mode: service:hub
     depends_on: [hub]
-    env_file: ../../agentd/settings.env
+    env_file: ../agentd/settings.env
     mem_limit: 2g
     pids_limit: 1000
     volumes:
-      - ../../agentd/src:/srv/agent/src:ro
-      - ./agents.py:/playground/scenes/agents.py:ro
+      - ../agentd/src:/srv/agent/src:ro
+      - ./agents.py:/scenes/agents.py:ro
       - channel:/hagent/ipc
 
 volumes:
