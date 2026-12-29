@@ -263,13 +263,17 @@ export interface HaAccess {
   level?: string | null;
 }
 
-/** The part of a request that the operator did not grant, in the shape
- * of `HaAccess`. */
-export type HaRest = HaAccess;
-
-/** What an approval changes in the definition now (TASK-248.2). */
+/** What an approval changes in the definition now. */
 export interface RequestGrant {
   base_version: number;
+  /** The app text of the card: one line for each change, for example
+   * "Control: 4 entities" and "Services: input_number.set_value". An app
+   * before TASK-248.2 sends none: the card then shows only the parts. */
+  changes?: string[];
+}
+
+/** The grant of a request for HA access (TASK-248.2). */
+export interface HaGrant extends RequestGrant {
   /** Goes into `tools.ha.read`. */
   read_add: AccessTargets;
   /** Goes into `tools.ha.control`. */
@@ -278,10 +282,12 @@ export interface RequestGrant {
   services_add: string[];
   /** `tools.ha.services.any` before and after. */
   services_any: { from: boolean; to: boolean };
-  /** The app text of the card: one line for each change, for example
-   * "Control: 4 entities" and "Services: input_number.set_value". An app
-   * before TASK-248.2 sends none: the card then shows only the parts. */
-  changes?: string[];
+}
+
+/** The grant of a request for hosts or for the radio data (TASK-260): `add`
+ * names the hosts that go into `machine.egress`, or `radio`. */
+export interface PartGrant extends RequestGrant {
+  add: string[];
 }
 
 /** Why the app cannot approve now. */
@@ -296,10 +302,12 @@ export interface GrantPreview {
   grant_problem: GrantProblem | null;
 }
 
-/** A harness request: the agent asks for more HA access (TASK-210.17). */
-export interface HarnessRequest {
+/** What a request asks for, and what a decision granted: the HA access, the
+ * hosts (`api.example.com:443`), or `true` for the radio data. */
+export type RequestAccess = HaAccess | string[] | boolean;
+
+interface RequestOf<Access extends RequestAccess, Grant extends RequestGrant> {
   id: string;
-  kind: string;
   state:
     | "open"
     | "approved"
@@ -310,7 +318,6 @@ export interface HarnessRequest {
     | "revoked";
   /** Text of the agent. */
   reason: string;
-  ha: HaAccess;
   message_id: string;
   created_at: string;
   expires_at: string;
@@ -322,16 +329,37 @@ export interface HarnessRequest {
     note: string | null;
     version: number | null;
     /** Null for a denied or expired request. */
-    granted: HaAccess | null;
-    not_granted: HaRest | null;
+    granted: Access | null;
+    not_granted: Access | null;
   } | null;
   /** The undos of the decisions on the request, oldest first (TASK-210.42). */
   undos: RequestUndo[];
   entities: { entity_id: string; name: string | null; known: boolean | null }[];
-  grant: RequestGrant | null;
+  grant: Grant | null;
   /** Why the app cannot approve the whole request now. */
   grant_problem: GrantProblem | null;
 }
+
+/** A request for more HA access (TASK-210.17). */
+export interface HaScopeRequest extends RequestOf<HaAccess, HaGrant> {
+  kind: "ha_scope";
+  ha: HaAccess;
+}
+
+/** A request for hosts of the egress allowlist (TASK-260). */
+export interface EgressRequest extends RequestOf<string[], PartGrant> {
+  kind: "egress";
+  egress: string[];
+}
+
+/** A request for the radio data (TASK-260). */
+export interface RadioRequest extends RequestOf<boolean, PartGrant> {
+  kind: "radio";
+  radio: boolean;
+}
+
+/** A harness request: the agent asks for a permission. */
+export type HarnessRequest = HaScopeRequest | EgressRequest | RadioRequest;
 
 /** One undo of a decision (TASK-210.42). `version` is the definition
  * version that took the grant back, or null when it changed nothing. */
@@ -348,15 +376,16 @@ export interface RequestUndo {
   kept: { part: string; reason: string }[];
 }
 
-export interface MachineRequestEntry extends HarnessRequest, EntryNotice {
-  type: "request";
-  cursor: string;
-  turn: MachineTurn;
-}
+export type MachineRequestEntry = HarnessRequest &
+  EntryNotice & {
+    type: "request";
+    cursor: string;
+    turn: MachineTurn;
+  };
 
 export interface RequestApproval {
   note?: string;
-  subset?: HaAccess;
+  subset?: RequestAccess;
   /** The version of the grant that the operator saw. */
   base_version: number;
 }
@@ -499,7 +528,7 @@ export const machineChatApi = {
       )
     ).requests,
   /** The grant of an approval now. It saves nothing. */
-  previewGrant: (agentId: string, requestId: string, subset: HaAccess) =>
+  previewGrant: (agentId: string, requestId: string, subset: RequestAccess) =>
     request<GrantPreview>(
       "POST",
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/approve`,

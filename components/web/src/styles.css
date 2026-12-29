@@ -5001,6 +5001,11 @@ button.pinned-label:hover {
   font-size: 15px;
 }
 
+/* A host can have 253 characters. The operator must see all of it. */
+.agent-card-main li {
+  overflow-wrap: anywhere;
+}
+
 .agent-card-main li > label {
   display: flex;
   flex-wrap: wrap;

@@ -11,6 +11,7 @@ import type {
   MachineTurnPage,
   MachineTurnRow,
   HarnessRequest,
+  HaScopeRequest,
 } from "../../src/api/machineChat";
 import type {
   MachineTrace,
@@ -142,7 +143,7 @@ function operator(
 }
 
 const NONE = { entities: [], domains: [] };
-const REQUEST: HarnessRequest = {
+const REQUEST: HaScopeRequest = {
   id: `req-${hexId(0xd201, 1)}`,
   kind: "ha_scope",
   state: "open",
@@ -188,7 +189,7 @@ const OUTSIDE = {
 
 /** A request that the operator approved. Undo takes the grant back
  * (TASK-210.42): the harness then shows it open again. */
-let approved: HarnessRequest = {
+let approved: HaScopeRequest = {
   id: `req-${hexId(0xd201, 2)}`,
   kind: "ha_scope",
   state: "approved",

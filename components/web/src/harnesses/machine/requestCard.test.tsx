@@ -9,9 +9,12 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
+  EgressRequest,
   GrantPreview,
+  HaGrant,
   HarnessRequest,
-  RequestGrant,
+  HaScopeRequest,
+  RadioRequest,
 } from "../../api/machineChat";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
@@ -22,7 +25,7 @@ const NONE = { entities: [], domains: [] };
 
 const NO_SERVICES = { any: false, allow: [] };
 
-function grant(changes: Partial<RequestGrant> = {}): RequestGrant {
+function grant(changes: Partial<HaGrant> = {}): HaGrant {
   return {
     base_version: 3,
     read_add: NONE,
@@ -34,28 +37,33 @@ function grant(changes: Partial<RequestGrant> = {}): RequestGrant {
   };
 }
 
-function makeRequest(changes: Partial<HarnessRequest> = {}): HarnessRequest {
+/** The fields that each kind has. */
+const COMMON = {
+  id: ID,
+  state: "open",
+  message_id: `post-${"b".repeat(32)}`,
+  created_at: "2026-12-10T10:00:00+00:00",
+  expires_at: "2026-12-17T10:00:00+00:00",
+  decision: null,
+  grant_problem: null,
+} as const;
+
+function makeRequest(changes: Partial<HaScopeRequest> = {}): HaScopeRequest {
   return {
-    id: ID,
+    ...COMMON,
+    undos: [],
     kind: "ha_scope",
-    state: "open",
     reason: "I need the hall light.",
     ha: {
       read: NONE,
       control: { entities: ["light.hall", "light.porch"], domains: [] },
       services: { any: false, allow: ["light.turn_on"] },
     },
-    message_id: `post-${"b".repeat(32)}`,
-    created_at: "2026-12-10T10:00:00+00:00",
-    expires_at: "2026-12-17T10:00:00+00:00",
-    decision: null,
-    undos: [],
     entities: [
       { entity_id: "light.hall", name: "Hall", known: true },
       { entity_id: "light.porch", name: null, known: false },
     ],
     grant: grant(),
-    grant_problem: null,
     ...changes,
   };
 }
@@ -308,7 +316,7 @@ describe("a harness request in the chat (TASK-210.17)", () => {
           scope_add: { entities: ["light.hall"], domains: [] },
           services_add: [],
           services_to: [],
-        } as unknown as RequestGrant,
+        } as unknown as HaGrant,
       }),
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
@@ -603,5 +611,152 @@ describe("the undo of a decision (TASK-210.42)", () => {
     expect(view.getByText("Revoked")).toBeVisible();
     expect(view.getByText("Taken back: light.hall.")).toBeVisible();
     expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+});
+
+const WILD = "*.example.com:443";
+const HOSTS = ["api.example.org:443", WILD];
+
+function hostRequest(changes: Partial<EgressRequest> = {}): EgressRequest {
+  return {
+    ...COMMON,
+    undos: [],
+    kind: "egress",
+    reason: "I need the tide tables.",
+    egress: HOSTS,
+    entities: [],
+    grant: {
+      base_version: 3,
+      add: HOSTS,
+      changes: [
+        "Network: 2 hosts",
+        `Wildcard ${WILD}: opens each name below example.com, at each depth`,
+      ],
+    },
+    ...changes,
+  };
+}
+
+function radioRequest(changes: Partial<RadioRequest> = {}): RadioRequest {
+  return {
+    ...COMMON,
+    undos: [],
+    kind: "radio",
+    reason: "I need to know which tags are at home.",
+    radio: true,
+    entities: [],
+    grant: { base_version: 3, add: ["radio"], changes: ["Radio: on"] },
+    ...changes,
+  };
+}
+
+const items = (view: Awaited<ReturnType<typeof card>>, name: string) =>
+  within(view.getByRole("list", { name }))
+    .getAllByRole("listitem")
+    .map((i) => i.textContent);
+
+describe("a request for hosts or the radio data (TASK-260)", () => {
+  it("shows each host and names a wildcard, and approves all", async () => {
+    const { calls } = app(hostRequest());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.getByText("I need the tide tables.")).toBeVisible();
+    expect(items(view, "Requested access")).toEqual([
+      "Connect to api.example.org:443",
+      `Connect to any name below example.com, port 443 (${WILD})`,
+    ]);
+    expect(items(view, "Changes")[1]).toMatch(/^Wildcard .* at each depth$/);
+    await userEvent.click(view.getByRole("button", { name: "Approve all" }));
+    const sent = calls.find((c) => c.path.endsWith("/approve"));
+    expect(sent?.body).toEqual({ base_version: 3 });
+  });
+
+  it("approves only the chosen hosts, after a dry run", async () => {
+    const add = ["api.example.org:443"];
+    const { calls } = app(hostRequest(), {
+      status: 200,
+      body: {
+        grant: { base_version: 4, add, changes: ["Network: 1 host"] },
+        grant_problem: null,
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Customise" }));
+    const [, wild] = view.getAllByRole("combobox");
+    if (!wild) throw new Error("no parts");
+    await userEvent.selectOptions(wild, "none");
+    expect(await view.findByText("Network: 1 host")).toBeVisible();
+    await userEvent.click(view.getByRole("button", { name: "Approve 1 of 2" }));
+    const bodies = calls
+      .filter((c) => c.path.endsWith("/approve"))
+      .map((c) => c.body);
+    expect(bodies).toContainEqual({ subset: add, dry_run: true });
+    expect(bodies).toContainEqual({ subset: add, base_version: 4 });
+  });
+
+  it("shows what the operator granted, and undoes it", async () => {
+    const at = "2026-12-10T11:00:00+00:00";
+    const { calls } = app(
+      hostRequest({
+        state: "partially_approved",
+        grant: null,
+        decision: {
+          by: "operator",
+          at,
+          note: null,
+          version: 4,
+          granted: ["api.example.org:443"],
+          not_granted: [WILD],
+        },
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(items(view, "Granted access")).toEqual([
+      "Connect to api.example.org:443",
+    ]);
+    expect(items(view, "Access not granted")).toEqual([
+      `Connect to any name below example.com, port 443 (${WILD})`,
+    ]);
+    await userEvent.click(view.getByRole("button", { name: "Undo" }));
+    const sent = calls.find((c) => c.path.endsWith("/undo"));
+    expect(sent?.body).toEqual({ decided_at: at });
+  });
+
+  it("approves or denies the radio data as one part", async () => {
+    const { calls } = app(radioRequest());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(items(view, "Requested access")).toEqual([
+      "Read the Bluetooth radio data (devices that the scanners hear)",
+    ]);
+    expect(view.queryByRole("button", { name: "Customise" })).toBeNull();
+    expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
+    await userEvent.click(view.getByRole("button", { name: "Approve" }));
+    const sent = calls.find((c) => c.path.endsWith("/approve"));
+    expect(sent?.body).toEqual({ base_version: 3 });
+  });
+
+  it("shows a decided radio request with Undo", async () => {
+    app(
+      radioRequest({
+        state: "approved",
+        grant: null,
+        decision: {
+          by: "operator",
+          at: "2026-12-10T11:00:00+00:00",
+          note: null,
+          version: 4,
+          granted: true,
+          not_granted: false,
+        },
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(items(view, "Granted access")).toHaveLength(1);
+    expect(view.queryByText("Not granted:")).toBeNull();
+    expect(view.getByRole("button", { name: "Undo" })).toBeEnabled();
   });
 });

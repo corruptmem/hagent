@@ -1,14 +1,14 @@
 /**
  * The card of a harness request (TASK-210.17, design-machine section 5.10).
- * The agent asks for more HA access; the operator approves all of it or
- * some parts, or denies it. The card shows what the approval changes, from
+ * The agent asks for more HA access, for hosts or for the radio data
+ * (TASK-260); the operator approves all of it or some parts, or denies it. The card shows what the approval changes, from
  * the grant of the app, next to the reason of the agent (the design is
  * TASK-210.22). A decided card has Undo (TASK-210.42): an undo of a grant
  * takes the scope back through a new definition version, and an undo of a
  * denial opens the request again before its expiry. The app decides what
  * to take back; the card shows the result.
  *
- * TASK-248.3: a request maps directly onto `tools.ha` (read, control and
+ * TASK-248.3: a request for HA access maps directly onto `tools.ha` (read, control and
  * the services `any` and `allow`). It has no level, so the card has no
  * level-rise warning. It shows the change lines of the app
  * (`grant.changes`).
@@ -20,6 +20,7 @@ import {
   machineChatKeys,
   type HaAccess,
   type HarnessRequest,
+  type RequestAccess,
   type RequestGrant,
   type RequestServices,
   type RequestUndo,
@@ -36,12 +37,28 @@ import { Actor } from "./PersonName";
 
 type Choice = "control" | "read" | "grant" | "none";
 
-interface Part {
+interface HaPart {
   key: string;
   group: "read" | "control" | "services" | "any";
   field: "entities" | "domains" | "allow";
   name: string;
 }
+
+/** A host (TASK-260): the operator allows it or not. */
+interface HostPart {
+  key: string;
+  group: "host";
+  name: string;
+}
+
+/** The radio data (TASK-260). */
+interface RadioPart {
+  key: string;
+  group: "radio";
+  name: string;
+}
+
+type Part = HaPart | HostPart | RadioPart;
 
 const STATE: Record<HarnessRequest["state"], string> = {
   open: "Open",
@@ -65,7 +82,16 @@ const VERB = {
   control: "Control",
   services: "Call",
   any: "Call",
+  host: "Connect to",
+  radio: "Read",
 } as const;
+
+/** What the request asks for: the field of its kind. */
+function accessOf(request: HarnessRequest): RequestAccess {
+  if (request.kind === "egress") return request.egress;
+  if (request.kind === "radio") return request.radio;
+  return request.ha;
+}
 
 /** The services of a request in the form of TASK-248.2. A stored request
  * from before has a list of exact names: it never asks for `any`. */
@@ -76,9 +102,21 @@ function servicesOf(ha: HaAccess): RequestServices {
     : { any: s.any, allow: [...s.allow] };
 }
 
-function partsOf(ha: HaAccess): Part[] {
-  const parts: Part[] = [];
-  const add = (group: Part["group"], field: Part["field"], names: string[]) => {
+function partsOf(access: RequestAccess): Part[] {
+  if (typeof access === "boolean")
+    return access ? [{ key: "radio", group: "radio", name: "" }] : [];
+  if (Array.isArray(access))
+    return access.map((name) => ({ key: `host:${name}`, group: "host", name }));
+  return haPartsOf(access);
+}
+
+function haPartsOf(ha: HaAccess): HaPart[] {
+  const parts: HaPart[] = [];
+  const add = (
+    group: HaPart["group"],
+    field: HaPart["field"],
+    names: string[],
+  ) => {
     for (const name of names)
       parts.push({ key: `${group}:${field}:${name}`, group, field, name });
   };
@@ -95,16 +133,21 @@ function partsOf(ha: HaAccess): Part[] {
 
 /** The access that the operator chose, or null when nothing is left. */
 function subsetOf(
-  ha: HaAccess,
+  access: RequestAccess,
   choices: Record<string, Choice>,
-): HaAccess | null {
+): RequestAccess | null {
+  if (typeof access === "boolean") return access || null;
+  if (Array.isArray(access)) {
+    const hosts = access.filter((name) => choices[`host:${name}`] !== "none");
+    return hosts.length ? hosts : null;
+  }
   const out = {
     read: { entities: [] as string[], domains: [] as string[] },
     control: { entities: [] as string[], domains: [] as string[] },
     services: { any: false, allow: [] as string[] },
   };
   let some = false;
-  for (const part of partsOf(ha)) {
+  for (const part of haPartsOf(access)) {
     const choice = choices[part.key] ?? defaultChoice(part);
     if (choice === "none") continue;
     some = true;
@@ -121,8 +164,18 @@ function defaultChoice(part: Part): Choice {
   return part.group === "control" ? "control" : "grant";
 }
 
+/** A host as the card shows it. A wildcard says what it opens. */
+function hostName(host: string): string {
+  if (!host.startsWith("*.")) return host;
+  const end = host.lastIndexOf(":");
+  return `any name below ${host.slice(2, end)}, port ${host.slice(end + 1)} (${host})`;
+}
+
 /** The name of a part, with the friendly name of an entity. */
 function partName(part: Part, request: HarnessRequest): string {
+  if (part.group === "radio")
+    return "the Bluetooth radio data (devices that the scanners hear)";
+  if (part.group === "host") return hostName(part.name);
   if (part.group === "any") return "any service (not the indirect ones)";
   // An exact indirect name permits a call with no target (review L5).
   if (part.group === "services")
@@ -274,16 +327,16 @@ function LastUndo({ request }: { request: HarnessRequest }) {
 
 function PartList({
   request,
-  ha = request.ha,
+  access = accessOf(request),
   label = "Requested access",
 }: {
   request: HarnessRequest;
-  ha?: HaAccess;
+  access?: RequestAccess;
   label?: string;
 }) {
   return (
     <ul aria-label={label}>
-      {partsOf(ha).map((p) => (
+      {partsOf(access).map((p) => (
         <li key={p.key}>
           {VERB[p.group]} {partName(p, request)}
         </li>
@@ -301,11 +354,15 @@ function DecidedParts({ request }: { request: HarnessRequest }) {
   return (
     <>
       <p>Granted:</p>
-      <PartList request={request} ha={granted} label="Granted access" />
+      <PartList request={request} access={granted} label="Granted access" />
       {rest && partsOf(rest).length > 0 ? (
         <>
           <p>Not granted:</p>
-          <PartList request={request} ha={rest} label="Access not granted" />
+          <PartList
+            request={request}
+            access={rest}
+            label="Access not granted"
+          />
         </>
       ) : null}
     </>
@@ -323,7 +380,8 @@ function OpenRequest({
   const [note, setNote] = useState("");
   const [choosing, setChoosing] = useState(false);
   const [choices, setChoices] = useState<Record<string, Choice>>({});
-  const subset = choosing ? subsetOf(request.ha, choices) : null;
+  const access = accessOf(request);
+  const subset = choosing ? subsetOf(access, choices) : null;
   const preview = useQuery({
     queryKey: machineChatKeys.grant(
       agentId,
@@ -368,7 +426,7 @@ function OpenRequest({
       await client.invalidateQueries({ queryKey: pinKeys.all });
     },
   });
-  const parts = partsOf(request.ha);
+  const parts = partsOf(access);
   const kept = parts.filter(
     (p) => (choices[p.key] ?? defaultChoice(p)) !== "none",
   ).length;
@@ -426,15 +484,18 @@ function OpenRequest({
       </div>
       <ErrorMessage error={decide.error} />
       <div className="agent-card-actions" role="group" aria-label="Decision">
-        <button
-          type="button"
-          aria-pressed={choosing}
-          onClick={() => {
-            setChoosing(!choosing);
-          }}
-        >
-          Customise
-        </button>
+        {/* The radio data is one switch: it has no parts to choose. */}
+        {request.kind === "radio" ? null : (
+          <button
+            type="button"
+            aria-pressed={choosing}
+            onClick={() => {
+              setChoosing(!choosing);
+            }}
+          >
+            Customise
+          </button>
+        )}
         <button
           type="button"
           disabled={decide.isPending}
@@ -454,7 +515,9 @@ function OpenRequest({
         >
           {choosing
             ? `Approve ${String(kept)} of ${String(parts.length)}`
-            : "Approve all"}
+            : request.kind === "radio"
+              ? "Approve"
+              : "Approve all"}
         </button>
       </div>
     </>
