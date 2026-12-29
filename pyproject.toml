@@ -51,6 +51,8 @@ select = [
 "**/tests/**" = ["S101", "S105", "PLR2004"]
 "components/integration/tests/**" = ["S101", "S105", "S106", "PLR2004"]
 "**/tests_ha2611/**" = ["S101", "S105", "PLR2004"]
+# Small programs of the playground: no other request waits for their file reads.
+"components/playground/**" = ["ASYNC240"]
 
 [tool.mypy]
 python_version = "3.14"

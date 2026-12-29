@@ -1,0 +1,301 @@
+# The playground: the real app, UI, hagent-cli and agent with a throwaway Home
+# Assistant, in ordinary containers. Start it with `mise run playground`: play.py sets
+# the variables. README.md describes it.
+#
+# **No container reaches the network of the computer.** A home can have a real Home
+# Assistant, and the playground must never find it:
+#
+# - The network `inside` is internal: it has no route out, also not to this computer.
+# - The containers use only the names below `playground.invalid`. Docker asks the name
+#   server of the computer for a name that it does not know, so a short name such as
+#   `homeassistant` can lead to a real one. No network has a name below `.invalid`
+#   (RFC 6761). `dns_search: .` adds no domain to a name, and `dns` names no server.
+# - The programs prove that Home Assistant is the one of this start (net.py).
+#
+# Two containers are also in another network: `door` takes the connections of the
+# person, on 127.0.0.1 only. `way-out` exists only with a real key, and it leads only
+# to the model providers.
+
+x-closed: &closed
+  dns: [127.0.0.1]
+  dns_search: .
+
+# A program of this folder in the image of the app. It has the Python packages that
+# the program needs.
+x-program: &program
+  image: ${PLAYGROUND_PROJECT}-app
+  pull_policy: never
+  healthcheck: { disable: true }
+  stop_grace_period: 1s
+
+# A machine: the container of one agent. It has no network, and it mounts only the
+# folders of its own slot, read-only.
+x-machine: &machine
+  image: ${PLAYGROUND_PROJECT}-machine
+  pull_policy: never
+  command: ["/usr/bin/python3", "-u", "/playground/runner.py"]
+  working_dir: /
+  init: true
+  network_mode: none
+  mem_limit: 1g
+  pids_limit: 2000
+  stop_grace_period: 1s
+  restart: unless-stopped
+
+services:
+  ha:
+    <<: *closed
+    networks: { inside: { aliases: [ha.playground.invalid] } }
+    depends_on: [door]
+    image: ghcr.io/home-assistant/home-assistant:2026.11.1
+    entrypoint: ["python3", "/playground/ha.py"]
+    init: true
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      PLAYGROUND_PROOF: ${PLAYGROUND_PROOF}
+    volumes:
+      - ./ha.py:/playground/ha.py:ro
+      - ./net.py:/playground/net.py:ro
+      - ha:/config
+      - ../integration/custom_components:/config/custom_components:ro
+    stop_grace_period: 1s
+
+  # Only this container has the keys of the model providers.
+  hagentd:
+    <<: [*program, *closed]
+    networks: { inside: { aliases: [app.playground.invalid] } }
+    depends_on: [door, ha, incus]
+    build: ../../build/playground/hagent
+    entrypoint: ["python", "-u", "/playground/app.py"]
+    init: true
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      HAGENT_HA_URL: ws://ha.playground.invalid:8123/api/websocket
+      HAGENT_OPENAI_API_KEY: ${HAGENT_OPENAI_API_KEY:-}
+      HAGENT_ANTHROPIC_API_KEY: ${HAGENT_ANTHROPIC_API_KEY:-}
+      HAGENT_OPENROUTER_API_KEY: ${HAGENT_OPENROUTER_API_KEY:-}
+      HAGENT_LOG_LEVEL: ${HAGENT_LOG_LEVEL:-info}
+      # The clients of the providers use it. Nothing listens there with no real key.
+      HTTPS_PROXY: http://way-out.playground.invalid:3128
+      PLAYGROUND_PROOF: ${PLAYGROUND_PROOF}
+      PLAYGROUND_SCRIPTED: ${PLAYGROUND_SCRIPTED}
+      PLAYGROUND_ROOT: /var/lib/hagent-machines
+      PLAYGROUND_INCUS_SOCKET: /run/incus/unix.socket
+      PLAYGROUND_PAGE_PORT_FIRST: ${PLAYGROUND_PAGE_PORT_FIRST}
+      PLAYGROUND_PAGE_PORT_LAST: ${PLAYGROUND_PAGE_PORT_LAST}
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./app.py:/playground/app.py:ro
+      - ./net.py:/playground/net.py:ro
+      - ../hagentd/src:/opt/hagent/components/hagentd/src:ro
+      - data:/data
+      - secrets:/playground/secrets:ro
+      - ui:/ui:ro
+      - incus:/run/incus
+      - root:/var/lib/hagent-machines
+      - bin:/var/lib/hagent-machines/bin
+      - ipc-1:/var/lib/hagent-machines/slots/1/ipc
+      - ipc-2:/var/lib/hagent-machines/slots/2/ipc
+      - ipc-3:/var/lib/hagent-machines/slots/3/ipc
+      - ipc-4:/var/lib/hagent-machines/slots/4/ipc
+      - run-1:/var/lib/hagent-machines/slots/1/run
+      - run-2:/var/lib/hagent-machines/slots/2/run
+      - run-3:/var/lib/hagent-machines/slots/3/run
+      - run-4:/var/lib/hagent-machines/slots/4/run
+
+  door:
+    <<: [*program, *closed]
+    entrypoint: ["python", "-u", "/playground/door.py"]
+    init: true
+    networks: { inside: { aliases: [door.playground.invalid] }, door: {} }
+    environment:
+      PLAYGROUND_PAGE_PORT_FIRST: ${PLAYGROUND_PAGE_PORT_FIRST}
+      PLAYGROUND_PAGE_PORT_LAST: ${PLAYGROUND_PAGE_PORT_LAST}
+    ports:
+      - "127.0.0.1:${PLAYGROUND_PORT}:8099"
+      - "127.0.0.1:${PLAYGROUND_HA_PORT}:8123"
+      # The own pages of the agents. The UI names these ports, so they are the same
+      # on the host.
+      - "127.0.0.1:${PLAYGROUND_PAGE_PORT_FIRST}-${PLAYGROUND_PAGE_PORT_LAST}:${PLAYGROUND_PAGE_PORT_FIRST}-${PLAYGROUND_PAGE_PORT_LAST}"
+    volumes:
+      - ./door.py:/playground/door.py:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # The way to the model providers. play.py starts it only with a real key.
+  way-out:
+    <<: *program
+    # Not `closed`: it needs the name server of the computer for the three hosts.
+    dns_search: .
+    profiles: [real]
+    entrypoint: ["python", "-u", "/playground/way_out.py"]
+    init: true
+    networks: { inside: { aliases: [way-out.playground.invalid] }, outside: {} }
+    volumes:
+      - ./door.py:/playground/door.py:ro
+      - ./way_out.py:/playground/way_out.py:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # The UI. It builds again after a change of its source.
+  web:
+    image: ${PLAYGROUND_PROJECT}-web
+    pull_policy: never
+    build:
+      context: ../../build/playground/hagent
+      target: ui
+    init: true
+    # The built files have a hash in their names, so the old page works until the
+    # new index.html is there.
+    command:
+      - sh
+      - -c
+      - cp -r dist/. /ui/ && exec npx vite build --watch --outDir /ui --emptyOutDir false
+    network_mode: none
+    volumes:
+      - ../web/src:/src/components/web/src:ro
+      - ../web/index.html:/src/components/web/index.html:ro
+      - ui:/ui
+    stop_grace_period: 1s
+
+  # The stand-in for Incus.
+  incus:
+    <<: [*program, *closed]
+    networks: { inside: { aliases: [incus.playground.invalid] } }
+    entrypoint: ["python", "-u", "/playground/incus.py"]
+    init: true
+    environment:
+      PLAYGROUND_ROOT: /var/lib/hagent-machines
+      PLAYGROUND_INCUS_SOCKET: /run/incus/unix.socket
+      PLAYGROUND_STATE: /state
+    volumes:
+      - ./incus.py:/playground/incus.py:ro
+      - state:/state
+      - incus:/run/incus
+      - root:/var/lib/hagent-machines
+      - ipc-1:/var/lib/hagent-machines/slots/1/ipc
+      - ipc-2:/var/lib/hagent-machines/slots/2/ipc
+      - ipc-3:/var/lib/hagent-machines/slots/3/ipc
+      - ipc-4:/var/lib/hagent-machines/slots/4/ipc
+      - run-1:/var/lib/hagent-machines/slots/1/run
+      - run-2:/var/lib/hagent-machines/slots/2/run
+      - run-3:/var/lib/hagent-machines/slots/3/run
+      - run-4:/var/lib/hagent-machines/slots/4/run
+      - ctl-1:/var/lib/hagent-machines/slots/1/ctl
+      - ctl-2:/var/lib/hagent-machines/slots/2/ctl
+      - ctl-3:/var/lib/hagent-machines/slots/3/ctl
+      - ctl-4:/var/lib/hagent-machines/slots/4/ctl
+
+  # The scripted model. play.py starts it only when the playground has no key.
+  model:
+    <<: [*program, *closed]
+    networks: { inside: { aliases: [model.playground.invalid] } }
+    profiles: [scripted]
+    entrypoint: ["python", "-u", "/playground/model.py"]
+    init: true
+    volumes:
+      - ./model.py:/playground/model.py:ro
+
+  # It connects Home Assistant and the app, then it ends. It is in the network of the
+  # app and uses the same name server.
+  setup:
+    <<: *program
+    entrypoint: ["python", "-u", "/playground/setup.py"]
+    init: true
+    network_mode: service:hagentd
+    depends_on: [hagentd]
+    environment:
+      PLAYGROUND_PROOF: ${PLAYGROUND_PROOF}
+      PLAYGROUND_PROOF_SECONDS: ${PLAYGROUND_PROOF_SECONDS:-}
+    volumes:
+      - ./setup.py:/playground/setup.py:ro
+      - ./net.py:/playground/net.py:ro
+      - secrets:/playground/secrets
+
+  machine-1:
+    <<: *machine
+    build:
+      context: ${HAGENT_AGENT_DIR}
+      dockerfile: image/Dockerfile
+      args: { VERSION: playground, COMMIT: playground, SOURCE_DATE_EPOCH: 1767225600 }
+    environment: { PLAYGROUND_SLOT: "1" }
+    volumes:
+      - ./runner.py:/playground/runner.py:ro
+      - ./wire.py:/playground/wire.py:ro
+      - ${HAGENT_AGENT_DIR}/agentd:/playground/agentd:ro
+      - ctl-1:/playground/ctl:ro
+      - ipc-1:/hagent/ipc:ro
+      - run-1:/hagent/run:ro
+      - bin:/hagent/bin:ro
+
+  machine-2:
+    <<: *machine
+    environment: { PLAYGROUND_SLOT: "2" }
+    volumes:
+      - ./runner.py:/playground/runner.py:ro
+      - ./wire.py:/playground/wire.py:ro
+      - ${HAGENT_AGENT_DIR}/agentd:/playground/agentd:ro
+      - ctl-2:/playground/ctl:ro
+      - ipc-2:/hagent/ipc:ro
+      - run-2:/hagent/run:ro
+      - bin:/hagent/bin:ro
+
+  machine-3:
+    <<: *machine
+    environment: { PLAYGROUND_SLOT: "3" }
+    volumes:
+      - ./runner.py:/playground/runner.py:ro
+      - ./wire.py:/playground/wire.py:ro
+      - ${HAGENT_AGENT_DIR}/agentd:/playground/agentd:ro
+      - ctl-3:/playground/ctl:ro
+      - ipc-3:/hagent/ipc:ro
+      - run-3:/hagent/run:ro
+      - bin:/hagent/bin:ro
+
+  machine-4:
+    <<: *machine
+    environment: { PLAYGROUND_SLOT: "4" }
+    volumes:
+      - ./runner.py:/playground/runner.py:ro
+      - ./wire.py:/playground/wire.py:ro
+      - ${HAGENT_AGENT_DIR}/agentd:/playground/agentd:ro
+      - ctl-4:/playground/ctl:ro
+      - ipc-4:/hagent/ipc:ro
+      - run-4:/hagent/run:ro
+      - bin:/hagent/bin:ro
+
+networks:
+  inside:
+    internal: true
+    driver_opts:
+      # The computer has no address in this network.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  door:
+    driver_opts:
+      # A connection that starts in this network gets no answer from outside.
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  outside:
+
+volumes:
+  ha:
+  data:
+  secrets:
+  ui:
+  state:
+  incus:
+  root:
+  bin:
+  ipc-1:
+  ipc-2:
+  ipc-3:
+  ipc-4:
+  run-1:
+  run-2:
+  run-3:
+  run-4:
+  ctl-1:
+  ctl-2:
+  ctl-3:
+  ctl-4:

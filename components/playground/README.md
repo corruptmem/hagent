@@ -1,0 +1,180 @@
+# The playground
+
+The playground runs the whole of hagent on one computer, for a test of the work
+between a person, the app and an agent. One command starts it. When you stop it, all
+its data is gone.
+
+These parts are the real ones:
+
+- the app (hagentd), from its production image, with your source code;
+- the management UI, with your source code;
+- hagent-cli and the channel. Each route of the channel goes to the real app;
+- Home Assistant (HA) with its demo devices, and the hagent integration;
+- the default agent, from its image, with your source code.
+
+These parts are not:
+
+- **Incus** and its virtual machine. Four ordinary containers take the place of the
+  machines. A small program answers the calls that the app sends to Incus.
+- **The model**, when you set no key. A scripted model with a few fixed answers takes
+  its place. It costs nothing.
+
+## Start
+
+You need mise, and Docker with a user that can use it.
+
+```sh
+mise run playground
+```
+
+The first start builds the images and takes some minutes. Then the command prints the
+address of the UI. You do not need to set up anything in HA.
+
+1. Create an agent on the page **New machine agent**. Keep the image that the page
+   shows.
+2. Write in the chat: `turn on the kitchen light`. The agent has no access yet, so it
+   asks for it.
+3. Approve the request. The agent then switches the light. You can see it in HA, on
+   the second address that the command printed.
+
+Press Ctrl-C to stop. This deletes the containers and their data.
+
+## Models
+
+The scripted model knows these texts, in a chat, in a room and in the text of a
+wake:
+
+| Text | What the agent does |
+|---|---|
+| `turn on the kitchen light`, `turn off the kitchen light` | It calls the service, or it asks for the access. |
+| `run: <command>` | It runs the command in its shell and shows the output. For example `run: hagent-cli self get`. |
+| Each other text | It shows a short help text. |
+
+For a real model, set one or more keys before the start:
+`HAGENT_OPENAI_API_KEY`, `HAGENT_ANTHROPIC_API_KEY` or `HAGENT_OPENROUTER_API_KEY`.
+Real models cost money. The budgets of hagent apply. Only the app gets the keys: no
+machine has them. The app then reaches the three providers and nothing else on the
+internet. `mise run playground --scripted` uses the scripted model also when
+a key is set, and then no container gets the key.
+
+The scripted model runs commands from a chat, so it never works with a real key. It
+refuses each call that has one.
+
+## Work on the code
+
+| You change | You do |
+|---|---|
+| The agent (`agentd/src/`) | Nothing. The machine copies the change, and the agent starts again in about a second. |
+| The UI (`components/web/src/`) | Load the page again. The build takes a few seconds. |
+| The app (`components/hagentd/src/`) | `mise run playground:restart` |
+| hagent-cli, or the packages of a part | Stop the playground and start it again. |
+| The integration | Stop the playground and start it again. |
+
+The agent can change its own program. A file of yours replaces the file of the agent
+only when you change it.
+
+`mise run playground:logs` follows the logs. Name a container to see only one, for
+example `mise run playground:logs machine-1`.
+
+## Test
+
+```sh
+mise run playground:test
+```
+
+The test starts its own playground with the scripted model, next to one that you use.
+It does the steps of "Start" in a browser at the width of a phone, then it tests the
+other functions with the API. At the end it deletes everything that it made. It is no
+part of `mise run check`.
+
+## Settings
+
+| Variable | Default | Content |
+|---|---|---|
+| `HAGENT_AGENT_DIR` | `components/default-template` | The source of the agent. It has the folders `agentd/` and `image/`. |
+| `HAGENT_PLAYGROUND_PORT` | 8400 | The port of the UI. |
+| `HAGENT_PLAYGROUND_HA_PORT` | 8401 | The port of HA. |
+| `HAGENT_PLAYGROUND_PAGE_PORT` | 8410 | The first of eight ports for the own pages of the agents. |
+| `HAGENT_PLAYGROUND_PROJECT` | `hagent-playground` | The name before each container. With another name and other ports, two playgrounds run at the same time. |
+| `HAGENT_PLAYGROUND_SUDO` | empty | `1` calls Docker with sudo. |
+
+## What differs from a real machine
+
+- **Four agents at most.** A fifth agent gets an error that says so.
+- **No systemd.** `systemctl`, timers and `systemd-run` fail. The instructions of the
+  agent name them. Use a background process or `tmux`.
+- **No internet.** An agent cannot install packages, also not from a host that you
+  allow. The app cannot fetch skills or new model prices.
+- **No versions.** The list of the versions is empty. A save or a revert fails with
+  an error.
+- **No file view.** The page of the files shows an error. Use the terminal.
+- **No numbers** for the CPU, the memory and the disk, and no list of the processes.
+  The page also cannot tell if a program listens on a port. Each machine has 1 GiB of
+  memory. A change of a limit has no effect, and the disk has no limit.
+- **A weaker border.** A real machine is an unprivileged system container in its own
+  virtual machine. Here it is an ordinary container on your computer. Do not test an
+  agent with bad intent here.
+- **The image** on the page is a small file. Its files never start: the containers
+  have the real image already. So an address of another image has no effect.
+- **A deleted agent** leaves the Debian packages that it installed and its changes in
+  `/etc`, until you stop the playground.
+- **System health** shows that the app cannot read the state of the disk. This is
+  true here.
+
+## How it works
+
+```text
+your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
+                      │            ├── model (only with no key)
+                      │            ├── way-out ── the model providers (only with a key)
+                      │            └── incus (the stand-in) ── runner.py ┐
+                      └─ ha        two folders of each slot ──── machine-1 … machine-4
+```
+
+- `play.py` builds, starts and deletes the containers of `compose.yaml`.
+- `ha.py` and `app.py` write the options of HA and of the app, and then start them.
+- `setup.py` runs once. It makes the user of HA, adds the integration, and names the
+  image of a new agent. It uses the APIs that a person uses in the browser.
+- `incus.py` is the stand-in for Incus. It gives each new machine a free container.
+- `runner.py` is the first program of a machine. It starts the agent and connects it
+  to the sockets of the app. `wire.py` is its connection to the stand-in.
+- `model.py` is the scripted model.
+- `door.py` takes your connections. `way_out.py` leads to the model providers.
+
+The app has no code for the playground. It uses these options, which each install can
+use: `ingress.allowed_addresses`, `ingress.ui_dir`, `link.host`, `providers.base_urls`,
+`machine.incus_socket`, `machine.root_dir`, `machine.image_origins` and the range of
+the page ports.
+
+## Security
+
+**The playground never reaches a real HA in your home.** Three rules make this true.
+Each one works without the others:
+
+1. The containers are in an internal network. It has no route to your computer, to
+   your home network or to the internet. A machine has no network at all.
+2. The containers use only names below `playground.invalid`. No other network has such
+   a name. They have no name server and no search domain, so a wrong name finds
+   nothing.
+3. Each start makes a random value, and the HA of the playground shows it. The app and
+   the set-up program read this value before they send HA anything else. When the
+   value is wrong or missing, they stop.
+
+This HA also does not look for devices, and it does not show itself in a network.
+
+Two containers have a second network:
+
+- `door`, because Docker publishes no port of an internal network. It sends each
+  connection of yours to one fixed container, and it starts no other connection. An
+  answer from outside does not reach it.
+- `way-out`, only when you set a real key. It leads to `api.openai.com`,
+  `api.anthropic.com` and `openrouter.ai`, and only to addresses on the internet.
+
+More rules:
+
+- Each port listens on 127.0.0.1 only. Other computers cannot connect.
+- The UI and HA ask for no password, so each user of this computer can use them.
+- A machine mounts only the folders of its own slot, and it cannot write to them. The
+  app follows links in its machine folder, but only the stand-in can make a link
+  there: no machine mounts that folder.
+- No container has the socket of Docker or more rights than normal.
