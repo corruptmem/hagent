@@ -15,7 +15,7 @@ harder to review and test together.
 
 ## Decision
 
-Keep the default agent, its image build and its playground in
+Keep the default agent, its image build and its scenes (tests in a room) in
 `components/default-template`. This replaces only the rule of 23 December
 that kept the default agent outside this repository.
 
