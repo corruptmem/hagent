@@ -48,6 +48,12 @@ the cost limit (`--limit`, in USD). A call whose answer gives no usage counts wi
 guess. A call to a model with no known price does not go to the provider. The report goes
 into `scenes/out`: a table and each transcript. `scenes/cast.py` holds the scenes.
 
+A provider can write its key into an answer or an error. Then the agent, the console and
+the report get only "withheld: the provider sent the key back". The rule and its limits
+are the ones of the playground (`scenes/withhold.py`, and "The keys" in
+[its README](../playground/README.md)). An agent gets a stream line by line, and it gets
+another answer at its end.
+
 The scene `duo-latch` runs until the room is quiet, so it needs some minutes.
 
 ## Publish a release

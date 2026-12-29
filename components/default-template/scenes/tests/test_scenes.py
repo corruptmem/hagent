@@ -19,6 +19,7 @@ from hub import Hub
 from models import HOUR_WRITE, ModelHandler, Models, Spend, cost_of, read_answer
 from room import Member, Room
 from run import Stage, main, parse
+from withhold import Guard, withheld
 
 HERE = Path(__file__).parents[1]
 
@@ -111,7 +112,7 @@ def test_the_cost_of_a_call() -> None:
     assert cost_of("claude-opus-5-5", anthropic) == pytest.approx(usd)
 
 
-def _stream(*events: object) -> str:
+def _sse(*events: object) -> str:
     return "".join(f"event: x\ndata: {json.dumps(e)}\n\n" for e in events)
 
 
@@ -168,6 +169,7 @@ class Provider:
 
     def __init__(self) -> None:
         self.status, self.text, self.calls = 200, "", 0
+        self.start = ""  # In place of a normal start of the answer.
         provider = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -177,6 +179,10 @@ class Provider:
                 provider.calls += 1
                 self.rfile.read(int(self.headers["content-length"]))
                 assert self.headers["authorization"] == f"Bearer {KEY}"
+                if provider.start:
+                    self.wfile.write(provider.start.encode())
+                    self.close_connection = True
+                    return
                 self.send_response(provider.status)
                 self.end_headers()
                 self.wfile.write(provider.text.encode())
@@ -226,27 +232,126 @@ def _call(models: Models, **more: object) -> tuple[int, str]:
     return answer.status, text
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 429, 500])
-@pytest.mark.parametrize("key", [KEY, "\\u0073" + KEY[1:], "..." + KEY[-12:]])
-def test_an_error_with_the_key_goes_nowhere(
-    provider: Provider, models: Models, status: int, key: str
+def _stream(*events: object) -> str:
+    return "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+
+
+def _arguments(part: str, **more: str) -> dict[str, object]:
+    call = {"index": 0, "function": {"arguments": part}} | more
+    return {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]}
+
+
+ECHOES = {
+    "an error": json.dumps({"error": {"message": f"wrong key {KEY}"}}),
+    "a piece": json.dumps({"error": {"message": f"wrong key ...{KEY[-12:]}"}}),
+    "escapes": f'{{"error": "\\u0073{KEY[1:12]}"}}',
+    "a plain text": f"wrong key {KEY}",
+    "an error in a stream": _sse({"type": "error", "message": KEY}),
+    "two events": _sse(
+        _arguments(KEY[:8], type="function", id="c1"), _arguments(KEY[8:16])
+    ),
+}
+
+
+@pytest.mark.parametrize("status", [200, 400, 401, 500])
+@pytest.mark.parametrize("case", ECHOES)
+def test_an_answer_with_the_key_goes_nowhere(
+    provider: Provider, models: Models, status: int, case: str
 ) -> None:
-    provider.status = status
-    provider.text = f'{{"error": {{"message": "wrong key {key}"}}}}'
-    if key.startswith("...") and status not in {401, 403}:
-        provider.text = '{"error": {"message": "slow down"}}'
+    models.spend.limit = 100
+    provider.status, provider.text = status, ECHOES[case]
     seen = [_call(models) for _ in range(3)]
     problem = Stage._problem(models.hubs)
     assert "3 calls failed" in problem
+    assert "withheld: the provider sent the key back" in problem
+    for call in models.hubs["heating"].calls:
+        assert call["raw"].endswith((b"sent the key back", b'back"}}'))
+        assert KEY[-12:] not in repr(call)
     for code, text in seen:
-        assert code == status
-        assert "error" in json.loads(text)
-        for each in (text, json.dumps(json.loads(text)), problem):
-            assert KEY not in each
-            assert KEY[1:] not in each
-            assert KEY[-12:] not in each
-    if "slow down" in provider.text:  # An error with no key helps the person.
-        assert "slow down" in problem
+        assert KEY[8:16] not in text
+        assert KEY[-12:] not in text
+        if case != "two events" or status != 200:
+            assert code == (502 if status == 200 else status)
+            assert "withheld" in json.loads(text)["error"]["message"]
+
+
+def test_an_error_with_no_key_helps_the_person(
+    provider: Provider, models: Models
+) -> None:
+    provider.status, provider.text = 429, '{"error": {"message": "slow down"}}'
+    assert [_call(models) for _ in range(3)] == [(429, provider.text)] * 3
+    assert "slow down" in Stage._problem(models.hubs)
+
+
+def test_a_broken_connection_shows_only_its_kind(
+    provider: Provider, models: Models, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The first line of the answer is no HTTP, and it has the key."""
+    provider.start = f"HTTP/1.1 {KEY}\r\n\r\n"
+    models.spend.limit = 100
+    for _ in range(3):
+        status, text = _call(models)
+        assert status == 502
+        assert "BadStatusLine" in text
+        assert KEY[:12] not in text
+    problem = Stage._problem(models.hubs)
+    assert "BadStatusLine" in problem
+    assert KEY[:12] not in problem + repr(models.hubs["heating"].calls)
+    assert KEY[:12] not in "".join(capfd.readouterr())
+
+
+def test_the_agent_gets_a_stream_line_by_line() -> None:
+    guard = Guard([KEY])
+    assert guard.feed(b'data: {"a": 1}\n\ndata: {"b"') == b'data: {"a": 1}\n\n'
+    assert guard.feed(b": 2}\n") == b'data: {"b": 2}\n'
+    assert guard.feed(b"data: [DONE]") == b""
+    assert guard.end() == b"data: [DONE]"
+    assert not guard.withheld
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b'{"a": ', b"data: {no\n\n", b"\x1f\x8b\x08\x00", b"[" * 100_000],
+)
+def test_an_answer_that_nobody_can_check_is_withheld(data: bytes) -> None:
+    assert "cannot check" in withheld(data, [KEY])
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "input_tokens_details": {"cached_tokens": 1_000_000},
+        },
+        {
+            "prompt_tokens": 10,
+            "completion_tokens": 1,
+            "prompt_tokens_details": {"cached_tokens": 6, "cache_write_tokens": 6},
+        },
+        {
+            "input_tokens": 10,
+            "output_tokens": 1,
+            "input_tokens_details": {"cached_tokens": -5},
+        },
+        {
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1,
+            "cache_creation": {"ephemeral_1h_input_tokens": 2},
+        },
+        {"input_tokens": int("9" * 351), "output_tokens": 1},
+    ],
+)
+def test_a_usage_that_does_not_add_up_counts_with_a_high_cost(
+    provider: Provider, models: Models, usage: dict[str, object]
+) -> None:
+    provider.text = json.dumps({"output": [], "usage": usage})
+    assert _call(models, max_output_tokens=2000)[0] == 200
+    assert 0.02 < models.spend.spent < 0.021
+    assert models.spend.open == 0
 
 
 @pytest.mark.parametrize("space", ["", " "])
