@@ -45,6 +45,12 @@ NEW_SCOPE = (
     " gives the whole scope.]"
 )
 
+# The kinds of a request with no Home Assistant scope: hosts, or the radio data.
+NEW_ACCESS = (
+    "[The access that `granted` names applies now: the hosts through the egress"
+    " proxy, or `true` for the radio data (`hagent-cli help radio`).]"
+)
+
 # The bare event reads as news for the operator, but the operator made the
 # change. So the prompt says who knows what, and which work is left.
 NEW_DEFINITION = (
@@ -361,7 +367,12 @@ def _decision(item: Item) -> list[str]:
     # The operator writes the note of a decision, so it is not only data.
     note = data.pop("note", None)
     parts = [frame(item.kind, {"cause_text": item.cause_text, **data})]
-    parts += [REFUSED] if data.get("version") is None else [NEW_SCOPE, APPROVED]
+    if data.get("version") is None:
+        parts.append(REFUSED)
+    else:
+        # The scope is an object, the hosts are a list, and the radio data is true.
+        scope = isinstance(data.get("granted"), Mapping)
+        parts += [NEW_SCOPE if scope else NEW_ACCESS, APPROVED]
     if note:
         parts.append(f"The operator writes about this decision:\n{note}")
     return parts

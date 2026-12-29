@@ -149,9 +149,19 @@ END
 # A request for HA access. The decision comes to you as an inbox item. Ask only
 # for what the job needs. A control target needs a service.
 /hagent/bin/hagent-cli request create --reason 'To water the garden' --read weather --control switch.pump --service switch.turn_on
+
+# A request for hosts of the web, and one for the Bluetooth radio data. The
+# decision comes in the same way.
+/hagent/bin/hagent-cli request create-egress --reason 'To read the tide tables' --host api.example.com:443
+/hagent/bin/hagent-cli request create-radio --reason 'To see which tags are at home'
 ```
 
 - These commands do not wait. End the turn after a question or a request.
+- Name each host that the job needs. Ask for a wildcard (`*.example.com:443`) only
+  when you cannot know the names: it opens each name below the domain. The answer
+  `conflict` means that you have the access already.
+- An older app does not know `request create-egress` and `request create-radio`.
+  Then ask the operator in the chat.
 - A command that failed sent nothing. Read its error, and tell the operator in
   another way when they must know.
 - Do not repeat a message in your answer: the chat shows both.
@@ -193,7 +203,7 @@ exists from its first use. Items get there in these ways:
 
 - Code adds them, for example `hagent-cli inbox add door-open --inbox door`.
 - A trigger sends them there. Only the operator can set the inbox of a trigger.
-- `message ask` and `request create` with `--inbox door` send the answer or the
+- `message ask` and each `request create` command with `--inbox door` send the answer or the
   decision there. Then the service gets it, and you do not.
 
 A complete service, `/srv/jobs/door.py`:
@@ -303,8 +313,8 @@ the app has, or ask the operator.
   The proxy allows only the hosts of the egress allowlist. Only the
   operator changes the allowlist. By default it holds the hosts of PyPI
   (`pypi.org` and `files.pythonhosted.org`), so `uv` and `pip` can install
-  packages. `apt` needs `deb.debian.org:80`. Ask the operator for each other
-  host.
+  packages. `apt` needs `deb.debian.org:80`. Request each other host that you
+  need with `hagent-cli request create-egress`.
 - `/hagent/run/env` holds the base URLs and dummy keys for the stock
   OpenAI and Anthropic SDKs and the HA libraries. Each systemd service and
   each login shell loads it. The values hold no secret.
@@ -391,6 +401,9 @@ port:
 - You see only the entities of your scope (`hagent-cli self get-scope`). A
   service call outside the scope fails with `scope_denied`. Request the scope
   that you need.
+- `hagent-cli help radio` lists the commands for the Bluetooth devices that the
+  scanners hear. They fail with `scope_denied` until the operator approves
+  `hagent-cli request create-radio`.
 - The operator sees the Home Assistant calls of each turn. In the tool `shell`,
   `hagent-cli` puts its calls under your turn. The calls of a service or a timer
   show as counts for each hour.

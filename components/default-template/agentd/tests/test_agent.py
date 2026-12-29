@@ -64,6 +64,7 @@ from agentd.models import (
 from agentd.prompts import (
     APPROVED,
     MAX_BRIEFS,
+    NEW_ACCESS,
     NEW_DEFINITION,
     NEW_SCOPE,
     NOBODY_WAITS,
@@ -1410,6 +1411,18 @@ async def test_an_answer_names_its_question(settings: Settings) -> None:
     second = fake.put("answer", data, cause_text="Answer to 'Pump'")
     model = await _do(settings, fake, lambda *_: "Fine.", second)
     assert "Answer to 'Pump'" in _prompts(model.seen[0])[-1]
+
+
+@pytest.mark.parametrize("granted", [["api.example.com:443"], True])
+async def test_a_decision_on_hosts_or_radio_names_no_scope(
+    settings: Settings, granted: object
+) -> None:
+    fake = FakeChannel()
+    data = {"request_id": "req-1", "decision": "approved", "version": 2}
+    item = fake.put("request_decision", {**data, "granted": granted}, cause="request")
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    assert (NEW_ACCESS in text, APPROVED in text, NEW_SCOPE in text) == (1, 1, 0)
 
 
 async def test_a_decision_and_a_new_definition_run_to_the_ack(
