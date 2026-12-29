@@ -27,6 +27,7 @@ const TITLES: Record<string, string> = {
   inbox_not_read: "The agent does not read its messages",
   inbox_behind: "Items build up in an inbox of the agent",
   inbox_limit: "hagent refused inbox items of the agent",
+  model_not_callable: "The default model of the agent is blocked",
 };
 const NO_MODEL = "The agent cannot call its model";
 const NO_READER = "Nobody reads an inbox of the agent";
@@ -51,16 +52,21 @@ const NEXT_STEP =
 const NAMED_STEP =
   "Next step: compare the name with the triggers in /subscriptions, then look at /logs.";
 const BEHIND_STEP = "Next step: look at /inbox and /logs.";
+/** The chat cannot change the model when its own model is blocked. */
+const MODEL_STEP =
+  "Next step: repair the cause, or give the default agent program another model. Open /terminal, set AGENTD_MODEL in /srv/agent/settings.env, then run: systemctl restart agentd";
 
-/** What the operator can do about an inbox. */
+const STEPS: Record<string, string> = {
+  inbox_behind: BEHIND_STEP,
+  inbox_not_read: NEXT_STEP,
+  model_not_callable: MODEL_STEP,
+};
+
+/** What the operator can do about a problem. */
 const stepOf = (p: MachineProblem) =>
-  p.code === "inbox_behind"
-    ? BEHIND_STEP
-    : p.code !== "inbox_not_read"
-      ? null
-      : isNamed(p)
-        ? NAMED_STEP
-        : NEXT_STEP;
+  p.code === "inbox_not_read" && isNamed(p)
+    ? NAMED_STEP
+    : (STEPS[p.code] ?? null);
 
 export function MachineProblems({ agentId }: { agentId: string }) {
   const { data } = useQuery({

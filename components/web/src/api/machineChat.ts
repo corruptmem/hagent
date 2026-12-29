@@ -443,6 +443,8 @@ interface ModelAccess {
     key: string;
     callable: boolean;
     problem: string | null;
+    /** `budget_spent` passes with no action. */
+    problem_code: "model_not_callable" | "budget_spent" | null;
     effort_cap: ReasoningEffort | null;
   }[];
 }

@@ -74,11 +74,18 @@ function app(agent: Agent, bodies: Record<string, unknown> = {}) {
     [`${BASE}/machine/models`]: {
       model_problem: null,
       allowed_models: [
-        { key: "openai/one", callable: true, problem: null, effort_cap: "low" },
+        {
+          key: "openai/one",
+          callable: true,
+          problem: null,
+          problem_code: null,
+          effort_cap: "low",
+        },
         {
           key: "openai/two",
           callable: false,
           problem: "No price",
+          problem_code: "model_not_callable",
           effort_cap: null,
         },
       ],
