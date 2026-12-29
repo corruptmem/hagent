@@ -7006,12 +7006,49 @@ button.machine-bin {
 }
 
 #machine-daily-budget-note p,
+#machine-max-output-changes-note p,
 .machine-limit-said:not(:empty) {
   margin: 8px 0 0;
 }
 
 .machine-limit-said:empty {
   margin: 0;
+}
+
+.machine-output-limits {
+  margin-top: 14px;
+}
+
+.machine-output-limits > .machine-previous {
+  margin: 0 0 10px;
+}
+
+.machine-output-limit {
+  margin: 0 0 10px;
+}
+
+.machine-limit-box-rate input {
+  padding-right: 60px;
+}
+
+.machine-output-guardrail:last-child {
+  border-bottom: 0;
+}
+
+.machine-output-guardrail-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 152px;
+}
+
+.machine-output-guardrail-label > .machine-permission-label {
+  min-width: 0;
+}
+
+.machine-output-guardrail-value {
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-medium);
 }
 
 /* The status panel (TASK-210.25) and the log (TASK-210.24). */

@@ -201,6 +201,10 @@ To test the build with the app, run `npm run build`. The app serves
   (native `details`). Its inline history of an output shows the chart for
   a numeric output, else the last 10 changes, never the full list of
   writes.
+- TASK-241.5: below the cards, the /outputs panel has a "Limits" section.
+  It edits `guardrails.max_output_changes` with `useFieldDraft` and shows
+  `guardrails.max_outputs` (with the count of managed outputs and inputs),
+  `guardrails.output_keys` and `guardrails.output_platforms` read-only.
 
 ### Markdown and maths
 

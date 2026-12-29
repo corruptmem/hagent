@@ -87,6 +87,18 @@ export function rowText(
 ): string | undefined {
   const value = getPath(d, path);
   if (path === "budget.daily_usd" && value === null) return "Settings default";
+  if (
+    path === "guardrails.output_keys" &&
+    Array.isArray(value) &&
+    !value.length
+  )
+    return "Any key";
+  if (
+    path === "guardrails.output_platforms" &&
+    Array.isArray(value) &&
+    !value.length
+  )
+    return "Any platform";
   if ((path === "peers.send_to" || path === "peers.accept_from") && agentName)
     return Array.isArray(value) && value.length
       ? value.map((id) => agentName(String(id))).join(", ")

@@ -2310,6 +2310,7 @@ read.
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
+| `guardrails.max_outputs`, `guardrails.max_output_changes`, `guardrails.output_keys`, `guardrails.output_platforms` | The `/outputs` routes and the managed inputs (section 5.3). |
 
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
@@ -6253,6 +6254,11 @@ admin changes of the agent in the last 7 days
 mode (section 20.6) reaches no HA entity. The app reads it from the testing
 output and marks it "would change". The code-agent Outputs tab shows the
 same card.
+
+Below the cards, the section "Limits" edits `guardrails.max_output_changes`
+through `changeDefinition.ts` (TASK-241.5). It also shows
+`guardrails.max_outputs` with the current count of managed outputs and inputs,
+`guardrails.output_keys` and `guardrails.output_platforms` read-only.
 
 ### 18.15 Build notes of TASK-210.42 (undo of a decision)
 

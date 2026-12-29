@@ -391,6 +391,31 @@ async def _output_changes(env: Env) -> Pair:
     return found[0], found[1]
 
 
+async def _output_create(env: Env, field: str, first: Any, second: Any) -> Pair:
+    """Whether ``OutputsComponent.create`` accepts a sensor output under two
+    values of ``guardrails.<field>`` (TASK-241.5)."""
+    outputs = OutputsComponent()
+    outputs.bind(env.h.db)
+    spec = SensorSpec(key="power", name="Power", platform="sensor", unit="kW")
+    outcomes: list[str] = []
+    for value in (first, second):
+        agent = await env.h.agent(kind="machine", **{f"guardrails__{field}": value})
+        try:
+            await outputs.create(agent.id, "output", spec.to_data())
+        except StoreError as err:
+            outcomes.append(err.code)
+        else:
+            outcomes.append("ok")
+    return outcomes[0], outcomes[1]
+
+
+def _output_guardrail(field: str, first: Any, second: Any) -> Probe:
+    async def probe(env: Env) -> Pair:
+        return await _output_create(env, field, first, second)
+
+    return probe
+
+
 async def _skills(env: Env) -> Pair:
     """The skills that ``/hagent/run/skills.json`` lists (TASK-210.21)."""
     library = SkillLibrary(env.h.db)
@@ -414,7 +439,12 @@ PROBES: dict[str, Probe] = {
     "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
     "tools.radio": _pair({}, {"tools__radio": True}, _radio_status),
+    "guardrails.max_outputs": _output_guardrail("max_outputs", 0, 1),
     "guardrails.max_output_changes": _output_changes,
+    "guardrails.output_keys": _output_guardrail("output_keys", ["other_*"], ["power"]),
+    "guardrails.output_platforms": _output_guardrail(
+        "output_platforms", ["binary_sensor"], ["sensor"]
+    ),
     "skills": _skills,
     "peers.accept_from": _accept_from,
     "peers.max_depth": _peer_limit("max_depth", 1),
