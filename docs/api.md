@@ -453,8 +453,9 @@ Formats:
 - A **model key** is a provider and model name joined by a slash.
   A **reasoning effort** tells the model how much to think. A cap can
   be `minimal`, `low`, `medium` or `high`. A cap cannot grant access.
-  A cap for a model that `allowed_models` does not allow has no effect, and
-  the save works. Only this API can set or remove a cap. A cap holds only for
+  A cap has no effect for a model that `allowed_models` does not allow or that
+  the app does not know, and the save works. So check the key for typing errors.
+  Only this API can set or remove a cap. A cap holds only for
   the exact key: a dated name or the OpenRouter key of the same model has none.
   So name exact keys in `allowed_models` if a cap must hold.
   A machine program chooses the model and effort. See section 5.1 of
@@ -829,10 +830,7 @@ hash. When the source has no image record, the copy starts from the default
 image. While the machine harness does not run, both routes give 503
 `harness_unavailable` for a machine agent.
 
-An effort cap for a model that the app does not know fails with 422
-`definition_invalid`, with the error type `model_unknown` at the field
-(TASK-157). The same check applies to each save of a definition. The UI
-creates a machine agent with "New machine agent".
+The UI creates a machine agent with "New machine agent".
 
 ### Read an agent
 

@@ -2450,9 +2450,8 @@ Then it reserves that amount. For an OpenRouter ID, a genai-prices price of the
 vendor (`anthropic/<model>` priced under `anthropic`) does not make the
 model known: genai-prices matches such an ID by a rule, so a typing error
 would get a price. An OpenRouter price with no input or output rate counts
-as unknown, not as zero. A save of a definition also refuses a model that the app does
-not know (`model_unknown`). The call check stays, because a known model can
-leave the catalogue.
+as unknown, not as zero. A save of a definition does not check the
+models of its effort caps, because a known model can leave the catalogue.
 
 Cache lifetime (task-29). Providers let the caller choose the lifetime of
 a prompt cache entry. The request form depends on the

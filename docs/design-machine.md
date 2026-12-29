@@ -781,9 +781,11 @@ and other tools read it to check a key.
   OpenRouter key `openrouter/openai/gpt-5.2`. With the default list `*`, a
   program can use such a name. So a cap is sure only if `allowed_models` names
   exact keys and leaves out the other names.
-- A cap for a model that `allowed_models` does not allow has no effect. It does
-  not stop a save of the definition. Only the management API can set or remove
-  a cap. The UI shows the caps.
+- A cap has no effect for a model that `allowed_models` does not allow or that
+  the app does not know. It does not stop a save of the definition. So the app
+  does not report a typing error in the key of a cap. Only the management API
+  can set or remove a cap. The Permissions panel shows the cap of each model
+  that it lists.
 - The surface routes the call to the provider and pins the upstream as
   for the other harnesses (design section 16).
 

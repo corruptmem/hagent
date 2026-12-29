@@ -8,7 +8,7 @@ import sqlite3
 from typing import Any
 
 import pytest
-from hagent_app.agents.component import AgentsComponent, DefinitionChecker
+from hagent_app.agents.component import AgentsComponent
 from hagent_app.agents.definition import AgentDefinition, default_definition_data
 from hagent_app.app import default_components
 from hagent_app.providers.allowed_models import (
@@ -169,17 +169,24 @@ def test_the_first_offers_follow_the_list(
     assert first_offers(patterns) == keys
 
 
-def test_a_cap_for_a_model_out_of_the_list_blocks_no_save(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("key", "known"),
+    [("openai/gpt-5.2", True), ("openai/gpt-that-left-the-catalogue", False)],
+)
+def test_a_cap_with_no_effect_blocks_no_save(
+    monkeypatch: pytest.MonkeyPatch, key: str, known: bool
 ) -> None:
-    """TASK-247 review S7: the cap has no effect. A narrower list must not stop
-    each later save of the agent, for example the approval of a request. The test
-    uses the wiring of the app."""
+    """TASK-247 review S7: a cap has no effect for a model that the list does not
+    allow, or that the app does not know. A narrower list, or a model that leaves
+    the catalogue, must not stop each later save of the agent, for example the
+    approval of a request. The test uses the wiring of the app."""
     monkeypatch.setattr(HarnessSettings, "allowed_models", lambda _: ("anthropic/*",))
     parts = {type(c): c for c in default_components()}
-    agents = parts[AgentsComponent]
+    agents, providers = parts[AgentsComponent], parts[ProvidersComponent]
     assert isinstance(agents, AgentsComponent)
-    definition = _definition(machine={"effort_caps": {"openai/gpt-5.2": "low"}})
+    assert isinstance(providers, ProvidersComponent)
+    assert providers.model_known(*key.split("/", 1)) is known
+    definition = _definition(machine={"effort_caps": {key: "low"}})
     assert agents.definition_check(definition) == []
 
 
@@ -303,18 +310,3 @@ async def test_a_near_miss_openrouter_id_is_unknown(providers_env: Any) -> None:
     # The OpenAI typing errors stay unknown.
     for model in ("gpt-6.2-sool", "gpt-6-lunaa", "gpt-7"):
         assert not providers.model_known("openai", model)
-
-
-def test_a_save_refuses_a_model_that_the_app_does_not_know() -> None:
-    """TASK-156 review S2: the definition check refuses an unknown
-    model in an effort cap with model_unknown."""
-    known = {("openai", "gpt-6-luna")}
-    check = DefinitionChecker(lambda p, m: (p, m) in known)
-    definition = _definition(machine={"effort_caps": {"openai/gpt-5-mini": "medium"}})
-    known.add(("openai", "gpt-5-mini"))
-    assert check(definition) == []
-    known.clear()
-    errors = check(definition)
-    assert [e["type"] for e in errors] == ["model_unknown"]
-    assert errors[0]["loc"] == ["machine", "effort_caps", "openai/gpt-5-mini"]
-    assert "self.list_models" in errors[0]["msg"]
