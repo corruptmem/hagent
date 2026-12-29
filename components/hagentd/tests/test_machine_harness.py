@@ -254,6 +254,7 @@ def _edit_instance(instance: dict[str, Any], edit: str) -> None:
         for key in ("hagent-bin", "hagent-run", "hagent-egress"):
             devices.pop(key)
     elif edit == "raw.lxc":
+        devices["eth0"] = {"type": "nic", "nictype": "bridged"}
         config["raw.lxc"] += (
             "lxc.uts.name = custom\n# lxc.mount.entry = /old run/hagent none bind 0 0\n"
         )
@@ -311,6 +312,8 @@ async def test_manual_edits_keep_the_channel_and_the_usual_repairs(
     assert devices["hagent-egress"]["connect"] == f"unix:{paths.egress_socket}"
     assert config["raw.lxc"] == (raw if running else paths.raw_lxc())
     assert caplog.text.count(warning) == 1
+    reset = f"machine {paths.machine} reset raw.lxc"
+    assert caplog.text.count(reset) == int(not running and raw != paths.raw_lxc())
     if edit == "limits":
         assert config["limits.memory"] == "512MiB"
     if edit == "root_key":

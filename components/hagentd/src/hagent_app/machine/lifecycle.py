@@ -465,12 +465,7 @@ class Machines:
             # without it restarts.
             if await self._add_filter(paths, data) and await self._runs(paths.machine):
                 await self._restart_for_filter(agent_id, paths)
-            if data["config"].get("raw.lxc") != paths.raw_lxc() and await self._stopped(
-                paths.machine
-            ):
-                await self._incus.patch(
-                    paths.machine, {"config": {"raw.lxc": paths.raw_lxc()}}, paths
-                )
+            await self._prepare_channel_and_ports(paths, data)
             if self.starting is not None and await self._is_off(paths.machine):
                 await self.starting(agent_id)
             self.start_disk_full.discard(agent_id)
@@ -911,16 +906,27 @@ class Machines:
             await self.unforward_port(agent_id, key)
         return [key for key, _ in missing] + stale
 
-    async def drop_retired_ports(self, agent_id: str) -> list[str]:
-        """Remove the proxy devices of removed port modes (``agui``,
-        TASK-210.16). Return the devices that were there."""
-        paths = self.paths(agent_id)
-        async with self._lock(paths.machine):
-            return [
-                device
-                for device in RETIRED_DEVICES
-                if await self._incus.remove_device(paths.machine, device, paths)
-            ]
+    async def _prepare_channel_and_ports(
+        self, paths: MachinePaths, data: Mapping[str, Any]
+    ) -> None:
+        """A port removal sends the whole instance, including raw.lxc.
+        If the bind needs repair, both writes wait for a stopped machine."""
+        if data["config"].get("raw.lxc") != paths.raw_lxc():
+            if not await self._stopped(paths.machine):
+                return
+            await self._incus.patch(
+                paths.machine, {"config": {"raw.lxc": paths.raw_lxc()}}, paths
+            )
+            _LOG.warning(
+                "machine %s reset raw.lxc to the /hagent/ipc bind", paths.machine
+            )
+        for device in RETIRED_DEVICES:
+            if device in data["devices"] and await self._incus.remove_device(
+                paths.machine, device, paths
+            ):
+                _LOG.info(
+                    "removed retired port %s from machine %s", device, paths.machine
+                )
 
     # ------------------------------------------------ versions (210.7)
 

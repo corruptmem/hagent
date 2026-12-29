@@ -1796,12 +1796,16 @@ async def test_the_chat_route_takes_the_machine_fields(
     assert (await response.json())["error"]["code"] == "inbox_full"
 
 
-async def test_the_next_start_removes_an_old_agui_device(env: Env) -> None:
+@pytest.mark.parametrize("edit", ["none", "stopped", "running"])
+async def test_the_next_start_removes_an_old_agui_device(
+    env: Env, edit: str, caplog: pytest.LogCaptureFixture
+) -> None:
     """A machine of an earlier release has a ``hagent-port-agui`` device.
     The next start of the machine removes it; the other devices stay."""
     agent = await env.machine_agent()
-    name = machine_name(env.machine._machines().config, agent.id)
-    devices = env.fake.instances[name]["devices"]
+    paths = env.machine._machines().paths(agent.id)
+    instance = env.fake.instances[paths.machine]
+    devices = instance["devices"]
     before = set(devices)
     channel = env.sock(agent.id).parent
     devices["hagent-port-agui"] = {
@@ -1810,7 +1814,21 @@ async def test_the_next_start_removes_an_old_agui_device(env: Env) -> None:
         "listen": f"unix:{channel}/port-agui.sock",
         "connect": "tcp:127.0.0.1:8700",
     }
+    reset = f"machine {paths.machine} reset raw.lxc"
+    if edit == "running":
+        instance["config"]["raw.lxc"] = paths.raw_lxc().rstrip()
+        starts = env.fake.starts
+        await env.machine.ensure(agent.id)
+        assert env.fake.starts == starts
+        assert instance["config"]["raw.lxc"] == paths.raw_lxc().rstrip()
+        assert reset not in caplog.text
+        assert (await env.call(agent.id, "GET", "/self"))[0] == 200
     await env.machine.halt(agent.id)
+    if edit == "stopped":
+        instance["config"]["raw.lxc"] += "lxc.uts.name = custom\n"
     await env.machine.ensure(agent.id)
-    assert "hagent-port-agui" not in env.fake.instances[name]["devices"]
-    assert set(env.fake.instances[name]["devices"]) == before
+    await env.machine.ensure(agent.id)
+    assert instance["status"] == "Running"
+    assert instance["config"]["raw.lxc"] == paths.raw_lxc()
+    assert set(instance["devices"]) == before
+    assert caplog.text.count(reset) == (0 if edit == "none" else 1)

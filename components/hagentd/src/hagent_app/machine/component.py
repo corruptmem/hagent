@@ -1523,13 +1523,6 @@ class MachineComponent:
         await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
         await self._add_egress(agent_id)
-        retired = await machines.drop_retired_ports(agent_id)
-        if retired:
-            _LOG.info(
-                "removed the devices of removed port modes of agent %s: %s",
-                agent_id,
-                ", ".join(retired),
-            )
         result = await machines.start(agent_id)
         self._ended(agent_id, running=True)
         await self._after_start(agent_id)
