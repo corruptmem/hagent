@@ -70,6 +70,7 @@ import httpx2
 
 from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
+from hagent_app.json_media import CHARS_PER_TOKEN
 from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
@@ -132,7 +133,6 @@ PASS_HEADERS = (
 NO_RETRY = {"x-should-retry": "false"}
 # The request headers of the agent that reach the Anthropic API.
 ANTHROPIC_PASS = ("anthropic-version", "anthropic-beta")
-CHARS_PER_TOKEN = 3
 # The part of a request that the HTTP client gets at a time.
 PART_BYTES = 256 * 1024
 # Bytes per token, for the estimate of the streamed output (the same value
@@ -839,12 +839,7 @@ class ModelRelay:
             ).items():
                 # The session is the app's; an upstream route of the agent wins.
                 (force if name == "session_id" else default)[name] = value
-        return Changes(
-            target.model,
-            force,
-            default,
-            family=family if target.provider != "openrouter" else None,
-        )
+        return Changes(target.model, force, default, family=family)
 
     def _headers(
         self,
@@ -869,21 +864,11 @@ class ModelRelay:
         with a cold cache, and the output limit of the request, else the
         output limit of the chat options. ``limit`` is the output limit of
         the request or 0. The size of JSON in ASCII counts the request text.
-        Recognized media has a separate input token bound."""
+        Recognized media has a separate token estimate."""
         chars = content.ascii_size - content.media.chars
-        # With media, reserve one token per remaining ASCII byte so text in
-        # a mixed request cannot use the image's lower rate.
-        text_tokens = chars if content.media.chars else chars // CHARS_PER_TOKEN
-        input_tokens = text_tokens + 1 + content.media.image_tokens
+        input_tokens = chars // CHARS_PER_TOKEN + 1 + content.media.tokens
         window = self._catalogue.context_window(target.provider, target.model)
-        if content.media.needs_context:
-            if window is None or window <= 0:
-                msg = (
-                    "cannot reserve for this media without a known model context window"
-                )
-                raise RelayRefusal("model_not_allowed", msg)
-            input_tokens = window
-        elif window is not None and window > 0:
+        if window is not None and window > 0:
             input_tokens = min(window, input_tokens)
         if limit <= 0:
             limit = self._config().chat_max_output_tokens

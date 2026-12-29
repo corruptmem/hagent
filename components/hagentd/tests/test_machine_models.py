@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiohttp
 import anthropic
@@ -1139,7 +1139,7 @@ _MEDIA_FAMILIES = [
 ]
 
 
-def _png_base64() -> str:
+def _png_base64(width: int = 256, height: int = 256, *, level: int = 0) -> str:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return (
             struct.pack(">I", len(data))
@@ -1150,8 +1150,8 @@ def _png_base64() -> str:
 
     png = (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(bytes(256 * (1 + 3 * 256)), level=0))
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(height * (1 + 3 * width)), level=level))
         + chunk(b"IEND", b"")
     )
     return base64.b64encode(png).decode()
@@ -1196,24 +1196,192 @@ async def test_the_image_reservation_fits_and_text_cannot_use_it(
     assert len(env.upstream.seen) == 1
 
 
-@pytest.mark.parametrize(("family", "path"), _MEDIA_FAMILIES)
-async def test_the_pdf_reservation_uses_the_context_window(
-    make_env: Callable[..., Awaitable[Env]], family: Family, path: str
+def _pdf_base64(pages: int, repeats: int = 0, *, nested_catalog: bool = False) -> str:
+    catalog = b"<< /Type /Catalog /Pages 2 0 R"
+    if nested_catalog:
+        catalog += b" /ViewerPreferences << /HideToolbar true >>"
+    refs = " ".join(f"{i} 0 R" for i in range(4, 4 + pages))
+    stream = b"q Q\n" * repeats
+    objects = [
+        catalog + b" >>",
+        f"<< /Type /Pages /Kids [{refs}] /Count {pages} >>".encode(),
+        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"endstream",
+    ]
+    objects.extend(
+        [
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << >> /Contents 3 0 R >>"
+        ]
+        * pages
+    )
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{number} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    xref += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
+    trailer = (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{len(pdf)}\n%%EOF\n"
+    )
+    return base64.b64encode(pdf + xref + trailer.encode()).decode()
+
+
+class MediaCase(NamedTuple):
+    name: str
+    family: Family
+    model: str
+    attachment: str
+    tokens: int | None
+    long_history: bool = False
+
+
+_MEDIA_CASES = [
+    MediaCase("Small image", "openai_responses", "openai/gpt-6.3-astra", "icon", 2),
+    MediaCase("Large image", "openai_chat", "openai/gpt-6.2-sol", "large_png", 1229),
+    MediaCase(
+        "Icon with history", "openai_responses", "openai/gpt-6.1-terra", "icon", 2, True
+    ),
+    MediaCase("Fixed low detail", "openai_chat", "openai/gpt-4o-mini", "icon", 2833),
+    MediaCase(
+        "Small image", "anthropic_messages", "anthropic/claude-opus-5-5", "icon", 4
+    ),
+    MediaCase(
+        "Large image",
+        "anthropic_messages",
+        "anthropic/claude-opus-5-5",
+        "large_png",
+        1369,
+    ),
+    MediaCase(
+        "Unknown sizing and context",
+        "openai_chat",
+        "openrouter/example/vision-next",
+        "icon",
+        2,
+    ),
+    MediaCase(
+        "Claude via OpenRouter",
+        "openai_responses",
+        "openrouter/anthropic/claude-opus-5.5",
+        "large_png",
+        1369,
+    ),
+    MediaCase("Small PDF", "openai_chat", "openai/gpt-4o-mini", "one_page", 4568),
+    MediaCase(
+        "Large PDF", "openai_responses", "openai/gpt-6.3-astra", "many_pages", 13704
+    ),
+    MediaCase(
+        "Small PDF", "anthropic_messages", "anthropic/claude-opus-5-5", "one_page", 4568
+    ),
+    MediaCase(
+        "Large PDF",
+        "anthropic_messages",
+        "anthropic/claude-opus-5-5",
+        "many_pages",
+        13704,
+    ),
+    MediaCase(
+        "Large PDF",
+        "openai_chat",
+        "openrouter/example/vision-next",
+        "many_pages",
+        13704,
+    ),
+    MediaCase(
+        "PDF without readable count",
+        "openai_responses",
+        "openrouter/example/vision-next",
+        "nested_catalog",
+        None,
+    ),
+    MediaCase(
+        "Compact PDF capped at legacy",
+        "openai_chat",
+        "openai/gpt-4o-mini",
+        "compact_pdf",
+        None,
+    ),
+]
+
+
+@pytest.fixture(scope="module")
+def media_attachments() -> dict[str, str]:
+    return {
+        "icon": _png_base64(32, 32, level=9),
+        "large_png": _png_base64(1024, 1024),
+        "one_page": _pdf_base64(1, 4096),
+        "many_pages": _pdf_base64(3, 26_000),
+        "nested_catalog": _pdf_base64(1, 4096, nested_catalog=True),
+        "compact_pdf": _pdf_base64(1),
+    }
+
+
+@pytest.mark.parametrize(
+    "case", _MEDIA_CASES, ids=lambda case: f"{case.model}-{case.name}"
+)
+async def test_relay_media_reservation_against_legacy(
+    make_env: Callable[..., Awaitable[Env]],
+    case: MediaCase,
+    media_attachments: dict[str, str],
 ) -> None:
-    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=0.005)
-    relay = env.providers.component.relay()
-    for padding in (0, 40_000):
-        # The relay only checks the PDF signature. The fake provider is never
-        # reached, so the fixture needs no page tree or cross-reference table.
-        data = base64.b64encode(b"%PDF-1.7\n%" + b"x" * padding + b"\n%%EOF").decode()
-        body = _media_body(family, "pdf", data)
-        prepared = await relay.prepare(
-            family, AGENT, InlineBody(json.dumps(body).encode()), {}
-        )
-        window = env.providers.component.catalogue.context_window(
-            prepared.spec.provider, prepared.spec.model
-        )
-        assert window and prepared.estimate.input_tokens == window
-        status, _, _ = await env.call("POST", path, body)
-        assert status == 402
-    assert env.upstream.seen == []
+    provider, model = case.model.split("/", 1)
+    # Deterministic prices also let the fixture exercise a new model before
+    # the catalogue knows its context window or image sizing.
+    env = await make_env(
+        anthropic_api_key=KEYS[2],
+        agent_daily_budget_usd=10.0,
+        price_overrides={f"{provider}:{model}": {"input": 2, "output": 8}},
+    )
+    component = env.providers.component
+    env.upstream.reply = lambda _r: _json(
+        200, {"usage": {"input_tokens": 20, "output_tokens": 5}}
+    )
+    data = media_attachments[case.attachment]
+    is_image = case.attachment in {"icon", "large_png"}
+    body = _media_body(case.family, "image" if is_image else "pdf", data)
+    body["model"] = case.model
+    key = "input" if case.family == "openai_responses" else "messages"
+    if is_image and case.family == "openai_chat" and model != "gpt-4o-mini":
+        body[key][0]["content"][0]["image_url"]["detail"] = "auto"
+    if case.attachment == "large_png" and case.family == "openai_responses":
+        body[key][0]["content"][0]["detail"] = "high"
+    if case.long_history:
+        body[key].insert(0, {"role": "user", "content": "x" * 200_000})
+
+    status, raw, _ = await env.call("POST", dict(_MEDIA_FAMILIES)[case.family], body)
+    assert status == 200, raw
+    sent = env.upstream.body()
+    assert sent["model"] == model
+    assert sent[key] == body[key]
+    chars = len(json.dumps(sent))
+    window = component.catalogue.context_window(provider, model)
+    if model == "example/vision-next":
+        assert window is None
+    before = chars // 3 + 1
+    after = (
+        before if case.tokens is None else (chars - len(data)) // 3 + 1 + case.tokens
+    )
+    if window:
+        before, after = min(before, window), min(after, window)
+    if case.name == "Fixed low detail":
+        assert after > before
+    else:
+        assert after <= before
+
+    [row] = await env.rows()
+    output = 1 if case.family == "anthropic_messages" else 16
+    before_pusd = (2 * before + 8 * output) * 1_000_000
+    assert row["reserved_pusd"] == (2 * after + 8 * output) * 1_000_000
+    assert row["cost_pusd"] < row["reserved_pusd"]
+    # Run with pytest -s to capture the measured table for the report.
+    print(
+        case.name,
+        case.model,
+        len(base64.b64decode(data)),
+        before,
+        after,
+        before_pusd,
+        row["reserved_pusd"],
+    )

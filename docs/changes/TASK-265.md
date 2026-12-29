@@ -1,3 +1,2 @@
-- Reserve image tokens for inline images in direct OpenAI and Anthropic model
-  calls. Reserve the model's input context window for inline PDFs, which can
-  contain compressed text.
+- Estimate the budget for inline images from their dimensions and for PDFs
+  from their page count in OpenAI, Anthropic and OpenRouter model calls.

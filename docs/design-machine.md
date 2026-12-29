@@ -847,15 +847,28 @@ and other tools read it to check a key.
   fallback list) and `route` can serve a model that `allowed_models` does
   not allow. The channel refuses a body with one of them
   (`model_not_allowed`).
-- The reservation counts input and output tokens. It counts each 3 ASCII
-  JSON characters as one input token, up to the context window.
-  For direct OpenAI and Anthropic calls, the relay uses the provider's
-  image token limit for recognized inline images and one token for each
-  remaining ASCII JSON character. It reserves the model's
-  full input context window for inline PDF files because the provider can
-  extract text and render page images. An image with no known token limit
-  also uses the context window. If that window is unknown, the relay
-  refuses the call. The output reservation uses the request limit
+- The reservation estimates input and output tokens. It counts 1 token
+  for each 3 ASCII JSON characters in the text, also in a call with media.
+  The relay uses the same attachment rules for direct OpenAI, Anthropic
+  and OpenRouter calls. It reads the dimensions of inline PNG, JPEG, GIF
+  and WebP images. It uses the maximum image estimate for the rule when
+  the image header does not give a size.
+  - OpenAI patch models count 32 by 32 pixel blocks of the resized image.
+    The default, also for new models, uses a multiplier of 1.2 and limits
+    of 256 patches for low detail, 2,500 for high detail and 30,000 for
+    original or automatic detail. OpenAI tile models count a fixed base
+    plus a charge per 512 by 512 pixel tile at high or automatic detail.
+  - Claude counts 28 by 28 pixel blocks, up to 1,568 tokens for standard
+    resolution and 4,784 for high resolution. The default is high resolution.
+  - A PDF with a readable page count uses 4,568 tokens per page. This allows
+    for 3,000 text tokens and 1,568 image tokens, from Claude's PDF guidance.
+    The relay uses this estimate for OpenAI and OpenRouter PDFs too.
+    It caps the PDF estimate at 1 token per 3 base64 characters. It uses
+    that character rate if it cannot read the page count from a bounded
+    scan of the start and end of the file.
+  - A known context window caps the total input estimate. The estimate
+    works without a known context window.
+- The output reservation uses the request limit
   (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
   The price table has no output limit for each model. So a request
   without a limit reserves the setting `chat_max_output_tokens`, and the
