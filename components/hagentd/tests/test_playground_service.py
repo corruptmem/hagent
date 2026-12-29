@@ -10,12 +10,14 @@ from __future__ import annotations
 import fcntl
 import json
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from playground_programs import load
 
 play = load("play")
@@ -24,6 +26,7 @@ service = load("service")
 HOST = "box.example.ts.net"
 NAME = "hagent-playground-service"
 KEY = "sk-canary-of-the-service-test"
+MODELS = ("openrouter/meta/muse-ember-1.1", "openai/gpt-6-luna")
 PLAY = """\
 import json, os, pathlib, sys
 order = sys.argv[1]
@@ -69,6 +72,8 @@ elif name == "systemctl" and "restart" in args:
     unit = (home / "config/systemd/user" / args[-1]).read_text()
     version = next(w for w in unit.split('"') if "/versions/" in w)
     sys.exit("'no start'" in pathlib.Path(version).read_text())
+elif name == "systemctl" and "show" in args:
+    print("the model of this start")
 elif name == "systemctl" and "is-active" in args:
     print(state.read_text() if state.exists() else "active")
 """
@@ -129,7 +134,9 @@ class Computer:
         file = self.home / "calls"
         lines = file.read_text().splitlines() if file.exists() else []
         calls = [json.loads(line) for line in lines]
-        return [c[1:] for c in calls if c[0] == name and "is-active" not in c]
+        return [
+            c[1:] for c in calls if c[0] == name and not {"is-active", "show"} & {*c}
+        ]
 
     @property
     def unit(self) -> str:
@@ -156,6 +163,7 @@ def computer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Computer:
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
     monkeypatch.delenv(service.NAME, raising=False)
     monkeypatch.delenv(service.SUDO, raising=False)
+    monkeypatch.delenv(service.MODELS, raising=False)
     # The settings of the person for a playground by hand.
     monkeypatch.setenv("HAGENT_OPENAI_API_KEY", KEY)
     monkeypatch.setenv("HAGENT_PLAYGROUND_PROJECT", "hagent-playground")
@@ -216,7 +224,9 @@ def test_the_life_of_the_service(
     assert len(computer.calls("tailscale")) == before + 1
     capsys.readouterr()
     assert not order(monkeypatch, "status")
-    assert "second (feat/second of origin)" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "second (feat/second of origin)" in shown
+    assert "Model: the model of this start" in shown
 
     foreign = {"TCPForward": "127.0.0.1:22", "TerminateTLS": HOST}
     more = {"443": {"HTTPS": True}, "8517": foreign}
@@ -287,11 +297,18 @@ def test_two_updates_do_not_run_at_the_same_time(
     assert order(monkeypatch, "update") is None
 
 
-def test_the_service_never_has_a_key(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
+def test_the_service_only_names_the_file_with_the_keys(
+    computer: Computer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    file = computer.home / f"config/{NAME}.env"
+    file.write_text(f"HAGENT_OPENROUTER_API_KEY={KEY}\n")
+    # This program cannot open it, so it shows nothing of it.
+    file.chmod(0)
     order(monkeypatch, "install")
     assert KEY not in computer.unit
+    assert f'Environment="{play.KEY_FILE}={file}"' in computer.unit
     (unset,) = re.findall("^UnsetEnvironment=(.*)$", computer.unit, re.MULTILINE)
     assert set(unset.split()) == {*play.KEYS, "HAGENT_AGENT_DIR"}
     # The build gets the settings of the service and not the ones of the person.
@@ -306,7 +323,29 @@ def test_the_service_never_has_a_key(
         "HAGENT_PLAYGROUND_HA_PORT": "8501",
         "HAGENT_PLAYGROUND_CALLS_PORT": "8502",
         "HAGENT_PLAYGROUND_PAGE_PORT": "8510",
+        play.KEY_FILE: str(file),
+        play.MODELS: " ".join(MODELS),
     }
+    assert order(monkeypatch, "remove") is None
+    assert file.exists()
+    assert str(file) in capsys.readouterr().out
+
+
+def test_the_models_are_a_setting_of_the_service(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(play.MODELS, "openai/*")
+    assert "<provider>/<model>" in str(order(monkeypatch, "install"))
+    monkeypatch.setenv(play.MODELS, "openai/one, openai/two")
+    assert order(monkeypatch, "install") is None
+    settings = computer.home / f"config/{NAME}.json"
+    values = json.loads(settings.read_text())
+    assert values["models"] == ["openai/one", "openai/two"]
+    # A service from before TASK-281.6 has no such setting.
+    del values["models"]
+    settings.write_text(json.dumps(values))
+    assert order(monkeypatch, "update") is None
+    assert f'"{play.MODELS}={" ".join(MODELS)}"' in computer.unit
 
 
 def test_a_rule_of_somebody_else_stops_the_install(
@@ -441,6 +480,137 @@ def test_without_the_setting_nothing_changes(monkeypatch: pytest.MonkeyPatch) ->
     assert playground.variables()["PLAYGROUND_TAG"] == "latest"
 
 
+@pytest.fixture
+def keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The private file with two keys, and the environment that the unit gives."""
+    file = tmp_path / "keys.env"
+    file.touch(mode=0o600)
+    file.write_text(
+        f"# mine\n\nHAGENT_OPENROUTER_API_KEY={KEY}-1\n"
+        f"HAGENT_OPENAI_API_KEY='{KEY}-2'\n"
+    )
+    for name in play.KEYS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(play.KEY_FILE, str(file))
+    monkeypatch.setenv(play.MODELS, " ".join(MODELS))
+    return file
+
+
+def test_the_keys_of_the_file_turn_on_the_real_models(
+    keys: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A key of the environment does not count.
+    monkeypatch.setenv("HAGENT_ANTHROPIC_API_KEY", KEY)
+    playground = play.configured()
+    assert KEY not in repr(playground)
+    assert KEY not in playground.model
+    assert all(model in playground.model for model in MODELS)
+    found = playground.variables(keys=True)
+    assert {name: found[name] for name in play.KEYS} == {
+        "HAGENT_OPENROUTER_API_KEY": f"{KEY}-1",
+        "HAGENT_OPENAI_API_KEY": f"{KEY}-2",
+        "HAGENT_ANTHROPIC_API_KEY": "",
+    }
+    assert found["PLAYGROUND_MODELS"] == " ".join(MODELS)
+    assert (found["PLAYGROUND_SCRIPTED"], found["COMPOSE_PROFILES"]) == ("0", "real")
+
+    keys.unlink()
+    playground = play.configured()
+    assert "scripted" in playground.model
+    found = playground.variables(keys=True)
+    assert not any(found[name] for name in (*play.KEYS, "PLAYGROUND_MODELS"))
+    assert found["COMPOSE_PROFILES"] == "scripted"
+
+
+def test_only_the_start_of_the_containers_gets_the_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program in the place of docker-compose writes what it finds. The keys are in
+    the environment, as for a playground by hand."""
+    log = tmp_path / "log"
+    program = tmp_path / "docker-compose"
+    program.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        f"with open({str(log)!r}, 'a') as log:\n"
+        f"    print(json.dumps([sys.argv[3:], dict(os.environ)]), file=log)\n"
+    )
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.delenv(play.SUDO, raising=False)
+    monkeypatch.delenv(play.KEY_FILE, raising=False)
+    monkeypatch.setenv("HAGENT_OPENAI_API_KEY", KEY)
+    playground = play.configured()
+    assert not playground.scripted
+    with pytest.raises(play.PlaygroundError, match="Docker ended"):
+        playground.wait_for_fault(1.0)
+    playground.up()
+    playground.down()
+    playground.compose("restart", "hagentd")
+    playground.output("ps")
+    script = "import os, sys; sys.exit(any(os.environ.get(k) for k in sys.argv[1:]))"
+    real = play.run
+    monkeypatch.setattr(
+        play,
+        "run",
+        lambda command, env, **options: real(
+            [sys.executable, "-c", script, *play.KEYS]
+            if "package-app" in command[0]
+            else command,
+            env,
+            **options,
+        ),
+    )
+    playground.build()
+    seen = {}
+    for line in log.read_text().splitlines():
+        args, env = json.loads(line)
+        seen[next(a for a in args if not a.startswith("--"))] = KEY in env.values()
+        assert KEY not in str(args)
+    assert seen.pop("up")
+    orders = {"events", "wait", "down", "restart", "ps", "build", "pull"}
+    assert seen == dict.fromkeys(orders, False)
+
+
+def test_a_bad_file_with_keys_stops_the_start_and_shows_no_key(
+    keys: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = keys.read_text()
+    for mode in (0o640, 0o604, 0o644, 0o620):
+        keys.chmod(mode)
+        with pytest.raises(play.PlaygroundError, match="chmod 600"):
+            play.configured()
+    # A stop must work.
+    assert play.configured(start=False).scripted
+    keys.chmod(0o600)
+    for text, problem in (
+        ("", "has no key"),
+        (KEY, "line 1 of"),
+        (f"{KEY}=1", "line 1 of"),
+        (f"{good}HAGENT_OPENAI_API_KEY={KEY} {KEY}", "line 5 of"),
+        (f"HAGENT_OPENAI_API_KEY={KEY}", "needs the key HAGENT_OPENROUTER_API_KEY"),
+    ):
+        keys.write_text(text)
+        with pytest.raises(play.PlaygroundError, match=problem) as err:
+            play.configured()
+        assert KEY not in str(err.value)
+    keys.write_text(good)
+    for models in ("*", "openai/*", "gpt-6-luna", "other/model"):
+        monkeypatch.setenv(play.MODELS, models)
+        with pytest.raises(play.PlaygroundError, match="<provider>/<model>"):
+            play.configured()
+
+
+def test_systemd_hears_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = str(tmp_path / "notify")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as line:
+        line.bind(place)
+        monkeypatch.setenv("NOTIFY_SOCKET", place)
+        play.tell_systemd("the model")
+        assert line.recv(100) == b"READY=1\nSTATUS=the model"
+
+
 def test_the_setting_gives_the_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(play.HOST, HOST.upper())
     playground = play.configured()
@@ -471,6 +641,12 @@ def test_the_service_ends_after_a_fault(
         return ["echo", event]
 
     monkeypatch.setattr(play.Playground, "command", command)
-    with pytest.raises(play.PlaygroundError, match=problem):
-        play.Playground().wait_for_fault(1.0)
-    assert orders[0] == ("events", "--json", "--since=1.000", *play.PARTS)
+    # A part gives the model: the scripted one, or the way to the real ones.
+    for scripted, part in ((True, "model"), (False, "way-out")):
+        orders.clear()
+        with pytest.raises(play.PlaygroundError, match=problem):
+            play.Playground(scripted=scripted).wait_for_fault(1.0)
+        assert orders[0] == ("events", "--json", "--since=1.000", *play.PARTS, part)
+    services = yaml.safe_load((play.HERE / "compose.yaml").read_text())["services"]
+    lasting = {n for n in services if not n.startswith("machine-")}
+    assert {*play.PARTS, "model", "way-out"} == lasting - {"setup", "pristine"}

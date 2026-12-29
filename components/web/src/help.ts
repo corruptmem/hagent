@@ -441,7 +441,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   allowed_models: {
     label: "Allowed models",
-    help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
+    help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. When the list does not allow the default model, a new agent gets the first entry with no pattern. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
     example: "openai/* or openrouter/anthropic/claude-*",
   },
   default_image: {
@@ -1025,6 +1025,25 @@ export const MACHINE_BUDGET_TEXT = {
   week: "The agent with its sub-agents. /report shows the agent alone.",
   daily:
     "The budget of this agent for each local day, in USD. An empty field gives the default budget of the settings.",
+} as const;
+
+/** The labels and toggletips of the limits in the /outputs panel (TASK-241.5). */
+export const MACHINE_OUTPUTS_TEXT = {
+  heading: "Limits",
+  maxOutputChangesLabel: "Value changes per minute",
+  maxOutputChanges:
+    "The most managed output values that the agent changes in 60 seconds. A confirmation of an unchanged value does not count. Managed input changes have the same limit with counts of their own. 0 refuses every change. 0 to 2,000. Default: 120.",
+  maxOutputsLabel: "Outputs and inputs",
+  maxOutputs:
+    "The most managed outputs and managed inputs that the agent can define, counted together. 0 refuses every new one. 0 to 500. Default: 100.",
+  outputKeysLabel: "Allowed keys",
+  outputKeys:
+    "The key patterns that a new managed output or input may have. * matches any characters and ? one character. Empty permits any key.",
+  outputPlatformsLabel: "Allowed platforms",
+  outputPlatforms:
+    "The Home Assistant platforms that a new managed output or input may use. Empty permits any platform.",
+  invalidLimit: "Enter a whole number from 0 to 2,000.",
+  zeroWarning: "0 refuses every output and input value change.",
 } as const;
 
 /**

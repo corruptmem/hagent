@@ -80,6 +80,19 @@ describe("definition view", () => {
     // No empty section.
     for (const section of container.querySelectorAll(".definition-section"))
       expect(section.querySelector("[data-path]")).not.toBeNull();
+    // All four output guardrails show for a machine agent (TASK-241.5).
+    expect(
+      container.querySelector('[data-path="guardrails.max_outputs"]'),
+    ).toHaveTextContent("100");
+    expect(
+      container.querySelector('[data-path="guardrails.max_output_changes"]'),
+    ).toHaveTextContent("120");
+    expect(
+      container.querySelector('[data-path="guardrails.output_keys"]'),
+    ).toHaveTextContent("Any key");
+    expect(
+      container.querySelector('[data-path="guardrails.output_platforms"]'),
+    ).toHaveTextContent("Any platform");
   });
 
   it("shows the raw definition only after a press of Show raw", async () => {

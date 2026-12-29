@@ -28,7 +28,7 @@ from typing import Any
 
 import pytest
 import yaml
-from aiohttp import web
+from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from hagent_app.config import Config
 from hagent_app.http.errors import ApiError
@@ -43,6 +43,7 @@ from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import command, parse_line
 from hagent_app.machine.lifecycle import Machines
 from hagent_app.providers.config import PROVIDERS, ProvidersConfig
+from hagent_app.settings.model import parse_patch
 from playground_programs import FOLDER, load
 
 incus = load("incus")
@@ -605,6 +606,9 @@ def test_the_options_are_options_of_a_normal_install(
             base = "http://recorder.playground.invalid:8000/"
             assert providers.base_url(provider).startswith(f"{base}{provider}")
         assert bool(providers.openai_api_key) == scripted
+        # The recorder leads to the list of OpenRouter, but not to GitHub.
+        assert providers.refresh_openrouter_prices != scripted
+        assert not providers.genai_prices_auto_update
         config.section("ingress", IngressConfig)
         config.section("link", LinkConfig)
         config.section("machine", MachineConfig)
@@ -826,6 +830,36 @@ async def test_the_own_home_assistant_proves_itself(
     monkeypatch.setenv("PLAYGROUND_PROOF", PROOF)
     async with _foreign(200, PROOF) as (_, port):
         await asyncio.to_thread(net.prove_ha, "127.0.0.1", port, 5.0)
+
+
+async def test_the_set_up_allows_only_the_models_of_the_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = load("setup")
+    image = {"machine.default_image": setup.IMAGE}
+    models = ["openrouter/a/b", "openai/c"]
+    for status, wanted, asked in (
+        (200, [], 0),
+        (200, models[1:], 0),
+        (200, models, 1),
+        (502, models, 1),
+    ):
+        async with _foreign(status, "{}") as (server, port), ClientSession() as http:
+            monkeypatch.setattr(setup, "APP", f"http://127.0.0.1:{port}")
+            if status == 200:
+                found = await setup.settings(http, wanted)
+                more = {"machine.allowed_models": wanted} if wanted else {}
+                assert found == image | more
+                origins = ("http://incus.playground.invalid:8080",)
+                patch = parse_patch(found, image_origins=origins)
+                assert patch.changes() == found
+            else:
+                # With no prices, the app refuses the model. So the start fails.
+                with pytest.raises(RuntimeError, match="gave 502"):
+                    await setup.settings(http, wanted)
+        # The new prices come first.
+        calls = [(method, path) for method, path, *_ in server.requests]
+        assert calls == [("POST", "/api/models/catalogue/refresh")] * asked
 
 
 def test_no_home_assistant_ends_the_set_up_in_a_bounded_time() -> None:
