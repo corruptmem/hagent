@@ -378,6 +378,27 @@ mod tests {
                 "control": {"entities": [], "domains": []},
                 "services": {"any": false, "allow": []}}})
         );
+        let line = [
+            "request",
+            "create-egress",
+            "--reason",
+            "r",
+            "--host",
+            "a.example:443",
+            "--host",
+            "*.b.example:443",
+            "--inbox",
+            "net",
+        ];
+        assert_eq!(
+            built(&line).1,
+            json!({"kind": "egress", "reason": "r", "inbox": "net",
+                "egress": ["a.example:443", "*.b.example:443"]})
+        );
+        assert_eq!(
+            built(&["request", "create-radio", "--reason", "r"]).1,
+            json!({"kind": "radio", "reason": "r"})
+        );
         let body = built(&["agent", "send", "b4", "Hi", "--task", "t"]).1;
         assert_eq!(body["message"]["taskId"], "t");
         assert_eq!(body["message"]["parts"][0]["text"], "Hi");

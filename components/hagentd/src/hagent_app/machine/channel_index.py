@@ -204,8 +204,10 @@ TEXTS: Mapping[str, str] = {
     "POST /inbox/<id>/result": "The result of an invocation: {result}.",
     "GET /inbox/<item>/files/<id>": "A file that the operator attached.",
     "POST /requests": (
-        "Ask the operator for more HA scope: {kind, reason, ha,"
-        " inbox}. The decision comes in that inbox."
+        "Ask the operator for a permission: {kind, reason, inbox}, and the"
+        " field of the kind. ha_scope: ha, more HA scope. egress: a list of"
+        " hosts, for example api.example.com:443. radio: no field, the radio"
+        " data. The decision comes in that inbox."
     ),
     "GET /requests": "Your requests.",
     "GET /requests/<id>": "One request.",

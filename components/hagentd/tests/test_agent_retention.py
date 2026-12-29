@@ -235,7 +235,7 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
         )
         conn.execute(
             "INSERT INTO machine_requests (id, agent_id, kind, state, reason,"
-            " ha, message_id, created_at, expires_at, updated_at)"
+            " access, message_id, created_at, expires_at, updated_at)"
             " VALUES (?, ?, 'ha_scope', 'open', 'x', '{}', 'm', ?, ?, ?)",
             (agent_id, agent_id, at(1), at(0), at(1)),
         )

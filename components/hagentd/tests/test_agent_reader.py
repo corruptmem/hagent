@@ -40,10 +40,13 @@ def test_reader_exposes_only_read_methods() -> None:
     }
     # versions, version and diff serve the manage tools (task-31).
     # ancestors and sub_agents read the agent tree (task-51.5).
+    # find is get in the transaction of the caller: a harness request reads
+    # the definition in the transaction that saves the request (TASK-260).
     assert public == {
         "ancestors",
         "sub_agents",
         "diff",
+        "find",
         "get",
         "get_version",
         "list_agents",

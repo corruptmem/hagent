@@ -21,6 +21,7 @@ import { EmptyState, Loading } from "../../../components/ui";
 import { PIN_TEXT } from "../../../help";
 import { chatTime, localDay } from "../../../screens/inspect/format";
 import { AgentCard } from "../AgentCard";
+import { AgentReason } from "../AgentReason";
 import { QuestionCard } from "../QuestionCard";
 import { RequestCard } from "../RequestCard";
 import { MachineNavContext, useMachineNav } from "../nav";
@@ -106,7 +107,7 @@ export default function PinsPanel({ agentId }: PanelProps) {
   // Say which cards went away: by "Unpin", by an answer or by the agent.
   const cards = new Map<string, string>([
     ...open.map((p) => [p.message_id, p.title] as const),
-    ...(requests.data ?? []).map((r) => [r.message_id, r.reason] as const),
+    ...(requests.data ?? []).map((r) => [r.message_id, r.title] as const),
   ]);
   const ids = [...cards.keys()].join(" ");
   const [before, setBefore] = useState({ ids, cards });
@@ -216,8 +217,8 @@ function PinCard({
       </div>
     );
   const at = pin?.pinned_at ?? request?.created_at ?? "";
-  // The title of the pin of a request is a count. Its reason says more.
-  const title = nameText(request?.reason ?? pin?.title ?? "", 400);
+  // The app writes the title of a request, and the agent only its reason.
+  const title = nameText(request?.title ?? pin?.title ?? "", 400);
   const action = request ? "Review" : question ? "Answer" : "Show in chat";
   return (
     <AgentCard
@@ -240,6 +241,7 @@ function PinCard({
         <p className="agent-card-title">
           <CommandText text={title} />
         </p>
+        {request ? <AgentReason reason={request.reason} max={400} /> : null}
       </div>
       <ErrorMessage error={unpin.error} />
       <div className="agent-card-actions">
