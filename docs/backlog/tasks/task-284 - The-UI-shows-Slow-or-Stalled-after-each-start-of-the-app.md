@@ -1,9 +1,11 @@
 ---
 id: TASK-284
 title: The UI shows Slow or Stalled after each start of the app
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-29 13:58'
+updated_date: '2026-12-29 17:23'
 labels:
   - app
 dependencies: []

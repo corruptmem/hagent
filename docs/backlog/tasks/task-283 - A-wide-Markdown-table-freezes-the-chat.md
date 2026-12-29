@@ -1,9 +1,11 @@
 ---
 id: TASK-283
 title: A wide Markdown table freezes the chat
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-29 13:58'
+updated_date: '2026-12-29 17:23'
 labels:
   - web
 dependencies: []
