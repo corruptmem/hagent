@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-22 02:12'
-updated_date: '2026-12-29 03:55'
+updated_date: '2026-12-29 05:30'
 labels:
   - machine
   - permissions
@@ -33,10 +33,16 @@ Context:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A machine agent can request tools.radio through POST /requests; the operator gets an Approve/Deny/Undo card; an approval turns the group on, and an undo turns it off
-- [ ] #2 A machine agent can request one or more egress hosts with the same card flow; an approval adds exactly those hosts to machine.egress
-- [ ] #3 A request for a permission that the agent already holds gives conflict, as an HA scope request does; the open-request and rate limits apply to the new kinds
+- [x] #1 A machine agent can request tools.radio through POST /requests; the operator gets an Approve/Deny/Undo card; an approval turns the group on, and an undo turns it off
+- [x] #2 A machine agent can request one or more egress hosts with the same card flow; an approval adds exactly those hosts to machine.egress
+- [x] #3 A request for a permission that the agent already holds gives conflict, as an HA scope request does; the open-request and rate limits apply to the new kinds
 - [ ] #4 The default agent has a tool for the new requests, and the client library (hagent_runner) offers the same request; GET /self routes and the default-agent instructions describe them
-- [ ] #5 Tests prove that a request never changes the definition before an approval, and that a denied or expired request changes nothing
-- [ ] #6 docs/api.md and design-machine.md describe the new request kinds
+- [x] #5 Tests prove that a request never changes the definition before an approval, and that a denied or expired request changes nothing
+- [x] #6 docs/api.md and design-machine.md describe the new request kinds
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: the app, the UI and hagent-cli landed in d5c979c9, not deployed. The full check passed there. Verified with app, web and CLI tests, and in review with races, null input and misleading text. Criterion 4: the agent uses hagent-cli; its instructions are in the branch feat/task-260-permission-requests of hagent-default-template (7242fa4, base room-chat), not merged and not released. hagent_runner no longer exists (TASK-261). Before the deployment: make a fresh backup of the database. The migration builds machine_requests again, and an older release cannot read it. Not checked: a real machine, radio store or proxy connection.
+<!-- SECTION:NOTES:END -->
