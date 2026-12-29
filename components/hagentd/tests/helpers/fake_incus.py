@@ -479,12 +479,7 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
     async def list_snaps(request: web.Request) -> web.Response:
         if find(request) is None:
             return _error(404, "Instance not found")
-        return _sync(
-            [
-                {"name": x["name"], "size": x["size"], "created_at": x["created_at"]}
-                for x in fake.snaps.get(request.match_info["name"], [])
-            ]
-        )
+        return _sync(fake.snaps.get(request.match_info["name"], []))
 
     async def create_snap(request: web.Request) -> web.Response:
         found = find(request)

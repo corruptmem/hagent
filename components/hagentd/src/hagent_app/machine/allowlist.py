@@ -462,6 +462,21 @@ def check_devices(devices: Mapping[str, Any], paths: MachinePaths) -> None:
             raise ForbiddenConfigError(msg)
 
 
+def check_layout(
+    data: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+) -> None:
+    """Check the channel bind and devices of an instance or snapshot.
+    Disk devices can be absent after a failed start. Retired ports go
+    before the next start and never pass a write."""
+    devices = data.get("devices")
+    config = data.get("config")
+    if not isinstance(devices, Mapping) or not isinstance(config, Mapping):
+        msg = "missing instance devices or config"
+        raise ForbiddenConfigError(msg)
+    check_devices({k: v for k, v in devices.items() if k not in RETIRED_DEVICES}, paths)
+    check_config({"raw.lxc": config.get("raw.lxc")}, paths, settings)
+
+
 def check_create(
     body: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig, image: str
 ) -> None:

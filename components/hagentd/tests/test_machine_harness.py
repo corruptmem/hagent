@@ -27,7 +27,7 @@ from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.incus import IncusError
-from hagent_app.machine.lifecycle import machine_name
+from hagent_app.machine.lifecycle import MachineError, machine_name
 from hagent_app.machine.pool import DiskUse, PoolState
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
@@ -203,6 +203,34 @@ async def _self(sock: Path) -> dict[str, Any]:
         assert response.status == 200
         data: dict[str, Any] = await response.json()
         return data
+
+
+@pytest.mark.parametrize("invalid", ["hagent-meta", "raw.lxc", "unknown"])
+async def test_an_unsupported_machine_fails_before_mounts_or_start(
+    env: Env, invalid: str
+) -> None:
+    assert env.fake is not None
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    machines = env.machine._machines()
+    await machines.stop(agent.id)
+    name = machines.paths(agent.id).machine
+    instance = env.fake.instances[name]
+    instance["devices"].pop("hagent-run")
+    if invalid == "raw.lxc":
+        instance["config"]["raw.lxc"] = "other"
+    else:
+        instance["devices"][invalid] = {"type": "disk", "path": "/hagent"}
+    env.fake.requests.clear()
+    # The first mount check of a new app run and a direct start both refuse.
+    machines._meta_checked.discard(name)
+    with pytest.raises(MachineError, match="machine layout"):
+        await env.machine.ensure(agent.id)
+    assert env.machine._failed[agent.id] == "start"
+    with pytest.raises(MachineError, match="machine layout"):
+        await machines.start(agent.id)
+    assert _status(env, agent.id) == "Stopped"
+    assert env.fake.writes() == []
 
 
 async def test_the_lifecycle_follows_the_agent(env: Env) -> None:

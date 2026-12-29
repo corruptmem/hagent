@@ -234,7 +234,8 @@ with the stock `debian/13` image
   on the VM. Change this text when the test passes.
 - The app gives no signal when LXC skips the bind.
 - systemd mounts its own `/run`.
-- The app supports only the three mounts below `/hagent`. To remove a
+- The app checks the channel bind and devices before it adds missing
+  mounts or starts a machine. It refuses an unsupported layout. To remove a
   device, the app must send the whole instance to Incus. It checks all
   remaining devices and the `raw.lxc` bind before it sends the request.
 
@@ -3989,7 +3990,12 @@ The operator sees the records in the /report panel (`GET
 - **Disk use.** The disk use of a version is its exclusive size: the
   data that only this snapshot holds.
 - **Revert.** Only the operator reverts, from the UI or the management
-  API. The outer shell:
+  API. The app checks the devices and the `raw.lxc` channel mount that
+  Incus saved in each snapshot. The date of the snapshot does not tell
+  which mounts it has. The UI offers only Export and Delete for a version
+  that fails the check. The app repeats the check under the agent lock
+  before a revert. If it fails, the app changes nothing. Otherwise the
+  outer shell performs these steps.
   1. saves the current state as the broken version (`before_revert`);
   2. stops the machine;
   3. restores the chosen version (newer versions stay);
@@ -4109,8 +4115,8 @@ The operator sees the records in the /report panel (`GET
     an error to the operator.
   - The `/mnt/broken` device fails: the revert goes on without it. The
     answer and the wake item have `broken_mounted: false`.
-  - A version of an earlier app has no device of `/hagent` or of the egress
-    proxy. So the outer shell sets both again after each restore.
+  - A version can lack the disk devices below `/hagent` after a failed
+    start. The outer shell sets them and the egress proxy after each restore.
   - A restore brings back the port devices of the version. The outer
     shell forwards the missing declared ports after each start of the
     machine, whoever started it. A port device that the

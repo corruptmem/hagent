@@ -54,11 +54,12 @@ from hagent_app.machine.allowlist import (
     RETIRED_PORT_MODES,
     ROOT_DEVICE,
     RUN_DEVICE,
+    ForbiddenConfigError,
     MachinePaths,
     bin_device,
     broken_device,
     broken_snapshot,
-    check_devices,
+    check_layout,
     egress_device,
     is_port_device,
     paths_for,
@@ -452,12 +453,13 @@ class Machines:
         can put a file there that the mount cannot use."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
+            data = await self._checked_instance(paths)
             # A disk device with no source stops the start.
             self._meta_dir(paths)
             # No start without the filter: an Incus error here ends the start.
             # Incus loads the filter only at a start, so a machine that runs
             # without it restarts.
-            if await self._add_filter(paths) and await self._runs(paths.machine):
+            if await self._add_filter(paths, data) and await self._runs(paths.machine):
                 await self._restart_for_filter(agent_id, paths)
             if self.starting is not None and await self._is_off(paths.machine):
                 await self.starting(agent_id)
@@ -490,14 +492,23 @@ class Machines:
                     raise
                 return result
 
-    async def _add_filter(self, paths: MachinePaths) -> bool:
+    async def _checked_instance(self, paths: MachinePaths) -> dict[str, Any]:
+        """Refuse unsupported mounts before a hot-add or a start."""
+        data = await self._incus.instance(paths.machine)
+        try:
+            check_layout(data, paths, self._config)
+        except ForbiddenConfigError as err:
+            msg = f"cannot start {paths.machine} with this machine layout: {err}"
+            raise MachineError(msg) from err
+        return data
+
+    async def _add_filter(self, paths: MachinePaths, data: Mapping[str, Any]) -> bool:
         """Give the machine the seccomp filter when it lacks it (TASK-210.43):
         an earlier app version made it. The filter refuses the btrfs ioctls
         that make a subvolume, because the data of a new subvolume does not
         count against the disk limit. Incus loads the filter at the start.
         Return true when the key changed."""
-        data = await self._incus.instance(paths.machine)
-        if (data.get("config") or {}).get("raw.seccomp") == RAW_SECCOMP:
+        if data["config"].get("raw.seccomp") == RAW_SECCOMP:
             return False
         _LOG.warning("machine %s gets the seccomp filter", paths.machine)
         await self._incus.patch(
@@ -757,8 +768,8 @@ class Machines:
             return False
         wanted = {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)}
         async with self._lock(paths.machine):
-            data = await self._incus.instance(paths.machine)
-            found = data.get("devices") or {}
+            data = await self._checked_instance(paths)
+            found = data["devices"]
             missing = {k: v for k, v in wanted.items() if found.get(k) != v}
             if not missing:
                 self._meta_checked.add(paths.machine)
@@ -919,9 +930,7 @@ class Machines:
             data = await self._incus.instance(paths.machine)
             base = int((data.get("config") or {})["security.idmap.base"])
             devices = data.get("devices") or {}
-            check_devices(
-                {k: v for k, v in devices.items() if k not in RETIRED_DEVICES}, paths
-            )
+            check_layout(data, paths, self._config)
             self._meta_dir(paths)
             await self._incus.patch(
                 paths.machine,

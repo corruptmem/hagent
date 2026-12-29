@@ -751,6 +751,54 @@ async def test_a_definition_change_saves_a_version_first(env: Env) -> None:
     assert len(_snaps(env, agent.id)) == 1
 
 
+@pytest.mark.parametrize("legacy", ["hagent-opt", "hagent-meta", "raw.lxc"])
+async def test_the_api_refuses_an_old_snapshot_before_any_change(
+    env: Env, legacy: str
+) -> None:
+    agent = await env.machine_agent()
+    status, saved = await env.channel(agent.id, "POST", "/versions", {})
+    assert status == 201
+    paths = env.machine._machines().paths(agent.id)
+    snap = env.fake.snaps[paths.machine][0]
+    if legacy == "raw.lxc":
+        snap["config"]["raw.lxc"] = (
+            f"lxc.mount.entry = {paths.channel_dir} run/hagent none "
+            "bind,ro,create=dir 0 0\n"
+        )
+    else:
+        snap["devices"][legacy] = {"type": "disk", "readonly": "true"}
+    base = f"/api/agents/{agent.id}/machine/versions"
+    listing = await (await env.api.get(base)).json()
+    assert listing["versions"][0]["revert_error"] == "old_layout"
+
+    env.fake.requests.clear()
+    response = await env.api.post(
+        f"{base}/{saved['id']}/revert", json={"mount_broken": True}
+    )
+    assert response.status == 409
+    error = (await response.json())["error"]
+    assert error["code"] == "old_layout"
+    assert "before 2026-12-19" in error["message"]
+    assert "cannot start" in error["message"]
+    assert env.fake.writes() == []
+    assert env.fake.instances[paths.machine]["status"] == "Running"
+    assert _snaps(env, agent.id) == [saved["id"]]
+    assert (await env.api.delete(f"{base}/{saved['id']}")).status == 204
+
+
+async def test_a_revert_checks_the_snapshot_again_under_the_lock(box: Box) -> None:
+    # The test clock predates the change. A current layout still passes.
+    saved = await box.versions.save(AGENT, "agent")
+    assert (await box.versions.listing(AGENT)).versions[0].revert_error is None
+    box.fake.snaps[box.name][0]["config"]["raw.lxc"] = "other"
+    box.fake.requests.clear()
+    with pytest.raises(VersionError) as caught:
+        await box.versions.revert(AGENT, saved.id, mount_broken=False)
+    assert caught.value.code == "unsupported_layout"
+    assert box.fake.writes() == []
+    assert box.wakes == []
+
+
 async def test_the_operator_reverts_from_the_management_api(env: Env) -> None:
     agent = await env.machine_agent()
     status, saved = await env.channel(agent.id, "POST", "/versions", {"label": "ok"})

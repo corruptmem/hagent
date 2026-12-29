@@ -346,9 +346,21 @@ A machine keeps the root file system of its create. The app never changes the
 agent in it, and a new image changes only new machines. The agent, or its
 operator, updates the programs of the machine.
 
-**The machine folders.** The app supports only the three mounts
-`/hagent/ipc`, `/hagent/bin` and `/hagent/run`. Do not revert to a version
-that uses the earlier layout. The app cannot move it to the current layout.
+**Upgrade from 0.6.0 or earlier.** This release supports only the three
+mounts `/hagent/ipc`, `/hagent/bin` and `/hagent/run`. It cannot start or
+migrate a machine that uses the old layout. Before you upgrade, back up
+the files of each such machine. Choose one of these paths for each agent.
+
+- Move the agent and its files to a new machine that uses the three mounts.
+- To keep the machine of a default agent, first use the intermediate build
+  from commit `6af323ce`. This commit contains the migration and the image
+  update scripts. Follow section 9 of `deploy/machine/README.md` **at that
+  commit**. Restart the machine with that build, check the three mounts
+  and save a new version before you install this release.
+
+A saved version keeps the mounts it had when you saved it. The Versions
+panel marks versions with the old layout. You can export or delete them.
+The app refuses a revert to one of them before it stops the machine.
 
 On an upgraded host, check that no machine uses the old folder
 `/var/lib/hagent-machines/opt`. Check its contents. If it holds only the

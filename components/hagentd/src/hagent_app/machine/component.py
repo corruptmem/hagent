@@ -1450,6 +1450,8 @@ class MachineComponent:
                     "added /hagent/bin and /hagent/run to the machine of agent %s",
                     agent_id,
                 )
+        except MachineError:
+            raise
         except Exception:
             _LOG.exception(
                 "cannot add /hagent/bin and /hagent/run to the machine of agent %s",

@@ -151,7 +151,7 @@ from hagent_app.machine.pool import FULL_BYTES, SYSFS, PoolState, filesystem_id
 from hagent_app.machine.states import Record, StateRecords, caused, records
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
-from hagent_app.machine.versions import MachineVersions
+from hagent_app.machine.versions import MachineVersions, VersionError
 from helpers.fake_providers import OPENAI_BASE
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
@@ -1357,6 +1357,36 @@ async def _second_machine(live: Live) -> AsyncIterator[Live]:
     finally:
         await live.channel.close(agent_id)
         await live.machines.remove(agent_id)
+
+
+async def test_a_revert_refuses_a_snapshot_with_the_old_channel_bind(
+    live: Live,
+) -> None:
+    """Real Incus must report the saved config and devices with recursion=1."""
+    async with _second_machine(live) as other:
+        agent_id = other.machine.agent_id
+        await live.machines.stop(agent_id)
+        config = (await live.incus.instance(other.machine.name))["config"]
+        old_bind = (
+            f"lxc.mount.entry = {other.machine.paths.channel_dir} run/hagent none "
+            "bind,ro,create=dir 0 0\n"
+        )
+        await _incus_put_config(other, {**config, "raw.lxc": old_bind})
+        name = "agent-20261220t000000z-aaaaaa"
+        await live.machines.snapshot(agent_id, name)
+        await _incus_put_config(other, config)
+        await live.machines.start(agent_id)
+        await _wait_running(other)
+        started = await sh(other, "cut -d' ' -f22 /proc/1/stat")
+        assert started[0] == 0
+        (snap,) = await live.machines.snapshots(agent_id)
+        assert RUN_DEVICE in snap["devices"]
+        assert snap["config"]["raw.lxc"] == old_bind
+        with pytest.raises(VersionError) as caught:
+            await live.versions.revert(agent_id, name, mount_broken=False)
+        assert caught.value.code == "old_layout"
+        assert await sh(other, "cut -d' ' -f22 /proc/1/stat") == started
+        assert len(await live.machines.snapshots(agent_id)) == 1
 
 
 async def test_a_running_machine_gets_the_metadata_directory(live: Live) -> None:

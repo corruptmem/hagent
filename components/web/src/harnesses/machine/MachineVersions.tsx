@@ -32,6 +32,7 @@ export interface MachineVersion {
   bytes: number;
   broken: boolean;
   mounted: boolean;
+  revert_error: "old_layout" | "unsupported_layout" | null;
 }
 
 export interface MachineVersions {
@@ -176,18 +177,27 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
                     {v.label ? `${v.label} · ` : ""}
                     {formatBytes(v.bytes)} own data
                   </span>
+                  {v.revert_error ? (
+                    <span className="meta">
+                      {v.revert_error === "old_layout"
+                        ? "Old machine layout. hagent cannot start this version."
+                        : "hagent cannot start this version with its saved mounts."}
+                    </span>
+                  ) : null}
                 </div>
                 <span className="actions">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      revert.reset();
-                      setMount(true);
-                      setReverting(v);
-                    }}
-                  >
-                    Revert
-                  </button>
+                  {v.revert_error ? null : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        revert.reset();
+                        setMount(true);
+                        setReverting(v);
+                      }}
+                    >
+                      Revert
+                    </button>
+                  )}
                   <a
                     className="button"
                     href={appUrl(

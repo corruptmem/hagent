@@ -1,4 +1,5 @@
-- Machine agents now require the three mounts under `/hagent`. The app no
-  longer moves machines from the earlier layout or reports `image_outdated`.
-  Do not revert to a version that uses the earlier layout. See section 9 of
-  `deploy/machine/README.md` to remove the obsolete host folder.
+- **Upgrade from 0.6.0 or earlier.** This release cannot start machines
+  with the old layout and does not migrate them. Move each agent to a new
+  machine or use the intermediate build in section 9 of
+  `deploy/machine/README.md` before you upgrade. You can export or delete
+  versions with the old layout. You cannot revert to them.
