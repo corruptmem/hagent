@@ -14,7 +14,11 @@ import { nameText } from "../../components/plainText";
 import { SkillFinder } from "../../components/skills/SkillFinder";
 import { sourceLabel } from "../../components/skills/skillSource";
 import { Loading } from "../../components/ui";
-import { NEW_AGENT_TEXT, NEW_MACHINE_TEXT as TEXT } from "../../help";
+import {
+  NEW_AGENT_TEXT,
+  NEW_MACHINE_FIELD_LABELS,
+  NEW_MACHINE_TEXT as TEXT,
+} from "../../help";
 import { BriefGuide } from "../BriefGuide";
 import { NewAgentForm } from "../NewAgentForm";
 import type { NewAgentProps } from "../registry";
@@ -118,6 +122,7 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
       aside={<BriefGuide />}
       createLabel={TEXT.create}
       namePlaceholder={TEXT.namePlaceholder}
+      fieldLabels={NEW_MACHINE_FIELD_LABELS}
       blocked={image === null}
       pendingText={image?.imported ? TEXT.creating : TEXT.importing}
       submit={async (definition) => {

@@ -13,7 +13,7 @@ import type {
   HarnessRequest,
   RequestGrant,
 } from "../../api/machineChat";
-import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 
 const BASE = `/api/agents/${AGENT_ID}/machine`;
@@ -73,7 +73,44 @@ const PREVIEW = {
   } satisfies GrantPreview as unknown,
 };
 
-function app(found: HarnessRequest, dryRun = PREVIEW) {
+type Reply = { status: number; body: unknown };
+
+const BUDGET_REFUSAL: Reply = {
+  status: 422,
+  body: {
+    error: {
+      code: "definition_invalid",
+      message: "the agent definition is not valid",
+      details: [
+        {
+          loc: ["budget", "daily_usd"],
+          msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
+          type: "limit_above_setting",
+          ctx: { value: 5, limit: 2, kind: "machine" },
+        },
+      ],
+    },
+  },
+};
+
+function expectBudgetAlert(alert: HTMLElement) {
+  expect(alert).toHaveTextContent("Daily budget");
+  expect(alert).toHaveTextContent("$5.00");
+  expect(alert).toHaveTextContent("$2.00");
+  expect(alert).toHaveTextContent(/Raise the harness budget/);
+  expect(alert.textContent).not.toContain("budget.daily_usd");
+  expect(
+    within(alert).getByRole("link", {
+      name: "Settings › Machine agents › Budget",
+    }),
+  ).toHaveAttribute("href", "/settings/machine/budget");
+}
+
+function app(
+  found: HarnessRequest,
+  dryRun = PREVIEW,
+  answer?: (call: Call) => Reply | undefined,
+) {
   const agent = makeAgent();
   return fakeApi((call) => {
     const path = call.path.split("?")[0] ?? "";
@@ -100,6 +137,8 @@ function app(found: HarnessRequest, dryRun = PREVIEW) {
         body: { requests: found.state === "open" ? [found] : [] },
       };
     if (call.method === "POST" && path.startsWith(`${BASE}/requests/`)) {
+      const replied = answer?.(call);
+      if (replied) return replied;
       const body = call.body as { dry_run?: boolean } | undefined;
       return body?.dry_run ? dryRun : { status: 200, body: found };
     }
@@ -141,6 +180,19 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     const sent = calls.find((c) => c.path.endsWith("/approve"));
     expect(sent?.path).toBe(`${BASE}/requests/${ID}/approve`);
     expect(sent?.body).toEqual({ note: "Only at night", base_version: 3 });
+  });
+
+  it("shows both budgets and the setting link when it refuses an approval", async () => {
+    app(makeRequest(), PREVIEW, (call) => {
+      const body = call.body as { dry_run?: boolean } | undefined;
+      return call.path.endsWith("/approve") && !body?.dry_run
+        ? BUDGET_REFUSAL
+        : undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Approve all" }));
+    expectBudgetAlert(await view.findByRole("alert"));
   });
 
   it("denies a request", async () => {
@@ -487,6 +539,16 @@ describe("the undo of a decision (TASK-210.42)", () => {
     expect(sent?.method).toBe("POST");
     // The undo names the decision that the operator saw.
     expect(sent?.body).toEqual({ decided_at: "2026-12-10T11:00:00+00:00" });
+  });
+
+  it("shows both budgets and the setting link when it refuses an undo", async () => {
+    app(approved(), PREVIEW, (call) =>
+      call.path.endsWith("/undo") ? BUDGET_REFUSAL : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Undo" }));
+    expectBudgetAlert(await view.findByRole("alert"));
   });
 
   it("offers no undo for a denial after its expiry", async () => {

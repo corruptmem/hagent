@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ApiError } from "../api/client";
-import type { AgentDefinition, ValidationIssue } from "../api/types";
+import type { ValidationIssue } from "../api/types";
 import { DEFINITION_FIELDS } from "../help";
 import { visible } from "./plainText";
 
@@ -12,21 +12,23 @@ function fieldPath(issue: ValidationIssue): string {
     .join(".");
 }
 
-/** The label of the field of an issue, in the words of the form. */
-function fieldLabel(path: string): string | null {
-  if (!path) return null;
+/** The label of the field of an issue, with the part of the path that no
+ * label covers, in the words of the form. For example "Chat model, extra_key". */
+function fieldName(
+  path: string,
+  labels: Readonly<Record<string, string>> | undefined,
+): string {
+  if (!path) return "";
   const parts = path.split(".");
   for (let n = parts.length; n > 0; n -= 1) {
-    const label = DEFINITION_FIELDS[parts.slice(0, n).join(".")]?.label;
-    if (label) return label;
+    const prefix = parts.slice(0, n).join(".");
+    const label = labels?.[prefix] ?? DEFINITION_FIELDS[prefix]?.label;
+    if (label) {
+      const rest = parts.slice(n).join(".");
+      return rest ? `${label}, ${rest}` : label;
+    }
   }
-  return null;
-}
-
-/** The limit in the message of a budget error, or null. */
-function budgetLimit(issue: ValidationIssue): number | null {
-  const found = /at most ([0-9]+(?:\.[0-9]+)?) USD/.exec(issue.msg);
-  return found ? Number(found[1]) : null;
+  return path;
 }
 
 /** A budget issue is a limit of the harness, not a bad field value. */
@@ -34,8 +36,58 @@ function isBudgetLimit(issue: ValidationIssue, path: string): boolean {
   return issue.type === "limit_above_setting" && path === "budget.daily_usd";
 }
 
+interface LimitContext {
+  value: number;
+  limit: number;
+  kind: string;
+}
+
+/** The exact numbers of a `limit_above_setting` issue, or null when the
+ * app is older and sends no `ctx`. */
+function limitContext(issue: ValidationIssue): LimitContext | null {
+  if (issue.type !== "limit_above_setting") return null;
+  if (typeof issue.ctx !== "object" || issue.ctx === null) return null;
+  const data = issue.ctx as Record<string, unknown>;
+  const { value, limit, kind } = data;
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    typeof limit !== "number" ||
+    !Number.isFinite(limit) ||
+    typeof kind !== "string" ||
+    !kind
+  )
+    return null;
+  return { value, limit, kind };
+}
+
+/** A number without an exponent. `String` gives the shortest text that reads
+ * back as the same number, so two different numbers do not look equal. */
+function decimal(value: number): string {
+  const text = String(value);
+  if (!/[eE]/.test(text)) return text;
+  const found = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(text);
+  if (!found) return text;
+  const sign = found[1] ?? "";
+  const whole = found[2] ?? "0";
+  const fraction = found[3] ?? "";
+  const exponent = Number(found[4] ?? "0");
+  const digits = `${whole}${fraction}`;
+  const point = whole.length + exponent;
+  if (point <= 0) return `${sign}0.${"0".repeat(-point)}${digits}`;
+  if (point >= digits.length)
+    return `${sign}${digits}${"0".repeat(point - digits.length)}`;
+  return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+}
+
+/** A dollar amount with at least two decimals and all digits that the number
+ * has, so that $2.001 and $2.00 look different. */
 function usd(value: number): string {
-  return `$${value.toFixed(2)}`;
+  const text = decimal(value);
+  const negative = text.startsWith("-");
+  const unsigned = negative ? text.slice(1) : text;
+  const [whole = "0", fraction = ""] = unsigned.split(".");
+  return `${negative ? "-" : ""}$${whole}.${fraction.padEnd(2, "0")}`;
 }
 
 function kindName(kind: string): string {
@@ -44,46 +96,37 @@ function kindName(kind: string): string {
 
 function Issue({
   issue,
-  definition,
+  labels,
 }: {
   issue: ValidationIssue;
-  definition: AgentDefinition | null | undefined;
+  labels: Readonly<Record<string, string>> | undefined;
 }) {
   const path = fieldPath(issue);
-  const label = fieldLabel(path);
-  const shown = label ?? path;
+  const shown = fieldName(path, labels);
   const prefix = shown ? <strong>{visible(shown)}: </strong> : null;
-  if (isBudgetLimit(issue, path)) {
-    const actual = definition?.budget.daily_usd;
-    const limit = budgetLimit(issue);
-    const kind = definition?.kind;
-    const hasActual = typeof actual === "number" && Number.isFinite(actual);
-    const text =
-      limit !== null
-        ? hasActual
-          ? `The agent budget is ${usd(actual)}, above the harness budget of ${usd(limit)}.`
-          : `The agent budget is above the harness budget of ${usd(limit)}.`
-        : [
-            hasActual ? `The agent budget is ${usd(actual)}.` : "",
-            visible(issue.msg),
-          ]
-            .filter(Boolean)
-            .join(" ");
+  const limit = limitContext(issue);
+  if (limit && isBudgetLimit(issue, path)) {
     return (
       <>
         {prefix}
-        {visible(text)} Raise the harness budget in{" "}
-        {kind ? (
-          <Link
-            to="/settings/$scope/$page"
-            params={{ scope: kind, page: "budget" }}
-          >
-            Settings › {visible(kindName(kind))} agents › Budget
-          </Link>
-        ) : (
-          "Settings › Budget"
-        )}
+        The agent budget is {usd(limit.value)}, above the harness budget of{" "}
+        {usd(limit.limit)}. Raise the harness budget in{" "}
+        <Link
+          to="/settings/$scope/$page"
+          params={{ scope: limit.kind, page: "budget" }}
+        >
+          Settings › {visible(kindName(limit.kind))} agents › Budget
+        </Link>
         .
+      </>
+    );
+  }
+  if (limit) {
+    return (
+      <>
+        {prefix}
+        {visible(issue.msg)} The value is {decimal(limit.value)}; the limit is{" "}
+        {decimal(limit.limit)}.
       </>
     );
   }
@@ -98,24 +141,24 @@ function Issue({
 /** One error, as text for the user. It can quote text that nobody checked. */
 export function ErrorMessage({
   error,
-  definition,
+  labels,
 }: {
   error: unknown;
-  /** The definition of a refused save, to name the values that it sent. */
-  definition?: AgentDefinition | null | undefined;
+  /** The labels of the fields, when the form uses other words than the
+   * definition view. */
+  labels?: Readonly<Record<string, string>> | undefined;
 }) {
   if (!error) return null;
   if (error instanceof ApiError) {
     const issues = error.issues;
     if (issues.length > 0) {
-      const sent = definition ?? error.definition;
       return (
         <div className="error-box" role="alert">
           <p>{visible(`${error.message} (${error.code})`)}</p>
           <ul>
             {issues.map((issue, i) => (
               <li key={i}>
-                <Issue issue={issue} definition={sent} />
+                <Issue issue={issue} labels={labels} />
               </li>
             ))}
           </ul>

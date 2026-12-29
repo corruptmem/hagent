@@ -422,6 +422,7 @@ describe("/budget (TASK-210.23)", () => {
                   loc: ["budget", "daily_usd"],
                   msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
                   type: "limit_above_setting",
+                  ctx: { value: 5, limit: 2, kind: "machine" },
                 },
               ],
             },
@@ -434,7 +435,7 @@ describe("/budget (TASK-210.23)", () => {
     await userEvent.type(input, "5");
     await userEvent.click(panel.getByRole("button", { name: "Save" }));
     const alert = await panel.findByRole("alert");
-    expect(alert).toHaveTextContent("Daily budget (USD)");
+    expect(alert).toHaveTextContent("Daily budget");
     expect(alert).toHaveTextContent("$5.00");
     expect(alert).toHaveTextContent("$2.00");
     expect(alert).toHaveTextContent(/Raise the harness budget/);
@@ -444,6 +445,42 @@ describe("/budget (TASK-210.23)", () => {
         name: "Settings › Machine agents › Budget",
       }),
     ).toHaveAttribute("href", "/settings/machine/budget");
+  });
+
+  it("shows two sub-cent budgets as different amounts", async () => {
+    app(
+      usage({ spent_usd: 0, reserved_usd: 0, budget_usd: 0.5 }),
+      own(0.5),
+      () =>
+        Promise.resolve({
+          status: 422,
+          body: {
+            error: {
+              code: "definition_invalid",
+              message: "the agent definition is not valid",
+              details: [
+                {
+                  loc: ["budget", "daily_usd"],
+                  msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
+                  type: "limit_above_setting",
+                  ctx: { value: 2.001, limit: 2, kind: "machine" },
+                },
+              ],
+            },
+          },
+        }),
+    );
+    const { panel } = await open("budget", "Budget");
+    const input = await field(panel);
+    await userEvent.clear(input);
+    await userEvent.type(input, "2.001");
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    const alert = await panel.findByRole("alert");
+    expect(alert).toHaveTextContent("$2.001");
+    expect(alert).toHaveTextContent("$2.00");
+    expect(alert.textContent).toContain(
+      "$2.001, above the harness budget of $2.00",
+    );
   });
 
   it("shows the default and asks before it replaces a newer budget", async () => {

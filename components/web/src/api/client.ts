@@ -51,22 +51,18 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details: unknown;
-  /** The definition that the request sent, when it sent one. */
-  readonly definition: AgentDefinition | undefined;
 
   constructor(
     status: number,
     code: string,
     message: string,
     details?: unknown,
-    definition?: AgentDefinition,
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.details = details;
-    this.definition = definition;
   }
 
   /** The validation issues of a `definition_invalid` error. */
@@ -74,27 +70,6 @@ export class ApiError extends Error {
     return this.code === "definition_invalid" && Array.isArray(this.details)
       ? (this.details as ValidationIssue[])
       : [];
-  }
-}
-
-/** Keep the definition in the error of a refused save, so that the UI can name
- * the values that the app refused (TASK-278). */
-async function withDefinition<T>(
-  promise: Promise<T>,
-  definition: AgentDefinition,
-): Promise<T> {
-  try {
-    return await promise;
-  } catch (err) {
-    if (err instanceof ApiError)
-      throw new ApiError(
-        err.status,
-        err.code,
-        err.message,
-        err.details,
-        definition,
-      );
-    throw err;
   }
 }
 
@@ -191,18 +166,12 @@ export const api = {
       `api/models/catalogue?provider=${encodeURIComponent(provider)}&usage=none`,
     ),
   createAgent: (definition: AgentDefinition) =>
-    withDefinition(
-      request<Agent>("POST", "api/agents", { definition }),
-      definition,
-    ),
+    request<Agent>("POST", "api/agents", { definition }),
   updateAgent: (id: string, definition: AgentDefinition, baseVersion: number) =>
-    withDefinition(
-      request<Agent>("PUT", agentPath(id), {
-        definition,
-        base_version: baseVersion,
-      }),
+    request<Agent>("PUT", agentPath(id), {
       definition,
-    ),
+      base_version: baseVersion,
+    }),
   setEnabled: (id: string, enabled: boolean) =>
     request<Agent>("PUT", `${agentPath(id)}/enabled`, { enabled }),
   copyAgent: (id: string, name?: string) =>

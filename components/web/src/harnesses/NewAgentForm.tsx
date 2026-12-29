@@ -28,6 +28,7 @@ export function NewAgentForm({
   blocked = false,
   namePlaceholder = NEW_AGENT_TEXT.namePlaceholder,
   pendingText,
+  fieldLabels,
 }: {
   kind: AgentKind;
   /** The definition fields that the harness sets from its controls. It
@@ -45,13 +46,24 @@ export function NewAgentForm({
   namePlaceholder?: string;
   /** What a long create does now. */
   pendingText?: string;
+  /** The labels of the definition fields, when the form uses other words. */
+  fieldLabels?: Readonly<Record<string, string>> | undefined;
 }) {
   const defaults = useQuery(defaultsQuery());
   const client = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const create = useMutation({
-    mutationFn: (definition: AgentDefinition) => submit(definition),
+    mutationFn: () => {
+      if (!defaults.data) throw new Error("The defaults did not load.");
+      const base = defaults.data.definition;
+      return submit({
+        ...base,
+        name: name.trim(),
+        kind,
+        ...fields(base),
+      });
+    },
     onSuccess: async (agent) => {
       client.setQueryData(keys.agent(agent.id), agent);
       await client.invalidateQueries({ queryKey: keys.agents });
@@ -63,7 +75,6 @@ export function NewAgentForm({
   });
   if (defaults.error) return <ErrorMessage error={defaults.error} />;
   if (!defaults.data) return <Loading />;
-  const base = defaults.data.definition;
   return (
     <div className="new-agent-layout">
       <form
@@ -71,12 +82,7 @@ export function NewAgentForm({
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          create.mutate({
-            ...base,
-            name: name.trim(),
-            kind,
-            ...fields(base),
-          });
+          create.mutate();
         }}
       >
         <label>
@@ -112,7 +118,7 @@ export function NewAgentForm({
             {pendingText}
           </p>
         ) : null}
-        <ErrorMessage error={create.error} definition={create.variables} />
+        <ErrorMessage error={create.error} labels={fieldLabels} />
       </form>
       {aside}
     </div>

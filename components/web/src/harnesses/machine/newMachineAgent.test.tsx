@@ -251,6 +251,13 @@ describe("the New machine agent page (TASK-210.30)", () => {
           loc: ["budget", "daily_usd"],
           msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
           type: "limit_above_setting",
+          ctx: { value: 5, limit: 2, kind: "machine" },
+        },
+        {
+          loc: ["machine", "limits", "cpus"],
+          msg: "the CPU time is at most 1 CPUs (machine settings)",
+          type: "limit_above_setting",
+          ctx: { value: 2, limit: 1, kind: "machine" },
         },
       ],
     });
@@ -266,10 +273,13 @@ describe("the New machine agent page (TASK-210.30)", () => {
       within(el).getByRole("button", { name: TEXT.create }),
     );
     const alert = await within(el).findByRole("alert");
-    expect(alert).toHaveTextContent("Daily budget (USD)");
+    expect(alert).toHaveTextContent(`${TEXT.budget}:`);
+    expect(alert).toHaveTextContent(`${TEXT.cpus}:`);
     expect(alert).toHaveTextContent("$5.00");
     expect(alert).toHaveTextContent("$2.00");
     expect(alert).toHaveTextContent(/Raise the harness budget/);
+    expect(alert.textContent).not.toContain("Daily budget (USD)");
+    expect(alert.textContent).not.toContain("CPU time (CPUs)");
     expect(alert.textContent).not.toContain("budget.daily_usd");
     expect(
       within(alert).getByRole("link", {

@@ -1,1 +1,1 @@
-- A refused save of an agent definition shows each issue with the label of its field and the limit. An agent budget above the harness budget names both values and links to the harness budget setting (TASK-278).
+- A refused save of an agent definition shows each issue with the label of its field and the limit. A budget above the harness budget names both values and links to the harness budget setting. A `limit_above_setting` issue gives its exact value, limit and harness kind in `ctx` (TASK-278).

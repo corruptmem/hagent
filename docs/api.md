@@ -100,6 +100,7 @@ For `definition_invalid`, each item of `details` has these fields:
 | `loc` | The path of the field, as a list. For example, `["tools", "ha", "admin"]`. An empty list means the whole definition. |
 | `msg` | English text for a person. |
 | `type` | A stable identifier of the error kind. |
+| `ctx` | Optional. A `limit_above_setting` issue has `value` (the exact value in the definition), `limit` (the exact limit of the setting) and `kind` (the harness kind). |
 
 A sub-agent core that passes the core of an ancestor (design section 7.6)
 gives one item for each part, with the `type` `exceeds_parent`. A change of

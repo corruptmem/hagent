@@ -27,7 +27,7 @@ from hagent_app.machine.allowlist import ForbiddenConfigError, check_exec
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.journal import AGENT_UNITS, command, source_of
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.machine.limits import effective
+from hagent_app.machine.limits import budget_errors, effective, limit_errors
 from hagent_app.skills import store as skill_store
 from hagent_app.skills.format import compose_skill
 from hagent_app.skills.service import SkillLibrary
@@ -160,6 +160,46 @@ async def test_limits_above_the_settings_are_refused_by_the_app(
     assert "limit_above_setting" in details
     assert field in details
     assert await api.env.h.agents.list_agents() == []
+
+
+def test_a_limit_issue_has_its_exact_value_limit_and_kind() -> None:
+    config = MachineConfig(memory_mib=1024, cpu_percent=100, disk_gib=10)
+    definition_data = _machine_definition(
+        machine={"limits": {"memory_mib": 4096, "cpus": 2, "disk_gib": 50}},
+        budget={"daily_usd": 2.001},
+    )
+    definition = AgentDefinition.from_json(json.dumps(definition_data))
+    assert limit_errors(definition, config) == [
+        {
+            "loc": ["machine", "limits", "memory_mib"],
+            "msg": "the memory is at most 1024 MiB (machine settings)",
+            "type": "limit_above_setting",
+            "ctx": {"value": 4096, "limit": 1024, "kind": "machine"},
+        },
+        {
+            "loc": ["machine", "limits", "cpus"],
+            "msg": "the CPU time is at most 1 CPUs (machine settings)",
+            "type": "limit_above_setting",
+            "ctx": {"value": 2, "limit": 1.0, "kind": "machine"},
+        },
+        {
+            "loc": ["machine", "limits", "disk_gib"],
+            "msg": "the disk is at most 10 GiB (machine settings)",
+            "type": "limit_above_setting",
+            "ctx": {"value": 50, "limit": 10, "kind": "machine"},
+        },
+    ]
+    assert budget_errors(definition, 2.0) == [
+        {
+            "loc": ["budget", "daily_usd"],
+            "msg": (
+                "the daily budget is at most 2.00 USD, the daily budget of all"
+                " machine agents together (settings)"
+            ),
+            "type": "limit_above_setting",
+            "ctx": {"value": 2.001, "limit": 2.0, "kind": "machine"},
+        }
+    ]
 
 
 async def test_the_defaults_of_a_new_machine_agent(api: Api) -> None:
