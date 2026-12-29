@@ -110,6 +110,10 @@ class State:
         )
 
 
+def _parse_states(raw: list[dict[str, Any]]) -> dict[str, State]:
+    return {state.entity_id: state for state in map(State.from_ha, raw)}
+
+
 def _parse_time(value: Any, default: datetime | None = None) -> datetime:
     if isinstance(value, str):
         return datetime.fromisoformat(value)
@@ -509,10 +513,9 @@ class StateCache:
             if self._refused:
                 await self._subscribe()
             raw = await self._client.get_states()
-            states = {}
-            for item in raw:
-                state = State.from_ha(item)
-                states[state.entity_id] = state
+            # 4,000 states need about 60 ms. The thread lets the event loop run
+            # (TASK-188). ``_held`` keeps the changes of this time.
+            states = await asyncio.to_thread(_parse_states, raw)
             held, self._held = self._held, None
             self._states = states
             for event in held:

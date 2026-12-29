@@ -17,9 +17,11 @@ import contextlib
 import itertools
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import WSMsgType, web
@@ -36,11 +38,14 @@ from hagent_app.machine.bodies import (
     Hold,
     read_body,
 )
+from hagent_app.machine.grants import CHANGING_TEXT
 from hagent_app.machine.ha_api import (
+    LIST_PART,
     MAX_READS,
     Fate,
     HAFailure,
     HAGateway,
+    Make,
     Scoped,
     compressed,
     compressed_state,
@@ -95,11 +100,10 @@ MAX_QUEUED = 2000
 # Of a state, only the newest event waits. Past this the machine loses its
 # subscriptions, as with a slow reader.
 MAX_HELD = 10_000
-# The states that one step of a list of all states takes. The event loop
-# runs between two steps.
-LIST_PART = 250
 # The time between two checks of the events that wait.
 HELD_CHECK_SECONDS = 0.5
+# The event loop runs after this many of them.
+HELD_PART = 20
 # The statistics reads of one connection that run at the same time. A paged
 # read can send up to 256 HA commands (``paging.MAX_PAGES``). So each read
 # runs in a task of its own, and the other commands of the connection do not
@@ -188,6 +192,30 @@ def _ids(request: web.Request) -> list[str] | None:
     return [e.strip().lower() for e in raw.split(",") if e.strip()]
 
 
+async def _send_large[T](
+    gateway: HAGateway,
+    read: Callable[[], Awaitable[Make]],
+    message: Callable[[Any], Any],
+    lock: AbstractAsyncContextManager[Any],
+    leave: Callable[[str], Awaitable[T]],
+) -> T:
+    """Send an answer that can have some MB: REST and WebSocket.
+
+    A thread makes the text of ``message(data)`` (TASK-188). The access can end
+    in each wait: the read, the thread and the ``lock``. So the last check comes
+    after all of them, and ``leave`` must write with no wait before. When the
+    answer holds something that the scope does not permit any more, the app
+    makes it one time again from the same data. HA gets no new command."""
+    make = await read()
+    for _ in range(2):
+        answer = await make()
+        text = await asyncio.to_thread(json_text.dumps_large, message(answer.data))
+        async with lock:
+            if await gateway.permits(answer):
+                return await leave(text)
+    raise HAFailure("ha_unavailable", CHANGING_TEXT)
+
+
 class HARoutes:
     """The ``/ha/api/...`` routes of one channel."""
 
@@ -216,12 +244,38 @@ class HARoutes:
     # ------------------------------------------------------------- REST
 
     async def _run(
-        self, request: web.Request, work: Callable[[str], Awaitable[Any]]
+        self,
+        request: web.Request,
+        work: Callable[[str], Awaitable[Any]],
     ) -> web.Response:
         agent_id = self._agent_of(request)
         try:
             self._gateway.count(agent_id)
             return json_response(await work(agent_id))
+        except HAFailure as err:
+            return rest_error(err.code, err.message)
+
+    async def _run_large(
+        self,
+        request: web.Request,
+        read: Callable[[str], Awaitable[Make]],
+        message: Callable[[Any], Any] = lambda data: data,
+    ) -> web.Response:
+        """``_run`` for an answer that can have some MB (``_send_large``)."""
+        agent_id = self._agent_of(request)
+
+        async def leave(text: str) -> web.Response:
+            return json_response(text=text)
+
+        try:
+            self._gateway.count(agent_id)
+            return await _send_large(
+                self._gateway,
+                lambda: read(agent_id),
+                message,
+                contextlib.nullcontext(),
+                leave,
+            )
         except HAFailure as err:
             return rest_error(err.code, err.message)
 
@@ -233,18 +287,17 @@ class HARoutes:
         return await self._run(request, lambda _a: self._gateway.config())
 
     async def _states(self, request: web.Request) -> web.Response:
-        return await self._run(request, self._gateway.states)
+        return await self._run_large(request, self._gateway.states)
 
     async def _state(self, request: web.Request) -> web.Response:
         entity_id = request.match_info["entity_id"]
         return await self._run(request, lambda a: self._gateway.state(a, entity_id))
 
     async def _services(self, request: web.Request) -> web.Response:
-        async def work(agent_id: str) -> Any:
-            found = await self._gateway.services(agent_id)
+        def rows(found: dict[str, Any]) -> list[dict[str, Any]]:
             return [{"domain": d, "services": s} for d, s in sorted(found.items())]
 
-        return await self._run(request, work)
+        return await self._run_large(request, self._gateway.services, rows)
 
     async def _call(self, request: web.Request) -> web.Response:
         domain = request.match_info["domain"]
@@ -282,7 +335,7 @@ class HARoutes:
             ),
         }
         ids = _ids(request)
-        return await self._run(
+        return await self._run_large(
             request, lambda a: self._gateway.history(a, start, end, ids, flags)
         )
 
@@ -290,7 +343,7 @@ class HARoutes:
         start = _start(request)
         end = request.query.get("end_time")
         ids = _ids(request)
-        return await self._run(
+        return await self._run_large(
             request, lambda a: self._gateway.logbook(a, start, end, ids)
         )
 
@@ -319,8 +372,11 @@ class HARoutes:
         self, request: web.Request, agent_id: str, bodies: Bodies
     ) -> web.WebSocketResponse:
         # ``decode_text=False``: a text message stays bytes until the
-        # count of its values.
+        # count of its values. ``compress=False``: aiohttp compresses a large
+        # message in a thread, so the scope could end between the last check and
+        # the write. A local socket does not need it.
         ws = web.WebSocketResponse(
+            compress=False,
             autoping=True,
             heartbeat=None,
             max_msg_size=MAX_COMMAND_BYTES,
@@ -440,6 +496,23 @@ class _Session:
             {"id": msg_id, "type": "result", "success": True, "result": result}
         )
 
+    async def _large_result(
+        self, msg_id: Any, read: Callable[[], Awaitable[Make]]
+    ) -> None:
+        """``_result`` for an answer that can have some MB (``_send_large``)."""
+        await _send_large(
+            self._gateway,
+            read,
+            lambda data: {
+                "id": msg_id,
+                "type": "result",
+                "success": True,
+                "result": data,
+            },
+            self._send_lock,
+            self._ws.send_str,
+        )
+
     async def _error(self, msg_id: Any, code: str, message: str) -> None:
         await self.send(_error_result(msg_id, code, message))
 
@@ -460,16 +533,22 @@ class _Session:
         agent_id = self._agent_id
         try:
             gateway.count(agent_id)
-            reads: dict[str, Callable[[], Awaitable[Any]]] = {
-                "get_config": gateway.config,
+            reads: Mapping[str, Callable[[], Awaitable[Make]]] = {
                 "get_states": lambda: gateway.states(agent_id),
                 "get_services": lambda: gateway.services(agent_id),
+            } | {
+                f"config/{which}_registry/list": partial(
+                    gateway.registry_list, agent_id, which
+                )
+                for which in ("entity", "device", "area")
             }
             read = reads.get(kind)
             if read is not None:
-                await self._result(msg_id, await read())
+                await self._large_result(msg_id, read)
+            elif kind == "get_config":
+                await self._result(msg_id, await gateway.config())
             elif kind == STATISTICS:
-                self._start_read(msg_id, gateway.statistics(agent_id, message))
+                self._start_read(msg_id, lambda: gateway.statistics(agent_id, message))
             elif kind == "call_service":
                 await self._call_service(msg_id, message)
             elif kind == "subscribe_events":
@@ -478,22 +557,14 @@ class _Session:
                 await self._subscribe(msg_id, None, entities=True, message=message)
             elif kind == "unsubscribe_events":
                 await self._unsubscribe(msg_id, message.get("subscription"))
-            elif kind in {
-                "config/entity_registry/list",
-                "config/device_registry/list",
-                "config/area_registry/list",
-            }:
-                which = str(kind).split("/")[1].removesuffix("_registry")
-                await self._result(msg_id, await gateway.registry_list(agent_id, which))
             else:
                 await self._error(msg_id, "not_supported", f"Unknown command: {kind}")
         except HAFailure as err:
             await self._error(msg_id, err.code, err.message)
 
-    def _start_read(self, msg_id: Any, read: Coroutine[Any, Any, Any]) -> None:
+    def _start_read(self, msg_id: Any, read: Callable[[], Awaitable[Make]]) -> None:
         """Run a long read in a task of its own (MAX_STATISTICS_READS)."""
         if len(self._reads) >= MAX_STATISTICS_READS:
-            read.close()
             msg = (
                 f"more than {MAX_STATISTICS_READS} statistics reads at the same"
                 " time on one connection"
@@ -503,23 +574,21 @@ class _Session:
         self._reads.add(task)
         task.add_done_callback(self._reads.discard)
 
-    async def _run_read(self, msg_id: Any, read: Coroutine[Any, Any, Any]) -> None:
-        reply: dict[str, Any]
+    async def _run_read(self, msg_id: Any, read: Callable[[], Awaitable[Make]]) -> None:
         try:
-            reply = {
-                "id": msg_id,
-                "type": "result",
-                "success": True,
-                "result": await read,
-            }
+            await self._large_result(msg_id, read)
+        except ConnectionError:
+            pass  # The machine went away.
         except HAFailure as err:
-            reply = _error_result(msg_id, err.code, err.message)
+            await self._read_failed(msg_id, err.code, err.message)
         except Exception:
             _LOG.exception("machine HA: a read of agent %s failed", self._agent_id)
-            reply = _error_result(msg_id, "upstream_error", "the read failed")
+            await self._read_failed(msg_id, "upstream_error", "the read failed")
+
+    async def _read_failed(self, msg_id: Any, code: str, message: str) -> None:
         # The connection can be closed now: the machine went away.
         with contextlib.suppress(Exception):
-            await self.send(reply)
+            await self._error(msg_id, code, message)
 
     async def _call_service(self, msg_id: Any, message: Mapping[str, Any]) -> None:
         data = message.get("service_data")
@@ -811,6 +880,9 @@ class _Session:
                 self._held_due = time.monotonic() + HELD_CHECK_SECONDS
             if item is not None and await self._deliver(item) == "hold":
                 self._hold(item)
+            # A queue with events and a socket with room do not wait. In a burst,
+            # each machine would send its whole queue in one step (TASK-188).
+            await asyncio.sleep(0)
 
     async def _deliver(self, item: _Item) -> Fate:
         """Send the event if the scope permits it now. The check comes under
@@ -841,7 +913,9 @@ class _Session:
             async with self._send_lock:
                 if self._owns(stream) and stream in self._behind:
                     await self._send_states(stream)
-        for key, item in list(self._held.items()):
+        for number, (key, item) in enumerate(list(self._held.items())):
+            if number % HELD_PART == HELD_PART - 1:
+                await asyncio.sleep(0)
             if self._gateway.fate(self._agent_id, item.event) == "hold":
                 continue  # the usual answer: no lock
             if self._held.get(key) is not item:

@@ -583,14 +583,21 @@ runs no callback. Two causes in CPython make long stops (TASK-234):
 `__main__.py` sets two settings:
 
 - `sys.setswitchinterval(0.001)` at the start of the process.
-- `gc.collect()` and then `gc.freeze()` after the start, when the state
-  cache has the first HA states. A frozen object goes to the permanent
-  generation. No later collection visits it. Reference counting still
-  frees a frozen object. Only a frozen object that later becomes part of a
-  garbage cycle stays until the end of the process. The collect before the
-  freeze frees the garbage cycles of the start. It stops the loop once, for
-  300 to 400 ms on the development host. On slower hardware this one stop
-  can pass the stall threshold of the loop watch (500 ms) and log a stall at
+- `gc.collect()` and then `gc.freeze()`, two times. A frozen object goes to
+  the permanent generation. No later collection visits it. Reference counting
+  still frees a frozen object. Only a frozen object that later becomes part
+  of a garbage cycle stays until the end of the process. The collect before
+  each freeze frees the garbage cycles.
+  1. Before the start of the app, when the modules are loaded. This
+     collection visits about 430,000 objects. It needs 250 to 400 ms on the
+     development host and up to 1 s on slower hardware. The stall watch and
+     the HTTP server do not run yet, so it disturbs nobody.
+  2. After the start, when the state cache has the first HA states. This
+     collection visits only the 80,000 to 90,000 objects of the start. It
+     stops the loop for about 30 ms on the development host.
+
+  Before TASK-284, the app did only the second one, for all objects. The stop
+  of 0.3 to 1 s then showed as Slow or Stalled in the status of the app after
   each start.
 
 `scripts/loop_stops.py` is the benchmark. It starts the real app against
@@ -639,6 +646,47 @@ with each restart. The longest
 lag of `otel` (about 70 ms with both settings) comes from the parse of the
 trace, not from the GC. The benchmark has no scope check and no audit row
 for the HA calls, as in the probe of TASK-210.35.
+
+`scripts/loop_load.py` is the load test (TASK-188). It needs about one minute.
+It starts `hagent_app.__main__` with all components against the fake HA and a
+fake Incus. The load is that of a busy home: 4,000 entities with 40 events per
+second, bursts of 300 events, one restart of HA, 10 machines and 3 browsers. The
+machines read all states, a history of some MB, the logbook and the services.
+They also call services, write messages, follow entities and send traces of
+2 MB. The test names each stop above 250 ms with the stack of its code, and it
+ends with an error when it found one. Measure with no other work on the
+computer: a busy computer makes each stop longer.
+
+Each value is the result of one run. The runs before and after the change took
+turns on a computer with no other work:
+
+| Run | Longest lag | p99 lag | Stops above 250 ms |
+|---|---|---|---|
+| Before, 1 | 1,483 ms | 120 ms | 10 |
+| Before, 2 | 1,522 ms | 161 ms | 8 |
+| Before, 3 | 1,687 ms | 149 ms | 12 |
+| After, 1 | 89 ms | 53 ms | 0 |
+| After, 2 | 176 ms | 54 ms | 0 |
+| After, 3 | 136 ms | 54 ms | 0 |
+
+One run after the change on a busy computer (load average 41 on 40 CPUs) had
+two stops above 250 ms, of 287 and 270 ms.
+
+The test sends traces as protobuf, as the default agent does. A JSON trace with
+one text of 8 MiB is not in this load. It can stop the loop for 0.3 to 1 s, also
+before this change.
+
+Rules that keep the stops short:
+
+- A thread makes the text of an answer that can have some MB
+  (`json_text.dumps_large`). One call of the JSON encoder holds the GIL to its
+  end, also in a thread. So the function gives small parts to the encoder.
+- Work on each entity of the home runs in a thread, or in parts with a wait
+  between them. When the work depends on a scope, the last check comes after all
+  waits, directly before the answer leaves.
+- A loop over a queue or a WebSocket must wait after some work. A `get` from a
+  queue with items does not wait, so the loop would hold the app until the queue
+  is empty.
 
 ## 7. Ownership of data
 
@@ -1269,6 +1317,12 @@ A narrowed `admin` would therefore be a false limit.
   event that a trigger or a stream accepted. This is not a leak: the agent
   could read the data a moment before. A registry list needs up to three
   commands. All of its lists and the scope come from one registry view.
+- **The last check of a large answer** (TASK-188). A large answer of the machine
+  channel is an exception to the rule above. A thread makes its text, so the time
+  from the data to the write can be a second and more. After the last wait,
+  directly before the write, the app checks that the scope of now permits all that
+  the answer holds. It does not compare the basis: a machine must not lose a read
+  because of an unrelated change (design-machine 5.2, "Reads").
 
 **The old form** (TASK-248.1). Before TASK-248, `tools.ha` had one
 `level` (`none`, `read`, `control` or `admin`), one `scope` and a

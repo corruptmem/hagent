@@ -267,34 +267,27 @@ class RegistrySnapshot:
 
     # Resolution. These follow HA's target resolution (helpers/target.py).
 
-    def entities_of_devices(
-        self, device_ids: Iterable[str], *, via_area: str | None = None
-    ) -> set[str]:
-        """The entities of the devices that an indirect target includes.
-
-        With ``via_area``, the devices were found through that area. An
-        entity with its own area is then included only through that area.
-        """
+    def entities_of_devices(self, device_ids: Iterable[str]) -> set[str]:
+        """The entities of the devices that an indirect target includes."""
         wanted = set(device_ids)
-        found = set()
-        for entry in self.entities.values():
-            if entry.device_id not in wanted or not entry.indirect_target:
-                continue
-            if via_area is not None and entry.area_id not in (None, via_area):
-                continue
-            found.add(entry.entity_id)
-        return found
+        return {
+            e.entity_id
+            for e in self.entities.values()
+            if e.device_id in wanted and e.indirect_target
+        }
 
     def entities_of_areas(self, area_ids: Iterable[str]) -> set[str]:
         """The entities in the areas, directly or through their device."""
-        found: set[str] = set()
-        for area_id in set(area_ids):
-            for entry in self.entities.values():
-                if entry.area_id == area_id and entry.indirect_target:
-                    found.add(entry.entity_id)
-            devices = [d.id for d in self.devices.values() if d.area_id == area_id]
-            found |= self.entities_of_devices(devices, via_area=area_id)
-        return found
+        wanted = set(area_ids)
+        devices = {d.id for d in self.devices.values() if d.area_id in wanted}
+        # An entity with its own area counts only through that area. One pass for
+        # all areas: a scope of 12 areas needed 24 passes before (TASK-188).
+        return {
+            e.entity_id
+            for e in self.entities.values()
+            if e.indirect_target
+            and (e.device_id in devices if e.area_id is None else e.area_id in wanted)
+        }
 
     # Membership. For searches and reports, not for service targets.
 
@@ -917,7 +910,10 @@ class HARegistry:
         floors = await cmd({"type": "config/floor_registry/list"})
         labels = await cmd({"type": "config/label_registry/list"})
         services = await cmd({"type": "get_services"})
-        return parse_snapshot(
+        # 4,000 entities and 900 services need about 100 ms. The thread lets the
+        # event loop run (TASK-188). A change in this time is in ``_during``.
+        return await asyncio.to_thread(
+            parse_snapshot,
             entities=entities or [],
             devices=devices or [],
             areas=areas or [],

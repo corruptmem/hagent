@@ -36,7 +36,13 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha import State
 from hagent_app.http.events import ChangeEvents
 from hagent_app.machine import ha_api
-from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices, event_fate
+from hagent_app.machine.ha_api import (
+    Answer,
+    HAFailure,
+    HAGateway,
+    HAServices,
+    event_fate,
+)
 from hagent_app.tools import ToolContext, ToolExecutor
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.base import ToolEnv
@@ -333,11 +339,19 @@ def _answer(
     return "ok", prepared
 
 
+async def _in_turn(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """``asyncio.to_thread`` without a thread. Other work still runs before the
+    result, but the seed decides the order, not the speed of the computer."""
+    await asyncio.sleep(0)
+    return func(*args, **kwargs)
+
+
 @pytest.mark.parametrize("seed", range(24))
 async def test_no_answer_uses_old_data(
     seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(registry_module, "LOAD_PAUSE_SECONDS", 0.0)
+    monkeypatch.setattr(asyncio, "to_thread", _in_turn)
     rng = random.Random(seed)  # noqa: S311 - a test, not a secret
     model = Model(rng)
     registry = HARegistry(model)  # type: ignore[arg-type]
@@ -587,12 +601,28 @@ async def _list(world: Any, gateway: HAGateway, which: str) -> None:
     """A registry list. All of it must fit one moment."""
     world.moments.clear()
     try:
-        entries = await gateway.registry_list(world.asking, which)
+        make = await gateway.registry_list(world.asking, which)
+        answer = await make()
     except HAFailure:
         return
     world.counts["listed"] += 1
-    found = {e[KEYS[which]] for e in entries}
+    found = {e[KEYS[which]] for e in answer.data}
     assert any(found <= m[which] for m in world.moments), (which, found, world.moments)
+    if await _leaves(world, gateway, answer):
+        if which == "entity":
+            # HA can have renamed one: the question is only the permission.
+            assert world.scope()[0].read.covers(found), found
+        else:
+            assert found <= world.visible()[which], which
+
+
+async def _leaves(world: Any, gateway: HAGateway, answer: Answer) -> bool:
+    """The app makes the text of the answer. Then the last check."""
+    await world.pause()
+    try:
+        return await gateway.permits(answer)
+    except HAFailure:
+        return False
 
 
 async def _ask(
@@ -647,6 +677,9 @@ async def _ask(
         answer = gateway.history(agent.id, "2026-12-29T00:00:00Z", None, asked, {})
     try:
         data = await answer
+        if kind not in ("call", "state"):
+            large = await data()
+            data = large.data
     except HAFailure:
         return
     if kind == "call":
@@ -654,6 +687,10 @@ async def _ask(
     world.counts["read"] += 1
     what = f"{kind} {names} of {world.agents[agent.id].definition}"
     assert "secret" not in repr(data), what
+    if kind != "state" and await _leaves(world, gateway, large):
+        rows = data if kind == "states" else [r for e in data for r in e]
+        read = world.scope()[0].read
+        assert read.covers(r["entity_id"] for r in rows), what
 
 
 @pytest.mark.parametrize("seed", range(24))
@@ -661,6 +698,7 @@ async def test_no_wait_makes_an_old_permission_count(
     seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(registry_module, "LOAD_PAUSE_SECONDS", 0.0)
+    monkeypatch.setattr(asyncio, "to_thread", _in_turn)
     monkeypatch.setattr(ha_api, "HA_CALLS", 10_000)
     rng = random.Random(seed)  # noqa: S311 - a test, not a secret
     events = ChangeEvents()
