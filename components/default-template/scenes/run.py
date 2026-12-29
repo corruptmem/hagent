@@ -104,7 +104,7 @@ class Stage:
             for agent, brief in scene.briefs.items():
                 room.members[agent].can_hear = False
                 hub = Hub(AGENTS[agent], room=room, changed=changed)
-                hub.model, hub.effort = self.options.model, self.options.effort
+                hub.model = self.options.model
                 hub.brief = brief
                 name = f"{scene.name}-{number}-{agent}"
                 hubs[agent] = self.models.hubs[name] = hub
@@ -137,7 +137,8 @@ class Stage:
             "OPENAI_BASE_URL": f"{base}/openai/v1",
             "ANTHROPIC_BASE_URL": f"{base}/anthropic",
             "AGENTD_METADATA": "/nothing",
-            "AGENTD_MODEL": "",
+            "AGENTD_MODEL": self.options.model,
+            "AGENTD_EFFORT": self.options.effort,
             "AGENTD_SMALL_MODEL": self.options.small,
         }
         new = self.agents / f"{name}.new"

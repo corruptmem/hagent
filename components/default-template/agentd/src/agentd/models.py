@@ -166,13 +166,26 @@ def model_client() -> httpx2.AsyncClient:
 
 
 def model_key(settings: Settings, facts: Mapping[str, Any]) -> str:
-    """The model key of a run. Raise ``NoModelError`` with the cause.
-
-    ``AGENTD_MODEL`` wins. Else the agent uses only the chat model of
-    ``GET /self``. It never falls back to another model: the operator chose
-    the chat model."""
+    """Use the local choice or the first offer. Never skip a blocked choice."""
+    if settings.effort and settings.effort not in THINKING_TOKENS:
+        msg = f"unknown AGENTD_EFFORT: {settings.effort}"
+        raise NoModelError(msg)
     if settings.model:
+        # The relay also knows priced models outside the catalogue.
         return settings.model
+    if "allowed_models" in facts:
+        if problem := facts.get("model_problem"):
+            raise NoModelError(str(problem))
+        offered = facts["allowed_models"]
+        if not offered:
+            msg = "the app offers no allowed model"
+            raise NoModelError(msg)
+        first = offered[0]
+        if problem := first.get("problem"):
+            msg = f"the model {first['key']} is not callable: {problem}"
+            raise NoModelError(msg)
+        return str(first["key"])
+    # An older app gives the operator's choice separately.
     chat = facts.get("chat_model")
     key = chat.get("key") if isinstance(chat, Mapping) else None
     if not isinstance(chat, Mapping) or not isinstance(key, str) or not key:
@@ -187,8 +200,8 @@ def model_key(settings: Settings, facts: Mapping[str, Any]) -> str:
 def small_model(settings: Settings, facts: Mapping[str, Any]) -> str | None:
     """The model key of the quick check, or ``None`` for no check.
 
-    ``AGENTD_SMALL_MODEL`` wins. Else it is a small model of ``GET /self``, which
-    lists only callable models. It has the provider of the chat model, so no other
+    ``AGENTD_SMALL_MODEL`` wins. Else it is a callable small model of ``GET /self``.
+    It has the provider of the chat model, so no other
     company gets the texts of a room."""
     if settings.small_model:
         return None if settings.small_model == "off" else settings.small_model
@@ -196,8 +209,11 @@ def small_model(settings: Settings, facts: Mapping[str, Any]) -> str | None:
         provider = model_key(settings, facts).partition("/")[0]
     except NoModelError:
         return None
-    offered = facts.get("models")
-    keys = [str(k) for k in offered] if isinstance(offered, list) else []
+    if "allowed_models" in facts:
+        keys = [str(row["key"]) for row in facts["allowed_models"] if row["callable"]]
+    else:
+        offered = facts.get("models")
+        keys = [str(k) for k in offered] if isinstance(offered, list) else []
     for form in SMALL_MODELS:
         found = [
             ((int(match[1]), int(match[2] or 0)), key)
@@ -230,12 +246,12 @@ def check_settings(key: str, model: Model, settings: Settings) -> ModelSettings:
 
 
 def reasoning_effort(settings: Settings, facts: Mapping[str, Any]) -> str | None:
-    """The reasoning effort that the operator set for the chat model, or
-    ``None`` for the default of the provider. ``AGENTD_MODEL`` is
-    another model, so it gets none."""
+    """Only inherit an effort with the model of an older app."""
+    if settings.effort or settings.model or "allowed_models" in facts:
+        return settings.effort or None
     chat = facts.get("chat_model")
     effort = chat.get("reasoning_effort") if isinstance(chat, Mapping) else None
-    return effort if isinstance(effort, str) and not settings.model else None
+    return effort if isinstance(effort, str) else None
 
 
 def effort_settings(

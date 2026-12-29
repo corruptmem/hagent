@@ -60,6 +60,7 @@ from agentd.models import (
     build_model,
     model_client,
     model_key,
+    reasoning_effort,
 )
 from agentd.prompts import (
     APPROVED,
@@ -409,6 +410,22 @@ async def test_the_agent_waits_for_the_channel(settings: Settings) -> None:
 
 
 # ------------------------------------------------------------------ failures
+
+
+@pytest.mark.parametrize("cause", ["model is not allowed", "effort exceeds cap low"])
+async def test_the_operator_sees_a_channel_refusal(
+    settings: Settings, cause: str
+) -> None:
+    fake = FakeChannel()
+    key = "openai/gpt-5.2"
+    fake.facts["allowed_models"] = [{"key": "other/model", "callable": True}]
+    item = fake.put("message", {"text": "Hi"})
+    refusal = ModelHTTPError(403, key, {"error": {"message": cause}})
+    model = await _do(replace(settings, model=key), fake, lambda *_: refusal, item)
+    assert model.keys == [key]
+    (message,) = fake.posted()
+    assert cause in message["text"]
+    assert message["in_reply_to"] == item
 
 
 async def test_a_failure_is_an_answer_with_its_cause(settings: Settings) -> None:
@@ -2659,6 +2676,32 @@ def test_the_model_setting_wins_over_self() -> None:
     for bad in ({"models": ["x/y"]}, {}, {"chat_model": {"key": ""}}):
         with pytest.raises(NoModelError, match="no chat model"):
             model_key(Settings(), bad)
+
+
+def test_select_the_first_offer_without_skipping_a_blocked_model() -> None:
+    first = {"key": "x/a", "problem": None}
+    facts: dict[str, Any] = {
+        "chat_model": {"key": "old/model", "reasoning_effort": "high"},
+        "allowed_models": [first, {"key": "x/b"}],
+    }
+    assert model_key(Settings(), facts) == "x/a"
+    assert reasoning_effort(Settings(), facts) is None
+    first["problem"] = "no key"
+    with pytest.raises(NoModelError, match=r"x/a.*no key"):
+        model_key(Settings(), facts)
+    facts["allowed_models"] = []
+    with pytest.raises(NoModelError, match="no allowed model"):
+        model_key(Settings(), facts)
+    facts["model_problem"] = "saved choice no longer allowed"
+    with pytest.raises(NoModelError, match="saved choice"):
+        model_key(Settings(), facts)
+    local = Settings.from_env({"AGENTD_MODEL": " x/b ", "AGENTD_EFFORT": " low "})
+    assert model_key(local, facts) == "x/b"
+    assert reasoning_effort(local, facts) == "low"
+    del facts["allowed_models"]
+    assert model_key(Settings(), facts) == "old/model"
+    assert reasoning_effort(Settings(), facts) == "high"
+    assert reasoning_effort(local, facts) == "low"
 
 
 async def test_model_keys_pick_the_api_family() -> None:

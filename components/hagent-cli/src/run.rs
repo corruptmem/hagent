@@ -263,8 +263,21 @@ fn model(args: &Args) -> Result<()> {
         };
         let facts: Value =
             serde_json::from_slice(&send_json(args, &built, Watch::No)?).unwrap_or(Value::Null);
-        let key = facts.pointer("/chat_model/key").and_then(Value::as_str);
-        key.ok_or_else(|| Failure::usage("the agent has no chat model: give --model"))?
+        let first = if facts.get("allowed_models").is_some() {
+            if let Some(problem) = facts.get("model_problem").and_then(Value::as_str) {
+                return Err(Failure::new("model_not_allowed", problem));
+            }
+            facts.pointer("/allowed_models/0")
+        } else {
+            facts.get("chat_model") // Older apps.
+        };
+        if let Some(problem) = first.and_then(|m| m.get("problem")).and_then(Value::as_str) {
+            return Err(Failure::new("model_not_allowed", problem));
+        }
+        first
+            .and_then(|m| m.get("key"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::new("model_not_allowed", "no allowed model: give --model"))?
             .to_owned()
     };
     let claude = model.starts_with("anthropic/");

@@ -455,4 +455,15 @@ repair it. So do these steps for each change:
    systemd-run --on-active=20 systemctl restart agentd
    ```
 
+If the operator asks you to change your model or reasoning effort, follow
+these steps for `/srv/agent/settings.env`. First read `hagent-cli self get`.
+Check that `allowed_models` shows the requested key as callable. Check its
+`effort_cap`, the highest effort the app permits. Set `AGENTD_MODEL` to
+the full key and `AGENTD_EFFORT` to `minimal`, `low`, `medium` or `high`.
+An empty model selects the first entry. An empty effort uses the provider
+default. An older app gives `chat_model` when both settings are empty.
+Tell the operator which settings will apply before the delayed restart.
+If the app refuses a choice, explain the cause. Do not switch models
+without the operator's agreement.
+
 To go back, revert the commit and restart the service.

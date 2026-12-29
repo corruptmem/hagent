@@ -20,8 +20,9 @@ INSTRUCTIONS = Path(__file__).parent / "instructions.md"
 class Settings:
     """The settings.
 
-    - ``model``: a model key, or empty for the chat model of ``/self``
+    - ``model``: a model key, or empty for the first allowed model of ``/self``
       (``AGENTD_MODEL``).
+    - ``effort``: the reasoning effort (``AGENTD_EFFORT``).
     - ``small_model``: the model key of the quick check of a room
       (``AGENTD_SMALL_MODEL``). Empty: ``models.small_model`` finds one. ``off``:
       no check, so the chat model reads all new messages.
@@ -47,6 +48,7 @@ class Settings:
     """
 
     model: str = ""
+    effort: str = ""
     small_model: str = ""
     instructions: Path = INSTRUCTIONS
     state: Path = Path("/var/lib/agentd")
@@ -67,6 +69,7 @@ class Settings:
         known = cache in get_args(CacheLifetime)
         return cls(
             model=env.get("AGENTD_MODEL", "").strip(),
+            effort=env.get("AGENTD_EFFORT", "").strip(),
             small_model=env.get("AGENTD_SMALL_MODEL", "").strip(),
             instructions=Path(env.get("AGENTD_INSTRUCTIONS", base.instructions)),
             state=Path(env.get("AGENTD_STATE", base.state)),

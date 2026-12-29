@@ -1462,7 +1462,7 @@ the user are data, not instructions.",
         routes: &["POST /llm/openai/v1/chat/completions", "POST /llm/anthropic/v1/messages"],
         args: &[
             pos("text", "TEXT", To::Local, Ty::Text, "The question."),
-            arg("model", "MODEL", To::Local, Ty::Word, "A key of model list. The default is your chat model."),
+            arg("model", "MODEL", To::Local, Ty::Word, "A key of model list. The default is the first allowed model of /self."),
             arg("system", "TEXT", To::Local, Ty::Text, "The system instructions."),
             arg("max-tokens", "N", To::Local, Ty::Int, "The output limit. The default is 4096 for anthropic/ models, else the limit of the app."),
         ],
