@@ -1,9 +1,11 @@
 /**
  * The card of a harness request (TASK-210.17, design-machine section 5.10).
  * The agent asks for more HA access, for hosts or for the radio data
- * (TASK-260); the operator approves all of it or some parts, or denies it. The card shows what the approval changes, from
- * the grant of the app, next to the reason of the agent (the design is
- * TASK-210.22). A decided card has Undo (TASK-210.42): an undo of a grant
+ * (TASK-260); the operator approves all of it or some parts, or denies it.
+ * The title is text of the app and names the permission. The reason of the
+ * agent stands below it, in quotes (`AgentReason`). The card shows what the
+ * approval changes, from the grant of the app, and marks each part that the
+ * agent has already (the design is TASK-210.22). A decided card has Undo (TASK-210.42): an undo of a grant
  * takes the scope back through a new definition version, and an undo of a
  * denial opens the request again before its expiry. The app decides what
  * to take back; the card shows the result.
@@ -19,7 +21,9 @@ import {
   machineChatApi,
   machineChatKeys,
   type HaAccess,
+  type HaGrant,
   type HarnessRequest,
+  type PartGrant,
   type RequestAccess,
   type RequestGrant,
   type RequestServices,
@@ -27,10 +31,10 @@ import {
 } from "../../api/machineChat";
 import { pinKeys } from "../../api/pins";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { CommandText } from "../../components/Markdown";
 import { Loading } from "../../components/ui";
 import { chatTime } from "../../screens/inspect/format";
 import { AgentCard } from "./AgentCard";
+import { AgentReason } from "./AgentReason";
 import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
 import { Actor } from "./PersonName";
@@ -164,6 +168,38 @@ function defaultChoice(part: Part): Choice {
   return part.group === "control" ? "control" : "grant";
 }
 
+/** True when the agent has the part already: an approval with this grant adds
+ * nothing for it. The operator can change the definition while the card is
+ * open, so the card must say which parts are still new. */
+function isHeld(
+  part: Part,
+  grant: RequestGrant | null,
+  choice: Choice = defaultChoice(part),
+): boolean {
+  if (!grant) return false;
+  if (part.group === "host" || part.group === "radio")
+    return !(grant as PartGrant).add.includes(
+      part.group === "radio" ? "radio" : part.name,
+    );
+  // An app before TASK-248.2 sends another grant.
+  const { read_add, control_add, services_add, services_any } =
+    grant as Partial<HaGrant>;
+  if (!read_add || !control_add || !services_add || !services_any) return false;
+  // With new control, a change line says what `any` does.
+  if (part.group === "any")
+    return (
+      services_any.from &&
+      control_add.entities.length + control_add.domains.length === 0
+    );
+  if (part.field === "allow") return !services_add.includes(part.name);
+  const add = choice === "control" ? control_add : read_add;
+  return !add[part.field].includes(part.name);
+}
+
+function HeldMark() {
+  return <span className="agent-card-held"> (the agent has this already)</span>;
+}
+
 /** A host as the card shows it. A wildcard says what it opens. */
 function hostName(host: string): string {
   if (!host.startsWith("*.")) return host;
@@ -206,9 +242,8 @@ export function RequestCard({
       aside={open ? expiresIn(request.expires_at) : null}
     >
       <div className="agent-card-main">
-        <p className="agent-card-title">
-          <CommandText text={request.reason} />
-        </p>
+        <p className="agent-card-title">{request.title}</p>
+        <AgentReason reason={request.reason} />
         {open ? null : <DecidedParts request={request} />}
       </div>
       <LastUndo request={request} />
@@ -329,16 +364,20 @@ function PartList({
   request,
   access = accessOf(request),
   label = "Requested access",
+  grant = null,
 }: {
   request: HarnessRequest;
   access?: RequestAccess;
   label?: string;
+  /** The grant of an open request: it marks the parts that are not new. */
+  grant?: RequestGrant | null;
 }) {
   return (
     <ul aria-label={label}>
       {partsOf(access).map((p) => (
         <li key={p.key}>
           {VERB[p.group]} {partName(p, request)}
+          {isHeld(p, grant) ? <HeldMark /> : null}
         </li>
       ))}
     </ul>
@@ -430,6 +469,13 @@ function OpenRequest({
   const kept = parts.filter(
     (p) => (choices[p.key] ?? defaultChoice(p)) !== "none",
   ).length;
+  // The grant of a selection does not name a part that is not selected.
+  const isPartHeld = (p: Part) => {
+    const choice = choices[p.key] ?? defaultChoice(p);
+    return choice === "none"
+      ? isHeld(p, request.grant)
+      : isHeld(p, grant, choice);
+  };
   return (
     <>
       <div className="agent-card-main">
@@ -440,6 +486,7 @@ function OpenRequest({
                 <label>
                   <span>
                     {VERB[p.group]} {partName(p, request)}
+                    {isPartHeld(p) ? <HeldMark /> : null}
                   </span>
                   <select
                     value={choices[p.key] ?? defaultChoice(p)}
@@ -465,7 +512,7 @@ function OpenRequest({
             ))}
           </ul>
         ) : (
-          <PartList request={request} />
+          <PartList request={request} grant={grant} />
         )}
         {choosing && preview.isFetching ? <Loading inline /> : null}
         {choosing ? <ErrorMessage error={preview.error} /> : null}

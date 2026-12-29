@@ -316,7 +316,9 @@ interface RequestOf<Access extends RequestAccess, Grant extends RequestGrant> {
     | "expired"
     | "withdrawn"
     | "revoked";
-  /** Text of the agent. */
+  /** Text of the app: it names the permission. */
+  title: string;
+  /** Text of the agent. Show it with `AgentReason`, never as a title. */
   reason: string;
   message_id: string;
   created_at: string;

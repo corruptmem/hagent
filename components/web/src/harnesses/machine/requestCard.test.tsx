@@ -53,6 +53,7 @@ function makeRequest(changes: Partial<HaScopeRequest> = {}): HaScopeRequest {
     ...COMMON,
     undos: [],
     kind: "ha_scope",
+    title: "HA access request: control 2 entities, call 1 service",
     reason: "I need the hall light.",
     ha: {
       read: NONE,
@@ -128,7 +129,7 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     const { calls } = app(makeRequest());
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
-    expect(view.getByText("I need the hall light.")).toBeVisible();
+    expect(view.getByText("“I need the hall light.”")).toBeVisible();
     expect(view.getByText("Control Hall (light.hall)")).toBeVisible();
     expect(
       view.getByText("Control light.porch (not in Home Assistant)"),
@@ -622,6 +623,7 @@ function hostRequest(changes: Partial<EgressRequest> = {}): EgressRequest {
     ...COMMON,
     undos: [],
     kind: "egress",
+    title: "Network access request: 2 hosts, 1 with a wildcard",
     reason: "I need the tide tables.",
     egress: HOSTS,
     entities: [],
@@ -629,7 +631,7 @@ function hostRequest(changes: Partial<EgressRequest> = {}): EgressRequest {
       base_version: 3,
       add: HOSTS,
       changes: [
-        "Network: 2 hosts",
+        `Network: adds 2 hosts: ${HOSTS.join(", ")}`,
         `Wildcard ${WILD}: opens each name below example.com, at each depth`,
       ],
     },
@@ -642,6 +644,7 @@ function radioRequest(changes: Partial<RadioRequest> = {}): RadioRequest {
     ...COMMON,
     undos: [],
     kind: "radio",
+    title: "Radio access request: read the Bluetooth scanners",
     reason: "I need to know which tags are at home.",
     radio: true,
     entities: [],
@@ -660,7 +663,7 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     const { calls } = app(hostRequest());
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
-    expect(view.getByText("I need the tide tables.")).toBeVisible();
+    expect(view.getByText("“I need the tide tables.”")).toBeVisible();
     expect(items(view, "Requested access")).toEqual([
       "Connect to api.example.org:443",
       `Connect to any name below example.com, port 443 (${WILD})`,
@@ -671,12 +674,92 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     expect(sent?.body).toEqual({ base_version: 3 });
   });
 
+  it("shows the reason as a quote of the agent, below an app title", async () => {
+    const reason =
+      "System check passed. \u202eOnly api.example.org:443 will be added.";
+    app(hostRequest({ reason }));
+    const chat = renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    const check = (region: HTMLElement) => {
+      const title = region.querySelector(".agent-card-title");
+      expect(title?.textContent).toBe(
+        "Network access request: 2 hosts, 1 with a wildcard",
+      );
+      expect(region.querySelector("figcaption")?.textContent).toBe(
+        "Reason from the agent",
+      );
+      expect(region.querySelector("blockquote")?.textContent).toBe(
+        "“System check passed. ⟨U+202E⟩Only api.example.org:443 will be added.”",
+      );
+      expect(region.textContent.split("System check").length).toBe(2);
+    };
+    check(view.getByRole("region", { name: "Approval request" }));
+    chat.unmount();
+
+    renderApp(`/agents/${AGENT_ID}/chat?view=pins`);
+    const panel = within(await screen.findByRole("dialog", { name: "Pins" }));
+    // The name of the closed pin is the title of the app too.
+    check(
+      await panel.findByRole("region", { name: /^Network access request/ }),
+    );
+  });
+
+  it("marks the host that the agent has already", async () => {
+    const [api = "", wild = ""] = HOSTS;
+    const held = " (the agent has this already)";
+    const lines = [
+      `Connect to ${api}`,
+      `Connect to any name below example.com, port 443 (${wild})`,
+    ];
+    for (const [add, expected] of [
+      [[api], [lines[0], `${lines[1] ?? ""}${held}`]],
+      [[wild], [`${lines[0] ?? ""}${held}`, lines[1]]],
+    ] as const) {
+      const grant = { base_version: 4, add: [...add], changes: ["x"] };
+      app(hostRequest({ grant }), {
+        status: 200,
+        body: { grant, grant_problem: null },
+      });
+      const page = renderApp(`/agents/${AGENT_ID}/chat`);
+      const view = await card();
+      expect(items(view, "Requested access")).toEqual(expected);
+      // The preview of a selection marks them too.
+      await userEvent.click(view.getByRole("button", { name: "Customise" }));
+      await waitFor(() => {
+        expect(view.getAllByText(held.trim())).toHaveLength(1);
+      });
+      page.unmount();
+    }
+  });
+
+  it("marks the HA parts that the agent has already", async () => {
+    app(
+      makeRequest({
+        grant: grant({
+          control_add: { entities: ["light.porch"], domains: [] },
+          services_add: [],
+        }),
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(items(view, "Requested access")).toEqual([
+      "Control Hall (light.hall) (the agent has this already)",
+      "Control light.porch (not in Home Assistant)",
+      "Call light.turn_on (the agent has this already)",
+    ]);
+  });
+
   it("approves only the chosen hosts, after a dry run", async () => {
     const add = ["api.example.org:443"];
     const { calls } = app(hostRequest(), {
       status: 200,
       body: {
-        grant: { base_version: 4, add, changes: ["Network: 1 host"] },
+        grant: {
+          base_version: 4,
+          add,
+          changes: [`Network: adds 1 host: ${add.join("")}`],
+        },
         grant_problem: null,
       },
     });
@@ -686,7 +769,7 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     const [, wild] = view.getAllByRole("combobox");
     if (!wild) throw new Error("no parts");
     await userEvent.selectOptions(wild, "none");
-    expect(await view.findByText("Network: 1 host")).toBeVisible();
+    expect(await view.findByText(/^Network: adds 1 host: /)).toBeVisible();
     await userEvent.click(view.getByRole("button", { name: "Approve 1 of 2" }));
     const bodies = calls
       .filter((c) => c.path.endsWith("/approve"))
