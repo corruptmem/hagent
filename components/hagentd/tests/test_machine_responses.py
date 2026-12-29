@@ -228,7 +228,10 @@ async def calls(chat_env: ChatEnv) -> Any:
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(upstream.handle))
     providers = ProvidersComponent(http_client=client)
     config = chat_env.ctx.config
-    options = {**config.options, "providers": provider_options()}
+    options = {
+        **config.options,
+        "providers": provider_options(anthropic_api_key=KEYS[2]),
+    }
     ctx = replace(chat_env.ctx, config=replace(config, options=options))
     await providers.start(ctx)
     chat_env.machine._providers = providers
@@ -245,6 +248,63 @@ async def _problems(env: ChatEnv, agent_id: str) -> dict[str, Any]:
 
 
 type Calls = tuple[ChatEnv, Upstream, ProvidersComponent]
+
+
+@pytest.mark.parametrize(
+    ("path", "key", "fields"),
+    [
+        ("/llm/openai/v1/chat/completions", MODEL, {"reasoning_effort": "high"}),
+        (PATH, MODEL, {"reasoning": {"effort": "medium"}}),
+        (PATH, MODEL, {"reasoning": {"effort": "unknown"}}),
+        (PATH, MODEL, {}),
+        (PATH, MODEL, {"reasoning": {"effort": "low"}, "reasoning_effort": "max"}),
+        (
+            "/llm/openai/v1/chat/completions",
+            "openrouter/openai/gpt-4o-mini",
+            {"reasoning": {"max_tokens": 2049}},
+        ),
+        (
+            "/llm/openai/v1/chat/completions",
+            "openrouter/openai/gpt-4o-mini",
+            {"reasoning": {"effort": "high", "enabled": True}},
+        ),
+        *[
+            ("/llm/anthropic/v1/messages", f"anthropic/{ANTHROPIC_MODEL}", fields)
+            for fields in (
+                {"thinking": {"type": "enabled", "budget_tokens": 2049}},
+                {"thinking": {"type": "enabled", "budget_tokens": True}},
+                {"thinking": {"type": "adaptive"}},
+                {"thinking": {"type": "adaptive"}, "output_config": {"effort": "max"}},
+            )
+        ],
+    ],
+)
+async def test_effort_cap_stops_the_call_before_the_provider(
+    calls: Calls, path: str, key: str, fields: dict[str, Any]
+) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent(machine__effort_caps={key: "low"})
+    body = {"model": key, "max_tokens": 4096, "messages": [], **fields}
+    status, error = await env.call(agent.id, "POST", path, body)
+    assert status == 403
+    assert "at or below low" in error["error"]["message"]
+    assert not upstream.seen
+
+
+async def test_effort_cap_changes_on_the_next_call(calls: Calls) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent(machine__effort_caps={MODEL: "low"})
+    upstream.reply = _works
+    body = {"model": "gpt-5.2", "reasoning": {"effort": "low"}, "input": "Hi"}
+    assert (await env.call(agent.id, "POST", PATH, body))[0] == 200
+    machine = agent.definition.machine.model_copy(
+        update={"effort_caps": {MODEL: "minimal"}}
+    )
+    await env.h.agents.update(
+        agent.id, agent.definition.model_copy(update={"machine": machine})
+    )
+    assert (await env.call(agent.id, "POST", PATH, body))[0] == 403
+    assert len(upstream.seen) == 1
 
 
 def _with_chat(definition: AgentDefinition, model: str) -> AgentDefinition:

@@ -1634,7 +1634,16 @@ class MachineComponent:
             except RuntimeError:
                 return None
             self._relay.on_budget_refused = self._budget_refused
+            self._relay.effort_cap = self._effort_cap
         return self._relay
+
+    async def _effort_cap(self, agent_id: str, key: str) -> str | None:
+        """Read the current limit for the agent of the socket on every call."""
+        agent = None if self._reader is None else await self._reader.get(agent_id)
+        if agent is None or not MACHINE.owns(agent.definition):
+            msg = "the machine agent is not available"
+            raise RuntimeError(msg)
+        return agent.definition.machine.effort_caps.get(key)
 
     def _chat_model(self, agent_id: str, definition: AgentDefinition) -> dict[str, Any]:
         """The chat model part of ``GET /self``: the chat model of the

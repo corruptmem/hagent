@@ -887,6 +887,17 @@ class MachineFields(_Model):
         AfterValidator(_no_repeats),
     ] = ()
     notify_critical: bool = False
+    # Exact keys only. A cap cannot allow a model.
+    effort_caps: Annotated[
+        dict[
+            Annotated[
+                str,
+                Field(pattern=r"^(openai|openrouter|anthropic)/[^\s*?\[\]]{1,200}$"),
+            ],
+            ReasoningEffort,
+        ],
+        Field(max_length=MAX_LIST),
+    ] = Field(default_factory=dict)
     # TASK-210.30: the limits of the machine. Only a person sets them.
     limits: MachineLimits = MachineLimits()
     # TASK-241.7: the remote of each repository that the machine registers,
@@ -1018,6 +1029,8 @@ class AgentDefinition(_Model):
             machine.pop("limits", None)
         # No repository settings: no key, so the dump of each agent with
         # none stays the same (TASK-241.7).
+        if isinstance(machine, dict) and not machine.get("effort_caps"):
+            machine.pop("effort_caps", None)
         if isinstance(machine, dict) and not machine.get("repos"):
             machine.pop("repos", None)
         return data
@@ -1026,6 +1039,11 @@ class AgentDefinition(_Model):
     def _check_machine_repos(self) -> Self:
         """The remotes of machine repositories are for machine agents
         (TASK-241.7)."""
+        if self.machine.effort_caps and not DESCRIPTORS.takes(
+            self, "machine.effort_caps"
+        ):
+            msg = _not_a_field("machine.effort_caps", self.kind)
+            raise ValueError(msg)
         if self.machine.repos and not DESCRIPTORS.takes(self, "machine.repos"):
             msg = _not_a_field("machine.repos", self.kind)
             raise ValueError(msg)

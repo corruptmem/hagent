@@ -6,6 +6,7 @@
       "title": "Machine",
       "features": ["inbox", "pins"],
       "definition_fields": [
+        "machine.effort_caps",
         "machine.egress",
         "machine.limits",
         "machine.notify_critical",

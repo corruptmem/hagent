@@ -39,6 +39,7 @@ async def worker() -> AsyncIterator[JsonWorker]:
 
 
 BODIES = {
+    "effort": b'{"model":"x","thinking":{"type":"enabled","budget_tokens":1024}}',
     "plain": b'{"model": "openai/x", "messages": ["a", 1, 2.50, null], "stream": true}',
     "limits": b'{"model": "x", "max_tokens": 7, "max_output_tokens": 9, "stream": 0}',
     "no limits": b'{"model": "x", "max_tokens": true, "max_output_tokens": -3}',

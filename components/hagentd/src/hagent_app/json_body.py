@@ -20,6 +20,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any, Literal, NamedTuple, Protocol
 
 from hagent_app import json_text
+from hagent_app.json_effort import Effort, effort
 from hagent_app.json_media import Family, Media, media
 
 # The lifetimes of a cache mark (``cache_control``).
@@ -57,6 +58,7 @@ class Fields(NamedTuple):
     cache_mark: CacheMark | None
     # The cache lifetime that an OpenAI field names, or ``None``.
     cache_lifetime: str | None
+    effort: Effort
 
 
 class Content(NamedTuple):
@@ -184,6 +186,7 @@ def parse(raw: json_text.Raw) -> tuple[dict[str, Any], Fields]:
         fallbacks=tuple(name for name in FALLBACKS if name in body),
         cache_mark=cache_mark(body),
         cache_lifetime=_openai_lifetime(body),
+        effort=effort(body),
     )
 
 
