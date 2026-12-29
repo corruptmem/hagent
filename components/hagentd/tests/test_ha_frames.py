@@ -18,10 +18,6 @@ from hagent_app.ha import HAClient, frames
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.wait import WAIT_SECONDS
 
-# Bound the CPU time on the loop thread between ticks while receiving a
-# 50 MB frame. Time when the host does not run the thread adds no CPU time.
-LAG_BOUND = 0.4
-
 SHAPES: list[Any] = [
     0,
     -1.5e-7,
@@ -168,7 +164,7 @@ async def _loop_work_meter() -> AsyncIterator[list[tuple[float, float]]]:
         while True:
             start = time.thread_time()
             await asyncio.sleep(0.005)
-            ticks.append((start, time.thread_time() - start))
+            ticks.append((start, time.thread_time()))
 
     task = asyncio.create_task(run())
     try:
@@ -179,6 +175,13 @@ async def _loop_work_meter() -> AsyncIterator[list[tuple[float, float]]]:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+
+
+def _blocking_parse_time(reply: str) -> float:
+    """Measure a plain parse on the same thread without counting teardown."""
+    start = time.thread_time()
+    _parsed = json.loads(reply)
+    return time.thread_time() - start
 
 
 def _observe_frame_yields(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
@@ -258,10 +261,12 @@ async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
         assert frame == len(reply) >= 50_000_000
         del value
         [start] = first_byte
+        peak = max(end - max(begin, start) for begin, end in ticks if end > start)
+        blocking = _blocking_parse_time(reply)
+        assert peak < blocking / 2, (
+            f"longest loop slice {peak:.3f} s, blocking parse {blocking:.3f} s"
+        )
         assert yields_during_parse == [True], "the frame parser did not yield"
-        measured = [work for tick, work in ticks if tick >= start]
-        assert measured
-        assert max(measured) < LAG_BOUND, f"max loop CPU time {max(measured):.3f} s"
     finally:
         await client.stop()
     [record] = [r for r in caplog.records if "large frame" in r.message]
