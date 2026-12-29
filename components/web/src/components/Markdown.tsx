@@ -38,7 +38,8 @@ import { MAX_TEX } from "./math/limits";
  * a TeX expression longer than `MAX_TEX` and each expression after the
  * first `MAX_MATHS` show as their source,
  * block quotes and lists nest at most `MAX_DEPTH` levels, and a text
- * longer than `MAX_MARKDOWN` shows as plain text. The parse runs once
+ * longer than `MAX_MARKDOWN` shows as plain text. A table that exceeds
+ * the remaining cell budget shows as plain text. The parse runs once
  * for each text. A render error shows the text as plain text.
  */
 export function Markdown({
@@ -75,7 +76,7 @@ let mathsLeft = 0;
 
 function parse(text: string): ReactNode[] {
   mathsLeft = MAX_MATHS;
-  return blocks(splitLines(text), "b", 0);
+  return blocks(splitLines(text), "b", 0, { cellsLeft: MAX_TABLE_CELLS });
 }
 
 /**
@@ -198,6 +199,8 @@ export const MAX_DEPTH = 10;
 export const MAX_MARKDOWN = 64 * 1024;
 /** The most TeX expressions that one text typesets (TASK-250). */
 export const MAX_MATHS = 200;
+/** The most HTML table cells one text renders, including padding. */
+const MAX_TABLE_CELLS = 4096;
 /** The longest inline token (emphasis, code span, link label). */
 const MAX_TOKEN = 500;
 
@@ -326,7 +329,16 @@ function mathBlock(lines: string[], i: number): [string, number] | null {
   return null;
 }
 
-function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
+interface TableBudget {
+  cellsLeft: number;
+}
+
+function blocks(
+  lines: string[],
+  prefix: string,
+  depth: number,
+  tableBudget: TableBudget,
+): ReactNode[] {
   const out: ReactNode[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -409,7 +421,7 @@ function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
       out.push(
         <blockquote key={key}>
           {depth + 1 < MAX_DEPTH ? (
-            blocks(body, `${key}q`, depth + 1)
+            blocks(body, `${key}q`, depth + 1, tableBudget)
           ) : (
             <PlainText text={body.join("\n")} />
           )}
@@ -418,13 +430,13 @@ function blocks(lines: string[], prefix: string, depth: number): ReactNode[] {
       continue;
     }
     if (ITEM.test(line)) {
-      const [node, next] = list(lines, i, key, depth);
+      const [node, next] = list(lines, i, key, depth, tableBudget);
       out.push(node);
       i = next;
       continue;
     }
     if (isTableStart(lines, i)) {
-      const [node, next] = table(lines, i, key);
+      const [node, next] = table(lines, i, key, tableBudget);
       out.push(node);
       i = next;
       continue;
@@ -456,6 +468,7 @@ function list(
   start: number,
   key: string,
   depth: number,
+  tableBudget: TableBudget,
 ): [ReactNode, number] {
   const first = ITEM.exec(lines[start] ?? "");
   const indent = (first?.[1] ?? "").length;
@@ -503,7 +516,7 @@ function list(
     const itemKey = `${key}i${String(n)}`;
     const content =
       depth + 1 < MAX_DEPTH
-        ? blocks(body, itemKey, depth + 1)
+        ? blocks(body, itemKey, depth + 1, tableBudget)
         : [<PlainText key="t" text={body.join("\n")} />];
     // A tight item shows its text without a paragraph.
     const shown = loose
@@ -548,8 +561,19 @@ function table(
   lines: string[],
   start: number,
   key: string,
+  budget: TableBudget,
 ): [ReactNode, number] {
+  let i = start + 2;
+  while (i < lines.length && (lines[i] ?? "").includes("|")) i += 1;
+
   const head = cells(lines[start] ?? "");
+  // Each body row gets as many cells as the header, even when it is short.
+  const cellCount = head.length * (i - start - 1);
+  if (cellCount > budget.cellsLeft) {
+    return [<PlainText key={key} text={lines.slice(start, i).join("\n")} />, i];
+  }
+  budget.cellsLeft -= cellCount;
+
   const align = cells(lines[start + 1] ?? "").map((c) =>
     c.startsWith(":") && c.endsWith(":")
       ? "center"
@@ -557,13 +581,7 @@ function table(
         ? "right"
         : undefined,
   );
-  const rows: string[][] = [];
-  let i = start + 2;
-  while (i < lines.length && (lines[i] ?? "").includes("|")) {
-    if (isBlank(lines[i] ?? "")) break;
-    rows.push(cells(lines[i] ?? ""));
-    i += 1;
-  }
+  const rows = lines.slice(start + 2, i).map(cells);
   const node = (
     <div key={key} className="md-table">
       <table>

@@ -67,13 +67,19 @@ describe("Markdown", () => {
 
   it("renders a table", () => {
     const root = md(
-      "| Room | State |\n| --- | ---: |\n| hall | on |\n| a \\| b | off |",
+      "| Room | State |\n| --- | ---: |\n| hall | on |\n| a \\| b | off |\n| kitchen |",
     );
     const table = root.querySelector("table");
     expect(table?.querySelectorAll("th")).toHaveLength(2);
-    expect(table?.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(table?.querySelector("th:last-child")).toHaveStyle({
+      textAlign: "right",
+    });
+    expect(table?.querySelectorAll("tbody tr")).toHaveLength(3);
     expect(table?.querySelector("tbody td")).toHaveTextContent("hall");
     expect(table).toHaveTextContent("a | b");
+    const shortRow = table?.querySelector("tbody tr:last-child");
+    expect(shortRow?.children).toHaveLength(2);
+    expect(shortRow?.lastElementChild).toBeEmptyDOMElement();
   });
 
   it("never renders raw HTML", () => {
@@ -159,6 +165,45 @@ describe("cutText and cutMarkdown", () => {
 });
 
 describe("Markdown hardening", () => {
+  it("shows a 1,000-column table as readable source in under one second", () => {
+    const header = ["First", ...Array<string>(998).fill(""), "Last"].join("|");
+    const separator = Array<string>(1000).fill("-").join("|");
+    const body = Array<string>(250).fill("|x|");
+    const table = [header, separator, ...body, "|final row|"].join("\n");
+
+    const start = cpuMs();
+    const markup = renderToStaticMarkup(
+      <Markdown text={`**Before**\n\n${table}\n\n**After**`} />,
+    );
+    const elapsed = cpuMs() - start;
+
+    expect(markup.includes(`<pre class="md-plain">${table}</pre>`)).toBe(true);
+    expect(markup.includes("<table>")).toBe(false);
+    expect(markup).toContain("<strong>Before</strong>");
+    expect(markup).toContain("<strong>After</strong>");
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it("shares the cell budget with nested tables as a message grows", () => {
+    const columns = 64;
+    const rows = Array<string>(63).fill("|short|");
+    const quote = ["h|".repeat(columns), "-|".repeat(columns), ...rows]
+      .map((line) => `> ${line}`)
+      .join("\n");
+    const next = "| State |\n| --- |\n| ready |";
+    const { container, rerender } = render(<Markdown text={quote} />);
+    expect(container.querySelector("blockquote table")).not.toBeNull();
+    expect(container.querySelectorAll("th, td")).toHaveLength(4096);
+
+    rerender(<Markdown text={`${quote}\n\n${next}`} />);
+    expect(container.querySelectorAll("table")).toHaveLength(1);
+    expect(container.querySelector(".md-plain")?.textContent).toBe(next);
+
+    rerender(<Markdown text={next} />);
+    expect(container.querySelector("table td")).toHaveTextContent("ready");
+    expect(container.querySelector(".md-plain")).toBeNull();
+  });
+
   it.each([
     ["heading with trailing spaces", "# a" + " \t".repeat(2000) + "x"],
     ["heading spaces only", "#" + " \t".repeat(20_000)],
