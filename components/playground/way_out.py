@@ -3,8 +3,8 @@
 It runs only with a real key (``compose.yaml``, profile ``real``). It takes only the
 HTTP method CONNECT, only for the three hosts below, and only when the address of the
 host is on the internet. So also a wrong answer of a name server leads to no computer
-of the home. The connection is encrypted from the app to the provider: this program
-sees no key.
+of the home. The connection is encrypted from the recorder to the provider: this
+program sees no key.
 """
 
 from __future__ import annotations

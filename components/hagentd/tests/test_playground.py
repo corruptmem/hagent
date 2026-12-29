@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.util
 import json
 import os
 import re
@@ -41,37 +40,16 @@ from hagent_app.machine.images import CONTRACT, Image, metadata_tar
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import command, parse_line
 from hagent_app.machine.lifecycle import Machines
-from hagent_app.providers.config import ProvidersConfig
+from hagent_app.providers.config import PROVIDERS, ProvidersConfig
+from playground_programs import FOLDER, load
 
-FOLDER = Path(__file__).resolve().parents[2] / "playground"
-
-
-def _load(name: str) -> ModuleType:
-    """A program of the playground. The folder is no package, and its names
-    (``app``, ``model``) must not shadow others."""
-    spec = importlib.util.spec_from_file_location(
-        f"playground_{name}", FOLDER / f"{name}.py"
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    # A program imports others of its folder (``net``, ``door``).
-    sys.path.insert(0, str(FOLDER))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(FOLDER))
-    return module
-
-
-incus = _load("incus")
+incus = load("incus")
 # Never ``runner.py``: it ends processes and deletes folders of its machine.
-wire = _load("wire")
-model = _load("model")
-net = _load("net")
-door = _load("door")
-way_out = _load("way_out")
+wire = load("wire")
+model = load("model")
+net = load("net")
+door = load("door")
+way_out = load("way_out")
 
 
 # ------------------------------------------------------------ the machines
@@ -590,7 +568,7 @@ def test_the_scripted_model_takes_only_the_new_message_of_a_room() -> None:
 @pytest.fixture
 def start(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.syspath_prepend(str(FOLDER))
-    return _load("app")
+    return load("app")
 
 
 def test_the_scripted_mode_never_has_a_real_key(start: ModuleType) -> None:
@@ -611,7 +589,7 @@ def test_the_options_are_options_of_a_normal_install(
     monkeypatch.setenv("PLAYGROUND_INCUS_SOCKET", "/run/incus/unix.socket")
     for scripted in (True, False):
         options = start.options(
-            scripted=scripted, host="192.0.2.1", first_port=8410, last_port=8417
+            scripted=scripted, hosts=["192.0.2.1"], first_port=8410, last_port=8417
         )
         config = Config(
             ha_url="ws://unused.invalid/api/websocket",
@@ -620,8 +598,11 @@ def test_the_options_are_options_of_a_normal_install(
             options=options,
         )
         providers = config.section("providers", ProvidersConfig)
-        # With a real key, no call goes to the scripted model.
-        assert bool(providers.base_urls) == scripted
+        # Each call goes to the recorder. The recorder alone knows the mode.
+        for provider in PROVIDERS:
+            base = "http://recorder.playground.invalid:8000/"
+            assert providers.base_url(provider).startswith(f"{base}{provider}")
+        assert bool(providers.openai_api_key) == scripted
         config.section("ingress", IngressConfig)
         config.section("link", LinkConfig)
         config.section("machine", MachineConfig)
@@ -630,7 +611,7 @@ def test_the_options_are_options_of_a_normal_install(
 # ------------------------------------------------ no way to a real Home Assistant
 
 
-CLOSED = {"ha", "hagentd", "incus", "model"}
+CLOSED = {"ha", "hagentd", "incus", "model", "recorder"}
 
 
 def _compose() -> dict[str, Any]:
@@ -690,6 +671,7 @@ async def test_the_door_connects_only_to_its_fixed_places(
     assert set(places.values()) == {
         ("app.playground.invalid", 8099),
         ("ha.playground.invalid", 8123),
+        ("recorder.playground.invalid", 8001),
         *(("app.playground.invalid", port) for port in range(8410, 8418)),
     }
     real, asked = asyncio.open_connection, []
@@ -726,12 +708,12 @@ def test_each_name_is_one_that_no_network_has() -> None:
             continue
         for host in re.findall(r"(?:http|ws)://([a-z][\w.-]*)", file.read_text()):
             assert host.endswith(".playground.invalid"), file
-    for host in (net.HA_HOST, net.DOOR, door.APP, door.HA):
+    for host in (net.HA_HOST, net.DOOR, net.RECORDER, door.APP, door.HA, door.RECORDER):
         assert host.endswith(".playground.invalid")
 
 
 def test_this_home_assistant_does_not_look_at_a_network() -> None:
-    parts = set(re.findall(r"^(\w+):", _load("ha").TEXT, re.MULTILINE))
+    parts = set(re.findall(r"^(\w+):", load("ha").TEXT, re.MULTILINE))
     assert "demo" in parts
     assert not parts & {
         "default_config",

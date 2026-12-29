@@ -50,18 +50,14 @@ warn_unreachable = true
 files = [
     "src",
     "tests",
-    "../playground/conversation.py",
-    "../playground/hub.py",
-    "../playground/room.py",
-    "../playground/scenes",
-    "../playground/agent/hagent-cli",
-    "../playground/tests",
+    "../scenes",
+    "../scenes/agent/hagent-cli",
 ]
-mypy_path = ["src", "tests", "../playground", "../playground/scenes"]
+mypy_path = ["src", "tests", "../scenes", "../scenes/tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
-pythonpath = ["src", "tests", "../playground", "../playground/scenes"]
+pythonpath = ["src", "tests", "../scenes", "../scenes/tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

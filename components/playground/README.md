@@ -37,6 +37,7 @@ address of the UI. You do not need to set up anything in HA.
    asks for it.
 3. Approve the request. The agent then switches the light. You can see it in HA, on
    the second address that the command printed.
+4. Open the third address. It shows each call that the agent made to the model.
 
 Press Ctrl-C to stop. This deletes the containers and their data. The built images
 stay, so the next start takes less than a minute.
@@ -48,8 +49,8 @@ computer, make a tunnel with SSH, and keep the same port numbers:
 ssh -L 8400:127.0.0.1:8400 -L 8401:127.0.0.1:8401 <the computer>
 ```
 
-Then open `http://127.0.0.1:8400` in the browser. For the own pages of the agents, add
-`-L` for the ports 8410 to 8417.
+Then open `http://127.0.0.1:8400` in the browser. For the model calls, add `-L` for the
+port 8402. For the own pages of the agents, add `-L` for the ports 8410 to 8417.
 
 ## Models
 
@@ -64,14 +65,62 @@ wake:
 
 For a real model, set one or more keys before the start:
 `HAGENT_OPENAI_API_KEY`, `HAGENT_ANTHROPIC_API_KEY` or `HAGENT_OPENROUTER_API_KEY`.
-Real models cost money. The budgets of hagent apply. Only the app gets the keys: no
-machine has them. The app then reaches the three providers and nothing else on the
-internet. `mise run playground --scripted` uses the scripted model also when
-a key is set, and then no container gets the key.
+Real models cost money. The budgets of hagent apply. The app gets the keys, and the
+recorder sees them in the calls (see "Model calls"). No machine has them. The recorder
+then reaches the three providers and nothing else on the internet.
+`mise run playground --scripted` uses the scripted model also when a key is set, and then
+no container gets the key.
 
 The scripted model runs commands from a chat, so it never works with a real key. It
 refuses each call that has one. With the scripted model, do not save a real key on the
 page **Settings**: the app sends it to the scripted model, which refuses the call.
+
+## Model calls
+
+`http://127.0.0.1:8402` shows the exact calls between the app and the model, for the
+scripted model and for a real one. The **recorder** is a small program between the two.
+It sends each call on and keeps a copy.
+
+The page shows the calls of each agent apart: the instructions, the tools, each part that
+the agent sent, and each part that came back. Below each line "Call" is the answer to all
+that is above it. Open the line for the settings of the call, and for its whole request
+and response.
+
+A call that continues the history adds to the chat. A call that changes the history
+starts a **fork**: a new chat with a link to the one before the change. A compaction does
+this, and also a stopped turn, new instructions and changed tools. A mark at the left
+shows each part that replaces an older one. The quick check of a room has nothing in
+common with the chat, so it has a chat of its own with no link.
+
+- **The name of the agent.** A model call names no agent. The recorder reads the ID of
+  the inbox item at the start of the prompt, and it asks the app which agent has this
+  item. A program that an agent wrote can call a model with another prompt. Such a call
+  is below "No known agent". Such a program can also write a wrong ID, so the name is no
+  proof.
+- **Calls at the same time.** Each one gets its own chat, with a link. The answer of one
+  is no part of the history of the other.
+- **The limit.** The record is in memory. It holds the newest 100 MiB of all calls. The
+  page tells how many calls are gone. A chat keeps the answers of its gone calls, because
+  the later calls have them in their history. As many bytes again can wait for the
+  record. Above that, a call goes on with no complete copy, and the page counts a fault.
+  A restart of the app keeps the record. A stop of the playground deletes it.
+- **The keys.** The record keeps no header, so it keeps no key. A provider can also write
+  the key into an answer or an error. The recorder knows the exact key. It looks for the
+  key, or a piece of it with 12 or more characters, in each decoded text of the answer.
+  It also joins the texts of the same field over the events of a stream, and it looks
+  there. When it finds a piece, the record keeps nothing of this answer. The page shows
+  only "withheld: the provider sent the key back". The recorder also withholds an answer
+  that it cannot decode, and a request that has the key.
+  - While a stream arrives, the page shows only the lines that the recorder checked. An
+    answer that is no stream shows at its end.
+  - The app gets each answer as the provider sent it.
+  - **A limit:** a provider can send the key in single characters that no field joins, for
+    example each one in a field with another name. The recorder does not find such a key.
+    It also does not find a key in another form, for example base64.
+- **A fault of the record** does not change a call. The page tells how many faults there
+  were. When the recorder cannot reach the provider, the app gets the status 502.
+- **What differs from the call of the app:** the recorder asks the provider for an
+  answer with no compression.
 
 ## Work on the code
 
@@ -82,6 +131,7 @@ page **Settings**: the app sends it to the scripted model, which refuses the cal
 | The app (`components/hagentd/src/`) | `mise run playground:restart` |
 | hagent-cli, or the packages of a part | Stop the playground and start it again. |
 | The integration | Stop the playground and start it again. |
+| The page of the model calls (`page/`) | Load the page again. |
 
 The agent can change its own program. A file of yours replaces the file of the agent
 only when you change it.
@@ -107,6 +157,7 @@ part of `mise run check`.
 | `HAGENT_AGENT_DIR` | `components/default-template` | The source of the agent. It has the folders `agentd/` and `image/`. |
 | `HAGENT_PLAYGROUND_PORT` | 8400 | The port of the UI. |
 | `HAGENT_PLAYGROUND_HA_PORT` | 8401 | The port of HA. |
+| `HAGENT_PLAYGROUND_CALLS_PORT` | 8402 | The port of the page with the model calls. |
 | `HAGENT_PLAYGROUND_PAGE_PORT` | 8410 | The first of eight ports for the own pages of the agents. |
 | `HAGENT_PLAYGROUND_PROJECT` | `hagent-playground` | The name before each container. With another name and other ports, two playgrounds run at the same time. |
 | `HAGENT_PLAYGROUND_SUDO` | empty | `1` calls Docker with sudo. |
@@ -143,10 +194,12 @@ part of `mise run check`.
 
 ```text
 your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
-                      │            ├── model (only with no key)
-                      │            ├── way-out ── the model providers (only with a key)
+                      │            ├── recorder ─┬─ model (only with no key)
+                      │            │             └─ way-out ── the model providers
+                      │            │                           (only with a key)
                       │            └── incus (the stand-in) ── runner.py ┐
-                      └─ ha        two folders of each slot ──── machine-1 … machine-4
+                      ├─ ha        two folders of each slot ──── machine-1 … machine-4
+                      └─ recorder (the page with the model calls)
 ```
 
 - `play.py` builds, starts and deletes the containers of `compose.yaml`.
@@ -160,6 +213,10 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
   `agentd/src/`. No machine sees another file of your folder, for example a `.env`.
 - `runner.py` is the first program of a machine. It starts the agent and connects it
   to the sockets of the app. `wire.py` is its connection to the stand-in.
+- `recorder.py` sends each model call on. `call_record.py` keeps the copies in memory.
+  `conversation.py` makes the chats and the forks from them. The
+  folder `page/` has the page. `withhold.py` looks for the key in each answer. It is in
+  `components/default-template/scenes/`, because the scenes use the same rule.
 - `model.py` is the scripted model.
 - `door.py` takes your connections. `way_out.py` leads to the model providers.
 
@@ -195,12 +252,21 @@ Two containers have a second network:
   port to one fixed container, no request can name another one, and no code of an agent
   runs there.
 - `way-out`, only when you set a real key. It leads to `api.openai.com`,
-  `api.anthropic.com` and `openrouter.ai`, and only to addresses on the internet.
+  `api.anthropic.com` and `openrouter.ai`, and only to addresses on the internet. The
+  recorder encrypts its connections, so this container sees no key.
 
 More rules:
 
 - Each port listens on 127.0.0.1 only. Other computers cannot connect.
-- The UI and HA ask for no password, so each user of this computer can use them.
+- The UI, HA and the page of the model calls ask for no password, so each user of this
+  computer can use them.
+- **The recorder sees the key of the provider.** The app sends it with each call, not
+  encrypted, in the internal network. No code of an agent runs in this network. The
+  recorder sends each call to the one fixed address of its provider. No request can name
+  another one, and the recorder follows no redirect. It can use the API of the app,
+  because it asks for the names of the agents.
+- The page of the model calls shows each text of a model or an agent as text. The browser
+  runs only the script of the page. Another web site cannot read the page.
 - A machine mounts only the folders of its own slot, and it cannot write to them. The
   app follows links in its machine folder, but only the stand-in can make a link
   there: no machine mounts that folder.

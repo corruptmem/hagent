@@ -1,22 +1,31 @@
-"""The chat of the playground, made only from the recorded model calls.
+"""The chat of one agent, made only from the recorded model calls.
 
 A model call has no memory: each request holds the whole history. So the calls
 alone give the chat. A request that continues the known history appends to it. A
 request that does not (a compaction, a stopped turn, new instructions) starts a
-fork: a new chat with a link to the one before it.
+fork: a new chat with a link to the one before it. A request with nothing in common
+with the earlier ones, for example the quick check of a room, has no link.
+
+Calls can run at the same time. Then each one has its own fork, because the answer of
+one is no part of the history of the other.
 
 ``Conversation`` takes each call when it starts and when it ends. It knows the
 three APIs of the agent: OpenAI responses, chat completions and Anthropic
-messages.
+messages. An answer in another form shows as it is.
+
+It has only the standard library and ``withhold.py`` of the scenes.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from withhold import events_of
 
 type Json = dict[str, Any]
 
@@ -39,15 +48,17 @@ def items_of(request: Mapping[str, Any]) -> list[Json]:
     found = request.get("input", request.get("messages")) or []
     if isinstance(found, str):
         return [{"role": "user", "content": found}]
-    if "messages" in request and is_anthropic(request):
-        return [part for message in found for part in blocks_of(message)]
-    return list(found)
+    # An agent can send any form. Each part here is an object, so the page can show it.
+    found = found if isinstance(found, list) else [found]
+    items = [i if isinstance(i, dict) else {"content": i} for i in found]
+    if "messages" in request and is_anthropic(items, request):
+        return [part for message in items for part in blocks_of(message)]
+    return items
 
 
-def is_anthropic(request: Mapping[str, Any]) -> bool:
+def is_anthropic(messages: Iterable[Json], request: Mapping[str, Any]) -> bool:
     return "max_tokens" in request and not any(
-        m.get("role") in {"system", "developer", "tool"}
-        for m in request.get("messages", ())
+        m.get("role") in {"system", "developer", "tool"} for m in messages
     )
 
 
@@ -57,7 +68,18 @@ def blocks_of(message: Mapping[str, Any]) -> list[Json]:
     content = message.get("content") or []
     if isinstance(content, str):
         content = [{"type": "text", "text": content}]
+    elif not isinstance(content, list):
+        content = [content]
     return [{"role": message.get("role"), "content": [block]} for block in content]
+
+
+def texts_of(item: Mapping[str, Any]) -> Iterator[str]:
+    """The texts of one part of the history. Parts with another form have none."""
+    content = item.get("content")
+    for part in content if isinstance(content, list) else [content]:
+        text = part.get("text") if isinstance(part, dict) else part
+        if isinstance(text, str):
+            yield text
 
 
 def head_of(request: Mapping[str, Any]) -> Json:
@@ -100,8 +122,10 @@ def same_form(value: Any) -> Any:
 
 
 def key_of(value: Any) -> str:
-    """Two parts with the same key are the same for the model."""
-    return json.dumps(same_form(value), sort_keys=True)
+    """Two parts with the same key are the same for the model. The key is short: each
+    chat keeps the ones of its whole history."""
+    text = json.dumps(same_form(value), sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 # ------------------------------------------------------------------- one answer
@@ -119,16 +143,17 @@ class Answer:
     error: Any = None
 
 
-def read_answer(text: str) -> Answer:
+def read_answer(text: str, status: int = 200) -> Answer:
     """The answer in ``text``: a stream of events, also with its end missing, or
-    one JSON value."""
-    events = []
-    for line in text.splitlines():
-        if line.startswith("data: {"):
-            try:
-                events.append(json.loads(line[6:]))
-            except ValueError:
-                continue  # The last line can be half here.
+    one JSON value. With the status of a failure it is only an error."""
+    if not 200 <= status < 300:  # noqa: PLR2004 - the statuses of a success
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = text or f"status {status}"
+        inner = value.get("error") if isinstance(value, dict) else None
+        return Answer(error=inner or value)
+    events = events_of(text)
     if not events:
         try:
             whole = json.loads(text)
@@ -143,6 +168,12 @@ def read_answer(text: str) -> Answer:
     return _completions(events)
 
 
+def _usage(value: Mapping[str, Any]) -> Json:
+    """A provider can send any value."""
+    found = value.get("usage")
+    return found if isinstance(found, dict) else {}
+
+
 def _whole(value: Json) -> Answer:
     if value.get("error"):
         return Answer(response=value, error=value["error"])
@@ -150,9 +181,11 @@ def _whole(value: Json) -> Answer:
         items = value["output"]
     elif "choices" in value:
         items = [c["message"] for c in value["choices"]]
-    else:
+    elif "content" in value:
         items = blocks_of(value)
-    return Answer(items, value, value.get("usage") or {}, complete=True)
+    else:
+        items = [{k: v for k, v in value.items() if k != "usage"}]
+    return Answer(items, value, _usage(value), complete=True)
 
 
 def _responses(events: Iterable[Json]) -> Answer:
@@ -166,7 +199,7 @@ def _responses(events: Iterable[Json]) -> Answer:
                 return Answer(
                     response.get("output") or [],
                     response,
-                    response.get("usage") or {},
+                    _usage(response),
                     complete=kind != "response.failed",
                     error=response.get("error"),
                 )
@@ -193,20 +226,25 @@ def _grow(items: dict[int, Json], index: int, name: str, kind: str, text: str) -
 
 
 def _completions(events: Iterable[Json]) -> Answer:
-    message: Json = {"role": "assistant"}
+    # A request can ask for more than one answer. ``index`` names the answer.
+    messages: dict[int, Json] = {}
+    ends: dict[int, Any] = {}
     found = Answer(response={})
-    end = None
     for event in events:
         found.error = event.get("error") or found.error
-        found.usage |= event.get("usage") or {}
+        found.usage |= _usage(event)
         found.response |= {k: v for k, v in event.items() if k != "choices"}
         for choice in event.get("choices") or ():
+            index = choice.get("index", 0)
+            message = messages.setdefault(index, {"role": "assistant"})
             _merge(message, choice.get("delta") or {})
-            end = choice.get("finish_reason") or end
-    if len(message) > 1:
-        found.items = [message]
-    found.response["choices"] = [{"message": message, "finish_reason": end}]
-    found.complete = end is not None and not found.error
+            ends[index] = choice.get("finish_reason") or ends.get(index)
+    found.items = [messages[i] for i in sorted(messages) if len(messages[i]) > 1]
+    found.response["choices"] = [
+        {"index": i, "message": messages[i], "finish_reason": ends[i]}
+        for i in sorted(messages)
+    ]
+    found.complete = bool(ends) and None not in ends.values() and not found.error
     return found
 
 
@@ -250,7 +288,7 @@ def _anthropic(events: Iterable[Json]) -> Answer:
         match event.get("type"):
             case "message_start":
                 found.response = dict(event["message"])
-                found.usage |= event["message"].get("usage") or {}
+                found.usage |= _usage(event["message"])
             case "content_block_start":
                 blocks[index] = dict(event["content_block"])
             case "content_block_delta":
@@ -263,7 +301,7 @@ def _anthropic(events: Iterable[Json]) -> Answer:
                         block[name] = block.get(name, "") + delta[name]
             case "message_delta":
                 found.response |= event.get("delta") or {}
-                found.usage |= event.get("usage") or {}
+                found.usage |= _usage(event)
             case "message_stop":
                 found.complete = True
             case "error":
@@ -284,12 +322,13 @@ def _parsed(text: str) -> Any:
 # --------------------------------------------------------------------- the chat
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class Fork:
     """One history, from its first part to its last answer.
 
     ``rows`` is what the page shows. A row is a part that the agent sent
-    (``item``) or a ``call`` with its answer in ``output``."""
+    (``item``) or a ``call`` with its answer in ``output``. ``calls`` has the rows of
+    the calls that the record still holds."""
 
     number: int
     parent: int | None
@@ -298,36 +337,43 @@ class Fork:
     head: Json
     rows: list[Json] = field(default_factory=list)
     known: list[str] = field(default_factory=list)
+    calls: dict[int, Json] = field(default_factory=dict)
 
 
 class Conversation:
     def __init__(self) -> None:
-        self.forks: list[Fork] = []
+        self.forks: dict[int, Fork] = {}
         self.current: Fork | None = None  # The fork of the newest call.
+        self._count = 0
         self._made: set[str] = set()  # The parts that a model wrote.
-        self._detailed: dict[str, Json] = {}  # Such a part -> the row of its call.
-        self._open: dict[int, tuple[Fork, Json, int]] = {}
+        # Such a part -> its fork and the row of its call.
+        self._detailed: dict[str, tuple[Fork, Json]] = {}
+        self._open: dict[int, tuple[Fork, Json]] = {}
 
     def start(self, number: int, request: Mapping[str, Any]) -> None:
         """A call starts: its request appends to a fork, or starts one."""
         items, head = items_of(request), head_of(request)
         keys = [key_of(i) for i in items]
-        fork = next(
-            (f for f in reversed(self.forks) if self._continues(f, head, keys)), None
-        )
+        busy = {fork.number for fork, _ in self._open.values()}
+        fits = [
+            f for f in reversed(self.forks.values()) if self._continues(f, head, keys)
+        ]
+        fork = next((f for f in fits if f.number not in busy), None)
         if fork is None:
-            fork = self._fork(number, head, keys)
+            fork = self._fork(number, head, keys, fits[0] if fits else None)
         for item, key in zip(
             items[len(fork.known) :], keys[len(fork.known) :], strict=True
         ):
             fork.rows.append(self._row(item, key))
         for item, key in zip(items, keys, strict=True):
             if key in self._detailed and DETAILS not in item:
-                self._detailed[key]["dropped"] = [DETAILS]
+                row = self._detailed[key][1]
+                if not row.get("gone"):
+                    row["dropped"] = [DETAILS]
         fork.known = keys
         if fork.parent is not None and fork.first_call == number:
             self._mark(fork, self.forks[fork.parent])
-        row: Json = {
+        row = {
             "type": "call",
             "number": number,
             "settings": settings_of(request),
@@ -335,12 +381,15 @@ class Conversation:
             "complete": False,
         }
         fork.rows.append(row)
-        self._open[number] = (fork, row, len(keys))
+        fork.calls[number] = row
+        self._open[number] = (fork, row)
         self.current = fork
 
     def end(self, number: int, answer: Answer) -> None:
         """A call ended. Only a complete answer becomes a part of the history."""
-        fork, row, length = self._open.pop(number)
+        if number not in self._open:
+            return  # ``drop`` took it.
+        fork, row = self._open.pop(number)
         row |= {"output": answer.items, "complete": answer.complete}
         row["error"] = answer.error
         if not answer.complete:
@@ -348,24 +397,49 @@ class Conversation:
         keys = [key_of(i) for i in answer.items]
         self._made.update(keys)
         self._detailed |= {
-            key: row
+            key: (fork, row)
             for item, key in zip(answer.items, keys, strict=True)
             if item.get(DETAILS)
         }
-        if len(fork.known) == length:
-            fork.known = fork.known + keys
+        fork.known = fork.known + keys
+
+    def drop(self, number: int) -> Fork | None:
+        """The record of a call is gone. The later calls of its fork need the answer: it
+        is a part of their history. All the rest goes, and a fork goes with its last
+        call. So the memory has only what the held calls have too. The result is the
+        fork that had the call."""
+        self._open.pop(number, None)
+        fork = next((f for f in self.forks.values() if number in f.calls), None)
+        if fork is None:
+            return None
+        row = fork.calls.pop(number)
+        if fork.calls:
+            if row["complete"] and row["output"]:
+                for name in row.keys() - {"type", "number", "output", "complete"}:
+                    del row[name]
+                row["gone"] = True
+            else:
+                fork.rows = [r for r in fork.rows if r is not row]
+            return fork
+        del self.forks[fork.number]
+        self._detailed = {k: v for k, v in self._detailed.items() if v[0] is not fork}
+        self._made &= {key for f in self.forks.values() for key in f.known}
+        if self.current is fork:
+            self.current = next(reversed(self.forks.values()), None)
+        return fork
 
     @staticmethod
     def _continues(fork: Fork, head: Json, keys: Sequence[str]) -> bool:
         return fork.head == head and keys[: len(fork.known)] == fork.known
 
-    def _fork(self, number: int, head: Json, keys: Sequence[str]) -> Fork:
-        parent: Fork | None = None
-        why: list[str] = []
-        if self.forks:
-            # The one with the longest common start. With no difference, the
-            # newest one.
-            parent = max(self.forks, key=lambda f: (_shared(f.known, keys), f.number))
+    def _fork(
+        self, number: int, head: Json, keys: Sequence[str], busy: Fork | None
+    ) -> Fork:
+        """A new fork. ``busy`` is the one that it would continue, but another call of
+        this fork still runs."""
+        parent = busy or self._parent(head, keys)
+        why = ["another call ran at the same time"] if busy else []
+        if parent is not None and not busy:
             why = [
                 f"the {name} changed"
                 for name in ("instructions", "tools")
@@ -375,14 +449,25 @@ class Conversation:
                 parts = "part is" if gone == 1 else "parts are"
                 why.append(f"{gone} earlier {parts} gone or changed")
         fork = Fork(
-            len(self.forks),
-            None if parent is None else parent.number,
-            why,
-            number,
-            head,
+            self._count, None if parent is None else parent.number, why, number, head
         )
-        self.forks.append(fork)
+        self._count += 1
+        self.forks[fork.number] = fork
         return fork
+
+    def _parent(self, head: Json, keys: Sequence[str]) -> Fork | None:
+        """The fork with the longest common start, then the one with the most common
+        parts, then one with the same instructions and tools, then the newest one."""
+        wanted = Counter(keys)
+
+        def common(fork: Fork) -> tuple[int, int, bool]:
+            same = (Counter(fork.known) & wanted).total()
+            return _shared(fork.known, keys), same, fork.head == head
+
+        best = max(
+            self.forks.values(), key=lambda f: (common(f), f.number), default=None
+        )
+        return best if best is not None and any(common(best)) else None
 
     def _row(self, item: Json, key: str) -> Json:
         """A part that the agent sent. A part in the name of the model that no
@@ -418,19 +503,15 @@ def _shared(a: Sequence[str], b: Sequence[str]) -> int:
     return count
 
 
-def history_at(fork: Fork, number: int) -> list[Json]:
+def history_at(rows: Iterable[Json], number: int) -> list[Json]:
     """The history of call ``number`` as the page shows it: each part above the
     call, with the complete answers of the calls before it."""
     found: list[Json] = []
-    for row in fork.rows:
+    for row in rows:
         if row["type"] == "call" and row["number"] == number:
             return found
-        found += _parts(row)
+        if row["type"] == "item":
+            found.append(row["item"])
+        elif row["complete"]:
+            found += row["output"]
     raise KeyError(number)
-
-
-def _parts(row: Json) -> list[Json]:
-    """What a row adds to the history."""
-    if row["type"] == "item":
-        return [row["item"]]
-    return list(row["output"]) if row["complete"] else []

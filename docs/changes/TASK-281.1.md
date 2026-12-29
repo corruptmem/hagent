@@ -1,1 +1,1 @@
-- The default agent, its playground and its image build now live in `components/default-template`. Run `mise run check-agent` to check the agent. Images keep their own releases.
+- The default agent and its image build now live in `components/default-template`. Run `mise run check-agent` to check the agent. Images keep their own releases.

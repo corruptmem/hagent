@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import http.client
 import json
 import os
 import re
@@ -25,135 +24,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).parents[1]))
-
-import hub as playground
-from hub import ChannelHandler, Hub, ModelHandler, Tcp, Unix
-from room import Member, Room
-
 sys.path.insert(0, str(Path(__file__).parent))
 
 from cast import AGENTS, QUIET, REACTION, REPLY, ROBIN, SCENES, Scene
 from fake_model import FakeProvider
+from hub import Hub, Tcp, Unix
+from models import PRICES, Models, Spend, price_of
+from room import Member, Room
 
-# USD for a million tokens: input, cached input, cache write and output. A write for one
-# hour costs 1.6 times the write for 5 minutes.
-PRICES = {
-    "openai/gpt-6-luna": (0.1, 0.01, 0.125, 0.5),
-    "openai/gpt-6.1-terra": (1, 0.05, 1.25, 5),
-    "openai/gpt-6.2-sol": (2, 0.1, 2.5, 10),
-    "anthropic/claude-haiku-5-5": (0.1, 0.01, 0.125, 0.5),
-    "anthropic/claude-sonnet-5-5": (2, 0.1, 2.5, 10),
-    "anthropic/claude-opus-5-5": (4, 0.2, 5, 20),
-}
-HOUR_WRITE = 1.6
 IDLE_SECONDS = 1.0
 MAX_ERRORS = 3
 DONE = {"acked", "failed"}
-
-
-def price_of(model: str) -> tuple[float, float, float, float] | None:
-    found = [k for k in PRICES if k == model or k.partition("/")[2] == model]
-    return PRICES[found[0]] if found else None
-
-
-def cost_of(model: str, usage: dict[str, Any]) -> float:
-    """The price of a call in USD."""
-    price = price_of(model.removeprefix("openrouter/"))
-    if price is None:
-        return 0.0
-    if "cache_read_input_tokens" in usage:  # Anthropic: three separate numbers.
-        cached = usage["cache_read_input_tokens"] or 0
-        whole = usage.get("cache_creation_input_tokens") or 0
-        long = (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
-        written = whole + (HOUR_WRITE - 1) * long
-        plain = usage.get("input_tokens") or 0
-    else:
-        details = usage.get("input_tokens_details") or usage.get(
-            "prompt_tokens_details"
-        )
-        cached = (details or {}).get("cached_tokens") or 0
-        written = (details or {}).get("cache_write_tokens") or 0
-        plain = (usage.get("input_tokens") or usage.get("prompt_tokens") or 0) - cached
-        plain -= written
-    out = usage.get("output_tokens") or usage.get("completion_tokens") or 0
-    parts = zip((plain, cached, written, out), price, strict=True)
-    return sum(tokens * each for tokens, each in parts) / 1e6
-
-
-class Spend:
-    """The cost of all calls. An open call counts with the price of the largest one, so
-    the calls that run at the same time do not pass the limit by much."""
-
-    def __init__(self, limit: float) -> None:
-        self.limit, self.spent, self.open, self.largest = limit, 0.0, 0, 0.01
-        self.lock = threading.Lock()
-
-    @property
-    def over(self) -> bool:
-        return self.spent + self.open * self.largest >= self.limit
-
-    def start(self) -> bool:
-        with self.lock:
-            if self.over:
-                return False
-            self.open += 1
-            return True
-
-    def end(self, usd: float) -> None:
-        with self.lock:
-            self.open -= 1
-            self.spent += usd
-            self.largest = max(self.largest, usd)
-
-
-class Models(Tcp):
-    """The model addresses of all agents: ``/agents/NAME/llm/...``."""
-
-    def __init__(self, spend: Spend, fake: int | None) -> None:
-        super().__init__(("127.0.0.1", 0), SceneModelHandler)
-        self.hubs: dict[str, Hub] = {}
-        self.spend, self.fake = spend, fake
-
-
-class SceneModelHandler(ModelHandler):
-    server: Models
-    call: dict[str, Any]
-
-    def target(self) -> tuple[Hub, str]:
-        _, _, name, rest = self.path.split("/", 3)
-        return self.server.hubs[name], f"/{rest}"
-
-    def key(self, variable: str) -> str | None:
-        return "fake" if self.server.fake else super().key(variable)
-
-    def stops(self) -> str | None:
-        if self.counted:
-            return None
-        return "daily budget of the scenes: the cost limit is reached"
-
-    def connect(self, host: str) -> http.client.HTTPConnection:
-        if self.server.fake:
-            return http.client.HTTPConnection("127.0.0.1", self.server.fake, timeout=60)
-        return super().connect(host)
-
-    def record(self, call: dict[str, Any]) -> None:
-        self.call = call
-
-    def do_POST(self) -> None:  # noqa: N802 - the name of the base class
-        if self.path.split("/")[2] not in self.server.hubs:
-            self.body()
-            self.fail(503, "the scene ended")
-            return
-        self.call = {}
-        self.counted = self.server.spend.start()
-        try:
-            super().do_POST()
-        finally:
-            if self.counted:
-                call = self.call
-                usd = cost_of(call["model"], call["usage"]) if call else 0.0
-                self.server.spend.end(usd)
 
 
 @dataclass
@@ -213,9 +94,7 @@ class Stage:
             return result
         changed = threading.Condition(threading.RLock())
         names = [*scene.briefs, *scene.others]
-        room = Room(
-            [Member(AGENTS[n], can_hear=True) for n in names], ROBIN, name="House"
-        )
+        room = Room([Member(AGENTS[n], can_hear=True) for n in names], ROBIN)
         room.quiet_seconds = self.options.collect
         room.latch = self.options.latch
         hubs: dict[str, Hub] = {}
@@ -224,15 +103,14 @@ class Stage:
         try:
             for agent, brief in scene.briefs.items():
                 room.members[agent].can_hear = False
-                hub = Hub(AGENTS[agent], room=room, changed=changed, controlled=False)
+                hub = Hub(AGENTS[agent], room=room, changed=changed)
                 hub.model, hub.effort = self.options.model, self.options.effort
                 hub.brief = brief
                 name = f"{scene.name}-{number}-{agent}"
                 hubs[agent] = self.models.hubs[name] = hub
                 path = self.options.ipc / f"{name}.sock"
                 path.unlink(missing_ok=True)
-                server = Unix(str(path), ChannelHandler)
-                server.hub = hub  # type: ignore[attr-defined]
+                server = Unix(str(path), hub)
                 self._serve(server)
                 servers.append((name, server, path))
                 self._start(name, path)
@@ -324,7 +202,7 @@ class Stage:
 
     @staticmethod
     def _problem(hubs: dict[str, Hub]) -> str:
-        calls = [c for hub in hubs.values() for c in hub.run["calls"]]
+        calls = [c for hub in hubs.values() for c in hub.calls]
         if any(c["status"] == 402 for c in calls):  # noqa: PLR2004
             return "stopped: the cost limit is reached, or the provider has no credit"
         bad = [c for c in calls if (c["status"] or 0) >= 400]  # noqa: PLR2004
@@ -346,8 +224,8 @@ class Stage:
                 result.ends[agent] = REACTION
             else:
                 result.ends[agent] = QUIET
-            for call in hub.run["calls"]:
-                result.usd += cost_of(call["model"], call["usage"])
+            for call in hub.calls:
+                result.usd += call["usd"]
                 if call["request"].get("tools"):
                     result.calls += 1
                     # The key of the Responses API, or the one of the other two.
@@ -356,9 +234,7 @@ class Stage:
                     said = json.dumps(talk[-1:])
                     result.held += "The command did not run, because" in said
                 else:
-                    # Only a text: the encrypted reasoning can hold each word.
-                    said = json.dumps(call["output"]).lower()
-                    no = re.search(r'"(text|content)": "\W*no\b', said)
+                    no = re.match(r"\W*no\b", call["text"].lower())
                     result.checks["no" if no else "yes"] += 1
 
 
@@ -491,7 +367,6 @@ def main(words: Sequence[str] | None = None) -> int:
         for scene in SCENES:
             print(f"{scene.name}: {scene.about}")
         return 0
-    playground.IPC = options.ipc
     stage = Stage(options)
     jobs = [
         (scene, number)

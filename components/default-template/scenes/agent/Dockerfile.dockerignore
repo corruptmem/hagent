@@ -2,6 +2,6 @@
 !agentd/pyproject.toml
 !agentd/uv.lock
 !agentd/src
-!playground/agent
+!scenes/agent/hagent-cli
 **/__pycache__
 !image/rootfs/etc/tmux.conf
