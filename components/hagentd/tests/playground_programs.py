@@ -8,6 +8,8 @@ from pathlib import Path
 from types import ModuleType
 
 FOLDER = Path(__file__).resolve().parents[2] / "playground"
+# ``withhold.py`` is here. compose.yaml puts it next to the programs.
+SCENES = FOLDER.parent / "default-template/scenes"
 
 
 def load(name: str) -> ModuleType:
@@ -21,9 +23,9 @@ def load(name: str) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     # A program imports others of its folder (``net``, ``door``).
-    sys.path.insert(0, str(FOLDER))
+    sys.path[:0] = [str(FOLDER), str(SCENES)]
     try:
         spec.loader.exec_module(module)
     finally:
-        sys.path.remove(str(FOLDER))
+        del sys.path[:2]
     return module

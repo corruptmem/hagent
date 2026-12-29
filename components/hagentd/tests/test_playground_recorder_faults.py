@@ -6,8 +6,11 @@ calls at the same time, broken values, and the limit of the memory."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import re
 import threading
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -31,8 +34,10 @@ from test_playground_recorder import (
     answer_of,
     calls_of,
     prompt,
+    recorder,
     running,
 )
+from yarl import URL
 
 type Json = dict[str, Any]
 
@@ -45,37 +50,64 @@ def escaped(text: str) -> str:
 
 
 async def pages(world: World) -> list[str]:
-    """All that a person can see, with the strings of JSON decoded."""
+    """All that a person can see, and all that the record has."""
     state = await world.state(live=True)
-    found = [json.dumps(state, ensure_ascii=False)]
+    found = [json.dumps(state, ensure_ascii=False), repr(world.record._books)]
     for agent in state["agents"]:
         for number in range(agent["calls"]):
             status, whole = await world.get(f"/api/calls/{agent['id']}/{number}")
             if status == 200:
-                found += [whole, *json.loads(whole).values()]
-                for text in json.loads(whole).values():
-                    try:  # ``page.js`` shows JSON decoded.
-                        found.append(json.dumps(json.loads(text), ensure_ascii=False))
-                    except ValueError:
-                        continue
+                found += json.loads(whole).values()
     return found
 
 
-def split_answers() -> dict[str, tuple[OpenAI, str]]:
-    """Answers with the key in two parts, for the three APIs."""
+def clean(texts: list[str]) -> None:
+    """No text has a half of the key, also not behind escapes."""
+    for text in texts:
+        plain = text
+        for _ in range(4):
+            plain = re.sub(
+                r"\\+u00([2-7][0-9a-f])", lambda m: chr(int(m[1], 16)), plain
+            )
+        for half in (KEY[:HALF], KEY[HALF:], KEY[5:17]):
+            assert half not in text
+            assert half not in plain
+
+
+def chunk(delta: Json, end: str | None = None, index: int = 0) -> Json:
+    return {"choices": [{"index": index, "delta": delta, "finish_reason": end}]}
+
+
+def echoes() -> dict[str, tuple[OpenAI, str]]:
+    """Answers with the key, for the three APIs."""
     one, two = KEY[:HALF], KEY[HALF:]
     done = {"type": "response.completed", "response": {"output": []}}
     text = {"type": "response.output_text.delta", "output_index": 0}
     tool = {"type": "response.custom_tool_call_input.delta", "output_index": 0}
     arguments = {"type": "input_json_delta"}
+    deep = json.dumps(f'{{"a": "{escaped(KEY)}"}}')
 
-    def choice(delta: Json, end: str | None = None, index: int = 0) -> Json:
-        return {"choices": [{"index": index, "delta": delta, "finish_reason": end}]}
+    def called(part: str, **more: str) -> Json:
+        return {"tool_calls": [{"index": 0, "function": {"arguments": part}} | more]}
 
     def block(delta: Json) -> Json:
         return {"type": "content_block_delta", "index": 0, "delta": delta}
 
     return {
+        "one text": (OpenAI(), json.dumps({"output": [], "x": f"a {KEY} b"})),
+        "a piece": (OpenAI(), json.dumps({"output": [], "x": KEY[9:21]})),
+        "a name of a field": (OpenAI(), json.dumps({"output": [], KEY: 1})),
+        "escapes": (OpenAI(), f'{{"output": [], "x": "{escaped(KEY)}"}}'),
+        "escapes in a string of JSON": (OpenAI(), f'{{"output": [], "x": {deep}}}'),
+        "an escaped backslash": (
+            OpenAI(),
+            f'{{"output": [], "x": "\\u005cu0073{KEY[1:12]}"}}',
+        ),
+        "the parts of a list": (
+            Anthropic(),
+            json.dumps({"content": [{"text": one[:11]}, {"text": KEY[11:22]}]}),
+        ),
+        "a comment of a stream": (OpenAI(), f": {KEY}\n\n" + stream(done)),
         "responses": (
             OpenAI(),
             stream(text | {"delta": one}, text | {"delta": two}, done),
@@ -84,133 +116,154 @@ def split_answers() -> dict[str, tuple[OpenAI, str]]:
             OpenAI(),
             stream(tool | {"delta": one}, tool | {"delta": two}, done),
         ),
+        "one character in each event": (
+            OpenAI(),
+            stream(*[text | {"delta": c} for c in KEY], done),
+        ),
         "completions": (
             Completions(),
-            stream(choice({"content": one}), choice({"content": two}, "stop")),
+            stream(chunk({"content": one}), chunk({"content": two}, "stop")),
         ),
         "completions, two choices": (
             Completions(),
             stream(
-                choice({"content": one}),
-                choice({"content": "x"}, "stop", 1),
-                choice({"content": two}, "stop"),
+                *[
+                    event
+                    for at in range(0, len(KEY), 7)
+                    for event in (
+                        chunk({"content": KEY[at : at + 7]}),
+                        chunk({"content": "x"}, None, 1),
+                    )
+                ]
+            ),
+        ),
+        "arguments, and only the first event has a type": (
+            Completions(),
+            stream(
+                chunk(called(f'{{"a": "{KEY[:8]}', type="function", id="c1")),
+                chunk(called(f'{KEY[8:16]}"}}'), "tool_calls"),
             ),
         ),
         "messages": (
             Anthropic(),
             stream(
                 {"type": "message_start", "message": {"role": "assistant"}},
-                {
-                    "type": "content_block_start",
-                    "index": 0,
-                    "content_block": {"type": "tool_use", "name": "a", "input": {}},
-                },
-                block(arguments | {"partial_json": f'{{"a": "{one}'}),
-                block(arguments | {"partial_json": f'{two}"}}'}),
+                block(arguments | {"partial_json": f'{{"a": "{KEY[:8]}'}),
+                block(arguments | {"partial_json": f'{KEY[8:16]}"}}'}),
                 {"type": "message_stop"},
             ),
         ),
     }
 
 
-@pytest.mark.parametrize("case", split_answers())
-async def test_a_key_in_two_events_shows_nowhere(case: str) -> None:
-    api, text = split_answers()[case]
+@pytest.mark.parametrize("status", [200, 400, 401])
+@pytest.mark.parametrize("case", echoes())
+async def test_an_answer_with_the_key_is_withheld(case: str, status: int) -> None:
+    api, text = echoes()[case]
     async with running() as world:
-        await world.say(api, api.request(api.user("Hi")), text)
-        await world.state()
-        for found in await pages(world):
-            assert KEY not in found
-            # The two halves next to each other are the key too.
-            assert not (KEY[:HALF] in found and KEY[HALF:] in found)
+        world.handler = answer_of(text, status)
+        async with world.call(api, api.request(api.user("Hi"))) as answer:
+            assert await answer.text() == text  # The app gets it as it was.
+        state = await world.state()
+        clean(await pages(world))
+        (row,) = calls_of(state["chat"])
+        assert (row["output"], row["complete"]) == ([], False)
+        assert row["error"] == "withheld: the provider sent the key back"
+        _, whole = await world.get("/api/calls/unknown/0")
+        assert json.loads(whole)["response"] == row["error"]
+        assert not world.record._books["unknown"].calls[0].raw
 
 
-@pytest.mark.parametrize("status", [200, 400])
-@pytest.mark.parametrize("depth", [1, 2])
-async def test_an_escaped_key_shows_nowhere(status: int, depth: int) -> None:
+@pytest.mark.parametrize("case", echoes())
+@pytest.mark.parametrize("size", [1, 5, 40])
+async def test_nobody_sees_the_key_before_the_end(case: str, size: int) -> None:
+    """The answer comes in small parts. After each one, the page shows no key."""
+    _, text = echoes()[case]
+    record = recorder.Record(lambda _: "a", {}, 10**6)
+    now = datetime.now(UTC)
+    place = record.start("p", b'{"input": []}', frozenset({KEY}), now, 0.0)
+    data = text.encode()
+    for at in range(0, len(data), size):
+        record.part(place, data[at : at + size])
+        seen = record.state("a", None, "").decode() + repr(record._books["a"].calls)
+        seen += record.whole("a", 0)["response"]
+        joined = "".join(re.findall(r'"(?:delta|content|arguments)": "([^"]*)"', seen))
+        # ``_buffer`` waits for the end, and nobody sees it.
+        clean([seen, joined])
+
+
+async def test_an_answer_that_nobody_can_check_is_withheld() -> None:
     api = OpenAI()
-    text = escaped(KEY)
-    for _ in range(depth - 1):  # JSON in a string of JSON, as the input of a tool.
-        text = json.dumps(f'{{"a": "{text}"}}')[1:-1]
-    body = f'{{"error": {{"message": "wrong {text}"}}}}'
     async with running() as world:
-        world.handler = answer_of(body, status)
-        request = json.dumps(api.request(api.user("KEY"))).replace("KEY", escaped(KEY))
-        async with world.call(api, json.loads(request)) as answer:
-            assert await answer.text() == body
-        await world.state()
-        found = await pages(world)
-    for each in found:
-        assert KEY not in each
-        assert KEY not in each.replace("\\\\", "\\").replace(escaped(KEY), KEY)
+        for text in ('data: {"half": \n\ndata: {}\n\n', '{"a": ', "[" * 100_000):
+            await world.say(api, api.request(api.user("Hi")), text)
+        rows = calls_of((await world.state())["chat"])
+        assert len(rows) == 3
+        for row in rows:
+            assert row["error"].startswith("withheld: the answer has a form")
 
 
-@pytest.mark.parametrize("cut", [len(KEY), len(KEY) - 5])
-async def test_a_key_shows_nowhere_before_the_end(cut: int) -> None:
-    """The provider sends the key in small pieces and then waits."""
-    api, go_on = Completions(), asyncio.Event()
-    text = stream({"choices": [{"index": 0, "delta": {"content": KEY[:cut]}}]})
-    text = text.removesuffix('"}}]}\n\n') if cut < len(KEY) else text
+async def test_a_stopped_stream_shows_its_whole_lines() -> None:
+    api = Completions()
+    first = stream(chunk({"content": "Hel"}))
+    async with running() as world:
+        text = first + 'data: {"choices": [{"index": 0, "delta": {"content": "lo'
+        await world.say(api, api.request(api.user("Hi")), text)
+        (row,) = calls_of((await world.state())["chat"])
+        assert row["output"][0]["content"] == "Hel"
+        _, whole = await world.get("/api/calls/unknown/0")
+        assert json.loads(whole)["response"] == first
 
-    async def slow(request: web.Request) -> web.StreamResponse:
-        out = web.StreamResponse()
-        await out.prepare(request)
-        for at in range(0, len(text), 7):
-            await out.write(text[at : at + 7].encode())
-            await asyncio.sleep(0.001)
-        await go_on.wait()
-        return out
 
-    async with running() as world, asyncio.timeout(10):
-        world.handler = slow
+async def test_a_request_with_the_key_is_withheld() -> None:
+    api = OpenAI()
+    (_, two), _ = api.answers()
+    async with running() as world:
+        world.items = {1: KITCHEN}
+        await world.say(api, api.request(api.user(prompt(1, f"It is {KEY}"))), two)
+        state = await world.state()
+        assert state["agent"] == KITCHEN
+        clean(await pages(world))
+        assert "withheld: the agent sent the key" in json.dumps(state["chat"]["rows"])
+
+
+async def test_a_broken_connection_shows_only_its_kind(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The first line of the answer is no HTTP, and it has the key."""
+    api = OpenAI()
+
+    async def bad(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(f"HTTP/1.1 {KEY}\r\n\r\n".encode())
+        await writer.drain()
+        writer.close()
+
+    caplog.set_level("DEBUG")
+    async with running() as world, await asyncio.start_server(bad, "127.0.0.1") as at:
+        port = at.sockets[0].getsockname()[1]
+        targets = world.targets
+        targets["openai"] = URL(f"http://127.0.0.1:{port}")
         async with world.call(api, api.request(api.user("Hi"))) as answer:
-            got = b""
-            while len(got) < len(text):
-                got += await answer.content.readany()
-            while not world.record._queue.empty():
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0.05)
-            live = await pages(world)
-            raw = bytes(world.record._books["unknown"].calls[0].raw)
-            go_on.set()
-            await answer.read()
+            assert answer.status == 502
+            text = await answer.text()
         await world.state()
-        for found in [*live, *await pages(world)]:
-            assert KEY[: cut - 1] not in found
-        assert KEY.encode() not in raw
+        ours = [r.getMessage() for r in caplog.records if "playground" in r.name]
+        assert ours
+        clean([text, *ours, *await pages(world)])
 
 
-@pytest.mark.parametrize("stop", [True, False])
-async def test_a_line_with_no_end_does_not_show_the_key(stop: bool) -> None:
-    """The first half of the key is in an event, and the other half is in a line that
-    still arrives."""
+async def test_the_app_does_not_get_the_reason_of_the_provider() -> None:
+    """The app logs the reason of each answer."""
+    api = OpenAI()
 
-    def choice(text: str) -> Json:
-        return {"choices": [{"index": 0, "delta": {"content": text}}]}
+    async def reason(_request: web.Request) -> web.StreamResponse:
+        return web.Response(status=400, reason=KEY, text="{}")
 
-    api, go_on = Completions(), asyncio.Event()
-    text = stream(choice(KEY[:4]), choice(KEY[4:])).removesuffix("}]}\n\n")
-
-    async def slow(request: web.Request) -> web.StreamResponse:
-        out = web.StreamResponse()
-        await out.prepare(request)
-        await out.write(text.encode())
-        await go_on.wait()
-        return out
-
-    async with running() as world, asyncio.timeout(10):
-        world.handler = slow
+    async with running() as world:
+        world.handler = reason
         async with world.call(api, api.request(api.user("Hi"))) as answer:
-            await answer.content.readany()
-            while not world.record._books["unknown"].calls[0].raw:
-                await asyncio.sleep(0.01)
-            if stop:
-                go_on.set()
-                await answer.read()
-                await world.state()
-            for found in await pages(world):
-                assert KEY[4:] not in found
-            go_on.set()
+            assert answer.reason == "Bad Request"
 
 
 # ------------------------------------------------------- calls at the same time
@@ -326,7 +379,15 @@ async def test_a_failed_status_is_never_an_answer() -> None:
 
 @pytest.mark.parametrize(
     "usage",
-    ['{"prompt_tokens": "bad"}', '"bad"', "[1]", '{"prompt_tokens": 1e999}', "NaN"],
+    [
+        '{"prompt_tokens": "bad"}',
+        '"bad"',
+        "[1]",
+        '{"prompt_tokens": 1e999}',
+        f'{{"prompt_tokens": {"9" * 351}}}',
+        '{"prompt_tokens": -5}',
+        "NaN",
+    ],
 )
 async def test_a_broken_value_does_not_break_the_page(usage: str) -> None:
     api = Completions()
@@ -438,6 +499,39 @@ async def test_a_gone_call_of_one_agent_keeps_the_files_of_another() -> None:
         }
         async with world.http.get(world.page + address, headers=HEADERS) as found:
             assert found.status == 200
+
+
+async def test_a_chat_has_only_the_files_of_its_calls() -> None:
+    """The settings of each failed call have another image."""
+    api = OpenAI()
+    async with running(4_000) as world:
+        world.handler = answer_of('{"error": {"message": "slow down"}}', 429)
+        book: Any = None
+        for number in range(31):
+            data = base64.b64encode(b"image %d" % number).decode()
+            more = {"metadata": {"image": f"data:image/png;base64,{data}"}}
+            request = api.request(api.user("Hi")) | more
+            async with world.call(api, request) as answer:
+                await answer.read()
+            if number == 30:  # The page did not read the state again.
+                while book.count == 30 or book.calls[30].seconds is None:
+                    await asyncio.sleep(0.01)
+                break
+            state = await world.state()
+            book = world.record._books["unknown"]
+            if not number:
+                first = calls_of(state["chat"])[0]["settings"]["metadata"]["image"]
+                assert (await world.get(first))[0] == 200
+        assert 2 < len(book.calls) < 30
+        # The page never read the file of the last call.
+        (files,) = book.files.values()
+        held = [json.loads(call.request) for call in book.calls.values()]
+        images = {request["metadata"]["image"] for request in held}
+        assert files
+        assert set(files.values()) <= images
+        assert (await world.get(first))[0] == 404
+        last = calls_of(state["chat"])[-1]["settings"]["metadata"]["image"]
+        assert (await world.get(last))[0] == 200
 
 
 async def test_an_invented_agent_is_no_agent() -> None:

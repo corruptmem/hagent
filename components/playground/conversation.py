@@ -13,18 +13,19 @@ one is no part of the history of the other.
 three APIs of the agent: OpenAI responses, chat completions and Anthropic
 messages. An answer in another form shows as it is.
 
-It has only the standard library.
+It has only the standard library and ``withhold.py`` of the scenes.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from withhold import events_of
 
 type Json = dict[str, Any]
 
@@ -37,9 +38,6 @@ LABELS = frozenset({"id", "status", "logprobs", "cache_control", "index", "calle
 # it back changes no text, so the page tells it at the call and starts no fork.
 DETAILS = "reasoning_details"
 TEXTS = frozenset({"input_text", "output_text", "text"})
-# The ends of a line in a stream of events. Python knows more, and a text can have
-# those.
-LINE = re.compile(r"\r\n|\n|\r")
 
 
 # ------------------------------------------------------------------ one request
@@ -145,20 +143,6 @@ class Answer:
     error: Any = None
 
 
-def events_of(text: str) -> list[Json]:
-    """The events of a stream. Each ``data:`` line is one event, as in the app."""
-    events = []
-    for line in LINE.split(text):
-        if line.startswith("data:"):
-            try:
-                event = json.loads(line[5:])
-            except ValueError:
-                continue  # The last line can be half here. ``[DONE]`` is no JSON.
-            if isinstance(event, dict):
-                events.append(event)
-    return events
-
-
 def read_answer(text: str, status: int = 200) -> Answer:
     """The answer in ``text``: a stream of events, also with its end missing, or
     one JSON value. With the status of a failure it is only an error."""
@@ -184,6 +168,12 @@ def read_answer(text: str, status: int = 200) -> Answer:
     return _completions(events)
 
 
+def _usage(value: Mapping[str, Any]) -> Json:
+    """A provider can send any value."""
+    found = value.get("usage")
+    return found if isinstance(found, dict) else {}
+
+
 def _whole(value: Json) -> Answer:
     if value.get("error"):
         return Answer(response=value, error=value["error"])
@@ -195,7 +185,7 @@ def _whole(value: Json) -> Answer:
         items = blocks_of(value)
     else:
         items = [{k: v for k, v in value.items() if k != "usage"}]
-    return Answer(items, value, value.get("usage") or {}, complete=True)
+    return Answer(items, value, _usage(value), complete=True)
 
 
 def _responses(events: Iterable[Json]) -> Answer:
@@ -209,7 +199,7 @@ def _responses(events: Iterable[Json]) -> Answer:
                 return Answer(
                     response.get("output") or [],
                     response,
-                    response.get("usage") or {},
+                    _usage(response),
                     complete=kind != "response.failed",
                     error=response.get("error"),
                 )
@@ -242,7 +232,7 @@ def _completions(events: Iterable[Json]) -> Answer:
     found = Answer(response={})
     for event in events:
         found.error = event.get("error") or found.error
-        found.usage |= event.get("usage") or {}
+        found.usage |= _usage(event)
         found.response |= {k: v for k, v in event.items() if k != "choices"}
         for choice in event.get("choices") or ():
             index = choice.get("index", 0)
@@ -298,7 +288,7 @@ def _anthropic(events: Iterable[Json]) -> Answer:
         match event.get("type"):
             case "message_start":
                 found.response = dict(event["message"])
-                found.usage |= event["message"].get("usage") or {}
+                found.usage |= _usage(event["message"])
             case "content_block_start":
                 blocks[index] = dict(event["content_block"])
             case "content_block_delta":
@@ -311,7 +301,7 @@ def _anthropic(events: Iterable[Json]) -> Answer:
                         block[name] = block.get(name, "") + delta[name]
             case "message_delta":
                 found.response |= event.get("delta") or {}
-                found.usage |= event.get("usage") or {}
+                found.usage |= _usage(event)
             case "message_stop":
                 found.complete = True
             case "error":
@@ -413,14 +403,15 @@ class Conversation:
         }
         fork.known = fork.known + keys
 
-    def drop(self, number: int) -> None:
+    def drop(self, number: int) -> Fork | None:
         """The record of a call is gone. The later calls of its fork need the answer: it
         is a part of their history. All the rest goes, and a fork goes with its last
-        call. So the memory has only what the held calls have too."""
+        call. So the memory has only what the held calls have too. The result is the
+        fork that had the call."""
         self._open.pop(number, None)
         fork = next((f for f in self.forks.values() if number in f.calls), None)
         if fork is None:
-            return
+            return None
         row = fork.calls.pop(number)
         if fork.calls:
             if row["complete"] and row["output"]:
@@ -429,12 +420,13 @@ class Conversation:
                 row["gone"] = True
             else:
                 fork.rows = [r for r in fork.rows if r is not row]
-            return
+            return fork
         del self.forks[fork.number]
         self._detailed = {k: v for k, v in self._detailed.items() if v[0] is not fork}
         self._made &= {key for f in self.forks.values() for key in f.known}
         if self.current is fork:
             self.current = next(reversed(self.forks.values()), None)
+        return fork
 
     @staticmethod
     def _continues(fork: Fork, head: Json, keys: Sequence[str]) -> bool:

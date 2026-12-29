@@ -156,7 +156,7 @@ services:
       - ./recorder.py:/playground/recorder.py:ro
       - ./record.py:/playground/record.py:ro
       - ./conversation.py:/playground/conversation.py:ro
-      - ./mask.py:/playground/mask.py:ro
+      - ../default-template/scenes/withhold.py:/playground/withhold.py:ro
       - ./page:/playground/page:ro
     read_only: true
     cap_drop: [ALL]

@@ -78,6 +78,7 @@ class World:
     items: dict[int, str] = field(default_factory=dict)
     asked: list[str] = field(default_factory=list)
     record: Any = None
+    targets: Any = None
     models: str = ""
     page: str = ""
     http: Any = None
@@ -148,6 +149,7 @@ async def running(limit: int = 10**7) -> AsyncIterator[World]:
         base = str(outside.make_url("")).rstrip("/")
         names = ("openai", "openrouter", "anthropic")
         forward = recorder.Forward(world.record, http, dict.fromkeys(names, base))
+        world.targets = forward._targets
         page = recorder.Page(world.record, PORT)
         runners = [
             await recorder.serve(
@@ -326,9 +328,8 @@ async def test_the_key_is_in_no_page_record_or_log(
         ]
         call = world.record._books[state["agent"]].calls[0]
         pages += [repr(world.record._books), repr(bytes(call.raw)), repr(call.request)]
-        assert "My key is ***" in pages[0]
-        if status in {401, 403}:
-            assert "it can have a part of the key" in pages[0]
+        assert "withheld: the agent sent the key of the provider" in pages[0]
+        assert "withheld: the provider sent the key back" in pages[0]
     # Also when the connection breaks, or when the request is not HTTP.
     async with running() as world:
         await _raw(world, f"POST /openai/v1/x HTTP/1.1\r\nAuthorization {KEY}\r\n\r\n")

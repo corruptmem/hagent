@@ -105,10 +105,18 @@ common with the chat, so it has a chat of its own with no link.
   record. Above that, a call goes on with no complete copy, and the page counts a fault.
   A restart of the app keeps the record. A stop of the playground deletes it.
 - **The keys.** The record keeps no header, so it keeps no key. A provider can also write
-  the key into an answer. The recorder knows the exact key, so it puts `***` in its place.
-  This also works for a key with JSON escapes. When a key is in more than one event of a
-  stream, the page does not have the whole response of this call. It does not keep an
-  answer with the status 401 or 403, because such an answer can have a part of the key.
+  the key into an answer or an error. The recorder knows the exact key. It looks for the
+  key, or a piece of it with 12 or more characters, in each decoded text of the answer.
+  It also joins the texts of the same field over the events of a stream, and it looks
+  there. When it finds a piece, the record keeps nothing of this answer. The page shows
+  only "withheld: the provider sent the key back". The recorder also withholds an answer
+  that it cannot decode, and a request that has the key.
+  - While a stream arrives, the page shows only the lines that the recorder checked. An
+    answer that is no stream shows at its end.
+  - The app gets each answer as the provider sent it.
+  - **A limit:** a provider can send the key in single characters that no field joins, for
+    example each one in a field with another name. The recorder does not find such a key.
+    It also does not find a key in another form, for example base64.
 - **A fault of the record** does not change a call. The page tells how many faults there
   were. When the recorder cannot reach the provider, the app gets the status 502.
 - **What differs from the call of the app:** the recorder asks the provider for an
@@ -206,8 +214,9 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `runner.py` is the first program of a machine. It starts the agent and connects it
   to the sockets of the app. `wire.py` is its connection to the stand-in.
 - `recorder.py` sends each model call on. `record.py` keeps the copies in memory.
-  `conversation.py` makes the chats and the forks from them. `mask.py` takes the keys out.
-  The folder `page/` has the page.
+  `conversation.py` makes the chats and the forks from them. The
+  folder `page/` has the page. `withhold.py` looks for the key in each answer. It is in
+  `components/default-template/scenes/`, because the scenes use the same rule.
 - `model.py` is the scripted model.
 - `door.py` takes your connections. `way_out.py` leads to the model providers.
 

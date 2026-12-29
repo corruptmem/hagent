@@ -6,11 +6,10 @@ fault, and the call does not wait and does not fail. The queue has a limit: abov
 call goes on with no complete copy, and the page tells it.
 
 **The record keeps no header of a call**, so it keeps no key of a provider. A provider
-can write the key into its answer, so two more rules apply. The record replaces each key
-that the recorder saw (``mask.py``). It keeps no answer with the status 401 or 403,
-because such an answer can have a part of the key.
+can write the key into its answer. Then the record keeps nothing of this answer
+(``withhold.py`` of the scenes has the rule). It keeps no request with the key either.
 
-It has only the standard library.
+It has only the standard library and the files next to it.
 """
 
 from __future__ import annotations
@@ -36,29 +35,21 @@ from conversation import (
     Answer,
     Conversation,
     Fork,
-    events_of,
     items_of,
     read_answer,
     texts_of,
 )
-from mask import Mask
+from withhold import SENT_BACK, Guard, withheld
 
 LOG = logging.getLogger("playground.record")
 # The bytes of all requests and answers that the record holds. The queue can have as
 # many bytes again.
 LIMIT_BYTES = 100 * 1024 * 1024
-# A provider answer with one of these statuses can have a part of the key.
-KEY_STATUSES = frozenset({401, 403})
-NO_KEY = (
-    "The provider refused the key or the access. The playground does not keep this"
-    " answer, because it can have a part of the key."
-)
+KEY_IN_REQUEST = "withheld: the agent sent the key of the provider"
 UNREAD = "The playground could not read this answer. See the whole response."
-SPLIT = (
-    "This answer has the key of the provider in more than one part. The playground does"
-    " not keep the answer as it was."
-)
 LOST = "The recorder had too much to do, so the record of this answer is not complete."
+# No call has as many tokens. The browser can still count them.
+MOST_TOKENS = 10**12
 # The memory of one entry in the queue, with no data.
 ENTRY_BYTES = 512
 # The files that the page shows. A type of another kind stays text.
@@ -142,13 +133,17 @@ class Agents:
 
 @dataclass(slots=True)
 class Call:
-    """One model call. ``raw`` has the bytes of the answer."""
+    """One model call. ``guard`` reads the answer first, and ``raw`` has the bytes that
+    the page can show. ``guard`` goes with the end of the call: its memory does not
+    count for the limit."""
 
     model: str
     provider: str
     created_at: str
     started: float
     request: bytes
+    guard: Guard | None
+    withheld: str = ""
     raw: bytearray = field(default_factory=bytearray)
     status: int | None = None
     seconds: float | None = None
@@ -156,7 +151,8 @@ class Call:
 
     @property
     def size(self) -> int:
-        return len(self.request) + len(self.raw)
+        held = self.guard.held if self.guard else 0
+        return len(self.request) + len(self.raw) + held
 
 
 @dataclass(slots=True)
@@ -220,7 +216,7 @@ class Record:
         self._find, self._names, self._limit = find, names, limit
         self._ident = secrets.token_hex(4)  # The page sees a new start.
         self._lock = threading.Lock()
-        self._mask = Mask()
+        self._keys: frozenset[str] = frozenset()
         self._books: dict[str, Book] = {}
         self._newest = UNKNOWN
         self._order: deque[tuple[str, int]] = deque()
@@ -276,20 +272,24 @@ class Record:
         at: datetime,
         started: float,
     ) -> tuple[str, int]:
-        self._mask.learn(keys)
-        request = self._mask.data(request)
+        self._keys |= keys
         body = json.loads(request)
         try:
             agent = self._find(body)
         except Exception as err:
             LOG.warning("no agent for a call: %s", type(err).__name__)
             agent = UNKNOWN
+        if why := withheld(request, self._keys):
+            why = KEY_IN_REQUEST if why == SENT_BACK else why
+            request, body = why.encode(), {"model": "", "input": why}
         with self._lock:
             book = self._books.setdefault(agent, Book())
             number = book.count
             model = str(body.get("model"))
             time_ = at.isoformat(timespec="seconds")
-            book.calls[number] = Call(model, provider, time_, started, request)
+            book.calls[number] = Call(
+                model, provider, time_, started, request, Guard(self._keys)
+            )
             book.count += 1
             book.changes += 1
             self._newest = agent
@@ -317,16 +317,19 @@ class Record:
 
     def part(self, place: tuple[str, int] | None, data: bytes) -> None:
         with self._lock:
-            found = self._call(place)
-            if not found or found[1].status in KEY_STATUSES:
-                return
-            raw = found[1].raw
-            before = len(raw)
-            raw += data
-            # A key can be in this part and the ones before it.
-            first = max(0, before - self._mask.reach)
-            raw[first:] = self._mask.data(bytes(raw[first:]))
-            self._grow(len(raw) - before)
+            if found := self._call(place):
+                self._add(found[1], lambda guard: guard.feed(data))
+
+    def _add(self, call: Call, read: Callable[[Guard], bytes]) -> None:
+        """Add what the guard gives. When it withholds the answer, nothing stays."""
+        if call.guard is None:
+            return
+        before = call.size
+        call.raw += read(call.guard)
+        if call.guard.withheld:
+            call.withheld = call.guard.withheld
+            call.raw.clear()
+        self._grow(call.size - before)
 
     def end(
         self,
@@ -341,59 +344,44 @@ class Record:
                 return
             book, call = found
             call.seconds = round(at - call.started, 1)
-            answer = self._answer(call, part=error is not None)
+            self._add(call, Guard.end)
+            call.guard = None
+            answer = self._answer(call)
             answer.complete = answer.complete and not lost
             answer.error = error if lost else answer.error or error
             call.usage = answer.usage
             book.talk.end(place[1], answer)
-            if call.status not in KEY_STATUSES:
-                raw = self._shown(call, part=not answer.complete).encode()
-                before, call.raw = len(call.raw), bytearray(raw)
-                self._grow(len(raw) - before)
 
-    def _answer(self, call: Call, *, part: bool) -> Answer:
-        """The answer until now, with no key. A form that the program does not know is
-        no fault of the call: the page still has the whole answer."""
-        if call.status in KEY_STATUSES:
-            return Answer(error=NO_KEY)
+    @staticmethod
+    def _answer(call: Call) -> Answer:
+        """The answer until now. A form that the program does not know is no fault of
+        the call: the page still has the whole answer."""
+        if call.withheld:
+            return Answer(error=call.withheld)
         try:
             found = read_answer(call.raw.decode(errors="replace"), call.status or 200)
         except Exception as err:
             LOG.warning("no known form of an answer: %s", type(err).__name__)
             return Answer(error=UNREAD)
-        part = part or not found.complete
-        found.items = self._mask.value(found.items, part=part)
-        found.error = self._mask.value(found.error, part=part)
-        usage = self._mask.value(found.usage)
-        found.usage = usage if isinstance(usage, dict) else {}
         return found
-
-    def _shown(self, call: Call, *, part: bool) -> str:
-        """The answer as it was, with no key."""
-        if call.status in KEY_STATUSES:
-            return ""
-        text = call.raw.decode(errors="replace")
-        events = events_of(text)
-        if events and part:
-            # The last line is no event yet, so ``split`` cannot look at it.
-            text = text[: max(text.rfind("\n"), text.rfind("\r")) + 1]
-        if self._mask.split(events, part=part):
-            return SPLIT
-        return self._mask.text(text, part=part)
 
     def _grow(self, size: int) -> None:
         """Count new bytes, and drop the oldest calls above the limit."""
         self._size += size
+        changed: dict[tuple[str, int], Fork] = {}
         while self._size > self._limit and self._order:
             agent, number = self._order.popleft()
             book = self._books[agent]
             self._size -= book.calls.pop(number).size
-            book.talk.drop(number)
-            book.files = {
-                n: files for n, files in book.files.items() if n in book.talk.forks
-            }
+            fork = book.talk.drop(number)
+            if fork is not None and book.files.pop(fork.number, {}):
+                changed[agent, fork.number] = fork
             book.gone += 1
             book.changes += 1
+        # An open page still shows the files of the other calls.
+        for (agent, _), fork in changed.items():
+            if fork.calls:
+                self._drawn(agent, self._books[agent], fork)
 
     # ------------------------------------------------------------- the page
 
@@ -434,12 +422,15 @@ class Record:
                 "version": version,
             }
             if version != seen:
-                state["chat"] = None
-                if shown:
-                    files = book.files.setdefault(shown.number, {})
-                    place = f"/api/files/{agent}/{shown.number}"
-                    state["chat"] = light(self._chat(book, shown), files, place)
+                state["chat"] = shown and self._drawn(agent, book, shown)
             return json.dumps(state).encode()
+
+    def _drawn(self, agent: str, book: Book, fork: Fork) -> Any:
+        """One fork for the page. The book gets the files of the rows that the fork has
+        now, and no others."""
+        files = book.files[fork.number] = {}
+        place = f"/api/files/{agent}/{fork.number}"
+        return light(self._chat(book, fork), files, place)
 
     def _chat(self, book: Book, fork: Fork) -> Json:
         """One fork, with the facts of each call."""
@@ -459,7 +450,7 @@ class Record:
                     )
                 }
                 if call.seconds is None:  # The answer still arrives.
-                    facts["output"] = self._answer(call, part=True).items
+                    facts["output"] = self._answer(call).items
                 rows.append(row | facts)
             else:
                 rows.append(row)
@@ -493,10 +484,10 @@ class Record:
             call = book.calls.get(number) if book else None
             if call is None:
                 return None
-            request = call.request.decode(errors="replace")
-            if call.seconds is None:
-                return {"request": request, "response": self._shown(call, part=True)}
-            return {"request": request, "response": call.raw.decode(errors="replace")}
+            return {
+                "request": call.request.decode(errors="replace"),
+                "response": call.withheld or call.raw.decode(errors="replace"),
+            }
 
 
 def light(value: Any, files: dict[str, str], place: str) -> Any:
@@ -524,7 +515,7 @@ def tokens(usage: Json) -> int:
 
     def number(*names: str) -> int:
         found = next((usage[n] for n in names if usage.get(n) is not None), 0)
-        good = isinstance(found, int | float) and math.isfinite(found)
+        good = isinstance(found, int | float) and 0 <= found < MOST_TOKENS
         return int(found) if good else 0
 
     return number("input_tokens", "prompt_tokens") + number(

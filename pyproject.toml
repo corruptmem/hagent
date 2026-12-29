@@ -64,6 +64,8 @@ mypy_path = [
   "components/hagentd/src",
   "components/hagentd/tests",
   "components/playground",
+  # The playground uses withhold.py.
+  "components/default-template/scenes",
 ]
 
 # APScheduler 3 ships no type information.

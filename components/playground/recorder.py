@@ -73,7 +73,7 @@ def without(headers: Mapping[str, str], names: set[str]) -> CIMultiDict[str]:
 
 
 def keys_of(headers: Mapping[str, str]) -> frozenset[str]:
-    """The keys in the headers of a call. The record takes them out of the texts."""
+    """The keys in the headers of a call. The record withholds each text with one."""
     bearer = headers.get("Authorization", "").partition(" ")[2].strip()
     return frozenset(filter(None, (bearer, headers.get("x-api-key", "").strip())))
 
@@ -125,7 +125,8 @@ class Forward:
                 allow_redirects=False,
             ) as answer:
                 tape.status(answer.status)
-                out = web.StreamResponse(status=answer.status, reason=answer.reason)
+                # The app logs the reason, and a provider can write anything into it.
+                out = web.StreamResponse(status=answer.status)
                 out.headers.extend(without(answer.headers, HOP))
                 await out.prepare(request)
                 async for part in answer.content.iter_any():
@@ -133,7 +134,7 @@ class Forward:
                     tape.part(part)
                 await out.write_eof()
                 error = None
-        except (aiohttp.ClientError, OSError, TimeoutError) as err:
+        except Exception as err:
             # The app went away, or the provider did. Only the kind goes into the log:
             # the text of an error can have a header.
             error = f"The connection broke: {type(err).__name__}"
