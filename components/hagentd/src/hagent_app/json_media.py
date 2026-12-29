@@ -1,4 +1,4 @@
-"""Media in the request JSON. Used by the app and the JSON worker."""
+"""Inline images in the request JSON. Used by the app and the JSON worker."""
 
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ from bisect import bisect_right
 from collections.abc import Iterator
 from math import ceil, floor, sqrt
 from typing import Any, Literal, NamedTuple
-
-from hagent_app.json_pdf import pdf_pages
 
 type Family = Literal["openai_chat", "openai_responses", "anthropic_messages"]
 
@@ -22,20 +20,10 @@ _IMAGE_HEADERS = {
     "image/gif": (b"GIF87a", b"GIF89a"),
     "image/webp": (b"RIFF",),
 }
-_PDF_URL = "data:application/pdf;base64,"
 
-CHARS_PER_TOKEN = 3
 # Limit the image header scan to multiples of four base64 characters.
 _SCAN_CHARS = 64 * 1024
 _IMAGE_SIZE_CHARS = 40
-# Claude PDF support and OpenAI File inputs, accessed 2026-12-29:
-# https://platform.claude.com/docs/en/build-with-claude/pdf-support
-# https://developers.openai.com/api/docs/guides/file-inputs
-# Claude documents up to 3,000 typical text tokens and a ceiling of 1,568
-# visual tokens per page. OpenAI documents both components but gives no
-# per-page count, so use the same estimate for OpenAI-shaped requests.
-_PDF_PAGE_TOKENS = 3000 + 1568
-_PDF_BYTES_PER_TOKEN = 64
 
 # OpenAI Images and vision, accessed 2026-12-29:
 # https://developers.openai.com/api/docs/guides/images-vision
@@ -266,22 +254,6 @@ def _image_size(value: str, pos: int, mime: str) -> Size | None:
     return size if size and min(size) > 0 else None
 
 
-def _pdf(value: Any, pos: int) -> Media:
-    chars = _payload_chars(value, pos, (b"%PDF-",))
-    if not chars:
-        return Media()
-    legacy = chars // CHARS_PER_TOKEN
-    decoded = chars // 4 * 3 - (value.endswith("=") + value.endswith("=="))
-    floor_tokens = (decoded + _PDF_BYTES_PER_TOKEN - 1) // _PDF_BYTES_PER_TOKEN
-    if max(_PDF_PAGE_TOKENS, floor_tokens) >= legacy:
-        return Media()
-    if pages := pdf_pages(value, pos):
-        tokens = max(pages * _PDF_PAGE_TOKENS, floor_tokens)
-        if tokens < legacy:
-            return Media(chars, tokens)
-    return Media()
-
-
 def _image(  # noqa: PLR0913 - inline image and model sizing parameters
     value: Any, pos: int, mime: str, family: Family, model: str, *, detail: Any = None
 ) -> Media:
@@ -294,12 +266,14 @@ def _image(  # noqa: PLR0913 - inline image and model sizing parameters
 
 def _anthropic(part: dict[str, Any], model: str, kind: Any) -> Media:
     source = part.get("source")
-    if not isinstance(source, dict) or source.get("type") != "base64":
+    if (
+        kind != "image"
+        or not isinstance(source, dict)
+        or source.get("type") != "base64"
+    ):
         return Media()
     value, mime = source.get("data"), source.get("media_type")
-    if kind == "document" and mime == "application/pdf":
-        return _pdf(value, 0)
-    if kind == "image" and isinstance(mime, str) and mime in _IMAGE_HEADERS:
+    if isinstance(mime, str) and mime in _IMAGE_HEADERS:
         return _image(value, 0, mime, "anthropic_messages", model)
     return Media()
 
@@ -307,20 +281,9 @@ def _anthropic(part: dict[str, Any], model: str, kind: Any) -> Media:
 def _openai(part: dict[str, Any], family: Family, model: str, kind: Any) -> Media:
     url = part.get("image_url")
     if family == "openai_chat":
-        if kind == "file" and isinstance(file := part.get("file"), dict):
-            part, kind = file, "input_file"
-        elif kind == "image_url" and isinstance(url, dict):
-            part, url, kind = url, url.get("url"), "input_image"
-        else:
+        if kind != "image_url" or not isinstance(url, dict):
             return Media()
-    if kind == "input_file":
-        value = part.get("file_data")
-        pos = (
-            len(_PDF_URL)
-            if isinstance(value, str) and value.startswith(_PDF_URL)
-            else 0
-        )
-        return _pdf(value, pos)
+        part, url, kind = url, url.get("url"), "input_image"
     if kind == "input_image" and isinstance(url, str):
         for mime in _IMAGE_HEADERS:
             prefix = f"data:{mime};base64,"
@@ -332,7 +295,7 @@ def _openai(part: dict[str, Any], family: Family, model: str, kind: Any) -> Medi
 
 
 def media(body: dict[str, Any], family: Family | None, model: str) -> Media:
-    """The encoded character count to replace with an estimated token count."""
+    """The encoded image character count to replace with estimated tokens."""
     if family is None:
         return Media()
     chars = tokens = 0

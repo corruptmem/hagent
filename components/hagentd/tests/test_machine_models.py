@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, NamedTuple
 
 import aiohttp
 import anthropic
@@ -40,7 +40,6 @@ from helpers.fake_providers import (
     OPENAI_KEY,
     OPENROUTER_KEY,
 )
-from helpers.pdf import plain_pdf, stream_object
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import WAIT_SECONDS, polls
 from pydantic_ai import Agent
@@ -1095,35 +1094,23 @@ async def test_an_operator_turn_does_not_skip_the_budget(
     )
 
 
-def _media_body(family: Family, kind: str, data: str) -> dict[str, Any]:
+def _image_body(family: Family, data: str) -> dict[str, Any]:
     if family == "anthropic_messages":
-        mime = "image/png" if kind == "image" else "application/pdf"
         part = {
-            "type": "image" if kind == "image" else "document",
-            "source": {"type": "base64", "media_type": mime, "data": data},
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": data},
         }
         return {
             "model": ANTHROPIC_MODEL,
             "max_tokens": 1,
             "messages": [{"role": "user", "content": [part]}],
         }
-    if kind == "image":
-        url = f"data:image/png;base64,{data}"
-        part = (
-            {"type": "image_url", "image_url": {"url": url, "detail": "low"}}
-            if family == "openai_chat"
-            else {"type": "input_image", "image_url": url, "detail": "low"}
-        )
-    else:
-        file = {
-            "filename": "page.pdf",
-            "file_data": f"data:application/pdf;base64,{data}",
-        }
-        part = (
-            {"type": "file", "file": file}
-            if family == "openai_chat"
-            else {"type": "input_file", **file}
-        )
+    url = f"data:image/png;base64,{data}"
+    part = (
+        {"type": "image_url", "image_url": {"url": url, "detail": "low"}}
+        if family == "openai_chat"
+        else {"type": "input_image", "image_url": url, "detail": "low"}
+    )
     return {
         "model": "gpt-4o-mini",
         "max_tokens" if family == "openai_chat" else "max_output_tokens": 16,
@@ -1166,7 +1153,7 @@ async def test_the_image_reservation_fits_and_text_cannot_use_it(
     env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=budget)
     env.upstream.reply = lambda _r: _json(200, _chat_reply())
     data = _png_base64()
-    body = _media_body(family, "image", data)
+    body = _image_body(family, data)
     status, raw, _ = await env.call("POST", path, body)
     assert status == 200, raw
     assert env.upstream.body() == body
@@ -1175,7 +1162,7 @@ async def test_the_image_reservation_fits_and_text_cannot_use_it(
     # content type labels alone cannot make that string cheap.
     text = "A message with no image data. " * 10_000
     fake = base64.b64encode(text.encode()).decode()
-    status, _, _ = await env.call("POST", path, _media_body(family, "image", fake))
+    status, _, _ = await env.call("POST", path, _image_body(family, fake))
     assert status == 402
 
     # A schema can describe media-shaped data. Its examples are still text.
@@ -1197,59 +1184,12 @@ async def test_the_image_reservation_fits_and_text_cannot_use_it(
     assert len(env.upstream.seen) == 1
 
 
-def _pdf_base64(
-    pages: int,
-    repeats: int = 0,
-    *,
-    nested_catalog: bool = False,
-    content: Literal["blank", "text", "scan"] = "blank",
-) -> str:
-    catalog = b"<< /Type /Catalog /Pages 2 0 R"
-    if nested_catalog:
-        catalog += b" /ViewerPreferences << /HideToolbar true >>"
-    refs = " ".join(f"{i} 0 R" for i in range(4, 4 + pages))
-    resources = b"<< >>"
-    extra = []
-    commands = b"q Q\n" * repeats
-    if content == "text":
-        resources = (
-            b"<< /Font << /F1 << /Type /Font /Subtype /Type1 "
-            b"/BaseFont /Helvetica >> >> >>"
-        )
-        line = b"BT /F1 12 Tf (Sample document text) Tj ET\n"
-        commands = line * (20 * 1024 * 1024 // len(line) + 1)
-    elif content == "scan":
-        resources = b"<< /XObject << /Scan %d 0 R >> >>" % (4 + pages)
-        commands = b"q 612 0 0 612 0 0 cm /Scan Do Q\n"
-        pixels = bytes(range(256)) * (3 * 1024 * 1024 // 256)
-        extra.append(
-            stream_object(
-                pixels,
-                b"/Type /XObject /Subtype /Image /Width 1024 /Height 1024 "
-                b"/ColorSpace /DeviceRGB /BitsPerComponent 8",
-            )
-        )
-    objects = [
-        catalog + b" >>",
-        f"<< /Type /Pages /Kids [{refs}] /Count {pages} >>".encode(),
-        stream_object(commands),
-    ]
-    objects.extend(
-        [
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            b"/Resources " + resources + b" /Contents 3 0 R >>"
-        ]
-        * pages
-    )
-    return base64.b64encode(plain_pdf(objects + extra)).decode()
-
-
 class MediaCase(NamedTuple):
     name: str
     family: Family
     model: str
     attachment: str
-    tokens: int | Literal["floor"] | None
+    tokens: int
     long_history: bool = False
 
 
@@ -1284,79 +1224,14 @@ _MEDIA_CASES = [
         "large_png",
         1369,
     ),
-    MediaCase("Small PDF", "openai_chat", "openai/gpt-4o-mini", "one_page", 4568),
-    MediaCase(
-        "Large PDF", "openai_responses", "openai/gpt-6.3-astra", "many_pages", 13704
-    ),
-    MediaCase(
-        "Small PDF", "anthropic_messages", "anthropic/claude-opus-5-5", "one_page", 4568
-    ),
-    MediaCase(
-        "Large PDF",
-        "anthropic_messages",
-        "anthropic/claude-opus-5-5",
-        "many_pages",
-        13704,
-    ),
-    MediaCase(
-        "Large PDF",
-        "openai_chat",
-        "openrouter/example/vision-next",
-        "many_pages",
-        13704,
-    ),
-    MediaCase(
-        "PDF without readable count",
-        "openai_responses",
-        "openrouter/example/vision-next",
-        "nested_catalog",
-        None,
-    ),
-    MediaCase(
-        "Compact PDF capped at legacy",
-        "openai_chat",
-        "openai/gpt-4o-mini",
-        "compact_pdf",
-        None,
-    ),
-    MediaCase(
-        "Forged PDF page count",
-        "openai_responses",
-        "openai/gpt-6.3-astra",
-        "forged_pdf",
-        None,
-    ),
-    MediaCase(
-        "20 MiB text on one PDF page",
-        "openai_responses",
-        "openai/gpt-6.3-astra",
-        "text_pdf",
-        "floor",
-    ),
-    MediaCase(
-        "3 MiB scan with ten PDF pages",
-        "openai_responses",
-        "openai/gpt-6.3-astra",
-        "scan_pdf",
-        "floor",
-    ),
 ]
 
 
 @pytest.fixture(scope="module")
 def media_attachments() -> dict[str, str]:
-    many_pages = _pdf_base64(3, 26_000)
-    forged = base64.b64decode(many_pages).replace(b"/Count 3", b"/Count 1")
     return {
         "icon": _png_base64(32, 32, level=9),
         "large_png": _png_base64(1024, 1024),
-        "one_page": _pdf_base64(1, 4096),
-        "many_pages": many_pages,
-        "forged_pdf": base64.b64encode(forged).decode(),
-        "text_pdf": _pdf_base64(1, content="text"),
-        "scan_pdf": _pdf_base64(10, content="scan"),
-        "nested_catalog": _pdf_base64(1, 4096, nested_catalog=True),
-        "compact_pdf": _pdf_base64(1),
     }
 
 
@@ -1381,11 +1256,10 @@ async def test_relay_media_reservation_against_legacy(
         200, {"usage": {"input_tokens": 20, "output_tokens": 5}}
     )
     data = media_attachments[case.attachment]
-    is_image = case.attachment in {"icon", "large_png"}
-    body = _media_body(case.family, "image" if is_image else "pdf", data)
+    body = _image_body(case.family, data)
     body["model"] = case.model
     key = "input" if case.family == "openai_responses" else "messages"
-    if is_image and case.family == "openai_chat" and model != "gpt-4o-mini":
+    if case.family == "openai_chat" and model != "gpt-4o-mini":
         body[key][0]["content"][0]["image_url"]["detail"] = "auto"
     if case.attachment == "large_png" and case.family == "openai_responses":
         body[key][0]["content"][0]["detail"] = "high"
@@ -1403,8 +1277,7 @@ async def test_relay_media_reservation_against_legacy(
         assert window is None
     before = chars // 3 + 1
     file_bytes = len(base64.b64decode(data))
-    tokens = (file_bytes + 63) // 64 if case.tokens == "floor" else case.tokens
-    after = before if tokens is None else (chars - len(data)) // 3 + 1 + tokens
+    after = (chars - len(data)) // 3 + 1 + case.tokens
     if window:
         before, after = min(before, window), min(after, window)
     if case.name == "Fixed low detail":
@@ -1429,18 +1302,57 @@ async def test_relay_media_reservation_against_legacy(
     )
 
 
-async def test_the_budget_rejects_a_pdf_with_a_forged_count(
-    make_env: Callable[..., Awaitable[Env]], media_attachments: dict[str, str]
+@pytest.mark.parametrize(("family", "path"), _MEDIA_FAMILIES)
+async def test_a_pdf_keeps_the_legacy_reservation(
+    make_env: Callable[..., Awaitable[Env]], family: Family, path: str
 ) -> None:
-    env = await make_env(
-        agent_daily_budget_usd=0.04,
-        price_overrides={"openai:gpt-6.3-astra": {"input": 2, "output": 8}},
+    provider, model = (
+        ("anthropic", ANTHROPIC_MODEL)
+        if family == "anthropic_messages"
+        else ("openai", "gpt-4o-mini")
     )
-    body = _media_body("openai_responses", "pdf", media_attachments["forged_pdf"])
-    body["model"] = "gpt-6.3-astra"
-    status, _, _ = await env.call("POST", "/llm/openai/v1/responses", body)
-    assert status == 402
-    assert env.upstream.seen == []
+    env = await make_env(
+        anthropic_api_key=KEYS[2],
+        price_overrides={f"{provider}:{model}": {"input": 2, "output": 8}},
+    )
+    env.upstream.reply = lambda _r: _json(200, {"usage": {"input_tokens": 20}})
+    # A one-page PDF large enough that a page-based estimate would discount it.
+    stream = b"q Q\n" * 4096
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    xref = b"xref\n0 5\n0000000000 65535 f \n"
+    for number, obj in enumerate(objects, 1):
+        xref += b"%010d 00000 n \n" % len(pdf)
+        pdf.extend(b"%d 0 obj\n" % number + obj + b"\nendobj\n")
+    pdf += xref + b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % len(
+        pdf
+    )
+    data = base64.b64encode(pdf).decode()
+    file = {"filename": "page.pdf", "file_data": data}
+    part: dict[str, Any]
+    if family == "anthropic_messages":
+        part = {
+            "type": "document",
+            "source": {"type": "base64", "media_type": "application/pdf", "data": data},
+        }
+    elif family == "openai_chat":
+        part = {"type": "file", "file": file}
+    else:
+        part = {"type": "input_file", **file}
+    key = "input" if family == "openai_responses" else "messages"
+    limit = "max_output_tokens" if family == "openai_responses" else "max_tokens"
+    body = {"model": model, limit: 16, key: [{"role": "user", "content": [part]}]}
+    status, raw, _ = await env.call("POST", path, body)
+    assert status == 200, raw
+    assert env.upstream.body() == body
+    legacy = len(json.dumps(body)) // 3 + 1
+    [row] = await env.rows()
+    assert row["reserved_pusd"] == (2 * legacy + 8 * 16) * 1_000_000
 
 
 @pytest.mark.parametrize("family", ["anthropic_messages", "openai_responses"])
@@ -1460,8 +1372,7 @@ async def test_attachments_in_tool_results_use_the_media_estimate(
     env.upstream.reply = lambda _r: _json(
         200, {"usage": {"input_tokens": 20, "output_tokens": 5}}
     )
-    data = media_attachments["many_pages"]
-    body = _media_body(family, "pdf", data)
+    body = _image_body(family, media_attachments["large_png"])
     if family == "anthropic_messages":
         parts = body["messages"][0]["content"]
         body["messages"][0]["content"] = [
@@ -1469,7 +1380,6 @@ async def test_attachments_in_tool_results_use_the_media_estimate(
         ]
     else:
         [part] = body["input"][0]["content"]
-        part["file_data"] = data  # Responses also accepts raw base64.
         body["input"] = [
             {"type": "function_call_output", "call_id": "t", "output": [part]}
         ]
@@ -1486,7 +1396,7 @@ async def test_a_recognized_image_with_no_size_uses_its_maximum_in_the_budget(
         price_overrides={"openai:gpt-6.3-astra": {"input": 2, "output": 8}},
     )
     header = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
-    body = _media_body("openai_responses", "image", header)
+    body = _image_body("openai_responses", header)
     body["model"] = "gpt-6.3-astra"
     body["input"][0]["content"][0]["detail"] = "high"
     status, _, _ = await env.call("POST", "/llm/openai/v1/responses", body)

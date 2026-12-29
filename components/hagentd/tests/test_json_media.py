@@ -7,7 +7,6 @@ from time import perf_counter
 
 import pytest
 from hagent_app.json_media import Media, media
-from helpers.pdf import plain_pdf, stream_object
 
 
 def _png_header(width: int, height: int) -> bytes:
@@ -105,46 +104,6 @@ def test_openai_older_patch_models_use_their_multiplier(
 def test_jpeg_standalone_markers_do_not_have_a_length_field() -> None:
     header = b"\xff\xd8\xff\x01\xff\xd7\xff\xc0\x00\x08\x08\x00\x21\x00\x40\x01"
     assert _openai_image("image/jpeg", header, "gpt-6.3-astra").tokens == 5
-
-
-@pytest.mark.parametrize(
-    ("catalog", "trailer", "stream_type", "update", "expected"),
-    [
-        (b"", b"", b"", b"", 4568),
-        (b" /#50ageMode /UseNone", b"", b"", b"", 0),
-        (b"", b"/Encrypt 2 0 R", b"", b"", 0),
-        (b"", b"/Prev 10", b"", b"", 0),
-        (b"", b"", b"/Type /ObjStm", b"", 0),
-        (b"", b"", b"", b"startxref\n12\n%%EOF\n", 0),
-        (b"", b"/Root 3 0 R", b"", b"", 0),
-    ],
-    ids=[
-        "plain",
-        "escaped-name",
-        "encrypted",
-        "prev",
-        "object-stream",
-        "incremental",
-        "duplicate-root",
-    ],
-)
-def test_only_a_plain_pdf_gets_the_page_estimate(
-    catalog: bytes, trailer: bytes, stream_type: bytes, update: bytes, expected: int
-) -> None:
-    pdf = plain_pdf(
-        [
-            b"<< /Type /Catalog /Pages 2 0 R" + catalog + b" >>",
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
-            stream_object(b"q Q\n" * 5000, stream_type),
-        ],
-        trailer,
-    )
-    data = base64.b64encode(pdf + update).decode()
-    part = {"type": "input_file", "file_data": data}
-    assert media(
-        {"input": [{"content": [part]}]}, "openai_responses", "gpt-6.3-astra"
-    ) == (Media(len(data), expected) if expected else Media())
 
 
 def test_large_base64_with_a_bad_end_is_rejected_quickly() -> None:

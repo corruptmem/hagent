@@ -849,7 +849,7 @@ and other tools read it to check a key.
   (`model_not_allowed`).
 - The reservation estimates input and output tokens. It counts 1 token
   for each 3 ASCII JSON characters in the text, also in a call with media.
-  The relay uses the same attachment rules for direct OpenAI, Anthropic
+  The relay uses the same image rules for direct OpenAI, Anthropic
   and OpenRouter calls. It reads the dimensions of inline PNG, JPEG, GIF
   and WebP images. It uses the maximum image estimate for the rule when
   the image header does not give a size.
@@ -860,24 +860,12 @@ and other tools read it to check a key.
     plus a charge per 512 by 512 pixel tile at high or automatic detail.
   - Claude counts 28 by 28 pixel blocks, up to 1,568 tokens for standard
     resolution and 4,784 for high resolution. The default is high resolution.
-  - A plain PDF with a verified page count uses 4,568 tokens per page. This allows
-    for 3,000 text tokens and 1,568 image tokens, from Claude's PDF guidance.
-    The relay uses this estimate for OpenAI and OpenRouter PDFs too.
-    It reserves at least 1 token for each 64 decoded file bytes and caps
-    the result at 1 token per 3 base64 characters. The relay uses the
-    character rate for PDFs outside the supported form. A supported PDF
-    has one classic cross-reference table, which lists the locations of
-    its objects. It has one catalog and one flat page tree. The page
-    count must match the pages in that tree and the page objects in the
-    file. Encryption, escaped names in the metadata, object streams
-    and incremental updates use the character rate.
-  - A small, highly compressed PDF can still expand to much more text
-    than this estimate reserves. Media referenced by URL or file ID
-    still reserves only for its request text. A single call can use up
-    to the provider's input limit. For example, GPT-6.3 Astra accepts up
-    to 922,000 input tokens in a 1,050,000-token context window. The
-    relay has no common token ceiling for models with unknown limits.
-    Reported usage corrects the estimate after the call.
+  - An inline PDF keeps the request text rate of 1 token per 3 base64
+    characters. The relay has no quick, reliable way to estimate how
+    much text the provider extracts. A small compressed PDF can expand
+    to much more text. For media by URL or file ID, the estimate counts
+    the reference in the request. Reported usage corrects the estimate
+    after the call.
   - A known context window caps the total input estimate. The estimate
     works without a known context window.
 - The output reservation uses the request limit

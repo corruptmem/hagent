@@ -70,7 +70,6 @@ import httpx2
 
 from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
-from hagent_app.json_media import CHARS_PER_TOKEN
 from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
@@ -133,6 +132,7 @@ PASS_HEADERS = (
 NO_RETRY = {"x-should-retry": "false"}
 # The request headers of the agent that reach the Anthropic API.
 ANTHROPIC_PASS = ("anthropic-version", "anthropic-beta")
+CHARS_PER_TOKEN = 3
 # The part of a request that the HTTP client gets at a time.
 PART_BYTES = 256 * 1024
 # Bytes per token, for the estimate of the streamed output (the same value
