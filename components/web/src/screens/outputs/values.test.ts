@@ -333,6 +333,16 @@ describe("the unit of a write (TASK-282)", () => {
     expect(
       ids([w(5, 1, "°C"), w(4, 1, "°C"), w(2, null, "°F"), w(1, 1, "°C")]),
     ).toEqual([["°C", [[1], [4, 5]]]]);
+    // The unit changed twice while the value was unknown.
+    expect(
+      ids([
+        w(5, 22, "°C"),
+        w(4, null, "°C"),
+        w(3, null, "°F"),
+        w(2, null, "°C"),
+        w(1, 20, "°C"),
+      ]),
+    ).toEqual([["°C", [[1], [5]]]]);
     // An unknown value with the same unit cuts nothing.
     expect(ids([w(3, 1, "°C"), w(2, null, "°C"), w(1, 1, "°C")])).toEqual([
       ["°C", [[1, 3]]],

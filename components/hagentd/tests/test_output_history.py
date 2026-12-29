@@ -461,6 +461,67 @@ async def test_a_write_keeps_its_unit_when_the_unit_changes(
     assert await _units(api, agent, "flow") == [*before, *after]
 
 
+async def test_a_new_unit_of_an_unknown_value_is_in_the_history(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """TASK-282: the chart cuts its line where the output had another unit, also
+    when no value had that unit."""
+    agent = await env.agent()
+    await _create(env, agent, FLOW)
+    row = (await env.outputs.specs(agent.id))["flow"]
+
+    async def unit(name: str) -> None:
+        spec = {**row.spec, "unit": name}
+        await env.outputs.update(agent.id, "output", row.id, spec)
+
+    # An output with no write gets no row: it stays "missing".
+    await unit("°F")
+    await unit("°C")
+    assert await _units(api, agent, "flow") == []
+    await _set(env, agent, {"flow": 20.0}, "inv-1")
+    await _set(env, agent, {"flow": None}, "inv-2")
+    await unit("°F")
+    await unit("°C")
+    await _set(env, agent, {"flow": 22.0}, "inv-3")
+    assert await _units(api, agent, "flow") == [
+        (20.0, "°C"),
+        (None, "°C"),
+        (None, "°F"),
+        (None, "°C"),
+        (22.0, "°C"),
+    ]
+
+
+async def test_a_value_checked_in_the_old_unit_is_refused(
+    env: Env, api: TestClient[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-282: the unit changes after ``output.set`` checked the value and before
+    it stores it. The number fits both units, so only the unit tells."""
+    agent = await env.agent(guardrails__max_output_changes=2)
+    await _create(env, agent, FLOW)
+    await _create(env, agent, ROOM)
+    await _set(env, agent, {"flow": 20.0}, "inv-1")
+    row = (await env.outputs.specs(agent.id))["flow"]
+    read = env.outputs.output_specs
+
+    async def then_change(agent_id: str) -> Any:
+        specs = await read(agent_id)
+        await env.outputs.update(agent.id, "output", row.id, {**row.spec, "unit": "°F"})
+        return specs
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.outputs, "output_specs", then_change)
+        values = {"room": "Hall", "flow": 21.0}
+        got = await _tool(env, agent, "output.set", {"values": values}, "inv-2")
+    assert (got.ok, got.error_code) == (False, "unit_changed")
+    # Nothing is stored, not the other value of the call either.
+    assert await _units(api, agent, "flow") == [(20.0, "°C"), (None, "°F")]
+    assert await _units(api, agent, "room") == []
+    assert (await env.outputs.specs(agent.id))["flow"].value is None
+    # The refused write used no quota: the second change of 2 passes.
+    await _set(env, agent, {"flow": 70.0}, "inv-3")
+
+
 async def test_two_spellings_of_a_unit_are_one_unit_in_the_history(
     env: Env, api: TestClient[Any, Any]
 ) -> None:

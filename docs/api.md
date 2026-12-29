@@ -3237,7 +3237,8 @@ for none. `changed` is `false` for a confirmation: a live write of the
 current value with the same attributes. A shadow write always has `changed` `true`. `invocation_id` is
 `null` when the writer had no invocation. A spec change that refuses the
 current value clears it: the history gets a live write of `null` with no
-invocation.
+invocation. A new unit of an output whose value is already unknown gives such a
+write too, with `changed` `false`, so the history shows each change of the unit.
 
 `GET api/agents/{id}/outputs/{key}/history?before=&limit=&mode=` returns
 the writes of one output, newest first:

@@ -250,6 +250,21 @@ class _Write:
         )
 
 
+def _check_unit(row: OutputRow, checked: Mapping[str, str | None] | None) -> None:
+    """Refuse a value that the caller checked against another unit (TASK-282). The
+    agent can change the unit between that check and this write, and the number
+    can fit both units."""
+    if checked is None or row.key not in checked:
+        return
+    then, now = checked[row.key], row.spec.get("unit")
+    if not units.same_unit(then, now):
+        raise StoreError(
+            "unit_changed",
+            f"the unit of {row.key} changed from {then or 'no unit'} to "
+            f"{now or 'no unit'} during the write; send the value in the new unit",
+        )
+
+
 def _own_row(
     conn: sqlite3.Connection, agent_id: str, key: str, platform: str
 ) -> OutputRow:
@@ -462,9 +477,12 @@ class OutputsComponent:
                 if spec.get("state_class") != "total":
                     state.pop("last_reset", None)
                 # A value and its attributes are in the old unit (TASK-279).
-                stale = (
+                new_unit = not units.same_unit(
+                    spec.get("unit"), current.spec.get("unit")
+                )
+                stale = new_unit and (
                     current.value is not None or bool(current.attributes)
-                ) and not units.same_unit(spec.get("unit"), current.spec.get("unit"))
+                )
                 try:
                     value = check_value(new.parsed(), current.value)
                 except OutputValueError:
@@ -485,13 +503,15 @@ class OutputsComponent:
                     clear_attributes=cleared,
                     state=state,
                 )
-                if cleared:
+                if cleared or (new_unit and current.value_at is not None):
                     # The new spec cleared the value: HA shows unknown, and
-                    # the write history says so (TASK-111).
+                    # the write history says so (TASK-111). A value that was
+                    # unknown before stays unknown, but the history must still
+                    # show the new unit (TASK-282).
                     history.record(
                         conn,
                         agent_id=agent_id,
-                        writes=[(current.key, None, True)],
+                        writes=[(current.key, None, cleared)],
                         units={current.key: spec.get("unit")},
                         invocation_id=None,
                         written_at=now,
@@ -684,6 +704,7 @@ class OutputsComponent:
         invocation_id: str | None = None,
         attributes: Mapping[str, Mapping[str, Any] | None] | None = None,
         states: Mapping[str, Mapping[str, Any]] | None = None,
+        checked_units: Mapping[str, str | None] | None = None,
     ) -> dict[str, Any]:
         """Store the values of the agent's outputs in one transaction.
 
@@ -696,7 +717,10 @@ class OutputsComponent:
 
         Each value passes the check of its spec again, inside the
         transaction, so that a parallel spec change cannot slip a bad value
-        through. An unchanged value only records ``last_confirmed``. Each
+        through. ``checked_units`` maps an output key to the unit of the spec that
+        the caller read before. The write fails with ``unit_changed`` and stores
+        nothing when the output has another unit now (TASK-282).
+        An unchanged value only records ``last_confirmed``. Each
         write, changed or not, gets a row of the write history (TASK-111)
         with ``invocation_id``.
         """
@@ -730,6 +754,7 @@ class OutputsComponent:
                     way = _OWN_WAY.get(row.spec["platform"])
                     if way is not None:
                         raise StoreError("invalid_value", f"{key}: {way}")
+                    _check_unit(row, checked_units)
                     try:
                         spec = row.parsed()
                         checked.append(
