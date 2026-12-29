@@ -81,5 +81,7 @@ image of a release over `https`, checks it and imports it into Incus.
 - Backlog: TASK-264 and its subtasks.
 - Revisit when a publisher signs its images, or when Incus on Debian can use OCI
   images.
-- [Keep the default agent with the app](2026-12-29-keep-the-default-agent-with-the-app.md)
-  explains when the built-in address will switch to a specific image tag.
+- On 29 December, TASK-281.4 changed the built-in address to the image of the
+  `default-template-v1.2.0` tag in this repository. The app release now selects
+  the built-in image tag.
+  [Keep the default agent with the app](2026-12-29-keep-the-default-agent-with-the-app.md)

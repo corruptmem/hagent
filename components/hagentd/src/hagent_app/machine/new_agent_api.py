@@ -234,8 +234,8 @@ class NewAgentApi:
             raise ApiError(
                 409,
                 "image_changed",
-                "the image at this address changed after the page showed it; check"
-                " the new release and its hash, then create the agent again",
+                "the image at this address changed after the page showed it. Check"
+                " the current hash, then create the agent again",
             )
         agent = await self._create_from(parts, definition, source, person_of(request))
         return json_response(parts.agent_json(agent), status=201)

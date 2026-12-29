@@ -40,6 +40,7 @@ from helpers.fake_incus import FakeIncus
 from helpers.images import (
     TEST_IMAGE,
     Member,
+    file_server,
     folder,
     image_file,
     member,
@@ -209,11 +210,49 @@ async def test_a_person_can_name_another_image(api: Api) -> None:
     assert (record.source.address, record.source.release) == (address, "v0.9.0")
 
 
+async def test_a_tagged_address_keeps_its_release_after_a_new_release(api: Api) -> None:
+    """The tagged checksum and image redirect straight to the asset server."""
+    tag = "default-template-v1.2.0"
+    address = api.files.pinned(tag)
+    async with file_server() as assets:
+        assets.releases[tag] = image_file("tagged")
+        api.files.asset = lambda path: f"{assets.base}{path}?token=temporary"
+        status, shown = await api.post("/api/machine/image/check", {"url": address})
+        assert status == 200, shown
+        assert shown == {
+            "address": address,
+            "url": address,
+            "release": tag,
+            "sha256": assets.sha256(tag),
+            "imported": False,
+        }
+        assert assets.downloads == []
+
+        # The latest release of the repository can have no image assets.
+        api.files.latest = "v3.0.0"
+        agent = await _made(api, image={"url": address, "sha256": shown["sha256"]})
+        stored = await _images(api).record(agent)
+        assert stored is not None
+        assert {**stored.source.to_data(), "imported": False} == shown
+        assert assets.downloads == [f"/asset/{tag}/machine.tar.xz"]
+
+
 async def test_a_new_release_after_the_check_makes_no_agent(api: Api) -> None:
     """The machine never gets another image than the one that the page showed."""
     image = {"url": api.files.address, "sha256": api.files.sha256("v1.0.0")}
     api.files.releases["v1.0.1"] = image_file("new")
     api.files.latest = "v1.0.1"
+    status, body = await _create(api, image=image)
+    assert (status, body["error"]["code"]) == (409, "image_changed")
+    assert api.files.downloads == []
+    await _nothing_made(api)
+
+
+async def test_a_changed_hash_at_a_tagged_address_makes_no_agent(api: Api) -> None:
+    tag = "v1.0.0"
+    address = api.files.pinned(tag)
+    image = {"url": address, "sha256": api.files.sha256(tag)}
+    api.files.releases[tag] = image_file("replaced")
     status, body = await _create(api, image=image)
     assert (status, body["error"]["code"]) == (409, "image_changed")
     assert api.files.downloads == []

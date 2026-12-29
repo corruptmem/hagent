@@ -262,8 +262,9 @@ class Images:
 
     async def resolve(self, address: str) -> Source:
         """The release that ``address`` gives now. The app reads only the small
-        file with the hash. Its redirects name the release, so the hash and
-        the file are always of one release."""
+        file with the hash. The request or a same-host redirect can name the
+        release. Keep that address so the image and hash come from the same
+        release."""
         address = address.strip()
         parts = urlsplit(address)
         if parts.query or parts.fragment or not parts.path.strip("/"):
@@ -279,6 +280,8 @@ class Images:
         if hashed is None:
             msg = "the file with the hash of the image has no SHA-256"
             raise ImageError("no_hash", msg)
+        # The first hop is the hash request itself. A tagged GitHub address
+        # can redirect straight to the temporary address of the asset.
         for hop in found.hops:
             at = urlsplit(hop)
             release = _RELEASE.search(at.path)
