@@ -70,13 +70,14 @@ internet. `mise run playground --scripted` uses the scripted model also when
 a key is set, and then no container gets the key.
 
 The scripted model runs commands from a chat, so it never works with a real key. It
-refuses each call that has one.
+refuses each call that has one. With the scripted model, do not save a real key on the
+page **Settings**: the app sends it to the scripted model, which refuses the call.
 
 ## Work on the code
 
 | You change | You do |
 |---|---|
-| The agent (`agentd/src/`) | Nothing. The machine copies the change, and the agent starts again in about a second. |
+| The agent (`agentd/src/`) | Nothing. The machine copies the change, and the agent starts again in about two seconds. |
 | The UI (`components/web/src/`) | Load the page again. The build takes a few seconds. |
 | The app (`components/hagentd/src/`) | `mise run playground:restart` |
 | hagent-cli, or the packages of a part | Stop the playground and start it again. |
@@ -123,15 +124,18 @@ part of `mise run check`.
   definition. This is not true here: the stand-in keeps nothing.
 - **No file view.** The page of the files shows an error. Use the terminal.
 - **No numbers** for the CPU, the memory and the disk, and no list of the processes.
-  The page also cannot tell if a program listens on a port. Each machine has 1 GiB of
-  memory. A change of a limit has no effect, and the disk has no limit.
+  The page also cannot tell if a program listens on a port. A change of a limit has
+  no effect.
+- **The files are in memory.** An agent can write to `/srv`, `/root`, `/home`, `/opt`,
+  `/var`, `/run` and `/tmp`. The rest of its system is read-only. Its files and its
+  programs together have 2 GiB of memory. A machine with an agent uses about 170 MB for
+  its files at the start. When a machine takes more than 2 GiB, or when its container
+  starts again, the agent starts from the beginning.
 - **A weaker border.** A real machine is an unprivileged system container in its own
   virtual machine. Here it is an ordinary container on your computer. Do not test an
   agent with bad intent here.
 - **The image** on the page is a small file. Its files never start: the containers
   have the real image already. So an address of another image has no effect.
-- **A deleted agent** leaves the Debian packages that it installed and its changes in
-  `/etc`, until you stop the playground.
 - **System health** shows that the app cannot read the state of the disk. This is
   true here.
 
@@ -150,6 +154,10 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `setup.py` runs once. It makes the user of HA, adds the integration, and names the
   image of a new agent. It uses the APIs that a person uses in the browser.
 - `incus.py` is the stand-in for Incus. It gives each new machine a free container.
+  When you delete an agent, it ends the container, and Docker starts it again. So the
+  next agent finds no file, no process and no log of the one before. It also copies the
+  source of the agent for the machines: only the `.py` and `.md` files of
+  `agentd/src/`. No machine sees another file of your folder, for example a `.env`.
 - `runner.py` is the first program of a machine. It starts the agent and connects it
   to the sockets of the app. `wire.py` is its connection to the stand-in.
 - `model.py` is the scripted model.
@@ -163,7 +171,8 @@ the page ports.
 ## Security
 
 **The playground never reaches a real HA in your home.** Three rules make this true.
-Each one works without the others:
+Each one works without the others. The door and the way out are exceptions to the first
+rule, see below:
 
 1. The containers are in an internal network. It has no route to your computer, to
    your home network or to the internet. A machine has no network at all.
@@ -178,9 +187,13 @@ This HA also does not look for devices, and it does not show itself in a network
 
 Two containers have a second network:
 
-- `door`, because Docker publishes no port of an internal network. It sends each
-  connection of yours to one fixed container, and it starts no other connection. An
-  answer from outside does not reach it.
+- `door`, because Docker publishes no port of an internal network. **The network does
+  not fully close this container.** Its second network has a gateway, and the gateway is
+  your computer. So the container can connect to a program that listens on all addresses
+  of your computer. Other computers get no usable address from it, so their answers do
+  not come back. Only the program `door.py` prevents such connections: it connects each
+  port to one fixed container, no request can name another one, and no code of an agent
+  runs there.
 - `way-out`, only when you set a real key. It leads to `api.openai.com`,
   `api.anthropic.com` and `openrouter.ai`, and only to addresses on the internet.
 
