@@ -27,8 +27,10 @@ from agentd.models import (
     BlockedError,
     build_model,
     call_refused,
+    check_settings,
     effort_settings,
     model_client,
+    run_settings,
 )
 from agentd.settings import Settings
 from agentd.trace import trace_context
@@ -413,6 +415,122 @@ async def test_only_an_error_that_stays_is_a_refused_call(
     assert call_refused(caught.value) is refused
 
 
+OPUS = "anthropic/claude-opus-4-5"
+MINI = "openrouter/openai/gpt-5-mini"
+# Each form of a request with an effort: the API, and the models with an own rule.
+FORMS = (
+    OPENAI,
+    "openai/gpt-5-mini",
+    "openai/gpt-4.1",
+    ANTHROPIC,
+    OPUS,
+    "anthropic/claude-haiku-4-5",
+    OPENROUTER,
+    MINI,
+    "openrouter/anthropic/claude-opus-4.5",
+)
+
+
+def _old_settings(key: str, effort: str | None, limit: int) -> dict[str, Any] | None:
+    """The settings of an effort before the caps. Do not change them: a machine
+    with no cap must keep its requests."""
+    if effort is None:
+        return None
+    if key.startswith("openrouter/"):
+        level = "low" if effort == "minimal" else effort
+        reasoning = {"effort": level, "enabled": True}
+        return {"extra_body": {"reasoning": reasoning, "tool_choice": "auto"}}
+    if key in (OPUS, "anthropic/claude-haiku-4-5"):
+        tokens = {"minimal": 1024, "low": 2048, "medium": 10_000, "high": 16_384}
+        budget = min(tokens[effort], limit // 2)
+        thinking = {"type": "enabled", "budget_tokens": budget}
+        return {"anthropic_thinking": thinking} if budget >= 1024 else None
+    return {"thinking": effort}
+
+
+async def _bodies(settings: Settings, key: str, found: Any) -> list[dict[str, Any]]:
+    """The bodies of a run with one tool call and the settings ``found``."""
+    provider = Provider()
+    async with _models(settings, provider) as make:
+        agent = Agent(make(key), instructions="Hello.", model_settings=found)
+
+        @agent.tool_plain
+        def shell(command: str) -> str:
+            return command
+
+        await agent.run("Hi")
+    assert len(provider.seen) == 2
+    return [body for _, _, body in provider.seen]
+
+
+@pytest.mark.parametrize("limit", [1024, 20_000])
+@pytest.mark.parametrize("effort", [None, "minimal", "low", "medium", "high"])
+@pytest.mark.parametrize("key", FORMS)
+async def test_a_model_without_a_cap_keeps_its_request(
+    settings: Settings, key: str, effort: str | None, limit: int
+) -> None:
+    """TASK-247: only an effort cap may change the request of a live machine."""
+    own = replace(settings, max_tokens=limit)
+    async with _models(own, Provider()) as make:
+        model = make(key)
+        run = run_settings(key, model, effort, own, alone=False, capped=False)
+        check = check_settings(key, model, own, capped=False)
+    old = _old_settings(key, effort, limit)
+    assert await _bodies(own, key, run) == await _bodies(own, key, old)
+    quick = _old_settings(key, "low", limit) or {}
+    if key.startswith("anthropic/"):
+        quick["cache"] = False
+    assert await _bodies(own, key, check) == await _bodies(own, key, quick)
+
+
+CAPPED = [
+    # The key, the effort, then the fields with no cap and with a cap.
+    (
+        OPUS,
+        "low",
+        {"thinking": {"type": "enabled", "budget_tokens": 2048}},
+        {
+            "thinking": {"type": "enabled", "budget_tokens": 2048},
+            "output_config": {"effort": "low"},
+        },
+    ),
+    (
+        MINI,
+        "minimal",
+        {"reasoning": {"effort": "low", "enabled": True}},
+        {"reasoning": {"effort": "minimal", "enabled": True}},
+    ),
+]
+
+
+@pytest.mark.parametrize(("key", "effort", "free", "capped"), CAPPED)
+async def test_only_a_cap_of_the_model_changes_the_request_of_a_turn(
+    settings: Settings,
+    key: str,
+    effort: str,
+    free: dict[str, Any],
+    capped: dict[str, Any],
+) -> None:
+    row = {"key": key, "callable": True, "problem": None, "effort_cap": None}
+    other = {**row, "key": OPENAI, "effort_cap": "low"}
+    own = replace(settings, model=key, effort=effort)
+    # No rows (an older app), a cap of another model only, then a cap.
+    for rows, sent in (
+        (None, free),
+        ([row, other], free),
+        ([{**row, "effort_cap": "low"}, other], capped),
+    ):
+        provider, fake = Provider(), FakeChannel()
+        if rows is not None:
+            fake.facts["allowed_models"] = rows
+        async with _models(own, provider) as make:
+            await _turn(own, fake, make, key)
+        assert provider.seen
+        for _, _, body in provider.seen:
+            fields = ("thinking", "output_config", "reasoning")
+            assert {name: body[name] for name in fields if name in body} == sent
+
+
 @pytest.mark.parametrize(
     ("key", "effort", "sent"),
     [
@@ -422,26 +540,32 @@ async def test_only_an_error_that_stays_is_a_refused_call(
         ("openrouter/openai/gpt-5-mini", "high", "high"),
     ],
 )
-async def test_an_openrouter_model_gets_minimal_only_if_it_has_it(
+async def test_a_capped_openrouter_model_gets_minimal_only_if_it_has_it(
     settings: Settings, key: str, effort: str, sent: str
 ) -> None:
     async with model_client() as http:
-        found = effort_settings(key, build_model(key, settings, http), effort, settings)
+        found = effort_settings(
+            key, build_model(key, settings, http), effort, settings, capped=True
+        )
     assert found is not None
     body = cast("dict[str, Any]", found["extra_body"])
     assert body["reasoning"]["effort"] == sent
 
 
-async def test_claude_opus_4_5_gets_an_effort_and_a_budget(settings: Settings) -> None:
+async def test_a_capped_claude_opus_4_5_gets_an_effort_and_a_budget(
+    settings: Settings,
+) -> None:
     """With a budget only, its default effort applies: high."""
     key = "anthropic/claude-opus-4-5"
     async with model_client() as http:
         model = build_model(key, settings, http)
-        found = effort_settings(key, model, "minimal", settings)
+        found = effort_settings(key, model, "minimal", settings, capped=True)
         assert found == {
             "anthropic_effort": "low",
             "anthropic_thinking": {"type": "enabled", "budget_tokens": 1024},
         }
         # The output limit is too small for a budget.
         small = replace(settings, max_tokens=1024)
-        assert effort_settings(key, model, "low", small) == {"anthropic_effort": "low"}
+        assert effort_settings(key, model, "low", small, capped=True) == {
+            "anthropic_effort": "low"
+        }

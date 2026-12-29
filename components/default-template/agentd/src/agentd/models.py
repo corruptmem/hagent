@@ -246,10 +246,21 @@ def all_blocked(err: ModelHTTPError) -> bool:
     )
 
 
-def check_settings(key: str, model: Model, settings: Settings) -> ModelSettings:
+def has_cap(facts: Mapping[str, Any], key: str) -> bool:
+    """True when the row of ``key`` in ``allowed_models`` has an effort cap."""
+    rows = facts.get("allowed_models") or ()
+    return any(row["key"] == key and row.get("effort_cap") for row in rows)
+
+
+def check_settings(
+    key: str, model: Model, settings: Settings, *, capped: bool
+) -> ModelSettings:
     """The settings of a quick check. No later call has the same start, so
     Anthropic must not write a cache."""
-    found = effort_settings(key, model, SMALL_EFFORT, settings) or ModelSettings()
+    found = (
+        effort_settings(key, model, SMALL_EFFORT, settings, capped=capped)
+        or ModelSettings()
+    )
     if isinstance(model, AnthropicModel):
         found["cache"] = False
     return found
@@ -286,11 +297,14 @@ def _openrouter_level(key: str, effort: str) -> str:
 
 
 def effort_settings(
-    key: str, model: Model, effort: str | None, settings: Settings
+    key: str, model: Model, effort: str | None, settings: Settings, *, capped: bool
 ) -> ModelSettings | None:
     """The settings that send ``effort`` with each call of ``model``. Pydantic
     AI writes ``thinking`` for the API, and drops it for an OpenAI model with
-    no reasoning."""
+    no reasoning.
+
+    A model with an effort cap (``capped``) needs an explicit effort at or below
+    the cap. With no cap, the request stays as it was before the caps (TASK-247)."""
     if effort is None:
         return None
     if key.startswith(OPENROUTER):
@@ -298,7 +312,9 @@ def effort_settings(
         # that the code harness sends, also for each model. OpenRouter decides
         # what a model does with it. Some models refuse a forced tool call with
         # reasoning, so the result of an invocation forces none.
-        level = _openrouter_level(key, effort)
+        level = "low" if effort == "minimal" else effort
+        if capped:
+            level = _openrouter_level(key, effort)
         reasoning = {"effort": level, "enabled": True}
         return ModelSettings(extra_body={"reasoning": reasoning, "tool_choice": "auto"})
     if isinstance(model, AnthropicModel) and not model.profile.get(
@@ -308,7 +324,7 @@ def effort_settings(
         # a budget that is not below the output limit.
         budget = min(THINKING_TOKENS.get(effort, 0), settings.max_tokens // 2)
         found = AnthropicModelSettings()
-        if model.profile.get("anthropic_supports_effort"):
+        if capped and model.profile.get("anthropic_supports_effort"):
             # Claude Opus 4.5 takes both. With no effort, its default is high.
             level = "low" if effort == "minimal" else effort
             found["anthropic_effort"] = cast("Any", level)
@@ -318,13 +334,19 @@ def effort_settings(
     return ModelSettings(thinking=cast("ThinkingLevel", effort))
 
 
-def run_settings(
-    key: str, model: Model, effort: str | None, settings: Settings, *, alone: bool
+def run_settings(  # noqa: PLR0913 - the facts of one run
+    key: str,
+    model: Model,
+    effort: str | None,
+    settings: Settings,
+    *,
+    alone: bool,
+    capped: bool,
 ) -> ModelSettings | None:
     """The settings of one run. A run that is ``alone`` (an invocation) has no
     history, and no later run reads its prompt. So its cache is only for its own
     calls, and it gets the short lifetime with the cheaper write."""
-    found = effort_settings(key, model, effort, settings)
+    found = effort_settings(key, model, effort, settings, capped=capped)
     if alone and isinstance(model, AnthropicModel) and settings.cache != "off":
         return merge_model_settings(found, ModelSettings(cache="5m"))
     return found

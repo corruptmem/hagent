@@ -1483,6 +1483,10 @@ budget day from the meter (TASK-210.4).
 - With `AGENTD_MODEL` and `AGENTD_EFFORT` empty, the default program uses the
   effort of `chat_model` if its key is the first row. So a machine from before
   TASK-247 keeps its effort with a new program.
+- The default program changes the form of an effort only if the row of the model
+  has an `effort_cap`. Then Claude Opus 4.5 gets `output_config.effort` next to
+  its thinking budget, and an OpenRouter model that has `minimal` gets `minimal`
+  in place of `low`. With no cap, its requests stay as they were.
 - **Compatibility (TASK-247).** The app and image have separate releases.
   An app upgrade copies the current key and effort of each machine once.
   Later definition edits leave the copy intact. A copy of an agent gets the

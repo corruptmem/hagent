@@ -56,6 +56,7 @@ from agentd.models import (
     call_refused,
     call_state,
     error_text,
+    has_cap,
     model_key,
     reasoning_effort,
     run_settings,
@@ -331,7 +332,12 @@ class Turns:
                 message_history=history,
                 model=model,
                 model_settings=run_settings(
-                    key, model, effort, self._settings, alone=turn.answer is None
+                    key,
+                    model,
+                    effort,
+                    self._settings,
+                    alone=turn.answer is None,
+                    capped=has_cap(basis.facts, key),
                 ),
                 deps=turn,
                 instructions=extra,
