@@ -129,11 +129,6 @@ async def _main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     app = App(config)
-    # ``App`` loaded the modules of all components. No request waits and the
-    # stall watch does not run yet, so this long collection (300 ms to 1 s)
-    # disturbs nobody. A collection after the start would show as a stall in
-    # the status of the app (TASK-284).
-    settle_heap()
 
     def on_signal() -> None:
         _WATCHDOG.arm()
@@ -145,6 +140,12 @@ async def _main() -> None:
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, on_signal)
+    # ``App`` loaded the modules of all components. No request waits and the
+    # stall watch does not run yet, so this long collection (300 ms to 1 s)
+    # disturbs nobody. A collection after the start would show as a stall in
+    # the status of the app (TASK-284). It comes after the signal handlers: a
+    # stop signal in this time must end the app in the usual way.
+    settle_heap()
     await app.run(stop, after_start=freeze_start_heap)
     _WATCHDOG.stopped = True
 

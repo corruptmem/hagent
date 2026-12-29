@@ -30,6 +30,17 @@ def record(*args):
 gc.collect = record
 runpy.run_module("hagent_app", run_name="__main__", alter_sys=True)
 """
+# The first collection gets a stop signal.
+STOPPED = """
+import gc, os, runpy, signal
+collect = gc.collect
+def stopped(*args):
+    gc.collect = collect
+    os.kill(os.getpid(), signal.SIGTERM)
+    return collect(*args)
+gc.collect = stopped
+runpy.run_module("hagent_app", run_name="__main__", alter_sys=True)
+"""
 
 
 class _States:
@@ -82,6 +93,39 @@ async def test_no_freeze_after_a_stop_signal(calls: list[str]) -> None:
     assert calls == []
 
 
+def _environment(fake_ha: FakeHA, tmp_path: Path) -> dict[str, str]:
+    data = tmp_path / "data"
+    data.mkdir()
+    return {
+        **os.environ,
+        "HAGENT_DATA_DIR": str(data),
+        "HAGENT_HA_URL": fake_ha.url,
+        "HAGENT_HA_TOKEN": fake_ha.token,
+        "HAGENT_PORT": "0",
+        "HAGENT_CONTROL_SOCKET": str(tmp_path / "control.sock"),
+    }
+
+
+async def test_a_stop_signal_in_the_first_collection_ends_the_app_as_usual(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        STOPPED,
+        env=_environment(fake_ha, tmp_path),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(HANG_SECONDS):
+            assert await proc.wait() == 0
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
 async def test_the_long_collection_runs_before_the_watched_start(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
@@ -89,20 +133,11 @@ async def test_the_long_collection_runs_before_the_watched_start(
     It must end before the stall watch and the HTTP server start. Else the
     status shows Slow or Stalled after each start. The collection after the
     first states visits only the objects of the start."""
-    data = tmp_path / "data"
-    data.mkdir()
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
         COLLECTIONS,
-        env={
-            **os.environ,
-            "HAGENT_DATA_DIR": str(data),
-            "HAGENT_HA_URL": fake_ha.url,
-            "HAGENT_HA_TOKEN": fake_ha.token,
-            "HAGENT_PORT": "0",
-            "HAGENT_CONTROL_SOCKET": str(tmp_path / "control.sock"),
-        },
+        env=_environment(fake_ha, tmp_path),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
