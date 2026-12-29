@@ -16,6 +16,7 @@ from hagent_app.providers.allowed_models import (
     ModelUnknownError,
     definition_errors,
     model_allowed,
+    new_agent_model,
 )
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.decisions import (
@@ -145,6 +146,23 @@ def test_the_migration_changes_a_stored_empty_list() -> None:
         "code.allowed_models": '["*"]',
         "machine.allowed_models": '["*"]',
     }
+
+
+@pytest.mark.parametrize(
+    ("patterns", "model"),
+    [
+        (("*",), ("openai", "gpt-5-mini")),
+        (("openrouter/a/b", "openai/*"), ("openai", "gpt-5-mini")),
+        # The first entry that names one model.
+        (("openrouter/a/*", "openrouter/a/b", "openai/c"), ("openrouter", "a/b")),
+        # No entry names one: the save tells that the list does not allow the default.
+        (("openrouter/a/*",), ("openai", "gpt-5-mini")),
+    ],
+)
+def test_a_new_agent_gets_a_model_of_the_list(
+    patterns: tuple[str, ...], model: tuple[str, str]
+) -> None:
+    assert new_agent_model(patterns, "openai", "gpt-5-mini") == model
 
 
 def test_definition_errors_name_each_model_out_of_the_list() -> None:

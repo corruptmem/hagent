@@ -83,7 +83,8 @@ class AgentsComponent:
         ``default_budget`` gives the default agent budget (task-20).
 
         ``allowed_models`` gives the list of allowed models (TASK-109). A
-        save refuses a model that the list does not allow.
+        save refuses a model that the list does not allow. A new agent gets a
+        model of the list.
 
         ``model_known`` tells whether the app knows a model (TASK-157). A
         save refuses a model that it does not know (``model_unknown``).
@@ -91,7 +92,7 @@ class AgentsComponent:
         self._events = events
         self._service: AgentService | None = None
         self.definition_check = DefinitionChecker(allowed_models, model_known)
-        self._api = AgentsApi(self.service, default_budget)
+        self._api = AgentsApi(self.service, default_budget, allowed_models)
         # The kind of each agent (TASK-208.4): the settings read the harness
         # settings of an agent with it.
         self.kinds = AgentKinds()
