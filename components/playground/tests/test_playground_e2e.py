@@ -443,7 +443,7 @@ async def _terminal(world: World, agent: str) -> str:
 def proxy(world: World, tmp_path: Path) -> Iterator[None]:
     """It does what ``tailscale serve --tls-terminated-tcp`` does: it ends TLS and
     sends the bytes on to the same port of 127.0.0.1."""
-    key, cert = tmp_path / "key", tmp_path / "cert"
+    key, cert = str(tmp_path / "key"), str(tmp_path / "cert")
     make = "openssl req -x509 -nodes -newkey rsa:2048"
     command = [*make.split(), "-subj", f"/CN={HOST}", "-keyout", key, "-out", cert]
     subprocess.run(command, check=True, capture_output=True)  # noqa: S603
