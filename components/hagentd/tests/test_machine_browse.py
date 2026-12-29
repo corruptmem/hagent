@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import stat
 import struct
 from collections.abc import AsyncIterator, Callable, Iterable
@@ -41,7 +42,7 @@ from hagent_app.machine.browse_api import BrowseApi
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import Machines, machine_name
-from hagent_app.machine.sftp import SftpClient
+from hagent_app.machine.sftp import SftpClient, SftpError
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.jump_clock import jump_clock
 from helpers.wait import WAIT_SECONDS, wait_until
@@ -554,6 +555,211 @@ async def test_a_link_resolves_inside_the_machine(env: Env) -> None:
     assert body["path"] == "/etc"
     # The app gives the server no path with a link in it.
     assert env.disk.opened() == [b"/etc/hostname"]
+
+
+async def test_directory_listing_resolves_link_target_types(env: Env) -> None:
+    env.disk.add(b"/hagent/skills/demo/SKILL.md", text("s"))
+    env.disk.add(b"/srv/agent/pipe", FIFO)
+    env.disk.add(b"/srv/agent/skills", link(b"/hagent/skills"))
+    env.disk.add(b"/srv/agent/code-link", link(b"main.py"))
+    env.disk.add(b"/srv/agent/chain", link(b"code-link"))
+    env.disk.add(b"/srv/agent/pipe-link", link(b"pipe"))
+    env.disk.add(b"/srv/agent/here", link(b"."))
+    env.disk.add(b"/srv/agent/root", link(b"/"))
+    env.disk.add(b"/srv/agent/sub", folder())
+    env.disk.calls.clear()
+
+    status, body = await env.view(b"/srv/agent")
+    assert status == 200
+    by_name = {e["name"]: e for e in body["entries"]}
+    assert by_name["skills"] == {
+        "name": "skills",
+        "type": "link",
+        "target_type": "directory",
+        "size": None,
+    }
+    assert by_name["here"]["target_type"] == "directory"
+    assert by_name["root"]["target_type"] == "directory"
+    assert by_name["code-link"] == {
+        "name": "code-link",
+        "type": "link",
+        "target_type": "file",
+        "size": None,
+    }
+    assert by_name["chain"]["target_type"] == "file"
+    assert by_name["pipe-link"] == {
+        "name": "pipe-link",
+        "type": "link",
+        "target_type": "special",
+        "size": None,
+    }
+    assert "target_type" not in by_name["sub"]
+    assert "target_type" not in by_name["main.py"]
+    assert "target_type" not in by_name["pipe"]
+    # Directories and links to directories sort first, in byte order.
+    assert [e["name"] for e in body["entries"][:4]] == [
+        "here",
+        "root",
+        "skills",
+        "sub",
+    ]
+    # No file was opened during listing: only lstat, opendir and readlink.
+    assert env.disk.opened() == []
+    assert {kind for kind, _ in env.disk.calls} <= {7, 11, 19}
+
+
+async def test_broken_loop_kernel_and_refused_links_omit_target_type(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.disk.add(b"/proc/self/root/etc/shadow", text("SECRET"))
+    env.disk.add(b"/sys/x", text("SECRET"))
+    env.disk.add(b"/l/broken", link(b"missing"))
+    env.disk.add(b"/l/a", link(b"b"))
+    env.disk.add(b"/l/b", link(b"a"))
+    env.disk.add(b"/l/self", link(b"self/" * 300))
+    env.disk.add(b"/l/to-proc", link(b"/proc/self/root/etc/shadow"))
+    env.disk.add(b"/l/to-sys", link(b"/sys/x"))
+    env.disk.add(b"/l/empty", link(b""))
+    env.disk.add(b"/l/through-file", link(b"/srv/agent/main.py/sub"))
+    env.disk.add(b"/l/denied", link(b"/secret"))
+    env.disk.add(b"/secret", text("nope"))
+
+    real_lstat = SftpClient.lstat
+
+    async def refuse_secret(self: SftpClient, path: bytes) -> Any:
+        if path == b"/secret":
+            raise SftpError(3)
+        return await real_lstat(self, path)
+
+    monkeypatch.setattr(SftpClient, "lstat", refuse_secret)
+    status, body = await env.view(b"/l")
+    assert status == 200
+    assert {e["name"]: e for e in body["entries"]} == {
+        name: {"name": name, "type": "link", "size": None}
+        for name in (
+            "a",
+            "b",
+            "broken",
+            "denied",
+            "empty",
+            "self",
+            "through-file",
+            "to-proc",
+            "to-sys",
+        )
+    }
+    assert env.disk.opened() == []
+
+
+async def test_link_target_never_resolves_on_the_host(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_file = tmp_path / "host-only-file"
+    host_file.write_text("host")
+    host_dir = tmp_path / "host-only-dir"
+    host_dir.mkdir()
+    host_prefix = str(tmp_path)
+
+    for fn_name in ("stat", "lstat", "readlink"):
+        real = getattr(os, fn_name)
+
+        def guard(
+            path: Any, *args: Any, _real: Any = real, _fn: str = fn_name, **kwargs: Any
+        ) -> Any:
+            if host_prefix in os.fsdecode(path):
+                msg = f"host os.{_fn} called on {path!r}"
+                raise AssertionError(msg)
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, fn_name, guard)
+
+    # Exists only on host: must stay unresolved.
+    env.disk.add(b"/srv/agent/to-host-file", link(os.fsencode(host_file)))
+    env.disk.add(b"/srv/agent/to-host-dir", link(os.fsencode(host_dir)))
+    # File on host, directory inside the machine: must report the machine type.
+    env.disk.add(os.fsencode(host_file), folder())
+    env.disk.add(b"/srv/agent/shadowed", link(os.fsencode(host_file)))
+
+    status, body = await env.view(b"/srv/agent")
+    assert status == 200
+    by_name = {e["name"]: e for e in body["entries"]}
+    assert "target_type" not in by_name["to-host-dir"]
+    assert by_name["shadowed"]["target_type"] == "directory"
+    assert by_name["to-host-file"]["target_type"] == "directory"
+
+    # Remove the path from the machine; the host file still exists, so unresolved.
+    del env.disk.nodes[os.fsencode(host_file)]
+    status, body = await env.view(b"/srv/agent")
+    assert status == 200
+    by_name = {e["name"]: e for e in body["entries"]}
+    assert "target_type" not in by_name["to-host-file"]
+    assert "target_type" not in by_name["to-host-dir"]
+
+
+async def test_directory_link_resolution_stops_at_count_limit(env: Env) -> None:
+    env.disk.add(b"/targets/file", text("ok"))
+    count = LIMITS.list_links + 20
+    for i in range(count):
+        env.disk.add(f"/many/l{i:03d}".encode(), link(b"/targets/file"))
+    env.disk.calls.clear()
+
+    status, body = await env.view(b"/many")
+    assert status == 200
+    resolved = [e["name"] for e in body["entries"] if "target_type" in e]
+    unresolved = [e["name"] for e in body["entries"] if "target_type" not in e]
+    assert resolved == [f"l{i:03d}" for i in range(LIMITS.list_links)]
+    assert unresolved == [f"l{i:03d}" for i in range(LIMITS.list_links, count)]
+    assert sum(1 for kind, _ in env.disk.calls if kind == 19) == LIMITS.list_links
+
+
+async def test_directory_link_resolution_stops_at_time_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.disk.add(b"/srv/agent/first", link(b"main.py"))
+    env.disk.add(b"/srv/agent/second", link(b"slow-target"))
+    env.disk.add(b"/srv/agent/third", link(b"main.py"))
+
+    # Hold readlink on the second link until the link budget expires.
+    real_readlink = SftpClient.readlink
+
+    async def slow_readlink(self: SftpClient, path: bytes) -> bytes:
+        if path == b"/srv/agent/second":
+            await asyncio.Event().wait()
+        return await real_readlink(self, path)
+
+    monkeypatch.setattr(SftpClient, "readlink", slow_readlink)
+    monkeypatch.setattr(
+        env.files, "_limits", replace(LIMITS, list_link_seconds=0.1, seconds=10.0)
+    )
+    status, body = await env.view(b"/srv/agent")
+    assert status == 200
+    by_name = {e["name"]: e for e in body["entries"]}
+    assert by_name["first"]["target_type"] == "file"
+    assert "target_type" not in by_name["second"]
+    assert "target_type" not in by_name["third"]
+    assert env.files.places() == 0
+    await wait_until(lambda: env.disk.live == 0)
+
+
+async def test_outer_timeout_is_not_swallowed_by_link_budget(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.disk.add(b"/srv/agent/slow", link(b"main.py"))
+    real_readlink = SftpClient.readlink
+
+    async def slow_readlink(self: SftpClient, path: bytes) -> bytes:
+        if path == b"/srv/agent/slow":
+            await asyncio.Event().wait()
+        return await real_readlink(self, path)
+
+    monkeypatch.setattr(SftpClient, "readlink", slow_readlink)
+    monkeypatch.setattr(
+        env.files, "_limits", replace(LIMITS, seconds=0.1, list_link_seconds=10.0)
+    )
+    status, body = await env.view(b"/srv/agent")
+    assert (status, body["error"]["code"]) == (504, "timeout")
+    assert env.files.places() == 0
+    await wait_until(lambda: env.disk.live == 0)
 
 
 async def test_links_without_an_end_stop(env: Env) -> None:
