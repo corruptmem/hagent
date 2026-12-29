@@ -15,18 +15,21 @@
  *   shows as "unknown time". A history page that stops at the scan bound
  *   with no call still offers the older calls.
  */
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangedCall, ChangedTarget } from "../../api/changedEntities";
 import type { InputState, OutputState, OutputWrite } from "../../api/outputs";
+import type { Agent, AgentDefinition } from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { clearDrafts } from "./fieldDraft";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const INV = "a".repeat(32);
 
 afterEach(() => {
+  clearDrafts();
   vi.unstubAllGlobals();
 });
 
@@ -840,5 +843,266 @@ describe("/outputs sections (TASK-245)", () => {
     );
     expect(await history.findByText(/brightness 7/)).toBeVisible();
     expect(history.getByText("unknown time")).toBeVisible();
+  });
+});
+
+describe("/outputs limits (TASK-241.5)", () => {
+  function setup({
+    guardrails = {},
+    items = [output("flow", 21.5), output("mode", "heat")],
+    inputs = [],
+    onPut,
+  }: {
+    guardrails?: Partial<AgentDefinition["guardrails"]>;
+    items?: OutputState[];
+    inputs?: InputState[];
+    onPut?: (body: {
+      definition: AgentDefinition;
+      base_version: number;
+    }) => Reply;
+  } = {}) {
+    const base = makeAgent();
+    const now: { agent: Agent } = {
+      agent: {
+        ...base,
+        definition: {
+          ...base.definition,
+          kind: "machine",
+          machine: { notify_critical: false },
+          guardrails: { ...base.definition.guardrails, ...guardrails },
+        },
+      },
+    };
+    const { calls } = fakeApi((c) => {
+      const [path = ""] = c.path.split("?");
+      if (c.method === "PUT" && path === BASE) {
+        const body = c.body as {
+          definition: AgentDefinition;
+          base_version: number;
+        };
+        if (onPut) {
+          const custom = onPut(body);
+          if (custom) return custom;
+        }
+        if (body.base_version !== now.agent.version) {
+          return {
+            status: 409,
+            body: {
+              error: {
+                code: "version_conflict",
+                message: "the agent changed",
+              },
+            },
+          };
+        }
+        now.agent = {
+          ...now.agent,
+          version: now.agent.version + 1,
+          definition: body.definition,
+        };
+        return { status: 200, body: now.agent };
+      }
+      if (c.method !== "GET") return { status: 200, body: {} };
+      const bodies: Record<string, unknown> = {
+        [BASE]: now.agent,
+        [`${BASE}/machine/chat`]: {
+          agent_id: AGENT_ID,
+          next_cursor: null,
+          entries: [],
+        },
+        [`${BASE}/machine/requests`]: { requests: [] },
+        [`${BASE}/machine/problems`]: { problems: [], waiting: 0 },
+        [`${BASE}/machine/options`]: { options: [], version: 0 },
+        [`${BASE}/pins`]: { agent_id: AGENT_ID, pins: [] },
+        [`${BASE}/outputs`]: { items, devices: [], inputs },
+        "/api/ha/catalog": CATALOG,
+      };
+      const body = bodies[path];
+      return body === undefined ? undefined : { status: 200, body };
+    });
+    const elsewhere = (next: Partial<AgentDefinition["guardrails"]>) => {
+      now.agent = {
+        ...now.agent,
+        version: now.agent.version + 1,
+        definition: {
+          ...now.agent.definition,
+          guardrails: { ...now.agent.definition.guardrails, ...next },
+        },
+      };
+    };
+    return { now, calls, elsewhere };
+  }
+
+  const limitInput = (panel: Awaited<ReturnType<typeof openPanel>>) =>
+    panel.findByRole("spinbutton", { name: "Value changes per minute" });
+
+  it("shows and edits guardrails.max_output_changes and shows the other output guardrails read-only", async () => {
+    const { now } = setup({
+      guardrails: {
+        max_output_changes: 120,
+        max_outputs: 100,
+        output_keys: [],
+        output_platforms: [],
+      },
+      inputs: [
+        {
+          key: "target",
+          name: "Target",
+          platform: "number",
+          device: null,
+          unit: "°C",
+          inbox: "default",
+          value: 20,
+          value_at: null,
+          user_name: null,
+          entity_id: null,
+        },
+      ],
+    });
+    const panel = await openPanel();
+    const input = await limitInput(panel);
+    expect(input).toHaveValue(120);
+    expect(
+      panel.getByRole("button", { name: "About Value changes per minute" }),
+    ).toBeVisible();
+    // Managed outputs (2) + managed inputs (1) = 3 of 100.
+    expect(panel.getByText("3 of 100")).toBeVisible();
+    expect(panel.getByText("Any key")).toBeVisible();
+    expect(panel.getByText("Any platform")).toBeVisible();
+
+    const save = panel.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    await userEvent.clear(input);
+    // An empty value explains why Save is off and must not silently save 0.
+    expect(save).toBeDisabled();
+    expect(
+      panel.getByText("Enter a whole number from 0 to 2,000."),
+    ).toBeVisible();
+    await userEvent.type(input, "400");
+    expect(
+      panel.queryByText("Enter a whole number from 0 to 2,000."),
+    ).toBeNull();
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(now.agent.definition.guardrails.max_output_changes).toBe(400);
+    });
+    expect(input).toHaveFocus();
+    expect(await panel.findByText("Saved")).toHaveAttribute("role", "status");
+    expect(panel.queryByRole("button", { name: "Revert" })).toBeNull();
+  });
+
+  it.each(["", "1.5", "-1", "1e3", "2001"])(
+    "says why Save is off for invalid value %j",
+    async (bad) => {
+      setup({ guardrails: { max_output_changes: 120 } });
+      const panel = await openPanel();
+      const input = await limitInput(panel);
+      const save = panel.getByRole("button", { name: "Save" });
+      await userEvent.clear(input);
+      if (bad) await userEvent.type(input, bad);
+      expect(save).toBeDisabled();
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(
+        panel.getByText("Enter a whole number from 0 to 2,000."),
+      ).toBeVisible();
+    },
+  );
+
+  it("warns when set to 0 and reverts a draft", async () => {
+    const { now } = setup({ guardrails: { max_output_changes: 120 } });
+    const panel = await openPanel();
+    const input = await limitInput(panel);
+    await userEvent.clear(input);
+    await userEvent.type(input, "0");
+    expect(
+      panel.getByText("0 refuses every output and input value change."),
+    ).toBeVisible();
+    await userEvent.click(panel.getByRole("button", { name: "Revert" }));
+    expect(input).toHaveValue(120);
+    expect(
+      panel.queryByText("0 refuses every output and input value change."),
+    ).toBeNull();
+
+    await userEvent.clear(input);
+    await userEvent.type(input, "0");
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(now.agent.definition.guardrails.max_output_changes).toBe(0);
+    });
+  });
+
+  it("asks before replacing a limit changed in another place", async () => {
+    const { now, elsewhere } = setup({
+      guardrails: { max_output_changes: 120 },
+    });
+    const panel = await openPanel();
+    const input = await limitInput(panel);
+    await userEvent.clear(input);
+    await userEvent.type(input, "500");
+    elsewhere({ max_output_changes: 250 });
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    expect(await panel.findByText(/another place to 250/)).toBeVisible();
+    expect(now.agent.definition.guardrails.max_output_changes).toBe(250);
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(now.agent.definition.guardrails.max_output_changes).toBe(500);
+    });
+  });
+
+  it("shows validation errors from the app", async () => {
+    setup({
+      guardrails: { max_output_changes: 120 },
+      onPut: () => ({
+        status: 422,
+        body: {
+          error: {
+            code: "definition_invalid",
+            message: "the agent definition is not valid",
+            details: [
+              {
+                loc: ["guardrails", "max_output_changes"],
+                msg: "Input should be less than or equal to 2000",
+                type: "less_than_equal",
+              },
+            ],
+          },
+        },
+      }),
+    });
+    const panel = await openPanel();
+    const input = await limitInput(panel);
+    await userEvent.clear(input);
+    await userEvent.type(input, "1500");
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    const alert = await panel.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      /Input should be less than or equal to 2000/,
+    );
+  });
+
+  it("shows non-empty output keys and platforms as read-only chips even with no entities", async () => {
+    setup({
+      items: [],
+      inputs: [],
+      guardrails: {
+        max_outputs: 50,
+        max_output_changes: 300,
+        output_keys: ["heat_*", "boiler_on"],
+        output_platforms: ["sensor", "binary_sensor"],
+      },
+    });
+    const panel = await openPanel();
+    expect(
+      await panel.findByText("The agent has no entities in Home Assistant."),
+    ).toBeVisible();
+    expect(await limitInput(panel)).toHaveValue(300);
+    expect(panel.getByText("0 of 50")).toBeVisible();
+    const keys = within(panel.getByLabelText("Allowed keys"));
+    expect(keys.getByText("heat_*")).toBeVisible();
+    expect(keys.getByText("boiler_on")).toBeVisible();
+    const platforms = within(panel.getByLabelText("Allowed platforms"));
+    expect(platforms.getByText("sensor")).toBeVisible();
+    expect(platforms.getByText("binary_sensor")).toBeVisible();
   });
 });
