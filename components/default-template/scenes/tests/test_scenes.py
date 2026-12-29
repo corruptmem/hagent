@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -229,7 +230,15 @@ def _call(models: Models, **more: object) -> tuple[int, str]:
     answer = connection.getresponse()
     text = answer.read().decode()
     connection.close()
-    return answer.status, text
+    # The server finishes the HTTP reply before it records the cost in
+    # its finally block. Wait for that write before reading the balance.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with models.spend.lock:
+            if not models.spend.open:
+                return answer.status, text
+        time.sleep(0.001)
+    pytest.fail("the model call did not settle")
 
 
 def _stream(*events: object) -> str:
