@@ -550,6 +550,29 @@ async def test_cancel_during_start_or_stop_closes_incus(
         assert session.closed
 
 
+async def test_the_stop_timeout_reaches_a_task_that_is_cleaning_up(env: Env) -> None:
+    incus = env.machine._incus
+    assert incus is not None and incus._session is not None
+    session = incus._session
+    ready = asyncio.Event()
+
+    async def slow() -> None:
+        try:
+            ready.set()
+            await asyncio.Event().wait()
+        finally:
+            # Expire the app's time limit while stop waits for this task.
+            deadline.reschedule(0)
+            await asyncio.Event().wait()
+
+    env.machine._tasks.insert(0, asyncio.create_task(slow()))
+    await ready.wait()
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(None) as deadline:
+            await env.machine.stop()
+    assert session.closed
+
+
 async def test_the_start_converges_each_machine(env: Env) -> None:
     fake = env.fake
     assert fake is not None

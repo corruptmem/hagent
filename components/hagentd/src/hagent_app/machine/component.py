@@ -535,6 +535,7 @@ class MachineComponent:
             )
             await self._incus.close()
             self._incus = self.machines = self.channel = self.browse = None
+            self.images = None
             self.records = self.monitor = self.logs = self.egress = None
             self.endpoints = self.ui = self.origins = self.a2a = None
             self.apis = None
@@ -625,9 +626,12 @@ class MachineComponent:
         tasks = [*self._tasks, *self._steps.values(), *self._after]
         for task in tasks:
             task.cancel()
+        # Only the children can ignore cancellation. The app can time out
+        # this stop while a child cleans up.
+        await asyncio.gather(*tasks, return_exceptions=True)
         for task in tasks:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            if not task.cancelled():
+                task.result()
         self._tasks = []
         if self.monitor is not None:
             await self.monitor.close()

@@ -1,3 +1,4 @@
-- The app closes the Incus connection even if a machine component start or
-  stop fails. A late state check can no longer open a new connection after
-  shutdown.
+- If Incus fails at startup, the New machine agent page reports that the
+  machine harness is unavailable.
+- The app closes the Incus connection if startup fails or shutdown times
+  out. A late state check can no longer reopen the connection.
