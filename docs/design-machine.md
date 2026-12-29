@@ -632,7 +632,7 @@ of its own error shape that best fits it.
 | `port_closed` | The `api` port does not permit peers (section 5.15). | 403 | n/a | n/a | n/a | n/a |
 | `port_down` | The port ended the connection with no answer (section 5.15). | 502 | n/a | n/a | n/a | n/a |
 | `port_timeout` | The answer of the port did not start in 300 s (section 5.15). | 504 | n/a | n/a | n/a | n/a |
-| `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request (sections 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
+| `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request, an output with a new unit (sections 5.3, 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
 | `inbox_full` | An inbox has too many waiting items (sections 5.7.6, 6). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
 | `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). | 403 | n/a | n/a | n/a | n/a |
@@ -1164,6 +1164,7 @@ The errors are the codes of the output tools, in the shape of section 4:
 | `not_found` | The agent has no output or no device with this key. |
 | `rate_limited` | The write passes the bound of `guardrails.max_output_changes` value changes in 60 s (default 120). It stores nothing. `retry_after` is the wait in whole seconds until the oldest change leaves the window (at least 1). It is 60 when the store gives no wait. |
 | `outputs_too_large` | The change makes the outputs list of the link larger than 1 MiB. |
+| `conflict` | The unit of the output changed while the app handled a write to `/outputs/<key>/value` (TASK-282). The write stores nothing. Send the value in the new unit. |
 | `upstream_error` | The disk of the app did not take an image, for example because it is full. The old image stays. |
 | `device_in_use` | An output or an input still names the device. Move or delete them first. |
 | `too_large` | An image has more than 4 MiB, or all images of the agent have more than 32 MiB. |
@@ -6238,6 +6239,10 @@ or Close closes it. One row is open at a time.
 - A managed output with a numeric value shows a chart. Each point links to
   the invocation that wrote it. Another managed output shows a timeline of
   its last 10 changes. The panel does not show the full list of writes.
+- The values of each unit have their own chart, the newest unit first
+  (TASK-282). The title of the chart names the unit. The line has a gap where the
+  output had another unit. The app did not record the unit of the writes from
+  before TASK-282, so their chart has the title "Values with no recorded unit".
 - An entity of `outputs` and a row of "Entities the agent changed" show
   the calls of the agent to it, 10 for each page: the service, a short
   text of the data, the time, the result and the HA context ID.

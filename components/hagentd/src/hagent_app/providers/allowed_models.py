@@ -23,6 +23,8 @@ Rules:
   (TASK-231.5).
 - An agent has no model list of its own (TASK-157). It can call each
   model that the app knows and that this list allows.
+- The relay offers the built-in model when permitted, then literal
+  entries, then catalogue matches. A saved choice takes precedence.
 - Two points check the list: the definition check at each save, and the
   provider at each model call that it charges to an agent.
 
@@ -71,6 +73,14 @@ def model_allowed(patterns: Iterable[str], provider: str, model: str) -> bool:
     """True if an entry of ``patterns`` matches the model key."""
     key = model_key(provider, model)
     return any(p == "*" or fnmatchcase(key, p) for p in patterns)
+
+
+def first_offers(patterns: Sequence[str]) -> list[str]:
+    """The ordered keys before the catalogue matches (TASK-281.6)."""
+    keys = [entry for entry in patterns if not set(entry) & set("*?[")]
+    if model_allowed(patterns, "openai", "gpt-5-mini"):
+        keys.insert(0, "openai/gpt-5-mini")
+    return list(dict.fromkeys(keys))
 
 
 class ModelNotAllowedError(ProviderError):
@@ -161,6 +171,7 @@ __all__ = [
     "ModelNotAllowedError",
     "ModelUnknownError",
     "definition_errors",
+    "first_offers",
     "model_allowed",
     "model_key",
     "unknown_errors",

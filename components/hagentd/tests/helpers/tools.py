@@ -234,7 +234,7 @@ class SpyOutputs:
     async def output_specs(self, agent_id: str) -> Mapping[str, Any]:
         return await self.component.output_specs(agent_id)
 
-    async def set_values(
+    async def set_values(  # noqa: PLR0913 - one value for each part of a write
         self,
         agent_id: str,
         values: Mapping[str, Any],
@@ -242,6 +242,7 @@ class SpyOutputs:
         context_id: str,
         invocation_id: str | None = None,
         attributes: Mapping[str, Mapping[str, Any] | None] | None = None,
+        checked_units: Mapping[str, str | None] | None = None,
     ) -> dict[str, Any]:
         self.calls.append(("set_values", agent_id, dict(values)))
         return await self.component.set_values(
@@ -250,6 +251,7 @@ class SpyOutputs:
             context_id=context_id,
             invocation_id=invocation_id,
             attributes=attributes,
+            checked_units=checked_units,
         )
 
 

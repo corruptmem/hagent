@@ -103,6 +103,21 @@ def _machine_definition(**changes: Any) -> dict[str, Any]:
     return definition(kind="machine", name="Energy planner", **changes)
 
 
+async def test_new_agent_is_unavailable_after_an_incus_start_fault(api: Api) -> None:
+    env = api.env
+    assert env.fake is not None
+    # Restart the same component so the HTTP routes keep their binding.
+    await env.machine.stop()
+    env.fake.list_error = True
+    await env.machine.start(env.ctx)
+    env.fake.list_error = False
+
+    status, body = await api.get("/api/machine/new")
+    assert status == 503
+    assert body["error"]["code"] == "harness_unavailable"
+    assert env.machine.images is None
+
+
 # ------------------------------------------------------- limits (AC 3)
 
 

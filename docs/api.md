@@ -937,7 +937,10 @@ current definition, the app adds no version. `base_version` works as in
 - `GET api/agents/defaults?kind=<kind>` returns `{"definition":
   <definition>}` with every default value. Without `kind`, the route uses
   the default harness. `budget.daily_usd` is the setting
-  `agent_daily_budget_usd` of that harness.
+  `agent_daily_budget_usd` of that harness. The program chooses the model.
+  The channel offers the previous choice first if permitted. Next come
+  `openai/gpt-5-mini` if permitted, literal entries in setting order,
+  and catalogue matches. See "Read the model permissions of a machine".
 - `GET api/agents/{id}/defaults` returns
   `{"definition": <definition>}`: the **default
   definition** of one agent. It is the definition that "Reset to default"
@@ -3230,15 +3233,22 @@ A write has this form:
 ```json
 {"id": 41, "key": "flow_target", "invocation_id": "<32 hex>",
  "written_at": "...", "value": 21.5, "attributes": {"source": "model"},
- "shadow": false, "changed": true}
+ "shadow": false, "changed": true, "unit": "°C"}
 ```
+
+`unit` is the unit that the output had at the write, or `null` for no unit
+(TASK-282). The unit of the output can change later, so never show an old value
+with the unit of the spec. Two spellings of one unit, for example `m3` and `m³`,
+have one form here. A write has no field `unit` when the app did not record it:
+the write is from before TASK-282, or `id` is 0. The app does not guess it.
 
 `attributes` holds the attributes of the write (TASK-152), and is empty
 for none. `changed` is `false` for a confirmation: a live write of the
 current value with the same attributes. A shadow write always has `changed` `true`. `invocation_id` is
 `null` when the writer had no invocation. A spec change that refuses the
 current value clears it: the history gets a live write of `null` with no
-invocation.
+invocation. A new unit of an output whose value is already unknown gives such a
+write too, with `changed` `false`, so the history shows each change of the unit.
 
 `GET api/agents/{id}/outputs/{key}/history?before=&limit=&mode=` returns
 the writes of one output, newest first:

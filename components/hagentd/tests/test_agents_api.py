@@ -12,6 +12,7 @@ import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import AgentsComponent
+from hagent_app.agents.store import parse_definition
 from hagent_app.app import App, AppContext
 from hagent_app.common.egress_hosts import PYPI_HOSTS
 from hagent_app.config import Config
@@ -170,6 +171,16 @@ async def test_list_schema_and_defaults(api: Api) -> None:
     # A new agent takes the default agent budget of the settings.
     status, defaults = await api.call("GET", "/api/agents/defaults")
     assert defaults["definition"]["budget"]["daily_usd"] == 0.75
+
+
+def test_creation_and_reset_leave_the_model_to_the_program() -> None:
+    agents = AgentsComponent(
+        HttpServer(host="127.0.0.1", port=0).events,
+        allowed_models=lambda _kind: ["openrouter/vendor/model", "openai/another"],
+    )
+    for data in (agents.new_agent_defaults("machine"), agents._api._reset_defaults()):
+        assert "models" not in data
+        assert agents.definition_check(parse_definition(json.dumps(data))) == []
 
 
 # ----------------------------------------------------- edit, versions

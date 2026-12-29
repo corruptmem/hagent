@@ -653,3 +653,31 @@ async def test_a_statistics_alias_of_the_unit_keeps_the_value(env: Env) -> None:
     agent = await _written(env, {**spec, "unit": "m3"})
     _, body, _ = await env.call(agent, "PUT", "/outputs/t", {**spec, "unit": "m³"})
     assert (body["unit"], body["value"]) == ("m³", 20)
+
+
+async def test_a_value_read_with_the_old_unit_is_a_conflict(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-282: the unit changes after the route read the spec."""
+    agent = await env.agent()
+    await env.call(agent, "PUT", "/outputs/power", POWER)
+    row = (await env.outputs.specs(agent.id))["power"]
+    read = env.outputs.specs
+
+    async def then_change(agent_id: str) -> Any:
+        rows = await read(agent_id)
+        spec = {**row.spec, "unit": "W"}
+        await env.outputs.update(agent.id, "output", row.id, spec)
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.outputs, "specs", then_change)
+        status, body, _ = await env.call(
+            agent, "POST", "/outputs/power/value", {"value": 2}
+        )
+    assert (status, _error(body)) == (409, "conflict")
+    assert (await read(agent.id))["power"].value is None
+    status, _, _ = await env.call(
+        agent, "POST", "/outputs/power/value", {"value": 2000}
+    )
+    assert status == 200

@@ -431,7 +431,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   allowed_models: {
     label: "Allowed models",
-    help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. The app refuses each call outside the list. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
+    help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. The app refuses each call outside the list. For new machines it offers openai/gpt-5-mini first if allowed, then exact entries in list order, then catalogue matches. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
     example: "openai/* or openrouter/anthropic/claude-*",
   },
   default_image: {

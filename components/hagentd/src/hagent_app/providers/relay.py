@@ -75,6 +75,7 @@ from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
+    first_offers,
     model_allowed,
 )
 from hagent_app.providers.config import (
@@ -673,11 +674,7 @@ class ModelRelay:
             provider, _, model = saved.partition("/")
             if model_allowed(allowed, provider, model):
                 keys[saved] = None
-        if model_allowed(allowed, "openai", "gpt-5-mini"):
-            keys["openai/gpt-5-mini"] = None
-        for entry in allowed:
-            if not set(entry) & set("*?["):
-                keys[entry] = None
+        keys.update(dict.fromkeys(first_offers(allowed)))
         for item in self._catalogue.entries():
             if model_allowed(allowed, item.provider, item.model):
                 keys[f"{item.provider}/{item.model}"] = None

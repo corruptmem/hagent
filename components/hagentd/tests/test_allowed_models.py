@@ -15,6 +15,7 @@ from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
     definition_errors,
+    first_offers,
     model_allowed,
 )
 from hagent_app.providers.cache import CacheTable
@@ -145,6 +146,26 @@ def test_the_migration_changes_a_stored_empty_list() -> None:
         "code.allowed_models": '["*"]',
         "machine.allowed_models": '["*"]',
     }
+
+
+@pytest.mark.parametrize(
+    ("patterns", "keys"),
+    [
+        (("*",), ["openai/gpt-5-mini"]),
+        (("openrouter/a/b", "openai/*"), ["openai/gpt-5-mini", "openrouter/a/b"]),
+        (
+            ("openrouter/a/*", "openrouter/a/b", "openai/c"),
+            ["openrouter/a/b", "openai/c"],
+        ),
+        (("openai/gpt-5-mini",), ["openai/gpt-5-mini"]),
+        # Only catalogue matches can supply a model for this pattern.
+        (("openrouter/a/*",), []),
+    ],
+)
+def test_the_first_offers_follow_the_list(
+    patterns: tuple[str, ...], keys: list[str]
+) -> None:
+    assert first_offers(patterns) == keys
 
 
 def test_definition_errors_name_each_model_out_of_the_list() -> None:

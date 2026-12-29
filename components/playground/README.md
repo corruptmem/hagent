@@ -71,8 +71,8 @@ mise run playground:service remove
 
 When Docker and Tailscale need sudo, set `HAGENT_PLAYGROUND_SUDO=1` for `install`. The
 service then needs sudo with no password. `install` writes the settings to
-`~/.config/hagent-playground-service.json`: the name of the computer, the first port and
-the use of sudo.
+`~/.config/hagent-playground-service.json`: the name of the computer, the first port, the
+use of sudo and the models. A change of this file applies with the next `update`.
 
 - **Each start is fresh.** An update deletes the agents and the chats. A restart of the
   computer and a fault do it too. Ask the others before you update it.
@@ -84,9 +84,8 @@ the use of sudo.
   looks for the name in the repository that you are in. For work that you did not push,
   commit it and use `update HEAD`. A commit from before this service cannot run.
 - **One update at a time.** A second one stops with an error.
-- **Only the scripted model.** The service takes no key from your environment: each
-  device of the private network can use the page with no login. Do not save a key on the
-  page **Settings**.
+- **The model** is the scripted one until you give the service keys. See "Real models of
+  the service".
 - **The ports** are 8500 (UI), 8501 (HA), 8502 (model calls) and 8510 to 8517 (the own
   pages of the agents). `install --first-port 8600` takes others. A playground that you
   start by hand has other ports, another name and other images, so it does not touch the
@@ -95,11 +94,52 @@ the use of sudo.
   you when it is missing.
 - **`remove`** deletes the containers, the images, the source copies, the unit, the
   settings and the Tailscale rules of the service. The image of HA and the build cache
-  of Docker stay, because others can use them.
+  of Docker stay, because others can use them. The file with your keys stays too.
 
 **Who can use it.** Each device that can connect to these ports of the computer has full
 control of this playground. It can also run commands in the containers of the machines.
 Read "A weaker border" below. The access rules of Tailscale can limit who connects.
+
+### Real models of the service
+
+The service takes its keys only from a private file of yours:
+`~/.config/hagent-playground-service.env`. A service with another name has a file with
+that name. No key of your environment counts.
+
+```sh
+HAGENT_OPENROUTER_API_KEY=...
+HAGENT_OPENAI_API_KEY=...
+```
+
+Make the file with the mode 600 before you write a key into it. The start fails when
+others can read the file, when a line has another form, or when a model has no key. With
+no file, the service uses the scripted model. A change of the file applies at the next
+start, so run `update`. `status` shows the models of this start.
+
+- **The models.** An agent can use only the models that the settings name. A new agent
+  gets the default of the app, `openai/gpt-5-mini`, when the list has it, in each place of
+  the list. Else it gets the first model of the list. The default list is
+  `openrouter/meta/muse-ember-1.1` and `openai/gpt-6-luna`, so a new agent gets the first
+  one. To name others, set `HAGENT_PLAYGROUND_MODELS` for `install`, or
+  change `models` in the settings of the service.
+- **The budgets** are the defaults of hagent: 0.50 USD for each agent and 5 USD for all
+  agents, for each day. **Each update and each other start makes a new database, so the
+  count starts again at zero.** Each device of the private network can also change the
+  budgets and the allowed models on the page **Settings**. Set a limit at the provider
+  for a limit that nobody here can change.
+- **The prices.** The app refuses a model with no known price. At the start it gets the
+  prices of OpenRouter, so a start with an OpenRouter model needs the internet. The
+  prices of OpenAI came with the app.
+- **Decision calls** (`POST /v1/decisions` of OpenAI) pass the recorder, and their cost
+  counts. But the channel has no route for them yet, so no agent can make one.
+- **No quick check of a room.** The default agent looks for a small model with the
+  provider of its chat model. The default list has none, so the chat model reads each
+  message of a room.
+- **The keys** are in no unit file, log, page or machine. The unit names only the path of
+  the file. The app gets the keys in its environment, so a user of this computer who
+  controls Docker can read them. **One limit:** the app sends a stream of a provider on as
+  it is. A provider that repeats the key in a stream shows it to the machine. So use keys
+  with a credit limit.
 
 `service.py` makes a systemd user unit. The unit runs `play.py serve`: a start with the
 built images that ends when a container ends. Then systemd starts it again after ten
@@ -116,7 +156,7 @@ Tailscale ends TLS and sends the bytes on with no change. An HTTP proxy adds the
 
 For a playground that you start by hand, set `HAGENT_PLAYGROUND_HOST` to the name of the
 computer, and make these rules for its ports yourself. With a key, each device that
-connects can then spend your money.
+connects can then spend your money. This is also true for the service.
 
 ## Models
 
@@ -134,6 +174,7 @@ For a real model, set one or more keys before the start:
 Real models cost money. The budgets of hagent apply. The app gets the keys, and the
 recorder sees them in the calls (see "Model calls"). No machine has them. The recorder
 then reaches the three providers and nothing else on the internet.
+`HAGENT_PLAYGROUND_MODELS` limits the models of the agents.
 `mise run playground --scripted` uses the scripted model also when a key is set, and then
 no container gets the key.
 
@@ -226,6 +267,8 @@ part of `mise run check`.
 | `HAGENT_PLAYGROUND_CALLS_PORT` | 8402 | The port of the page with the model calls. |
 | `HAGENT_PLAYGROUND_PAGE_PORT` | 8410 | The first of eight ports for the own pages of the agents. |
 | `HAGENT_PLAYGROUND_HOST` | empty | The name of the computer for others, for example `box.example.ts.net`. The UI and the page of the model calls then also answer to `https://` with this name and the same ports. A TLS proxy must be there (see "A permanent service"). |
+| `HAGENT_PLAYGROUND_MODELS` | empty | The only models that an agent can use with a real key, for example `openai/gpt-6-luna`. A comma or a space separates them. "Real models of the service" tells which one a new agent gets. Empty: each model. The service has its own default. |
+| `HAGENT_PLAYGROUND_KEY_FILE` | empty | A private file with the keys. Then no key of the environment counts. The service sets it. |
 | `HAGENT_PLAYGROUND_PROJECT` | `hagent-playground` | The name before each container. With another name and other ports, two playgrounds run at the same time. |
 | `HAGENT_PLAYGROUND_SUDO` | empty | `1` calls Docker with sudo. |
 | `HAGENT_PLAYGROUND_TAG` | `latest` | The tag of the images. The service has one for each commit. |
@@ -238,7 +281,8 @@ part of `mise run check`.
 - **No systemd.** `systemctl`, timers and `systemd-run` fail. The instructions of the
   agent name them. Use a background process or `tmux`.
 - **No internet.** An agent cannot install packages, also not from a host that you
-  allow. The app cannot fetch skills or new model prices.
+  allow. The app cannot fetch skills. It fetches new prices only from OpenRouter, and
+  only with a real key.
 - **No versions.** The list of the versions is empty. A save or a revert fails with
   an error. The log of the app says that it saved a version before a change of the
   definition. This is not true here: the stand-in keeps nothing.
@@ -275,7 +319,8 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `service.py` makes, updates and removes the permanent service.
 - `ha.py` and `app.py` write the options of HA and of the app, and then start them.
 - `setup.py` runs once. It makes the user of HA, adds the integration, and names the
-  image of a new agent. It uses the APIs that a person uses in the browser.
+  image of a new agent and the allowed models. It uses the APIs that a person uses in the
+  browser.
 - `incus.py` is the stand-in for Incus. It gives each new machine a free container.
   When you delete an agent, it ends the container, and Docker starts it again. So the
   next agent finds no file, no process and no log of the one before. It also copies the
@@ -340,7 +385,8 @@ More rules:
 - **The recorder sees the key of the provider.** The app sends it with each call, not
   encrypted, in the internal network. No code of an agent runs in this network. The
   recorder sends each call to the one fixed address of its provider. No request can name
-  another one, and the recorder follows no redirect. It can use the API of the app,
+  another one, and the recorder follows no redirect. It refuses each request with no key,
+  except the one for the public price list of OpenRouter. It can use the API of the app,
   because it asks for the names of the agents.
 - The page of the model calls shows each text of a model or an agent as text. The browser
   runs only the script of the page. Another web site cannot read the page.

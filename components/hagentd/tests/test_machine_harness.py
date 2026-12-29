@@ -29,7 +29,9 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError, machine_name
+from hagent_app.machine.origins import SandboxOrigins
 from hagent_app.machine.pool import DiskUse, PoolState
+from hagent_app.machine.states import Change
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
 from hagent_app.storage import migrate
@@ -294,6 +296,7 @@ async def test_manual_edits_keep_the_channel_and_the_usual_repairs(
     assert env.fake is not None
     agent = await env.h.agent(kind="machine")
     await wait_until(lambda: _status(env, agent.id) == "Running")
+    await wait_until(lambda: not env.router._changes)
     machines = env.machine._machines()
     paths = machines.paths(agent.id)
     if not running:
@@ -530,6 +533,84 @@ async def test_off_during_a_slow_create_leaves_the_machine_stopped(env: Env) -> 
     assert _status(env, agent.id) == "Stopped"
 
 
+async def test_a_late_state_read_cannot_reopen_incus(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Incus reports Running before the router finishes the agent change.
+    # Hold its state read until the old component has stopped.
+    records, incus = env.machine.records, env.machine._incus
+    assert records is not None and incus is not None
+    done = records.done
+    ready, resume = asyncio.Event(), asyncio.Event()
+
+    async def delayed(agent_id: str, change: Change) -> None:
+        ready.set()
+        await resume.wait()
+        await done(agent_id, change)
+
+    monkeypatch.setattr(records, "done", delayed)
+    try:
+        await env.h.agent(kind="machine")
+        async with asyncio.timeout(WAIT_SECONDS):
+            await ready.wait()
+        await env.restart_machine()
+    finally:
+        resume.set()
+    await wait_until(lambda: not env.router._changes)
+    assert incus._session is None
+
+
+@pytest.mark.parametrize("phase", ["start", "stop"])
+async def test_cancel_during_start_or_stop_closes_incus(
+    env: Env, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    # The origin listeners start after the first Incus read and stop before
+    # the client closes. The app does not retry an interrupted step.
+    ready = asyncio.Event()
+
+    async def pause(_origins: SandboxOrigins) -> None:
+        ready.set()
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SandboxOrigins, phase, pause)
+        step = env.restart_machine() if phase == "start" else env.machine.stop()
+        task = asyncio.create_task(step)
+        async with asyncio.timeout(WAIT_SECONDS):
+            await ready.wait()
+        incus = env.machine._incus
+        assert incus is not None
+        session = incus._session
+        assert session is not None and not session.closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert session.closed
+
+
+async def test_the_stop_timeout_reaches_a_task_that_is_cleaning_up(env: Env) -> None:
+    incus = env.machine._incus
+    assert incus is not None and incus._session is not None
+    session = incus._session
+    ready = asyncio.Event()
+
+    async def slow() -> None:
+        try:
+            ready.set()
+            await asyncio.Event().wait()
+        finally:
+            # Expire the app's time limit while stop waits for this task.
+            deadline.reschedule(0)
+            await asyncio.Event().wait()
+
+    env.machine._tasks.insert(0, asyncio.create_task(slow()))
+    await ready.wait()
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(None) as deadline:
+            await env.machine.stop()
+    assert session.closed
+
+
 async def test_the_start_converges_each_machine(env: Env) -> None:
     fake = env.fake
     assert fake is not None
@@ -537,6 +618,7 @@ async def test_the_start_converges_each_machine(env: Env) -> None:
     turned_off = await env.h.agent(kind="machine")
     await wait_until(lambda: _status(env, kept.id) == "Running")
     await wait_until(lambda: _status(env, turned_off.id) == "Running")
+    await wait_until(lambda: not env.router._changes)
     await env.machine.stop()
     assert "machine" not in env.router.harnesses.kinds()
     # While the app is down: the host restarts (each machine stops), an
