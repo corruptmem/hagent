@@ -3223,8 +3223,14 @@ A write has this form:
 ```json
 {"id": 41, "key": "flow_target", "invocation_id": "<32 hex>",
  "written_at": "...", "value": 21.5, "attributes": {"source": "model"},
- "shadow": false, "changed": true}
+ "shadow": false, "changed": true, "unit": "°C"}
 ```
+
+`unit` is the unit that the output had at the write, or `null` for no unit
+(TASK-282). The unit of the output can change later, so never show an old value
+with the unit of the spec. Two spellings of one unit, for example `m3` and `m³`,
+have one form here. A write has no field `unit` when the app did not record it:
+the write is from before TASK-282, or `id` is 0. The app does not guess it.
 
 `attributes` holds the attributes of the write (TASK-152), and is empty
 for none. `changed` is `false` for a confirmation: a live write of the

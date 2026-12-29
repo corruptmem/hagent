@@ -6202,6 +6202,10 @@ or Close closes it. One row is open at a time.
 - A managed output with a numeric value shows a chart. Each point links to
   the invocation that wrote it. Another managed output shows a timeline of
   its last 10 changes. The panel does not show the full list of writes.
+- The values of each unit have their own chart, the newest unit first
+  (TASK-282). The title of the chart names the unit. The line has a gap where the
+  output had another unit. The app did not record the unit of the writes from
+  before TASK-282, so their chart has the title "Values with no recorded unit".
 - An entity of `outputs` and a row of "Entities the agent changed" show
   the calls of the agent to it, 10 for each page: the service, a short
   text of the data, the time, the result and the HA context ID.

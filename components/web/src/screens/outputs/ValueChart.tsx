@@ -10,6 +10,9 @@ import { formatDate } from "../../components/dateTime";
  * hollow dots, so the two series differ by more than colour. A legend
  * shows when both series have points. The list under the chart is the
  * table view of the same points.
+ *
+ * One chart has the values of one unit (TASK-282). The line stops where the
+ * output had another unit.
  */
 
 const HEIGHT = 180;
@@ -19,6 +22,8 @@ const DOT_SPACE = 14;
 
 interface Point {
   write: OutputWrite;
+  /** The index of the part that has the write. */
+  part: number;
   t: number;
   v: number;
 }
@@ -43,13 +48,17 @@ function useWidth(): [RefObject<HTMLDivElement | null>, number] {
   return [ref, width];
 }
 
-function points(writes: OutputWrite[], shadow: boolean): Point[] {
-  return writes
-    .filter((w) => w.shadow === shadow && typeof w.value === "number")
-    .map((w) => ({
-      write: w,
-      t: Date.parse(w.written_at),
-      v: w.value as number,
+function points(parts: OutputWrite[][], shadow: boolean): Point[] {
+  return parts
+    .flatMap((writes, part) => writes.map((write) => ({ write, part })))
+    .filter(
+      ({ write: w }) => w.shadow === shadow && typeof w.value === "number",
+    )
+    .map(({ write, part }) => ({
+      write,
+      part,
+      t: Date.parse(write.written_at),
+      v: write.value as number,
     }))
     .filter((p) => Number.isFinite(p.t))
     .sort((a, b) => a.t - b.t);
@@ -62,18 +71,22 @@ function short(value: number): string {
 }
 
 export function ValueChart({
-  writes,
+  parts,
   unit,
+  caption,
   onOpen,
 }: {
-  writes: OutputWrite[];
-  unit: string | null;
+  parts: OutputWrite[][];
+  /** null: the values have no unit. undefined: nobody recorded the unit. */
+  unit: string | null | undefined;
+  /** Show the unit above the chart. */
+  caption: boolean;
   onOpen: (invocationId: string) => void;
 }) {
   const [box, width] = useWidth();
   const [hover, setHover] = useState<Point | null>(null);
-  const live = points(writes, false);
-  const shadow = points(writes, true);
+  const live = points(parts, false);
+  const shadow = points(parts, true);
   const all = [...live, ...shadow];
   if (all.length === 0) return null;
 
@@ -93,21 +106,33 @@ export function ValueChart({
   }
   const x = (t: number) => PAD.left + ((t - t0) / (t1 - t0)) * plotW;
   const y = (v: number) => PAD.top + (1 - (v - v0) / (v1 - v0)) * plotH;
+  // True when the line comes from the point before.
+  const joined = (list: Point[], i: number) =>
+    i > 0 && list[i - 1]?.part === list[i]?.part;
   const step = (list: Point[]) =>
     list
       .map((p, i) => {
         const px = x(p.t).toFixed(1);
         const py = y(p.v).toFixed(1);
-        return i === 0 ? `M${px},${py}` : `H${px}V${py}`;
+        return joined(list, i) ? `H${px}V${py}` : `M${px},${py}`;
       })
       .join("");
   const ticks = [v0, (v0 + v1) / 2, v1];
   const suffix = unit ? ` ${unit}` : "";
+  const title =
+    unit === undefined
+      ? "Values with no recorded unit"
+      : unit
+        ? `Values in ${unit}`
+        : "Values with no unit";
   const both = live.length > 0 && shadow.length > 0;
   // A series shows a dot for each point only when the dots have room. The
-  // point under the pointer always has a dot.
-  const room = (list: Point[]) => list.length * DOT_SPACE <= plotW;
-  const dotted = [...(room(live) ? live : []), ...(room(shadow) ? shadow : [])];
+  // point under the pointer always has a dot, and a point with no line too.
+  const dots = (list: Point[]) =>
+    list.length * DOT_SPACE <= plotW
+      ? list
+      : list.filter((_, i) => !joined(list, i) && !joined(list, i + 1));
+  const dotted = [...dots(live), ...dots(shadow)];
   if (hover && !dotted.includes(hover)) dotted.push(hover);
 
   const nearest = (clientX: number, rect: DOMRect): Point | null => {
@@ -121,6 +146,7 @@ export function ValueChart({
 
   return (
     <div className="value-chart" ref={box}>
+      {caption ? <p className="value-chart-title">{title}</p> : null}
       {both ? (
         <div className="value-chart-legend">
           <span className="legend-live">Live</span>
@@ -136,7 +162,7 @@ export function ValueChart({
         width={width}
         height={HEIGHT}
         role="img"
-        aria-label={`Values over time, ${String(all.length)} points`}
+        aria-label={`${title} over time, ${String(all.length)} points`}
         onPointerMove={(e) => {
           setHover(nearest(e.clientX, e.currentTarget.getBoundingClientRect()));
         }}

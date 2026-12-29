@@ -492,6 +492,7 @@ class OutputsComponent:
                         conn,
                         agent_id=agent_id,
                         writes=[(current.key, None, True)],
+                        units={current.key: spec.get("unit")},
                         invocation_id=None,
                         written_at=now,
                         shadow=False,
@@ -779,6 +780,7 @@ class OutputsComponent:
                         )
                         for w in checked
                     ],
+                    units={w.row.key: w.row.spec.get("unit") for w in checked},
                     invocation_id=invocation_id,
                     written_at=now,
                     shadow=False,
@@ -931,6 +933,7 @@ class OutputsComponent:
                     conn,
                     agent_id=agent_id,
                     writes=[(key, value, True, attrs)],
+                    units={key: row.spec.get("unit")},
                     invocation_id=None,
                     written_at=now,
                     shadow=False,
@@ -1021,6 +1024,7 @@ class OutputsComponent:
                     conn,
                     agent_id=agent_id,
                     writes=[(key, value, not same)],
+                    units={key: row.spec.get("unit")},
                     invocation_id=None,
                     written_at=now,
                     shadow=False,

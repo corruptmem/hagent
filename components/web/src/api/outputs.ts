@@ -23,6 +23,9 @@ export interface OutputWrite {
   /** The reduced form of the value for some kinds (TASK-272): a to-do list
    * has only its counts, and a tracker has null. */
   value: JsonValue;
+  /** The unit of the output at the write, null for no unit. Absent when the
+   * app did not record it (a write from before TASK-282). */
+  unit?: string | null;
   /** The state attributes of the write (TASK-152); empty for none. */
   attributes?: OutputAttributes;
   shadow: boolean;
