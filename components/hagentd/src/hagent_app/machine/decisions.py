@@ -23,17 +23,20 @@ from typing import TYPE_CHECKING, Any
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent, Amendment, DefinitionInvalidError
 from hagent_app.common.people import Person
-from hagent_app.machine import grants, undo
-from hagent_app.machine.grants import Access, HAView, RequestError
+from hagent_app.machine import undo
+from hagent_app.machine.grants import HAView, RequestError
 from hagent_app.machine.inbox import iso
+from hagent_app.machine.request_kinds import KINDS, RequestKind
 from hagent_app.machine.requests import (
     OPERATOR,
     UNDOABLE,
     Requests,
+    access_of,
     end,
     find,
     find_open,
-    request_json,
+    kind_of,
+    request_id,
     undo_row,
 )
 from hagent_app.storage.database import transaction
@@ -41,6 +44,11 @@ from hagent_app.storage.database import transaction
 if TYPE_CHECKING:
     from hagent_app.agents import AgentService
     from hagent_app.machine.component import MachineComponent
+
+
+# The ``subset`` of an approval that names no parts: the whole request. ``None``
+# is a wrong subset, not this value.
+WHOLE: Any = object()
 
 
 def _problem(err: RequestError | DefinitionInvalidError) -> dict[str, Any]:
@@ -72,25 +80,31 @@ class RequestDecisions:
         return self._machine.requests
 
     @staticmethod
-    def _granted(row: sqlite3.Row, subset: Any) -> tuple[Access, Access]:
-        """The request and the part that the operator approves."""
-        asked = Access.from_json(request_json(row)["ha"])
-        if subset is None:
+    def _granted(row: sqlite3.Row, subset: Any) -> tuple[Any, Any]:
+        """The request and the part that the operator approves: two accesses
+        of the kind."""
+        asked = access_of(row)
+        if subset is WHOLE:
             return asked, asked
-        return asked, grants.parse_subset(subset, asked)
+        return asked, kind_of(row).subset(subset, asked)
 
     def _grant(
-        self, asked: Access, granted: Access, agent: Agent, view: HAView
+        self,
+        kind: RequestKind[Any],
+        asked: Any,
+        granted: Any,
+        agent: Agent,
+        view: HAView,
     ) -> dict[str, Any]:
         """The grant, after the outside check that the save also runs."""
-        grant, definition = grants.merge(
+        grant, definition = kind.merge(
             asked, granted, agent.definition, agent.version, view
         )
         self._service().check(definition)
         return grant.to_json()
 
     async def preview(
-        self, agent_id: str, ident: str, subset: Any = None
+        self, agent_id: str, ident: str, subset: Any = WHOLE
     ) -> dict[str, Any]:
         """The grant of an approval now (``dry_run``): ``grant``, or
         ``grant_problem`` when the definition would not be valid. It saves
@@ -103,7 +117,7 @@ class RequestDecisions:
             row = find_open(conn, agent_id, ident, now)
             asked, granted = self._granted(row, subset)
             try:
-                grant = self._grant(asked, granted, agent, view)
+                grant = self._grant(kind_of(row), asked, granted, agent, view)
             except DefinitionInvalidError as err:
                 return {"grant": None, "grant_problem": _problem(err)}
             return {"grant": grant, "grant_problem": None}
@@ -117,7 +131,7 @@ class RequestDecisions:
         *,
         person: Person | None,
         note: str | None,
-        subset: Any,
+        subset: Any = WHOLE,
         base_version: int,
     ) -> dict[str, Any]:
         """Save the grant and decide the request. ``base_version`` is the
@@ -130,17 +144,18 @@ class RequestDecisions:
         def change(conn: sqlite3.Connection, agent: Agent) -> Amendment:
             row = find_open(conn, agent_id, ident, iso(now))
             asked, granted = self._granted(row, subset)
-            _, definition = grants.merge(
+            kind = kind_of(row)
+            _, definition = kind.merge(
                 asked, granted, agent.definition, agent.version, view
             )
-            parts.update(row=row, granted=granted)
-            parts["rest"] = grants.not_granted(asked, granted)
+            parts.update(row=row, granted=granted, seen=agent.version)
+            parts["rest"] = kind.rest(asked, granted)
             return Amendment(
-                definition, grants.version_note(ident, asked, granted), ident
+                definition, kind.version_note(ident, asked, granted), ident
             )
 
         def done(conn: sqlite3.Connection, version: int | None) -> dict[str, Any]:
-            rest: Access = parts["rest"]
+            rest = parts["rest"]
             whole = not rest
             return end(
                 conn,
@@ -153,6 +168,7 @@ class RequestDecisions:
                 version=version,
                 granted=parts["granted"],
                 rest=rest,
+                seen_version=parts["seen"],
             )
 
         found = await self._service().amend(
@@ -270,17 +286,14 @@ class RequestDecisions:
 
         def change(conn: sqlite3.Connection, agent: Agent) -> Amendment:
             row = decided(conn)
-            number: int = json.loads(row["decision"])["version"]
+            decision = json.loads(row["decision"])
+            number: int = decision["version"]
             history = [
                 undo.Version(n, agent_store.get_version(conn, agent_id, n).definition)
                 for n in range(number - 1, agent.version + 1)
             ]
-            found = undo.plan(
-                history,
-                _later_grants(conn, row),
-                view.snapshot,
-                view.known or (),
-                changing=view.changing,
+            found = kind_of(row).undo_plan(
+                history, decision["granted"], _later_grants(conn, row), view
             )
             parts.update(row=row, plan=found)
             return Amendment(found.definition, undo.version_note(ident, found))
@@ -302,25 +315,27 @@ class RequestDecisions:
     async def for_ui(
         self, agent: Agent, requests: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
-        """The UI form of the requests (section 18.1): ``entities`` with the
-        names of HA, and for an open request ``grant``, or
-        ``grant_problem`` when the app cannot approve the whole request
-        now."""
+        """The UI form of the requests (section 18.1): ``title``, the app
+        text that names the permission, ``entities`` with the names of HA,
+        and for an open request ``grant``, or ``grant_problem`` when the app
+        cannot approve the whole request now."""
         view = self._requests().view()
         ha = self._machine.ha
         found = []
         for request in requests:
-            asked = Access.from_json(request["ha"])
-            names = sorted({*asked.read.entities, *asked.control.entities})
+            kind = KINDS[request["kind"]]
+            asked = kind.load(request[kind.field])
+            names = kind.entities(asked)
             grant = problem = None
             if request["state"] == "open":
                 try:
-                    grant = self._grant(asked, asked, agent, view)
+                    grant = self._grant(kind, asked, asked, agent, view)
                 except (RequestError, DefinitionInvalidError) as err:
                     problem = _problem(err)
             found.append(
                 {
                     **request,
+                    "title": kind.title(asked),
                     "entities": [] if ha is None else ha.describe(names),
                     "grant": grant,
                     "grant_problem": problem,
@@ -332,22 +347,27 @@ class RequestDecisions:
 _NOTHING: dict[str, Any] = {"taken_back": [], "kept": []}
 
 
-def _later_grants(conn: sqlite3.Connection, row: sqlite3.Row) -> list[undo.LaterGrant]:
-    """The grants of the other requests of the agent that still hold and
+def _later_grants(conn: sqlite3.Connection, row: sqlite3.Row) -> list[tuple[str, Any]]:
+    """The grants of the other requests of the kind that still hold and
     that can name a part of the grant of ``row``: a grant with a later
-    definition version, and a grant that saved no version. The version
-    gives the order, not the time of the decision. A grant without a
-    version can be older; to keep it too is safe."""
+    definition version, and a grant that saved no version but saw the
+    version of the grant of ``row`` or a later one. The version gives the
+    order, not the time of the decision. An old row does not say what it saw
+    (``seen_version``). It can be older; to keep it too is safe."""
     number = json.loads(row["decision"])["version"]
     found = []
     for other in conn.execute(
         "SELECT * FROM machine_requests WHERE agent_id = ? AND id != ?"
-        " AND state IN ('approved', 'partially_approved')",
-        (row["agent_id"], row["id"]),
+        " AND kind = ? AND state IN ('approved', 'partially_approved')",
+        (row["agent_id"], row["id"], row["kind"]),
     ).fetchall():
         decision = json.loads(other["decision"])
-        version = decision.get("version")
+        version, seen = decision.get("version"), other["seen_version"]
         granted = decision.get("granted")
-        if (version is None or version > number) and granted:
-            found.append(undo.LaterGrant.from_json(request_json(other)["id"], granted))
+        if version is not None:
+            later = version > number
+        else:
+            later = seen is None or seen >= number
+        if later and granted:
+            found.append((request_id(other["id"]), granted))
     return found

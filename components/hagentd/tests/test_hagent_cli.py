@@ -327,6 +327,14 @@ async def test_a_question_and_a_request_name_the_inbox(
     want = ("--reason", "For the night.", "--read", "light.hall")
     made = (await cli(sock, "request", "create", *want, *box)).json
     assert made["inbox"] == "sensors"
+    hosts = ("--host", "a.example:443", "--host", "*.b.example:443")
+    made = (await cli(sock, "request", "create-egress", *want[:2], *hosts, *box)).json
+    assert (made["inbox"], made["egress"]) == (
+        "sensors",
+        ["*.b.example:443", "a.example:443"],
+    )
+    made = (await cli(sock, "request", "create-radio", *want[:2], *box)).json
+    assert (made["inbox"], made["radio"]) == ("sensors", True)
 
 
 async def test_an_agent_hears_a_room_and_reacts(chat_env: ChatEnv) -> None:  # noqa: F811
