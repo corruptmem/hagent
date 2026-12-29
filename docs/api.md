@@ -453,6 +453,10 @@ Formats:
 - A **model key** is a provider and model name joined by a slash.
   A **reasoning effort** tells the model how much to think. A cap can
   be `minimal`, `low`, `medium` or `high`. A cap cannot grant access.
+  A cap for a model that `allowed_models` does not allow has no effect, and
+  the save works. Only this API can set or remove a cap. A cap holds only for
+  the exact key: a dated name or the OpenRouter key of the same model has none.
+  So name exact keys in `allowed_models` if a cap must hold.
   A machine program chooses the model and effort. See section 5.1 of
   design-machine for the request checks.
 - An **entity ID** is `<domain>.<object ID>`, in lower-case letters, digits
@@ -1477,6 +1481,10 @@ The list is empty when the agent can work.
   `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`
   or `inbox_limit`. A disk problem comes first, then `inbox_not_read` and
   `inbox_behind`. `inbox_limit` comes last.
+- `model_not_callable` (TASK-247): the app blocks the first choice for a program
+  with no model setting of its own. Another model can still be callable.
+- `model_call_refused`: the provider refused the last call, or the app refused it
+  for an effort cap.
 - `inbox` is the name of the inbox for `inbox_not_read` and `inbox_behind`, else
   null (TASK-266.3). Each inbox has at most one of the two problems. At most 3 of
   them come: `default` first, then the inbox with the oldest item. The last
@@ -2998,8 +3006,9 @@ list. The allowed models are a setting of the machine type
 Returns `{"allowed_models": [...], "model_problem": null}`. The list has
 the same order and checks as `GET /self` on the channel (design-machine
 section 5.4). Each row has a model `key`, a boolean `callable`, a
-`problem` if a call cannot start and an optional limit in `effort_cap`.
-The last two fields are null when they do not apply. A previous choice
+`problem` if a call cannot start, its `problem_code` (`model_not_callable` or
+`budget_spent`) and an optional limit in `effort_cap`.
+The last three fields are null when they do not apply. A previous choice
 that the settings now exclude gives a message in `model_problem`.
 The route makes no provider call. A provider can still reject a request.
 
@@ -4104,7 +4113,7 @@ The settings (the plain names):
 | `anthropic_max_output_tokens` | The output token limit (`max_tokens`) of each request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. The meter reserves the same number of output tokens for the request. Thinking tokens count against the limit, so a low value can cut a reply after a long thought (`stop_reason` `max_tokens`). A value above the maximum output of the model is cut to that maximum, in the request and in the reservation. A model with no known maximum (Claude 3, Claude 4.0 and 4.1) gets the Pydantic AI default instead (4,096 without thinking). A model with extended thinking (no adaptive thinking) gets at least its thinking budget plus 4,096, because the API refuses a limit that is not above the budget. A change applies to each chat model that the app builds after it, normally from the next turn. Other providers do not get the setting. The default is `32000`. |
 | `compaction_max_output_tokens` | The output token limit (`max_tokens`) of each on-demand compaction request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. It replaces `anthropic_max_output_tokens` for that request, and the meter reserves it. The summary and the thinking of the model must fit in it: a summary that the limit cuts fails the compaction. The default is `16000`. |
 | `cache_lifetime_overrides` | Entries of the **lifetime table**, keyed by `"<provider>:<model>"`. The table says which prompt cache lifetimes a model supports, and what a cache write costs for each lifetime. The meter reads it for the price of a cache write. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. A lifetime is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the lifetimes of a model. |
-| `allowed_models` | The models that agents may use (TASK-109): a list of at most 200 patterns of `"<provider>/<model>"`, for example `"*"` (each model, the default), `"openai/*"` or `"openrouter/anthropic/claude-*"`. A pattern with no `/` must start with `*`, for example `"*claude*"`: `"claude-*"` can never match, because each model starts with its provider. A save changes an empty list to `["*"]` (TASK-231.5). `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition with an effort cap for a model outside the list fails with the error type `model_not_allowed`. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
+| `allowed_models` | The models that agents may use (TASK-109): a list of at most 200 patterns of `"<provider>/<model>"`, for example `"*"` (each model, the default), `"openai/*"` or `"openrouter/anthropic/claude-*"`. A pattern with no `/` must start with `*`, for example `"*claude*"`: `"claude-*"` can never match, because each model starts with its provider. A save changes an empty list to `["*"]` (TASK-231.5). `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `record_retention` | Harness setting (TASK-66.16). The retention of the audit and chat rows of agents (see "Retention of agent rows"). An object with 4 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads in the audit log. `chat_days` (2 to 3,660, default 400) and `chats_per_agent` (100 to 10,000,000, default 20,000): the messages and the invocations. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 7 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `mib_per_hour` (16 to 1,000,000, default 256): the trace data that the app writes for one agent in one hour; the app drops and counts the spans past it. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |

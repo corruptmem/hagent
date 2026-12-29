@@ -744,17 +744,46 @@ and other tools read it to check a key.
   reads the current definition for the agent of the socket on each call.
   It checks each supplied control before it reserves money or sends data.
   A cap does not grant permission.
-- On a capped model, set `reasoning_effort` for Chat Completions or
-  `reasoning.effort` for Responses. OpenRouter also accepts a bound in
-  `reasoning.effort` or `reasoning.max_tokens`, or `reasoning.enabled`
-  set to false. Anthropic Messages can omit thinking or disable it.
-  For enabled thinking, set `thinking.budget_tokens`. For adaptive
-  thinking, set `output_config.effort`.
+- Each request to a capped model must name its effort. With no effort, the
+  provider applies its default, for example `medium` or `high`. Each API
+  has its own field, and the relay refuses the field of another API:
+
+  | API | Provider | Field |
+  |---|---|---|
+  | Chat Completions | OpenAI | `reasoning_effort` |
+  | Chat Completions | OpenRouter | `reasoning_effort`, `reasoning.effort`, `reasoning.max_tokens`, or `reasoning.enabled` set to false |
+  | Responses | OpenAI | `reasoning.effort` |
+  | Responses | OpenRouter | `reasoning.effort`, `reasoning.max_tokens`, or `reasoning.enabled` set to false |
+  | Messages | Anthropic | `output_config.effort`, also when `thinking` is off or has a token budget |
+
 - In increasing order, the caps are `minimal`, `low`, `medium` and
   `high`. The corresponding token limits are 1,024, 2,048, 10,000 and
-  16,384. The level `none` is below each cap. The relay refuses a
-  higher, unknown or unbounded effort with HTTP 403 `model_not_allowed`.
-  With no cap, the provider can apply its default.
+  16,384. They apply to `reasoning.max_tokens` and to
+  `thinking.budget_tokens`. The level `none` is below each cap. The relay
+  refuses a higher, unknown or unbounded effort with HTTP 403
+  `model_not_allowed`.
+- **The check is closed.** On a capped model, the relay refuses each
+  top-level field that `json_effort.py` does not list, and the text names the
+  field. It also refuses an effort inside the conversation
+  (`configuration_update`, or `output_config` in a message), the effort of a
+  hosted tool, the reasoning mode `pro`, and a conversation that the provider
+  holds (`previous_response_id`, `conversation`, `thread`). For OpenRouter it
+  refuses `verbosity`, because OpenRouter sends it to an Anthropic model as the
+  effort. A model with no cap has none of these rules.
+- **A model with no effort** needs none: the OpenAI models before `gpt-5` that
+  `effort_cap.py` lists, the Claude models that do not support effort, and a
+  model with no reasoning in the OpenRouter list. A token budget must still fit
+  the cap. A model that the app does not know counts as one with effort.
+- **The cap `minimal`** means `low` for a model that has no `minimal`. Only the
+  model catalogue can tell that a model has it, for example `openai/gpt-5-mini`.
+- **Limit: a cap holds for one exact model key.** Another name of the same model
+  has no cap, for example the dated name `openai/gpt-5.2-2025-12-11` or the
+  OpenRouter key `openrouter/openai/gpt-5.2`. With the default list `*`, a
+  program can use such a name. So a cap is sure only if `allowed_models` names
+  exact keys and leaves out the other names.
+- A cap for a model that `allowed_models` does not allow has no effect. It does
+  not stop a save of the definition. Only the management API can set or remove
+  a cap. The UI shows the caps.
 - The surface routes the call to the provider and pins the upstream as
   for the other harnesses (design section 16).
 
@@ -1373,8 +1402,8 @@ budget day from the meter (TASK-210.4).
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
   "allowed_models": [
-    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "effort_cap": "low"},
-    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "effort_cap": null}
+    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low"},
+    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null}
   ],
   "model_problem": null,
   "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
@@ -1410,6 +1439,10 @@ budget day from the meter (TASK-210.4).
   key, the meter can reserve a cost and the daily budget has not stopped
   calls. Otherwise `problem` gives the cause. No check contacts a provider.
   A particular request can still cost too much or fail at the provider.
+  `problem_code` is `budget_spent` if only a spent budget stops the calls,
+  else `model_not_callable`, or null for no problem. A spent budget ends with
+  no action. So a program must not take it as a change of the model: the
+  default agent uses `budget.spent` for it.
   `effort_cap` gives the maximum effort, or null for no cap.
 - If the previous choice is no longer permitted, `model_problem` gives
   the cause. A program with no local choice must report the problem.
@@ -1421,9 +1454,20 @@ budget day from the meter (TASK-210.4).
   It checks the permission and cap, saves a machine version, edits and
   commits the file, replies and schedules a restart of `agentd`. If chat
   stops, restore the saved version or repair the key, permission or budget.
+  If the model itself is the fault, the agent cannot answer. Then do this:
+  1. Open the `/terminal` panel of the agent.
+  2. Set `AGENTD_MODEL` in `/srv/agent/settings.env` to an allowed model
+     key. For a model with a cap, set `AGENTD_EFFORT` too.
+  3. Run `systemctl restart agentd`.
+  This changes only the default program. Another service in the machine that
+  reads `chat_model` needs its own setting.
+- With `AGENTD_MODEL` and `AGENTD_EFFORT` empty, the default program uses the
+  effort of `chat_model` if its key is the first row. So a machine from before
+  TASK-247 keeps its effort with a new program.
 - **Compatibility (TASK-247).** The app and image have separate releases.
   An app upgrade copies the current key and effort of each machine once.
-  Later definition edits leave the copy intact. Older programs still get
+  Later definition edits leave the copy intact. A copy of an agent gets the
+  key and the effort of its source. Older programs still get
   `chat_model` with that key, the key and permission check in `problem`,
   and the original `reasoning_effort`. A new machine gets the first key
   and null effort. The old `models` list starts with that key and is empty
@@ -5499,9 +5543,9 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
 | `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
-| `model_not_callable` | The agent has no callable model. | The relay and price checks of `allowed_models` in `GET /self`. |
+| `model_not_callable` | The app blocks the model that a program with no model setting must use: the saved choice of an older machine, else the first row of `allowed_models`. Another model can be callable, because a program must not skip a blocked choice. The app does not know the setting of a program, so the message says that a program with its own model can still work. The UI adds the steps to another model (section 5.4). | The relay and price checks of `allowed_models` in `GET /self`. |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
-| `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). `since` is the time of that call. | the model calls of the meter |
+| `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). Or the app refused it for an effort cap (section 5.1). `since` is the time of that call. | the model calls of the meter, and the last check of each capped model in the memory of the app |
 
 - **The app finds each problem.** No value comes from the agent. So the box also
   shows for an agent that the operator or the agent itself wrote, and for an
@@ -5542,7 +5586,9 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
     shows for 30 minutes only.
   - The channel refuses some requests before the provider gets them, for example
     a body that is too large. The meter has no record of such a call, so the box
-    does not show it.
+    does not show it. The effort cap is different: the app keeps its last answer
+    for each capped model. A restart of the app clears them, and the next call
+    gives them again.
   - An error inside an open stream shows only when its code gives a status of
     the table (section 5.1).
 - **Inbox that nobody reads (TASK-210.33).** An old default agent, or an agent
