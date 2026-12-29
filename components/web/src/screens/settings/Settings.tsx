@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Navigate, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { settingsQuery } from "../../api/queries";
+import { BuildLine } from "../../components/BuildLine";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Icon, Loading, PageHeader } from "../../components/ui";
 import { findHarness, useHarnesses } from "../../harnesses/descriptors";
@@ -104,6 +105,7 @@ export function Settings() {
           ) : null}
         </div>
       </div>
+      <BuildLine />
       {data && resetAll ? (
         <ResetAllDialog
           data={data}

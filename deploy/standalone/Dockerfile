@@ -77,6 +77,14 @@ COPY --from=cli \
     components/hagent-cli/dist/hagent-cli
 COPY rootfs /
 
+# The version and the build data that the UI shows (TASK-285). They change with
+# each build, so they come last: the layers above stay in the cache.
+COPY source/VERSION ./
+ARG HAGENT_BUILD_COMMIT=""
+ARG HAGENT_BUILD_TIME=""
+ENV HAGENT_BUILD_COMMIT=${HAGENT_BUILD_COMMIT} \
+    HAGENT_BUILD_TIME=${HAGENT_BUILD_TIME}
+
 # s6 runs the service as root. The app stores all data in /data.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
     CMD ["python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8099), 5).close()"]

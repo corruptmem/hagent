@@ -43,13 +43,14 @@ import secrets
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import quote, unquote, urlsplit
 
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
+from hagent_app.build_info import BuildInfo, read_build_info
 from hagent_app.common.people import PERSON, Person, person_of
 from hagent_app.ha.client import HAError
 from hagent_app.http.errors import ApiError, json_response
@@ -217,6 +218,7 @@ class LoginComponent:
     def __init__(self, *, open_routes: Collection[str] = ()) -> None:
         self._open = frozenset({*open_routes, LOGIN_PATH, CALLBACK_PATH})
         self._ctx: AppContext | None = None
+        self._build = BuildInfo()
         self._options: LoginOptions | None = None
         self._auth: HaAuth | None = None
         self.sessions: Sessions | None = None
@@ -228,7 +230,8 @@ class LoginComponent:
     # -------------------------------------------------------- lifecycle
 
     async def start(self, ctx: AppContext) -> None:
-        """Read the options and the sessions."""
+        """Read the build data, the options and the sessions."""
+        self._build = read_build_info()
         options = login_options(ctx.config)
         if options is None:
             _LOG.info(
@@ -445,7 +448,9 @@ class LoginComponent:
         return response
 
     async def _show(self, request: web.Request) -> web.Response:
-        """``GET api/session``: the person of the session."""
+        """``GET api/session``: the person of the session, and the build of
+        the app (TASK-285). The middleware admits no caller without a
+        session when the login is on."""
         person = person_of(request)
         return json_response(
             {
@@ -453,6 +458,7 @@ class LoginComponent:
                 "person": (
                     None if person is None else {"id": person.id, "name": person.name}
                 ),
+                "build": asdict(self._build),
             },
             headers={"Cache-Control": "no-store"},
         )

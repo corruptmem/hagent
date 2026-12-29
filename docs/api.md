@@ -150,13 +150,35 @@ End the session of this browser, and its open streams. The response is `{}`.
 
 ### GET api/session
 
-The person who signed in:
+The person who signed in, and the build of the app:
 
 ```json
-{"login": true, "person": {"id": "0123456789abcdef0123456789abcdef", "name": "Person A"}}
+{
+  "login": true,
+  "person": {"id": "0123456789abcdef0123456789abcdef", "name": "Person A"},
+  "build": {
+    "version": "0.6.0",
+    "commit": "1a2b3c4d",
+    "built_at": "2026-12-29T14:20:00+00:00"
+  }
+}
 ```
 
 With the login off, `login` is `false` and `person` is `null`.
+
+The **build** is the running program of the app. The app reads these values one
+time, at the start. With the login on, only a caller with a session gets them.
+
+| Field | Meaning |
+|---|---|
+| `build.version` | The version of the file `VERSION`, as `X.Y.Z`. |
+| `build.commit` | The short commit of the sources (8 characters). The suffix `-dirty` means that the sources had changes. |
+| `build.built_at` | The time of the image build, in UTC. |
+
+A field is `null` when the app has no value, or when the value has a wrong form.
+A **source run** is an app that starts from a source checkout, not from an
+image. It has no `commit` and no `built_at`. The UI then shows "development
+build".
 
 ### Connected programs
 

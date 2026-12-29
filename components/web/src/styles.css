@@ -532,6 +532,23 @@ a.ghost.icon-only {
   gap: var(--hg-space-2);
 }
 
+/* The build of the app (TASK-285): one quiet line at the end of Settings
+ * and of the popover of the status pill. */
+.build-line {
+  margin: var(--hg-space-5) 0 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+  text-align: center;
+}
+
+.build-line span {
+  white-space: nowrap;
+}
+
+.status-pill-popover .build-line {
+  margin-top: var(--hg-space-3);
+}
+
 /* "Live": a small dot that beats with the pill. */
 .live-mark {
   display: inline-flex;
