@@ -11,11 +11,14 @@ also after a failure.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import http.client
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -26,6 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from threading import Event, Thread
 from typing import Any, cast
 
 import aiohttp
@@ -48,6 +52,11 @@ DESKTOP = {"width": 1280, "height": 900}
 # ``model.DUMMY_KEY``: what the app sends as its key in the scripted mode.
 DUMMY_KEY = "playground-no-key"
 WAIT_SECONDS = 60
+# The name of this computer in a private network. Loopback works as without a name, so
+# the other tests use it.
+HOST = "box.example.ts.net"
+# The TLS proxy of the test listens here, at the ports of the playground.
+PROXY = "127.0.0.2"
 
 
 def until[T](check: Callable[[], T], what: str, seconds: float = WAIT_SECONDS) -> T:
@@ -248,6 +257,7 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         ha_port=first + 1,
         calls_port=first + 2,
         page_port=first + 3,
+        host=HOST,
         scripted=True,
         agent_dir=copy,
     )
@@ -276,11 +286,14 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
 @pytest.fixture(scope="module")
 def page() -> Iterator[Page]:
     with sync_playwright() as driver:
-        browser = driver.chromium.launch()
+        browser = driver.chromium.launch(
+            args=[f"--host-resolver-rules=MAP {HOST} {PROXY}"]
+        )
         context = browser.new_context(
             viewport={"width": PHONE["width"], "height": PHONE["height"]},
             has_touch=True,
             is_mobile=True,
+            ignore_https_errors=True,  # the certificate of the test
         )
         yield context.new_page()
         browser.close()
@@ -424,6 +437,110 @@ async def _terminal(world: World, agent: str) -> str:
                     await socket.send_bytes(b"echo terminal-$((6*7))\n")
                 seen += message.data.decode(errors="replace")
     return seen
+
+
+@pytest.fixture
+def proxy(world: World, tmp_path: Path) -> Iterator[None]:
+    """It does what ``tailscale serve --tls-terminated-tcp`` does: it ends TLS and
+    sends the bytes on to the same port of 127.0.0.1."""
+    key, cert = tmp_path / "key", tmp_path / "cert"
+    make = "openssl req -x509 -nodes -newkey rsa:2048"
+    command = [*make.split(), "-subj", f"/CN={HOST}", "-keyout", key, "-out", cert]
+    subprocess.run(command, check=True, capture_output=True)  # noqa: S603
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(cert, key)
+    first, ready, ends = world.playground.port, Event(), Event()
+
+    async def copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.closing(writer), contextlib.suppress(OSError):
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+
+    async def connected(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        port = writer.get_extra_info("sockname")[1]
+        inner_reader, inner_writer = await asyncio.open_connection("127.0.0.1", port)
+        await asyncio.gather(copy(reader, inner_writer), copy(inner_reader, writer))
+
+    async def serve() -> None:
+        for port in range(first, first + 3 + play.PAGE_PORTS):
+            await asyncio.start_server(connected, PROXY, port, ssl=tls)
+        ready.set()
+        await asyncio.to_thread(ends.wait)
+
+    thread = Thread(target=lambda: asyncio.run(serve()), daemon=True)
+    thread.start()
+    assert ready.wait(10)
+    yield
+    ends.set()
+    thread.join(10)
+
+
+@pytest.mark.usefixtures("proxy")
+def test_another_computer_uses_https_and_the_name(world: World, page: Page) -> None:
+    """TASK-281.5: the UI with its events and its terminal, HA, the model calls and the
+    own page of an agent, in a browser that knows only the name."""
+    agent, playground = world.agents[0], world.playground
+    sockets: list[str] = []
+    page.on("websocket", lambda socket: sockets.append(socket.url))
+    ui = playground.address(playground.port)
+    assert ui.startswith(f"https://{HOST}:")
+    page.goto(f"{ui}/agents/{agent}/chat")
+    page.locator("#chat-text").fill("run: echo over-$((40+2))")
+    page.get_by_role("button", name="Send").click()
+    page.get_by_text("over-42").first.wait_for(timeout=30_000)
+    state = page.evaluate(
+        "async (a) => (await fetch(`/api/agents/${a}/machine/state`)).json()", agent
+    )
+    (own,) = [port["url"] for port in state["ports"] if port["name"] == "page"]
+    assert re.fullmatch(rf"https://{HOST}:\d+/page/", own)
+    page.evaluate(
+        """async (path) => {
+          const socket = new WebSocket(path);
+          socket.binaryType = "arraybuffer";
+          await new Promise((good, bad) => {
+            socket.onmessage = good;
+            socket.onerror = bad;
+          });
+          socket.close();
+        }""",
+        f"wss://{HOST}:{playground.port}/api/agents/{agent}/machine/terminal",
+    )
+    page.goto(own)
+    page.get_by_text("own-page").wait_for()
+    page.goto(f"{playground.address(playground.calls_port)}/#agent={agent}&chat=1")
+    page.locator("#chat").get_by_text("turn off the kitchen light").first.wait_for()
+    page.goto(f"{playground.address(playground.ha_port)}/?more-info-entity-id={LIGHT}")
+    page.get_by_text("Kitchen Lights").first.wait_for(timeout=60_000)
+    for port, path in (
+        (playground.port, "/api/events"),
+        (playground.ha_port, "/api/websocket"),
+    ):
+        assert f"wss://{HOST}:{port}{path}" in sockets
+
+
+def test_other_names_and_sites_are_refused(world: World) -> None:
+    playground = world.playground
+    ports = (playground.port, playground.calls_port, playground.page_port)
+
+    def status(port: int, host: str, origin: str | None = None) -> int:
+        line = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        path = "/api/settings" if port == playground.port else "/"
+        headers = {"Host": host} | ({"Origin": origin} if origin else {})
+        with contextlib.closing(line):
+            line.request("GET", path, headers=headers)
+            return line.getresponse().status
+
+    for port in ports:
+        assert status(port, f"{HOST}:{port}") != 403
+        for wrong in (f"example.com:{port}", f"x.{HOST}:{port}"):
+            assert status(port, wrong) == 403
+    first = playground.port
+    assert status(first, f"{HOST}:{first}", f"https://{HOST}:{first}") == 200
+    for origin in ("https://example.com", f"https://{HOST}:{playground.page_port}"):
+        assert status(first, f"{HOST}:{first}", origin) == 403
 
 
 def test_two_agents_talk_in_a_room(world: World) -> None:
