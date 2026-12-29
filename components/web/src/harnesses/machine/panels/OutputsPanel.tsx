@@ -198,6 +198,9 @@ export default function OutputsPanel({ agentId }: PanelProps) {
   );
 }
 
+/** The highest valid value of `guardrails.max_output_changes` (docs/api.md). */
+const MAX_OUTPUT_CHANGES = 2000;
+
 /** A whole number from the field text, or null when empty or not digits. */
 function parseWhole(text: string): number | null {
   const trimmed = text.trim();
@@ -232,7 +235,8 @@ function OutputLimits({
     },
   );
   const parsed = parseWhole(field.text);
-  const canSave = field.dirty && parsed !== null && !field.pending;
+  const invalid = parsed === null || parsed > MAX_OUTPUT_CHANGES;
+  const canSave = field.dirty && !invalid && !field.pending;
   return (
     <section className="machine-output-limits" aria-labelledby={headingId}>
       <h3 id={headingId} className="machine-previous">
@@ -266,6 +270,7 @@ function OutputLimits({
               max={2000}
               step={1}
               required
+              aria-invalid={invalid || undefined}
               aria-describedby="machine-max-output-changes-note"
               value={field.text}
               onChange={(e) => {
@@ -312,7 +317,11 @@ function OutputLimits({
           <p className="visually-hidden">
             {MACHINE_OUTPUTS_TEXT.maxOutputChanges}
           </p>
-          {parsed === 0 ? <p>{MACHINE_OUTPUTS_TEXT.zeroWarning}</p> : null}
+          {invalid ? (
+            <p>{MACHINE_OUTPUTS_TEXT.invalidLimit}</p>
+          ) : parsed === 0 ? (
+            <p>{MACHINE_OUTPUTS_TEXT.zeroWarning}</p>
+          ) : null}
         </div>
         <ErrorMessage error={field.error} />
       </form>

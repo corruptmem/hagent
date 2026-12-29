@@ -923,9 +923,15 @@ describe("/outputs limits (TASK-241.5)", () => {
     const save = panel.getByRole("button", { name: "Save" });
     expect(save).toBeDisabled();
     await userEvent.clear(input);
-    // An empty value must not silently save 0.
+    // An empty value explains why Save is off and must not silently save 0.
     expect(save).toBeDisabled();
+    expect(
+      panel.getByText("Enter a whole number from 0 to 2,000."),
+    ).toBeVisible();
     await userEvent.type(input, "400");
+    expect(
+      panel.queryByText("Enter a whole number from 0 to 2,000."),
+    ).toBeNull();
     expect(save).toBeEnabled();
     await userEvent.click(save);
     await waitFor(() => {
@@ -935,6 +941,23 @@ describe("/outputs limits (TASK-241.5)", () => {
     expect(await panel.findByText("Saved")).toHaveAttribute("role", "status");
     expect(panel.queryByRole("button", { name: "Revert" })).toBeNull();
   });
+
+  it.each(["", "1.5", "-1", "1e3", "2001"])(
+    "says why Save is off for invalid value %j",
+    async (bad) => {
+      setup({ guardrails: { max_output_changes: 120 } });
+      const panel = await openPanel();
+      const input = await limitInput(panel);
+      const save = panel.getByRole("button", { name: "Save" });
+      await userEvent.clear(input);
+      if (bad) await userEvent.type(input, bad);
+      expect(save).toBeDisabled();
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(
+        panel.getByText("Enter a whole number from 0 to 2,000."),
+      ).toBeVisible();
+    },
+  );
 
   it("warns when set to 0 and reverts a draft", async () => {
     const { now } = setup({ guardrails: { max_output_changes: 120 } });

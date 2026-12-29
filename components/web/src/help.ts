@@ -1042,6 +1042,7 @@ export const MACHINE_OUTPUTS_TEXT = {
   outputPlatformsLabel: "Allowed platforms",
   outputPlatforms:
     "The Home Assistant platforms that a new managed output or input may use. Empty permits any platform.",
+  invalidLimit: "Enter a whole number from 0 to 2,000.",
   zeroWarning: "0 refuses every output and input value change.",
 } as const;
 
