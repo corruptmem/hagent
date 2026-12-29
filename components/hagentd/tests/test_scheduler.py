@@ -469,8 +469,9 @@ async def test_a_timer_at_a_time_too_soon_is_refused(
     home: FakeHA, tmp_path: Path
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(**READ_HALL)
-        soon = (datetime.now(UTC) + timedelta(seconds=10)).isoformat()
+        agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
+        env.clock.fixed = datetime.now(UTC)
+        soon = (env.clock() + timedelta(seconds=10)).isoformat()
         result = await env.call(
             agent,
             "self.create",

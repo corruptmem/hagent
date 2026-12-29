@@ -12,6 +12,10 @@ rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt"
 "npm:backlog.md" = "1.49.3"
 "pipx:pre-commit" = "4.7.0"
 
+[settings]
+# The full check has eleven independent parts. Use -j to lower the limit.
+jobs = 11
+
 [env]
 # Use a disk-backed folder by default. On a host with enough space in /tmp,
 # set PYTEST_DEBUG_TEMPROOT=/tmp to use memory for the pytest temporary files.
@@ -59,13 +63,13 @@ depends = ["test-integration-ha2610", "test-integration-ha2611"]
 [tasks.test-integration-ha2610]
 hide = true
 dir = "components/integration"
-run = "uv run pytest -n 8 --dist worksteal"
+run = "uv run pytest -n ${HAGENT_INTEGRATION_WORKERS:-8} --dist worksteal"
 
 [tasks.test-integration-ha2611]
 hide = true
 dir = "components/integration"
 env = { UV_PROJECT_ENVIRONMENT = ".venv-ha2611" }
-run = "uv run --no-default-groups --group ha2611 pytest -n 2 --dist worksteal tests_ha2611"
+run = "uv run --no-default-groups --group ha2611 pytest -n ${HAGENT_INTEGRATION_WORKERS:-2} --dist worksteal tests_ha2611"
 
 [tasks.typecheck-integration]
 description = "Static type checking of the integration (HA Core 2026.11.1)"
@@ -96,11 +100,29 @@ run = [
 
 [tasks.frontend]
 description = "Front end: eslint, prettier, tsc and vitest"
+depends = ["frontend-lint", "frontend-format", "frontend-typecheck", "frontend-test"]
+
+[tasks.frontend-lint]
+hide = true
 dir = "components/web"
-# Three processes of vitest, because the app tests run at the same time in
-# `mise run check`. Each one uses up to 650 MB of memory.
+run = "npm run lint -- --concurrency=2"
+
+[tasks.frontend-format]
+hide = true
+dir = "components/web"
+run = "npm run format:check"
+
+[tasks.frontend-typecheck]
+hide = true
+dir = "components/web"
+run = "npm run typecheck"
+
+[tasks.frontend-test]
+hide = true
+dir = "components/web"
+# Limit Vitest because it runs with ESLint and the Python suites.
 env = { VITEST_MAX_WORKERS = "{{env.VITEST_MAX_WORKERS | default(value='3')}}" }
-run = "npm run check"
+run = "npm run test"
 
 [tasks.frontend-build]
 description = "Build the management UI into components/web/dist"

@@ -126,8 +126,9 @@ Caches and isolation:
   objects of the Node modules are shared between files.
 - tsc and prettier keep a cache in `components/web/node_modules/.cache`. The
   cache of prettier compares the content of a file.
-- eslint has no cache. Its rules read the types of other files, and its cache
-  looks only at the file itself.
+- ESLint checks types across files. Its cache can reuse a result when the
+  file stays the same and an imported type changes.
+  [ESLint cache behavior](https://eslint.org/docs/latest/use/command-line-interface#--cache)
 
 ### Update of 2026-12-25
 
@@ -167,12 +168,15 @@ them.
 `mise run check` runs its parts in parallel. Pytest-xdist starts separate
 processes called workers. The app uses 10 workers. The HA 2026.10 and
 2026.11 integration suites run at the same time with 8 and 2 workers,
-respectively. Vitest uses 3 workers by default. The CLI channel tests use
-one process.
+respectively. The four front-end checks run as separate tasks. ESLint uses
+2 threads and checks every file. Vitest uses 3 workers by default. The CLI
+channel tests use one process.
 
-Set `HAGENT_TEST_WORKERS` to change the app worker count. On a small host,
-use `mise run -j 1 check` to run the check tasks in sequence and set
-`HAGENT_TEST_WORKERS=4` to reduce the number of app workers.
+Set `HAGENT_TEST_WORKERS` to change the app worker count. Set
+`HAGENT_INTEGRATION_WORKERS` to set the worker count of each integration
+suite. Use zero to run a suite in one process. On a small host, run
+`HAGENT_TEST_WORKERS=4 HAGENT_INTEGRATION_WORKERS=0 mise run -j 1 check`
+to reduce the worker counts and run the check tasks in sequence.
 
 Mise puts pytest temporary files in `/var/tmp` by default. On kraken,
 `/tmp` is a 32 GB memory-backed file system shared by all users. Set

@@ -1,1 +1,1 @@
-- Run the Home Assistant integration and app tests with more workers to shorten the full check.
+- Run the front-end checks in parallel and give the Home Assistant integration and app tests more workers to shorten the full check.
