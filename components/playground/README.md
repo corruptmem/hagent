@@ -119,7 +119,8 @@ part of `mise run check`.
 - **No internet.** An agent cannot install packages, also not from a host that you
   allow. The app cannot fetch skills or new model prices.
 - **No versions.** The list of the versions is empty. A save or a revert fails with
-  an error.
+  an error. The log of the app says that it saved a version before a change of the
+  definition. This is not true here: the stand-in keeps nothing.
 - **No file view.** The page of the files shows an error. Use the terminal.
 - **No numbers** for the CPU, the memory and the disk, and no list of the processes.
   The page also cannot tell if a program listens on a port. Each machine has 1 GiB of

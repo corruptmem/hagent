@@ -260,6 +260,10 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
     approve.click()
     until(lambda: world.light() == "off", "change of the light")
     page.get_by_text("The kitchen light is off.").first.wait_for(timeout=30_000)
+    # The app saves a version before each change of the definition. The playground has
+    # none, and the log shows no error for it.
+    assert "Traceback" not in world.playground.output("logs", "hagentd")
+    assert world.app(f"agents/{agent}/machine/versions")["versions"] == []
     wide = page.evaluate("document.documentElement.scrollWidth")
     assert wide <= PHONE["width"]
     shot(page, "chat")
@@ -337,6 +341,7 @@ def test_the_page_the_log_and_the_terminal_of_a_machine(world: World) -> None:
         return None
 
     url = until(address, "port of the agent")
+    assert url is not None
 
     def page() -> bool:
         try:

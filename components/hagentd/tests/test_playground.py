@@ -316,6 +316,35 @@ async def test_the_log_of_the_agent(play: Setup) -> None:
     assert lost.code == 1
 
 
+async def test_the_answer_of_a_short_command_can_come_before_its_stream(
+    play: Setup,
+) -> None:
+    """The two come on two connections, so their order is open."""
+    machine = await play.machines.provision("one")
+    await play.machines.start("one")
+    slot = play.server.slots[play.server.instances[machine.name]["slot"]]
+    control = play.slot(machine.name) / "ctl/ctl.sock"
+    late: list[asyncio.Task[None]] = []
+
+    async def open_late(token: str) -> None:
+        await asyncio.sleep(0.1)
+        _, writer = await _stream(control, {"stream": token})
+        writer.write(b"output")
+        writer.close()
+
+    def send(op: str, **values: Any) -> tuple[int, asyncio.Future[dict[str, Any]]]:
+        late.append(asyncio.create_task(open_late(values["stream"])))
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({"ok": True, "return": 0})
+        return 1, answer
+
+    slot.send = send
+    _, stream, answer = await slot.stream("exec")
+    assert await stream.reader.read() == b"output"
+    assert (await answer)["return"] == 0
+    stream.writer.close()
+
+
 async def test_what_is_missing_says_so(play: Setup) -> None:
     machine = await play.machines.provision("one")
     await play.machines.start("one")
@@ -323,6 +352,10 @@ async def test_what_is_missing_says_so(play: Setup) -> None:
     name = "agent-20270101t000000z-abcdef"
     with pytest.raises(IncusError, match="The playground has no versions"):
         await play.machines.snapshot("one", name)
+    # The app saves these two kinds by itself. They give no error and no version.
+    for kind in ("definition", "schedule"):
+        await play.machines.snapshot("one", name.replace("agent", kind))
+    assert await play.machines.snapshots("one") == []
     with pytest.raises(IncusError, match="The playground has no file view"):
         async with play.client.files(machine.name, machine.paths):
             pass

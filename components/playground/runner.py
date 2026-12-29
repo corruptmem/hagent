@@ -200,16 +200,24 @@ class Machine:
             await asyncio.to_thread(restore)
             await asyncio.to_thread(self.source.copy, everything=True)
 
+    def _wanted(self) -> bool:
+        """The stand-in started the machine. A method, because another task changes
+        the value during a wait, and mypy does not know that."""
+        return self._on
+
     async def watch(self) -> None:
         """Start the agent again after a change of its source."""
         while True:
             await asyncio.sleep(SCAN_SECONDS)
-            if not self._on or not await asyncio.to_thread(lambda: self.source.stale):
+            if not self._wanted():
+                continue
+            if not await asyncio.to_thread(lambda: self.source.stale):
                 continue
             # An editor can write more than one file.
             await asyncio.sleep(SCAN_SECONDS)
             async with self._lock:
-                if self._on and await asyncio.to_thread(self.source.copy):
+                # A stop can come during the wait.
+                if self._wanted() and await asyncio.to_thread(self.source.copy):
                     self.journal.note("the source changed, the agent starts again")
                     await self._end(self.terminals)
                     self._keeper = asyncio.create_task(self._keep())

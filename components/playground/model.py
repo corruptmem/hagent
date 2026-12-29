@@ -157,10 +157,8 @@ def decide(body: Json) -> Answer:
             output = "\n".join(str(part.get("text", "")) for part in output or ())
         # The shell tool of the agent adds lines about the process.
         output = _PROCESS.split(output)[0].strip()
-        call = next(
-            (i for i in reversed(items) if i.get("type") == "function_call"), {}
-        )
-        if "# Turn o" in str(call.get("arguments")):
+        calls = [i for i in items if i.get("type") == "function_call"]
+        if calls and "# Turn o" in str(calls[-1].get("arguments")):
             return Answer(output)
         return Answer(f"The command gave:\n\n```\n{output}\n```")
     command = command_of(newest)

@@ -61,6 +61,8 @@ ORDER_SECONDS = 60.0
 CONNECT_SECONDS = 10.0
 RUNNING, STOPPED = 103, 102
 NOT_THERE = 501
+# The names of the versions that the app saves by itself (machine/versions.py).
+AUTOMATIC = ("definition-", "schedule-")
 MISSING = "The playground has no {}. Use a real machine for this"
 
 type Json = dict[str, Any]
@@ -187,12 +189,13 @@ class Slot:
         try:
             number, answer = self.send(op, stream=token, **values)
             async with asyncio.timeout(CONNECT_SECONDS):
-                await asyncio.wait(
-                    {opened, answer}, return_when=asyncio.FIRST_COMPLETED
-                )
-            if not opened.done():
-                checked(answer.result())
-                raise IncusError(500, "the container opened no stream")
+                both: set[asyncio.Future[Any]] = {opened, answer}
+                await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
+                if not opened.done():
+                    checked(answer.result())
+                    # A short command can end before its stream is here: the two
+                    # come on two connections.
+                    await opened
             return number, opened.result(), answer
         finally:
             self._streams.pop(token, None)
@@ -582,6 +585,19 @@ class Server:
         self._instance(request)
         return []
 
+    async def take_snapshot(self, request: web.Request) -> Any:
+        """The app saves a version by itself before a change of the definition and
+        once a day. It only logs an error of these, with a traceback for each change.
+        So they get an answer with no error, and the list stays empty: a person
+        never sees a version that cannot come back. A version that a person or an
+        agent wants gets the error."""
+        self._instance(request)
+        name = str((await request.json()).get("name"))
+        if not name.startswith(AUTOMATIC):
+            raise missing("versions")
+        LOG.info("kept nothing for the automatic version %s", name)
+        return None
+
     async def no_version(self, _request: web.Request) -> Any:
         raise missing("versions")
 
@@ -716,7 +732,7 @@ class Server:
         add("GET", f"{one}/state", self.get_state)
         add("PUT", f"{one}/state", self.put_state)
         add("GET", f"{one}/snapshots", self.list_snapshots)
-        add("POST", f"{one}/snapshots", self.no_version)
+        add("POST", f"{one}/snapshots", self.take_snapshot)
         add("DELETE", f"{one}/snapshots/{{snapshot}}", self.no_version)
         add("GET", f"{one}/sftp", self.no_files)
         add("POST", f"{one}/exec", self.start_exec)
