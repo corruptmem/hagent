@@ -52,6 +52,72 @@ ssh -L 8400:127.0.0.1:8400 -L 8401:127.0.0.1:8401 <the computer>
 Then open `http://127.0.0.1:8400` in the browser. For the model calls, add `-L` for the
 port 8402. For the own pages of the agents, add `-L` for the ports 8410 to 8417.
 
+## A permanent service
+
+One computer can run a playground all the time, for each person and each agent of a
+private network. [Tailscale](https://tailscale.com) makes this network. It also gives
+the computer a name and a certificate for https. The service needs Linux with systemd,
+and a Tailscale network with MagicDNS and HTTPS certificates.
+
+```sh
+mise run playground:service install       # once
+mise run playground:service update        # main of origin
+mise run playground:service update feat/x # a branch, or a commit
+mise run playground:service status        # the commit and the addresses
+mise run playground:service logs          # the starts and the faults
+mise run playground:service logs hagentd  # one container
+mise run playground:service remove
+```
+
+When Docker and Tailscale need sudo, set `HAGENT_PLAYGROUND_SUDO=1` for `install`. The
+service then needs sudo with no password. `install` writes the settings to
+`~/.config/hagent-playground-service.json`: the name of the computer, the first port and
+the use of sudo.
+
+- **Each start is fresh.** An update deletes the agents and the chats. A restart of the
+  computer and a fault do it too. Ask the others before you update it.
+- **An update** first builds the new version next to the old one. When the build fails,
+  the old version runs on, with its agents. When the new version does not start, the old
+  one starts again, with no agents. The command ends when the UI answers, and it prints
+  the commit and the addresses.
+- **The commit.** `update` looks for a branch of this name in `origin` first. Then it
+  looks for the name in the repository that you are in. For work that you did not push,
+  commit it and use `update HEAD`. A commit from before this service cannot run.
+- **One update at a time.** A second one stops with an error.
+- **Only the scripted model.** The service takes no key from your environment: each
+  device of the private network can use the page with no login. Do not save a key on the
+  page **Settings**.
+- **The ports** are 8500 (UI), 8501 (HA), 8502 (model calls) and 8510 to 8517 (the own
+  pages of the agents). `install --first-port 8600` takes others. A playground that you
+  start by hand has other ports, another name and other images, so it does not touch the
+  service.
+- **The start with the computer** needs `loginctl enable-linger` once. `install` tells
+  you when it is missing.
+- **`remove`** deletes the containers, the images, the source copies, the unit, the
+  settings and the Tailscale rules of the service. The image of HA and the build cache
+  of Docker stay, because others can use them.
+
+**Who can use it.** Each device that can connect to these ports of the computer has full
+control of this playground. It can also run commands in the containers of the machines.
+Read "A weaker border" below. The access rules of Tailscale can limit who connects.
+
+`service.py` makes a systemd user unit. The unit runs `play.py serve`: a start with the
+built images that ends when a container ends. Then systemd starts it again after ten
+seconds. The files of a version are in
+`~/.local/share/hagent-playground-service/versions/<commit>`.
+For each port there is one rule of Tailscale:
+
+```sh
+tailscale serve --bg --tls-terminated-tcp=8500 tcp://127.0.0.1:8500
+```
+
+Tailscale ends TLS and sends the bytes on with no change. An HTTP proxy adds the header
+`X-Forwarded-For`, and HA refuses each request with it.
+
+For a playground that you start by hand, set `HAGENT_PLAYGROUND_HOST` to the name of the
+computer, and make these rules for its ports yourself. With a key, each device that
+connects can then spend your money.
+
 ## Models
 
 The scripted model knows these texts, in a chat, in a room and in the text of a
@@ -159,8 +225,11 @@ part of `mise run check`.
 | `HAGENT_PLAYGROUND_HA_PORT` | 8401 | The port of HA. |
 | `HAGENT_PLAYGROUND_CALLS_PORT` | 8402 | The port of the page with the model calls. |
 | `HAGENT_PLAYGROUND_PAGE_PORT` | 8410 | The first of eight ports for the own pages of the agents. |
+| `HAGENT_PLAYGROUND_HOST` | empty | The name of the computer for others, for example `box.example.ts.net`. The UI and the page of the model calls then also answer to `https://` with this name and the same ports. A TLS proxy must be there (see "A permanent service"). |
 | `HAGENT_PLAYGROUND_PROJECT` | `hagent-playground` | The name before each container. With another name and other ports, two playgrounds run at the same time. |
 | `HAGENT_PLAYGROUND_SUDO` | empty | `1` calls Docker with sudo. |
+| `HAGENT_PLAYGROUND_TAG` | `latest` | The tag of the images. The service has one for each commit. |
+| `HAGENT_PLAYGROUND_SERVICE` | `hagent-playground-service` | The name of the service. Only this name, or this name with `-<text>` after it, is allowed. With another name and other ports, two services run at the same time. |
 
 ## What differs from a real machine
 
@@ -203,6 +272,7 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 ```
 
 - `play.py` builds, starts and deletes the containers of `compose.yaml`.
+- `service.py` makes, updates and removes the permanent service.
 - `ha.py` and `app.py` write the options of HA and of the app, and then start them.
 - `setup.py` runs once. It makes the user of HA, adds the integration, and names the
   image of a new agent. It uses the APIs that a person uses in the browser.
@@ -221,8 +291,9 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `door.py` takes your connections. `way_out.py` leads to the model providers.
 
 The app has no code for the playground. It uses these options, which each install can
-use: `ingress.allowed_addresses`, `ingress.ui_dir`, `link.host`, `providers.base_urls`,
-`machine.incus_socket`, `machine.root_dir`, `machine.image_origins` and the range of
+use: `ingress.allowed_addresses`, `ingress.ui_dir`, `ingress.ui_origins`, `link.host`,
+`providers.base_urls`, `machine.incus_socket`, `machine.root_dir`,
+`machine.image_origins` and the range of
 the page ports.
 
 ## Security
@@ -257,9 +328,15 @@ Two containers have a second network:
 
 More rules:
 
-- Each port listens on 127.0.0.1 only. Other computers cannot connect.
+- Each port listens on 127.0.0.1 only. Other computers cannot connect. The permanent
+  service is the exception: Tailscale takes the connections of the private network and
+  sends them to these ports. The rules above for a real HA hold there too.
 - The UI, HA and the page of the model calls ask for no password, so each user of this
-  computer can use them.
+  computer can use them. With the permanent service, each device of the private network
+  can use them.
+- The UI, the own pages of the agents and the page of the model calls refuse each name
+  of a host that is not this computer or `HAGENT_PLAYGROUND_HOST`. HA does not check the
+  name.
 - **The recorder sees the key of the provider.** The app sends it with each call, not
   encrypted, in the internal network. No code of an agent runs in this network. The
   recorder sends each call to the one fixed address of its provider. No request can name

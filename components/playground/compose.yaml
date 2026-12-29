@@ -24,7 +24,7 @@ x-closed: &closed
 # A program of this folder in the image of the app. It has the Python packages that
 # the program needs.
 x-program: &program
-  image: ${PLAYGROUND_PROJECT}-app
+  image: ${PLAYGROUND_PROJECT}-app:${PLAYGROUND_TAG}
   pull_policy: never
   healthcheck: { disable: true }
   stop_grace_period: 1s
@@ -37,7 +37,7 @@ x-program: &program
 # ends the container and Docker starts it again. So the next agent finds no file, no
 # process and no log of the one before.
 x-machine: &machine
-  image: ${PLAYGROUND_PROJECT}-machine
+  image: ${PLAYGROUND_PROJECT}-machine:${PLAYGROUND_TAG}
   pull_policy: never
   command: ["/usr/bin/python3", "-u", "/playground/runner.py"]
   working_dir: /
@@ -96,6 +96,8 @@ services:
       HAGENT_LOG_LEVEL: ${HAGENT_LOG_LEVEL:-info}
       PLAYGROUND_PROOF: ${PLAYGROUND_PROOF}
       PLAYGROUND_SCRIPTED: ${PLAYGROUND_SCRIPTED}
+      PLAYGROUND_HOST: ${PLAYGROUND_HOST}
+      PLAYGROUND_PORT: ${PLAYGROUND_PORT}
       PLAYGROUND_ROOT: /var/lib/hagent-machines
       PLAYGROUND_INCUS_SOCKET: /run/incus/unix.socket
       PLAYGROUND_PAGE_PORT_FIRST: ${PLAYGROUND_PAGE_PORT_FIRST}
@@ -151,6 +153,7 @@ services:
     environment:
       PLAYGROUND_SCRIPTED: ${PLAYGROUND_SCRIPTED}
       PLAYGROUND_CALLS_PORT: ${PLAYGROUND_CALLS_PORT}
+      PLAYGROUND_HOST: ${PLAYGROUND_HOST}
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ./recorder.py:/playground/recorder.py:ro
@@ -181,7 +184,7 @@ services:
 
   # The UI. It builds again after a change of its source.
   web:
-    image: ${PLAYGROUND_PROJECT}-web
+    image: ${PLAYGROUND_PROJECT}-web:${PLAYGROUND_TAG}
     pull_policy: never
     build:
       context: ../../build/playground/hagent
@@ -262,7 +265,7 @@ services:
   # It copies the folders that an agent can write to out of the image, then it ends.
   # A machine cannot see them in its own image: its empty folders are above them.
   pristine:
-    image: ${PLAYGROUND_PROJECT}-machine
+    image: ${PLAYGROUND_PROJECT}-machine:${PLAYGROUND_TAG}
     pull_policy: never
     build:
       context: ${HAGENT_AGENT_DIR}
