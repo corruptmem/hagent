@@ -14,6 +14,8 @@
   stale after it, and a live confirmation counts; the
   ``actions`` view lists only HA writes, not reads, ``git`` calls or
   ``output.set``.
+- TASK-282: each write keeps the unit that the output had, and a row from
+  before that has no recorded unit.
 - Scope: the history route of one agent never shows the writes of another
   agent.
 """
@@ -427,6 +429,127 @@ async def test_a_spec_change_that_clears_the_value_has_a_history_row(
     assert item["last_live"]["value"] is None
     assert item["last_live"]["invocation_id"] is None
     assert item["freshness"] == "unavailable"
+
+
+async def _units(api: TestClient[Any, Any], agent: Agent, key: str) -> list[Any]:
+    """The value and the unit of each write, oldest first. "-" is a write with no
+    recorded unit."""
+    resp = await api.get(f"/api/agents/{agent.id}/outputs/{key}/history")
+    items = (await resp.json())["items"]
+    return [(w["value"], w.get("unit", "-")) for w in reversed(items)]
+
+
+async def test_a_write_keeps_its_unit_when_the_unit_changes(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """TASK-282: the history before and after a change of the unit."""
+    agent = await env.agent()
+    await _create(env, agent, {**FLOW, "state_class": "measurement"})
+    await _set(env, agent, {"flow": 20.0}, "inv-1")
+    await _set(env, agent, {"flow": 20.0}, "inv-2")  # a confirmation
+    before = [(20.0, "°C"), (20.0, "°C")]
+    assert await _units(api, agent, "flow") == before
+
+    row = (await env.outputs.specs(agent.id))["flow"]
+    await env.outputs.update(agent.id, "output", row.id, {**row.spec, "unit": "°F"})
+    assert await _units(api, agent, "flow") == [*before, (None, "°F")]
+    await _set(env, agent, {"flow": 68.0}, "inv-3")
+    bare = {k: v for k, v in row.spec.items() if k != "unit"}
+    await env.outputs.update(agent.id, "output", row.id, bare)
+    await _set(env, agent, {"flow": 5.0}, "inv-4")
+    after = [(None, "°F"), (68.0, "°F"), (None, None), (5.0, None)]
+    assert await _units(api, agent, "flow") == [*before, *after]
+
+
+async def test_a_new_unit_of_an_unknown_value_is_in_the_history(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """TASK-282: the chart cuts its line where the output had another unit, also
+    when no value had that unit."""
+    agent = await env.agent()
+    await _create(env, agent, FLOW)
+    row = (await env.outputs.specs(agent.id))["flow"]
+
+    async def unit(name: str) -> None:
+        spec = {**row.spec, "unit": name}
+        await env.outputs.update(agent.id, "output", row.id, spec)
+
+    # An output with no write gets no row: it stays "missing".
+    await unit("°F")
+    await unit("°C")
+    assert await _units(api, agent, "flow") == []
+    await _set(env, agent, {"flow": 20.0}, "inv-1")
+    await _set(env, agent, {"flow": None}, "inv-2")
+    await unit("°F")
+    await unit("°C")
+    await _set(env, agent, {"flow": 22.0}, "inv-3")
+    assert await _units(api, agent, "flow") == [
+        (20.0, "°C"),
+        (None, "°C"),
+        (None, "°F"),
+        (None, "°C"),
+        (22.0, "°C"),
+    ]
+
+
+async def test_a_value_checked_in_the_old_unit_is_refused(
+    env: Env, api: TestClient[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-282: the unit changes after ``output.set`` checked the value and before
+    it stores it. The number fits both units, so only the unit tells."""
+    agent = await env.agent(guardrails__max_output_changes=3)
+    await _create(env, agent, FLOW)
+    await _create(env, agent, ROOM)
+    await _set(env, agent, {"flow": 20.0}, "inv-1")
+    row = (await env.outputs.specs(agent.id))["flow"]
+    read = env.outputs.output_specs
+
+    async def then_change(agent_id: str) -> Any:
+        specs = await read(agent_id)
+        await env.outputs.update(agent.id, "output", row.id, {**row.spec, "unit": "°F"})
+        return specs
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.outputs, "output_specs", then_change)
+        values = {"room": "Hall", "flow": 21.0}
+        got = await _tool(env, agent, "output.set", {"values": values}, "inv-2")
+    assert (got.ok, got.error_code) == (False, "unit_changed")
+    # Nothing is stored, not the other value of the call either.
+    assert await _units(api, agent, "flow") == [(20.0, "°C"), (None, "°F")]
+    assert await _units(api, agent, "room") == []
+    assert (await env.outputs.specs(agent.id))["flow"].value is None
+    # The refused write of 2 values used no quota: the second change of 3 passes.
+    await _set(env, agent, {"flow": 70.0}, "inv-3")
+
+
+async def test_two_spellings_of_a_unit_are_one_unit_in_the_history(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """The value stays (TASK-279), so its writes must have one unit."""
+    agent = await env.agent()
+    await _create(env, agent, {**FLOW, "unit": "m3"})
+    await _set(env, agent, {"flow": 2.0}, "inv-1")
+    row = (await env.outputs.specs(agent.id))["flow"]
+    await env.outputs.update(agent.id, "output", row.id, {**row.spec, "unit": "m³"})
+    await _set(env, agent, {"flow": 3.0}, "inv-2")
+    assert await _units(api, agent, "flow") == [(2.0, "m³"), (3.0, "m³")]
+
+
+async def test_a_write_with_no_recorded_unit_says_so(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """A row from before TASK-282 never gets the unit of today."""
+    agent = await env.agent()
+    await _create(env, agent, FLOW)
+    await env.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO output_writes (agent_id, key, written_at, value, shadow,"
+            " changed) VALUES (?, 'flow', '2026-12-02T10:00:00+00:00', '7.0', 0, 1)",
+            (agent.id,),
+        )
+    )
+    await _set(env, agent, {"flow": 8.0}, "inv-1")
+    assert await _units(api, agent, "flow") == [(7.0, "-"), (8.0, "°C")]
 
 
 async def test_the_list_gives_the_ha_entity_of_each_output(

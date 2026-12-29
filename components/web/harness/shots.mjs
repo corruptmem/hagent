@@ -277,6 +277,20 @@ const SCREENS = [
     },
   ],
   [
+    // The history of an output that had more than one unit (TASK-282).
+    "machine-panel-outputs-units",
+    `agents/${MACHINE}/chat?view=outputs`,
+    async (page) => {
+      await page
+        .locator("summary", { hasText: "Entities without a device" })
+        .click();
+      await page.getByRole("button", { name: /^Sun elevation/ }).click();
+      await page
+        .getByRole("img", { name: /^Values with no recorded unit/ })
+        .evaluate((node) => node.scrollIntoView({ block: "end" }));
+    },
+  ],
+  [
     "machine-panel-outputs-lights",
     `agents/${MACHINE}/chat?view=outputs`,
     async (page) => {

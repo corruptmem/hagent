@@ -69,6 +69,7 @@ CODES: Mapping[str, str] = {
     "unknown_input": "not_found",
     "unknown_item": "not_found",
     "conflict": "conflict",
+    "unit_changed": "conflict",
     "too_large": "too_large",
     "ha_unavailable": "ha_unavailable",
     "delivery_unknown": "delivery_unknown",
@@ -296,6 +297,7 @@ class OutputRoutes:
                 context_id=context_id,
                 attributes={key: attributes} if attributes else None,
                 states={key: {f: body[f] for f in _STATE_FIELDS if f in body}},
+                checked_units=None if row is None else {key: row.spec.get("unit")},
             )
         return json_response(
             {

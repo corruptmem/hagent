@@ -455,7 +455,7 @@ def canonical(unit: str | None) -> str | None:
 
 # More spellings that HA Core reads as one unit at the same scale: EQUIVALENT_UNITS
 # of components/sensor/recorder.py in HA Core 2026.11.1, equal in 2026.10.4. Only
-# ``same_unit`` reads them: no spec accepts a unit because it is here.
+# ``scale_name`` reads them: no spec accepts a unit because it is here.
 _SAME_SCALE_UNITS = {
     "BTU/(h\u00d7ft\u00b2)": "BTU/(h\u22c5ft\u00b2)",
     "dBa": "dBA",
@@ -466,13 +466,14 @@ _SAME_SCALE_UNITS = {
 }
 
 
+def scale_name(unit: str | None) -> str | None:
+    """One spelling for all the units in which a number means the same."""
+    return None if unit is None else _SAME_SCALE_UNITS.get(unit, canonical(unit))
+
+
 def same_unit(first: str | None, second: str | None) -> bool:
     """True when a number means the same in both units."""
-    one, two = (
-        None if u is None else _SAME_SCALE_UNITS.get(u, canonical(u))
-        for u in (first, second)
-    )
-    return one == two
+    return scale_name(first) == scale_name(second)
 
 
 def fits(device_class: str, unit: str | None) -> bool:

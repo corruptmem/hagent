@@ -186,7 +186,7 @@ class OutputAccess(Protocol):
         """The ``OutputSpec`` of each output of the agent, by key."""
         ...
 
-    async def set_values(
+    async def set_values(  # noqa: PLR0913 - one value for each part of a write
         self,
         agent_id: str,
         values: Mapping[str, Any],
@@ -194,8 +194,10 @@ class OutputAccess(Protocol):
         context_id: str,
         invocation_id: str | None = None,
         attributes: Mapping[str, Mapping[str, Any] | None] | None = None,
+        checked_units: Mapping[str, str | None] | None = None,
     ) -> dict[str, Any]:
-        """Store the values. Raise ``StoreError`` for a key or a bad value.
+        """Store the values. Raise ``StoreError`` for a key or a bad value, and for
+        an output whose unit is not the one in ``checked_units`` (TASK-282).
         ``invocation_id`` goes to the write history (TASK-111).
         ``attributes`` holds the attributes of each value (TASK-152)."""
         ...
