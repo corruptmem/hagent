@@ -1264,13 +1264,13 @@ Revision 4. A managed input changed in HA.
 | `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
 | `user_name` | Revision 20. The name of this user in HA, or `null`. An older integration does not send it. The app makes it one line of at most 100 characters. It drops a name with no `user_id`. |
 | `context_id` | The HA context ID of the change, or `null`. |
-| `unit` | Revision 23 (TASK-279). Only for a `number`: the unit of `value` as the snapshot of the integration named it, or `null` for no unit. An older integration does not send it. An app before revision 23 ignores it. |
+| `unit` | Revision 23 (TASK-279). Only for a `number`, and for a `climate` patch with a temperature: the unit of the number or of the temperatures as the snapshot of the integration named it, or `null` for no unit. An older integration does not send it. An app before revision 23 ignores it. |
 
 The app does this:
 
 1. It checks the agent, the key, the value and the rate against the stored
    spec. It never trusts the integration. A sub-agent and an unknown agent
-   fail with `agent_not_found`. A `unit` that is not the unit of the number
+   fail with `agent_not_found`. A `unit` that is not the unit of the input
    fails with `unit_changed`: the agent changed the unit while the command
    was on its way. The app then stores nothing, and the agent gets no item.
    Two spellings of one unit at one scale are equal (for example `m3` and
@@ -1330,7 +1330,7 @@ Error codes of the link:
 | `unknown_input` | `input` named a key that the agent does not have. |
 | `invalid_value` | `input` sent a value that the spec of the input does not permit. |
 | `agent_off` | `input` named an agent that is off. |
-| `unit_changed` | `input` sent a number in a unit that the input has no longer (revision 23). |
+| `unit_changed` | `input` sent a number or a temperature in a unit that the input has no longer (revision 23). |
 | `rate_limited` | `input` passed the limit of changes in 60 s (`guardrails.max_output_changes`). |
 | `inbox_full`, `queue_full` | 200 changes of inputs wait for the agent, so `input` found no room. |
 | `harness_unavailable`, `runtime_unavailable`, `unavailable` | `input` came while the machine harness or the input store does not run, or the item did not get into the inbox. |
@@ -1533,4 +1533,4 @@ knows. A new protocol number therefore stops every older integration.
 | 20 | Inputs of machine agents: the input field `device`, the field `user_name` of the command `input`, and its error codes `agent_off`, `rate_limited`, `inbox_full`, `queue_full`, `harness_unavailable`, `runtime_unavailable` and `unavailable` (TASK-271). |
 | 21 | More kinds of outputs and inputs, and more options of each kind: the header `X-Hagent-Integration-Revision` (TASK-272). See "Kinds of revision 21". |
 | 22 | The input `light` (TASK-275). See "The light of revision 22". |
-| 23 | The field `unit` of the command `input` for a number (TASK-279). |
+| 23 | The field `unit` of the command `input` for a number and for the temperatures of a climate (TASK-279). |

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from homeassistant.const import EVENT_STATE_CHANGED, STATE_UNKNOWN
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from tests_ha2611.harness import fresh_instance
 
 from .world import World, item
@@ -100,3 +101,42 @@ async def test_another_option_keeps_the_value(
     state = world.state(kind, platform, "t")
     assert float(state.state) == 20
     assert state.attributes["icon"] == "mdi:fire"
+
+
+THERMOSTAT = item(
+    "t",
+    "climate",
+    hvac_modes=["off", "heat", "heat_cool"],
+    target="both",
+    unit="°C",
+    min_temp=5,
+    max_temp=35,
+    value={"hvac_mode": "heat_cool"},
+)
+
+
+@pytest.mark.parametrize(
+    ("data", "patch"),
+    [
+        ({"temperature": 68}, {"target_temperature": 20.0}),
+        (
+            {"target_temp_low": 68, "target_temp_high": 77},
+            {"target_temperature_low": 20.0, "target_temperature_high": 25.0},
+        ),
+    ],
+    ids=["single", "range"],
+)
+async def test_a_temperature_command_names_its_unit(
+    world: World, data: dict[str, Any], patch: dict[str, float]
+) -> None:
+    # The person uses °F. The command has the unit of the agent.
+    world.hass.config.units = US_CUSTOMARY_SYSTEM
+    await world.push(inputs=[THERMOSTAT])
+    [command] = await world.call("climate", "set_temperature", "t", data)
+    assert (command["value"], command["unit"]) == (patch, "°C")
+
+
+async def test_a_mode_command_has_no_unit(world: World) -> None:
+    await world.push(inputs=[THERMOSTAT])
+    [command] = await world.call("climate", "set_hvac_mode", "t", {"hvac_mode": "heat"})
+    assert "unit" not in command

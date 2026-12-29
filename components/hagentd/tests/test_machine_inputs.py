@@ -663,3 +663,47 @@ def test_the_command_input_reads_the_unit() -> None:
     assert parse_input({**command, "unit": "kW"}).unit == ("kW",)
     with pytest.raises(LinkError):
         parse_input({**command, "unit": 1})
+
+
+THERMOSTAT = {
+    "name": "Heat",
+    "platform": "climate",
+    "hvac_modes": ["off", "heat", "heat_cool"],
+    "target": "both",
+    "unit": "°C",
+    "min_temp": 0,
+    "max_temp": 200,
+}
+SINGLE = {"target_temperature": 20}
+RANGE = {"target_temperature_low": 18, "target_temperature_high": 22}
+
+
+@pytest.mark.parametrize("patch", [SINGLE, RANGE], ids=["single", "range"])
+async def test_a_late_temperature_in_another_unit_is_refused(
+    env: Env, patch: dict[str, Any]
+) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", THERMOSTAT)
+    await _put(env, agent.id, "it", {**THERMOSTAT, "unit": "°F"})
+    [before] = await env.inputs.rows(agent.id)
+    with pytest.raises(StoreError) as refused:
+        await _change(env, agent.id, "it", patch, unit=("°C",))
+    assert refused.value.code == "unit_changed"
+    [row] = await env.inputs.rows(agent.id)
+    assert (row.value, row.value_at) == (before.value, before.value_at)
+    assert await env.read(agent.id) == []
+
+
+@pytest.mark.parametrize("patch", [SINGLE, RANGE], ids=["single", "range"])
+@pytest.mark.parametrize(
+    "sent", [("°C",), None], ids=["same unit", "older integration"]
+)
+async def test_a_temperature_in_the_unit_of_the_input_is_taken(
+    env: Env, patch: dict[str, Any], sent: tuple[str] | None
+) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", THERMOSTAT)
+    reply = await _change(env, agent.id, "it", patch, unit=sent)
+    assert reply["status"] == "queued"
+    [row] = await env.inputs.rows(agent.id)
+    assert patch.items() <= row.value.items()

@@ -51,7 +51,8 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # ``inbox`` of the command ``invoke``; TASK-271: revision 20 adds the input
 # field ``device`` and the field ``user_name`` of the command ``input``. The
 # managed inputs of machine agents use the messages of revision 4. TASK-279:
-# revision 23 adds the field ``unit`` of the command ``input`` for a number.
+# revision 23 adds the field ``unit`` of the command ``input`` for a number
+# and for the temperatures of a climate.
 PROTOCOL_VERSION = 1
 PROTOCOL_REVISION = 23
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
@@ -492,8 +493,8 @@ class InputCommand:
     user_id: str | None
     context_id: str | None
     user_name: str | None = None
-    # Revision 23: the unit of a number as the integration sent it, in a
-    # tuple. ``None``: the command names no unit.
+    # Revision 23: the unit of a number or a temperature as the integration
+    # sent it, in a tuple. ``None``: the command names no unit.
     unit: tuple[str | None] | None = None
 
 

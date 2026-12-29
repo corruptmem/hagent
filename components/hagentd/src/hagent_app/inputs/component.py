@@ -128,16 +128,17 @@ def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
 
 
 def _check_unit(row: InputRow, sent: tuple[str | None] | None) -> None:
-    """Refuse a number that HA sent in a unit that the input has no longer
-    (TASK-279). The agent can change the unit while the command is on its way."""
-    if sent is None or row.spec["platform"] != "number":
+    """Refuse a number or a temperature that HA sent in a unit that the input has
+    no longer (TASK-279). The agent can change the unit while the command is on
+    its way."""
+    if sent is None or row.spec["platform"] not in {"number", "climate"}:
         return
     unit = row.spec.get("unit")
     if not units.same_unit(sent[0], unit):
         raise StoreError(
             "unit_changed",
             f"the unit of {row.key} changed from {sent[0] or 'no unit'} to "
-            f"{unit or 'no unit'}; enter the number again",
+            f"{unit or 'no unit'}; enter the value again",
         )
 
 
@@ -450,8 +451,8 @@ class InputsComponent:
     ) -> dict[str, Any]:
         """Take a change from HA. Return the data of the link response.
 
-        ``unit`` holds the unit in which HA sent a number, or is ``None`` when
-        the integration does not say it.
+        ``unit`` holds the unit in which HA sent a number or a temperature, or is
+        ``None`` when the command does not say it.
 
         Raise ``StoreError`` when the app does not take the change: the stored
         value is then the old one, and the agent gets no item."""
