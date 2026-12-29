@@ -1451,16 +1451,10 @@ The list is empty when the agent can work.
  "waiting": 10, "last_read": "2026-12-10T10:05:00+00:00"}
 ```
 
-- `code` is `disk_start_failed`, `disk_full`, `image_outdated`,
-  `inbox_not_read`, `model_not_callable`, `budget_spent`,
-  `model_call_refused`, `inbox_behind` or `inbox_limit`. A problem of the disk comes first, then
-  `image_outdated`, then `inbox_not_read` and
+- `code` is `disk_start_failed`, `disk_full`, `inbox_not_read`,
+  `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`
+  or `inbox_limit`. A disk problem comes first, then `inbox_not_read` and
   `inbox_behind`. `inbox_limit` comes last.
-- `image_outdated` (TASK-256): the machine has an image before version 11, so
-  it keeps the layout with `/opt/hagent`. The machine still works. `message`
-  names the version and the next step. The availability check does not make
-  the harness unavailable for an old image. Only the create of a new machine
-  fails, with an error that starts with `image_outdated`.
 - `inbox` is the name of the inbox for `inbox_not_read` and `inbox_behind`, else
   null (TASK-266.3). Each inbox has at most one of the two problems. At most 3 of
   them come: `default` first, then the inbox with the oldest item. The last
@@ -2133,7 +2127,8 @@ does not run. A refused Incus request gives 502 `incus_error`.
 ```json
 {"versions": [{"id": "agent-20261209t120000z-a1b2c3",
   "time": "2026-12-09T12:00:00+00:00", "label": "before the new pipeline",
-  "reason": "agent", "bytes": 16384, "broken": false, "mounted": false}],
+  "reason": "agent", "bytes": 16384, "broken": false, "mounted": false,
+  "revert_error": null}],
  "disk_used_bytes": 16384, "disk_cap_bytes": 10737418240,
  "disk_kept_bytes": 16384, "cap_full": false, "broken_mounted": null}
 ```
@@ -2142,6 +2137,10 @@ Newest first. `reason` is `agent`, `schedule`, `definition_change` or
 `before_revert`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
+`revert_error` is `old_layout` if the snapshot has a device named
+`hagent-opt` or `hagent-meta`, or if its `raw.lxc` mounts a directory at
+`/run/hagent`. For these versions the UI hides Revert and keeps Export
+and Delete. For all other versions `revert_error` is null.
 `disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
 a definition-change version, a broken version, the version at
 `/mnt/broken`, or the newest scheduled and agent versions. A save then
@@ -2157,7 +2156,12 @@ definition-change versions, and removes the oldest first.
 {"mount_broken": true}
 ```
 
-The body is optional (default `false`). The app saves the current state
+The body is optional (default `false`). The app checks the devices and the
+`raw.lxc` channel mount of the snapshot again under the agent lock. It
+returns 409 `old_layout` for a version with the old machine layout.
+This leaves the machine and its versions unchanged.
+
+When the check passes, the app saves the current state
 as the broken version, stops the machine, restores the version (newer
 versions stay), mounts the broken version read-only at `/mnt/broken`
 when `mount_broken` is true, and puts a `wake` item with the cause

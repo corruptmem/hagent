@@ -28,9 +28,6 @@ BIN_DEVICE = "hagent-bin"
 BIN_PATH = "/hagent/bin"
 RUN_DEVICE = "hagent-run"
 RUN_PATH = "/hagent/run"
-# The devices of the layout before TASK-256: ``/opt/hagent`` and the
-# metadata at ``/hagent``. The outer shell removes them and never adds them.
-OLD_LAYOUT_DEVICES = ("hagent-opt", "hagent-meta")
 CHANNEL_DEVICE = "hagent-channel"
 # The way to the egress proxy (TASK-210.39).
 EGRESS_SOCKET = "egress.sock"
@@ -286,27 +283,6 @@ def _run(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     return bool(paths.meta_dir) and dict(device) == run_device(paths)
 
 
-def old_layout_device(name: str, paths: MachinePaths) -> dict[str, str] | None:
-    """The exact device ``name`` of the layout before TASK-256, or ``None``.
-    A write never adds one. A removal of another device may only send it back
-    as it is."""
-    root = paths.bin_dir.rsplit("/", 1)[0]
-    found = {
-        "hagent-opt": (f"{root}/opt", "/opt/hagent"),
-        "hagent-meta": (paths.meta_dir, "/hagent"),
-    }.get(name)
-    if found is None or not paths.bin_dir or not paths.meta_dir:
-        return None
-    source, path = found
-    return {
-        "type": "disk",
-        "source": source,
-        "path": path,
-        "readonly": "true",
-        "shift": "true",
-    }
-
-
 def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     return dict(device) == {
         "type": "proxy",
@@ -484,6 +460,25 @@ def check_devices(devices: Mapping[str, Any], paths: MachinePaths) -> None:
         if not isinstance(device, Mapping) or not check(device, paths):
             msg = f"device {name!r} is not allowed"
             raise ForbiddenConfigError(msg)
+
+
+def old_mount(data: Mapping[str, Any]) -> str | None:
+    """Return the retired mount of an instance or snapshot, if any.
+
+    Only a mount target counts. A comment or a source path can mention
+    run/hagent without mounting anything there.
+    """
+    devices = data.get("devices") or {}
+    for name in ("hagent-opt", "hagent-meta"):
+        if name in devices:
+            return name
+    raw = (data.get("config") or {}).get("raw.lxc", "")
+    if isinstance(raw, str) and re.search(
+        r"(?m)^[ \t]*lxc\.mount\.entry[ \t]*=[ \t]*\S+[ \t]+/?run/hagent/?(?=[ \t]|$)",
+        raw,
+    ):
+        return "raw.lxc"
+    return None
 
 
 def check_create(

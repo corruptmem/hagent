@@ -40,6 +40,7 @@ VERSION = BASE + "/versions/{version:[a-z0-9-]{1,64}}"
 STATUS = {
     "bad_request": 400,
     "not_found": 404,
+    "old_layout": 409,
     "too_large": 413,
     "rate_limited": 429,
 }

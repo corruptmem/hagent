@@ -28,7 +28,11 @@ function at(list: HTMLElement[], i: number): HTMLElement {
   return found;
 }
 
-function versions(mounted: string | null, capFull = false): MachineVersions {
+function versions(
+  mounted: string | null,
+  capFull = false,
+  oldLayout = false,
+): MachineVersions {
   return {
     disk_used_bytes: 2_000_000_000,
     disk_cap_bytes: 10_000_000_000,
@@ -43,6 +47,7 @@ function versions(mounted: string | null, capFull = false): MachineVersions {
         reason: "before_revert",
         bytes: 16384,
         broken: true,
+        revert_error: oldLayout ? "old_layout" : null,
         mounted: mounted === "broken-20261209t120500z-bbbbbb",
       },
       {
@@ -52,6 +57,7 @@ function versions(mounted: string | null, capFull = false): MachineVersions {
         reason: "agent",
         bytes: 2_000_000_000,
         broken: false,
+        revert_error: null,
         mounted: false,
       },
     ],
@@ -70,6 +76,7 @@ function machineApp(
     },
   },
   capFull = false,
+  oldLayout = false,
 ) {
   const agent = makeAgent();
   return fakeApi((call) => {
@@ -83,7 +90,7 @@ function machineApp(
         },
       };
     if (call.method === "GET" && path === `${BASE}/versions`)
-      return { status: 200, body: versions(mounted, capFull) };
+      return { status: 200, body: versions(mounted, capFull, oldLayout) };
     if (call.method === "POST" && path.endsWith("/revert")) return revertAnswer;
     if (call.method === "DELETE") return { status: 200, body: null };
     return undefined;
@@ -114,6 +121,20 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
         `${BASE}/versions/agent-20261209t120000z-aaaaaa/export`,
       ),
     );
+  });
+
+  it("offers only export and delete for an old layout", async () => {
+    machineApp(null, undefined, false, true);
+    renderApp(PANEL);
+    const list = await screen.findByRole("list", { name: "Machine versions" });
+    const old = within(at(within(list).getAllByRole("listitem"), 0));
+    expect(old.getByText(/Old machine layout/)).toBeVisible();
+    expect(old.queryByRole("button", { name: "Revert" })).toBeNull();
+    expect(old.getByRole("link", { name: "Export" })).toBeVisible();
+    expect(old.getByRole("button", { name: "Delete" })).toBeVisible();
+    expect(
+      within(list).getAllByRole("button", { name: "Revert" }),
+    ).toHaveLength(1);
   });
 
   it("names the cause when no new version fits (TASK-237)", async () => {
