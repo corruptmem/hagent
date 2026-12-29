@@ -43,15 +43,18 @@ if TYPE_CHECKING:
     from hagent_app.machine.component import MachineComponent
 
 
-def _problem(err: RequestError | DefinitionInvalidError) -> dict[str, str]:
+def _problem(err: RequestError | DefinitionInvalidError) -> dict[str, Any]:
     """``grant_problem``: the error, with the first detail of a definition
-    that is not valid."""
+    that is not valid, and its issue list."""
     message = err.message
+    problem: dict[str, Any] = {"code": err.code, "message": message}
     if isinstance(err, DefinitionInvalidError) and err.details:
         detail = err.details[0]["msg"]
         if detail != message:
             message = f"{message}: {detail}"
-    return {"code": err.code, "message": message}
+        problem["message"] = message
+        problem["details"] = err.details
+    return problem
 
 
 class RequestDecisions:

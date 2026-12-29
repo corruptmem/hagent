@@ -479,11 +479,16 @@ class HagentInputEntity(HagentItemEntity):
         """True if the agent cannot read back the real state."""
         return self.option("assumed_state") is True
 
-    async def _send(self, value: Any) -> None:
+    async def _send(self, value: Any, fields: Mapping[str, Any] | None = None) -> None:
         """Send the change with the context of the action that made it."""
-        await self._send_as(value, self._context)
+        await self._send_as(value, self._context, fields)
 
-    async def _send_as(self, value: Any, context: Context | None) -> None:
+    async def _send_as(
+        self,
+        value: Any,
+        context: Context | None,
+        fields: Mapping[str, Any] | None = None,
+    ) -> None:
         """Send the change with ``context``.
 
         Raise ``HomeAssistantError`` when the app refuses the change (for
@@ -492,7 +497,9 @@ class HagentInputEntity(HagentItemEntity):
         refused invocation instead.
         """
         try:
-            data = await self.runtime.set_input(self.agent_id, self.key, value, context)
+            data = await self.runtime.set_input(
+                self.agent_id, self.key, value, context, fields
+            )
         except LinkCommandError as err:
             msg = f"hagent: {err.message}"
             raise HomeAssistantError(msg) from err

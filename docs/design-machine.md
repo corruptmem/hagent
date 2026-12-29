@@ -226,54 +226,24 @@ with the stock `debian/13` image
   `/hagent/bin`. When that start also fails, it runs without `/hagent/run`
   too (section 3.6). `/hagent/run` holds the env file, so it goes last.
 - `/hagent/ipc` is on the root disk of the machine. Root in the machine
-  can write there. Before TASK-256, the bind went to a new tmpfs at each
-  start.
+  can write there.
 - Root in the machine can put a symlink at `/hagent` or at `/hagent/ipc`.
   We expect that LXC refuses a mount target with a symlink in its path.
   `optional` then skips the mount, so the bind does not go to another
   place. This is not proven yet. `test_machine_incus.py` tests both cases
   on the VM. Change this text when the test passes.
 - The app gives no signal when LXC skips the bind.
-- The tmpfs on `/run` of the first layout goes. systemd mounts its own
-  `/run`.
-
-**The layout before TASK-256.** A machine that an earlier app made has
-`/opt/hagent` (disk device `hagent-opt`, with the env file and a stub
-program), the channel at `/run/hagent` on a tmpfs, and the metadata at
-`/hagent` (disk device `hagent-meta`). The app moves the machine to the new
-layout at its next start, and after each restore, when its image allows
-it:
-
-- The move is one PUT of the instance with its ETag: the new `raw.lxc`, no
-  `hagent-opt` and no `hagent-meta`, and the devices `hagent-bin` and
-  `hagent-run`. The allowlist checks the whole result. Incus applies
-  `raw.lxc` only at a start, so the app moves only a machine that is off.
-- The app does not restart a running machine for the move. Until its next
-  start, the machine keeps the old layout and a working channel. The app
-  adds no device below the read-only `/hagent` of the old layout.
-- The allowlist refuses each add of `hagent-opt` and `hagent-meta`, and
-  each other `raw.lxc`. The outer shell only removes the two devices.
-- A removal of another device before the move sends the two devices back
-  to Incus. The allowlist then accepts only their exact form of the old
-  layout.
-- The app checks the mounts of a machine of the old layout once for each
-  app run, as for each other machine (review N3 of TASK-210.21).
-- **The image gate.** Images before version 11 load only
-  `/opt/hagent/env`. So before the move, the app reads `IMAGE_VERSION` in
-  `/etc/hagent-image` of the stopped machine, through the file API of
-  Incus. A machine with a version before 11, or with no version, keeps the
-  old layout. The app logs a warning, writes `opt/env` for it, and shows
-  the problem `image_outdated` (section 18.8). Root in the machine can
-  change the file. A false value harms only its own machine: the machine
-  keeps the old layout, or it loses its env file.
-- A new machine needs an image of the current contract version (sections 3.5
-  and 19). So it never has the old layout.
-- No script moves such a machine to a newer image: TASK-261.5 removed
-  `update-agent.sh`. The operator reverts the machine to a version with a
-  newer image, or moves the agent to a new machine.
-- The app writes the host folder `opt/` only for a machine of an old
-  image. The operator deletes it when no machine has the old layout and no
-  machine shows `image_outdated`.
+- systemd mounts its own `/run`.
+- At a start or reconnect, the app refuses the old layout if it finds
+  a device named `hagent-opt` or `hagent-meta`, or a mount at
+  `/run/hagent` in `raw.lxc`. For other changes to the devices or
+  settings, it logs one warning per machine and start. It continues to
+  open the channel and repair the devices of the tools, the metadata
+  and the egress proxy. It resets a changed `raw.lxc` only when the
+  machine is stopped.
+- To remove a device, the app must send the whole instance to Incus.
+  It checks all remaining devices and the `raw.lxc` bind before it
+  sends the request.
 
 A machine has no Incus profile. The outer shell creates it with exactly
 five devices: the root disk on the machine pool, `/hagent/bin`,
@@ -500,17 +470,14 @@ skills and the trigger data are text that the agent gets in any case.
   directory holds the env file of section 3.3. It is a plain file, not a
   part of the set below.
 - The machine sees the directory at `/hagent/run` (disk device
-  `hagent-run`). Before TASK-256, it saw it at `/hagent` (device
-  `hagent-meta`); section 3.2 gives the move.
+  `hagent-run`).
 - The device is `readonly=true`. Root in the machine cannot write to the
   directory and cannot mount it again as writable. The allowlist of the
   outer shell refuses each other source, path or mode.
 - A machine that started without the device gets it at the next
   invocation. Incus adds a disk device to a machine that runs, so the
-  design needs no restart. The same check adds `hagent-bin`. A machine of
-  the layout before TASK-256 gets nothing here: it moves at its next start
-  (section 3.2). A test on a real Incus server proves this step
-  (`test_machine_incus.py`). A revert
+  design needs no restart. The same check adds `hagent-bin`. A test on a
+  real Incus server proves this step (`test_machine_incus.py`). A revert
   brings back the devices of the version, so the app sets the device again
   after each revert. The app checks the device once after each app start
   and once after each restore, not at each invocation.
@@ -847,9 +814,29 @@ and other tools read it to check a key.
   fallback list) and `route` can serve a model that `allowed_models` does
   not allow. The channel refuses a body with one of them
   (`model_not_allowed`).
-- The reservation: the whole request body as input (3 characters for
-  each token, at most the context window), and the output limit of the
-  request (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
+- The reservation estimates input and output tokens. It counts 1 token
+  for each 3 ASCII JSON characters in the text, also in a call with media.
+  The relay uses the same image rules for direct OpenAI, Anthropic
+  and OpenRouter calls. It reads the dimensions of inline PNG, JPEG, GIF
+  and WebP images. It uses the maximum image estimate for the rule when
+  the image header does not give a size.
+  - OpenAI patch models count 32 by 32 pixel blocks of the resized image.
+    The default, also for new models, uses a multiplier of 1.2 and limits
+    of 256 patches for low detail, 2,500 for high detail and 30,000 for
+    original or automatic detail. OpenAI tile models count a fixed base
+    plus a charge per 512 by 512 pixel tile at high or automatic detail.
+  - Claude counts 28 by 28 pixel blocks, up to 1,568 tokens for standard
+    resolution and 4,784 for high resolution. The default is high resolution.
+  - An inline PDF keeps the request text rate of 1 token per 3 base64
+    characters. The relay has no quick, reliable way to estimate how
+    much text the provider extracts. A small compressed PDF can expand
+    to much more text. For media by URL or file ID, the estimate counts
+    the reference in the request. Reported usage corrects the estimate
+    after the call.
+  - A known context window caps the total input estimate. The estimate
+    works without a known context window.
+- The output reservation uses the request limit
+  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
   The price table has no output limit for each model. So a request
   without a limit reserves the setting `chat_max_output_tokens`, and the
   meter records the real cost after the call.
@@ -1175,7 +1162,7 @@ The input spec (`docs/ha-entities.md` lists each option):
 - `PUT` makes the input or changes it. The same spec again changes nothing and
   keeps the value. So an agent can send its specs at each start. `key` and
   `platform` cannot change. A new spec keeps the value when it permits the
-  value. Else the input gets `initial` again.
+  value. Else the input gets `initial` again. A new `unit` of a number does the same.
 - `POST /inputs/<key>/value` sets the value from the agent. It makes no inbox
   item, so an agent gets no item for its own change. A button has no value
   (`bad_request`).
@@ -4029,7 +4016,13 @@ The operator sees the records in the /report panel (`GET
 - **Disk use.** The disk use of a version is its exclusive size: the
   data that only this snapshot holds.
 - **Revert.** Only the operator reverts, from the UI or the management
-  API. The outer shell:
+  API. The app checks the devices and the `raw.lxc` channel mount that
+  Incus saved in each snapshot. The date of the snapshot does not tell
+  which mounts it has. Only the old layout (section 3.2) prevents a
+  revert. The UI offers only Export and Delete for that layout.
+  The app repeats the check under the agent lock
+  before a revert. If it fails, the app changes nothing. Otherwise the
+  outer shell performs these steps.
   1. saves the current state as the broken version (`before_revert`);
   2. stops the machine;
   3. restores the chosen version (newer versions stay);
@@ -4132,12 +4125,12 @@ The operator sees the records in the /report panel (`GET
   a restart saves a version too. When an agent has no version record,
   its first update event saves one version, also for a turn on or off.
 - **Revert.** A restore brings back the config and the devices of the
-  version. So after the restore the outer shell sets its limits and the
-  root disk again, removes a `/mnt/broken` device of the version, and
-  forwards the declared ports again. On the VM, Incus refused a restore
-  just after the stop with "In use" in three runs in a row, then not
-  again; the cause is not known. The
-  outer shell tries the restore up to 5 times, 2 s apart. A revert of an
+  version. The outer shell sets its limits, the channel bind and all
+  five devices from section 3.2 again. It removes a `/mnt/broken` device
+  of the version and forwards the declared ports again. On the VM, Incus
+  refused a restore just after the stop with "In use" in three runs in a
+  row. The cause is unknown. The outer shell tries the restore up to 5
+  times, 2 s apart. A revert of an
   agent that is off restores the version, but does not start the machine.
   The wake item waits in the inbox until the agent is on again.
 - **Revert failures.**
@@ -4149,8 +4142,8 @@ The operator sees the records in the /report panel (`GET
     an error to the operator.
   - The `/mnt/broken` device fails: the revert goes on without it. The
     answer and the wake item have `broken_mounted: false`.
-  - A version of an earlier app has no device of `/hagent` or of the egress
-    proxy. So the outer shell sets both again after each restore.
+  - A version can lack the disk devices below `/hagent` after a failed
+    start. The outer shell sets them and the egress proxy after each restore.
   - A restore brings back the port devices of the version. The outer
     shell forwards the missing declared ports after each start of the
     machine, whoever started it. A port device that the
@@ -4384,7 +4377,7 @@ records them when the operator accepts this spec.
 
 | ADR | This spec | Reason |
 |---|---|---|
-| The channel is a UNIX socket at `/run/hagent/hagent.sock`. | The socket, and also the TCP address `127.0.0.1:3180` to the same host endpoint. | Stock SDKs and HA libraries take a TCP URL, not a socket path. |
+| The channel is a UNIX socket at `/run/hagent/hagent.sock`. | The socket at `/hagent/ipc/hagent.sock` and the TCP address `127.0.0.1:3180` to the same host endpoint. | Stock SDKs and HA libraries take a TCP URL, not a socket path. |
 | `/ha/websocket` | `/ha/api/websocket` | HA libraries append `/api/websocket` to the base URL. |
 | `/ui/...`: AG-UI events in both directions. | Removed. `/messages/...`, `/inbox/...`, `/requests/...` and `/otel/v1/traces` (sections 5.7, 5.10, 5.11). | ADR 2026-12-10. The first spec had the `agui` port and `/ui/events`. |
 | Port modes `ui`, `api`, `a2a`, `webhook`. | The same four modes, plus `mcp` for views until TASK-210.20. The first spec added `agui` and `mcp`; ADR 2026-12-10 removed `agui`. | The agent pulls its chat and invocations from the inbox. |
@@ -4635,7 +4628,8 @@ request makes now (section 5.10, TASK-248.2).
   warning exists.
 - `grant` is `null` for a decided request, and when the app cannot
   approve the whole request now. `grant_problem` then gives `{"code",
-  "message"}` for an open request, else `null`.
+  "message"}` and, for `definition_invalid`, `details` with the issues, for
+  an open request, else `null`.
 
 A decided request keeps `decision.granted` and `decision.not_granted`. The
 channel never returns `entities`, `grant` and `grant_problem`.
@@ -5018,9 +5012,9 @@ option for each one:
     or a colon can grow, by at most 16 bytes for each value. So the app counts
     the size of the body plus 16 bytes for each value before the dump. A lone
     surrogate is not valid in UTF-8. It becomes its JSON escape.
-  - The budget reservation still uses the size in ASCII JSON, where DEL has 6
-    bytes and an emoji has 12. So the reservation is the same as before
-    TASK-210.35.
+  - The text part of the budget reservation uses the size in ASCII JSON,
+    where DEL has 6 bytes and an emoji has 12. The worker reports recognized
+    inline media separately (section 5.1).
   - `/otel/` has its own limit: the app reads one body of an agent at a time.
 
   A refusal has the error shape of its path. The HA WebSocket sends a result
@@ -5333,7 +5327,6 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
 |---|---|---|
 | `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
 | `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
-| `image_outdated` | The machine has an image before version 11, so it keeps the layout before TASK-256 (section 3.2). The machine still works. The message names the version and the next step: revert the machine to a version with a newer image, or move the agent to a new machine. | `/etc/hagent-image` of the machine, through the file API of Incus |
 | `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
@@ -5639,10 +5632,11 @@ one rule holds: no path of the machine ever becomes a path of the host.
   two. The second check then refuses a device. A named pipe blocks the open, and
   the time limit ends the request.
 - **Limits.** 10 seconds for a view, 512 KiB of text, 2,000 entries, 256 KiB
-  of names, and 256 MiB for a download. Each agent has 3 places for views and 3
-  for downloads. All agents together have 8 and 8. So a long download stops no
-  view. A request above the number fails at once. It does not wait for a hostile
-  one.
+  of names, and 256 MiB for a download. A directory listing resolves at most
+  100 symbolic links within 2 seconds total, using only the time left before
+  the view limit ends. Each agent has 3 places for views and 3 for downloads.
+  All agents together have 8 and 8. So a long download stops no view. A request
+  above the number fails at once. It does not wait for a hostile one.
 - **Browser that goes away.** The HTTP server does not stop a request then. The
   app looks at the connection each 0.25 seconds and ends the read. A download
   also ends when the browser takes no byte for 30 seconds.
@@ -6176,7 +6170,7 @@ option for each one:
 port device with owner `uid=0`, `gid=0` and mode `644`. Incus makes it as root
 of the host. Root in the machine is an unprivileged user of the host. So the
 machine cannot connect to the socket, also through its read-only view at
-`/hagent/ipc` (`/run/hagent` before TASK-256): the machine cannot use the host side of its own port. Another
+`/hagent/ipc`. The machine cannot use the host side of its own port. Another
 user of the host cannot connect either: the host directory of the machine has
 mode `700`. Only root of the host can connect.
 

@@ -27,7 +27,7 @@ from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.incus import IncusError
-from hagent_app.machine.lifecycle import machine_name
+from hagent_app.machine.lifecycle import MachineError, machine_name
 from hagent_app.machine.pool import DiskUse, PoolState
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import HARNESS_UNAVAILABLE
@@ -203,6 +203,128 @@ async def _self(sock: Path) -> dict[str, Any]:
         assert response.status == 200
         data: dict[str, Any] = await response.json()
         return data
+
+
+@pytest.mark.parametrize("running", [True, False])
+@pytest.mark.parametrize("legacy", ["hagent-opt", "hagent-meta", "raw.lxc"])
+async def test_an_old_machine_fails_before_mounts_or_start(
+    env: Env, legacy: str, running: bool
+) -> None:
+    assert env.fake is not None
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    machines = env.machine._machines()
+    if not running:
+        await machines.stop(agent.id)
+    name = machines.paths(agent.id).machine
+    instance = env.fake.instances[name]
+    instance["devices"].pop("hagent-run")
+    if legacy == "raw.lxc":
+        instance["config"]["raw.lxc"] += (
+            "lxc.mount.entry = /old run/hagent none bind,ro 0 0\n"
+        )
+    else:
+        instance["devices"][legacy] = {"type": "disk", "path": "/hagent"}
+    env.fake.requests.clear()
+    # The first mount check of a new app run and a direct start both refuse.
+    machines._meta_checked.discard(name)
+    with pytest.raises(MachineError, match="machine layout"):
+        await env.machine.ensure(agent.id)
+    assert env.machine._failed[agent.id] == "start"
+    with pytest.raises(MachineError, match="machine layout"):
+        await machines.start(agent.id)
+    assert _status(env, agent.id) == ("Running" if running else "Stopped")
+    assert env.fake.writes() == []
+
+
+def _edit_instance(instance: dict[str, Any], edit: str) -> None:
+    devices = instance["devices"]
+    config = instance["config"]
+    if edit == "size":
+        devices["root"]["size"] = "20GiB"
+    elif edit == "root_key":
+        devices["root"]["limits.read"] = "1MiB"
+    elif edit == "nic":
+        devices["eth0"] = {"type": "nic", "nictype": "bridged"}
+    elif edit == "limits":
+        config["limits.memory"] = "512MiB"
+    elif edit == "extra_config":
+        config.update({"limits.cpu": "2", "boot.autostart": "true", "user.foo": "x"})
+    elif edit == "missing":
+        for key in ("hagent-bin", "hagent-run", "hagent-egress"):
+            devices.pop(key)
+    elif edit == "raw.lxc":
+        devices["eth0"] = {"type": "nic", "nictype": "bridged"}
+        config["raw.lxc"] += (
+            "lxc.uts.name = custom\n# lxc.mount.entry = /old run/hagent none bind 0 0\n"
+        )
+    elif edit == "newline":
+        config["raw.lxc"] = config["raw.lxc"].rstrip()
+    else:
+        devices[edit]["source" if edit == "hagent-run" else "connect"] = "other"
+
+
+@pytest.mark.parametrize("running", [True, False])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "size",
+        "root_key",
+        "nic",
+        "limits",
+        "extra_config",
+        "missing",
+        "hagent-run",
+        "hagent-egress",
+        "raw.lxc",
+        "newline",
+    ],
+)
+async def test_manual_edits_keep_the_channel_and_the_usual_repairs(
+    env: Env, edit: str, running: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert env.fake is not None
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    machines = env.machine._machines()
+    paths = machines.paths(agent.id)
+    if not running:
+        await machines.stop(agent.id)
+    instance = env.fake.instances[paths.machine]
+    devices = instance["devices"]
+    config = instance["config"]
+    starts = env.fake.starts
+    warning = f"machine {paths.machine} has a different configuration"
+    assert warning not in caplog.text
+    _edit_instance(instance, edit)
+    raw = config["raw.lxc"]
+    # Reconnect as on an app start. A later invocation must not warn again.
+    caplog.clear()
+    await env.restart_machine()
+    machines = env.machine._machines()
+    await env.machine.ensure(agent.id)
+    await env.machine.ensure(agent.id)
+    assert _status(env, agent.id) == "Running"
+    assert env.fake.starts == starts + (0 if running else 1)
+    assert (await _self(Path(paths.channel_socket)))["agent_id"] == agent.id
+    assert devices["hagent-bin"]["source"] == paths.bin_dir
+    assert devices["hagent-run"]["source"] == paths.meta_dir
+    assert devices["hagent-egress"]["connect"] == f"unix:{paths.egress_socket}"
+    assert config["raw.lxc"] == (raw if running else paths.raw_lxc())
+    assert caplog.text.count(warning) == 1
+    reset = f"machine {paths.machine} reset raw.lxc"
+    assert caplog.text.count(reset) == int(not running and raw != paths.raw_lxc())
+    if edit == "limits":
+        assert config["limits.memory"] == "512MiB"
+    if edit == "root_key":
+        assert devices["root"]["limits.read"] == "1MiB"
+    if edit == "nic":
+        assert devices["eth0"]["type"] == "nic"
+    if edit == "size":
+        assert devices["root"]["size"] == "20GiB"
+        await machines.stop(agent.id)
+        await env.machine.ensure(agent.id)
+        assert caplog.text.count(warning) == 2
 
 
 async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
@@ -525,23 +647,6 @@ async def test_the_operator_sees_a_full_disk(env: Env) -> None:
     pool.disk = None
     await env.machine.ensure(agent.id)
     assert await codes() == []
-
-
-async def test_the_operator_sees_an_outdated_image(env: Env) -> None:
-    """Review of TASK-256: a machine of an image before version 11 shows
-    ``image_outdated``, after the disk problems."""
-    agent = await env.h.agent(kind="machine")
-    await wait_until(lambda: _status(env, agent.id) == "Running")
-    machines = env.machine._machines()
-    machines.old_image[agent.id] = 10
-    found = await env.machine.problems(agent, waiting=False)
-    outdated = [p for p in found if p.code == "image_outdated"]
-    assert len(outdated) == 1
-    assert "version 10" in outdated[0].message
-    assert "a new machine" in outdated[0].message
-    machines.old_image.clear()
-    found = await env.machine.problems(agent, waiting=False)
-    assert all(p.code != "image_outdated" for p in found)
 
 
 async def test_the_pool_faults_of_the_health_page(env: Env) -> None:

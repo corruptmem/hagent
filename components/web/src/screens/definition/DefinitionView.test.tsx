@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../../api/types";
+import { getPath } from "../../definition";
 import {
   AGENT_ID,
   DEFAULTS,
@@ -11,6 +12,7 @@ import {
   makeAgent,
 } from "../../test/fakeApi";
 import { DefinitionRows, OnOff } from "./DefinitionView";
+import { rowText } from "./rows";
 
 // The read-only definition of an agent (TASK-105). The status panel of a
 // machine agent shows it.
@@ -92,6 +94,19 @@ describe("definition view", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Hide raw" }));
     expect(screen.queryByLabelText("Definition (raw)")).toBeNull();
+  });
+
+  it("does not read inherited properties of the definition", () => {
+    const agent = makeAgent();
+    for (const name of ["constructor", "__proto__", "toString"]) {
+      const definition = {
+        ...agent.definition,
+        result: { ...agent.definition.result, type: name },
+      } as unknown as Agent["definition"];
+      expect(rowText("result.type", definition)).toBe(name);
+      expect(getPath(definition, `result.${name}`)).toBeUndefined();
+      expect(getPath(definition, name)).toBeUndefined();
+    }
   });
 
   it("turns the agent off", async () => {

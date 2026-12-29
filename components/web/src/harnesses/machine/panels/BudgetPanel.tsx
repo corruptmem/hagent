@@ -24,7 +24,7 @@ import { ErrorMessage } from "../../../components/ErrorMessage";
 import { Toggletip } from "../../../components/Explain";
 import { nameText } from "../../../components/plainText";
 import { Icon, Loading } from "../../../components/ui";
-import { MACHINE_BUDGET_TEXT } from "../../../help";
+import { AGENT_BUDGET_LABEL, MACHINE_BUDGET_TEXT } from "../../../help";
 import { formatCount } from "../../../screens/inspect/format";
 import { formatAmount, formatLimit } from "../amounts";
 import { useFieldDraft } from "../fieldDraft";
@@ -212,8 +212,10 @@ function Limit({
       }}
     >
       <div className="machine-limit-label">
-        <label htmlFor="machine-daily-budget">Daily budget</label>
-        <Toggletip name="Daily budget">{MACHINE_BUDGET_TEXT.daily}</Toggletip>
+        <label htmlFor="machine-daily-budget">{AGENT_BUDGET_LABEL}</label>
+        <Toggletip name={AGENT_BUDGET_LABEL}>
+          {MACHINE_BUDGET_TEXT.daily}
+        </Toggletip>
       </div>
       <div className="machine-limit-row">
         <span className="machine-limit-box">

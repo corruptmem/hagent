@@ -10,10 +10,11 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
   GrantPreview,
+  GrantProblem,
   HarnessRequest,
   RequestGrant,
 } from "../../api/machineChat";
-import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
+import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 
 const BASE = `/api/agents/${AGENT_ID}/machine`;
@@ -73,7 +74,74 @@ const PREVIEW = {
   } satisfies GrantPreview as unknown,
 };
 
-function app(found: HarnessRequest, dryRun = PREVIEW) {
+type Reply = { status: number; body: unknown };
+
+const BUDGET_ISSUE = {
+  loc: ["budget", "daily_usd"],
+  msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
+  type: "limit_above_setting",
+  ctx: { value: 5, limit: 2, kind: "machine" },
+};
+
+const BUDGET_REFUSAL: Reply = {
+  status: 422,
+  body: {
+    error: {
+      code: "definition_invalid",
+      message: "the agent definition is not valid",
+      details: [BUDGET_ISSUE],
+    },
+  },
+};
+
+const APPROVAL_ISSUE = {
+  loc: ["budget", "daily_usd"],
+  msg: "the daily budget is at most 2.01 USD, the daily budget of all machine agents together (settings)",
+  type: "limit_above_setting",
+  ctx: { value: 2.007, limit: 2.006, kind: "machine" },
+};
+
+const APPROVAL_PROBLEM: GrantProblem = {
+  code: "definition_invalid",
+  message:
+    "the agent definition is not valid: the daily budget is at most 2.01 USD, the daily budget of all machine agents together (settings)",
+  details: [APPROVAL_ISSUE],
+};
+
+function expectBudgetAlert(alert: HTMLElement) {
+  expect(alert).toHaveTextContent("Daily budget");
+  expect(alert).toHaveTextContent("$5.00");
+  expect(alert).toHaveTextContent("$2.00");
+  expect(alert).toHaveTextContent(/Raise the harness budget/);
+  expect(alert.textContent).not.toContain("budget.daily_usd");
+  expect(
+    within(alert).getByRole("link", {
+      name: "Settings › Machine agents › Budget",
+    }),
+  ).toHaveAttribute("href", "/settings/machine/budget");
+}
+
+function expectApprovalProblem(alert: HTMLElement) {
+  expect(alert).toHaveTextContent("This approval cannot be saved:");
+  expect(alert).not.toHaveTextContent("the agent definition is not valid");
+  expect(alert.textContent).not.toContain("2.01");
+  expect(alert.textContent).not.toContain("at most");
+  expect(alert).toHaveTextContent("Daily budget:");
+  expect(alert).toHaveTextContent("$2.007");
+  expect(alert.textContent.match(/\$2\.006/g) ?? []).toHaveLength(1);
+  expect(alert.textContent).not.toContain("budget.daily_usd");
+  expect(
+    within(alert).getByRole("link", {
+      name: "Settings › Machine agents › Budget",
+    }),
+  ).toHaveAttribute("href", "/settings/machine/budget");
+}
+
+function app(
+  found: HarnessRequest,
+  dryRun = PREVIEW,
+  answer?: (call: Call) => Reply | undefined,
+) {
   const agent = makeAgent();
   return fakeApi((call) => {
     const path = call.path.split("?")[0] ?? "";
@@ -100,6 +168,8 @@ function app(found: HarnessRequest, dryRun = PREVIEW) {
         body: { requests: found.state === "open" ? [found] : [] },
       };
     if (call.method === "POST" && path.startsWith(`${BASE}/requests/`)) {
+      const replied = answer?.(call);
+      if (replied) return replied;
       const body = call.body as { dry_run?: boolean } | undefined;
       return body?.dry_run ? dryRun : { status: 200, body: found };
     }
@@ -141,6 +211,19 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     const sent = calls.find((c) => c.path.endsWith("/approve"));
     expect(sent?.path).toBe(`${BASE}/requests/${ID}/approve`);
     expect(sent?.body).toEqual({ note: "Only at night", base_version: 3 });
+  });
+
+  it("shows both budgets and the setting link when it refuses an approval", async () => {
+    app(makeRequest(), PREVIEW, (call) => {
+      const body = call.body as { dry_run?: boolean } | undefined;
+      return call.path.endsWith("/approve") && !body?.dry_run
+        ? BUDGET_REFUSAL
+        : undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Approve all" }));
+    expectBudgetAlert(await view.findByRole("alert"));
   });
 
   it("denies a request", async () => {
@@ -219,6 +302,28 @@ describe("a harness request in the chat (TASK-210.17)", () => {
       .map((c) => c.body as { dry_run?: boolean });
     expect(bodies.every((b) => b.dry_run)).toBe(true);
     expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
+  });
+
+  it("shows only the exact issue of an approval card problem", async () => {
+    app(makeRequest({ grant: null, grant_problem: APPROVAL_PROBLEM }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expectApprovalProblem(await view.findByRole("alert"));
+    expect(view.getByRole("button", { name: "Approve all" })).toBeDisabled();
+  });
+
+  it("shows only the exact issue of a customised preview problem", async () => {
+    app(makeRequest(), {
+      status: 200,
+      body: { grant: null, grant_problem: APPROVAL_PROBLEM },
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Customise" }));
+    expectApprovalProblem(await view.findByRole("alert"));
+    expect(
+      view.getByRole("button", { name: /^Approve \d of \d$/ }),
+    ).toBeDisabled();
   });
 
   it("does not approve what the app cannot map", async () => {
@@ -487,6 +592,16 @@ describe("the undo of a decision (TASK-210.42)", () => {
     expect(sent?.method).toBe("POST");
     // The undo names the decision that the operator saw.
     expect(sent?.body).toEqual({ decided_at: "2026-12-10T11:00:00+00:00" });
+  });
+
+  it("shows both budgets and the setting link when it refuses an undo", async () => {
+    app(approved(), PREVIEW, (call) =>
+      call.path.endsWith("/undo") ? BUDGET_REFUSAL : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Undo" }));
+    expectBudgetAlert(await view.findByRole("alert"));
   });
 
   it("offers no undo for a denial after its expiry", async () => {

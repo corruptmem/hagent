@@ -64,6 +64,9 @@ HOME = b"/srv/agent"
 KERNEL = (b"proc", b"sys")
 MAX_PATH = 4096
 KIB = 1024
+# Time kept before the view deadline so link resolution does not turn a
+# finished directory listing into a 504 timeout.
+LINK_DEADLINE_MARGIN = 0.25
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +88,10 @@ class Limits:
     links: int = 40
     # The parts of a path with the parts of each link on the way.
     parts: int = 256
+    # The link entries of one directory listing that the app resolves, and the
+    # time budget for all of them.
+    list_links: int = 100
+    list_link_seconds: float = 2.0
     # The parallel views, and the parallel downloads, of one agent and of all.
     agent_requests: int = 3
     all_requests: int = 8
@@ -250,8 +257,9 @@ class MachineFiles:
         path = HOME if token is None else parse_path(token)
         limits = self._limits
         with self._slot(self._views, agent_id), _errors():
+            deadline = asyncio.get_running_loop().time() + limits.seconds
             async with (
-                asyncio.timeout(limits.seconds),
+                asyncio.timeout_at(deadline),
                 self._connect(agent_id) as sftp,
             ):
                 try:
@@ -263,7 +271,7 @@ class MachineFiles:
                         raise
                     found, attrs = await self._walk(sftp, b"/")
                 if attrs.is_dir:
-                    return await self._directory(sftp, found)
+                    return await self._directory(sftp, found, attrs, deadline)
                 return await self._file(sftp, found, attrs)
 
     @asynccontextmanager
@@ -396,10 +404,16 @@ class MachineFiles:
             sftp, path, links=self._limits.links, parts=self._limits.parts
         )
 
-    async def _directory(self, sftp: SftpClient, path: bytes) -> dict[str, Any]:
+    async def _directory(
+        self, sftp: SftpClient, path: bytes, dir_attrs: Attrs, deadline: float
+    ) -> dict[str, Any]:
         """The entries. The client makes the path of an entry: the path of
         the directory, ``/`` and the token of the name. ``token`` stands only
-        where it differs from the name. So a long path is not in each entry."""
+        where it differs from the name. So a long path is not in each entry.
+
+        A symbolic link gets ``target_type`` (``directory``, ``file`` or
+        ``special``) when its target resolves inside the machine within the
+        listing limits."""
         found: list[tuple[bytes, Attrs]] = []
         more, size = False, 0
         async with contextlib.aclosing(sftp.entries(path)) as entries:
@@ -410,6 +424,9 @@ class MachineFiles:
                     break
                 found.append(entry)
         found.sort(key=lambda e: (not e[1].is_dir, e[0]))
+        targets = await self._resolve_links(sftp, (path, dir_attrs), found, deadline)
+        rows = [(name, attrs, targets.get(i)) for i, (name, attrs) in enumerate(found)]
+        rows.sort(key=lambda r: (not (r[1].is_dir or r[2] == "directory"), r[0]))
         return {
             "type": "directory",
             **_place(path),
@@ -417,12 +434,50 @@ class MachineFiles:
                 {
                     **_names(name),
                     "type": _entry_type(attrs),
+                    **({"target_type": target} if target is not None else {}),
                     "size": attrs.size if attrs.is_file else None,
                 }
-                for name, attrs in found
+                for name, attrs, target in rows
             ],
             "more": more,
         }
+
+    async def _resolve_links(
+        self,
+        sftp: SftpClient,
+        directory: tuple[bytes, Attrs],
+        found: list[tuple[bytes, Attrs]],
+        deadline: float,
+    ) -> dict[int, str]:
+        """Resolve up to ``list_links`` symbolic links within
+        ``list_link_seconds`` and the time left before ``deadline``. A link
+        that fails to resolve is omitted."""
+        limits = self._limits
+        targets: dict[int, str] = {}
+        now = asyncio.get_running_loop().time()
+        margin = min(LINK_DEADLINE_MARGIN, limits.seconds / 4)
+        link_deadline = min(now + limits.list_link_seconds, deadline - margin)
+        if link_deadline <= now:
+            return targets
+        path, dir_attrs = directory
+        base = [p for p in path.split(b"/") if p]
+        tried = 0
+        budget = asyncio.timeout_at(link_deadline)
+        try:
+            async with budget:
+                for i, (name, attrs) in enumerate(found):
+                    if not attrs.is_link:
+                        continue
+                    if tried >= limits.list_links:
+                        break
+                    tried += 1
+                    target = await _resolve_link(sftp, base, name, dir_attrs, limits)
+                    if target is not None:
+                        targets[i] = target
+        except TimeoutError:
+            if not budget.expired():
+                raise
+        return targets
 
     async def _file(
         self, sftp: SftpClient, path: bytes, attrs: Attrs
@@ -514,10 +569,24 @@ async def walk(
 ) -> tuple[bytes, Attrs]:
     """Follow each link of ``path``, at most ``links`` links and ``parts``
     parts. Return the path with no link, and the facts of its end."""
+    return await _walk_from(sftp, path, None, links=links, parts=parts)
+
+
+async def _walk_from(
+    sftp: Reader,
+    path: bytes,
+    start: tuple[list[bytes], Attrs] | None,
+    *,
+    links: int,
+    parts: int,
+) -> tuple[bytes, Attrs]:
+    if start is None:
+        done: list[bytes] = []
+        attrs = await sftp.lstat(b"/")
+    else:
+        done, attrs = list(start[0]), start[1]
     todo = [p for p in path.split(b"/") if p][::-1]
-    done: list[bytes] = []
     found_links = found_parts = 0
-    attrs = await sftp.lstat(b"/")
     while todo:
         found_parts += 1
         if found_parts > parts:
@@ -550,6 +619,32 @@ async def walk(
         if todo and not attrs.is_dir:
             raise BrowseError("not_found", "no file at this path")
     return b"/" + b"/".join(done), attrs
+
+
+async def _resolve_link(
+    sftp: Reader,
+    base: list[bytes],
+    name: bytes,
+    dir_attrs: Attrs,
+    limits: Limits,
+) -> str | None:
+    """The kind of the target of the link ``name`` in the resolved directory
+    ``base``, or ``None`` when it is broken, loops, enters kernel files or
+    passes a limit."""
+    if limits.links < 1:
+        return None
+    here = b"/" + b"/".join([*base, name])
+    try:
+        target = await sftp.readlink(here)
+        if not target:
+            return None
+        start = None if target.startswith(b"/") else (base, dir_attrs)
+        _, end = await _walk_from(
+            sftp, target, start, links=limits.links - 1, parts=limits.parts
+        )
+    except BrowseError, SftpError:
+        return None
+    return None if end.is_link else _entry_type(end)
 
 
 def _stops() -> BrowseError:

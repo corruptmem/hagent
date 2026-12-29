@@ -8,7 +8,7 @@ sub-interpreter imports this module and runs the entry functions ``read``,
 A **sub-interpreter** is a second Python interpreter in the process of the
 app. It has its own interpreter lock, so its work does not stop the event loop.
 It loads only some compiled modules: this module must import only the standard
-library and ``json_text``.
+library and the JSON helpers.
 
 The entry functions never raise. Each returns a tuple: ``OK`` and its values,
 ``REFUSED`` and a text for the agent, or ``FAULT`` and the name of the error.
@@ -20,6 +20,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any, Literal, NamedTuple, Protocol
 
 from hagent_app import json_text
+from hagent_app.json_media import Family, Media, media
 
 # The lifetimes of a cache mark (``cache_control``).
 type CacheMark = Literal["5m", "1h"]
@@ -64,6 +65,7 @@ class Content(NamedTuple):
     data: bytes | memoryview
     # The size of the same JSON in ASCII (``json_text.ascii_size``).
     ascii_size: int
+    media: Media = Media()
 
 
 class Changes(NamedTuple):
@@ -77,6 +79,7 @@ class Changes(NamedTuple):
     # The new lifetime of the cache marks (``lower_marks``): ``as_sent``, or a
     # shorter one for a small rest of the budget, or ``None`` for no marks.
     marks: CacheMark | Literal["as_sent"] | None = "as_sent"
+    family: Family | None = None
 
 
 class ModelBody(Protocol):
@@ -209,11 +212,12 @@ class InlineBody:
 
     async def write(self, changes: Changes, *, keep: bool = False) -> Content:
         change(self._body, changes)
+        attachments = media(self._body, changes.family, changes.model)
         text = json_text.dumps(self._body, ensure_ascii=False)
         if not keep:
             self._body = {}
         data = json_text.encode(text)
-        return Content(data, json_text.ascii_size(data))
+        return Content(data, json_text.ascii_size(data), attachments)
 
     async def drop(self) -> None:
         self._body = {}
@@ -250,6 +254,7 @@ def _write(out: memoryview, changes: Changes, *, keep: bool) -> tuple[Any, ...]:
     try:
         body = _bodies[-1] if keep else _bodies.pop()
         change(body, changes)
+        attachments = media(body, changes.family, changes.model)
         text = json_text.dumps(body, ensure_ascii=False)
         del body
         size = ascii_size = 0
@@ -261,7 +266,7 @@ def _write(out: memoryview, changes: Changes, *, keep: bool) -> tuple[Any, ...]:
     except BaseException as err:
         _bodies.clear()
         return FAULT, type(err).__name__
-    return OK, size, ascii_size
+    return OK, size, ascii_size, tuple(attachments)
 
 
 def write(  # noqa: PLR0913, PLR0917 - plain values for a sub-interpreter
@@ -271,10 +276,11 @@ def write(  # noqa: PLR0913, PLR0917 - plain values for a sub-interpreter
     default: dict[str, Any],
     marks: CacheMark | Literal["as_sent"] | None,
     keep: bool,
+    family: Family | None,
 ) -> tuple[Any, ...]:
     """Change the body of the last ``read`` and write it to ``out``. The
-    values are the size and the ASCII size."""
-    found = _write(out, Changes(model, force, default, marks), keep=keep)
+    values are the size, the ASCII size and the media counts."""
+    found = _write(out, Changes(model, force, default, marks, family), keep=keep)
     out.release()
     return found
 

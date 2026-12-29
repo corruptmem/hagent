@@ -1,0 +1,1 @@
+- `GET /api/agents/{id}/machine/fs` now resolves symbolic link targets inside the machine through SFTP and includes `target_type` (`directory`, `file` or `special`) on resolved link entries (bounded to 100 links and 2 seconds per directory). The file panel shows the target icon with a link mark and sorts resolved directory links with directories.

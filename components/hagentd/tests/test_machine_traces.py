@@ -1730,6 +1730,8 @@ async def test_a_slow_search_step_makes_the_next_one_smaller(
         return list_turns(conn, agent_id, filters)
 
     monkeypatch.setattr(trace_view, "list_turns", counted)
+    # Exercise the fast path independently of the host's speed.
+    monkeypatch.setattr(trace_api, "SLOW_STEP", float("inf"))
     assert await env.turns("q=zz") == []
     assert scans == [100, 200]
     scans.clear()

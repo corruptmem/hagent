@@ -124,11 +124,6 @@ The app writes `bin/` at each start. Each machine sees it read-only at
 `/hagent/bin`. It holds `hagent-cli` and a README. A program there has
 mode 0755, each other file 0644.
 
-An app before TASK-256 wrote `opt/`. The machines of the old layout read
-their env file from it until their next start. The app still writes
-`opt/env` for a machine of an image before version 11. When no machine has
-the old layout, delete it (section 9).
-
 Warning: never put a secret in a brief. A host user who knows the ID of an
 agent can read the brief of that agent. The mode 0711 of `meta/` stops only
 a list of the agents. The agent can also read its brief.
@@ -351,20 +346,31 @@ A machine keeps the root file system of its create. The app never changes the
 agent in it, and a new image changes only new machines. The agent, or its
 operator, updates the programs of the machine.
 
-**The /hagent layout (TASK-256).** A machine that an app before TASK-256 made
-has the old layout: `/opt/hagent` with the env file, the channel at
-`/run/hagent` and the metadata at `/hagent`. The app moves the machine to the
-three mounts below `/hagent` at its next start, and after a revert. It moves a
-machine only when `/etc/hagent-image` in it shows version 11 or later, because
-an older image loads only `/opt/hagent/env`. Else the machine keeps the old
-layout and works, and the agent shows the problem `image_outdated`.
+**Upgrade from 0.6.0 or earlier.** This release cannot start or migrate
+a machine with a device named `hagent-opt` or `hagent-meta`, or a mount
+at `/run/hagent` in `raw.lxc`. Before you upgrade, back up the files of
+each such machine. Choose one of these paths for each agent.
 
-A machine can show this problem after a revert to an old version. Revert it to
-a version with a newer image, or move the agent to a new machine. No script
-updates such a machine: TASK-261.5 removed `update-agent.sh`.
+- Move the agent and its files to a new machine that uses the three
+  mounts `/hagent/ipc`, `/hagent/bin` and `/hagent/run`.
+- To keep the machine of a default agent, first use the intermediate build
+  from commit `6af323ce`. This commit contains the migration and the image
+  update scripts. Follow section 9 of `deploy/machine/README.md` **at that
+  commit**. Restart the machine with that build, check the three mounts
+  and save a new version before you install this release.
 
-When no machine has the old layout and no agent shows `image_outdated`, delete
-`opt/` in the machine directory: `sudo rm -r /var/lib/hagent-machines/opt`.
+A saved version keeps the mounts it had when you saved it. The Versions
+panel marks versions with the old layout. You can export or delete them.
+The app refuses a revert to one of them before it stops the machine.
+
+Other changes to the devices or settings can cause a warning at a
+start or reconnect. The app continues to open the channel. It resets
+a changed `raw.lxc` at the next start of the stopped machine.
+
+On an upgraded host, check that no machine uses the old folder
+`/var/lib/hagent-machines/opt`. Check its contents. If it holds only the
+obsolete files of the app, remove it with
+`sudo rm -r /var/lib/hagent-machines/opt`.
 
 **The image of an old machine.** An app before TASK-264.2 made machines from the
 alias `hagent-default`. The app no longer uses this alias. It never changes or

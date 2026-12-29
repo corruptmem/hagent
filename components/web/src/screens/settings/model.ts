@@ -5,7 +5,9 @@ import type { Provider, ScopedSettings, SettingName } from "../../api/types";
 
 /** The help module entry of a settings field. */
 export function text(path: string) {
-  const entry = SETTINGS_FIELDS[path];
+  const entry = Object.hasOwn(SETTINGS_FIELDS, path)
+    ? SETTINGS_FIELDS[path]
+    : undefined;
   if (!entry) throw new Error(`no help text for ${path} in src/help.ts`);
   return entry;
 }

@@ -67,6 +67,7 @@ from weakref import WeakValueDictionary
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
+from hagent_app.entities import units
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inputs import store as input_store
 from hagent_app.outputs import changed, history, images, store
@@ -460,10 +461,16 @@ class OutputsComponent:
                 state = dict(current.state)
                 if spec.get("state_class") != "total":
                     state.pop("last_reset", None)
+                # A value and its attributes are in the old unit (TASK-279).
+                stale = (
+                    current.value is not None or bool(current.attributes)
+                ) and not units.same_unit(spec.get("unit"), current.spec.get("unit"))
                 try:
                     value = check_value(new.parsed(), current.value)
                 except OutputValueError:
-                    # The new spec refuses the old value: HA shows unknown.
+                    stale = True
+                if stale:
+                    # The new spec does not fit the old value: HA shows unknown.
                     value, value_at, context_id = None, now, store.new_context_id()
                     cleared = True
                     state.pop("last_reset", None)

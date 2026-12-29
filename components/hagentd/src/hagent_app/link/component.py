@@ -181,6 +181,7 @@ class InputPort(Protocol):
         user_id: str | None,
         user_name: str | None,
         context_id: str | None,
+        unit: tuple[str | None] | None,
     ) -> dict[str, Any]:
         """Take a change from HA. Raise ``StoreError`` when it is refused."""
         ...
@@ -590,6 +591,7 @@ class LinkComponent:
                 user_id=command.user_id,
                 user_name=command.user_name,
                 context_id=command.context_id,
+                unit=command.unit,
             )
         except StoreError as err:
             raise LinkError(err.code, err.message) from err

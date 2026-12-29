@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 22.
+integration. It describes the link protocol, version 1, revision 23.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -42,7 +42,7 @@ default port is 8099.
 - The upgrade request must carry `Authorization: Bearer <secret>`.
 - Since revision 21, the upgrade request carries the header
   `X-Hagent-Integration-Revision` with the revision of the integration, for
-  example `22`. A missing or bad header means an older integration (see
+  example `23`. A missing or bad header means an older integration (see
   "Kinds of revision 21" and "The light of revision 22").
 - If the secret is wrong or missing, the app answers HTTP 401 with the
   error code `unauthorized`. The app does not open the WebSocket.
@@ -332,6 +332,11 @@ The integration does this:
   `outputs_withheld: true`. After a `hello` of revision 2, the
   integration then keeps the last output list of the agent, so that the
   entities keep their values.
+- When a spec change changes the `unit` of an output, the app sets `value` to
+  `null` and clears `attributes`, in the same snapshot as the new unit
+  (TASK-279). `value_at` gets the time of the change. So the integration never
+  gets an old value with a new unit. A first unit and a removed unit are
+  changes too.
 - The entity shows the app value when `value_at` is set. Before that, it
   is `unknown`. The integration uses no HA restore: the app holds the
   value.
@@ -480,6 +485,11 @@ Each item of `inputs` has these fields:
 The app sends an `agent` message for the agent after each change: a new,
 changed or removed input, and each new value. `user_id` is `null` for a
 value that the agent sets itself.
+
+When the agent changes the `unit` of a number, the app drops the old value in
+the same snapshot (TASK-279). The value becomes `initial` of the new
+declaration, or `null`. `value_at`, `user_id` and `context_id` become `null`.
+A first unit and a removed unit are changes too.
 
 The integration does this:
 
@@ -1254,12 +1264,17 @@ Revision 4. A managed input changed in HA.
 | `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
 | `user_name` | Revision 20. The name of this user in HA, or `null`. An older integration does not send it. The app makes it one line of at most 100 characters. It drops a name with no `user_id`. |
 | `context_id` | The HA context ID of the change, or `null`. |
+| `unit` | Revision 23 (TASK-279). Only for a `number`, and for a `climate` patch with a temperature: the unit of the number or of the temperatures as the snapshot of the integration named it, or `null` for no unit. An older integration does not send it. An app before revision 23 ignores it. |
 
 The app does this:
 
 1. It checks the agent, the key, the value and the rate against the stored
    spec. It never trusts the integration. A sub-agent and an unknown agent
-   fail with `agent_not_found`.
+   fail with `agent_not_found`. A `unit` that is not the unit of the input
+   fails with `unit_changed`: the agent changed the unit while the command
+   was on its way. The app then stores nothing, and the agent gets no item.
+   Two spellings of one unit at one scale are equal (for example `m3` and
+   `m³`). A command without `unit` has no such check.
 2. It answers `{"status": "unchanged"}` when the input already has the
    value. The agent gets no item. A press of a button is never unchanged.
 3. It checks that the inbox of the input has room.
@@ -1315,6 +1330,7 @@ Error codes of the link:
 | `unknown_input` | `input` named a key that the agent does not have. |
 | `invalid_value` | `input` sent a value that the spec of the input does not permit. |
 | `agent_off` | `input` named an agent that is off. |
+| `unit_changed` | `input` sent a number or a temperature in a unit that the input has no longer (revision 23). |
 | `rate_limited` | `input` passed the limit of changes in 60 s (`guardrails.max_output_changes`). |
 | `inbox_full`, `queue_full` | 200 changes of inputs wait for the agent, so `input` found no room. |
 | `harness_unavailable`, `runtime_unavailable`, `unavailable` | `input` came while the machine harness or the input store does not run, or the item did not get into the inbox. |
@@ -1517,3 +1533,4 @@ knows. A new protocol number therefore stops every older integration.
 | 20 | Inputs of machine agents: the input field `device`, the field `user_name` of the command `input`, and its error codes `agent_off`, `rate_limited`, `inbox_full`, `queue_full`, `harness_unavailable`, `runtime_unavailable` and `unavailable` (TASK-271). |
 | 21 | More kinds of outputs and inputs, and more options of each kind: the header `X-Hagent-Integration-Revision` (TASK-272). See "Kinds of revision 21". |
 | 22 | The input `light` (TASK-275). See "The light of revision 22". |
+| 23 | The field `unit` of the command `input` for a number and for the temperatures of a climate (TASK-279). |

@@ -15,6 +15,7 @@ from tests.test_items_options import *  # noqa: F403
 from tests.test_items_reconnect import *  # noqa: F403
 from tests.test_items_todo import *  # noqa: F403
 from tests.test_items_tracker import *  # noqa: F403
+from tests.test_items_units import *  # noqa: F403
 
 from .harness import DirectWorld, start
 from .test_devices import hass, runtime  # noqa: F401 - fixtures
