@@ -286,7 +286,7 @@ class Upstream:
 
 @pytest.fixture
 async def upstream() -> AsyncIterator[Upstream]:
-    found = Upstream(_free_port())
+    found = Upstream(0)
     end = asyncio.Event()
 
     async def handle(request: web.Request) -> web.StreamResponse:
@@ -321,8 +321,9 @@ async def upstream() -> AsyncIterator[Upstream]:
     app.router.add_route("*", "/{tail:.*}", handle)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", found.port).start()
     try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        found.port = int(runner.addresses[0][1])
         yield found
     finally:
         end.set()
@@ -340,12 +341,6 @@ async def main(env: Env) -> AsyncIterator[TestClient[Any, Any]]:
         yield client
     finally:
         await client.close()
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 # The answer headers of a machine that send a report, start a load or start a
@@ -547,10 +542,10 @@ async def test_the_limits_of_a_webhook(
 
 
 async def test_a_webhook_port_that_does_not_answer_gives_502(
-    env: Env, main: TestClient[Any, Any]
+    env: Env, main: TestClient[Any, Any], closed_port: int
 ) -> None:
     agent = await env.machine_agent()
-    gone = Upstream(_free_port())
+    gone = Upstream(closed_port)
     port = await _hook(env, agent, gone)
     await _opt_in(main, agent, port)
     response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"x")
@@ -1223,9 +1218,11 @@ async def test_the_origin_check_takes_http_and_https_of_the_same_port(
     assert len(upstream.requests) == 2
 
 
-async def test_a_failed_forward_frees_its_place_in_the_gate(env: Env) -> None:
+async def test_a_failed_forward_frees_its_place_in_the_gate(
+    env: Env, closed_port: int
+) -> None:
     agent = await env.machine_agent()
-    await env.call(agent.id, "PUT", "/ports/app", {"port": _free_port(), "mode": "ui"})
+    await env.call(agent.id, "PUT", "/ports/app", {"port": closed_port, "mode": "ui"})
     assert env.machine.origins is not None
     env.machine.origins.gate.limit = 2
     origin = await _origin(env, agent)

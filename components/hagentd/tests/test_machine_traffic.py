@@ -29,7 +29,7 @@ from hagent_app.machine.traffic import Traffic
 from hagent_app.machine.traffic_api import TrafficApi
 from hagent_app.machine.traffic_text import CAPTURE, MAX_STORED, Raw, read
 from hagent_app.storage import Database
-from test_machine_a2a import _calls, _free_port, _pair, _send
+from test_machine_a2a import _calls, _pair, _send
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from test_machine_peer_port import _code_pair, _ended
@@ -57,7 +57,7 @@ class Port:
 
 @pytest.fixture
 async def port() -> AsyncIterator[Port]:
-    found = Port(_free_port())
+    found = Port(0)
 
     async def handle(request: web.Request) -> web.StreamResponse:
         await request.read()
@@ -73,8 +73,9 @@ async def port() -> AsyncIterator[Port]:
     app.router.add_route("*", "/{tail:.*}", handle)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", found.port).start()
     try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        found.port = int(runner.addresses[0][1])
         yield found
     finally:
         await runner.cleanup()
@@ -300,8 +301,10 @@ async def test_a_stream_that_breaks_off_is_marked(
     assert _texts(item["answer"]) == ["half"]
 
 
-async def test_a_call_that_fails_shows_its_request_and_code(box: Box) -> None:
-    sender, receiver = await _pair(box.env, port=_free_port())
+async def test_a_call_that_fails_shows_its_request_and_code(
+    box: Box, closed_port: int
+) -> None:
+    sender, receiver = await _pair(box.env, port=closed_port)
     assert box.env.machine.a2a is not None
     box.env.machine.a2a.port_seconds = 0.3
     status, _ = await box.env.call(

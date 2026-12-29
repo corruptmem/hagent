@@ -28,7 +28,7 @@ from hagent_app.machine.traffic_text import Raw, forms, plain_url_text
 from hagent_app.storage import connect, migrate
 from helpers.migrations import before
 from helpers.wait import wait_until
-from test_machine_a2a import _free_port, _pair, _peers
+from test_machine_a2a import _pair, _peers
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from test_machine_traffic import SECRET, Box
@@ -90,9 +90,10 @@ class Machine:
 
 @pytest.fixture
 async def machine() -> AsyncIterator[Machine]:
-    found = Machine(_free_port())
-    server = await asyncio.start_server(found.handle, "127.0.0.1", found.port)
+    found = Machine(0)
+    server = await asyncio.start_server(found.handle, "127.0.0.1", 0)
     try:
+        found.port = int(server.sockets[0].getsockname()[1])
         yield found
     finally:
         server.close()
