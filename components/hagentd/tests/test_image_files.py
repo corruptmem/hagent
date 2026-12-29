@@ -168,6 +168,14 @@ def test_the_service_scripts_are_executable() -> None:
     assert (bundle / "user" / "contents.d" / "hagent").exists()
 
 
+def test_the_cache_keeps_no_old_build_data() -> None:
+    """TASK-285: Podman reuses an ENV layer also when its build argument
+    changed. A RUN step that uses the arguments must come before it."""
+    text = (DEPLOY / "Dockerfile").read_text(encoding="utf-8")
+    run = text.index('\nRUN : "${HAGENT_BUILD_COMMIT}" "${HAGENT_BUILD_TIME}"\n')
+    assert run < text.index("\nENV HAGENT_BUILD_COMMIT=")
+
+
 def test_the_build_context_holds_what_the_dockerfile_copies(tmp_path: Path) -> None:
     script = ROOT / "scripts" / "package-app.sh"
     done = subprocess.run(  # noqa: S603 - a script of the repository

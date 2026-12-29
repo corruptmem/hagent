@@ -82,6 +82,10 @@ COPY rootfs /
 COPY source/VERSION ./
 ARG HAGENT_BUILD_COMMIT=""
 ARG HAGENT_BUILD_TIME=""
+# Podman takes an ENV layer from the cache also when a build argument changed,
+# so the image would keep the old values. A RUN step has the arguments in its
+# cache key, and each layer below it is then new too.
+RUN : "${HAGENT_BUILD_COMMIT}" "${HAGENT_BUILD_TIME}"
 ENV HAGENT_BUILD_COMMIT=${HAGENT_BUILD_COMMIT} \
     HAGENT_BUILD_TIME=${HAGENT_BUILD_TIME}
 
