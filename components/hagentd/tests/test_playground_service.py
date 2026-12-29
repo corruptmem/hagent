@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from playground_programs import load
 
 play = load("play")
@@ -504,7 +505,7 @@ def test_the_keys_of_the_file_turn_on_the_real_models(
     assert KEY not in repr(playground)
     assert KEY not in playground.model
     assert all(model in playground.model for model in MODELS)
-    found = playground.variables()
+    found = playground.variables(keys=True)
     assert {name: found[name] for name in play.KEYS} == {
         "HAGENT_OPENROUTER_API_KEY": f"{KEY}-1",
         "HAGENT_OPENAI_API_KEY": f"{KEY}-2",
@@ -516,9 +517,58 @@ def test_the_keys_of_the_file_turn_on_the_real_models(
     keys.unlink()
     playground = play.configured()
     assert "scripted" in playground.model
-    found = playground.variables()
+    found = playground.variables(keys=True)
     assert not any(found[name] for name in (*play.KEYS, "PLAYGROUND_MODELS"))
     assert found["COMPOSE_PROFILES"] == "scripted"
+
+
+def test_only_the_start_of_the_containers_gets_the_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program in the place of docker-compose writes what it finds. The keys are in
+    the environment, as for a playground by hand."""
+    log = tmp_path / "log"
+    program = tmp_path / "docker-compose"
+    program.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        f"with open({str(log)!r}, 'a') as log:\n"
+        f"    print(json.dumps([sys.argv[3:], dict(os.environ)]), file=log)\n"
+    )
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.delenv(play.SUDO, raising=False)
+    monkeypatch.delenv(play.KEY_FILE, raising=False)
+    monkeypatch.setenv("HAGENT_OPENAI_API_KEY", KEY)
+    playground = play.configured()
+    assert not playground.scripted
+    with pytest.raises(play.PlaygroundError, match="Docker ended"):
+        playground.wait_for_fault(1.0)
+    playground.up()
+    playground.down()
+    playground.compose("restart", "hagentd")
+    playground.output("ps")
+    script = "import os, sys; sys.exit(any(os.environ.get(k) for k in sys.argv[1:]))"
+    real = play.run
+    monkeypatch.setattr(
+        play,
+        "run",
+        lambda command, env, **options: real(
+            [sys.executable, "-c", script, *play.KEYS]
+            if "package-app" in command[0]
+            else command,
+            env,
+            **options,
+        ),
+    )
+    playground.build()
+    seen = {}
+    for line in log.read_text().splitlines():
+        args, env = json.loads(line)
+        seen[next(a for a in args if not a.startswith("--"))] = KEY in env.values()
+        assert KEY not in str(args)
+    assert seen.pop("up")
+    orders = {"events", "wait", "down", "restart", "ps", "build", "pull"}
+    assert seen == dict.fromkeys(orders, False)
 
 
 def test_a_bad_file_with_keys_stops_the_start_and_shows_no_key(
@@ -591,6 +641,12 @@ def test_the_service_ends_after_a_fault(
         return ["echo", event]
 
     monkeypatch.setattr(play.Playground, "command", command)
-    with pytest.raises(play.PlaygroundError, match=problem):
-        play.Playground().wait_for_fault(1.0)
-    assert orders[0] == ("events", "--json", "--since=1.000", *play.PARTS)
+    # A part gives the model: the scripted one, or the way to the real ones.
+    for scripted, part in ((True, "model"), (False, "way-out")):
+        orders.clear()
+        with pytest.raises(play.PlaygroundError, match=problem):
+            play.Playground(scripted=scripted).wait_for_fault(1.0)
+        assert orders[0] == ("events", "--json", "--since=1.000", *play.PARTS, part)
+    services = yaml.safe_load((play.HERE / "compose.yaml").read_text())["services"]
+    lasting = {n for n in services if not n.startswith("machine-")}
+    assert {*play.PARTS, "model", "way-out"} == lasting - {"setup", "pristine"}

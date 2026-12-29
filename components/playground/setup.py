@@ -125,8 +125,7 @@ async def add_integration(http: aiohttp.ClientSession, token: str) -> None:
 
 
 async def settings(http: aiohttp.ClientSession, models: list[str]) -> Json:
-    """The settings of the app. With ``models``, an agent may use only these, and a new
-    agent gets the first one."""
+    """The settings of the app. With ``models``, an agent may use only these."""
     if not models:
         return {"machine.default_image": IMAGE}
     if any(model.startswith("openrouter/") for model in models):

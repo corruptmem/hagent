@@ -57,6 +57,7 @@ type Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 # Not a real key.
 KEY = "sk-canary-0123456789-of-the-recorder-test"
 KITCHEN, HALL = "a" * 32, "b" * 32
+BEARER = {"Authorization": f"Bearer {KEY}"}
 PORT = 8402
 HEADERS = {"Host": f"127.0.0.1:{PORT}"}
 # The provider and the path of each API, as the app calls them.
@@ -108,11 +109,7 @@ class World:
 
     def call(self, api: OpenAI, request: Json, **headers: str) -> Any:
         name, path = PLACES[type(api)]
-        key = (
-            {"x-api-key": KEY}
-            if name == "anthropic"
-            else {"Authorization": f"Bearer {KEY}"}
-        )
+        key = {"x-api-key": KEY} if name == "anthropic" else BEARER
         url = f"{self.models}/{name}{path}"
         return self.http.post(url, data=json.dumps(request), headers=key | headers)
 
@@ -132,7 +129,8 @@ class World:
                 _, text = await self.get(f"/api/state?{query}")
                 state: Json = json.loads(text)
                 if live or (
-                    self.record._queue.empty()
+                    # Not the queue: its last entry leaves it before the work.
+                    self.record._waiting == 0
                     and not any(a["live"] for a in state["agents"])
                 ):
                     return state
@@ -428,7 +426,7 @@ async def test_a_fault_of_the_record_does_not_break_a_call(
         # What is no model call goes on too.
         world.handler = answer_of("not json")
         url = f"{world.models}/openai/v1/x"
-        async with world.http.post(url, data=b"not json") as answer:
+        async with world.http.post(url, data=b"not json", headers=BEARER) as answer:
             assert await answer.text() == "not json"
 
 
@@ -485,7 +483,7 @@ async def test_the_app_gets_what_the_provider_sent() -> None:
     async with running() as world:
         world.handler = handle
         url = URL(f"{world.models}/openai/v1/models?a=b%20c&d=%2F", encoded=True)
-        async with world.http.get(url, headers={"X-Own": "1"}) as answer:
+        async with world.http.get(url, headers={"X-Own": "1"} | BEARER) as answer:
             assert (answer.status, await answer.text()) == (429, '{"a": 1}')
             assert answer.headers["Retry-After"] == "7"
             assert answer.headers["X-Request-Id"] == "r1"
@@ -530,17 +528,54 @@ async def test_no_request_names_another_address() -> None:
                 await _raw(
                     world,
                     f"GET {target} HTTP/1.1\r\nHost: {evil}\r\n"
+                    f"Authorization: Bearer {KEY}\r\n"
                     "Connection: close\r\n\r\n",
                 )
             # A redirect goes to the app as it is.
             world.handler = _redirect(f"http://{evil}/")
             url = f"{world.models}/openai/v1/x"
-            async with world.http.get(url, allow_redirects=False) as answer:
+            async with world.http.get(
+                url, headers=BEARER, allow_redirects=False
+            ) as answer:
                 assert answer.status == 302
             assert got == []
         host = {headers["Host"] for _, _, headers, _ in world.got}
         assert len(host) == 1
         assert evil not in host
+
+
+async def test_only_the_price_list_needs_no_key() -> None:
+    prices = "/openrouter/api/v1/models"
+    async with running() as world:
+        for method, path, body in (
+            ("GET", f"{prices}?a=b", None),
+            ("GET", f"{prices}/", None),
+            ("GET", f"{prices}/x", None),
+            ("GET", prices, b"text"),
+            ("HEAD", prices, None),
+            ("POST", prices, None),
+            ("GET", "/openrouter/api/v1/credits", None),
+            ("GET", "/openai/v1/models", None),
+            ("POST", "/openrouter/api/v1/chat/completions", b"{}"),
+        ):
+            url = URL(f"{world.models}{path}", encoded=True)
+            async with world.http.request(method, url, data=body) as answer:
+                assert answer.status == 403, (method, path)
+        assert world.got == []
+
+        # A key does not go on with the public request.
+        secret = BEARER | {"x-api-key": KEY, "Cookie": KEY, "X-Own": KEY}
+        for headers in ({}, secret, {"Authorization": KEY}):
+            async with world.http.get(world.models + prices, headers=headers) as answer:
+                assert answer.status == 200
+            (method, path, sent, _) = world.got.pop()
+            assert (method, path) == ("GET", "/api/v1/models")
+            assert KEY not in str(sent)
+        # The app reads its balance with the key.
+        url = URL(f"{world.models}/openrouter/api/v1/credits")
+        async with world.http.get(url, headers=BEARER) as answer:
+            assert answer.status == 200
+        assert world.got[0][2]["Authorization"] == BEARER["Authorization"]
 
 
 def _redirect(place: str) -> Handler:
@@ -620,6 +655,7 @@ async def test_a_real_call_goes_encrypted_through_the_way_out(
                 caller.post(
                     models.make_url("/openai/v1/responses"),
                     json=api.request(api.user("Hi")),
+                    headers=BEARER,
                 ) as answer,
             ):
                 if trusted:

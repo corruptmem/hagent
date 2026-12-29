@@ -46,7 +46,8 @@ ROOT = Path(__file__).resolve().parents[2]
 NAME = "HAGENT_PLAYGROUND_SERVICE"
 DEFAULT_NAME = "hagent-playground-service"
 FIRST_PORT = 8500
-# The first one is the model of a new agent. The second one also takes decision calls.
+# A new agent gets the first one: the list does not allow the default of the app. The
+# second one also takes decision calls.
 DEFAULT_MODELS = ("openrouter/meta/muse-ember-1.1", "openai/gpt-6-luna")
 PLAY = "components/playground/play.py"
 IMAGES = ("app", "web", "machine")

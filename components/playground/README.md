@@ -116,9 +116,11 @@ others can read the file, when a line has another form, or when a model has no k
 no file, the service uses the scripted model. A change of the file applies at the next
 start, so run `update`. `status` shows the models of this start.
 
-- **The models.** An agent can use only the models that the settings name. The first one
-  is the model of a new agent. The default is `openrouter/meta/muse-ember-1.1` and
-  `openai/gpt-6-luna`. To name others, set `HAGENT_PLAYGROUND_MODELS` for `install`, or
+- **The models.** An agent can use only the models that the settings name. A new agent
+  gets the default of the app, `openai/gpt-5-mini`, when the list has it, in each place of
+  the list. Else it gets the first model of the list. The default list is
+  `openrouter/meta/muse-ember-1.1` and `openai/gpt-6-luna`, so a new agent gets the first
+  one. To name others, set `HAGENT_PLAYGROUND_MODELS` for `install`, or
   change `models` in the settings of the service.
 - **The budgets** are the defaults of hagent: 0.50 USD for each agent and 5 USD for all
   agents, for each day. **Each update and each other start makes a new database, so the
@@ -135,7 +137,9 @@ start, so run `update`. `status` shows the models of this start.
   message of a room.
 - **The keys** are in no unit file, log, page or machine. The unit names only the path of
   the file. The app gets the keys in its environment, so a user of this computer who
-  controls Docker can read them.
+  controls Docker can read them. **One limit:** the app sends a stream of a provider on as
+  it is. A provider that repeats the key in a stream shows it to the machine. So use keys
+  with a credit limit.
 
 `service.py` makes a systemd user unit. The unit runs `play.py serve`: a start with the
 built images that ends when a container ends. Then systemd starts it again after ten
@@ -263,7 +267,7 @@ part of `mise run check`.
 | `HAGENT_PLAYGROUND_CALLS_PORT` | 8402 | The port of the page with the model calls. |
 | `HAGENT_PLAYGROUND_PAGE_PORT` | 8410 | The first of eight ports for the own pages of the agents. |
 | `HAGENT_PLAYGROUND_HOST` | empty | The name of the computer for others, for example `box.example.ts.net`. The UI and the page of the model calls then also answer to `https://` with this name and the same ports. A TLS proxy must be there (see "A permanent service"). |
-| `HAGENT_PLAYGROUND_MODELS` | empty | The only models that an agent can use with a real key, for example `openai/gpt-6-luna`. A comma or a space separates them. The first one is the model of a new agent. Empty: each model. The service has its own default. |
+| `HAGENT_PLAYGROUND_MODELS` | empty | The only models that an agent can use with a real key, for example `openai/gpt-6-luna`. A comma or a space separates them. "Real models of the service" tells which one a new agent gets. Empty: each model. The service has its own default. |
 | `HAGENT_PLAYGROUND_KEY_FILE` | empty | A private file with the keys. Then no key of the environment counts. The service sets it. |
 | `HAGENT_PLAYGROUND_PROJECT` | `hagent-playground` | The name before each container. With another name and other ports, two playgrounds run at the same time. |
 | `HAGENT_PLAYGROUND_SUDO` | empty | `1` calls Docker with sudo. |
@@ -381,7 +385,8 @@ More rules:
 - **The recorder sees the key of the provider.** The app sends it with each call, not
   encrypted, in the internal network. No code of an agent runs in this network. The
   recorder sends each call to the one fixed address of its provider. No request can name
-  another one, and the recorder follows no redirect. It can use the API of the app,
+  another one, and the recorder follows no redirect. It refuses each request with no key,
+  except the one for the public price list of OpenRouter. It can use the API of the app,
   because it asks for the names of the agents.
 - The page of the model calls shows each text of a model or an agent as text. The browser
   runs only the script of the page. Another web site cannot read the page.

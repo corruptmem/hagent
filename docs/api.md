@@ -945,7 +945,7 @@ current definition, the app adds no version. `base_version` works as in
   `agent_daily_budget_usd` of that harness. `models.chat` is the built-in
   default. When the setting `allowed_models` of that harness does not allow it,
   `models.chat` is the first entry of the setting that names one model with no
-  pattern.
+  pattern. With no such entry, the built-in default stays, and a create with it fails.
 - `GET api/agents/{id}/defaults` returns
   `{"definition": <definition>}`: the **default
   definition** of one agent. It is the definition that "Reset to default"

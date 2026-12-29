@@ -45,8 +45,9 @@ HOST = "HAGENT_PLAYGROUND_HOST"
 HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 MACHINES = ("machine-1", "machine-2", "machine-3", "machine-4")
 PAGE_PORTS = 8
-# The containers that never end by themselves. Docker starts the machines again.
-PARTS = ("door", "ha", "hagentd", "incus", "model", "recorder", "web")
+# The containers that never end by themselves, with ``Playground.parts``. Docker starts
+# the machines again.
+PARTS = ("door", "ha", "hagentd", "incus", "recorder", "web")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -71,8 +72,7 @@ class Playground:
     scripted: bool = False
     # The keys of the model providers, by the names in ``KEYS``.
     keys: Mapping[str, str] = field(default_factory=dict, repr=False)
-    # The only models that an agent may use. The first one is the model of a new agent.
-    # Empty: each model.
+    # The only models that an agent may use. Empty: each model.
     models: tuple[str, ...] = ()
     agent_dir: Path = DEFAULT_AGENT_DIR
     # Home Assistant shows this value, so the other programs know that it is the one of
@@ -97,9 +97,16 @@ class Playground:
             return f"https://{self.host}:{port}"
         return f"http://127.0.0.1:{port}"
 
-    def variables(self) -> dict[str, str]:
-        """The variables of compose.yaml. In the scripted mode no real key goes to
-        a container."""
+    @property
+    def parts(self) -> tuple[str, ...]:
+        """The containers whose end is a fault. Without the last one, no model works."""
+        return (*PARTS, "model" if self.scripted else "way-out")
+
+    def variables(self, *, keys: bool = False) -> dict[str, str]:
+        """The variables of compose.yaml. Only the command that makes the containers
+        asks for the ``keys``. For each other one they are empty, also when the
+        environment has them. In the scripted mode no real key goes to a container."""
+        given = self.keys if keys and not self.scripted else {}
         return {
             AGENT_DIR: str(self.agent_dir),
             "PLAYGROUND_PROJECT": self.project,
@@ -114,7 +121,7 @@ class Playground:
             "PLAYGROUND_MODELS": "" if self.scripted else " ".join(self.models),
             "PLAYGROUND_PROOF": self.proof,
             "COMPOSE_PROFILES": "scripted" if self.scripted else "real",
-            **{k: "" if self.scripted else self.keys.get(k, "") for k in KEYS},
+            **{k: given.get(k, "") for k in KEYS},
         }
 
     @property
@@ -143,7 +150,8 @@ class Playground:
         ]
 
     def compose(self, *args: str, quiet: bool = False) -> None:
-        run(self.command(*args), self.variables(), quiet=quiet)
+        variables = self.variables(keys=args[0] == "up")
+        run(self.command(*args), variables, quiet=quiet)
 
     def output(self, *args: str) -> str:
         return subprocess.run(  # noqa: S603 - fixed commands
@@ -163,7 +171,7 @@ class Playground:
 
     def build(self) -> None:
         script = [str(ROOT / "scripts/package-app.sh"), str(ROOT / "build/playground")]
-        run(script, {}, quiet=True)
+        run(script, dict.fromkeys(KEYS, ""), quiet=True)
         self.compose("build", "--quiet")
         self.compose("pull", "--quiet", "--ignore-buildable", "--policy=missing", "ha")
 
@@ -178,9 +186,9 @@ class Playground:
             raise PlaygroundError(msg) from None
 
     def wait_for_fault(self, since: float) -> None:
-        """Wait until one of ``PARTS`` ends, or Docker itself, and raise."""
+        """Wait until one of ``parts`` ends, or Docker itself, and raise."""
         process = subprocess.Popen(  # noqa: S603 - fixed commands
-            self.command("events", "--json", f"--since={since:.3f}", *PARTS),
+            self.command("events", "--json", f"--since={since:.3f}", *self.parts),
             env={**os.environ, **self.variables()},
             stdout=subprocess.PIPE,
             text=True,
