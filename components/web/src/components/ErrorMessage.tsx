@@ -12,6 +12,17 @@ function fieldPath(issue: ValidationIssue): string {
     .join(".");
 }
 
+/** A value of a table by an own key only. An API key such as "constructor"
+ * must not find Object.prototype. */
+function own<T>(
+  table: Readonly<Record<string, T>> | undefined,
+  key: string,
+): T | undefined {
+  return table !== undefined && Object.hasOwn(table, key)
+    ? table[key]
+    : undefined;
+}
+
 /** The label of the field of an issue, with the part of the path that no
  * label covers, in the words of the form. For example "Chat model, extra_key". */
 function fieldName(
@@ -22,7 +33,7 @@ function fieldName(
   const parts = path.split(".");
   for (let n = parts.length; n > 0; n -= 1) {
     const prefix = parts.slice(0, n).join(".");
-    const label = labels?.[prefix] ?? DEFINITION_FIELDS[prefix]?.label;
+    const label = own(labels, prefix) ?? own(DEFINITION_FIELDS, prefix)?.label;
     if (label) {
       const rest = parts.slice(n).join(".");
       return rest ? `${label}, ${rest}` : label;

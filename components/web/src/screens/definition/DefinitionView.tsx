@@ -81,7 +81,9 @@ function Sections({
             <summary>{section.title}</summary>
             <dl className="definition-rows">
               {rows.map((path) => {
-                const entry = DEFINITION_FIELDS[path];
+                const entry = Object.hasOwn(DEFINITION_FIELDS, path)
+                  ? DEFINITION_FIELDS[path]
+                  : undefined;
                 const shown = rowText(path, d, agentName);
                 return (
                   <div key={path} data-path={path}>

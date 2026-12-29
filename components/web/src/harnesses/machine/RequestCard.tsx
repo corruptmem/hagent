@@ -15,9 +15,11 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { ApiError } from "../../api/client";
 import {
   machineChatApi,
   machineChatKeys,
+  type GrantProblem,
   type HaAccess,
   type HarnessRequest,
   type RequestGrant,
@@ -74,6 +76,21 @@ function servicesOf(ha: HaAccess): RequestServices {
   return Array.isArray(s)
     ? { any: false, allow: [...s] }
     : { any: s.any, allow: [...s.allow] };
+}
+
+/** Why the app cannot approve. A definition problem shows its issues with
+ * the same renderer as a refused save. */
+function Problem({ problem }: { problem: GrantProblem | null | undefined }) {
+  if (!problem) return null;
+  if (problem.code === "definition_invalid" && problem.details?.length)
+    return (
+      <ErrorMessage
+        error={
+          new ApiError(422, problem.code, problem.message, problem.details)
+        }
+      />
+    );
+  return <p role="alert">{problem.message}</p>;
 }
 
 function partsOf(ha: HaAccess): Part[] {
@@ -412,7 +429,7 @@ function OpenRequest({
         {choosing && preview.isFetching ? <Loading inline /> : null}
         {choosing ? <ErrorMessage error={preview.error} /> : null}
         {grant ? <GrantEffects grant={grant} /> : null}
-        {problem ? <p role="alert">{problem.message}</p> : null}
+        <Problem problem={problem} />
         <input
           type="text"
           aria-label="Note to the agent"

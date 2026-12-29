@@ -1588,8 +1588,10 @@ of `state` is `open`.
   now.
 - `grant` is null for a decided request, and when the app cannot approve
   the whole request now. `grant_problem` then gives `code` and `message`.
-  The app runs the checks of a definition edit for it. So it also shows a
-  problem of another field, for example a chat model that is not allowed.
+  For `definition_invalid` it also gives `details`, in the shape of the
+  `details` of that error. The app runs the checks of a definition edit
+  for it. So it also shows a problem of another field, for example a chat
+  model that is not allowed.
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
   `user_id` and `user_name` name the person (see "The person of a record").
@@ -1638,8 +1640,8 @@ a `request_decision` item into the inbox.
   targets of the domain.
 - `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
   "grant_problem": <problem or null>}` for the subset. `grant_problem` has
-  the code `definition_invalid`. Each other error is an error response, as
-  for an approval.
+  the code `definition_invalid` and its issue list in `details`. Each other
+  error is an error response, as for an approval.
 - `base_version` is the `base_version` of the grant that the operator saw.
 - `note` is at most 2000 characters. The agent gets it.
 

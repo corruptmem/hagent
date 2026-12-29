@@ -119,6 +119,38 @@ describe("ErrorMessage", () => {
     expect(alert.textContent).not.toContain("models.chat.extra_key");
   });
 
+  const unknownPaths: [string[], string][] = [
+    "constructor",
+    "__proto__",
+    "toString",
+  ].flatMap((name) => [
+    [[name], name],
+    [["models", "chat", name], `Chat model, ${name}`],
+    [[name, "nested"], `${name}.nested`],
+  ]);
+
+  it.each(unknownPaths)(
+    "looks up the label of %j by own properties only",
+    (loc, expected) => {
+      const issue: ValidationIssue = {
+        loc,
+        msg: "Extra inputs are not permitted",
+        type: "extra_forbidden",
+      };
+      render(
+        <ErrorMessage
+          error={invalid([issue])}
+          labels={{ "machine.limits.memory_mib": "Memory (MiB)" }}
+        />,
+      );
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(
+        `${expected}: Extra inputs are not permitted`,
+      );
+      expect(alert.textContent).not.toContain("function");
+    },
+  );
+
   it("shows the text of the API as plain text only", () => {
     const { container } = render(
       <ErrorMessage error={invalid([MODEL_HOSTILE])} />,

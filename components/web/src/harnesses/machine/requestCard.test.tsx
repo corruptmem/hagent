@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
   GrantPreview,
+  GrantProblem,
   HarnessRequest,
   RequestGrant,
 } from "../../api/machineChat";
@@ -75,22 +76,29 @@ const PREVIEW = {
 
 type Reply = { status: number; body: unknown };
 
+const BUDGET_ISSUE = {
+  loc: ["budget", "daily_usd"],
+  msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
+  type: "limit_above_setting",
+  ctx: { value: 5, limit: 2, kind: "machine" },
+};
+
 const BUDGET_REFUSAL: Reply = {
   status: 422,
   body: {
     error: {
       code: "definition_invalid",
       message: "the agent definition is not valid",
-      details: [
-        {
-          loc: ["budget", "daily_usd"],
-          msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
-          type: "limit_above_setting",
-          ctx: { value: 5, limit: 2, kind: "machine" },
-        },
-      ],
+      details: [BUDGET_ISSUE],
     },
   },
+};
+
+const BUDGET_PROBLEM: GrantProblem = {
+  code: "definition_invalid",
+  message:
+    "the agent definition is not valid: the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
+  details: [BUDGET_ISSUE],
 };
 
 function expectBudgetAlert(alert: HTMLElement) {
@@ -271,6 +279,28 @@ describe("a harness request in the chat (TASK-210.17)", () => {
       .map((c) => c.body as { dry_run?: boolean });
     expect(bodies.every((b) => b.dry_run)).toBe(true);
     expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
+  });
+
+  it("shows the budget issue of an approval card problem", async () => {
+    app(makeRequest({ grant: null, grant_problem: BUDGET_PROBLEM }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expectBudgetAlert(await view.findByRole("alert"));
+    expect(view.getByRole("button", { name: "Approve all" })).toBeDisabled();
+  });
+
+  it("shows the budget issue of a customised preview problem", async () => {
+    app(makeRequest(), {
+      status: 200,
+      body: { grant: null, grant_problem: BUDGET_PROBLEM },
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Customise" }));
+    expectBudgetAlert(await view.findByRole("alert"));
+    expect(
+      view.getByRole("button", { name: /^Approve \d of \d$/ }),
+    ).toBeDisabled();
   });
 
   it("does not approve what the app cannot map", async () => {

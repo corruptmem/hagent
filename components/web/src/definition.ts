@@ -4,7 +4,12 @@ import type { ValidationIssue } from "./api/types";
 export function getPath(value: unknown, path: string): unknown {
   let current: unknown = value;
   for (const part of path.split(".")) {
-    if (current === null || typeof current !== "object") return undefined;
+    if (
+      current === null ||
+      typeof current !== "object" ||
+      !Object.hasOwn(current, part)
+    )
+      return undefined;
     current = (current as Record<string, unknown>)[part];
   }
   return current;
