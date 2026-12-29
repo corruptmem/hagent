@@ -477,15 +477,25 @@ fn a_draft_grows_while_the_input_never_pauses() {
 
 #[test]
 fn an_inbox_read_times_out_one_time() {
-    let channel = fake(|_, _, mut stream| {
+    let timeout = Duration::from_secs(1);
+    let channel = fake(move |_, _, mut stream| {
         thread::spawn(move || {
-            let _ = stream.read(&mut [0; 1]);
+            // A client with the requested timeout closes before this answer.
+            stream.set_read_timeout(Some(4 * timeout)).unwrap();
+            if stream.read(&mut [0; 1]).is_err() {
+                let answer = reply(200, "application/json", "[]");
+                let _ = stream.write_all(answer.as_bytes());
+            }
         });
     });
-    let start = Instant::now();
-    let found = channel.run(&["inbox", "read", "--timeout", "1"], b"");
+    let seconds = timeout.as_secs().to_string();
+    let mut child = channel.start(&["inbox", "read", "--timeout", &seconds]);
+    drop(child.stdin.take());
+    assert_eq!(channel.next().line, "GET /inbox");
+    wait_for(|| child.try_wait().unwrap().is_some());
+    let found = done(child);
     assert!(found.err.starts_with("error: timeout: "), "{}", found.err);
-    assert!(start.elapsed() < Duration::from_millis(1900));
+    assert!(channel.is_quiet());
 }
 
 #[test]

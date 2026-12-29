@@ -310,9 +310,9 @@ def test_the_worst_patterns_are_fast() -> None:
 
     for pattern in ("a*a*b", r"\w*\w*" + "a" * 90 + "b", ".*[^b]*" + "a" * 90 + "b"):
         assert values.safe_pattern(pattern) == pattern
-        start = time.perf_counter()
+        start = time.thread_time()
         assert re.fullmatch(pattern, "a" * 255) is None
-        assert time.perf_counter() - start < 0.25
+        assert time.thread_time() - start < 0.25
 
 
 DEVICE: Json = {

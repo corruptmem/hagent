@@ -22,7 +22,7 @@ import pytest
 from aiohttp import web
 from hagent_app.agents import Agent
 from hagent_app.peers.service import PeerError, PeerService
-from test_machine_a2a import Port, _calls, _free_port, _peers
+from test_machine_a2a import Port, _calls, _peers
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -185,8 +185,10 @@ class _Router:
     get: Any
 
 
-async def test_a_port_that_does_not_answer_ends_with_machine_busy(env: Env) -> None:
-    sender, receiver, service = await _code_pair(env, port=_free_port())
+async def test_a_port_that_does_not_answer_ends_with_machine_busy(
+    env: Env, closed_port: int
+) -> None:
+    sender, receiver, service = await _code_pair(env, port=closed_port)
     assert env.machine.a2a is not None
     env.machine.a2a.port_seconds = 0.3
     sent = await service.send(sender, receiver.id, "Hello", None)
@@ -218,7 +220,7 @@ class Slow:
 
 @pytest.fixture
 async def slow_port() -> AsyncIterator[Slow]:
-    found = Slow(_free_port())
+    found = Slow(0)
     loop = asyncio.get_running_loop()
 
     async def handle(request: web.Request) -> web.StreamResponse:
@@ -239,8 +241,9 @@ async def slow_port() -> AsyncIterator[Slow]:
     app.router.add_route("*", "/{tail:.*}", handle)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", found.port).start()
     try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        found.port = int(runner.addresses[0][1])
         yield found
     finally:
         found.go.set()
@@ -322,8 +325,8 @@ def _count_starts(env: Env) -> list[str]:
     return started
 
 
-async def test_a_stopped_machine_starts_once(env: Env) -> None:
-    sender, receiver, service = await _code_pair(env, port=_free_port())
+async def test_a_stopped_machine_starts_once(env: Env, closed_port: int) -> None:
+    sender, receiver, service = await _code_pair(env, port=closed_port)
     assert env.machine.a2a is not None
     env.machine.a2a.port_seconds = 0.3
     started = _count_starts(env)
@@ -401,10 +404,12 @@ async def test_a_link_cut_in_deliver_reaches_no_port(
     assert (await env.db(_ITEMS, receiver.id))[0][0] == 0
 
 
-async def test_a_link_cut_before_the_start_starts_no_machine(env: Env) -> None:
+async def test_a_link_cut_before_the_start_starts_no_machine(
+    env: Env, closed_port: int
+) -> None:
     """deliver checks both lists before the start of the machine, so a
     refused message costs no start."""
-    sender, receiver, service = await _code_pair(env, port=_free_port())
+    sender, receiver, service = await _code_pair(env, port=closed_port)
     a2a = env.machine.a2a
     assert a2a is not None
     a2a.port_seconds = 0.3

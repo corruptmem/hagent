@@ -142,7 +142,6 @@ async def test_link_recovers_from_a_connection_with_no_answer(
     hass: HomeAssistant, fake_app: FakeApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """TASK-273: something accepts the connection and never answers."""
-    monkeypatch.setattr(link_module, "CONNECT_TIMEOUT", 0.2)
     port = fake_app.port
     await fake_app.stop()
     accepted: list[asyncio.StreamWriter] = []
@@ -152,14 +151,17 @@ async def test_link_recovers_from_a_connection_with_no_answer(
     ) -> None:
         accepted.append(writer)
 
-    silent = await asyncio.start_server(accept, "127.0.0.1", port)
-    entry = await setup_entry(hass, fake_app)
-    link = link_entity(hass, entry.entry_id)
-    await wait_for(hass, lambda: len(accepted) > 1)
-    assert state(hass, link) == STATE_OFF
-    silent.close()
-    for writer in accepted:
-        writer.close()
+    with monkeypatch.context() as patch:
+        patch.setattr(link_module, "CONNECT_TIMEOUT", 0.2)
+        async with await asyncio.start_server(accept, "127.0.0.1", port):
+            try:
+                entry = await setup_entry(hass, fake_app)
+                link = link_entity(hass, entry.entry_id)
+                await wait_for(hass, lambda: len(accepted) > 1)
+                assert state(hass, link) == STATE_OFF
+            finally:
+                for writer in accepted:
+                    writer.close()
     await fake_app.start()  # the same port
     await wait_for(hass, lambda: state(hass, link) == STATE_ON)
 

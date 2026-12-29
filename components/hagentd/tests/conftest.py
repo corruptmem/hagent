@@ -7,6 +7,7 @@ import dataclasses
 import functools
 import gc
 import os
+import socket
 import sqlite3
 import types
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -28,6 +29,15 @@ from helpers.fake_ha import FakeHA
 from helpers.images import TEST_IMAGE
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import _function_schema
+
+
+@pytest.fixture
+def closed_port() -> Iterator[int]:
+    """Hold a loopback port without listening so connections are refused."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        yield int(sock.getsockname()[1])
+
 
 # The imports of the suite make about a million objects that live to the end.
 # A search for garbage in them finds nothing, and the suite does many

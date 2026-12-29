@@ -15,7 +15,14 @@ from homeassistant.const import STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
-from .world import Json, World, item, problems, survives_garbage
+from .world import (
+    Json,
+    World,
+    ha_state_update_timing_warning,
+    item,
+    problems,
+    survives_garbage,
+)
 
 CLIMATE = item(
     "hall",
@@ -330,4 +337,9 @@ def test_a_platform_uses_nothing_deprecated(
     copy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(copy)
     assert copy is not module
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and not ha_state_update_timing_warning(record)
+    ] == []

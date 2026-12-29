@@ -17,12 +17,12 @@ app.
 Run the commands in `components/web/`. `mise run setup` installs the
 dependencies with `npm ci`.
 
-| Command          | Effect                                                               |
-| ---------------- | -------------------------------------------------------------------- |
-| `npm run dev`    | Starts the Vite development server. It forwards `/api` to the app.   |
-| `npm run build`  | Checks the types and writes the build to `dist/`.                    |
-| `npm run check`  | Runs eslint, prettier, tsc and vitest. `mise run check` runs it too. |
-| `npm run format` | Applies the prettier format.                                         |
+| Command          | Effect                                                                         |
+| ---------------- | ------------------------------------------------------------------------------ |
+| `npm run dev`    | Starts the Vite development server. It forwards `/api` to the app.             |
+| `npm run build`  | Checks the types and writes the build to `dist/`.                              |
+| `npm run check`  | Runs eslint, prettier, tsc and vitest. `mise run check` runs them in parallel. |
+| `npm run format` | Applies the prettier format.                                                   |
 
 ## Development with a local app
 

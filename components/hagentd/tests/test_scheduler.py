@@ -471,8 +471,9 @@ async def test_a_timer_at_a_time_too_soon_is_refused(
     home: FakeHA, tmp_path: Path
 ) -> None:
     async with scheduler_env(home, tmp_path) as env:
-        agent = await env.agent(**READ_HALL)
-        soon = (datetime.now(UTC) + timedelta(seconds=10)).isoformat()
+        agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
+        env.clock.fixed = datetime.now(UTC)
+        soon = (env.clock() + timedelta(seconds=10)).isoformat()
         result = await env.call(
             agent,
             "self.create",
@@ -494,10 +495,9 @@ async def test_two_crons_in_the_same_minute_both_run(
     due time and note, and scheduler_runs records it as deferred.
     """
     async with scheduler_env(home, tmp_path) as env:
-        # Real time plus an offset: APScheduler computes the next regular
-        # due times in real time. The crons are rare, so that no regular
-        # due time comes within the wait.
-        due = datetime.now(UTC).replace(second=0, microsecond=0)
+        # The rare crons have no regular due time during this wait.
+        env.clock.fixed = datetime.now(UTC)
+        due = env.clock.fixed.replace(second=0, microsecond=0)
         waits: list[float] = []
         release = asyncio.Event()
 
@@ -524,7 +524,7 @@ async def test_two_crons_in_the_same_minute_both_run(
         runs = await env.runs(agent)
         assert [r["status"] for r in runs] == ["submitted", "deferred"]
 
-        env.clock.offset += timedelta(seconds=61)
+        env.clock.fixed += timedelta(seconds=61)
         release.set()
         await eventually(lambda: _true(len(env.router.requests) == 2))
         second = env.router.requests[1]

@@ -31,7 +31,7 @@ from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import Machine, Machines, machine_name
 from hagent_app.machine.terminal_api import TerminalApi, TerminalLimits, TerminalParts
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -429,6 +429,9 @@ async def test_a_stop_of_the_app_ends_an_open_terminal() -> None:
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(terminals.routes())
         await http.start(cast("AppContext", None))
+        runner = http._runner
+        assert runner is not None
+        assert 0 < runner._shutdown_timeout <= 1
         ORIGIN["Origin"] = f"http://127.0.0.1:{http.port}"
         try:
             async with (
@@ -438,10 +441,8 @@ async def test_a_stop_of_the_app_ends_an_open_terminal() -> None:
                 ) as ws,
             ):
                 await _bytes(ws)
-                loop = asyncio.get_running_loop()
-                start = loop.time()
-                await http.stop()
-                assert loop.time() - start < 3
+                async with asyncio.timeout(WAIT_SECONDS):
+                    await http.stop()
                 await wait_until(lambda: HANGUP in fake.signals)
                 await wait_until(lambda: terminals.places() == 0)
         finally:

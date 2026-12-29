@@ -14,7 +14,7 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +28,7 @@ from hagent_app.machine.traffic_text import Raw, forms, plain_url_text
 from hagent_app.storage import connect, migrate
 from helpers.migrations import before
 from helpers.wait import wait_until
-from test_machine_a2a import _free_port, _pair, _peers
+from test_machine_a2a import _pair, _peers
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from test_machine_traffic import SECRET, Box
@@ -90,9 +90,10 @@ class Machine:
 
 @pytest.fixture
 async def machine() -> AsyncIterator[Machine]:
-    found = Machine(_free_port())
-    server = await asyncio.start_server(found.handle, "127.0.0.1", found.port)
+    found = Machine(0)
+    server = await asyncio.start_server(found.handle, "127.0.0.1", 0)
     try:
+        found.port = int(server.sockets[0].getsockname()[1])
         yield found
     finally:
         server.close()
@@ -845,7 +846,7 @@ async def test_only_the_start_of_an_endless_answer_is_stored(
 
 
 def _call(n: int, agent_id: str = "r") -> ApiCall:
-    at = (datetime.now(UTC) + timedelta(seconds=n)).isoformat()
+    at = datetime.fromtimestamp(n, UTC).isoformat()
     return ApiCall(f"c{n}", agent_id, "s", "data", at, "GET", "/", "")
 
 
