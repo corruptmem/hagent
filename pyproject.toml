@@ -2,13 +2,13 @@
 #
 # - components/hagentd/: the hagent app (agent runtime).
 # - components/integration/custom_components/hagent/: the HA integration. It
-#   runs inside HA Core's interpreter. Everything targets Python 3.14, the
+#   runs inside HA Core's interpreter. Both projects target Python 3.14, the
 #   version HA Core requires, so app and integration stay consistent.
 
 [tool.uv.workspace]
 members = ["components/hagentd"]
 # components/integration/ (HA Core pins) is a uv project with its own lock.
-exclude = ["components/integration"]
+exclude = ["components/integration", "components/default-template/agentd"]
 
 [dependency-groups]
 dev = [
@@ -31,7 +31,7 @@ dev = [
 [tool.ruff]
 line-length = 88
 target-version = "py314"
-extend-exclude = ["components/web"]
+extend-exclude = ["components/web", "components/default-template"]
 
 # A person runs this file with the Python of a laptop. Without this line, the
 # formatter writes syntax that only Python 3.14 reads.

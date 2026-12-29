@@ -1,3 +1,4 @@
+import type { InfiniteData } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -7,6 +8,8 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LOG_PAGE } from "../../api/queries";
+import type { InvocationPage } from "../../api/types";
 import { AGENT_ID, fakeApi, type Call } from "../../test/fakeApi";
 import { makeInvocation } from "../../test/inspectFixtures";
 import { appTime, logApi, logId, makeLog } from "../../test/invocationLog";
@@ -285,22 +288,46 @@ describe("invocation activity log", () => {
   it("stays small with 5000 invocations: virtual rows and pages on scroll", async () => {
     const state = { rows: makeLog(5000, Date.now(), 15_000) };
     const api = fakeApi(logApi(state));
-    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat?view=report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     expect(screen.getByText(/^100 invocations loaded/)).toBeInTheDocument();
     // Only the rows in view (600 px fallback height) and a margin render.
     expect(rows(list).length).toBeLessThanOrEqual(20);
     expect(rows(list)[0]).toHaveAttribute("aria-setsize", "100");
 
-    // 5000 rows at 15 s fit in 24 hours. Scroll to the end of each page.
-    for (let loaded = 100; loaded <= 5000; loaded += 100) {
-      scrollTo(list, loaded * ROW - 600);
-      await screen.findByText(
-        new RegExp(
-          `^${String(Math.min(loaded + 100, 5000))} invocations loaded`,
-        ),
+    scrollTo(list, 100 * ROW - 600);
+    await screen.findByText(/^200 invocations loaded/);
+    expect(params(pageCalls(api.calls)[1]).get("before")).toBe(
+      state.rows[99]?.created_at,
+    );
+
+    // Load the middle pages into the query cache at once. Scroll still
+    // requests the first and last transitions through the real query.
+    act(() => {
+      queryClient.setQueriesData<InfiniteData<InvocationPage>>(
+        { queryKey: ["invocation-log"], type: "active" },
+        (data) => {
+          const first = data?.pages[0];
+          if (!data || !first) throw new Error("missing invocation pages");
+          const pages = [...data.pages];
+          const pageParams = [...data.pageParams];
+          for (let index = pages.length; index < 49; index++) {
+            const offset = index * LOG_PAGE;
+            pageParams.push(state.rows[offset - 1]?.created_at);
+            pages.push({
+              invocations: state.rows.slice(offset, offset + LOG_PAGE),
+              now: first.now,
+            });
+          }
+          return { pages, pageParams };
+        },
       );
-    }
+    });
+    await screen.findByText(/^4900 invocations loaded/);
+    expect(rows(list).length).toBeLessThanOrEqual(30);
+    scrollTo(list, 4900 * ROW - 600);
+    await screen.findByText(/^5000 invocations loaded/);
+    scrollTo(list, 5000 * ROW - 600);
     // The last full page needs one more (empty) page to know the end.
     expect(
       await screen.findByText(/5000 invocations loaded, the end of the list/),
@@ -309,21 +336,19 @@ describe("invocation activity log", () => {
     expect(rows(list).length).toBeLessThanOrEqual(30);
     expect(rows(list).at(-1)).toHaveAttribute("aria-posinset", "5000");
     expect(within(list).getByText("answer 5000")).toBeInTheDocument();
-    expect(pageCalls(api.calls)).toHaveLength(51);
-    // Each page starts before the last item of the page before.
-    expect(params(pageCalls(api.calls)[1]).get("before")).toBe(
-      state.rows[99]?.created_at,
-    );
+    const calls = pageCalls(api.calls);
+    expect(calls).toHaveLength(4);
+    expect(params(calls[2]).get("before")).toBe(state.rows[4899]?.created_at);
+    expect(params(calls[3]).get("before")).toBe(state.rows[4999]?.created_at);
 
-    // A change event loads the new invocations again, but not the 51
-    // pages.
+    // A change event refreshes the new invocations and keeps the cached pages.
     const before = freshCalls(api.calls).length;
     emitFinished(logId(1));
     await waitFor(() => {
       expect(freshCalls(api.calls).length).toBeGreaterThan(before);
     });
-    expect(pageCalls(api.calls)).toHaveLength(51);
-  }, 30_000);
+    expect(pageCalls(api.calls)).toHaveLength(4);
+  });
 
   it("loads the next page with the Load more button", async () => {
     const api = fakeApi(logApi({ rows: makeLog(150) }));

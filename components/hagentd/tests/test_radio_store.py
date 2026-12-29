@@ -885,9 +885,12 @@ def test_close_does_not_wait_for_a_reader(writer: Writer) -> None:
     conn = read(writer)
     conn.execute("BEGIN")
     conn.execute("SELECT count(*) FROM raw").fetchone()
-    started = time.monotonic()
+    commands: list[str] = []
+    writer.conn.set_trace_callback(commands.append)
     writer.close(T0 + 5)
-    assert time.monotonic() - started < 2
+    assert [sql for sql in commands if "wal_checkpoint" in sql.lower()] == [
+        "PRAGMA wal_checkpoint(PASSIVE)"
+    ]
     conn.execute("COMMIT")
     stopped = conn.execute("SELECT stopped_at, last_write_at FROM sessions").fetchone()
     assert stopped == (T0 + 5, T0)

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import socket
 import threading
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -45,12 +44,6 @@ CARD = {
 }
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 @dataclass
 class Port:
     """The a2a port of the receiver machine."""
@@ -61,7 +54,7 @@ class Port:
 
 @pytest.fixture
 async def a2a_port() -> AsyncIterator[Port]:
-    found = Port(_free_port())
+    found = Port(0)
 
     async def handle(request: web.Request) -> web.StreamResponse:
         raw = await request.read()
@@ -96,9 +89,9 @@ async def a2a_port() -> AsyncIterator[Port]:
     app.router.add_route("*", "/{tail:.*}", handle)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", found.port)
-    await site.start()
     try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        found.port = int(runner.addresses[0][1])
         yield found
     finally:
         await runner.cleanup()
@@ -321,8 +314,10 @@ async def test_the_hourly_limit_of_the_pair(env: Env, a2a_port: Port) -> None:
     assert got == 200
 
 
-async def test_a_port_that_does_not_answer_gives_machine_busy(env: Env) -> None:
-    sender, receiver = await _pair(env, port=_free_port())
+async def test_a_port_that_does_not_answer_gives_machine_busy(
+    env: Env, closed_port: int
+) -> None:
+    sender, receiver = await _pair(env, port=closed_port)
     assert env.machine.a2a is not None
     env.machine.a2a.port_seconds = 0.3
     got, found = await env.call(
@@ -462,10 +457,10 @@ async def test_a_queued_peer_message_of_a_machine_starts(env: Env) -> None:
 # ------------------------------------------------- review fixes (TASK-210.6)
 
 
-async def test_a_read_never_starts_the_machine(env: Env) -> None:
+async def test_a_read_never_starts_the_machine(env: Env, closed_port: int) -> None:
     """The card, get and cancel answer machine_busy at once when the port is
     down. Only a send starts the machine, after the rate check."""
-    sender, receiver = await _pair(env, port=_free_port())
+    sender, receiver = await _pair(env, port=closed_port)
     await _peers(env, receiver, max_per_hour=1)
     a2a = env.machine.a2a
     assert a2a is not None

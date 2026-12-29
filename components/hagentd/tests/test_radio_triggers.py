@@ -289,7 +289,7 @@ async def test_a_stream_longer_than_the_window(
             loop = asyncio.get_running_loop()
             sent = 0
             # The gaps longer than the debounce: each can end a quiet period
-            # (a slow host under scripts/heavy).
+            # (a slow host under load).
             long_gaps = 0
             started = last = loop.time()
             for n in range(40):

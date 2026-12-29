@@ -1,8 +1,8 @@
 /**
- * The CPU time of this worker in ms. Use it and not the wall time for a limit
- * of the cost: the time that a busy host takes away does not count.
+ * The CPU time of the current thread in ms. This counts the synchronous work
+ * of the test without CPU time spent on Node's background threads.
  */
 export function cpuMs(): number {
-  const { user, system } = process.cpuUsage();
+  const { user, system } = process.threadCpuUsage();
   return (user + system) / 1000;
 }

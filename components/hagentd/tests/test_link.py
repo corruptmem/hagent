@@ -1587,34 +1587,29 @@ async def test_run_marks_send_at_most_one_snapshot_per_interval(
     loop = asyncio.get_running_loop()
     agent = await env.agent(name="Heating")
     ws = await env.connect()
-    [hello] = (await receive_type(ws, "hello"))["agents"]
-    read = loop.time()
-    assert hello["last_invocation"] is None
-    env.turns.gated = True
-    await command(ws, 1, "invoke", agent_id=agent.id, text="ok", wait=False)
-    # The start of the run sends at once.
-    first = (await receive_type(ws, "agent"))["agent"]
-    assert (first["status"], first["last_invocation"]) == ("running", None)
-    env.turns.gated = False
-    env.turns.release.set()
-    result = (await receive_type(ws, "result"))["result"]
-    # The end of the run sends at once: the new status and last result,
-    # and the cached durations.
-    snap = (await receive_type(ws, "agent"))["agent"]
-    assert loop.time() - read < interval
-    assert snap["status"] == "idle"
-    assert snap["last_result"]["invocation_id"] == result["invocation_id"]
-    assert snap["last_invocation"] is None
-    assert agent.id in env.link._deferred
-    # The end of the run can send one more snapshot at once (activity and
-    # result). The deferred snapshot at the end of the interval holds the
-    # fresh durations.
     with jump_clock(monkeypatch):
+        [hello] = (await receive_type(ws, "hello"))["agents"]
+        read, _ = env.link._durations[agent.id]
+        assert hello["last_invocation"] is None
+        env.turns.gated = True
+        await command(ws, 1, "invoke", agent_id=agent.id, text="ok", wait=False)
+        first = (await receive_type(ws, "agent"))["agent"]
+        assert (first["status"], first["last_invocation"]) == ("running", None)
+        env.turns.gated = False
+        env.turns.release.set()
+        result = (await receive_type(ws, "result"))["result"]
+        # The end of the run sends the new status with the cached durations.
+        snap = (await receive_type(ws, "agent"))["agent"]
+        assert snap["status"] == "idle"
+        assert snap["last_result"]["invocation_id"] == result["invocation_id"]
+        assert snap["last_invocation"] is None
+        assert env.link._deferred[agent.id].when() == read + interval
+        # There can be one more cached snapshot for activity and result.
         while (snap := (await receive_type(ws, "agent"))["agent"])[
             "last_invocation"
         ] is None:
-            assert loop.time() - read < interval
-        assert loop.time() - read >= interval * 0.9
+            assert loop.time() < read + interval
+        assert loop.time() >= read + interval
     assert snap["last_invocation"]["invocation_id"] == result["invocation_id"]
     assert agent.id not in env.link._deferred
 

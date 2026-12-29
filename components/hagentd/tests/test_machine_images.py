@@ -677,9 +677,10 @@ async def test_an_import_that_incus_ends_late_is_found_again(
 ) -> None:
     """The app stops to wait, and Incus goes on. The next create uses the
     image and does not download it again."""
-    monkeypatch.setattr(incus_module, "IMAGE_SECONDS", 1.0)
     _fake(api).late_import = True
-    status, body = await _create(api)
+    with monkeypatch.context() as patch:
+        patch.setattr(incus_module, "IMAGE_SECONDS", 1.0)
+        status, body = await _create(api)
     assert (status, body["error"]["code"]) == (502, "import_failed")
     assert [r["state"] for r in await _rows(api, "machine_images")] == ["importing"]
     _fake(api).late_import = False
@@ -694,10 +695,11 @@ async def test_a_late_import_during_the_next_download_stays_our_image(
 ) -> None:
     """Incus ends the first import while the second create downloads. The app
     imported the image, so the clean-up can still remove it."""
-    monkeypatch.setattr(incus_module, "IMAGE_SECONDS", 1.0)
     fake = _fake(api)
     fake.late_import = True
-    assert (await _create(api))[0] == 502
+    with monkeypatch.context() as patch:
+        patch.setattr(incus_module, "IMAGE_SECONDS", 1.0)
+        assert (await _create(api))[0] == 502
     (image,) = [r["fingerprint"] for r in await _rows(api, "machine_images")]
     fake.late_import = False
     late = fake.images.pop(image)

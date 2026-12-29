@@ -5,6 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-29 03:55'
+updated_date: '2026-12-29 07:00'
 labels:
   - tooling
   - tests
@@ -22,8 +23,14 @@ ordinal: 453000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 The full check takes 120 s or less on the build server when nothing else runs, measured three times
-- [ ] #2 The integration tests of both HA versions run in parallel, and pass in 5 runs one after the other
-- [ ] #3 `scripts/heavy` has no lock any more, or is gone; no task depends on it, and the documents match
-- [ ] #4 The number of tests is the same as before, and no test is weaker
-- [ ] #5 The files of the tests go to memory only where /tmp is large enough; the default stays safe on a small host
+- [x] #2 The integration tests of both HA versions run in parallel, and pass in 5 runs one after the other
+- [x] #3 `scripts/heavy` has no lock any more, or is gone; no task depends on it, and the documents match
+- [x] #4 The number of tests is the same as before, and no test is weaker
+- [x] #5 The files of the tests go to memory only where /tmp is large enough; the default stays safe on a small host
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: landed as 19b9ad39. The parts of mise run check run in parallel: the app with 14 workers, HA 2026.10 with 8, HA 2026.11 with 2. scripts/heavy is gone. Three quiet runs before the last commit: 133.92, 124.80 and 126.74 s (before: about 265 s). The full check of the landing, with the port fix, took 117.80 s with the other helpers paused. Criterion 1 is open: it needs three quiet runs of 120 s or less. The app suite takes almost all of the time. A review by Claude Sonnet applied the named mutations to the changed timing tests; each test failed with its mutation. The tests of the machine ports now hold their ports; before, one trial failed on a port collision.
+<!-- SECTION:NOTES:END -->

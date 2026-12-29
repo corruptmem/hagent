@@ -10,7 +10,7 @@ import asyncio
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,14 +25,24 @@ from hagent_app.rooms import news, store
 from hagent_app.rooms import service as service_module
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_a2a import _peers
-from test_machine_chat import Clock, Env
+from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from test_rooms import Rooms, _codes, _linked, _restart, _until
 from test_rooms import rooms as rooms  # noqa: PLC0414 - the fixture
 
 NEWS = "SELECT * FROM machine_inbox WHERE kind = 'room_news'"
+
+
+@dataclass
+class Clock:
+    """The room clock advances only when a test moves it."""
+
+    at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __call__(self) -> datetime:
+        return self.at
 
 
 @dataclass
@@ -48,7 +58,7 @@ class Talk:
 
     async def later(self, seconds: float = 5) -> float | None:
         """Move the clock, and hand over what is due then."""
-        self.clock.shift += timedelta(seconds=seconds)
+        self.clock.at += timedelta(seconds=seconds)
         return await self.env.rooms.service._hand_over_due()
 
     async def hear(self, *agents: Agent, on: bool = True) -> None:
@@ -176,14 +186,37 @@ async def test_a_refused_mention_is_news(talk: Talk) -> None:
 
 
 async def test_the_task_of_the_service_wakes_an_open_read(
-    rooms: Rooms, monkeypatch: pytest.MonkeyPatch
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(news, "SETTLE", timedelta(seconds=0.3))
-    (b,) = await _linked(rooms.env, "Ben")
-    room = await rooms.room(b)
-    await rooms.agent(b, "PUT", "/hearing", {"hears": True})
-    await rooms.say(room)
-    (item,) = await rooms.env.read(b.id, wait=20)
+    (b,) = await _linked(talk.env, "Ben")
+    room = await talk.rooms.room(b)
+    await talk.hear(b)
+    service = talk.env.rooms.service
+    hand_over = service._hand_over_due
+    due = asyncio.Event()
+
+    async def observed() -> float | None:
+        wait = await hand_over()
+        if wait is not None and wait > 0:
+            due.set()
+        return wait
+
+    monkeypatch.setattr(service, "_hand_over_due", observed)
+    inbox = talk.env.machine.inbox
+    assert inbox is not None
+    poll = asyncio.create_task(talk.env.read(b.id, wait=60))
+    try:
+        await wait_until(lambda: (b.id, "default") in inbox._polls)
+        await talk.rooms.say(room)
+        async with asyncio.timeout(WAIT_SECONDS):
+            await due.wait()
+            # Leave the scheduled wake-up to the service task.
+            talk.clock.at += news.SETTLE
+            (item,) = await poll
+    finally:
+        poll.cancel()
+        await asyncio.gather(poll, return_exceptions=True)
     assert item["kind"] == "room_news"
 
 
@@ -523,7 +556,7 @@ async def test_a_crash_before_the_hand_over_loses_nothing(talk: Talk) -> None:
     await talk.rooms.say(room)
     await talk.env.rooms.stop()
     assert await talk.env.db(NEWS) == []
-    talk.clock.shift += timedelta(seconds=5)
+    talk.clock.at += timedelta(seconds=5)
     await talk.env.rooms.start(talk.env.ctx)
     # The task of the service does it: nothing pokes it.
 
@@ -665,6 +698,7 @@ async def test_a_failed_start_runs_again_for_a_new_message(broken: Broken) -> No
     await broken.talk.rooms.say(broken.room)
     assert await broken.later(5) == 1
     broken.broken = False
+    broken.talk.clock.at += timedelta(seconds=1)
     await broken.talk.rooms.say(broken.room)
     assert await broken.later(5) == 1
     assert broken.status == "Running"
@@ -1093,7 +1127,7 @@ async def test_a_slow_talk_does_not_make_a_room_quiet(talk: Talk) -> None:
     a, b = await _linked(talk.env, "Ada", "Ben")
     room = await talk.rooms.room(a, b)
     await _fill(talk, room, a, 15)
-    talk.clock.shift += timedelta(minutes=61)
+    talk.clock.at += timedelta(minutes=61)
     await _fill(talk, room, a, 29)
     assert (await talk.rooms.person("GET", f"/{room}"))["quiet"] is False
     assert _codes(await talk.rooms.post(a, room, b)) == {b.id: None}

@@ -34,7 +34,7 @@ from hagent_app.machine.hooks import ROUTES as HOOK_ROUTES
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
-from test_machine_ports import _free_port, _hook, _opt_in
+from test_machine_ports import _hook, _opt_in
 from test_machine_terminal import _bytes
 from test_machine_terminal import (
     env as terminal_env,  # noqa: F401 - the fixture
@@ -75,15 +75,18 @@ class Program:
 
 @pytest.fixture
 async def program() -> AsyncIterator[Program]:
-    found = Program(_free_port())
+    found = Program(0)
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", found.handle)
     runner = web.AppRunner(app, shutdown_timeout=0.1)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", found.port).start()
-    yield found
-    found.end.set()
-    await runner.cleanup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        found.port = int(runner.addresses[0][1])
+        yield found
+    finally:
+        found.end.set()
+        await runner.cleanup()
 
 
 def _login_ctx(env: Env) -> Any:
