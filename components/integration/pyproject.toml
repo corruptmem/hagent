@@ -25,6 +25,7 @@ dependencies = []
 [dependency-groups]
 dev = [
     "pytest-homeassistant-custom-component==0.13.375",
+    "pytest-xdist>=3.8",
     # Requirements of the components that the integration uses (HA Core
     # 2026.10.4 manifests). HA Core installs them at run time; the tests need them.
     "gazetteer-matcher==1.1.0",
@@ -48,6 +49,7 @@ ha2611 = [
     "mypy>=1.18",
     "pytest>=8.4",
     "pytest-asyncio>=1.2",
+    "pytest-xdist>=3.8",
 ]
 
 [tool.uv]

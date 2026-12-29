@@ -14,8 +14,8 @@ a slow test (TASK-236).
   (`uvx ty@1.3.0 check --error-on-warning`). `[tool.ty]` in
   `pyproject.toml` sets its scope: `components/hagentd/src`.
 
-Both checkers run through `scripts/heavy` with the lock class `typecheck`.
-The lock class lets one type check run at a time on the host.
+On kraken, start heavy checks with the development workflow's `mem-watch`
+command. It monitors available memory while the checks run.
 
 ## Measurements
 
@@ -28,7 +28,7 @@ Measured on 2026-12-09, on the same host. ty is version 1.3.0.
 | ty, no cache | `components/hagentd/src`, `client/src` | 1.0 s to 2.9 s | 0.37 GB |
 
 The measured files included `client/src`, which TASK-261.5 removed.
-The cold mypy run used the `typecheck` lock at the lowest CPU priority.
+The cold mypy run used the former `typecheck` lock at the lowest CPU priority.
 An earlier measurement on a new worktree gave 35 s and 1.08 GB. A new
 worktree has no mypy cache, so its first commit pays the cold time.
 
@@ -94,13 +94,9 @@ runs alternated: branch, base, branch, base. "Base" is commit `f7d3a329`.
 | Base | 340 s, 336 s | 1,385 s, 1,344 s | 3.2 GB |
 | One lock, less work | 271 s, 229 s | 1,189 s, 1,183 s | 2.0 GB, 2.7 GB |
 
-The target is 120 s. The check does not meet it.
-
-`mise run check` takes one lock of `scripts/heavy` for all its tests, and
-then runs its parts at the same time (task `check-parts`). Before, each test
-suite took the lock for itself. The app tests, the two integration suites and
-the tests of the machine agent then ran one after the other, and the small
-suites used one CPU each. The type checks still take their own lock.
+Both rows exceeded the 120 s target. In the branch run, the check held one
+lock for all test suites and ran the suites in parallel. Each Python suite
+used one process except for the app. The type checks used a separate lock.
 
 TASK-264.2 removed the machine agent and its tests after these measurements.
 
@@ -166,6 +162,22 @@ the close limit of a client. Each such test holds one of the 4 workers. A list
 of the tests with the largest difference between wall time and CPU time finds
 them.
 
+### Current check (TASK-280)
+
+`mise run check` runs its parts in parallel. Pytest-xdist starts separate
+processes called workers. The app uses 10 workers. The HA 2026.10 and
+2026.11 integration suites run at the same time with 8 and 2 workers,
+respectively. Vitest uses 3 workers by default. The CLI channel tests use
+one process.
+
+Set `HAGENT_TEST_WORKERS` to change the app worker count. On a small host,
+use `mise run -j 1 check` to run the check tasks in sequence and set
+`HAGENT_TEST_WORKERS=4` to reduce the number of app workers.
+
+Mise puts pytest temporary files in `/var/tmp` by default. On kraken,
+`/tmp` is a 32 GB memory-backed file system shared by all users. Set
+`PYTEST_DEBUG_TEMPROOT=/tmp` when it has enough free space for the tests.
+
 ## Why the app loads the provider packages at its start
 
 The import of the app takes 3.3 s of CPU time, and `anthropic` takes 1.1 s of
@@ -187,7 +199,7 @@ The app keeps the import at its start, for these reasons:
 ## How to find a slow test
 
 1. Run the suite with a report:
-   `scripts/heavy uv run pytest -n 4 --dist worksteal --durations=40 --junitxml=<file>`.
+   `mise run test -- --durations=40 --junitxml=<file>`.
    `--durations` lists the slowest steps. The report has the time of each
    test, so you can also add the times for each file.
 2. Run the slow test alone with `--durations=0`. The output splits the time

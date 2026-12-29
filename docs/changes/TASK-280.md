@@ -1,0 +1,1 @@
+- Run the Home Assistant integration and app tests with more workers to shorten the full check.
