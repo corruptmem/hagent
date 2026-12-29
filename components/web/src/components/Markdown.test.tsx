@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
   MAX_DEPTH,
@@ -158,15 +159,6 @@ describe("cutText and cutMarkdown", () => {
 });
 
 describe("Markdown hardening", () => {
-  /** Render `text` and return the CPU time in ms. */
-  function timed(text: string): number {
-    const start = cpuMs();
-    const { unmount } = render(<Markdown text={text} />);
-    const ms = cpuMs() - start;
-    unmount();
-    return ms;
-  }
-
   it.each([
     ["heading with trailing spaces", "# a" + " \t".repeat(2000) + "x"],
     ["heading spaces only", "#" + " \t".repeat(20_000)],
@@ -195,9 +187,12 @@ describe("Markdown hardening", () => {
       ),
     ],
   ])("renders %s quickly", (_, text) => {
-    // Each text costs under 0.7 s. The bound is loose, because the speed of
-    // the CPU differs, so it catches only a large slowdown.
-    expect(timed(text)).toBeLessThan(5000);
+    // Measure the parser and React render. The DOM tests cover mounting.
+    const start = cpuMs();
+    const markup = renderToStaticMarkup(<Markdown text={text} />);
+    const elapsed = cpuMs() - start;
+    expect(markup).toMatch(/^<div class="markdown">/);
+    expect(elapsed).toBeLessThan(5000);
   });
 
   it("shows a text over 64 KiB as plain text", () => {

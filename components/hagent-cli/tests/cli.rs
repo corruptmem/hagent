@@ -482,10 +482,13 @@ fn an_inbox_read_times_out_one_time() {
             let _ = stream.read(&mut [0; 1]);
         });
     });
-    let start = Instant::now();
-    let found = channel.run(&["inbox", "read", "--timeout", "1"], b"");
+    let mut child = channel.start(&["inbox", "read", "--timeout", "1"]);
+    drop(child.stdin.take());
+    assert_eq!(channel.next().line, "GET /inbox");
+    wait_for(|| child.try_wait().unwrap().is_some());
+    let found = done(child);
     assert!(found.err.starts_with("error: timeout: "), "{}", found.err);
-    assert!(start.elapsed() < Duration::from_millis(1900));
+    assert!(channel.is_quiet());
 }
 
 #[test]

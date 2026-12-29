@@ -14,7 +14,7 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -845,7 +845,7 @@ async def test_only_the_start_of_an_endless_answer_is_stored(
 
 
 def _call(n: int, agent_id: str = "r") -> ApiCall:
-    at = (datetime.now(UTC) + timedelta(seconds=n)).isoformat()
+    at = datetime.fromtimestamp(n, UTC).isoformat()
     return ApiCall(f"c{n}", agent_id, "s", "data", at, "GET", "/", "")
 
 
