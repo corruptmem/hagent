@@ -1,0 +1,17 @@
+[Unit]
+Description=The agent of this machine
+
+[Service]
+Type=exec
+WorkingDirectory=/srv/agent
+EnvironmentFile=-/srv/agent/settings.env
+ExecStart=/srv/agent/.venv/bin/python -m agentd
+Restart=always
+RestartSec=2
+# The agent gives its open inbox items back before it stops.
+TimeoutStopSec=20
+StateDirectory=agentd
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target
