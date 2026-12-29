@@ -25,6 +25,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.machine.grants import HAView, RequestError
 from hagent_app.machine.request_kinds import KINDS, parse_request
 from hagent_app.machine.undo import Plan, Version
+from hagent_app.pins.notify import PinNotice, notice_text
 from helpers.agents import definition
 from test_machine_request_undo import _open_pins, _undo
 from test_machine_requests import KITCHEN, REASON, Env, env
@@ -458,10 +459,11 @@ async def test_a_null_subset_approves_nothing(
 async def test_the_title_of_the_card_is_app_text(
     env: Env, kind: str, field: dict[str, Any]
 ) -> None:
-    """Review M3: the card, the pin and the notice have the same title. It
-    names the permission and holds no text of the agent."""
+    """Review M3: the card and the pin have the same title. It names the
+    permission, as the notice does, and holds no text of the agent."""
     agent = await env.agent(KITCHEN)
     await _ask(env, agent, kind, **field)
+    value = field.get("ha") or field.get("egress") or True
     _, listed = await env.manage(agent, "GET", "/requests")
     title = listed["requests"][0]["title"]
     assert " access request: " in title
@@ -469,8 +471,63 @@ async def test_the_title_of_the_card_is_app_text(
     (pin,) = await env.db("SELECT title FROM code_pins")
     (notice,) = env.notifier.notices
     assert pin["title"] == title
-    assert title in str(notice)
+    assert notice.title == KINDS[kind].notice_title(KINDS[kind].parse(value))
+    assert notice.title.split(":")[0] == title.split(":")[0]
     assert REASON not in str(notice)
+
+
+def test_no_notice_cuts_its_title() -> None:
+    """Second review: the largest request of each kind. The phone notice cuts
+    a title after 120 characters."""
+    names = [f"light.l{n}" for n in range(100)]
+    domains = [f"d{n}" for n in range(10)]
+    ha = {
+        "read": {"entities": names, "domains": domains},
+        "control": {
+            "entities": [f"switch.s{n}" for n in range(100)],
+            "domains": [f"e{n}" for n in range(10)],
+        },
+        "services": {"any": True, "allow": [f"switch.x{n}" for n in range(50)]},
+    }
+    hosts = [f"*.h{n}.example.com:65535" for n in range(20)]
+    titles = []
+    for name, value in (("ha_scope", ha), ("egress", hosts), ("radio", True)):
+        kind = KINDS[name]
+        title = kind.notice_title(kind.parse(value))
+        assert notice_text(PinNotice("a", "Box", "p", title))[1] == title
+        titles.append(title)
+    assert titles == [
+        "HA access request: 271 parts (read, control, call any service)",
+        "Network access request: 20 hosts, 20 with a wildcard",
+        RADIO_TITLE,
+    ]
+
+
+@pytest.mark.parametrize("kind", ["ha_scope", "egress"])
+async def test_a_repeat_after_a_manual_edit_asks_for_the_rest(
+    env: Env, kind: str
+) -> None:
+    """The operator gives a part by hand. The open card keeps its content, so
+    the repeat makes a new request for the rest."""
+    agent = await env.agent({"read": {"entities": ["light.kitchen"]}})
+    field: dict[str, Any] = {"egress": [A, B]}
+    if kind == "ha_scope":
+        field = {"ha": {"read": {"entities": ["light.hall", "lock.front"]}}}
+    first = await _ask(env, agent, kind, **field)
+    data = json.loads((await env.current(agent)).definition.to_json())
+    data["machine"]["egress"] = [A]
+    data["tools"]["ha"]["read"]["entities"].append("light.hall")
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    rest = await _ask(env, agent, kind, **field)
+    assert rest["id"] != first["id"]
+    if kind == "egress":
+        assert rest["egress"] == [B]
+    else:
+        assert rest["ha"]["read"]["entities"] == ["lock.front"]
+    assert await _post(env, agent, kind, **field) == (200, rest)
+    _, listed = await env.call(agent, "GET", "/requests")
+    assert {r["id"] for r in listed["requests"]} == {first["id"], rest["id"]}
+    assert first in listed["requests"]
 
 
 async def test_the_card_names_the_host_that_is_still_new(env: Env) -> None:

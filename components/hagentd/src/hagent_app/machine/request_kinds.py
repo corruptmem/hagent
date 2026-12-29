@@ -68,8 +68,14 @@ class RequestKind[A](ABC):
 
     @abstractmethod
     def title(self, access: A) -> str:
-        """The app text of the pin and the notice. It holds no text of the
+        """The app text of the card and the pin. It holds no text of the
         agent."""
+
+    def notice_title(self, access: A) -> str:
+        """``title`` for the phone notice, which cuts a title after 120
+        characters (``pins/notify.py``). A kind with a longer title gives a
+        short one here."""
+        return self.title(access)
 
     @abstractmethod
     def subset(self, value: Any, asked: A) -> A:
@@ -145,6 +151,9 @@ class HAScope(RequestKind[Access]):
 
     def title(self, access: Access) -> str:
         return grants.title(access)
+
+    def notice_title(self, access: Access) -> str:
+        return grants.notice_title(access)
 
     def subset(self, value: Any, asked: Access) -> Access:
         return grants.parse_subset(value, asked)

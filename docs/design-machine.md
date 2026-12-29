@@ -2392,8 +2392,12 @@ Rules of `POST /requests`:
   to one inbox. Read `inbox` of the answer. To change the inbox, withdraw the
   request and ask again.
 - One transaction reads the definition, looks for the open request, checks the
-  limits and saves the new request. So a repeat during an approval gives the
+  limits and saves the new request. So a repeat during a full approval gives the
   open request or `conflict`, never a second card.
+- The app compares the parts that are left after it removes the held parts. The
+  operator can give a part of an open request in the definition. The same body
+  then asks only for the rest: it makes a new request with a new card, and it
+  counts against the limits. The first card stays as it is.
 - `rate_limited`: more than 10 open requests, or more than 30 new
   requests in 24 hours, for one agent. The requests of each kind count
   together. These limits only stop a runaway.
@@ -2408,9 +2412,11 @@ The chat and the decision:
   against the 20 pins of the agent. The agent cannot unpin it
   (`conflict`).
 - The app sends one notice for each new request. Its text is app text
-  only: the agent name and the title above. The reason is not in it.
-- The title of the card, the pin and the notice is the same app text. It names
-  the permission. The reason stands below it on the card and in the pins, in
+  only: the agent name and a title. The reason is not in it. A notice cuts a
+  title after 120 characters. So an HA request has a short title there, with the
+  count first, for example "HA access request: 3 parts (read, control)".
+- The title of the card and the pin is the same app text. It names the
+  permission. The reason stands below it on the card and in the pins, in
   quotes, with the label "Reason from the agent".
 - The operator approves or denies the request in the chat (section
   18.1). Only the management API decides a request. The channel has no
@@ -2449,7 +2455,8 @@ The chat and the decision:
   card shows the grant, not the request text: what the agent will read,
   what it will control, the services and `any` (section 18.1, `changes`).
   The operator can change the definition while the card is open. So the card
-  marks each requested part that the agent has already.
+  marks each requested part that the agent has already. The mark names the
+  access that it has: read, control, call, or an entry of the allowlist.
 - **Partial approval** (decision D8). The default is the whole request:
   the operator approves all of it or denies all of it. The operator can
   also expand the card and approve a subset: a part of the entities,
@@ -4699,7 +4706,7 @@ of another harness.
 | `POST api/agents/{id}/machine/requests/{request_id}/deny` | `{"note": "<optional>"}` | `200` with `<request>`. 409 `conflict`. |
 
 The UI form of a request adds `title`: the app text that names the permission,
-as in the pin and the notice. It adds `entities`: for each requested entity, the
+as in the pin. It adds `entities`: for each requested entity, the
 entity ID, the friendly name and `known` (HA knows it). It also adds
 `grant`: `{"base_version", "read_add", "control_add", "services_add",
 "services_any", "changes"}`, the changes that an approval of the whole

@@ -196,8 +196,24 @@ function isHeld(
   return !add[part.field].includes(part.name);
 }
 
-function HeldMark() {
-  return <span className="agent-card-held"> (the agent has this already)</span>;
+/** The mark of a held part. It names the access that the agent has: a control
+ * part can go to "Read only", and the agent then has only the read access. */
+function HeldMark({
+  part,
+  choice = defaultChoice(part),
+}: {
+  part: Part;
+  choice?: Choice;
+}) {
+  const has =
+    part.group === "host"
+      ? "the allowlist has this already"
+      : part.group === "radio" || part.group === "read" || choice === "read"
+        ? "the agent can read this already"
+        : part.group === "control"
+          ? "the agent can control this already"
+          : "the agent can call this already";
+  return <span className="agent-card-held"> ({has})</span>;
 }
 
 /** A host as the card shows it. A wildcard says what it opens. */
@@ -377,7 +393,7 @@ function PartList({
       {partsOf(access).map((p) => (
         <li key={p.key}>
           {VERB[p.group]} {partName(p, request)}
-          {isHeld(p, grant) ? <HeldMark /> : null}
+          {isHeld(p, grant) ? <HeldMark part={p} /> : null}
         </li>
       ))}
     </ul>
@@ -470,11 +486,13 @@ function OpenRequest({
     (p) => (choices[p.key] ?? defaultChoice(p)) !== "none",
   ).length;
   // The grant of a selection does not name a part that is not selected.
-  const isPartHeld = (p: Part) => {
+  const heldMark = (p: Part) => {
     const choice = choices[p.key] ?? defaultChoice(p);
-    return choice === "none"
-      ? isHeld(p, request.grant)
-      : isHeld(p, grant, choice);
+    if (choice === "none")
+      return isHeld(p, request.grant) ? <HeldMark part={p} /> : null;
+    return isHeld(p, grant, choice) ? (
+      <HeldMark part={p} choice={choice} />
+    ) : null;
   };
   return (
     <>
@@ -486,7 +504,7 @@ function OpenRequest({
                 <label>
                   <span>
                     {VERB[p.group]} {partName(p, request)}
-                    {isPartHeld(p) ? <HeldMark /> : null}
+                    {heldMark(p)}
                   </span>
                   <select
                     value={choices[p.key] ?? defaultChoice(p)}

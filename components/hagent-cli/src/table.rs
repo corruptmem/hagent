@@ -963,8 +963,10 @@ final with the text so far, with no pin and no notice, and give exit 0.",
         errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
         example: "hagent-cli request create --reason 'To plan the watering' --read weather.home --control switch.pump --service switch.turn_on",
         notes: "A control target needs a service: name it, or use --any-service. The decision \
-comes later as an inbox item of the kind request_decision. Do not wait for it.",
-        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
+comes later as an inbox item of the kind request_decision. Do not wait for it. \
+The same request again gives the open one. But if the operator gave you a part of it in the settings \
+meanwhile, it asks only for the rest, as a new request.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request. After a manual change of your access, it can be a new request for the rest.",
         ..DEFAULT
     },
     Command {
@@ -983,8 +985,9 @@ comes later as an inbox item of the kind request_decision. Do not wait for it.",
         notes: "Name each host that you need. The operator sees a warning for a wildcard. The decision \
 comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that \
 the allowlist covers each host already. It does not say that the host answers, and the ports of hagent on \
-a local address stay closed.",
-        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
+a local address stay closed. The same request again gives the open one. But if the operator \
+gave you a part of it in the settings meanwhile, it asks only for the rest, as a new request.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request. After a manual change of your access, it can be a new request for the rest.",
         ..DEFAULT
     },
     Command {

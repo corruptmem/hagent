@@ -688,7 +688,7 @@ Route: `POST /requests`
 
 Errors: `bad_request`, `conflict`, `request_not_allowed`, `rate_limited`.
 
-A control target needs a service: name it, or use --any-service. The decision comes later as an inbox item of the kind request_decision. Do not wait for it.
+A control target needs a service: name it, or use --any-service. The decision comes later as an inbox item of the kind request_decision. Do not wait for it. The same request again gives the open one. But if the operator gave you a part of it in the settings meanwhile, it asks only for the rest, as a new request.
 
 ```sh
 hagent-cli request create --reason 'To plan the watering' --read weather.home --control switch.pump --service switch.turn_on
@@ -713,7 +713,7 @@ Body fields with another name: `host` sets `egress`.
 
 Errors: `bad_request`, `conflict`, `request_not_allowed`, `rate_limited`.
 
-Name each host that you need. The operator sees a warning for a wildcard. The decision comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that the allowlist covers each host already. It does not say that the host answers, and the ports of hagent on a local address stay closed.
+Name each host that you need. The operator sees a warning for a wildcard. The decision comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that the allowlist covers each host already. It does not say that the host answers, and the ports of hagent on a local address stay closed. The same request again gives the open one. But if the operator gave you a part of it in the settings meanwhile, it asks only for the rest, as a new request.
 
 ```sh
 hagent-cli request create-egress --reason 'To read the tide tables' --host api.example.com:443

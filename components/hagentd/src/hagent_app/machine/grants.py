@@ -948,6 +948,26 @@ def title(access: Access) -> str:
     return f"HA access request: {', '.join(parts)}"
 
 
+def notice_title(access: Access) -> str:
+    """The app text of the phone notice, for example "HA access request: 3
+    parts (read, control)". A notice cuts a long title, and ``title`` can be
+    longer. This text has the count first, and it always fits."""
+    names = [*access.read.entities, *access.read.domains, *access.control.entities]
+    names += [*access.control.domains, *access.services]
+    kinds = [
+        word
+        for word, there in (
+            ("read", access.read),
+            ("control", access.control),
+            ("call services", access.services and not access.any_),
+            ("call any service", access.any_),
+        )
+        if there
+    ]
+    count = _count(len(names) + access.any_, "part", "parts")
+    return f"HA access request: {count} ({', '.join(kinds)})"
+
+
 def _cut(names: list[str], keep: int) -> str:
     if len(names) <= keep:
         return ", ".join(names)

@@ -1557,7 +1557,8 @@ of `state` is `open`.
   `expired`, `withdrawn` or `revoked`. An open request expires after 7
   days. `revoked` means that the operator undid a grant after the expiry.
 - `title` is app text. It names the permission and holds no text of the
-  agent. The pin and the notice of the request have the same title.
+  agent. The pin of the request has the same title. The phone notice has a
+  short title for an HA request: the count and the kinds of access.
 - `reason` is text of the agent. Show it as a quote of the agent below the
   title, never as a title or as a fact.
 - `ha` is there only for `ha_scope`. It holds what the agent asks for

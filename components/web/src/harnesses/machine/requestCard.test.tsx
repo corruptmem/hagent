@@ -706,7 +706,7 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
 
   it("marks the host that the agent has already", async () => {
     const [api = "", wild = ""] = HOSTS;
-    const held = " (the agent has this already)";
+    const held = " (the allowlist has this already)";
     const lines = [
       `Connect to ${api}`,
       `Connect to any name below example.com, port 443 (${wild})`,
@@ -744,10 +744,32 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
     expect(items(view, "Requested access")).toEqual([
-      "Control Hall (light.hall) (the agent has this already)",
+      "Control Hall (light.hall) (the agent can control this already)",
       "Control light.porch (not in Home Assistant)",
-      "Call light.turn_on (the agent has this already)",
+      "Call light.turn_on (the agent can call this already)",
     ]);
+  });
+
+  it("says that the agent can read a part, not control it", async () => {
+    // The agent can read the hall. The operator allows only that.
+    const porch = { entities: ["light.porch"], domains: [] };
+    app(makeRequest(), {
+      status: 200,
+      body: {
+        grant: grant({ base_version: 4, control_add: porch }),
+        grant_problem: null,
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    await userEvent.click(view.getByRole("button", { name: "Customise" }));
+    const [hall] = view.getAllByRole("combobox");
+    if (!hall) throw new Error("no parts");
+    await userEvent.selectOptions(hall, "read");
+    expect(
+      await view.findByText("(the agent can read this already)"),
+    ).toBeVisible();
+    expect(view.queryByText(/can control this already/)).toBeNull();
   });
 
   it("approves only the chosen hosts, after a dry run", async () => {

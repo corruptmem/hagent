@@ -390,7 +390,7 @@ class Requests:
                 title = kind.title(access)
                 same = open_twin(conn, agent_id, now, kind, access)
                 if same is not None:
-                    return request_json(same), None, title
+                    return request_json(same), None, ""
                 _limits(conn, agent_id, now_dt)
                 post, pin_id = self._messages.insert_card(
                     conn,
@@ -419,12 +419,12 @@ class Requests:
                     ),
                 )
                 found = request_json(find(conn, agent_id, request_id(ident)))
-                return found, pin_id, title
+                return found, pin_id, kind.notice_title(access)
 
-        found, pin_id, title = await self.db.run(run)
+        found, pin_id, notice = await self.db.run(run)
         if pin_id is None:
             return found, False
-        await self._messages.card_posted(agent_id, found["message_id"], pin_id, title)
+        await self._messages.card_posted(agent_id, found["message_id"], pin_id, notice)
         return found, True
 
     async def get(self, agent_id: str, ident: str) -> dict[str, Any]:
