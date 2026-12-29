@@ -1,11 +1,11 @@
 ---
 id: TASK-281.4
 title: Use the default agent image of this repository
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-29 13:57'
-updated_date: '2026-12-29 13:59'
+updated_date: '2026-12-29 14:23'
 labels:
   - machine
 dependencies: []
@@ -25,7 +25,13 @@ The operator agreed on 2026-12-29 to publish the image of the default agent from
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The release default-template-v1.2.0 has the image and its checksum
-- [ ] #2 The built-in address of a new machine agent names the image of this release by its tag
-- [ ] #3 The documents and the decision name the new address
+- [x] #1 The release default-template-v1.2.0 has the image and its checksum
+- [x] #2 The built-in address of a new machine agent names the image of this release by its tag
+- [x] #3 The documents and the decision name the new address
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A new machine agent starts from the release default-template-v1.2.0 of this repository. The address names the tag, because the latest release can be one of the app. Landed in 4c113cf3. Verified: the workflow of the tag built the image, passed its content and boot tests and published it; the app resolved the live address and hash; the tests use a tagged address; the full check passed (6259 app tests). A deployment brings it to the live install.
+<!-- SECTION:FINAL_SUMMARY:END -->
