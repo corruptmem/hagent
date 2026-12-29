@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from fake_channel import ME, PEER, SPAN, TRACE, TRACEPARENT, FakeChannel
+from fake_channel import ME, PEER, SPAN, TRACE, TRACEPARENT, Call, FakeChannel
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -212,8 +212,13 @@ def settings(tmp_path: Path) -> Settings:
 @asynccontextmanager
 async def _running(
     settings: Settings, fake: FakeChannel, model: FakeModel
-) -> AsyncIterator[None]:
+) -> AsyncIterator[Callable[[str], bool]]:
+    """Yield a check: does the agent hold an item?"""
+
     class TestWorker(Worker):
+        def holds(self, item_id: str) -> bool:
+            return item_id in self._held
+
         def _drop(self, item_id: str) -> None:
             # If the fake requeues inside renew(), the reader can take the
             # item while the worker still holds it and discard that retry.
@@ -221,15 +226,28 @@ async def _running(
             fake.dropped(item_id)
 
     channel = fake.channel()
-    task = asyncio.create_task(
-        TestWorker(settings, channel, Turns(settings, channel, model.make)).run()
-    )
+    agent = TestWorker(settings, channel, Turns(settings, channel, model.make))
+    task = asyncio.create_task(agent.run())
     try:
-        yield
+        yield agent.holds
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+def _posts(fake: FakeChannel) -> list[Call]:
+    """The POST calls, but not the lease extensions of a slow turn."""
+    renewal = {"seconds": worker.LEASE}
+    return [
+        c
+        for c in fake.calls
+        if c.method == "POST" and not (c.path.endswith("/lease") and c.body == renewal)
+    ]
+
+
+def _bodies(calls: list[Call]) -> str:
+    return "\n".join(f"{c.method} {c.path} {c.body}" for c in calls)
 
 
 async def _until(check: Callable[[], bool]) -> None:
@@ -250,10 +268,13 @@ def _gone(pid_file: Path) -> bool:
 async def _do(
     settings: Settings, fake: FakeChannel, script: Script, *items: str
 ) -> FakeModel:
-    """Run the agent until each item is acked."""
+    """Run the agent until each item is acked and the agent dropped it. A stop
+    before the drop gives the item back with one more lease call."""
     model = FakeModel(script)
-    async with _running(settings, fake, model):
-        await _until(lambda: all(fake.state(i) == "acked" for i in items))
+    async with _running(settings, fake, model) as holds:
+        await _until(
+            lambda: all(fake.state(i) == "acked" and not holds(i) for i in items)
+        )
     return model
 
 
@@ -281,8 +302,9 @@ async def test_an_operator_message_gets_one_answer_before_the_ack(
     assert message["state"] == "final"
     assert [m["text"] for m in fake.posted("step")] == ["Write the file"]
     # The app takes the reply only when it is there before the ack.
-    paths = [c.path for c in fake.calls if c.method == "POST"]
-    assert paths == ["/messages", "/messages", "/inbox/ack"]
+    posts = _posts(fake)
+    paths = [c.path for c in posts]
+    assert paths == ["/messages", "/messages", "/inbox/ack"], _bodies(posts)
     assert model.keys == ["openai/gpt-4o-mini"]
     instructions = model.info[0].instructions or ""
     assert "Starter text." in instructions
@@ -460,8 +482,8 @@ async def test_a_failed_trigger_goes_back_to_the_inbox(settings: Settings) -> No
     model = FakeModel(lambda *_: ModelHTTPError(500, "m", None))
     async with _running(settings, fake, model):
         leases = f"/inbox/{item}/lease"
-        await _until(lambda: any(c.path == leases for c in fake.calls))
-    assert next(c.body for c in fake.calls if c.path == leases) == {"seconds": 600}
+        await _until(lambda: any(c.path == leases for c in _posts(fake)))
+    assert next(c.body for c in _posts(fake) if c.path == leases) == {"seconds": 600}
     assert fake.state(item) == "leased"
     assert fake.posted() == []
 
@@ -479,7 +501,7 @@ async def test_a_stop_gives_the_open_items_back(settings: Settings) -> None:
 
     async with _running(settings, fake, Slow(lambda *_: "")):
         await asyncio.wait_for(started.wait(), 10)
-    last = [c for c in fake.calls if c.method == "POST"][-1]
+    last = _posts(fake)[-1]
     assert (last.path, last.body) == (f"/inbox/{item}/lease", {"seconds": 30})
 
 
@@ -2089,8 +2111,8 @@ async def test_the_run_the_step_and_the_shell_share_the_trace_of_the_item(
     # A script of the command belongs to the span of the tool call too.
     assert context in fake.posted()[0]["text"]
     # The answer and the ack belong to the turn.
-    sent = [c for c in fake.calls if c.method == "POST"][-2:]
-    assert [c.path for c in sent] == ["/messages", "/inbox/ack"]
+    sent = _posts(fake)[-2:]
+    assert [c.path for c in sent] == ["/messages", "/inbox/ack"], _bodies(sent)
     assert [c.traceparent for c in sent] == [TRACEPARENT] * 2
 
 
@@ -2457,9 +2479,11 @@ async def test_a_person_in_a_room_gets_the_answer_in_the_room(
     (answered,) = _own(fake)[1:]
     assert answered.endswith("It is.")
     assert fake.posted() == []
-    calls = [(c.method, c.path) for c in fake.calls if c.method == "POST"]
+    posts = _posts(fake)
+    calls = [(c.method, c.path) for c in posts]
     room = ("POST", "/rooms/room-1/messages")
-    assert calls == [("POST", "/messages"), room, ("POST", "/inbox/ack")]
+    expected = [("POST", "/messages"), room, ("POST", "/inbox/ack")]
+    assert calls == expected, _bodies(posts)
     # The program wakes no agent.
     assert [c.body for c in fake.calls if (c.method, c.path) == room] == [
         {"text": answered}
