@@ -683,7 +683,8 @@ Rules that keep the stops short:
   end, also in a thread. So the function gives small parts to the encoder.
 - Work on each entity of the home runs in a thread, or in parts with a wait
   between them. When the work depends on a scope, the app checks after each wait
-  that the scope still holds.
+  that the scope still holds. The last check comes after all waits, directly
+  before the answer leaves.
 - A loop over a queue or a WebSocket must wait after some work. A `get` from a
   queue with items does not wait, so the loop would hold the app until the queue
   is empty.
@@ -1317,6 +1318,11 @@ A narrowed `admin` would therefore be a false limit.
   event that a trigger or a stream accepted. This is not a leak: the agent
   could read the data a moment before. A registry list needs up to three
   commands. All of its lists and the scope come from one registry view.
+- **The last check of a large answer** (TASK-188). A large answer of the machine
+  channel is an exception to the rule above. A thread makes its text, so the time
+  from the data to the write can be a second and more. The app checks the scope
+  again after the last wait, directly before the write. If the scope ended, the
+  app reads again or returns `ha_unavailable` (design-machine 5.2, "Reads").
 
 **The old form** (TASK-248.1). Before TASK-248, `tools.ha` had one
 `level` (`none`, `read`, `control` or `admin`), one `scope` and a

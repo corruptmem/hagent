@@ -1023,9 +1023,18 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
 - **Reads.** The app takes the scope after the audit write and before each
   command to HA. A new page of a long read is a new command. If the scope does
   not permit the request any more, the read returns 503 `ha_unavailable`. The
-  audit row has the result of the read. Data that the scope permitted when the
-  app took it can arrive a moment after a change of the scope (`design.md`,
-  "The time of a permission").
+  audit row has the result of the read.
+- **The last check of a large answer (TASK-188).** Large answers are the lists of
+  states, services and registry entries, the history, the logbook and the
+  statistics. A thread makes the text of such an answer. So the app waits after it
+  took the data, and the scope can end in this time. The app checks the scope again
+  after its last wait, directly before it writes the answer. This is the same for
+  REST and WebSocket. If the scope ended, the app reads again, 5 times at most.
+  Then the read returns 503 `ha_unavailable`. For the history and the statistics,
+  a change that keeps the access to the entities does not start a new read. The
+  audit row of a read does not say that the app dropped its answer. The WebSocket
+  has no compression, because the library compresses a large message in a thread
+  after the check.
 - **Registry lists.** All parts of one answer come from one registry view. If
   HA changes the registries during the read, the app reads again, 5 times at
   most. Then the read returns 503 `ha_unavailable` with "try again in a few

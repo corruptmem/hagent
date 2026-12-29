@@ -529,7 +529,7 @@ async def test_the_channel_does_not_say_not_found_for_an_entity_in_doubt(
             await gateway.state(agent.id, "light.lounge")
         assert info.value.code == "not_found"
         # A list holds only what the scope permits for certain.
-        listed = [s["entity_id"] for s in await gateway.states(agent.id)]
+        listed = [s["entity_id"] for s in (await gateway.states(agent.id)).data]
         assert listed == ["switch.kettle"]
 
 

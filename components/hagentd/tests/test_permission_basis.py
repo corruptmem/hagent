@@ -203,6 +203,11 @@ def _reads(gateway: HAGateway, agent_id: str) -> dict[str, Callable[[], Any]]:
     }
 
 
+def _data(answer: Any) -> Any:
+    """What the agent gets: an ``Answer`` also holds the scope."""
+    return answer.data if isinstance(answer, ha_api.Answer) else answer
+
+
 READS = list(_reads(None, ""))  # type: ignore[arg-type]
 
 
@@ -213,7 +218,8 @@ async def test_a_read_uses_the_scope_after_the_audit_write(
 ) -> None:
     agent = await h.agent(**KITCHEN)
     read = _reads(_gateway(h), agent.id)[name]
-    assert "'light.kitchen'" in repr(await read())  # else the test proves nothing
+    # Else the test proves nothing.
+    assert "'light.kitchen'" in repr(_data(await read()))
     h.reset()
     with Pause(h.audit, "begin") as pause:
         work = asyncio.create_task(read())
@@ -221,7 +227,7 @@ async def test_a_read_uses_the_scope_after_the_audit_write(
         await change(h, agent)
         pause.open.set()
         try:
-            answer = await work
+            answer = _data(await work)
         except HAFailure as err:
             answer = err.code
     assert "light.kitchen" not in repr(answer).replace("light.kitchen_spot", "")
@@ -289,7 +295,8 @@ async def test_an_answer_that_was_permitted_reaches_the_agent(
     h: Harness, name: str
 ) -> None:
     """The time of the check of a read is the time when the app takes the
-    data. A later change does not take the answer back."""
+    data. A later change does not take the data back. The route checks a large
+    answer again before it leaves (``HAGateway.still``, TASK-188)."""
     agent = await h.agent(**KITCHEN)
     read = _reads(_gateway(h), agent.id)[name]
     with Pause(h.audit, "finish", before=True) as pause:
@@ -297,7 +304,7 @@ async def test_an_answer_that_was_permitted_reaches_the_agent(
         await _at(pause)
         await _rescoped(h, agent)
         pause.open.set()
-        assert "'light.kitchen'" in repr(await work)
+        assert "'light.kitchen'" in repr(_data(await work))
 
 
 @pytest.mark.parametrize("change", [_loaded, _rescoped])
@@ -340,7 +347,7 @@ async def test_a_registry_list_comes_from_one_view(h: Harness, which: str) -> No
     device and its old area are outside the scope before and after."""
     agent = await h.agent(**KITCHEN)
     gateway = _gateway(h)
-    before = _ids(await gateway.registry_list(agent.id, which), which)
+    before = _ids((await gateway.registry_list(agent.id, which)).data, which)
     command = "config/entity_registry/list"
     with Pause(h.client, "command_sized", lambda m: m["type"] == command) as pause:
         work = asyncio.create_task(gateway.registry_list(agent.id, which))
@@ -351,8 +358,8 @@ async def test_a_registry_list_comes_from_one_view(h: Harness, which: str) -> No
         await wait_until(lambda: h.registry.reload_count > loads)
         await _settled(h)
         pause.open.set()
-        found = _ids(await work, which)
-    assert found == _ids(await gateway.registry_list(agent.id, which), which)
+        found = _ids((await work).data, which)
+    assert found == _ids((await gateway.registry_list(agent.id, which)).data, which)
     if which == "entity":
         assert set(found) - set(before) == {"climate.lounge"}
     else:

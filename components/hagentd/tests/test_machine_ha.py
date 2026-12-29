@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -1405,7 +1405,7 @@ async def test_the_loop_runs_while_a_machine_reads_all_states(
         return data(state)
 
     monkeypatch.setattr(ha_api, "state_data", first)
-    found = await env.gateway.states(env.agent.id)
+    found = (await env.gateway.states(env.agent.id)).data
     assert sorted(s["entity_id"] for s in found) == KITCHEN_IDS
     assert len(parts) > len(KITCHEN_IDS)
 
@@ -1459,3 +1459,189 @@ async def test_the_streams_of_two_machines_take_turns_in_a_burst() -> None:
     for task in tasks:
         task.cancel()
     assert sent == ["a", "b"] * 20
+
+
+# ----------------------------- TASK-188: the last check of a large answer
+
+# This light has no device and no area. (The lounge has a light on the device of
+# the kitchen, so its scope would show that device.)
+HALL = {"level": "read", "scope": {"entities": ["light.hall"]}}
+_LIGHT = '"light.kitchen"'
+# Each path of a large answer, with a text that only ``KITCHEN`` permits.
+LARGE_REST = {
+    "states": _LIGHT,
+    "services": '"turn_on"',
+    "history/period?filter_entity_id=light.kitchen": _LIGHT,
+    "history/period": _LIGHT,
+    "logbook?entity=light.kitchen": _LIGHT,
+    "logbook": _LIGHT,
+}
+LARGE_WS: dict[str, tuple[dict[str, Any], str]] = {
+    "get_states": ({}, _LIGHT),
+    "get_services": ({}, '"turn_on"'),
+    STATS: (
+        {"statistic_ids": ["light.kitchen"], "start_time": "2026-12-09T00:00:00Z"},
+        _LIGHT,
+    ),
+    "config/entity_registry/list": ({}, _LIGHT),
+    "config/device_registry/list": ({}, f'"{DEV_KITCHEN}"'),
+    "config/area_registry/list": ({}, '"kitchen"'),
+}
+
+
+@pytest.fixture
+def rows(env: Env) -> None:
+    """HA has history and logbook rows of the entities that a read names."""
+
+    def history(_ha: Any, message: dict[str, Any]) -> Any:
+        row = {"s": "on", "a": {}, "lu": 1_797_000_000.0}
+        return {e: [row] for e in message["entity_ids"]}
+
+    def logbook(_ha: Any, message: dict[str, Any]) -> Any:
+        when = datetime.now(UTC).timestamp() - 3600  # in the default period
+        row = {"when": when, "state": "on"}
+        return [{**row, "entity_id": e} for e in message["entity_ids"]]
+
+    env.h.ha.handlers["history/history_during_period"] = history
+    env.h.ha.handlers["logbook/get_events"] = logbook
+
+
+class Texts:
+    """The texts that the app makes for large answers. ``during`` runs in the
+    loop while the thread makes the first one, or each one."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        during: Callable[[], Awaitable[object]] | None = None,
+        *,
+        each: bool = False,
+    ) -> None:
+        self.made: list[str] = []
+        dumps, loop = json_text.dumps_large, asyncio.get_running_loop()
+
+        def make(value: Any) -> str:
+            text = dumps(value)
+            if during is not None and (each or not self.made):
+
+                async def run() -> None:
+                    await during()
+
+                asyncio.run_coroutine_threadsafe(run(), loop).result(WAIT_SECONDS)
+            self.made.append(text)
+            return text
+
+        monkeypatch.setattr(json_text, "dumps_large", make)
+
+
+@pytest.mark.usefixtures("rows")
+@pytest.mark.parametrize("path", LARGE_REST)
+async def test_a_rest_answer_does_not_leave_after_its_scope_ended(
+    env: Env, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    texts = Texts(monkeypatch, lambda: env.rescope(HALL))
+    status, body, _ = await env.call("GET", f"/ha/api/{path}")
+    marker = LARGE_REST[path]
+    assert marker in texts.made[0]  # else the test proves nothing
+    assert marker not in json.dumps(body)
+    assert status == 200
+    assert len(texts.made) == 2
+
+
+@asynccontextmanager
+async def _socket(
+    env: Env, monkeypatch: pytest.MonkeyPatch, **options: Any
+) -> AsyncIterator[tuple[aiohttp.ClientWebSocketResponse, ha_routes._Session]]:
+    """A WebSocket of the machine, and its session in the app."""
+    sessions: list[ha_routes._Session] = []
+    run = ha_routes._Session.run
+
+    async def record(session: ha_routes._Session) -> None:
+        sessions.append(session)
+        await run(session)
+
+    monkeypatch.setattr(ha_routes._Session, "run", record)
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as client,
+        client.ws_connect(f"{URL}/ha/api/websocket", **options) as ws,
+    ):
+        await _auth(ws)
+        yield ws, sessions[0]
+
+
+@pytest.mark.parametrize("wait", ["text", "lock"])
+@pytest.mark.parametrize("kind", LARGE_WS)
+async def test_a_websocket_answer_does_not_leave_after_its_scope_ended(
+    env: Env, monkeypatch: pytest.MonkeyPatch, kind: str, wait: str
+) -> None:
+    """The scope ends while a thread makes the text, or while the answer waits
+    for another message to go out."""
+    fields, marker = LARGE_WS[kind]
+    during = (lambda: env.rescope(HALL)) if wait == "text" else None
+    texts = Texts(monkeypatch, during)
+    async with _socket(env, monkeypatch) as (ws, session):
+        if wait == "lock":
+            await session._send_lock.acquire()
+        await ws.send_json({"id": 1, "type": kind, **fields})
+        if wait == "lock":
+            await wait_until(lambda: bool(session._send_lock._waiters))
+            await env.rescope(HALL)
+            session._send_lock.release()
+        reply = await asyncio.wait_for(_result(ws, 1), WAIT_SECONDS)
+    assert marker in texts.made[0]  # else the test proves nothing
+    assert marker not in json.dumps(reply.get("result"))
+    # The statistics name the light, so the new scope refuses them.
+    assert reply["success"] is (kind != STATS)
+
+
+async def test_the_state_list_takes_the_scope_after_the_wait_for_its_turn(
+    env: Env,
+) -> None:
+    """One machine at a time builds its list. All states fit one part here, so
+    no check between two parts can help."""
+    assert len(env.h.states) < ha_api.LIST_PART
+    async with env.gateway.builds:
+        work = asyncio.create_task(env.gateway.states(env.agent.id))
+        await wait_until(lambda: bool(env.gateway.builds._waiters))
+        await env.rescope(HALL)
+    found = {s["entity_id"] for s in (await work).data}
+    assert found
+    assert not found & set(KITCHEN_IDS)
+
+
+@pytest.mark.usefixtures("rows")
+async def test_a_large_answer_gives_up_when_the_scope_changes_each_time(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def change() -> None:
+        env.h.registry._new_view()  # as each registry event does
+
+    texts = Texts(monkeypatch, change, each=True)
+    status, body, _ = await env.call("GET", "/ha/api/states")
+    assert (status, body["code"]) == (503, "ha_unavailable")
+    assert len(texts.made) == ha_api.MAX_READS
+    # The access to the entities of a history stays: no new read.
+    texts.made.clear()
+    path = "/ha/api/history/period?filter_entity_id=light.kitchen"
+    status, body, _ = await env.call("GET", path)
+    assert (status, body[0][0]["entity_id"]) == (200, "light.kitchen")
+    assert len(texts.made) == 1
+
+
+async def test_a_deleted_agent_gets_no_large_answer(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    texts = Texts(monkeypatch, lambda: env.h.agents.delete(env.agent.id))
+    status, body, _ = await env.call("GET", "/ha/api/states")
+    assert _LIGHT in texts.made[0]
+    assert (status, body["code"]) == (404, "not_found")
+
+
+async def test_the_websocket_has_no_compression(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """aiohttp compresses a large message in a thread, after the last check."""
+    async with _socket(env, monkeypatch, compress=15) as (ws, session):
+        assert not ws.compress
+        assert not session._ws.compress

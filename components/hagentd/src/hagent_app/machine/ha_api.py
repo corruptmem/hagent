@@ -193,6 +193,20 @@ class Scoped:
     basis: Basis
 
 
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """The data of a large answer, and the scope that it was made with.
+
+    The app waits while it makes the text of the data, so the scope can end
+    before the answer leaves. The caller must ask ``HAGateway.still`` after its
+    last wait. ``entity_ids``: the data holds only these entities, so a change
+    that keeps the access to them does not end the answer."""
+
+    data: Any
+    scoped: Scoped
+    entity_ids: Collection[str] | None = None
+
+
 def iso(value: Any) -> Any:
     """An HA time (seconds since the epoch) as ISO 8601 text."""
     if isinstance(value, int | float) and not isinstance(value, bool):
@@ -478,14 +492,15 @@ class HAGateway:
 
     async def _same_access(
         self, agent_id: str, entity_ids: Collection[str] | None
-    ) -> ResolvedScope:
-        """The read scope as it is now. Raise ``HAFailure`` when it does not
+    ) -> Scoped:
+        """The scope as it is now. Raise ``HAFailure`` when its read scope does not
         permit the request that the app made from an earlier scope: each of
         ``entity_ids``, or each entity of HA for ``None``."""
-        read = (await self._readable(agent_id)).scope.read
+        scoped = await self._readable(agent_id)
+        read = scoped.scope.read
         self._certain(read, entity_ids or ())
         if read.all if entity_ids is None else read.covers(entity_ids):
-            return read
+            return scoped
         msg = "the access of the agent changed during the read; try again"
         raise HAFailure("ha_unavailable", msg)
 
@@ -598,18 +613,16 @@ class HAGateway:
         self._config = {k: raw[k] for k in CONFIG_FIELDS if k in raw}
         return dict(self._config)
 
-    async def states(self, agent_id: str) -> list[dict[str, Any]]:
-        async with self._reading(
-            agent_id, "ha.get_states", {"path": "states"}
-        ) as first:
-            scoped = first
+    async def states(self, agent_id: str) -> Answer:
+        async with self._reading(agent_id, "ha.get_states", {"path": "states"}):
             for _ in range(MAX_READS):
-                self._ready()
                 async with self.builds:
+                    # After the wait for the lock.
+                    scoped = await self._readable(agent_id)
+                    self._ready()
                     found = await self._state_list(scoped)
                 if found is not None:
-                    return found
-                scoped = await self._readable(agent_id)
+                    return Answer(found, scoped)
             raise HAFailure("ha_unavailable", CHANGING_TEXT)
 
     async def _state_list(self, scoped: Scoped) -> list[dict[str, Any]] | None:
@@ -644,15 +657,14 @@ class HAGateway:
         if not self._s.states.ready:
             raise HAFailure("ha_unavailable", "the HA states are not loaded yet")
 
-    async def services(self, agent_id: str) -> dict[str, dict[str, Any]]:
+    async def services(self, agent_id: str) -> Answer:
         """The services that the agent may call, as ``get_services`` gives
         them: domain -> service -> description."""
-        async with self._reading(
-            agent_id, "ha.get_services", {"path": "services"}
-        ) as scoped:
+        async with self._reading(agent_id, "ha.get_services", {"path": "services"}):
             raw = await self._command({"type": "get_services"})
+            scoped = await self._readable(agent_id)
         if not isinstance(raw, Mapping):
-            return {}
+            return Answer({}, scoped)
 
         # Once for all services: the scope can hold thousands of entities.
         domains = control_domains(scoped.scope)
@@ -674,7 +686,7 @@ class HAGateway:
             return out
 
         # HA can have more than 1,000 services (TASK-188).
-        return await asyncio.to_thread(permitted)
+        return Answer(await asyncio.to_thread(permitted), scoped)
 
     @staticmethod
     def _may_call(
@@ -705,7 +717,7 @@ class HAGateway:
         end: str | None,
         entity_ids: list[str] | None,
         flags: Mapping[str, bool],
-    ) -> list[list[dict[str, Any]]]:
+    ) -> Answer:
         """The REST history: one list of states for each entity."""
         request = {"start": start, "end": end, "entity_ids": entity_ids}
         async with self._reading(agent_id, "ha.get_history", request) as scoped:
@@ -718,7 +730,7 @@ class HAGateway:
                 self._certain(read, entity_ids)
                 ids = sorted({e for e in entity_ids if read.contains(e)})
             if not ids:
-                return []
+                return Answer([], scoped)
             command: dict[str, Any] = {
                 "type": "history/history_during_period",
                 "start_time": start,
@@ -731,8 +743,9 @@ class HAGateway:
                 command["end_time"] = end
             check = partial(self._same_access, agent_id, ids)
             raw = await self._pages(paging.history, command, check)
+            now = await check()
         if not isinstance(raw, Mapping):
-            return []
+            return Answer([], now)
         asked = set(ids)
 
         def convert() -> list[list[dict[str, Any]]]:
@@ -745,9 +758,9 @@ class HAGateway:
 
         # 4 MiB of history is 120,000 rows: 0.57 s of work (TASK-188). The
         # thread lets the event loop run.
-        return await asyncio.to_thread(convert)
+        return Answer(await asyncio.to_thread(convert), now, ids)
 
-    async def statistics(self, agent_id: str, message: Mapping[str, Any]) -> Any:
+    async def statistics(self, agent_id: str, message: Mapping[str, Any]) -> Answer:
         """HA long-term statistics of entities in the read scope: the
         answer of ``recorder/statistics_during_period``, one list of rows
         for each statistic ID.
@@ -801,14 +814,14 @@ class HAGateway:
                     "ask for a shorter time or for fewer IDs"
                 )
                 raise HAFailure("upstream_error", msg) from None
-        if not isinstance(raw, Mapping):
-            return {}
+            scoped = await check()
+        rows = raw if isinstance(raw, Mapping) else {}
         asked = set(ids)
-        return {k: v for k, v in raw.items() if k in asked}
+        return Answer({k: v for k, v in rows.items() if k in asked}, scoped, ids)
 
     async def logbook(
         self, agent_id: str, start: str, end: str | None, entity_ids: list[str] | None
-    ) -> list[dict[str, Any]]:
+    ) -> Answer:
         """The logbook entries of entities in the read scope."""
         request = {"start": start, "end": end, "entity_ids": entity_ids}
         async with self._reading(agent_id, "ha.get_logbook", request) as scoped:
@@ -833,15 +846,17 @@ class HAGateway:
                 ids = None
             if ids is not None:
                 if not ids:
-                    return []
+                    return Answer([], scoped)
                 command["entity_ids"] = ids
             check = partial(self._same_access, agent_id, ids)
             raw = await self._pages(paging.logbook, command, check)
             # The filter below hides a cause that left the scope between two
             # pages.
-            read = await check()
+            now = await check()
+            read = now.scope.read
         rows = raw if isinstance(raw, list) else []
-        return await asyncio.to_thread(
+        # No ``entity_ids``: a row can also name its cause.
+        found = await asyncio.to_thread(
             lambda: [
                 _logbook_row(row, read)
                 for row in rows
@@ -850,8 +865,9 @@ class HAGateway:
                 and read.contains(row["entity_id"])
             ]
         )
+        return Answer(found, now)
 
-    async def registry_list(self, agent_id: str, which: str) -> list[dict[str, Any]]:
+    async def registry_list(self, agent_id: str, which: str) -> Answer:
         """A registry list (``entity``, ``device`` or ``area``) with the
         entities in the read scope, and the devices and areas of those.
 
@@ -867,6 +883,13 @@ class HAGateway:
                 scoped = await self._readable(agent_id)
             else:
                 raise HAFailure("ha_unavailable", CHANGING_TEXT)
+        return Answer(self._registry_entries(scoped, lists, which), scoped)
+
+    @staticmethod
+    def _registry_entries(
+        scoped: Scoped, lists: list[Any], which: str
+    ) -> list[dict[str, Any]]:
+        """The entries of ``registry_list`` from the lists of HA."""
         entities, devices_raw, areas_raw = lists
         read = scoped.scope.read
         kept = [
@@ -967,6 +990,22 @@ class HAGateway:
     def holds(self, scoped: Scoped) -> bool:
         """True if ``scoped`` is still right. It never waits."""
         return self._s.grounds.holds(scoped.basis)
+
+    def still(self, answer: Answer) -> bool:
+        """True if the scope of now permits the answer. It never waits: ask it
+        directly before the answer leaves."""
+        if self.holds(answer.scoped):
+            return True
+        if answer.entity_ids is None:
+            return False
+        try:
+            scoped = self.current(answer.scoped.agent.id)
+            if scoped is None or not scoped.scope.can_read:
+                return False
+            self._certain(scoped.scope.read, answer.entity_ids)
+        except HAFailure:
+            return False
+        return scoped.scope.read.covers(answer.entity_ids)
 
     async def present(self, agent_id: str) -> tuple[Scoped, list[Any]] | None:
         """The scope and every state as they are now, or ``None`` while the

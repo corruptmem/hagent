@@ -595,12 +595,15 @@ async def _list(world: Any, gateway: HAGateway, which: str) -> None:
     """A registry list. All of it must fit one moment."""
     world.moments.clear()
     try:
-        entries = await gateway.registry_list(world.asking, which)
+        answer = await gateway.registry_list(world.asking, which)
     except HAFailure:
         return
     world.counts["listed"] += 1
-    found = {e[KEYS[which]] for e in entries}
+    found = {e[KEYS[which]] for e in answer.data}
     assert any(found <= m[which] for m in world.moments), (which, found, world.moments)
+    await world.pause()  # The app makes the text.
+    if gateway.still(answer):
+        assert found <= world.visible()[which], which
 
 
 async def _ask(
@@ -662,6 +665,13 @@ async def _ask(
     world.counts["read"] += 1
     what = f"{kind} {names} of {world.agents[agent.id].definition}"
     assert "secret" not in repr(data), what
+    if kind == "state":
+        return
+    await world.pause()  # The app makes the text.
+    if gateway.still(data):
+        rows = data.data if kind == "states" else [r for e in data.data for r in e]
+        read = world.scope()[0].read
+        assert read.covers(r["entity_id"] for r in rows), what
 
 
 @pytest.mark.parametrize("seed", range(24))
