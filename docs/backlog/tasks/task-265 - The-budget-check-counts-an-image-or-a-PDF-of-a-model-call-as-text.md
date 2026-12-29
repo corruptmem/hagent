@@ -1,10 +1,11 @@
 ---
 id: TASK-265
 title: The budget check counts an image or a PDF of a model call as text
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-23 23:33'
+updated_date: '2026-12-29 03:55'
 labels:
   - bug
 dependencies: []

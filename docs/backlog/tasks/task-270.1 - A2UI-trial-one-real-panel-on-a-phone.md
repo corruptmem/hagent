@@ -1,9 +1,11 @@
 ---
 id: TASK-270.1
 title: 'A2UI trial: one real panel on a phone'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-25 21:45'
+updated_date: '2026-12-29 03:56'
 labels:
   - web
 dependencies:

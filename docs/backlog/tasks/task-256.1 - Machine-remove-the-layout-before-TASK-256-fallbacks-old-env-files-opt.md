@@ -1,10 +1,11 @@
 ---
 id: TASK-256.1
 title: 'Machine: remove the layout before TASK-256 (fallbacks, old env files, opt/)'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-19 02:15'
-updated_date: '2026-12-25 21:11'
+updated_date: '2026-12-29 03:56'
 labels: []
 dependencies:
   - TASK-256

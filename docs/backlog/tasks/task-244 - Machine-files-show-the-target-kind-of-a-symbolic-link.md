@@ -1,9 +1,11 @@
 ---
 id: TASK-244
 title: 'Machine /files: show the target kind of a symbolic link'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-13 16:43'
+updated_date: '2026-12-29 03:55'
 labels:
   - machine
   - frontend

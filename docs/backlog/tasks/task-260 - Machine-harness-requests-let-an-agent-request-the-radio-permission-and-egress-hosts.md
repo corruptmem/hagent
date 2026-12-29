@@ -3,9 +3,11 @@ id: TASK-260
 title: >-
   Machine harness requests: let an agent request the radio permission and egress
   hosts
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-22 02:12'
+updated_date: '2026-12-29 03:55'
 labels:
   - machine
   - permissions
