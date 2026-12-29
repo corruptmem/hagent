@@ -94,11 +94,18 @@ const BUDGET_REFUSAL: Reply = {
   },
 };
 
-const BUDGET_PROBLEM: GrantProblem = {
+const APPROVAL_ISSUE = {
+  loc: ["budget", "daily_usd"],
+  msg: "the daily budget is at most 2.01 USD, the daily budget of all machine agents together (settings)",
+  type: "limit_above_setting",
+  ctx: { value: 2.007, limit: 2.006, kind: "machine" },
+};
+
+const APPROVAL_PROBLEM: GrantProblem = {
   code: "definition_invalid",
   message:
-    "the agent definition is not valid: the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
-  details: [BUDGET_ISSUE],
+    "the agent definition is not valid: the daily budget is at most 2.01 USD, the daily budget of all machine agents together (settings)",
+  details: [APPROVAL_ISSUE],
 };
 
 function expectBudgetAlert(alert: HTMLElement) {
@@ -106,6 +113,22 @@ function expectBudgetAlert(alert: HTMLElement) {
   expect(alert).toHaveTextContent("$5.00");
   expect(alert).toHaveTextContent("$2.00");
   expect(alert).toHaveTextContent(/Raise the harness budget/);
+  expect(alert.textContent).not.toContain("budget.daily_usd");
+  expect(
+    within(alert).getByRole("link", {
+      name: "Settings › Machine agents › Budget",
+    }),
+  ).toHaveAttribute("href", "/settings/machine/budget");
+}
+
+function expectApprovalProblem(alert: HTMLElement) {
+  expect(alert).toHaveTextContent("This approval cannot be saved:");
+  expect(alert).not.toHaveTextContent("the agent definition is not valid");
+  expect(alert.textContent).not.toContain("2.01");
+  expect(alert.textContent).not.toContain("at most");
+  expect(alert).toHaveTextContent("Daily budget:");
+  expect(alert).toHaveTextContent("$2.007");
+  expect(alert.textContent.match(/\$2\.006/g) ?? []).toHaveLength(1);
   expect(alert.textContent).not.toContain("budget.daily_usd");
   expect(
     within(alert).getByRole("link", {
@@ -281,23 +304,23 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
   });
 
-  it("shows the budget issue of an approval card problem", async () => {
-    app(makeRequest({ grant: null, grant_problem: BUDGET_PROBLEM }));
+  it("shows only the exact issue of an approval card problem", async () => {
+    app(makeRequest({ grant: null, grant_problem: APPROVAL_PROBLEM }));
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
-    expectBudgetAlert(await view.findByRole("alert"));
+    expectApprovalProblem(await view.findByRole("alert"));
     expect(view.getByRole("button", { name: "Approve all" })).toBeDisabled();
   });
 
-  it("shows the budget issue of a customised preview problem", async () => {
+  it("shows only the exact issue of a customised preview problem", async () => {
     app(makeRequest(), {
       status: 200,
-      body: { grant: null, grant_problem: BUDGET_PROBLEM },
+      body: { grant: null, grant_problem: APPROVAL_PROBLEM },
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
     const view = await card();
     await userEvent.click(view.getByRole("button", { name: "Customise" }));
-    expectBudgetAlert(await view.findByRole("alert"));
+    expectApprovalProblem(await view.findByRole("alert"));
     expect(
       view.getByRole("button", { name: /^Approve \d of \d$/ }),
     ).toBeDisabled();

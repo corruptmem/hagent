@@ -85,6 +85,7 @@ function Problem({ problem }: { problem: GrantProblem | null | undefined }) {
   if (problem.code === "definition_invalid" && problem.details?.length)
     return (
       <ErrorMessage
+        heading="This approval cannot be saved:"
         error={
           new ApiError(422, problem.code, problem.message, problem.details)
         }

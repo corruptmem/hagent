@@ -153,11 +153,14 @@ function Issue({
 export function ErrorMessage({
   error,
   labels,
+  heading,
 }: {
   error: unknown;
   /** The labels of the fields, when the form uses other words than the
    * definition view. */
   labels?: Readonly<Record<string, string>> | undefined;
+  /** The heading of the issue list, instead of the error summary. */
+  heading?: string | undefined;
 }) {
   if (!error) return null;
   if (error instanceof ApiError) {
@@ -165,7 +168,7 @@ export function ErrorMessage({
     if (issues.length > 0) {
       return (
         <div className="error-box" role="alert">
-          <p>{visible(`${error.message} (${error.code})`)}</p>
+          <p>{visible(heading ?? `${error.message} (${error.code})`)}</p>
           <ul>
             {issues.map((issue, i) => (
               <li key={i}>
