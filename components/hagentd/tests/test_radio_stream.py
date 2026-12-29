@@ -45,6 +45,7 @@ WATCH = "AA:BB:CC:00:00:02"
 IDENTITY = {"id": "irk-test-1", "name": "Test phone"}
 # A client waiting for live data must get it before the first heartbeat.
 LIVE_LIMITS = StreamLimits(heartbeat=2 * WAIT_SECONDS)
+LIVE_SECONDS = 5
 
 
 def record(address: str, rssi: int, t: float, identity: Any = None) -> dict[str, Any]:
@@ -358,15 +359,16 @@ async def test_the_stream_sends_new_records_that_pass_the_filters(
                 env,
                 agent,
             )
-            feed.commit(
-                [
-                    (KITCHEN, record(PHONE, -60, 10.0)),
-                    (HALL, record(PHONE, -70, 10.1)),
-                    (KITCHEN, record("AA:BB:CC:00:00:09", -50, 10.2)),
-                    (KITCHEN, record(WATCH, -80, 10.3)),
-                ]
-            )
-            got = await sse.take(2)
+            async with asyncio.timeout(LIVE_SECONDS):
+                feed.commit(
+                    [
+                        (KITCHEN, record(PHONE, -60, 10.0)),
+                        (HALL, record(PHONE, -70, 10.1)),
+                        (KITCHEN, record("AA:BB:CC:00:00:09", -50, 10.2)),
+                        (KITCHEN, record(WATCH, -80, 10.3)),
+                    ]
+                )
+                got = await sse.take(2)
             assert [(e["id"], e["data"]["address"]) for e in got] == [
                 ("1", PHONE),
                 ("4", WATCH),
@@ -716,7 +718,7 @@ async def test_a_channel_close_ends_its_streams_at_once(tmp_path: Path) -> None:
             response = await client.session.get(f"http://127.0.0.1:{port}/radio/stream")
             assert response.status == 200
             await wait_until(lambda: env.streams.open_count(agent.id) == 1)
-            async with asyncio.timeout(WAIT_SECONDS):
+            async with asyncio.timeout(LIVE_SECONDS):
                 await runner.cleanup()
             assert env.streams.open_count(agent.id) == 0
             response.close()
@@ -828,10 +830,13 @@ async def test_the_stream_of_a_real_store(tmp_path: Path) -> None:
             agent = await env.agent(radio=True)
             async with channel(env, agent) as client:
                 sse = await opened(client, "/radio/stream", env, agent)
-                store.add(
-                    RadioBatch("bluetooth", [(HALL, store_record(WATCH, time.time()))])
-                )
-                got = await sse.next()
+                async with asyncio.timeout(LIVE_SECONDS):
+                    store.add(
+                        RadioBatch(
+                            "bluetooth", [(HALL, store_record(WATCH, time.time()))]
+                        )
+                    )
+                    got = await sse.next()
                 assert got["event"] == "record"
                 assert got["data"]["address"] == WATCH
                 assert got["data"]["scanner"] == HALL.source.upper()
@@ -876,12 +881,14 @@ async def test_a_busy_stream_checks_the_scope_again(tmp_path: Path) -> None:
         agent = await env.agent(radio=True)
         async with channel(env, agent) as client:
             sse = await opened(client, "/radio/stream", env, agent)
+            (stream,) = env.streams._agents[agent.id].streams
+            step = 0.6 * limits.heartbeat
+            stream.checked -= step
             feed.commit([(KITCHEN, record(PHONE, -60, 0.0))])
             assert (await sse.next())["event"] == "record"
-            # The next record wakes the stream after its check is due.
+            # A write must preserve the age of the previous scope check.
             await env.set_radio(agent, radio=False)
-            (stream,) = env.streams._agents[agent.id].streams
-            stream.checked -= limits.heartbeat
+            stream.checked -= step
             feed.commit([(KITCHEN, record(PHONE, -60, 1.0))])
             event = await sse.next()
             assert event["event"] == "error"

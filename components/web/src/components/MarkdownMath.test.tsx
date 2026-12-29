@@ -1,5 +1,8 @@
 import { render } from "@testing-library/react";
+import katex from "katex";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { cpuMs } from "../test/cpu";
 import { MAX_MATHS, Markdown } from "./Markdown";
 import { MAX_TEX } from "./math/limits";
 import { loadMath, loadedMath } from "./math/loadMath";
@@ -199,14 +202,31 @@ describe("Markdown maths cost", () => {
     ["many inline expressions", "$x$ ".repeat(16_000), 16_000],
     ["many display expressions", "$$a ".repeat(15_000), 7_500],
     ["many blocks", "$$\\frac{a}{b}$$\n".repeat(4_000), 4_000],
-  ])("bounds the KaTeX calls for %s", async (_, text, expressions) => {
+  ])("bounds the work for %s", async (_, text, expressions) => {
+    const limit = 200;
+    // Measure comparable markup and KaTeX work on the same thread. Call
+    // KaTeX directly so the reference stays independent of the Markdown code.
+    const referenceStart = cpuMs();
+    renderToStaticMarkup(
+      <div>
+        {Array.from({ length: expressions }, (_, index) => (
+          <code className="md-math-source" key={index}>
+            {index < limit ? katex.renderToString("x") : "$x$"}
+          </code>
+        ))}
+      </div>,
+    );
+    const reference = cpuMs() - referenceStart;
     const typeset = vi.spyOn(await loadMath(), "renderTex");
     try {
-      const root = md(text);
-      expect(typeset).toHaveBeenCalledTimes(200);
-      expect(root.querySelectorAll(".md-math-source")).toHaveLength(
-        expressions - 200,
-      );
+      const start = cpuMs();
+      const markup = renderToStaticMarkup(<Markdown text={text} />);
+      const elapsed = cpuMs() - start;
+      expect(typeset).toHaveBeenCalledTimes(limit);
+      expect(
+        markup.match(/class="md-math-source(?: md-display)?"/g),
+      ).toHaveLength(expressions - limit);
+      expect(elapsed).toBeLessThan(Math.min(5000, 8 * reference));
     } finally {
       typeset.mockRestore();
     }
