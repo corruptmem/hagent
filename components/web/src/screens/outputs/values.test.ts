@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { InputState, OutputState } from "../../api/outputs";
+import type { InputState, OutputState, OutputWrite } from "../../api/outputs";
 import { outputImageUrl } from "../../api/outputs";
 import { formatDate } from "../../components/dateTime";
 import {
+  byUnit,
   inputText,
   isNumeric,
   outputText,
@@ -305,5 +306,52 @@ describe("a light (TASK-275)", () => {
     expect(lightColor(on({ color_mode: evil, hs_color: [1, 1] }))).toBeNull();
     expect(lightColor({ color_mode: "hs", hs_color: [1, 1] })).toBeNull();
     expect(lightColor("hs")).toBeNull();
+  });
+});
+
+describe("the unit of a write (TASK-282)", () => {
+  const w = (id: number, value: OutputWrite["value"], unit?: string | null) =>
+    ({ id, value, unit }) as OutputWrite;
+  const ids = (writes: OutputWrite[]) =>
+    byUnit(writes).map((u) => [u.unit, u.parts.map((p) => p.map((x) => x.id))]);
+
+  it("puts the writes of each unit in one group, newest unit first", () => {
+    expect(ids([w(3, 1, "°C"), w(2, 2, "°C"), w(1, 3, "°F")])).toEqual([
+      ["°C", [[2, 3]]],
+      ["°F", [[1]]],
+    ]);
+    // No unit is not the same as a unit that nobody recorded.
+    expect(ids([w(2, 1, null), w(1, 2)])).toEqual([
+      [null, [[2]]],
+      [undefined, [[1]]],
+    ]);
+    expect(ids([])).toEqual([]);
+  });
+
+  it("cuts the line of a unit where the output had another unit", () => {
+    // Write 2 has no number, but it says that the unit was °F.
+    expect(
+      ids([w(5, 1, "°C"), w(4, 1, "°C"), w(2, null, "°F"), w(1, 1, "°C")]),
+    ).toEqual([["°C", [[1], [4, 5]]]]);
+    // The unit changed twice while the value was unknown.
+    expect(
+      ids([
+        w(5, 22, "°C"),
+        w(4, null, "°C"),
+        w(3, null, "°F"),
+        w(2, null, "°C"),
+        w(1, 20, "°C"),
+      ]),
+    ).toEqual([["°C", [[1], [5]]]]);
+    // An unknown value with the same unit cuts nothing.
+    expect(ids([w(3, 1, "°C"), w(2, null, "°C"), w(1, 1, "°C")])).toEqual([
+      ["°C", [[1, 3]]],
+    ]);
+  });
+
+  it("gives an old value the unit of its write in a list", () => {
+    // The output has no unit now, so it shows a list and no chart.
+    expect(valueText(20, out({}), "°C")).toBe("20 °C");
+    expect(valueText(20, out({ spec: { unit: "°C" } }), null)).toBe("20");
   });
 });

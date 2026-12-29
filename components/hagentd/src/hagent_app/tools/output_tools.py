@@ -75,8 +75,9 @@ def _outputs(env: ToolEnv) -> OutputAccess:
 
 async def check_values(
     ctx: ToolContext, env: ToolEnv, values: dict[str, Any]
-) -> dict[str, Any]:
-    """Check each value against the spec of the agent's own output."""
+) -> tuple[dict[str, Any], dict[str, str | None]]:
+    """Check each value against the spec of the agent's own output. Return the
+    values and the unit of each spec, by key."""
     specs = await _outputs(env).output_specs(ctx.agent.id)
     checked: dict[str, Any] = {}
     for key, value in values.items():
@@ -91,7 +92,7 @@ async def check_values(
             checked[key] = check_value(spec, value)
         except OutputValueError as err:
             raise ScopeDeniedError("invalid_value", str(err)) from err
-    return checked
+    return checked, {key: specs[key].unit for key in checked}
 
 
 def check_attributes_of(
@@ -145,12 +146,14 @@ class OutputSet(Tool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: OutputSetArgs
     ) -> Prepared:
-        checked = await check_values(ctx, env, dict(args.values))
+        checked, units = await check_values(ctx, env, dict(args.values))
         attributes = check_attributes_of(checked, args.attributes)
         request: dict[str, Any] = {"values": checked}
         if attributes:
             request["attributes"] = attributes
-        return Prepared(request, {"values": checked, "attributes": attributes})
+        return Prepared(
+            request, {"values": checked, "attributes": attributes, "units": units}
+        )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         values: dict[str, Any] = prepared.payload["values"]
@@ -166,6 +169,7 @@ class OutputSet(Tool):
                 context_id=context_id,
                 invocation_id=ctx.invocation_id,
                 attributes=attributes,
+                checked_units=prepared.payload["units"],
             )
             stored = True
         finally:

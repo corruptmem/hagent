@@ -21,6 +21,11 @@
   touch-action: pan-y;
 }
 
+.value-chart-title {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
 .value-chart-legend {
   display: flex;
   gap: 16px;

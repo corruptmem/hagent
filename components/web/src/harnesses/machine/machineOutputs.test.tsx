@@ -590,6 +590,56 @@ describe("/outputs sections (TASK-245)", () => {
     expect(details[0]).not.toHaveAttribute("open");
   });
 
+  it("shows no value with a unit that it did not have (TASK-282)", async () => {
+    // The unit was not recorded, then °F, then °C. The output has °C now.
+    const old = { ...write(5, 9), unit: undefined };
+    app((path) =>
+      path === `${BASE}/outputs/flow/history`
+        ? {
+            status: 200,
+            body: {
+              items: [
+                { ...write(1, 21.5), unit: "°C" },
+                { ...write(2, null), unit: "°C" },
+                { ...write(3, 70), unit: "°F" },
+                { ...write(4, 68), unit: "°F" },
+                old,
+              ],
+              next_before: null,
+            },
+          }
+        : undefined,
+    );
+    const panel = await openPanel();
+    const loose = await expand("Entities without a device");
+    await userEvent.click(
+      loose.getByRole("button", { name: "Name flow: show the history" }),
+    );
+    const history = within(
+      await panel.findByRole("region", { name: "History of Name flow" }),
+    );
+    await history.findByText("Values in °C");
+    expect(
+      history.getAllByRole("img").map((c) => c.getAttribute("aria-label")),
+    ).toEqual([
+      "Values in °C over time, 1 points",
+      "Values in °F over time, 2 points",
+      "Values with no recorded unit over time, 1 points",
+    ]);
+    // The value under the pointer has the unit of its chart.
+    for (const [chart, text] of [
+      [0, /^21\.5 °C · /],
+      [1, /^(68|70) °F · /],
+      [2, /^9 · /],
+    ] as const) {
+      const svg = history.getAllByRole("img")[chart];
+      if (!svg) throw new Error("no chart");
+      fireEvent.pointerMove(svg, { clientX: 10 });
+      expect(history.getByText(text)).toBeVisible();
+      fireEvent.pointerLeave(svg);
+    }
+  });
+
   it("opens the history of a row inline, one at a time", async () => {
     app();
     const panel = await openPanel();
