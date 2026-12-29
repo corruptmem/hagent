@@ -64,12 +64,13 @@ import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import httpx2
 
 from hagent_app import json_text
-from hagent_app.json_body import CacheMark, Changes, Fields, ModelBody, whole
+from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
+from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
@@ -102,8 +103,6 @@ if TYPE_CHECKING:
     from hagent_app.providers.meter import Meter
 
 _LOG = logging.getLogger(__name__)
-
-Family = Literal["openai_chat", "openai_responses", "anthropic_messages"]
 
 ANTHROPIC_VERSION = "2023-06-01"
 # The providers of each family. The first one is the default.
@@ -742,7 +741,7 @@ class ModelRelay:
             shorter = ["5m", None] if fields.cache_mark == "1h" else [None]
         while True:
             content = await body.write(changes, keep=bool(shorter))
-            estimate = self._estimate(target, fields.output_limit, content.ascii_size)
+            estimate = self._estimate(target, fields.output_limit, content)
             if not shorter or await self._fits(spec, estimate):
                 break
             del content  # one large buffer at a time
@@ -840,7 +839,12 @@ class ModelRelay:
             ).items():
                 # The session is the app's; an upstream route of the agent wins.
                 (force if name == "session_id" else default)[name] = value
-        return Changes(target.model, force, default)
+        return Changes(
+            target.model,
+            force,
+            default,
+            family=family if target.provider != "openrouter" else None,
+        )
 
     def _headers(
         self,
@@ -860,16 +864,27 @@ class ModelRelay:
             headers["authorization"] = f"Bearer {key}"
         return headers
 
-    def _estimate(self, target: _Target, limit: int, chars: int) -> TokenUsage:
+    def _estimate(self, target: _Target, limit: int, content: Content) -> TokenUsage:
         """The reservation (design section 17): the whole request as input
         with a cold cache, and the output limit of the request, else the
         output limit of the chat options. ``limit`` is the output limit of
-        the request or 0. ``chars`` is the size of its JSON in ASCII: a
-        character of another script costs more than one of its UTF-8 bytes."""
-        input_tokens = chars // CHARS_PER_TOKEN + 1
+        the request or 0. The size of JSON in ASCII counts the request text.
+        Recognized media has a separate input token bound."""
+        chars = content.ascii_size - content.media.chars
+        # With media, reserve one token per remaining ASCII byte so text in
+        # a mixed request cannot use the image's lower rate.
+        text_tokens = chars if content.media.chars else chars // CHARS_PER_TOKEN
+        input_tokens = text_tokens + 1 + content.media.image_tokens
         window = self._catalogue.context_window(target.provider, target.model)
-        if window is not None and 0 < window < input_tokens:
+        if content.media.needs_context:
+            if window is None or window <= 0:
+                msg = (
+                    "cannot reserve for this media without a known model context window"
+                )
+                raise RelayRefusal("model_not_allowed", msg)
             input_tokens = window
+        elif window is not None and window > 0:
+            input_tokens = min(window, input_tokens)
         if limit <= 0:
             limit = self._config().chat_max_output_tokens
         return TokenUsage(input_tokens=input_tokens, output_tokens=limit)

@@ -847,9 +847,16 @@ and other tools read it to check a key.
   fallback list) and `route` can serve a model that `allowed_models` does
   not allow. The channel refuses a body with one of them
   (`model_not_allowed`).
-- The reservation: the whole request body as input (3 characters for
-  each token, at most the context window), and the output limit of the
-  request (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
+- The reservation counts input and output tokens. It counts each 3 ASCII
+  JSON characters as one input token, up to the context window.
+  For direct OpenAI and Anthropic calls, the relay uses the provider's
+  image token limit for recognized inline images and one token for each
+  remaining ASCII JSON character. It reserves the model's
+  full input context window for inline PDF files because the provider can
+  extract text and render page images. An image with no known token limit
+  also uses the context window. If that window is unknown, the relay
+  refuses the call. The output reservation uses the request limit
+  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
   The price table has no output limit for each model. So a request
   without a limit reserves the setting `chat_max_output_tokens`, and the
   meter records the real cost after the call.
@@ -5018,9 +5025,9 @@ option for each one:
     or a colon can grow, by at most 16 bytes for each value. So the app counts
     the size of the body plus 16 bytes for each value before the dump. A lone
     surrogate is not valid in UTF-8. It becomes its JSON escape.
-  - The budget reservation still uses the size in ASCII JSON, where DEL has 6
-    bytes and an emoji has 12. So the reservation is the same as before
-    TASK-210.35.
+  - The text part of the budget reservation uses the size in ASCII JSON,
+    where DEL has 6 bytes and an emoji has 12. The worker reports recognized
+    inline media separately (section 5.1).
   - `/otel/` has its own limit: the app reads one body of an agent at a time.
 
   A refusal has the error shape of its path. The HA WebSocket sends a result

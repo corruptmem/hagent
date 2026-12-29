@@ -9,8 +9,11 @@ reaches the provider, and no key reaches the machine.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import sqlite3
+import struct
+import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -24,6 +27,7 @@ import httpx2
 import openai
 import pytest
 from hagent_app.json_body import InlineBody
+from hagent_app.json_media import Family
 from hagent_app.machine import bodies as bodies_module
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.providers.meter import OperatorTurn, current_operator
@@ -1088,3 +1092,128 @@ async def test_an_operator_turn_does_not_skip_the_budget(
         Decimal(0)
         == (await env.providers.component.meter.budget_state(AGENT)).spent_usd
     )
+
+
+def _media_body(family: Family, kind: str, data: str) -> dict[str, Any]:
+    if family == "anthropic_messages":
+        mime = "image/png" if kind == "image" else "application/pdf"
+        part = {
+            "type": "image" if kind == "image" else "document",
+            "source": {"type": "base64", "media_type": mime, "data": data},
+        }
+        return {
+            "model": ANTHROPIC_MODEL,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": [part]}],
+        }
+    if kind == "image":
+        url = f"data:image/png;base64,{data}"
+        part = (
+            {"type": "image_url", "image_url": {"url": url, "detail": "low"}}
+            if family == "openai_chat"
+            else {"type": "input_image", "image_url": url, "detail": "low"}
+        )
+    else:
+        file = {
+            "filename": "page.pdf",
+            "file_data": f"data:application/pdf;base64,{data}",
+        }
+        part = (
+            {"type": "file", "file": file}
+            if family == "openai_chat"
+            else {"type": "input_file", **file}
+        )
+    return {
+        "model": "gpt-4o-mini",
+        "max_tokens" if family == "openai_chat" else "max_output_tokens": 16,
+        "messages" if family == "openai_chat" else "input": [
+            {"role": "user", "content": [part]}
+        ],
+    }
+
+
+_MEDIA_FAMILIES = [
+    ("openai_chat", "/llm/openai/v1/chat/completions"),
+    ("openai_responses", "/llm/openai/v1/responses"),
+    ("anthropic_messages", "/llm/anthropic/v1/messages"),
+]
+
+
+def _png_base64() -> str:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(256 * (1 + 3 * 256)), level=0))
+        + chunk(b"IEND", b"")
+    )
+    return base64.b64encode(png).decode()
+
+
+@pytest.mark.parametrize(("family", "path"), _MEDIA_FAMILIES)
+async def test_the_image_reservation_fits_and_text_cannot_use_it(
+    make_env: Callable[..., Awaitable[Env]], family: Family, path: str
+) -> None:
+    budget = 0.06 if family == "anthropic_messages" else 0.005
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=budget)
+    env.upstream.reply = lambda _r: _json(200, _chat_reply())
+    data = _png_base64()
+    body = _media_body(family, "image", data)
+    status, raw, _ = await env.call("POST", path, body)
+    assert status == 200, raw
+    assert env.upstream.body() == body
+
+    # A base64 string can contain ordinary text. A caller's MIME type and
+    # content type labels alone cannot make that string cheap.
+    text = "A message with no image data. " * 10_000
+    fake = base64.b64encode(text.encode()).decode()
+    status, _, _ = await env.call("POST", path, _media_body(family, "image", fake))
+    assert status == 402
+
+    # A schema can describe media-shaped data. Its examples are still text.
+    key = "input" if family == "openai_responses" else "messages"
+    [message] = body[key]
+    schema = {"type": "object", "examples": message["content"]}
+    if family == "anthropic_messages":
+        tool = {"name": "lookup", "input_schema": schema}
+    elif family == "openai_responses":
+        tool = {"type": "function", "name": "lookup", "parameters": schema}
+    else:
+        tool = {
+            "type": "function",
+            "function": {"name": "lookup", "parameters": schema},
+        }
+    text_body = {**body, key: [{"role": "user", "content": "Hello."}], "tools": [tool]}
+    status, _, _ = await env.call("POST", path, text_body)
+    assert status == 402
+    assert len(env.upstream.seen) == 1
+
+
+@pytest.mark.parametrize(("family", "path"), _MEDIA_FAMILIES)
+async def test_the_pdf_reservation_uses_the_context_window(
+    make_env: Callable[..., Awaitable[Env]], family: Family, path: str
+) -> None:
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=0.005)
+    relay = env.providers.component.relay()
+    for padding in (0, 40_000):
+        # The relay only checks the PDF signature. The fake provider is never
+        # reached, so the fixture needs no page tree or cross-reference table.
+        data = base64.b64encode(b"%PDF-1.7\n%" + b"x" * padding + b"\n%%EOF").decode()
+        body = _media_body(family, "pdf", data)
+        prepared = await relay.prepare(
+            family, AGENT, InlineBody(json.dumps(body).encode()), {}
+        )
+        window = env.providers.component.catalogue.context_window(
+            prepared.spec.provider, prepared.spec.model
+        )
+        assert window and prepared.estimate.input_tokens == window
+        status, _, _ = await env.call("POST", path, body)
+        assert status == 402
+    assert env.upstream.seen == []
