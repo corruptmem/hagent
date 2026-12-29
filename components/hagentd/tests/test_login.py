@@ -23,6 +23,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from hagent_app.app import App, default_components
+from hagent_app.build_info import COMMIT_ENV, TIME_ENV, VERSION_FILE
 from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
 from hagent_app.link.component import LinkComponent
@@ -342,6 +343,31 @@ async def test_a_page_of_another_port_cannot_start_a_get(env: Env, site: str) ->
         assert response.status == 200
 
 
+# -------------------------------------------------- the build data (TASK-285)
+
+
+async def test_only_a_session_reads_the_build_data(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(COMMIT_ENV, "1a2b3c4d5e6f7a8b-dirty")
+    monkeypatch.setenv(TIME_ENV, "2026-12-29T14:20:00Z")
+    version = VERSION_FILE.read_text(encoding="utf-8").strip()
+    async with _running(fake_ha, tmp_path, _options(ha_url=HA_URL)) as env:
+        response = await env.browser().send("GET", "/api/session")
+        assert response.status == 401
+        assert set(await response.json()) == {"error"}
+        assert "1a2b3c4d" not in await response.text()
+        browser = await env.signed_in()
+        # The app read the values one time, at the start.
+        monkeypatch.setenv(COMMIT_ENV, "f" * 40)
+        shown = await (await browser.send("GET", "/api/session")).json()
+        assert shown["build"] == {
+            "version": version,
+            "commit": "1a2b3c4d-dirty",
+            "built_at": "2026-12-29T14:20:00+00:00",
+        }
+
+
 # ------------------------------------------------------------ the login (AC3)
 
 
@@ -359,6 +385,7 @@ async def test_a_person_signs_in(env: Env, caplog: pytest.LogCaptureFixture) -> 
     assert response.headers["Location"] == "/agents/x"
     assert set(browser.cookies) == {SESSION_COOKIE}
     shown = await (await browser.send("GET", "/api/session")).json()
+    assert shown.pop("build").keys() == {"version", "commit", "built_at"}
     assert shown == {"login": True, "person": {"id": PERSON_ID, "name": "Person A"}}
     # The app revoked the token, and it never sent one to the browser.
     assert env.ha.tokens == {}
@@ -859,7 +886,9 @@ async def test_without_the_option_nothing_changes(
             assert response.status == 200
             assert "Set-Cookie" not in response.headers
         async with env.session.get(f"{base}/api/session") as response:
-            assert await response.json() == {"login": False, "person": None}
+            shown = await response.json()
+            assert shown.keys() == {"login", "person", "build"}
+            assert (shown["login"], shown["person"]) == (False, None)
         async with env.session.get(
             f"{base}/api/login?next=/agents", allow_redirects=False
         ) as response:

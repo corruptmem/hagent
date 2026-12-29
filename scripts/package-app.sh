@@ -24,6 +24,9 @@ mkdir -p "${dest}/source/components/hagentd" \
 cp "${root}/deploy/standalone/Dockerfile" "${dest}/"
 cp -R "${root}/deploy/standalone/rootfs" "${dest}/rootfs"
 
+# The version that the app shows.
+cp "${root}/VERSION" "${dest}/source/"
+
 # The workspace files that uv needs for a frozen install.
 cp "${root}/pyproject.toml" "${root}/uv.lock" "${root}/.python-version" \
   "${dest}/source/"

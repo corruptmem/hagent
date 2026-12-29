@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type MouseEvent } from "react";
+import { BuildLine } from "../../components/BuildLine";
 import { Icon } from "../../components/ui";
 import {
   formatMs,
@@ -127,6 +128,7 @@ export function StatusPill() {
             </span>
             <Icon name="chevron" size={12} />
           </Link>
+          <BuildLine />
         </div>
       ) : null}
     </div>
