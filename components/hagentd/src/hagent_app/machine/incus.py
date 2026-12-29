@@ -169,13 +169,19 @@ class IncusClient:
     def __init__(self, config: MachineConfig) -> None:
         self._config = config
         self._session: aiohttp.ClientSession | None = None
+        self._closed = False
 
     async def close(self) -> None:
+        # A late state read must not open a new session after the last stop.
+        self._closed = True
         if self._session is not None:
             await self._session.close()
             self._session = None
 
     def _http(self) -> aiohttp.ClientSession:
+        if self._closed:
+            msg = "the Incus client is closed"
+            raise aiohttp.ClientConnectionError(msg)
         if self._session is None:
             self._session = aiohttp.ClientSession(
                 connector=aiohttp.UnixConnector(path=self._config.incus_socket),
