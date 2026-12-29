@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-19 02:15'
-updated_date: '2026-12-29 03:56'
+updated_date: '2026-12-29 05:15'
 labels: []
 dependencies:
   - TASK-256
@@ -22,13 +22,13 @@ TASK-256 moved each machine to one /hagent folder (ipc/, bin/, run/). To keep th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 hagent_machine/channel.py and hagent_runner/channel.py use only /hagent/ipc/hagent.sock; OLD_SOCKET and its fallback are gone
-- [ ] #2 hagent_agent/settings.py reads only /hagent/run; OLD_METADATA and metadata_dir fallback are gone
-- [ ] #3 update-agent-inside.sh no longer writes 05-hagent-env-old-layout.conf or hagent-old-layout.sh; the tidy phase stays only as long as a machine can still hold them, or the README says how to remove them by hand
-- [ ] #4 The app no longer has the image gate for the move: Machines.old_image, _may_move, write_old_env, old_opt_dir, READABLE_FILES/read_small_file (if no other user), and the problem image_outdated of a machine; the availability check for the image property stays
-- [ ] #5 The allowlist no longer accepts hagent-opt or hagent-meta in a removal (OLD_LAYOUT_DEVICES, old_layout_device), and relayout and _old_layout go
+- [x] #1 hagent_machine/channel.py and hagent_runner/channel.py use only /hagent/ipc/hagent.sock; OLD_SOCKET and its fallback are gone
+- [x] #2 hagent_agent/settings.py reads only /hagent/run; OLD_METADATA and metadata_dir fallback are gone
+- [x] #3 update-agent-inside.sh no longer writes 05-hagent-env-old-layout.conf or hagent-old-layout.sh; the tidy phase stays only as long as a machine can still hold them, or the README says how to remove them by hand
+- [x] #4 The app no longer has the image gate for the move: Machines.old_image, _may_move, write_old_env, old_opt_dir, READABLE_FILES/read_small_file (if no other user), and the problem image_outdated of a machine; the availability check for the image property stays
+- [x] #5 The allowlist no longer accepts hagent-opt or hagent-meta in a removal (OLD_LAYOUT_DEVICES, old_layout_device), and relayout and _old_layout go
 - [ ] #6 deploy/machine/README.md section 9 and design-machine.md section 3.2 no longer describe the old layout as current; the host folder /var/lib/hagent-machines/opt is gone on the VM (operator step in the notes)
-- [ ] #7 Tests of the old layout are removed or changed to prove that the old devices and raw.lxc are refused
+- [x] #7 Tests of the old layout are removed or changed to prove that the old devices and raw.lxc are refused
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,6 @@ TASK-256 moved each machine to one /hagent folder (ipc/, bin/, run/). To keep th
 2026-12-23: AC 1 to 3 cover code that TASK-261 removes from this repository. Do them there, or drop them when TASK-261 is done.
 
 2026-12-25 backlog review at 6339f742. To Do is correct: no work started. No live machine has the old layout, so the task can start. The host folder opt/ is still on the VM.
+
+2026-12-29: landed in e8dabb6b, not deployed. The full check passed on the merge e8dabb6b: 5921 app tests, 458 and 316 integration tests, web and hagent-cli. Not deployed. Criteria 1 to 3: TASK-261 removed this code; a search confirms that nothing remains. The app refuses only the old mounts (hagent-opt, hagent-meta, run/hagent) at a start, a reconnect and a revert. Any other edit by hand gives one warning. Criterion 6 is open: the documents are done, the host folder opt/ is still on the VM. Before the deployment: 43 saved versions on the VM (28 and 15) have the old layout and cannot be restored after it; both live machines have the present form. The real Incus tests do not boot on the build server, also not on main, so they need a run on another host.
 <!-- SECTION:NOTES:END -->

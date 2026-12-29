@@ -59,6 +59,12 @@ class AgentReader:
         """The live agent and its current version, or ``None``."""
         return await self._db.run(lambda c: store.find_agent(c, agent_id))
 
+    @staticmethod
+    def find(conn: sqlite3.Connection, agent_id: str) -> Agent | None:
+        """``get`` in the transaction of the caller. Use it when a write
+        depends on the current definition."""
+        return store.find_agent(conn, agent_id)
+
     async def get_version(self, agent_id: str, version: int) -> AgentVersion | None:
         """One definition version, also of a deleted agent, or ``None``.
 

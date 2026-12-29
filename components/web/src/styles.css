@@ -5001,6 +5001,28 @@ button.pinned-label:hover {
   font-size: 15px;
 }
 
+/* A host can have 253 characters. The operator must see all of it. */
+.agent-card-main li {
+  overflow-wrap: anywhere;
+}
+
+/* Text of the agent on a card of the app: the line and the quotes hold it. */
+.agent-card-reason {
+  margin: 0;
+  padding-left: var(--hg-space-3);
+  border-left: 3px solid currentcolor;
+  overflow-wrap: anywhere;
+}
+
+.agent-card-reason figcaption {
+  font-size: 12px;
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.agent-card-reason blockquote {
+  margin: 0;
+}
+
 .agent-card-main li > label {
   display: flex;
   flex-wrap: wrap;

@@ -1,0 +1,307 @@
+"""The kinds of a harness request (design-machine section 5.10, TASK-260).
+
+A **kind** names the permission that the agent asks for. Each kind has one
+typed field in the body, in the stored row and in a decision:
+
+- ``ha_scope``: ``ha``, more HA scope (``grants.py``).
+- ``egress``: ``egress``, hosts of the egress allowlist (``part_grants.py``).
+- ``radio``: ``radio``, the radio permission (``part_grants.py``).
+
+``RequestKind`` is what the rest of the request code needs from a kind. So
+the limits, the card, the decision, the expiry and the undo are one path for
+each kind. A new kind needs an entry in ``KINDS``, and a migration for the
+check of the column ``kind``.
+
+This module is pure. It reaches no writer of definitions.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol
+
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.machine import grants, part_grants, undo
+from hagent_app.machine.grants import Access, HAView, RequestError
+from hagent_app.machine.part_grants import PartKind, Parts
+
+
+class GrantJson(Protocol):
+    """The changes of an approval. The JSON always has ``base_version`` and
+    ``changes`` (the lines of the card)."""
+
+    def to_json(self) -> dict[str, Any]: ...
+
+
+class RequestKind[A](ABC):
+    """One kind. ``A`` is its access: what the agent asks for. An empty
+    access is false."""
+
+    # ``name`` is the value of ``kind``, and ``field`` the field of the body.
+    name: str
+    field: str
+    # ``label`` starts the app texts, for example "HA access request".
+    label: str
+    card_text: str
+    held_text: str
+    # True when ``field`` can be absent from a request body.
+    optional_field = False
+
+    @abstractmethod
+    def parse(self, value: Any) -> A:
+        """Check the field of a request body. Raise ``RequestError``."""
+
+    @abstractmethod
+    def load(self, stored: Any) -> A:
+        """The access of a stored field, also of an older form."""
+
+    @abstractmethod
+    def dump(self, access: A) -> Any:
+        """The field in the current form."""
+
+    @abstractmethod
+    def to_ask(self, access: A, definition: AgentDefinition, view: HAView) -> A | None:
+        """The access without the parts that the agent has, or ``None`` when
+        nothing is left. Raise ``RequestError`` when no approval of the rest
+        can work."""
+
+    @abstractmethod
+    def title(self, access: A) -> str:
+        """The app text of the card and the pin. It holds no text of the
+        agent."""
+
+    def notice_title(self, access: A) -> str:
+        """``title`` for the phone notice, which cuts a title after 120
+        characters (``pins/notify.py``). A kind with a longer title gives a
+        short one here."""
+        return self.title(access)
+
+    @abstractmethod
+    def subset(self, value: Any, asked: A) -> A:
+        """The part of ``asked`` that the operator approves. Raise
+        ``RequestError``."""
+
+    @abstractmethod
+    def rest(self, asked: A, granted: A) -> A:
+        """The part of ``asked`` that the operator did not approve."""
+
+    @abstractmethod
+    def merge(
+        self,
+        asked: A,
+        granted: A,
+        definition: AgentDefinition,
+        version: int,
+        view: HAView,
+    ) -> tuple[GrantJson, AgentDefinition]:
+        """The grant and the new definition. Raise ``RequestError`` and
+        ``DefinitionInvalidError``."""
+
+    @abstractmethod
+    def version_note(self, ident: str, asked: A, granted: A) -> str:
+        """The note of the definition version of an approval."""
+
+    @abstractmethod
+    def undo_plan(
+        self,
+        history: Sequence[undo.Version],
+        granted: Any,
+        later: Sequence[tuple[str, Any]],
+        view: HAView,
+    ) -> undo.Plan:
+        """The undo of the grant of ``history[1]``. ``granted`` is the stored
+        ``decision.granted``. ``later`` holds the stored grants of the other
+        requests of the kind that still hold, with the request ID."""
+
+    def entities(self, access: A) -> list[str]:
+        """The HA entities that the card names."""
+        return []
+
+    def normal(self, stored: Any) -> Any:
+        """A stored field in the current form."""
+        return None if stored is None else self.dump(self.load(stored))
+
+
+class HAScope(RequestKind[Access]):
+    """The kind ``ha_scope``. ``grants.py`` and ``undo.py`` hold the rules."""
+
+    name = grants.KIND
+    field = "ha"
+    label = "HA access request"
+    card_text = grants.CARD_TEXT
+    held_text = "the scope already holds it"
+
+    def parse(self, value: Any) -> Access:
+        return grants.parse_access(value)
+
+    def load(self, stored: Any) -> Access:
+        return Access.from_json(stored)
+
+    def dump(self, access: Access) -> Any:
+        return access.to_json()
+
+    def to_ask(
+        self, access: Access, definition: AgentDefinition, view: HAView
+    ) -> Access | None:
+        left = grants.without_held(access, definition, view.snapshot)
+        if left is not None:
+            grants.check_needs_scope(left, definition)
+        return left
+
+    def title(self, access: Access) -> str:
+        return grants.title(access)
+
+    def notice_title(self, access: Access) -> str:
+        return grants.notice_title(access)
+
+    def subset(self, value: Any, asked: Access) -> Access:
+        return grants.parse_subset(value, asked)
+
+    def rest(self, asked: Access, granted: Access) -> Access:
+        return grants.not_granted(asked, granted)
+
+    def merge(
+        self,
+        asked: Access,
+        granted: Access,
+        definition: AgentDefinition,
+        version: int,
+        view: HAView,
+    ) -> tuple[GrantJson, AgentDefinition]:
+        return grants.merge(asked, granted, definition, version, view)
+
+    def version_note(self, ident: str, asked: Access, granted: Access) -> str:
+        return grants.version_note(ident, asked, granted)
+
+    def undo_plan(
+        self,
+        history: Sequence[undo.Version],
+        granted: Any,
+        later: Sequence[tuple[str, Any]],
+        view: HAView,
+    ) -> undo.Plan:
+        found = [undo.LaterGrant.from_json(ident, given) for ident, given in later]
+        return undo.plan(history, found, view.snapshot, view.known or ())
+
+    def entities(self, access: Access) -> list[str]:
+        return sorted({*access.read.entities, *access.control.entities})
+
+
+class PartRequest(RequestKind[Parts]):
+    """A kind whose access is a list of parts (``part_grants.py``)."""
+
+    rules: PartKind
+
+    def parse(self, value: Any) -> Parts:
+        return self.rules.parse(value, self.field)
+
+    def to_ask(
+        self,
+        access: Parts,
+        definition: AgentDefinition,
+        view: HAView,
+    ) -> Parts | None:
+        return self.rules.without_held(access, definition)
+
+    def title(self, access: Parts) -> str:
+        return self.rules.title(access)
+
+    def subset(self, value: Any, asked: Parts) -> Parts:
+        return self.rules.subset(value, asked)
+
+    def rest(self, asked: Parts, granted: Parts) -> Parts:
+        return tuple(p for p in asked if p not in granted)
+
+    def merge(
+        self,
+        asked: Parts,
+        granted: Parts,
+        definition: AgentDefinition,
+        version: int,
+        view: HAView,
+    ) -> tuple[GrantJson, AgentDefinition]:
+        return self.rules.merge(asked, granted, definition, version)
+
+    def version_note(self, ident: str, asked: Parts, granted: Parts) -> str:
+        return self.rules.version_note(ident, asked, granted)
+
+    def undo_plan(
+        self,
+        history: Sequence[undo.Version],
+        granted: Any,
+        later: Sequence[tuple[str, Any]],
+        view: HAView,
+    ) -> undo.Plan:
+        others = [(ident, self.load(given)) for ident, given in later]
+        return self.rules.plan(history, self.load(granted), others)
+
+
+class EgressRequest(PartRequest):
+    """The kind ``egress``: ``["api.example.com:443"]``."""
+
+    name = field = "egress"
+    label = "Network access request"
+    card_text = (
+        "The agent asks to reach more hosts on the network. "
+        "Approve or deny the request in the chat of the agent."
+    )
+    held_text = "the egress allowlist already covers each host"
+    rules = part_grants.EGRESS_RULES
+
+    def load(self, stored: Any) -> Parts:
+        return tuple(stored)
+
+    def dump(self, access: Parts) -> Any:
+        return list(access)
+
+
+class RadioRequest(PartRequest):
+    """The kind ``radio``: ``true``. It has one part, so the body can leave
+    the field out."""
+
+    name = field = "radio"
+    label = "Radio access request"
+    card_text = (
+        "The agent asks to read the Bluetooth radio data. "
+        "Approve or deny the request in the chat of the agent."
+    )
+    held_text = "the agent already has the radio permission"
+    optional_field = True
+    rules = part_grants.RADIO_RULES
+
+    def load(self, stored: Any) -> Parts:
+        return (part_grants.RADIO,) if stored else ()
+
+    def dump(self, access: Parts) -> Any:
+        return bool(access)
+
+
+KINDS: Mapping[str, RequestKind[Any]] = {
+    kind.name: kind for kind in (HAScope(), EgressRequest(), RadioRequest())
+}
+_COMMON_FIELDS = frozenset({"kind", "reason", "inbox"})
+
+
+def parse_request(body: Any) -> tuple[RequestKind[Any], str, Any]:
+    """The kind, the reason and the access of a ``POST /requests`` body. The
+    kind comes first: an unknown kind is ``request_not_allowed``."""
+    if not isinstance(body, Mapping):
+        raise RequestError("bad_request", "the body must be a JSON object")
+    name = body.get("kind")
+    names = ", ".join(repr(n) for n in KINDS)
+    if not isinstance(name, str):
+        raise RequestError("bad_request", f"kind must be one of {names}")
+    kind = KINDS.get(name)
+    if kind is None:
+        msg = f"the kind of a request is one of {names}, not {name[:80]!r}"
+        raise RequestError("request_not_allowed", msg)
+    unknown = sorted(set(body) - _COMMON_FIELDS - {kind.field})
+    if unknown:
+        msg = f"the request has the unknown field {unknown[0]!r}"
+        raise RequestError("bad_request", msg)
+    reason = grants.parse_reason(body.get("reason"))
+    value = body.get(kind.field)
+    if kind.optional_field and kind.field not in body:
+        value = True
+    return kind, reason, kind.parse(value)

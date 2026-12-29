@@ -1,14 +1,16 @@
 /**
  * The card of a harness request (TASK-210.17, design-machine section 5.10).
- * The agent asks for more HA access; the operator approves all of it or
- * some parts, or denies it. The card shows what the approval changes, from
- * the grant of the app, next to the reason of the agent (the design is
- * TASK-210.22). A decided card has Undo (TASK-210.42): an undo of a grant
+ * The agent asks for more HA access, for hosts or for the radio data
+ * (TASK-260); the operator approves all of it or some parts, or denies it.
+ * The title is text of the app and names the permission. The reason of the
+ * agent stands below it, in quotes (`AgentReason`). The card shows what the
+ * approval changes, from the grant of the app, and marks each part that the
+ * agent has already (the design is TASK-210.22). A decided card has Undo (TASK-210.42): an undo of a grant
  * takes the scope back through a new definition version, and an undo of a
  * denial opens the request again before its expiry. The app decides what
  * to take back; the card shows the result.
  *
- * TASK-248.3: a request maps directly onto `tools.ha` (read, control and
+ * TASK-248.3: a request for HA access maps directly onto `tools.ha` (read, control and
  * the services `any` and `allow`). It has no level, so the card has no
  * level-rise warning. It shows the change lines of the app
  * (`grant.changes`).
@@ -21,29 +23,48 @@ import {
   machineChatKeys,
   type GrantProblem,
   type HaAccess,
+  type HaGrant,
   type HarnessRequest,
+  type PartGrant,
+  type RequestAccess,
   type RequestGrant,
   type RequestServices,
   type RequestUndo,
 } from "../../api/machineChat";
 import { pinKeys } from "../../api/pins";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { CommandText } from "../../components/Markdown";
 import { Loading } from "../../components/ui";
 import { chatTime } from "../../screens/inspect/format";
 import { AgentCard } from "./AgentCard";
+import { AgentReason } from "./AgentReason";
 import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
 import { Actor } from "./PersonName";
 
 type Choice = "control" | "read" | "grant" | "none";
 
-interface Part {
+interface HaPart {
   key: string;
   group: "read" | "control" | "services" | "any";
   field: "entities" | "domains" | "allow";
   name: string;
 }
+
+/** A host (TASK-260): the operator allows it or not. */
+interface HostPart {
+  key: string;
+  group: "host";
+  name: string;
+}
+
+/** The radio data (TASK-260). */
+interface RadioPart {
+  key: string;
+  group: "radio";
+  name: string;
+}
+
+type Part = HaPart | HostPart | RadioPart;
 
 const STATE: Record<HarnessRequest["state"], string> = {
   open: "Open",
@@ -67,7 +88,16 @@ const VERB = {
   control: "Control",
   services: "Call",
   any: "Call",
+  host: "Connect to",
+  radio: "Read",
 } as const;
+
+/** What the request asks for: the field of its kind. */
+function accessOf(request: HarnessRequest): RequestAccess {
+  if (request.kind === "egress") return request.egress;
+  if (request.kind === "radio") return request.radio;
+  return request.ha;
+}
 
 /** The services of a request in the form of TASK-248.2. A stored request
  * from before has a list of exact names: it never asks for `any`. */
@@ -94,9 +124,21 @@ function Problem({ problem }: { problem: GrantProblem | null | undefined }) {
   return <p role="alert">{problem.message}</p>;
 }
 
-function partsOf(ha: HaAccess): Part[] {
-  const parts: Part[] = [];
-  const add = (group: Part["group"], field: Part["field"], names: string[]) => {
+function partsOf(access: RequestAccess): Part[] {
+  if (typeof access === "boolean")
+    return access ? [{ key: "radio", group: "radio", name: "" }] : [];
+  if (Array.isArray(access))
+    return access.map((name) => ({ key: `host:${name}`, group: "host", name }));
+  return haPartsOf(access);
+}
+
+function haPartsOf(ha: HaAccess): HaPart[] {
+  const parts: HaPart[] = [];
+  const add = (
+    group: HaPart["group"],
+    field: HaPart["field"],
+    names: string[],
+  ) => {
     for (const name of names)
       parts.push({ key: `${group}:${field}:${name}`, group, field, name });
   };
@@ -113,16 +155,21 @@ function partsOf(ha: HaAccess): Part[] {
 
 /** The access that the operator chose, or null when nothing is left. */
 function subsetOf(
-  ha: HaAccess,
+  access: RequestAccess,
   choices: Record<string, Choice>,
-): HaAccess | null {
+): RequestAccess | null {
+  if (typeof access === "boolean") return access || null;
+  if (Array.isArray(access)) {
+    const hosts = access.filter((name) => choices[`host:${name}`] !== "none");
+    return hosts.length ? hosts : null;
+  }
   const out = {
     read: { entities: [] as string[], domains: [] as string[] },
     control: { entities: [] as string[], domains: [] as string[] },
     services: { any: false, allow: [] as string[] },
   };
   let some = false;
-  for (const part of partsOf(ha)) {
+  for (const part of haPartsOf(access)) {
     const choice = choices[part.key] ?? defaultChoice(part);
     if (choice === "none") continue;
     some = true;
@@ -139,8 +186,66 @@ function defaultChoice(part: Part): Choice {
   return part.group === "control" ? "control" : "grant";
 }
 
+/** True when the agent has the part already: an approval with this grant adds
+ * nothing for it. The operator can change the definition while the card is
+ * open, so the card must say which parts are still new. */
+function isHeld(
+  part: Part,
+  grant: RequestGrant | null,
+  choice: Choice = defaultChoice(part),
+): boolean {
+  if (!grant) return false;
+  if (part.group === "host" || part.group === "radio")
+    return !(grant as PartGrant).add.includes(
+      part.group === "radio" ? "radio" : part.name,
+    );
+  // An app before TASK-248.2 sends another grant.
+  const { read_add, control_add, services_add, services_any } =
+    grant as Partial<HaGrant>;
+  if (!read_add || !control_add || !services_add || !services_any) return false;
+  // With new control, a change line says what `any` does.
+  if (part.group === "any")
+    return (
+      services_any.from &&
+      control_add.entities.length + control_add.domains.length === 0
+    );
+  if (part.field === "allow") return !services_add.includes(part.name);
+  const add = choice === "control" ? control_add : read_add;
+  return !add[part.field].includes(part.name);
+}
+
+/** The mark of a held part. It names the access that the agent has: a control
+ * part can go to "Read only", and the agent then has only the read access. */
+function HeldMark({
+  part,
+  choice = defaultChoice(part),
+}: {
+  part: Part;
+  choice?: Choice;
+}) {
+  const has =
+    part.group === "host"
+      ? "the allowlist has this already"
+      : part.group === "radio" || part.group === "read" || choice === "read"
+        ? "the agent can read this already"
+        : part.group === "control"
+          ? "the agent can control this already"
+          : "the agent can call this already";
+  return <span className="agent-card-held"> ({has})</span>;
+}
+
+/** A host as the card shows it. A wildcard says what it opens. */
+function hostName(host: string): string {
+  if (!host.startsWith("*.")) return host;
+  const end = host.lastIndexOf(":");
+  return `any name below ${host.slice(2, end)}, port ${host.slice(end + 1)} (${host})`;
+}
+
 /** The name of a part, with the friendly name of an entity. */
 function partName(part: Part, request: HarnessRequest): string {
+  if (part.group === "radio")
+    return "the Bluetooth radio data (devices that the scanners hear)";
+  if (part.group === "host") return hostName(part.name);
   if (part.group === "any") return "any service (not the indirect ones)";
   // An exact indirect name permits a call with no target (review L5).
   if (part.group === "services")
@@ -171,9 +276,8 @@ export function RequestCard({
       aside={open ? expiresIn(request.expires_at) : null}
     >
       <div className="agent-card-main">
-        <p className="agent-card-title">
-          <CommandText text={request.reason} />
-        </p>
+        <p className="agent-card-title">{request.title}</p>
+        <AgentReason reason={request.reason} />
         {open ? null : <DecidedParts request={request} />}
       </div>
       <LastUndo request={request} />
@@ -292,18 +396,22 @@ function LastUndo({ request }: { request: HarnessRequest }) {
 
 function PartList({
   request,
-  ha = request.ha,
+  access = accessOf(request),
   label = "Requested access",
+  grant = null,
 }: {
   request: HarnessRequest;
-  ha?: HaAccess;
+  access?: RequestAccess;
   label?: string;
+  /** The grant of an open request: it marks the parts that are not new. */
+  grant?: RequestGrant | null;
 }) {
   return (
     <ul aria-label={label}>
-      {partsOf(ha).map((p) => (
+      {partsOf(access).map((p) => (
         <li key={p.key}>
           {VERB[p.group]} {partName(p, request)}
+          {isHeld(p, grant) ? <HeldMark part={p} /> : null}
         </li>
       ))}
     </ul>
@@ -319,11 +427,15 @@ function DecidedParts({ request }: { request: HarnessRequest }) {
   return (
     <>
       <p>Granted:</p>
-      <PartList request={request} ha={granted} label="Granted access" />
+      <PartList request={request} access={granted} label="Granted access" />
       {rest && partsOf(rest).length > 0 ? (
         <>
           <p>Not granted:</p>
-          <PartList request={request} ha={rest} label="Access not granted" />
+          <PartList
+            request={request}
+            access={rest}
+            label="Access not granted"
+          />
         </>
       ) : null}
     </>
@@ -341,7 +453,8 @@ function OpenRequest({
   const [note, setNote] = useState("");
   const [choosing, setChoosing] = useState(false);
   const [choices, setChoices] = useState<Record<string, Choice>>({});
-  const subset = choosing ? subsetOf(request.ha, choices) : null;
+  const access = accessOf(request);
+  const subset = choosing ? subsetOf(access, choices) : null;
   const preview = useQuery({
     queryKey: machineChatKeys.grant(
       agentId,
@@ -386,10 +499,19 @@ function OpenRequest({
       await client.invalidateQueries({ queryKey: pinKeys.all });
     },
   });
-  const parts = partsOf(request.ha);
+  const parts = partsOf(access);
   const kept = parts.filter(
     (p) => (choices[p.key] ?? defaultChoice(p)) !== "none",
   ).length;
+  // The grant of a selection does not name a part that is not selected.
+  const heldMark = (p: Part) => {
+    const choice = choices[p.key] ?? defaultChoice(p);
+    if (choice === "none")
+      return isHeld(p, request.grant) ? <HeldMark part={p} /> : null;
+    return isHeld(p, grant, choice) ? (
+      <HeldMark part={p} choice={choice} />
+    ) : null;
+  };
   return (
     <>
       <div className="agent-card-main">
@@ -400,6 +522,7 @@ function OpenRequest({
                 <label>
                   <span>
                     {VERB[p.group]} {partName(p, request)}
+                    {heldMark(p)}
                   </span>
                   <select
                     value={choices[p.key] ?? defaultChoice(p)}
@@ -425,7 +548,7 @@ function OpenRequest({
             ))}
           </ul>
         ) : (
-          <PartList request={request} />
+          <PartList request={request} grant={grant} />
         )}
         {choosing && preview.isFetching ? <Loading inline /> : null}
         {choosing ? <ErrorMessage error={preview.error} /> : null}
@@ -444,15 +567,18 @@ function OpenRequest({
       </div>
       <ErrorMessage error={decide.error} />
       <div className="agent-card-actions" role="group" aria-label="Decision">
-        <button
-          type="button"
-          aria-pressed={choosing}
-          onClick={() => {
-            setChoosing(!choosing);
-          }}
-        >
-          Customise
-        </button>
+        {/* The radio data is one switch: it has no parts to choose. */}
+        {request.kind === "radio" ? null : (
+          <button
+            type="button"
+            aria-pressed={choosing}
+            onClick={() => {
+              setChoosing(!choosing);
+            }}
+          >
+            Customise
+          </button>
+        )}
         <button
           type="button"
           disabled={decide.isPending}
@@ -472,7 +598,9 @@ function OpenRequest({
         >
           {choosing
             ? `Approve ${String(kept)} of ${String(parts.length)}`
-            : "Approve all"}
+            : request.kind === "radio"
+              ? "Approve"
+              : "Approve all"}
         </button>
       </div>
     </>

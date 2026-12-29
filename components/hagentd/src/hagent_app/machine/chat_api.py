@@ -385,12 +385,12 @@ class MachineChatApi:
         if base is not None and (not isinstance(base, int) or isinstance(base, bool)):
             raise ApiError(400, "bad_request", "base_version must be an integer")
         ident = request.match_info["request_id"]
+        # Only a missing subset is the whole request. A null is a wrong one.
+        part = {k: body[k] for k in ("subset",) if k in body}
         try:
             note = grants.parse_note(body.get("note"))
             if dry_run:
-                return self._json(
-                    await decisions.preview(agent.id, ident, body.get("subset"))
-                )
+                return self._json(await decisions.preview(agent.id, ident, **part))
             if base is None:
                 raise ApiError(
                     400,
@@ -403,8 +403,8 @@ class MachineChatApi:
                 ident,
                 person=person_of(request),
                 note=note,
-                subset=body.get("subset"),
                 base_version=base,
+                **part,
             )
         except (RequestError, AgentError) as err:
             raise _error(err) from None

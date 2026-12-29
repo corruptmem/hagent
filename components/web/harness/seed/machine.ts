@@ -11,6 +11,7 @@ import type {
   MachineTurnPage,
   MachineTurnRow,
   HarnessRequest,
+  HaScopeRequest,
 } from "../../src/api/machineChat";
 import type {
   MachineTrace,
@@ -142,10 +143,11 @@ function operator(
 }
 
 const NONE = { entities: [], domains: [] };
-const REQUEST: HarnessRequest = {
+const REQUEST: HaScopeRequest = {
   id: `req-${hexId(0xd201, 1)}`,
   kind: "ha_scope",
   state: "open",
+  title: "HA access request: read 3 entities",
   reason:
     "I need to know who is at home, so that I only tell you about the door when the house is empty.",
   ha: {
@@ -188,10 +190,11 @@ const OUTSIDE = {
 
 /** A request that the operator approved. Undo takes the grant back
  * (TASK-210.42): the harness then shows it open again. */
-let approved: HarnessRequest = {
+let approved: HaScopeRequest = {
   id: `req-${hexId(0xd201, 2)}`,
   kind: "ha_scope",
   state: "approved",
+  title: "HA access request: read 1 entity",
   reason: "I need the outdoor temperature to compare it with the hall.",
   ha: OUTSIDE,
   message_id: post(25),
@@ -444,15 +447,10 @@ export function machinePins(): Pin[] {
       HOUR - MINUTE,
       true,
     ),
-    pin(
-      2,
-      31,
-      "Read 3 entities",
-      REQUEST.reason,
-      2 * HOUR - 2 * MINUTE,
-      false,
-      { kind: "request", state: "open" },
-    ),
+    pin(2, 31, REQUEST.title, REQUEST.reason, 2 * HOUR - 2 * MINUTE, false, {
+      kind: "request",
+      state: "open",
+    }),
     pin(
       1,
       16,
