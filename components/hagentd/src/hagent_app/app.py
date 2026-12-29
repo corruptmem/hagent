@@ -264,6 +264,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     agents.bind_new_agents(MACHINE.kind, new_agents.create, new_agents.copy)
     # TASK-264.2: the image of a new machine agent.
     machine.default_image = machine_settings.default_image
+    settings.image_origins = machine.image_origins
     machine.type_budget = machine_settings.daily_budget_usd
     # TASK-241.7: the push secret of the mirror of a machine repository: an
     # installation token of the GitHub App for the one repository of its

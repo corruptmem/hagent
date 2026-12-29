@@ -16,7 +16,7 @@ the API never returns their value (see ``keys.py``).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -25,6 +25,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -38,7 +39,7 @@ from hagent_app.providers.allowed_models import (
     AllowedModelEntry,
 )
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
-from hagent_app.skills.fetch import FetchError, check_url
+from hagent_app.skills.fetch import FetchError, check_source
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
 # A notify service of HA, without the ``notify.`` domain (TASK-158).
@@ -47,6 +48,8 @@ PRICE_KEY = re.compile(r"[a-z0-9_-]+:\S+")
 # The most skills of the default set of a new agent (TASK-210.30).
 MAX_DEFAULT_SKILLS = 50
 MAX_IMAGE_URL = 500
+# The name of the permitted image origins in the validation context.
+IMAGE_ORIGINS = "image_origins"
 # The retention of the audit rows and of the chat rows (TASK-66.16,
 # ``agents/record_retention.py``). Each value is a default of a field of the
 # ``record_retention`` setting. The floors of ``RecordRetention`` keep the
@@ -400,17 +403,18 @@ class HarnessPatch(_Strict):
     # TASK-210.40: more networks that the egress proxy refuses for each machine
     # agent, in CIDR form. A save writes the canonical form of each network.
     egress_refused_networks: list[str] | None = None
-    # TASK-264.2: the https address of the image of a new machine agent.
+    # TASK-264.2: the https address of the image of a new machine agent. An
+    # origin of the option ``machine.image_origins`` can use http too.
     default_image: Annotated[str, Field(max_length=MAX_IMAGE_URL)] | None = None
 
     @field_validator("default_image", mode="after")
     @classmethod
-    def _https_image(cls, value: str | None) -> str | None:
+    def _https_image(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None:
             return value
         value = value.strip()
         try:
-            check_url(value, schemes=("https",))
+            check_source(value, (info.context or {}).get(IMAGE_ORIGINS, ()))
         except FetchError as err:
             msg = f"default_image: {err.message}"
             raise ValueError(msg) from None
@@ -482,13 +486,14 @@ def _details(err: ValidationError, kind: str | None) -> list[dict[str, Any]]:
     return out
 
 
-def parse_patch(body: Any) -> SettingsPatch:
+def parse_patch(body: Any, *, image_origins: Collection[str] = ()) -> SettingsPatch:
     """Validate a change request: an object of setting names (scoped or
     general) to values. Raise ``SettingsPatchError``.
 
     A scoped name must name a registered harness and one of its harness
     settings (``HarnessDescriptor.setting_names``). Any other name is an
-    error, like an extra field.
+    error, like an extra field. ``image_origins`` is the option of the machine
+    harness with this name.
     """
     if not isinstance(body, Mapping):
         msg = "the body must be a JSON object"
@@ -520,7 +525,9 @@ def parse_patch(body: Any) -> SettingsPatch:
         values.update({n: data[n] for n in patch.model_fields_set})
     for kind, raw in by_kind.items():
         try:
-            harness = HarnessPatch.model_validate(raw)
+            harness = HarnessPatch.model_validate(
+                raw, context={IMAGE_ORIGINS: image_origins}
+            )
         except ValidationError as err:
             details.extend(_details(err, kind))
             continue

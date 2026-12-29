@@ -8,7 +8,9 @@ into Incus.
 The file is untrusted:
 
 - the download takes only https and public addresses, and it has a size limit
-  and a time limit (``skills/fetch.py``). It goes to the disk as it comes;
+  and a time limit (``skills/fetch.py``). It goes to the disk as it comes. The
+  option ``machine.image_origins`` permits http and private addresses for the
+  origins that it names, and for no other;
 - the SHA-256 must be the one that the person saw. A hash from the same server
   protects against a damaged file only, not against a bad publisher;
 - ``image_tar.py`` reads the file in its own process and unpacks nothing;
@@ -31,7 +33,7 @@ import secrets
 import sqlite3
 import sys
 import tarfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -209,12 +211,14 @@ class Images:
         incus: IncusClient,
         work: Path,
         fetcher: HttpFetcher | None = None,
+        *,
+        origins: Collection[str] = (),
     ) -> None:
         self._db = db
         self._incus = incus
         self._work = work
         self.fetcher = fetcher or HttpFetcher(
-            max_bytes=MAX_FILE_BYTES, timeout=DOWNLOAD_SECONDS
+            max_bytes=MAX_FILE_BYTES, timeout=DOWNLOAD_SECONDS, origins=origins
         )
         self._lock = asyncio.Lock()
         # The unpacked size of the image of each agent with a record. The

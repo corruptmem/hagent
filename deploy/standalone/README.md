@@ -207,6 +207,7 @@ an error. The app ignores the sections of removed parts, for example
 | `providers.agent_daily_budget_usd` | The daily cost limit of an agent with no own budget. The default is 0.50 USD. |
 | `providers.installation_daily_budget_usd` | The default daily budget of all machine agents together. The default is 5.00 USD. |
 | `providers.chat_read_timeout_seconds` | The longest wait for the next chunk of a streamed chat request, in seconds. The default is 120. |
+| `providers.base_urls` | Another address for the API of a provider, for example `{"openai": "http://192.0.2.5:8000/v1"}`. The app sends the key of the provider and the content of the calls there. |
 | `providers.genai_prices_auto_update` | Fetch new model prices and models from GitHub each hour. |
 | `states.report_refresh_seconds` | How often the app reads `last_reported` of every entity again from HA, in seconds. The default is 300. 0 turns the refresh off. Any other value must be at least 10. |
 | `radio` | The radio tap and the radio store (`docs/link.md`, "Radio tap"). Off by default. |

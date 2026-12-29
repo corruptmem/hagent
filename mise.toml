@@ -164,6 +164,41 @@ run = "npm run build"
 description = "Create the build context of the app image: build/app/hagent"
 run = "scripts/package-app.sh"
 
+# The playground (components/playground/README.md). Only its tasks need
+# docker-compose. `raw` gives them the terminal, for Ctrl-C.
+[tasks.playground]
+description = "Start hagent, Home Assistant and the agent in containers; Ctrl-C deletes them"
+raw = true
+tools = { docker-compose = "5.8.1" }
+run = "uv run --no-project python components/playground/play.py start"
+
+[tasks."playground:restart"]
+description = "Playground: start the app again after a change of its code"
+tools = { docker-compose = "5.8.1" }
+run = "uv run --no-project python components/playground/play.py restart"
+
+[tasks."playground:logs"]
+description = "Playground: follow the logs, for example of hagentd or machine-1"
+raw = true
+tools = { docker-compose = "5.8.1" }
+run = "uv run --no-project python components/playground/play.py logs"
+
+[tasks."playground:stop"]
+description = "Playground: delete the containers and all their data"
+tools = { docker-compose = "5.8.1" }
+run = "uv run --no-project python components/playground/play.py stop"
+
+# The end-to-end test, with its own playground. It is no part of `mise run check`: it
+# needs Docker. The options go to pytest.
+[tasks."playground:test"]
+description = "Playground: test it from end to end, with the scripted model"
+raw = true
+tools = { docker-compose = "5.8.1" }
+run = [
+  "uv run --with playwright==1.66.1 playwright install --only-shell chromium",
+  "uv run --with playwright==1.66.1 pytest -s -p no:cacheprovider components/playground/tests",
+]
+
 [tasks.release]
 description = "Release X.Y.Z: collect docs/changes/ into CHANGELOG.md and set VERSION"
 usage = 'arg "<version>" help="The new version, X.Y.Z"'
