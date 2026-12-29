@@ -520,7 +520,12 @@ describe("/files (TASK-210.14)", () => {
   const parents = [{ name: "/", path: "/" }];
   const dir = (
     path: string,
-    entries: [name: string, type: string, token?: string][],
+    entries: [
+      name: string,
+      type: string,
+      token?: string | undefined,
+      targetType?: string | undefined,
+    ][],
     more = false,
   ) => ({
     type: "directory",
@@ -528,10 +533,11 @@ describe("/files (TASK-210.14)", () => {
     path,
     parents,
     more,
-    entries: entries.map(([name, type, token]) => ({
+    entries: entries.map(([name, type, token, targetType]) => ({
       name,
       type,
       ...(token === undefined ? {} : { token }),
+      ...(targetType === undefined ? {} : { target_type: targetType }),
       size: type === "file" ? 1200 : null,
     })),
   });
@@ -628,6 +634,69 @@ describe("/files (TASK-210.14)", () => {
     await userEvent.click(row(/^\.\./));
     expect(await panel.findByRole("button", { name: /^srv/ })).toBeVisible();
     expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("shows the target kind of symbolic links with a link mark", async () => {
+    disk({
+      start: dir("/srv", [
+        ["skills", "link", undefined, "directory"],
+        ["notes.md", "link", undefined, "file"],
+        ["pipe-link", "link", undefined, "special"],
+        ["broken", "link"],
+      ]),
+      "/srv/skills": dir("/hagent/skills", [["demo", "directory"]]),
+      "/srv/notes.md": file("/hagent/notes.md", { text: "hello", lines: 1 }),
+    });
+    const { panel } = await open("files", "Files");
+    const skills = await panel.findByRole("button", {
+      name: /^skills, link to directory$/,
+    });
+    expect(skills).toHaveAttribute("data-type", "directory");
+    expect(skills).toHaveAttribute("data-link", "true");
+    expect(skills.querySelector("svg path")?.getAttribute("d")).toContain(
+      "M3 6.5A1.5",
+    );
+    expect(skills.querySelector(".machine-fs-link")).not.toBeNull();
+
+    const notes = panel.getByRole("button", {
+      name: /^notes\.md, link to file$/,
+    });
+    expect(notes).toHaveAttribute("data-type", "file");
+    expect(notes).toHaveAttribute("data-link", "true");
+    expect(notes.querySelector("svg path")?.getAttribute("d")).toContain(
+      "M6 3h8l5 5",
+    );
+    expect(notes.querySelector(".machine-fs-link")).not.toBeNull();
+
+    const special = panel.getByRole("button", {
+      name: /^pipe-link, link to special file$/,
+    });
+    expect(special).toHaveAttribute("data-type", "special");
+    expect(special).toHaveAttribute("data-link", "true");
+    expect(special.querySelector("svg path")?.getAttribute("d")).toContain(
+      "M6 3h8l5 5",
+    );
+    expect(special.querySelector(".machine-fs-link")).not.toBeNull();
+
+    const broken = panel.getByRole("button", { name: /^broken, link$/ });
+    expect(broken).toHaveAttribute("data-type", "link");
+    expect(broken).toHaveAttribute("data-link", "true");
+    expect(broken.querySelector("svg path")?.getAttribute("d")).toContain(
+      "M10 14L20 4",
+    );
+    expect(broken.querySelector(".machine-fs-link")).toBeNull();
+
+    // Pressing a link to a directory opens it, and pressing a link to a file opens the file.
+    await userEvent.click(notes);
+    expect(await panel.findByText("hello")).toBeVisible();
+    await userEvent.click(skills);
+    expect(
+      await panel.findByRole("button", { name: /^demo, directory$/ }),
+    ).toBeVisible();
+    expect(panel.getByRole("button", { name: "skills" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 
   it("changes nothing by itself and keeps the place at an error", async () => {

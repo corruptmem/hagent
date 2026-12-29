@@ -2286,15 +2286,21 @@ has the path of the real place.
 {"type": "directory", "name": "agent", "path": "/srv/agent",
  "parents": [{"name": "/", "path": "/"}, {"name": "srv", "path": "/srv"}],
  "entries": [
-   {"name": "skills", "type": "directory", "size": null},
+   {"name": "skills", "type": "link", "target_type": "directory", "size": null},
    {"name": "50%", "token": "50%25", "type": "file", "size": 4},
    {"name": "main.py", "type": "file", "size": 1200}],
  "more": false}
 ```
 
 - `type` of an entry is `directory`, `file`, `link` or `special` (a device, a
-  named pipe or a socket). Directories come first, then the order of the
-  bytes of the names.
+  named pipe or a socket). Directories and links to directories come first,
+  then the order of the bytes of the names.
+- A link entry has `target_type` (`directory`, `file` or `special`) when the
+  app resolves its target inside the machine through SFTP. A broken link, a
+  link loop, a link to `/proc` or `/sys`, a refused target or a link past the
+  listing limits omits `target_type`. The app resolves at most 100 links in
+  one directory (in sorted order), within 2 seconds total. Each link follows
+  at most 40 links and 256 path parts.
 - `more` is true when the directory has more than 2,000 entries, or names of
   more than 256 KiB together. The answer has the first entries that the
   machine gave.

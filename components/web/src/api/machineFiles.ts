@@ -8,12 +8,15 @@ import { ApiError, request } from "./client";
 // byte that is not text. Send it back as it is, and show the name.
 
 export type MachineEntryType = "directory" | "file" | "link" | "special";
+export type MachineTargetType = "directory" | "file" | "special";
 
 export interface MachineDirEntry {
   name: string;
   /** The name in a path, where it is not the name itself. */
   token?: string;
   type: MachineEntryType;
+  /** The kind of the target of a link, when it resolves inside the machine. */
+  target_type?: MachineTargetType;
   size: number | null;
 }
 
