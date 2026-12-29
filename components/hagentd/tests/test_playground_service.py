@@ -49,6 +49,8 @@ elif name == "tailscale":
     if args[1] == "status":
         print(json.dumps({{"TCP": rules}} if rules else {{}}))
         sys.exit()
+    if (home / "broken").exists() and len(rules) == 3 and args[-1] != "off":
+        sys.exit(1)
     port = next(a for a in args if a.startswith("--tls-terminated-tcp=")).split("=")[1]
     if args[-1] == "off":
         del rules[port]
@@ -68,7 +70,7 @@ elif name == "systemctl" and "restart" in args:
     version = next(w for w in unit.split('"') if "/versions/" in w)
     sys.exit("'no start'" in pathlib.Path(version).read_text())
 elif name == "systemctl" and "is-active" in args:
-    print("active")
+    print(state.read_text() if state.exists() else "active")
 """
 
 
@@ -123,9 +125,11 @@ class Computer:
         return commit
 
     def calls(self, name: str) -> list[list[str]]:
+        """The calls of a program, without the questions for the state."""
         file = self.home / "calls"
         lines = file.read_text().splitlines() if file.exists() else []
-        return [call[1:] for line in lines if (call := json.loads(line))[0] == name]
+        calls = [json.loads(line) for line in lines]
+        return [c[1:] for c in calls if c[0] == name and "is-active" not in c]
 
     @property
     def unit(self) -> str:
@@ -234,7 +238,7 @@ def test_a_failed_build_leaves_the_old_version(
     computer.branch("old", "too old", orders=("start",))
     failed = str(order(monkeypatch, "update", "bad"))
     assert "the build failed" in failed
-    assert f"The old version runs: {computer.first[:7]}" in failed
+    assert f"The old version is active: {computer.first[:7]}" in failed
     assert "too old" in str(order(monkeypatch, "update", "old"))
     assert computer.unit == before
     assert len(computer.calls("systemctl")) == calls
@@ -248,7 +252,7 @@ def test_a_version_that_does_not_start_gives_way_to_the_old_one(
     before = computer.unit
     computer.branch("bad", "no start")
     failed = str(order(monkeypatch, "update", "bad"))
-    assert f"The old version runs: {computer.first[:7]}" in failed
+    assert f"The old version is active: {computer.first[:7]}" in failed
     assert computer.unit == before
     assert computer.calls("systemctl")[-1] == ["--user", "restart", f"{NAME}.service"]
     assert computer.versions() == {computer.first}
@@ -311,6 +315,71 @@ def test_a_rule_of_somebody_else_stops_the_install(
     (computer.home / "tailscale").write_text('{"8501": {"HTTPS": true}}')
     assert "8501" in str(order(monkeypatch, "install"))
     assert not list((computer.home / "config").iterdir())
+
+
+def test_only_a_service_of_the_playground_has_a_name(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name selects what ``remove`` deletes."""
+    tool = computer.home / "data/mise/installs/another"
+    unit = computer.home / "config/systemd/user/mise.service"
+    for file in (tool, unit):
+        file.parent.mkdir(parents=True)
+        file.write_text("of the person")
+    computer.images("hagent-playground-app:latest")
+    for name in ("mise", "hagent-playground", f"{NAME}-", f"x{NAME}", f"{NAME}-a/../b"):
+        monkeypatch.setenv(service.NAME, name)
+        for command in ("install", "update", "status", "logs", "remove"):
+            assert "must be" in str(order(monkeypatch, command)), name
+    assert tool.exists()
+    assert unit.exists()
+    assert computer.left_images() == ["hagent-playground-app:latest"]
+    assert not computer.calls("docker")
+    monkeypatch.setenv(service.NAME, f"{NAME}-second")
+    assert order(monkeypatch, "install") is None
+    assert (computer.home / f"config/systemd/user/{NAME}-second.service").exists()
+
+
+def test_remove_deletes_only_rules_that_the_service_made(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules = computer.home / "tailscale"
+    assert "no branch" in str(order(monkeypatch, "install", "missing"))
+    monkeypatch.setenv(service.NAME, f"{NAME}-second")
+    order(monkeypatch, "install")
+    before = rules.read_text()
+    assert len(json.loads(before)) == 11
+    monkeypatch.delenv(service.NAME)
+    # The first service does not take the rules of the second one.
+    assert "something else" in str(order(monkeypatch, "update"))
+    assert order(monkeypatch, "remove") is None
+    assert rules.read_text() == before
+    monkeypatch.setenv(service.NAME, f"{NAME}-second")
+    assert order(monkeypatch, "remove") is None
+    assert json.loads(rules.read_text()) == {}
+
+
+def test_a_failed_rule_leaves_no_rule(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (computer.home / "broken").touch()
+    assert "tailscale failed" in str(order(monkeypatch, "install"))
+    assert json.loads((computer.home / "tailscale").read_text()) == {}
+    (computer.home / "broken").unlink()
+    assert order(monkeypatch, "update") is None
+    assert len(json.loads((computer.home / "tailscale").read_text())) == 11
+
+
+def test_a_failed_build_tells_the_real_state(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order(monkeypatch, "install")
+    computer.branch("bad", "no build")
+    (computer.home / "systemctl").write_text("inactive")
+    failed = str(order(monkeypatch, "update", "bad"))
+    assert f"The old version is inactive: {computer.first[:7]}" in failed
+    assert "runs" not in failed
+    assert order(monkeypatch, "status") == 1
 
 
 # ------------------------------------------------------------------ the commit

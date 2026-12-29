@@ -25,7 +25,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Iterator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from play import AGENT_DIR, HOST, HOST_NAME, KEYS, PAGE_PORTS, SUDO
@@ -136,6 +136,15 @@ class Service:
     first_port: int
     # Docker and Tailscale need sudo.
     sudo: bool
+    # This service made the rules of Tailscale for its ports.
+    published: bool = False
+
+    def save(self) -> None:
+        file = settings_file(self.name)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        part = file.with_suffix(".part")
+        part.write_text(json.dumps(asdict(self), indent=2) + "\n")
+        part.rename(file)
 
     @property
     def ports(self) -> list[int]:
@@ -200,6 +209,15 @@ class Service:
             if found := re.search(r"/versions/([0-9a-f]{40})/", self.unit.read_text()):
                 return found[1]
         return None
+
+    def state(self) -> str:
+        """What systemd says, for example ``active`` or ``failed``."""
+        env = os.environ | {"XDG_RUNTIME_DIR": str(runtime())}
+        command = ["systemctl", "--user", "is-active", self.unit.name]
+        done = subprocess.run(  # noqa: S603
+            command, env=env, check=False, capture_output=True, text=True
+        )
+        return done.stdout.strip() or "unknown"
 
     def about(self, commit: str) -> str:
         with contextlib.suppress(FileNotFoundError):
@@ -309,8 +327,7 @@ class Service:
     # --------------------------------------------------------------- Tailscale
 
     def rules(self) -> dict[int, bool]:
-        """The ports of this service that have a rule, and if it is the one of this
-        service."""
+        """The ports of this service that have a rule, and if the rule leads to it."""
         found = json.loads(output(["tailscale", "serve", "status", "--json"]) or "{}")
         rules = found.get("TCP") or {}
         return {
@@ -321,21 +338,31 @@ class Service:
         }
 
     def publish(self) -> None:
-        """Open the ports for the private network."""
+        """Open the ports for the private network: all of them, or none."""
         rules = self.rules()
-        if foreign := [port for port, ours in rules.items() if not ours]:
-            msg = f"Tailscale has another rule for the ports {foreign}"
+        if foreign := [p for p, same in rules.items() if not (same and self.published)]:
+            msg = f"Tailscale has a rule of something else for the ports {foreign}"
             raise ServiceError(msg)
-        for port in self.ports:
-            if port not in rules:
-                rule = (f"--tls-terminated-tcp={port}", f"tcp://127.0.0.1:{port}")
-                output(self.root("tailscale", "serve", "--bg", *rule))
+        made = []
+        try:
+            for port in self.ports:
+                if port not in rules:
+                    rule = (f"--tls-terminated-tcp={port}", f"tcp://127.0.0.1:{port}")
+                    output(self.root("tailscale", "serve", "--bg", *rule))
+                    made.append(port)
+        except BaseException:
+            self.close(made)
+            raise
+        replace(self, published=True).save()
 
     def unpublish(self) -> None:
-        for port, ours in self.rules().items():
-            if ours:
-                rule = f"--tls-terminated-tcp={port}"
-                output(self.root("tailscale", "serve", rule, "off"))
+        if self.published:
+            self.close([port for port, same in self.rules().items() if same])
+
+    def close(self, ports: Sequence[int]) -> None:
+        for port in ports:
+            rule = f"--tls-terminated-tcp={port}"
+            output(self.root("tailscale", "serve", rule, "off"))
 
 
 def quoted(text: str) -> str:
@@ -362,8 +389,10 @@ def systemctl(*args: str) -> None:
 
 def service_name() -> str:
     name = os.environ.get(NAME) or DEFAULT_NAME
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", name):
-        msg = f"{NAME} is not a name: {name!r}"
+    # The name selects what this program deletes: a folder, a unit, images and a Compose
+    # project. So no name of something else can be one.
+    if not re.fullmatch(rf"{DEFAULT_NAME}(-[a-z0-9]{{1,20}})?", name):
+        msg = f"{NAME} must be {DEFAULT_NAME} or {DEFAULT_NAME}-<text>: {name!r}"
         raise ServiceError(msg)
     return name
 
@@ -410,8 +439,7 @@ def install(first_port: int, ref: str) -> None:
     if taken := service.rules():
         msg = f"Tailscale already has rules for the ports {[*taken]}"
         raise ServiceError(msg)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps(asdict(service), indent=2) + "\n")
+    service.save()
     print(f"The settings are in {file}")
     update(service, ref)
     linger = (
@@ -464,7 +492,7 @@ def update(service: Service, ref: str) -> None:
 def still(service: Service, old: str | None) -> str:
     if old is None:
         return "No version runs"
-    return f"The old version runs: {service.about(old)}"
+    return f"The old version is {service.state()}: {service.about(old)}"
 
 
 def copy_compose(service: Service) -> None:
@@ -501,13 +529,9 @@ def show(service: Service) -> bool:
     if commit is None:
         print("The service is installed, but no version runs. Update it.")
         return False
-    env = os.environ | {"XDG_RUNTIME_DIR": str(runtime())}
-    command = ["systemctl", "--user", "is-active", service.unit.name]
-    done = subprocess.run(  # noqa: S603
-        command, env=env, check=False, capture_output=True, text=True
-    )
-    print(f"{done.stdout.strip()}: {service.about(commit)}\n\n{service.addresses()}")
-    return done.returncode == 0
+    state = service.state()
+    print(f"{state}: {service.about(commit)}\n\n{service.addresses()}")
+    return state == "active"
 
 
 def logs(service: Service, containers: Sequence[str]) -> None:

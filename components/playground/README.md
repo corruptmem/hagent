@@ -229,7 +229,7 @@ part of `mise run check`.
 | `HAGENT_PLAYGROUND_PROJECT` | `hagent-playground` | The name before each container. With another name and other ports, two playgrounds run at the same time. |
 | `HAGENT_PLAYGROUND_SUDO` | empty | `1` calls Docker with sudo. |
 | `HAGENT_PLAYGROUND_TAG` | `latest` | The tag of the images. The service has one for each commit. |
-| `HAGENT_PLAYGROUND_SERVICE` | `hagent-playground-service` | The name of the service. With another name and other ports, two services run at the same time. |
+| `HAGENT_PLAYGROUND_SERVICE` | `hagent-playground-service` | The name of the service. Only this name, or this name with `-<text>` after it, is allowed. With another name and other ports, two services run at the same time. |
 
 ## What differs from a real machine
 
