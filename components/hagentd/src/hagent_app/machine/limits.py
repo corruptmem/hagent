@@ -53,12 +53,24 @@ def effective(config: MachineConfig, limits: MachineLimits | None) -> Limits:
     return Limits(memory, cpu, disk)
 
 
-def _error(field: str, message: str) -> dict[str, Any]:
+def _limit_issue(
+    loc: list[str],
+    message: str,
+    value: float | int,
+    limit: float | int,
+) -> dict[str, Any]:
     return {
-        "loc": ["machine", "limits", field],
+        "loc": loc,
         "msg": message,
         "type": "limit_above_setting",
+        "ctx": {"value": value, "limit": limit, "kind": MACHINE.kind},
     }
+
+
+def _error(
+    field: str, message: str, value: float | int, limit: float | int
+) -> dict[str, Any]:
+    return _limit_issue(["machine", "limits", field], message, value, limit)
 
 
 def limit_errors(
@@ -74,6 +86,8 @@ def limit_errors(
             _error(
                 "memory_mib",
                 f"the memory is at most {config.memory_mib} MiB (machine settings)",
+                limits.memory_mib,
+                config.memory_mib,
             )
         )
     if limits.cpus is not None and limits.cpus * CPU_PERCENT > config.cpu_percent:
@@ -82,6 +96,8 @@ def limit_errors(
                 "cpus",
                 f"the CPU time is at most {config.cpu_percent / CPU_PERCENT:g} CPUs"
                 " (machine settings)",
+                limits.cpus,
+                config.cpu_percent / CPU_PERCENT,
             )
         )
     if limits.disk_gib is not None and limits.disk_gib > config.disk_gib:
@@ -89,6 +105,8 @@ def limit_errors(
             _error(
                 "disk_gib",
                 f"the disk is at most {config.disk_gib} GiB (machine settings)",
+                limits.disk_gib,
+                config.disk_gib,
             )
         )
     return errors
@@ -103,14 +121,15 @@ def budget_errors(
     if type_budget is None or daily is None or daily <= type_budget:
         return []
     return [
-        {
-            "loc": ["budget", "daily_usd"],
-            "msg": (
+        _limit_issue(
+            ["budget", "daily_usd"],
+            (
                 f"the daily budget is at most {type_budget:.2f} USD, the daily"
                 " budget of all machine agents together (settings)"
             ),
-            "type": "limit_above_setting",
-        }
+            daily,
+            type_budget,
+        )
     ]
 
 

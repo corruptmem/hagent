@@ -4655,7 +4655,8 @@ request makes now (section 5.10, TASK-248.2).
   warning exists.
 - `grant` is `null` for a decided request, and when the app cannot
   approve the whole request now. `grant_problem` then gives `{"code",
-  "message"}` for an open request, else `null`.
+  "message"}` and, for `definition_invalid`, `details` with the issues, for
+  an open request, else `null`.
 
 A decided request keeps `decision.granted` and `decision.not_granted`. The
 channel never returns `entities`, `grant` and `grant_problem`.

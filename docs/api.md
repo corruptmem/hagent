@@ -100,6 +100,7 @@ For `definition_invalid`, each item of `details` has these fields:
 | `loc` | The path of the field, as a list. For example, `["tools", "ha", "admin"]`. An empty list means the whole definition. |
 | `msg` | English text for a person. |
 | `type` | A stable identifier of the error kind. |
+| `ctx` | Optional. A `limit_above_setting` issue has `value` (the exact value in the definition), `limit` (the exact limit of the setting) and `kind` (the harness kind). |
 
 A sub-agent core that passes the core of an ancestor (design section 7.6)
 gives one item for each part, with the `type` `exceeds_parent`. A change of
@@ -1587,8 +1588,10 @@ of `state` is `open`.
   now.
 - `grant` is null for a decided request, and when the app cannot approve
   the whole request now. `grant_problem` then gives `code` and `message`.
-  The app runs the checks of a definition edit for it. So it also shows a
-  problem of another field, for example a chat model that is not allowed.
+  For `definition_invalid` it also gives `details`, in the shape of the
+  `details` of that error. The app runs the checks of a definition edit
+  for it. So it also shows a problem of another field, for example a chat
+  model that is not allowed.
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
   `user_id` and `user_name` name the person (see "The person of a record").
@@ -1637,8 +1640,8 @@ a `request_decision` item into the inbox.
   targets of the domain.
 - `dry_run: true` saves nothing. It returns `{"grant": <grant or null>,
   "grant_problem": <problem or null>}` for the subset. `grant_problem` has
-  the code `definition_invalid`. Each other error is an error response, as
-  for an approval.
+  the code `definition_invalid` and its issue list in `details`. Each other
+  error is an error response, as for an approval.
 - `base_version` is the `base_version` of the grant that the operator saw.
 - `note` is at most 2000 characters. The agent gets it.
 
