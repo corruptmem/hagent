@@ -583,14 +583,21 @@ runs no callback. Two causes in CPython make long stops (TASK-234):
 `__main__.py` sets two settings:
 
 - `sys.setswitchinterval(0.001)` at the start of the process.
-- `gc.collect()` and then `gc.freeze()` after the start, when the state
-  cache has the first HA states. A frozen object goes to the permanent
-  generation. No later collection visits it. Reference counting still
-  frees a frozen object. Only a frozen object that later becomes part of a
-  garbage cycle stays until the end of the process. The collect before the
-  freeze frees the garbage cycles of the start. It stops the loop once, for
-  300 to 400 ms on the development host. On slower hardware this one stop
-  can pass the stall threshold of the loop watch (500 ms) and log a stall at
+- `gc.collect()` and then `gc.freeze()`, two times. A frozen object goes to
+  the permanent generation. No later collection visits it. Reference counting
+  still frees a frozen object. Only a frozen object that later becomes part
+  of a garbage cycle stays until the end of the process. The collect before
+  each freeze frees the garbage cycles.
+  1. Before the start of the app, when the modules are loaded. This
+     collection visits about 430,000 objects. It needs 250 to 400 ms on the
+     development host and up to 1 s on slower hardware. The stall watch and
+     the HTTP server do not run yet, so it disturbs nobody.
+  2. After the start, when the state cache has the first HA states. This
+     collection visits only the 80,000 to 90,000 objects of the start. It
+     stops the loop for about 30 ms on the development host.
+
+  Before TASK-284, the app did only the second one, for all objects. The stop
+  of 0.3 to 1 s then showed as Slow or Stalled in the status of the app after
   each start.
 
 `scripts/loop_stops.py` is the benchmark. It starts the real app against

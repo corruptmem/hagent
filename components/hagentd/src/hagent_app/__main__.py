@@ -74,24 +74,36 @@ _WATCHDOG = _Watchdog()
 SWITCH_INTERVAL_SECONDS = 0.001
 
 
+def settle_heap() -> None:
+    """Free the garbage cycles, then freeze each object that lives now.
+
+    ``gc.collect`` must run first: a frozen garbage cycle stays until the
+    end of the process.
+    """
+    gc.collect()
+    gc.freeze()
+
+
 async def freeze_start_heap(ctx: AppContext, stop: asyncio.Event) -> None:
     """Move the objects of the start out of each later garbage collection.
 
-    The imports, the state cache and the registries make about 600,000
+    The imports, the state cache and the registries make about 500,000
     objects that live to the end. Without the freeze, a collection of the
     old objects stops the event loop for about 120 ms. TASK-234 measured
     with scripts/loop_stops.py (5 runs each, median): the longest loop lag
     130 -> 19 ms under normal load, 173 -> 64 ms with HA calls of 99,000
     values. The CPU time and the RSS did not change beyond the spread.
 
-    The freeze waits for the first states of HA (or for the stop signal),
-    so that the state cache is in it. Reference counting still frees a
-    frozen object. Only a frozen object that later becomes part of a
-    garbage cycle stays until the end. So ``gc.collect`` runs first and
-    frees the garbage cycles of the start. It stops the loop once, for
-    about 300 ms on the development host. A probe with 10 and 20 HA restarts
-    and registry reloads found the same 36 kept objects: the garbage does
-    not grow with each event.
+    ``_main`` freezes the objects of the imports before the app starts. This
+    second freeze waits for the first states of HA (or for the stop signal),
+    so that the state cache is in it. The app serves users by then, and the
+    collection stops the loop. It visits only the objects that the start
+    made after the first freeze, so the stop is short (TASK-284).
+
+    Reference counting still frees a frozen object. Only a frozen object
+    that later becomes part of a garbage cycle stays until the end. A probe
+    with 10 and 20 HA restarts and registry reloads found the same 36 kept
+    objects: the garbage does not grow with each event.
     """
     ready = asyncio.ensure_future(ctx.states.wait_ready())
     stopped = asyncio.ensure_future(stop.wait())
@@ -102,9 +114,10 @@ async def freeze_start_heap(ctx: AppContext, stop: asyncio.Event) -> None:
         stopped.cancel()
     if stop.is_set():
         return
-    gc.collect()
-    gc.freeze()
-    _LOG.info("froze %d objects of the start", gc.get_freeze_count())
+    settle_heap()
+    # No count here: ``gc.get_freeze_count`` visits each frozen object, so it
+    # stopped the loop for 50 to 150 ms (TASK-284).
+    _LOG.info("froze the objects of the start")
 
 
 async def _main() -> None:
@@ -116,6 +129,11 @@ async def _main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     app = App(config)
+    # ``App`` loaded the modules of all components. No request waits and the
+    # stall watch does not run yet, so this long collection (300 ms to 1 s)
+    # disturbs nobody. A collection after the start would show as a stall in
+    # the status of the app (TASK-284).
+    settle_heap()
 
     def on_signal() -> None:
         _WATCHDOG.arm()
