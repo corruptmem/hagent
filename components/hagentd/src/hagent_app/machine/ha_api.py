@@ -34,6 +34,7 @@ Terms:
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from collections import deque
@@ -44,6 +45,7 @@ from collections.abc import (
     Collection,
     Iterable,
     Mapping,
+    Set,
 )
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -96,6 +98,9 @@ HA_WINDOW = 60.0
 SCOPE_TTL = 5.0
 # The reads of an agent before a request gives up: each one was old already.
 MAX_READS = 5
+# The states that one step of a list of all states takes. The event loop
+# runs between two steps.
+LIST_PART = 250
 # The events that name no entity and still pass (design-machine 5.2).
 NO_ENTITY_EVENTS = frozenset(
     {"homeassistant_started", "homeassistant_stop", "core_config_updated"}
@@ -268,6 +273,12 @@ def entity_fate(scope: AgentScope, entity_id: str) -> Fate:
     if scope.admin or (scope.can_read and scope.read.contains(entity_id)):
         return "pass"
     return "hold" if scope.can_read and scope.read.in_doubt(entity_id) else "drop"
+
+
+def control_domains(scope: AgentScope) -> set[str]:
+    """The domains that the control scope names, itself or by an entity."""
+    control = scope.control
+    return set(control.domains) | {e.split(".", 1)[0] for e in control.entities}
 
 
 def compressed_state(state: Any) -> dict[str, Any]:
@@ -590,10 +601,31 @@ class HAGateway:
     async def states(self, agent_id: str) -> list[dict[str, Any]]:
         async with self._reading(
             agent_id, "ha.get_states", {"path": "states"}
-        ) as scoped:
-            self._ready()
-            read = scoped.scope.read
-            return [state_data(s) for s in self._s.states if read.contains(s.entity_id)]
+        ) as first:
+            scoped = first
+            for _ in range(MAX_READS):
+                self._ready()
+                async with self.builds:
+                    found = await self._state_list(scoped)
+                if found is not None:
+                    return found
+                scoped = await self._readable(agent_id)
+            raise HAFailure("ha_unavailable", CHANGING_TEXT)
+
+    async def _state_list(self, scoped: Scoped) -> list[dict[str, Any]] | None:
+        """The states in the read scope. The event loop runs between two parts:
+        4,000 states need about 100 ms (TASK-188). ``None`` when the scope ended
+        in that time."""
+        read = scoped.scope.read
+        out: list[dict[str, Any]] = []
+        parts = itertools.batched(list(self._s.states), LIST_PART, strict=False)
+        for number, part in enumerate(parts):
+            if number:
+                await asyncio.sleep(0)
+                if not self.holds(scoped):
+                    return None
+            out += [state_data(s) for s in part if read.contains(s.entity_id)]
+        return out
 
     async def state(self, agent_id: str, entity_id: str) -> dict[str, Any]:
         async with self._reading(
@@ -621,28 +653,39 @@ class HAGateway:
             raw = await self._command({"type": "get_services"})
         if not isinstance(raw, Mapping):
             return {}
-        out: dict[str, dict[str, Any]] = {}
-        for domain, services in raw.items():
-            if not isinstance(services, Mapping):
-                continue
-            kept = {
-                name: info
-                for name, info in services.items()
-                if self._may_call(scoped.scope, str(domain), str(name), info)
-            }
-            if kept:
-                out[str(domain)] = kept
-        return out
+
+        # Once for all services: the scope can hold thousands of entities.
+        domains = control_domains(scoped.scope)
+
+        def permitted() -> dict[str, dict[str, Any]]:
+            out: dict[str, dict[str, Any]] = {}
+            for domain, services in raw.items():
+                if not isinstance(services, Mapping):
+                    continue
+                kept = {
+                    name: info
+                    for name, info in services.items()
+                    if self._may_call(
+                        scoped.scope, domains, str(domain), str(name), info
+                    )
+                }
+                if kept:
+                    out[str(domain)] = kept
+            return out
+
+        # HA can have more than 1,000 services (TASK-188).
+        return await asyncio.to_thread(permitted)
 
     @staticmethod
-    def _may_call(scope: AgentScope, domain: str, service: str, info: Any) -> bool:
+    def _may_call(
+        scope: AgentScope, domains: Set[str], domain: str, service: str, info: Any
+    ) -> bool:
+        """``domains``: ``control_domains`` of the scope."""
         if scope.admin:
             return True
         name = f"{domain}.{service}"
-        control = scope.control
-        domains = set(control.domains) | {e.split(".", 1)[0] for e in control.entities}
         permitted = service_permitted(scope.services, domain, service)
-        if permitted and scope.has_control and (control.all or domain in domains):
+        if permitted and scope.has_control and (scope.control.all or domain in domains):
             return True
         if domain in INDIRECT_DOMAINS or not read_service_permitted(
             scope.services, domain, service, has_control=scope.has_control

@@ -37,6 +37,7 @@ from hagent_app.machine.bodies import (
     read_body,
 )
 from hagent_app.machine.ha_api import (
+    LIST_PART,
     MAX_READS,
     Fate,
     HAFailure,
@@ -95,11 +96,10 @@ MAX_QUEUED = 2000
 # Of a state, only the newest event waits. Past this the machine loses its
 # subscriptions, as with a slow reader.
 MAX_HELD = 10_000
-# The states that one step of a list of all states takes. The event loop
-# runs between two steps.
-LIST_PART = 250
 # The time between two checks of the events that wait.
 HELD_CHECK_SECONDS = 0.5
+# The event loop runs after this many of them.
+HELD_PART = 20
 # The statistics reads of one connection that run at the same time. A paged
 # read can send up to 256 HA commands (``paging.MAX_PAGES``). So each read
 # runs in a task of its own, and the other commands of the connection do not
@@ -216,12 +216,22 @@ class HARoutes:
     # ------------------------------------------------------------- REST
 
     async def _run(
-        self, request: web.Request, work: Callable[[str], Awaitable[Any]]
+        self,
+        request: web.Request,
+        work: Callable[[str], Awaitable[Any]],
+        *,
+        large: bool = False,
     ) -> web.Response:
+        """``large``: the answer can have some MB, so a thread makes its text
+        (TASK-188)."""
         agent_id = self._agent_of(request)
         try:
             self._gateway.count(agent_id)
-            return json_response(await work(agent_id))
+            found = await work(agent_id)
+            if large:
+                text = await asyncio.to_thread(json_text.dumps_large, found)
+                return json_response(text=text)
+            return json_response(found)
         except HAFailure as err:
             return rest_error(err.code, err.message)
 
@@ -233,7 +243,7 @@ class HARoutes:
         return await self._run(request, lambda _a: self._gateway.config())
 
     async def _states(self, request: web.Request) -> web.Response:
-        return await self._run(request, self._gateway.states)
+        return await self._run(request, self._gateway.states, large=True)
 
     async def _state(self, request: web.Request) -> web.Response:
         entity_id = request.match_info["entity_id"]
@@ -244,7 +254,7 @@ class HARoutes:
             found = await self._gateway.services(agent_id)
             return [{"domain": d, "services": s} for d, s in sorted(found.items())]
 
-        return await self._run(request, work)
+        return await self._run(request, work, large=True)
 
     async def _call(self, request: web.Request) -> web.Response:
         domain = request.match_info["domain"]
@@ -283,7 +293,9 @@ class HARoutes:
         }
         ids = _ids(request)
         return await self._run(
-            request, lambda a: self._gateway.history(a, start, end, ids, flags)
+            request,
+            lambda a: self._gateway.history(a, start, end, ids, flags),
+            large=True,
         )
 
     async def _logbook(self, request: web.Request) -> web.Response:
@@ -291,7 +303,9 @@ class HARoutes:
         end = request.query.get("end_time")
         ids = _ids(request)
         return await self._run(
-            request, lambda a: self._gateway.logbook(a, start, end, ids)
+            request,
+            lambda a: self._gateway.logbook(a, start, end, ids),
+            large=True,
         )
 
     async def _other(self, request: web.Request) -> web.Response:
@@ -440,6 +454,15 @@ class _Session:
             {"id": msg_id, "type": "result", "success": True, "result": result}
         )
 
+    async def _large_result(self, msg_id: Any, result: Any) -> None:
+        """``_result`` for a list of some MB: a thread makes its text."""
+        text = await asyncio.to_thread(
+            json_text.dumps_large,
+            {"id": msg_id, "type": "result", "success": True, "result": result},
+        )
+        async with self._send_lock:
+            await self._ws.send_str(text)
+
     async def _error(self, msg_id: Any, code: str, message: str) -> None:
         await self.send(_error_result(msg_id, code, message))
 
@@ -467,7 +490,7 @@ class _Session:
             }
             read = reads.get(kind)
             if read is not None:
-                await self._result(msg_id, await read())
+                await self._large_result(msg_id, await read())
             elif kind == STATISTICS:
                 self._start_read(msg_id, gateway.statistics(agent_id, message))
             elif kind == "call_service":
@@ -484,7 +507,8 @@ class _Session:
                 "config/area_registry/list",
             }:
                 which = str(kind).split("/")[1].removesuffix("_registry")
-                await self._result(msg_id, await gateway.registry_list(agent_id, which))
+                found = await gateway.registry_list(agent_id, which)
+                await self._large_result(msg_id, found)
             else:
                 await self._error(msg_id, "not_supported", f"Unknown command: {kind}")
         except HAFailure as err:
@@ -504,22 +528,18 @@ class _Session:
         task.add_done_callback(self._reads.discard)
 
     async def _run_read(self, msg_id: Any, read: Coroutine[Any, Any, Any]) -> None:
-        reply: dict[str, Any]
         try:
-            reply = {
-                "id": msg_id,
-                "type": "result",
-                "success": True,
-                "result": await read,
-            }
+            result = await read
         except HAFailure as err:
-            reply = _error_result(msg_id, err.code, err.message)
+            reply = self._error(msg_id, err.code, err.message)
         except Exception:
             _LOG.exception("machine HA: a read of agent %s failed", self._agent_id)
-            reply = _error_result(msg_id, "upstream_error", "the read failed")
+            reply = self._error(msg_id, "upstream_error", "the read failed")
+        else:
+            reply = self._large_result(msg_id, result)
         # The connection can be closed now: the machine went away.
         with contextlib.suppress(Exception):
-            await self.send(reply)
+            await reply
 
     async def _call_service(self, msg_id: Any, message: Mapping[str, Any]) -> None:
         data = message.get("service_data")
@@ -811,6 +831,9 @@ class _Session:
                 self._held_due = time.monotonic() + HELD_CHECK_SECONDS
             if item is not None and await self._deliver(item) == "hold":
                 self._hold(item)
+            # A queue with events and a socket with room do not wait. In a burst,
+            # each machine would send its whole queue in one step (TASK-188).
+            await asyncio.sleep(0)
 
     async def _deliver(self, item: _Item) -> Fate:
         """Send the event if the scope permits it now. The check comes under
@@ -841,7 +864,9 @@ class _Session:
             async with self._send_lock:
                 if self._owns(stream) and stream in self._behind:
                     await self._send_states(stream)
-        for key, item in list(self._held.items()):
+        for number, (key, item) in enumerate(list(self._held.items())):
+            if number % HELD_PART == HELD_PART - 1:
+                await asyncio.sleep(0)
             if self._gateway.fate(self._agent_id, item.event) == "hold":
                 continue  # the usual answer: no lock
             if self._held.get(key) is not item:

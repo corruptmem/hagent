@@ -16,6 +16,7 @@ values first and refuses such a text.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -193,6 +194,50 @@ def dumps(value: Any, **kwargs: Any) -> str:
         return json.dumps(value, allow_nan=False, **kwargs)
     except ValueError:
         return json.dumps(finite(value), allow_nan=False, **kwargs)
+
+
+# ``dumps_large`` gives at most this many items of a list to the encoder at
+# once, and looks for lists and maps to split down to this depth.
+_LARGE_PART = 20
+_LARGE_DEPTH = 3
+
+
+def dumps_large(value: Any) -> str:
+    """The same text as ``dumps``, for a value of some MB. Call it in a thread.
+
+    One ``json.dumps`` call holds the interpreter lock to its end, also in a
+    thread: the event loop then stops. This function gives the encoder small
+    parts, so another thread can run between two of them (TASK-188).
+    """
+    out: list[str] = []
+    _large_parts(value, out, _LARGE_DEPTH)
+    return "".join(out)
+
+
+def _large_parts(value: Any, out: list[str], depth: int) -> None:
+    lead = ""
+    if depth and isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        out.append("{")
+        for key, item in value.items():
+            out.append(f"{lead}{dumps(key)}: ")
+            _large_parts(item, out, depth - 1)
+            lead = ", "
+        out.append("}")
+    elif depth and isinstance(value, list):
+        out.append("[")
+        for nested, items in itertools.groupby(value, lambda i: isinstance(i, list)):
+            for part in itertools.batched(
+                items, 1 if nested else _LARGE_PART, strict=False
+            ):
+                out.append(lead)
+                if nested:
+                    _large_parts(part[0], out, depth - 1)
+                else:
+                    out.append(dumps(part)[1:-1])
+                lead = ", "
+        out.append("]")
+    else:
+        out.append(dumps(value))
 
 
 def has_non_finite(value: Any) -> bool:

@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import aiohttp
 import pytest
+from hagent_app import json_text
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import Agent
 from hagent_app.ha import paging
@@ -1279,9 +1282,13 @@ async def test_a_service_call_is_answered_during_a_slow_statistics_read(
         assert refused["error"]["code"] == "home_assistant_error"
         assert "at the same time" in refused["error"]["message"]
         go.set()
-        for msg_id in (1, 3):
-            done = await _result(ws, msg_id)
-            assert done["result"] == {"light.kitchen": [{"mean": 2.0}]}
+        # The two reads end at the same time: their answers have no order.
+        done = [
+            await asyncio.wait_for(ws.receive_json(), WAIT_SECONDS) for _ in range(2)
+        ]
+        assert {d["id"] for d in done} == {1, 3}
+        for one in done:
+            assert one["result"] == {"light.kitchen": [{"mean": 2.0}]}
     assert len(started) == 2
 
 
@@ -1368,10 +1375,87 @@ def test_the_service_list_follows_the_read_path(
     loaded = AgentDefinition.from_json(json.dumps(definition(tools__ha=ha)))
     scope = agent_scope(loaded, None)
     domain, service = name.split(".", 1)
-    assert HAGateway._may_call(scope, domain, service, info) is shown
+    domains = ha_api.control_domains(scope)
+    assert HAGateway._may_call(scope, domains, domain, service, info) is shown
 
 
 def test_the_statistics_limit_is_under_the_wait_of_the_clients() -> None:
     """The runtime copies of the live agents wait 75 s for a statistics read.
     The channel must give up first, so that they get its error."""
     assert ha_api.STATISTICS_LIMIT + 10 <= 75
+
+
+# ------------------------------------------------ TASK-188: no long stop
+
+
+async def test_the_loop_runs_while_a_machine_reads_all_states(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list of all states is made in parts. When the scope ends between
+    two parts, the app starts again with the new scope."""
+    monkeypatch.setattr(ha_api, "LIST_PART", 2)
+    parts: list[str] = []
+    data = ha_api.state_data
+
+    def first(state: Any) -> dict[str, Any]:
+        if not parts:
+            # A registry change between this part and the next one.
+            asyncio.get_running_loop().call_soon(env.h.registry._new_view)
+        parts.append(state.entity_id)
+        return data(state)
+
+    monkeypatch.setattr(ha_api, "state_data", first)
+    found = await env.gateway.states(env.agent.id)
+    assert sorted(s["entity_id"] for s in found) == KITCHEN_IDS
+    assert len(parts) > len(KITCHEN_IDS)
+
+
+async def test_large_answers_become_text_off_the_loop(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.h.ha.handlers["logbook/get_events"] = lambda _ha, _msg: []
+    dumps, threads = json_text.dumps_large, list[int]()
+
+    def record(value: Any) -> str:
+        threads.append(threading.get_ident())
+        return dumps(value)
+
+    monkeypatch.setattr(json_text, "dumps_large", record)
+    for path in ("states", "services", "history/period", "logbook"):
+        status, _, _ = await env.call("GET", f"/ha/api/{path}")
+        assert status == 200, path
+    assert len(threads) == 4
+    assert threading.get_ident() not in threads
+
+
+async def test_the_streams_of_two_machines_take_turns_in_a_burst() -> None:
+    """A queue with events and a socket with room do not wait. A machine must
+    not send its whole queue before another one can run."""
+    sent: list[str] = []
+
+    class Socket:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def send_str(self, _text: str) -> None:
+            sent.append(self.name)
+
+    gateway = SimpleNamespace(fate=lambda _agent, _event: "pass")
+    link = SimpleNamespace(link=1)
+    tasks = []
+    for name in ("a", "b"):
+        session = ha_routes._Session(
+            cast("Any", gateway),
+            cast("Any", link),
+            name,
+            cast("Any", Socket(name)),
+            cast("Any", None),
+        )
+        stream = session._streams[1] = ha_routes._Stream(1, entities=False)
+        for _ in range(20):
+            session._queue.put_nowait(ha_routes._Item(stream, {}, 1))
+        tasks.append(asyncio.create_task(session._send_events()))
+    await wait_until(lambda: len(sent) == 40)
+    for task in tasks:
+        task.cancel()
+    assert sent == ["a", "b"] * 20

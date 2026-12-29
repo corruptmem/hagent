@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import itertools
+import threading
 from typing import Any
 
 import pytest
 from hagent_app.agents.definition import HAScope
-from hagent_app.tools.registry import RegistrySnapshot, parse_snapshot
+from hagent_app.ha import HAClient
+from hagent_app.tools import registry as registry_module
+from hagent_app.tools.registry import HARegistry, RegistrySnapshot, parse_snapshot
 from hagent_app.tools.scope import (
     NOTHING,
     AgentScope,
@@ -14,7 +19,9 @@ from hagent_app.tools.scope import (
     check_read,
     resolve_scope,
 )
+from helpers.fake_ha import FakeHA
 from helpers.home import AREAS, DEV_THERMO, DEVICES, ENTITIES, FLOORS, LABELS, services
+from helpers.wait import WAIT_SECONDS
 
 # Extra entities of the thermostat device. The device is in ``lounge``.
 EXTRA: list[dict[str, Any]] = [
@@ -160,3 +167,46 @@ def test_a_plain_denial_has_no_target_rule_hint() -> None:
     with pytest.raises(ScopeDeniedError) as err:
         check_read(scope, ["sensor.lounge_hidden"])
     assert "entity category" not in str(err.value)
+
+
+def test_the_entities_of_many_areas_are_the_sum_of_each_area() -> None:
+    """TASK-188: one pass for all areas. For each area: its own entities, and
+    those of its devices that have no area of their own."""
+    reg = _snapshot()
+    names = [*reg.areas, "no_such_area"]
+    for count in range(len(names) + 1):
+        for areas in itertools.combinations(names, count):
+            expected = {
+                e.entity_id
+                for area in areas
+                for e in reg.entities.values()
+                if e.indirect_target and reg.area_of(e.entity_id) == area
+            }
+            assert reg.entities_of_areas(areas) == expected
+    found = reg.entities_of_areas(["lounge"])
+    assert "light.kitchen_spot" in found
+    assert "sensor.lounge_hidden" not in found
+
+
+async def test_the_load_parses_off_the_loop(
+    fake_ha: FakeHA, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-188: the parse of a large registry stopped the event loop."""
+    threads: list[int] = []
+
+    def record(**lists: Any) -> RegistrySnapshot:
+        threads.append(threading.get_ident())
+        return parse_snapshot(**lists)
+
+    monkeypatch.setattr(registry_module, "parse_snapshot", record)
+    client = HAClient(fake_ha.url, fake_ha.token)
+    registry = HARegistry(client)
+    await registry.start()
+    await client.start()
+    try:
+        await asyncio.wait_for(registry._loaded.wait(), WAIT_SECONDS)
+    finally:
+        await registry.stop()
+        await client.stop()
+    assert threads
+    assert threading.get_ident() not in threads

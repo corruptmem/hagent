@@ -333,11 +333,19 @@ def _answer(
     return "ok", prepared
 
 
+async def _in_turn(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """``asyncio.to_thread`` without a thread. Other work still runs before the
+    result, but the seed decides the order, not the speed of the computer."""
+    await asyncio.sleep(0)
+    return func(*args, **kwargs)
+
+
 @pytest.mark.parametrize("seed", range(24))
 async def test_no_answer_uses_old_data(
     seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(registry_module, "LOAD_PAUSE_SECONDS", 0.0)
+    monkeypatch.setattr(asyncio, "to_thread", _in_turn)
     rng = random.Random(seed)  # noqa: S311 - a test, not a secret
     model = Model(rng)
     registry = HARegistry(model)  # type: ignore[arg-type]
@@ -661,6 +669,7 @@ async def test_no_wait_makes_an_old_permission_count(
     seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(registry_module, "LOAD_PAUSE_SECONDS", 0.0)
+    monkeypatch.setattr(asyncio, "to_thread", _in_turn)
     monkeypatch.setattr(ha_api, "HA_CALLS", 10_000)
     rng = random.Random(seed)  # noqa: S311 - a test, not a secret
     events = ChangeEvents()
