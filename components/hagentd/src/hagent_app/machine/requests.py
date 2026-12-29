@@ -180,12 +180,15 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
     version: int | None = None,
     granted: Any = None,
     rest: Any = None,
+    seen_version: int | None = None,
 ) -> dict[str, Any]:
     """Write the decision or the expiry of an open request, in the
     transaction of the caller: the state, the unpin of the card and the
     ``request_decision`` item in the inbox of the request. The limit of
     waiting items never drops the item. ``granted`` and ``rest`` are accesses
-    of the kind. The caller then calls ``Requests.ended``."""
+    of the kind. ``seen_version`` is the definition version that an approval
+    changed or left as it was. It orders an approval that saved no version
+    (``version``). The caller then calls ``Requests.ended``."""
     kind = kind_of(row)
     stamp = iso(now)
     agent_id = row["agent_id"]
@@ -197,6 +200,10 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
     who = person_fields(person)
     decision = {"by": by, **who, "at": stamp, "note": note, **parts}
     _close(conn, row, state, by, stamp, decision)
+    conn.execute(
+        "UPDATE machine_requests SET seen_version = ? WHERE id = ? AND agent_id = ?",
+        (seen_version, row["id"], agent_id),
+    )
     insert_item(
         conn,
         agent_id,
@@ -311,7 +318,8 @@ def undo_row(  # noqa: PLR0913 - one value for each part of the undo
     undos = [*json.loads(row["undos"]), record]
     changed = conn.execute(
         "UPDATE machine_requests SET state = ?, decision = ?, undos = ?,"
-        " updated_at = ? WHERE id = ? AND agent_id = ? AND state = ?",
+        " updated_at = ?, seen_version = NULL"
+        " WHERE id = ? AND agent_id = ? AND state = ?",
         (
             "open" if reopen else "revoked",
             None if reopen else row["decision"],
@@ -357,29 +365,32 @@ class Requests:
         """``POST /requests``. Return the request and True for a new one.
         An open request with the same access comes back with False: it
         counts against no limit. It keeps its inbox: one request has one
-        decision, which goes to one inbox."""
+        decision, which goes to one inbox.
+
+        One transaction reads the definition, looks for the open request and
+        inserts the new one. So a repeat during an approval finds the open
+        request or the new access, never neither of them."""
         kind, reason, wanted = parse_request(body)
         try:
             inbox = inbox_name(body.get("inbox"))
         except InboxError as err:
             raise RequestError(err.code, err.message) from None
-        agent = await self._reader.get(agent_id)
-        if agent is None:
-            raise RequestError("not_found", "the agent does not exist")
-        access = kind.to_ask(wanted, agent.definition, self.view())
-        if access is None:
-            raise RequestError("conflict", kind.held_text)
-        title = kind.title(access)
-        stored = json_text.dumps(kind.dump(access))
-        now_dt = self.now()
+        view, now_dt = self.view(), self.now()
         now = iso(now_dt)
         ident = pin_store.new_id()
 
-        def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], str | None]:
+        def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], str | None, str]:
             with transaction(conn):
+                agent = self._reader.find(conn, agent_id)
+                if agent is None:
+                    raise RequestError("not_found", "the agent does not exist")
+                access = kind.to_ask(wanted, agent.definition, view)
+                if access is None:
+                    raise RequestError("conflict", kind.held_text)
+                title = kind.title(access)
                 same = open_twin(conn, agent_id, now, kind, access)
                 if same is not None:
-                    return request_json(same), None
+                    return request_json(same), None, title
                 _limits(conn, agent_id, now_dt)
                 post, pin_id = self._messages.insert_card(
                     conn,
@@ -399,7 +410,7 @@ class Requests:
                         agent_id,
                         kind.name,
                         reason,
-                        stored,
+                        json_text.dumps(kind.dump(access)),
                         post,
                         now,
                         iso(now_dt + EXPIRY),
@@ -407,9 +418,10 @@ class Requests:
                         inbox,
                     ),
                 )
-                return request_json(find(conn, agent_id, request_id(ident))), pin_id
+                found = request_json(find(conn, agent_id, request_id(ident)))
+                return found, pin_id, title
 
-        found, pin_id = await self.db.run(run)
+        found, pin_id, title = await self.db.run(run)
         if pin_id is None:
             return found, False
         await self._messages.card_posted(agent_id, found["message_id"], pin_id, title)

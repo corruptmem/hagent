@@ -981,8 +981,9 @@ comes later as an inbox item of the kind request_decision. Do not wait for it.",
         errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
         example: "hagent-cli request create-egress --reason 'To read the tide tables' --host api.example.com:443",
         notes: "Name each host that you need. The operator sees a warning for a wildcard. The decision \
-comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that you can \
-reach each host already.",
+comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that \
+the allowlist covers each host already. It does not say that the host answers, and the ports of hagent on \
+a local address stay closed.",
         check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
         ..DEFAULT
     },

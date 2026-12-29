@@ -1536,6 +1536,7 @@ of `state` is `open`.
 
 ```json
 {"id": "req-<32 hex>", "kind": "ha_scope", "state": "open",
+ "title": "HA access request: control 1 entity, call 1 service",
  "reason": "I need the hall light for the night mode.",
  "ha": {"read": {"entities": [], "domains": []},
         "control": {"entities": ["light.<room>"], "domains": []},
@@ -1555,7 +1556,10 @@ of `state` is `open`.
 - `state` is `open`, `approved`, `partially_approved`, `denied`,
   `expired`, `withdrawn` or `revoked`. An open request expires after 7
   days. `revoked` means that the operator undid a grant after the expiry.
-- `reason` is text of the agent. Show it as text, not as a fact.
+- `title` is app text. It names the permission and holds no text of the
+  agent. The pin and the notice of the request have the same title.
+- `reason` is text of the agent. Show it as a quote of the agent below the
+  title, never as a title or as a fact.
 - `ha` is there only for `ha_scope`. It holds what the agent asks for
   (TASK-248.2). `read` and `control`
   hold entities and domains. `services.allow` holds exact service names,
@@ -1599,9 +1603,11 @@ of `state` is `open`.
 - For `egress` and `radio`, `entities` is empty and `grant` is
   `{"base_version", "add", "changes"}`. `add` lists the hosts that an approval
   adds to `machine.egress`, or it is `["radio"]`. `changes` starts with
-  `Network: <n> hosts` or `Radio: on ...`. A line `Wildcard <host>: ...` says
+  `Network: adds <n> hosts: <host>, ...` or `Radio: on ...`. A host of the
+  request that is not in `add` is on the allowlist already. A line `Wildcard <host>: ...` says
   what each wildcard opens. A line `Local address <host>: ...` names each IP
-  address that is not on the internet.
+  address that is not on the internet. The entry opens the address, but not the
+  ports of hagent itself.
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
   `user_id` and `user_name` name the person (see "The person of a record").
@@ -1635,7 +1641,8 @@ are optional. The app saves the grant as a new definition version, and puts
 a `request_decision` item into the inbox.
 
 - `subset` is the part that the operator approves, in the shape of the field
-  of the kind. Without it, the app grants the whole request. For `egress`, it
+  of the kind. Without the field, the app grants the whole request. A `null`
+  is a wrong subset: the approval and the dry run fail with 400. For `egress`, it
   is a list of hosts of the request. The app refuses a list that leaves out a
   host which a wildcard of the list covers, unless the agent could reach it
   before. The other rules here are for `ha_scope`. A requested control entity
@@ -1688,12 +1695,14 @@ undoes a decision. The channel of the agent has no such route.
   part that is still from the grant. A part is still from the grant when it
   is in each version since the grant, and no later grant of another request
   names it. A later grant is a grant that still holds and has a higher
-  definition version, or no version. The app keeps each other part and
+  definition version. A grant that saved no version is later when it saw the
+  version of this grant or a later one. An approval from before TASK-260 does
+  not say which version it saw, so it counts as later. The app keeps each other part and
   gives the reason in `kept`. The note of the version names the request.
   The version has no `request_id`, so the agent gets a `definition_changed`
   wake.
 - For `egress` and `radio`, the undo removes the hosts or the switch by the rule
-  above, and it needs no HA data. When it would remove nothing and the agent
+  above, and it needs no HA data. When the undo would remove nothing and the agent
   still has a part of the grant, it fails with 409 `conflict`. The next rules
   are for `ha_scope`.
 - Each entity that a later grant names keeps its current read and control
@@ -1716,6 +1725,9 @@ undoes a decision. The channel of the agent has no such route.
   would break it, the app keeps these services. When the result still
   breaks the rule, or the undo would take nothing back, the undo fails
   with 409 `conflict` and the reason.
+- An approval that added nothing has no `version`: the agent had the access
+  already. The undo of it takes nothing back for each kind, and it does not fail.
+  `taken_back` and `kept` are empty, and the agent keeps the access.
 - Before `expires_at`, the request is `open` again: `decision` is null,
   and the card is pinned again. The operator can decide it again.
 - After `expires_at`, an undo of a grant still takes the scope back. The

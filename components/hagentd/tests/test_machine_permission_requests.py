@@ -12,7 +12,10 @@ management API (``test_machine_requests.py`` has the fixture). The rules:
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -148,7 +151,8 @@ async def test_an_approval_adds_exactly_the_hosts(env: Env) -> None:
     assert "ha" not in found
     _, listed = await env.manage(agent, "GET", "/requests")
     grant = listed["requests"][0]["grant"]
-    assert grant == {"base_version": 1, "add": [A, B], "changes": ["Network: 2 hosts"]}
+    line = f"Network: adds 2 hosts: {A}, {B}"
+    assert grant == {"base_version": 1, "add": [A, B], "changes": [line]}
     assert await _hosts(env, agent) == ("own.example:443",)
     (notice,) = env.notifier.notices
     assert "example" not in str(notice)
@@ -264,6 +268,58 @@ async def test_the_limits_count_each_kind_together(env: Env) -> None:
     assert (status, body["error"]["code"]) == (429, "rate_limited")
 
 
+class _PausedDb:
+    """The database of the request service. Its first call waits, so another
+    decision can come between the call of the agent and its transaction."""
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+        self.waits, self.go_on = asyncio.Event(), asyncio.Event()
+
+    async def run[T](self, work: Callable[..., T]) -> T:
+        if not self.waits.is_set():
+            self.waits.set()
+            await self.go_on.wait()
+        found: T = await self._db.run(work)
+        return found
+
+
+HALL = {"read": {"entities": ["light.hall"]}}
+ALL_KINDS: list[tuple[str, dict[str, Any]]] = [
+    ("radio", {}),
+    ("egress", {"egress": [A]}),
+    ("ha_scope", {"ha": HALL}),
+]
+
+
+@pytest.mark.parametrize("approve", [True, False])
+@pytest.mark.parametrize(("kind", "field"), ALL_KINDS)
+async def test_a_repeat_during_the_approval_makes_no_second_card(
+    env: Env, kind: str, field: dict[str, Any], approve: bool
+) -> None:
+    """Review M1: the check of the held access and the check of the open
+    requests see the same moment."""
+    agent = await env.agent(KITCHEN)
+    first = await _ask(env, agent, kind, **field)
+    requests = env.machine.requests
+    assert requests is not None
+    db = requests.db
+    paused = _PausedDb(db)
+    requests.db = paused  # type: ignore[assignment]
+    repeat = asyncio.create_task(_post(env, agent, kind, **field))
+    await asyncio.wait_for(paused.waits.wait(), 10)
+    if approve:
+        assert (await env.decide(agent, first, "approve"))[0] == 200
+    paused.go_on.set()
+    status, body = await repeat
+    if approve:
+        assert (status, body["error"]["code"]) == (409, "conflict")
+    else:
+        assert (status, body) == (200, first)
+    (row,) = await env.db("SELECT COUNT(*) AS n FROM machine_requests")
+    assert (row["n"], len(env.notifier.notices)) == (1, 1)
+
+
 @pytest.mark.parametrize(
     ("body", "code"),
     [
@@ -304,10 +360,16 @@ async def test_the_operator_sees_a_wildcard_and_a_local_address(env: Env) -> Non
     found = await _ask(env, agent, "egress", egress=hosts)
     _, listed = await env.manage(agent, "GET", "/requests")
     lines = listed["requests"][0]["grant"]["changes"]
-    assert lines[0] == "Network: 4 hosts"
+    assert lines[0] == f"Network: adds 4 hosts: {', '.join(sorted(hosts))}"
     assert f"Wildcard {WILD}: opens each name below example.com, at each depth" in lines
     local = [x.split(" ")[2] for x in lines if x.startswith("Local address")]
     assert local == ["192.168.4.5:80:", "[fd00::1]:443:"]
+    # The proxy closes the ports of hagent also with an entry (section 10.2).
+    assert all(
+        x.endswith("The ports of hagent itself stay closed")
+        for x in lines
+        if x.startswith("Local address")
+    )
     (pin,) = await env.db("SELECT title FROM code_pins")
     assert pin["title"] == "Network access request: 4 hosts, 1 with a wildcard"
     assert found["egress"] == sorted(hosts)
@@ -372,6 +434,55 @@ async def test_a_subset_adds_only_its_hosts(env: Env) -> None:
         f"Harness request {found['id']}, partly approved. Granted: {A}, {C}."
         f" Not granted: {WILD}, {B}."
     )
+
+
+@pytest.mark.parametrize(("kind", "field"), ALL_KINDS)
+async def test_a_null_subset_approves_nothing(
+    env: Env, kind: str, field: dict[str, Any]
+) -> None:
+    """Review M2: only a missing ``subset`` means the whole request."""
+    agent = await env.agent(KITCHEN)
+    found = await _ask(env, agent, kind, **field)
+    before = await env.current(agent)
+    for more in ({"dry_run": True}, {}):
+        status, body = await env.decide(agent, found, "approve", subset=None, **more)
+        assert (status, body["error"]["code"]) == (400, "bad_request")
+    assert await env.current(agent) == before
+    _, listed = await env.call(agent, "GET", "/requests")
+    assert listed["requests"] == [found]
+    status, done = await env.decide(agent, found, "approve")
+    assert (status, done["state"]) == (200, "approved")
+
+
+@pytest.mark.parametrize(("kind", "field"), ALL_KINDS)
+async def test_the_title_of_the_card_is_app_text(
+    env: Env, kind: str, field: dict[str, Any]
+) -> None:
+    """Review M3: the card, the pin and the notice have the same title. It
+    names the permission and holds no text of the agent."""
+    agent = await env.agent(KITCHEN)
+    await _ask(env, agent, kind, **field)
+    _, listed = await env.manage(agent, "GET", "/requests")
+    title = listed["requests"][0]["title"]
+    assert " access request: " in title
+    assert REASON not in title
+    (pin,) = await env.db("SELECT title FROM code_pins")
+    (notice,) = env.notifier.notices
+    assert pin["title"] == title
+    assert title in str(notice)
+    assert REASON not in str(notice)
+
+
+async def test_the_card_names_the_host_that_is_still_new(env: Env) -> None:
+    """Review S1: the operator adds one host while the card is open."""
+    agent = await env.agent()
+    await _ask(env, agent, "egress", egress=[A, B])
+    for own, new in ((A, B), (B, A)):
+        await _edit(env, agent, hosts=[own])
+        _, listed = await env.manage(agent, "GET", "/requests")
+        grant = listed["requests"][0]["grant"]
+        assert grant["add"] == [new]
+        assert grant["changes"] == [f"Network: adds 1 host: {new}"]
 
 
 async def test_a_full_list_is_a_problem_before_the_click(env: Env) -> None:
@@ -444,6 +555,64 @@ async def test_the_undo_keeps_each_change_of_the_operator(env: Env) -> None:
     status, done = await _undo(env, agent, radio)
     assert (status, done["state"], done["undos"][0]["version"]) == (200, "open", None)
     assert (await env.current(agent)).version == version
+
+
+async def _approved_twice(env: Env, agent: Agent) -> tuple[Any, Any]:
+    """Two approvals of the radio permission. The first one adds nothing,
+    and the operator turns the permission off before the second one."""
+    first = await _ask(env, agent, "radio")
+    await _edit(env, agent, radio=True)
+    status, done = await env.decide(agent, first, "approve")
+    assert (status, done["decision"]["version"]) == (200, None)
+    await _edit(env, agent, radio=False)
+    second = await _ask(env, agent, "radio")
+    assert (await env.decide(agent, second, "approve"))[0] == 200
+    return first, second
+
+
+async def test_an_older_approval_with_no_version_blocks_no_undo(env: Env) -> None:
+    """Review S2: the first approval saw an older definition version."""
+    agent = await env.agent()
+    first, second = await _approved_twice(env, agent)
+    status, done = await _undo(env, agent, second)
+    assert (status, done["undos"][0]["taken_back"]) == (200, ["radio access"])
+    assert not await _radio(env, agent)
+    # An undo of an approval that added nothing takes nothing back.
+    await _edit(env, agent, radio=True)
+    await env.call(agent, "DELETE", f"/requests/{second['id']}")
+    status, done = await _undo(env, agent, first)
+    assert (status, done["state"]) == (200, "open")
+    assert (done["undos"][0]["version"], done["undos"][0]["taken_back"]) == (None, [])
+    assert await _radio(env, agent)
+
+
+async def test_an_old_approval_of_unknown_order_keeps_its_access(env: Env) -> None:
+    """A row from before the column ``seen_version``."""
+    agent = await env.agent()
+    first, second = await _approved_twice(env, agent)
+
+    def forget(conn: sqlite3.Connection) -> None:
+        conn.execute("UPDATE machine_requests SET seen_version = NULL")
+
+    await env.h.db.run(forget)
+    status, body = await _undo(env, agent, second)
+    assert (status, body["error"]["code"]) == (409, "conflict")
+    assert first["id"] in body["error"]["message"]
+    assert await _radio(env, agent)
+
+
+async def test_a_later_approval_with_no_version_keeps_its_host(env: Env) -> None:
+    agent = await env.agent()
+    first = await _ask(env, agent, "egress", egress=[A, B])
+    second = await _ask(env, agent, "egress", egress=[A])
+    assert (await env.decide(agent, first, "approve"))[0] == 200
+    _, done = await env.decide(agent, second, "approve")
+    assert done["decision"]["version"] is None
+    _, done = await _undo(env, agent, first)
+    assert done["undos"][0]["taken_back"] == [B]
+    (kept,) = done["undos"][0]["kept"]
+    assert (kept["part"], second["id"] in kept["reason"]) == (A, True)
+    assert await _hosts(env, agent) == (A,)
 
 
 async def test_an_undo_after_the_expiry_revokes(env: Env) -> None:

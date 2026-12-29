@@ -2374,7 +2374,8 @@ Rules of `POST /requests`:
   service name. The operator sees in the UI which entities HA knows.
 - The app removes each part that the current scope already holds. When
   nothing is left, the request fails with `conflict` ("the scope already
-  holds it", or "the agent already has this access"). `GET /self` and
+  holds it", "the egress allowlist already covers each host", or "the agent
+  already has the radio permission"). `GET /self` and
   `GET /self/scope` already show the access, so this tells the agent
   nothing new.
 - The app keeps a service name in the request unless `allow` already has
@@ -2390,6 +2391,9 @@ Rules of `POST /requests`:
   repeat names another inbox. One request has one decision, and the decision goes
   to one inbox. Read `inbox` of the answer. To change the inbox, withdraw the
   request and ask again.
+- One transaction reads the definition, looks for the open request, checks the
+  limits and saves the new request. So a repeat during an approval gives the
+  open request or `conflict`, never a second card.
 - `rate_limited`: more than 10 open requests, or more than 30 new
   requests in 24 hours, for one agent. The requests of each kind count
   together. These limits only stop a runaway.
@@ -2405,6 +2409,9 @@ The chat and the decision:
   (`conflict`).
 - The app sends one notice for each new request. Its text is app text
   only: the agent name and the title above. The reason is not in it.
+- The title of the card, the pin and the notice is the same app text. It names
+  the permission. The reason stands below it on the card and in the pins, in
+  quotes, with the label "Reason from the agent".
 - The operator approves or denies the request in the chat (section
   18.1). Only the management API decides a request. The channel has no
   route for it.
@@ -2441,6 +2448,8 @@ The chat and the decision:
 - The app computes the grant again at each read of the request card. The
   card shows the grant, not the request text: what the agent will read,
   what it will control, the services and `any` (section 18.1, `changes`).
+  The operator can change the definition while the card is open. So the card
+  marks each requested part that the agent has already.
 - **Partial approval** (decision D8). The default is the whole request:
   the operator approves all of it or denies all of it. The operator can
   also expand the card and approve a subset: a part of the entities,
@@ -2456,6 +2465,8 @@ The chat and the decision:
     The app checks an old `level` field and ignores it.
   - At least one entity, domain or service is in the subset. To grant
     nothing, the operator denies the request.
+  - Only a missing `subset` means the whole request. A `null` fails with 400
+    `bad_request`, for each kind.
   - A subset that breaks a rule fails with 400 `bad_request`, and the
     request stays open. The error names the first part that is not in
     the request.
@@ -2529,8 +2540,11 @@ The chat and the decision:
     of `tools.ha.services.any`. A part is still
     from the grant when each version since the grant holds it, and no later
     grant of another request names it. A later grant is a grant that still
-    holds and has a higher definition version, or no version (the version
-    gives the order, not the time). The app keeps each other part and says
+    holds and has a higher definition version (the version gives the order,
+    not the time). A grant that saved no version is later when it saw the
+    version of this grant or a later one: the app stores the version that each
+    approval saw. An approval from before TASK-260 has no such value and counts
+    as later. The app keeps each other part and says
     why.
   - Each entity that a later grant names keeps its current read and
     control access. A granted domain names each entity of the domain. The
@@ -2599,10 +2613,12 @@ host of `machine.egress`, or the switch `tools.radio`.
 - The content of a request never changes. To ask for other hosts, the agent
   withdraws the request and makes a new one with a new ID. An approval names
   the ID and the `base_version`. So it adds exactly what the card showed.
-- The card shows each host in full. `changes` has one line for each
-  **wildcard** (`*.domain:port`) that says what it opens. It has one line for
+- The card shows each host in full, and marks each host that the allowlist has
+  already. `changes` names the hosts that an approval adds now. It has one line
+  for each **wildcard** (`*.domain:port`) that says what it opens. It has one line for
   each **local address**: an IP address that is not on the internet. An entry
-  with such an address opens a device of the local network (section 10.2). The
+  with such an address opens a device of the local network, but never a
+  protected port (section 10.2). The line says both. The
   title of the pin and the notice counts the hosts and the wildcards. It
   names no host.
 - `subset` is a list of hosts of the request. A subset that leaves out a host
@@ -2615,6 +2631,11 @@ host of `machine.egress`, or the switch `tools.radio`.
   nothing and the agent still has a part of the grant, it fails with
   `conflict`. When the agent has no part of the grant any more, the undo
   makes no version, and the request opens again.
+- An approval that added nothing saved no version. The undo of it takes nothing
+  back and does not fail: the request opens again, and the agent keeps the
+  access. This rule applies to `ha_scope` too.
+- `conflict` for hosts means that the allowlist covers each of them. It does not
+  say that the proxy can connect: the protected ports stay closed.
 - These kinds use no HA data. The operator can decide them and undo them while
   HA is not connected.
 
@@ -4677,7 +4698,8 @@ of another harness.
 | `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>", "subset": <optional, shape of the field of the kind>, "dry_run": <optional, default false>, "base_version": <integer>}` | `200` with `<request>` and the new definition version. Without `subset`, the app grants the whole request. With `subset`, it grants that part (section 5.10, "Partial approval"); the state is `partially_approved`, or `approved` when the subset holds the whole request. With `dry_run: true`, the app saves nothing and returns `{"grant", "grant_problem"}` for the subset, so the card can show the grant of a selection. `base_version` is the definition version of the grant that the operator saw. It is required, except with `dry_run: true`. 400 `bad_request` (no `base_version`; the subset is empty, not a subset of the request, or opens a part that it leaves out); 409 `conflict` (not open); 409 `version_conflict` (the definition changed after `base_version`); 503 `ha_unavailable` (the app cannot resolve the current scope); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
 | `POST api/agents/{id}/machine/requests/{request_id}/deny` | `{"note": "<optional>"}` | `200` with `<request>`. 409 `conflict`. |
 
-The UI form of a request adds `entities`: for each requested entity, the
+The UI form of a request adds `title`: the app text that names the permission,
+as in the pin and the notice. It adds `entities`: for each requested entity, the
 entity ID, the friendly name and `known` (HA knows it). It also adds
 `grant`: `{"base_version", "read_add", "control_add", "services_add",
 "services_any", "changes"}`, the changes that an approval of the whole
@@ -4774,8 +4796,9 @@ where a point says otherwise:
   for example "For Ann". When the reader is one of them, the line starts with
   "For you" and has another colour. Each person can answer a question for
   another person.
-- **Harness requests** show as an app card: an app title, the reason of
-  the agent (marked as agent text), the requested entities with their
+- **Harness requests** show as an app card: an app title that names the
+  permission, the reason of the agent (in quotes, below "Reason from the
+  agent"), the requested entities with their
   friendly names (an entity that HA does not know is marked), the
   services, and Approve and Deny with an optional note. Approve grants
   the whole request. The operator can expand the card: each entity,
@@ -4783,6 +4806,7 @@ where a point says otherwise:
   request asks for it (TASK-248.2).
   A request for hosts shows each host in full, and each host is a part
   (TASK-260). A request for the radio data has no parts to choose.
+  The card marks each part that the agent has already.
   The card shows the grant of the selection, and the button reads
   "Approve selected" (decision D8). A decided card shows the decision,
   what the operator granted and what not.
@@ -6218,8 +6242,9 @@ option for each one:
   grant. So the undo keeps each part that an entity of a later grant
   needs, and the check refuses a result that takes such an entity away.
 - **The order of grants (review m3).** The definition version orders the
-  grants, not the time of the decision. A grant without a version counts as
-  later; to keep its parts is safe.
+  grants, not the time of the decision. A grant without a version counts by the
+  version that it saw (`seen_version`, TASK-260). An old row does not have this
+  value and counts as later; to keep its parts is safe.
 - **The decision token (review m1, second review m1).** The body names
   the `decision.at` of the decision that the operator saw. Each decision
   writes a new `at` with microseconds, a denial too. So an undo from an old

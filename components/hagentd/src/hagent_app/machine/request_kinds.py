@@ -182,7 +182,6 @@ class HAScope(RequestKind[Access]):
 class PartRequest(RequestKind[Parts]):
     """A kind whose access is a list of parts (``part_grants.py``)."""
 
-    held_text = "the agent already has this access"
     rules: PartKind
 
     def parse(self, value: Any) -> Parts:
@@ -238,6 +237,7 @@ class EgressRequest(PartRequest):
         "The agent asks to reach more hosts on the network. "
         "Approve or deny the request in the chat of the agent."
     )
+    held_text = "the egress allowlist already covers each host"
     rules = part_grants.EGRESS_RULES
 
     def load(self, stored: Any) -> Parts:
@@ -257,6 +257,7 @@ class RadioRequest(PartRequest):
         "The agent asks to read the Bluetooth radio data. "
         "Approve or deny the request in the chat of the agent."
     )
+    held_text = "the agent already has the radio permission"
     optional_field = True
     rules = part_grants.RADIO_RULES
 

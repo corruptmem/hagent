@@ -284,7 +284,8 @@ class Egress(PartKind):
         return f"Network access request: {count}"
 
     def lines(self, add: Parts) -> list[str]:
-        found = [f"Network: {len(add)} {'host' if len(add) == 1 else 'hosts'}"]
+        count = f"{len(add)} {'host' if len(add) == 1 else 'hosts'}"
+        found = [f"Network: adds {count}: {', '.join(add)}"]
         for part in add:
             entry = parse_entry(part)
             if entry.below:
@@ -294,8 +295,9 @@ class Egress(PartKind):
                 )
             elif not isinstance(entry.host, str) and not is_public(entry.host):
                 found.append(
-                    f"Local address {part}: not on the internet. The machine can "
-                    "then reach this address of the local network or of the host"
+                    f"Local address {part}: not on the internet. The allowlist "
+                    "then has this address of the local network or of the host. "
+                    "The ports of hagent itself stay closed"
                 )
         return found
 

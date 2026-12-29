@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hagent_app.storage import connect, migrate
@@ -49,11 +50,11 @@ def test_the_migration_adds_the_requests(tmp_path: Path) -> None:
 
 def test_the_new_kinds_keep_each_old_request(tmp_path: Path) -> None:
     """TASK-260: the table is built again. Each row stays the same, and the
-    column ``ha`` is now ``access``."""
+    column ``ha`` is now ``access``. ``seen_version`` is new."""
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, before(tmp_path, KINDS_VERSION))
     agent = old_agent(conn, DEFINITION)
-    row = {
+    row: dict[str, Any] = {
         "id": "a",
         "agent_id": agent.id,
         "kind": "ha_scope",
@@ -77,13 +78,14 @@ def test_the_new_kinds_keep_each_old_request(tmp_path: Path) -> None:
     assert KINDS_VERSION in migrate(conn, default_source())
     found = dict(conn.execute("SELECT rowid AS n, * FROM machine_requests").fetchone())
     assert found.pop("n") == 7
-    row["access"] = row.pop("ha")
+    # Nobody knows which version an old approval saw.
+    row["access"], row["seen_version"] = row.pop("ha"), None
     assert found == row
     for kind in ("egress", "radio"):
         conn.execute(
             "INSERT INTO machine_requests SELECT ?, agent_id, ?, 'open', reason,"
             " '[]', message_id, NULL, created_at, expires_at, updated_at, '[]',"
-            " inbox FROM machine_requests WHERE id = 'a'",
+            " inbox, 4 FROM machine_requests WHERE id = 'a'",
             (kind, kind),
         )
     names = {
