@@ -1,9 +1,11 @@
 ---
 id: TASK-282
 title: The history chart of an output shows old values with the new unit
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-29 13:57'
+updated_date: '2026-12-29 17:23'
 labels:
   - web
 dependencies: []
