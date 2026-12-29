@@ -159,7 +159,8 @@ END
 - These commands do not wait. End the turn after a question or a request.
 - Name each host that the job needs. Ask for a wildcard (`*.example.com:443`) only
   when you cannot know the names: it opens each name below the domain. The answer
-  `conflict` means that you have the access already.
+  `conflict` means that the allowlist has each host already. It does not say that
+  the host answers.
 - An older app does not know `request create-egress` and `request create-radio`.
   Then ask the operator in the chat.
 - A command that failed sent nothing. Read its error, and tell the operator in

@@ -33,6 +33,12 @@ APPROVED = (
     " text is the answer. When the operator asked for something that needed this"
     " access, do it now and give the result.]"
 )
+# The operator gave the access in the settings before the decision, so the
+# approval added nothing. It is an approval all the same.
+HELD = (
+    "[The operator approved your request. You had the access of `granted`"
+    " already, so nothing changed at this decision. The access applies now.]"
+)
 REFUSED = (
     "[Your request gave no new access. Your text goes to the operator: say in"
     " short what you cannot do without the access.]"
@@ -367,8 +373,10 @@ def _decision(item: Item) -> list[str]:
     # The operator writes the note of a decision, so it is not only data.
     note = data.pop("note", None)
     parts = [frame(item.kind, {"cause_text": item.cause_text, **data})]
-    if data.get("version") is None:
+    if data.get("decision") not in {"approved", "partially_approved"}:
         parts.append(REFUSED)
+    elif data.get("version") is None:
+        parts += [HELD, APPROVED]
     else:
         # The scope is an object, the hosts are a list, and the radio data is true.
         scope = isinstance(data.get("granted"), Mapping)

@@ -63,6 +63,7 @@ from agentd.models import (
 )
 from agentd.prompts import (
     APPROVED,
+    HELD,
     MAX_BRIEFS,
     NEW_ACCESS,
     NEW_DEFINITION,
@@ -1423,6 +1424,33 @@ async def test_a_decision_on_hosts_or_radio_names_no_scope(
     model = await _do(settings, fake, lambda *_: "Done.", item)
     text = _prompts(model.seen[0])[-1]
     assert (NEW_ACCESS in text, APPROVED in text, NEW_SCOPE in text) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("decision", ["approved", "partially_approved"])
+@pytest.mark.parametrize("granted", [["api.example.com:443"], True, {"read": {}}])
+async def test_an_approval_of_held_access_is_no_refusal(
+    settings: Settings, granted: object, decision: str
+) -> None:
+    """The operator gave the access in the settings first: no new version."""
+    fake = FakeChannel()
+    data = {"decision": decision, "version": None, "granted": granted}
+    item = fake.put("request_decision", data, cause="request")
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    assert (HELD in text, APPROVED in text, REFUSED in text) == (1, 1, 0)
+    assert (NEW_SCOPE in text, NEW_ACCESS in text) == (0, 0)
+
+
+@pytest.mark.parametrize("decision", ["denied", "expired"])
+async def test_a_denial_and_an_expiry_are_refusals(
+    settings: Settings, decision: str
+) -> None:
+    fake = FakeChannel()
+    data = {"decision": decision, "version": None, "granted": None}
+    item = fake.put("request_decision", data, cause="request")
+    model = await _do(settings, fake, lambda *_: "I cannot.", item)
+    text = _prompts(model.seen[0])[-1]
+    assert (REFUSED in text, HELD in text, APPROVED in text) == (1, 0, 0)
 
 
 async def test_a_decision_and_a_new_definition_run_to_the_ack(
