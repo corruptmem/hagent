@@ -36,10 +36,18 @@ interface Host {
   broken: boolean;
   hash: string;
   imported: boolean;
+  /** The details of a `definition_invalid` answer to the create, or null. */
+  refuse: unknown;
 }
 
 function setUp(change: Partial<Host> = {}) {
-  const host: Host = { broken: false, hash: HASH, imported: false, ...change };
+  const host: Host = {
+    broken: false,
+    hash: HASH,
+    imported: false,
+    refuse: null,
+    ...change,
+  };
   const created = makeAgent({ version: 1 });
   const api = fakeApi((call: Call) => {
     if (call.method === "GET" && call.path === "/api/skills?owner=shared")
@@ -66,6 +74,17 @@ function setUp(change: Partial<Host> = {}) {
         return {
           status: 409,
           body: { error: { code: "image_changed", message: "it changed" } },
+        };
+      if (host.refuse)
+        return {
+          status: 422,
+          body: {
+            error: {
+              code: "definition_invalid",
+              message: "the agent definition is not valid",
+              details: host.refuse,
+            },
+          },
         };
       return { status: 201, body: created };
     }
@@ -223,6 +242,40 @@ describe("the New machine agent page (TASK-210.30)", () => {
     await waitFor(() => {
       expect(posted(api.calls).definition.machine.egress).toEqual([]);
     });
+  });
+
+  it("names both budgets and where to raise the harness budget", async () => {
+    setUp({
+      refuse: [
+        {
+          loc: ["budget", "daily_usd"],
+          msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
+          type: "limit_above_setting",
+        },
+      ],
+    });
+    const { container } = renderApp("/agents/new/machine");
+    const el = await form(container);
+    await userEvent.type(within(el).getByLabelText("Name"), "Planner");
+    await within(el).findByText(HASH);
+    await userEvent.click(within(el).getByLabelText(TEXT.limits));
+    const budget = within(el).getByLabelText(TEXT.budget);
+    await userEvent.clear(budget);
+    await userEvent.type(budget, "5");
+    await userEvent.click(
+      within(el).getByRole("button", { name: TEXT.create }),
+    );
+    const alert = await within(el).findByRole("alert");
+    expect(alert).toHaveTextContent("Daily budget (USD)");
+    expect(alert).toHaveTextContent("$5.00");
+    expect(alert).toHaveTextContent("$2.00");
+    expect(alert).toHaveTextContent(/Raise the harness budget/);
+    expect(alert.textContent).not.toContain("budget.daily_usd");
+    expect(
+      within(alert).getByRole("link", {
+        name: "Settings › Machine agents › Budget",
+      }),
+    ).toHaveAttribute("href", "/settings/machine/budget");
   });
 
   it("sends the chosen skills and limits", async () => {

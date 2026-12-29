@@ -1,12 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { ApiError, api } from "../api/client";
+import { api } from "../api/client";
 import { defaultsQuery, keys } from "../api/queries";
 import type { Agent, AgentDefinition, AgentKind } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Loading } from "../components/ui";
-import { issuePath } from "../definition";
 import { DEFINITION_FIELDS, NEW_AGENT_TEXT } from "../help";
 import "../screens/definition/definition.css";
 
@@ -52,16 +51,7 @@ export function NewAgentForm({
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const create = useMutation({
-    mutationFn: () => {
-      if (!defaults.data) throw new Error("The defaults did not load.");
-      const base = defaults.data.definition;
-      return submit({
-        ...base,
-        name: name.trim(),
-        kind,
-        ...fields(base),
-      });
-    },
+    mutationFn: (definition: AgentDefinition) => submit(definition),
     onSuccess: async (agent) => {
       client.setQueryData(keys.agent(agent.id), agent);
       await client.invalidateQueries({ queryKey: keys.agents });
@@ -73,7 +63,7 @@ export function NewAgentForm({
   });
   if (defaults.error) return <ErrorMessage error={defaults.error} />;
   if (!defaults.data) return <Loading />;
-  const issues = create.error instanceof ApiError ? create.error.issues : [];
+  const base = defaults.data.definition;
   return (
     <div className="new-agent-layout">
       <form
@@ -81,7 +71,12 @@ export function NewAgentForm({
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          create.mutate();
+          create.mutate({
+            ...base,
+            name: name.trim(),
+            kind,
+            ...fields(base),
+          });
         }}
       >
         <label>
@@ -117,17 +112,7 @@ export function NewAgentForm({
             {pendingText}
           </p>
         ) : null}
-        {issues.length ? (
-          <div className="error-box" role="alert">
-            {issues.map((issue, i) => (
-              <p key={i}>
-                <code>{issuePath(issue) || "(definition)"}</code>: {issue.msg}
-              </p>
-            ))}
-          </div>
-        ) : (
-          <ErrorMessage error={create.error} />
-        )}
+        <ErrorMessage error={create.error} definition={create.variables} />
       </form>
       {aside}
     </div>

@@ -1,0 +1,1 @@
+- A refused save of an agent definition shows each issue with the label of its field and the limit. An agent budget above the harness budget names both values and links to the harness budget setting (TASK-278).
