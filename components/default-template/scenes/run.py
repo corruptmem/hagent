@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from cast import AGENTS, QUIET, REACTION, REPLY, ROBIN, SCENES, Scene
 from fake_model import FakeProvider
 from hub import Hub, Tcp, Unix
-from models import PRICES, Models, Spend, cost_of, price_of
+from models import PRICES, Models, Spend, price_of
 from room import Member, Room
 
 IDLE_SECONDS = 1.0
@@ -225,7 +225,7 @@ class Stage:
             else:
                 result.ends[agent] = QUIET
             for call in hub.calls:
-                result.usd += cost_of(call["model"], call["usage"])
+                result.usd += call["usd"]
                 if call["request"].get("tools"):
                     result.calls += 1
                     # The key of the Responses API, or the one of the other two.

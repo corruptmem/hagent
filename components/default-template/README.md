@@ -44,8 +44,9 @@ mise run scenes -- --fake --tries 1                # A fake model: no key and no
 
 Each scene has a room and agent processes of its own, and at most 4 scenes run at the
 same time. The scenes `duo-...` have two real agents. No new model call starts after
-the cost limit (`--limit`, in USD). The report goes into `scenes/out`: a
-table and each transcript. `scenes/cast.py` holds the scenes.
+the cost limit (`--limit`, in USD). A call whose answer gives no usage counts with a high
+guess. A call to a model with no known price does not go to the provider. The report goes
+into `scenes/out`: a table and each transcript. `scenes/cast.py` holds the scenes.
 
 The scene `duo-latch` runs until the room is quiet, so it needs some minutes.
 

@@ -4,9 +4,11 @@ and the cost with its limit. It has only the standard library.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
+import re
 import threading
 from collections.abc import Iterator
 from typing import Any
@@ -29,6 +31,13 @@ PRICES = {
     "anthropic/claude-opus-5-5": (4, 0.2, 5, 20),
 }
 HOUR_WRITE = 1.6
+# The output tokens of a call that names no limit, when its answer has no usage.
+OUTPUT_TOKENS = 32_000
+# The ends of a line in a stream of events. Python knows more, and a text can have
+# those.
+LINE = re.compile(r"\r\n|\n|\r")
+# A visible character of ASCII as a JSON escape.
+ESCAPE = re.compile(r"\\+(?:u00([2-7][0-9a-f])|(/))", re.IGNORECASE)
 
 
 def price_of(model: str) -> tuple[float, float, float, float] | None:
@@ -60,6 +69,50 @@ def cost_of(model: str, usage: dict[str, Any]) -> float:
     return sum(tokens * each for tokens, each in parts) / 1e6
 
 
+def _count(value: Any) -> int | None:
+    """A number of tokens. A provider can send any value."""
+    good = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return value if good else None
+
+
+def charge_of(call: dict[str, Any], size: int) -> float:
+    """The price of a call that a provider took. Without its usage it is a high guess:
+    else such a call would cost nothing, and the limit would not work. ``size`` is the
+    length of the request, and a token has at least one byte."""
+    usage = call["usage"]
+    known = [
+        next((n for k in names if (n := _count(usage.get(k))) is not None), None)
+        for names in (
+            ("input_tokens", "prompt_tokens"),
+            ("output_tokens", "completion_tokens"),
+        )
+    ]
+    if None not in known:
+        try:
+            return cost_of(call["model"], usage)
+        except (TypeError, AttributeError):
+            pass  # A detail has an odd form.
+    price = price_of(call["model"].removeprefix("openrouter/"))
+    if price is None:  # The handler refuses such a model.
+        return 0.0
+    plain, _, write, out = price
+    names = ("max_output_tokens", "max_completion_tokens", "max_tokens")
+    limits = [n for k in names if (n := _count(call["request"].get(k)))]
+    most = max(limits, default=OUTPUT_TOKENS)
+    return (size * max(plain, write * HOUR_WRITE) + most * out) / 1e6
+
+
+def safe_error(status: int, data: bytes, key: str) -> bytes:
+    """An error of a provider, for the agent, the console and the report. A provider can
+    write the key into it. An answer that refuses a key can have a part of the key."""
+    text = data.decode(errors="replace")
+    plain = ESCAPE.sub(lambda m: m[2] or chr(int(m[1], 16)), text)
+    if status not in {401, 403} and key not in text and key not in plain:
+        return data
+    message = f"the provider gave the status {status}; its text can have the key"
+    return json.dumps({"error": {"message": message}}).encode()
+
+
 class Spend:
     """The cost of all calls. An open call counts with the price of the largest one, so
     the calls that run at the same time do not pass the limit by much."""
@@ -88,7 +141,7 @@ class Spend:
 
 def _events(raw: str) -> Iterator[dict[str, Any]]:
     """The events of a stream, or the one value of another answer."""
-    lines = [x[6:] for x in raw.splitlines() if x.startswith("data: {")]
+    lines = [x[5:] for x in LINE.split(raw) if x.startswith("data:")]
     for text in lines or [raw]:
         try:
             value = json.loads(text)
@@ -100,11 +153,14 @@ def _events(raw: str) -> Iterator[dict[str, Any]]:
 
 def read_answer(raw: str) -> tuple[dict[str, Any], str]:
     """The usage and the text of an answer, for the three APIs. The text has no
-    reasoning."""
+    reasoning. A stream of Anthropic starts with a part of the usage: without the rest,
+    there is no usage."""
     usage: dict[str, Any] = {}
+    kinds = set()
     deltas, whole = "", ""
     for event in _events(raw):
         body = event.get("response") or event.get("message") or event
+        kinds.add(event.get("type"))
         usage |= body.get("usage") or {}
         delta = event.get("delta")
         if event.get("type") == "response.output_text.delta":
@@ -120,6 +176,8 @@ def read_answer(raw: str) -> tuple[dict[str, Any], str]:
             parts = item.get("content")
             for part in parts if isinstance(parts, list) else ():
                 whole += part.get("text") or ""
+    if "message_start" in kinds and "message_delta" not in kinds:
+        usage = {}
     return usage, deltas or whole
 
 
@@ -160,24 +218,42 @@ class ModelHandler(Handler):
             "request": body,
             "text": "",
             "usage": {},
+            "usd": 0.0,
             "raw": bytearray(),
         }
         with hub.changed:
             hub.calls.append(call)
+        if price_of(call["model"].removeprefix("openrouter/")) is None:
+            # The agent names the model. Without a price, the limit would not work.
+            call["status"] = 400
+            message = f"no price for the model {call['model']}: add it to PRICES"
+            call["raw"] += message.encode()
+            self.fail(400, message)
+            return
         if not self.server.spend.start():
             # The agent takes it as a spent budget: it waits and tries no more.
             call["status"] = 402
             self.fail(402, "daily budget of the scenes: the cost limit is reached")
             return
+        taken = False
         try:
-            self.forward(call, name, path, raw)
+            taken = self.forward(call, name, path, raw)
+        except BaseException:
+            taken = True
+            raise
         finally:
-            usage, text = read_answer(call["raw"].decode(errors="replace"))
+            usage: dict[str, Any] = {}
+            text = ""
+            # An odd form counts as an answer with no usage.
+            with contextlib.suppress(Exception):
+                usage, text = read_answer(call["raw"].decode(errors="replace"))
             with hub.changed:
                 call |= {"usage": usage, "text": text}
-            self.server.spend.end(cost_of(call["model"], usage))
+                call["usd"] = charge_of(call, len(raw)) if taken else 0.0
+            self.server.spend.end(call["usd"])
 
-    def forward(self, call: dict[str, Any], name: str, path: str, raw: bytes) -> None:
+    def forward(self, call: dict[str, Any], name: str, path: str, raw: bytes) -> bool:
+        """Send the call on. ``False``: the provider takes no money for it."""
         host, base, variable = ANTHROPIC if name == "anthropic" else OPENAI
         if call["model"].startswith("openrouter/"):
             host, base, variable = OPENROUTER
@@ -189,7 +265,7 @@ class ModelHandler(Handler):
             message = f"{variable} is not set where you started the scenes"
             call["raw"] += message.encode()
             self.fail(401, message)
-            return
+            return False
         headers = {"content-type": "application/json", "accept-encoding": "identity"}
         for each in ("accept", "anthropic-version", "anthropic-beta"):
             if value := self.headers.get(each):
@@ -199,10 +275,18 @@ class ModelHandler(Handler):
         else:
             headers["authorization"] = f"Bearer {key}"
         connection = self.connect(host)
+        sent = False
         try:
+            connection.connect()
+            sent = True
             connection.request("POST", f"{base}{path}", raw, headers)
             answer = connection.getresponse()
             call["status"] = answer.status
+            if not 200 <= answer.status < 300:  # noqa: PLR2004 - a success
+                data = safe_error(answer.status, answer.read(), key)
+                call["raw"] += data
+                self.send(answer.status, data)
+                return False
             self.send_response(answer.status)
             kind = answer.headers.get("content-type", "application/json")
             self.send_header("content-type", kind)
@@ -213,7 +297,7 @@ class ModelHandler(Handler):
                 self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
                 self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
-        except OSError as err:
+        except (OSError, http.client.HTTPException) as err:
             self.close_connection = True
             if call["status"] is None:
                 call["status"] = 502
@@ -221,3 +305,4 @@ class ModelHandler(Handler):
                 self.fail(502, f"no connection to {host}: {err}")
         finally:
             connection.close()
+        return sent
