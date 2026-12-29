@@ -254,6 +254,22 @@ def test_a_version_that_does_not_start_gives_way_to_the_old_one(
     assert computer.versions() == {computer.first}
 
 
+def test_a_failed_start_with_no_old_version(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    computer.branch("bad", "no start")
+    assert "does not run" in str(order(monkeypatch, "install", "bad"))
+    assert not list((computer.home / "config/systemd/user").iterdir())
+    # The settings stay, so an update goes on from here.
+    assert order(monkeypatch, "update") is None
+    # The version that runs already: systemd goes on with it.
+    unit = computer.unit
+    monkeypatch.setattr(service, "ANSWER_SECONDS", 0)
+    monkeypatch.setattr(service.Service, "status", lambda *_: 0)
+    assert "tries it again" in str(order(monkeypatch, "update"))
+    assert computer.unit == unit
+
+
 def test_two_updates_do_not_run_at_the_same_time(
     computer: Computer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

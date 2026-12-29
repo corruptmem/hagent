@@ -445,7 +445,10 @@ def update(service: Service, ref: str) -> None:
     except ServiceError as err:
         journal = ("journalctl", "--user", f"--unit={service.name}", "--lines=60")
         subprocess.run([*journal, "--no-pager"], check=False)  # noqa: S603
-        if old is None or old == commit:
+        if old == commit:
+            msg = f"{err}. systemd tries it again each ten seconds"
+            raise ServiceError(msg) from None
+        if old is None:
             service.stop()
             msg = f"{err}. The service does not run"
             raise ServiceError(msg) from None
