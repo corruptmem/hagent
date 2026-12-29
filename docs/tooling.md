@@ -166,7 +166,7 @@ them.
 ### Current check (TASK-280)
 
 `mise run check` runs its parts in parallel. Pytest-xdist starts separate
-processes called workers. The app uses 10 workers. The HA 2026.10 and
+processes called workers. The app uses 14 workers. The HA 2026.10 and
 2026.11 integration suites run at the same time with 8 and 2 workers,
 respectively. The four front-end checks run as separate tasks. ESLint uses
 2 threads and checks every file. Vitest uses 3 workers by default. The CLI
