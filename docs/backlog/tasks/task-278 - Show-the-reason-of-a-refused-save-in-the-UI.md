@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-29 03:55'
-updated_date: '2026-12-29 05:14'
+updated_date: '2026-12-29 14:39'
 labels:
   - frontend
 dependencies: []
@@ -26,6 +26,12 @@ When the API refuses a change, the UI shows only the general message and code, f
 - [x] #3 Text of the API shows as plain text only; a long list of issues stays readable on a phone
 - [x] #4 Tests cover an error with no issue, one issue and several issues
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

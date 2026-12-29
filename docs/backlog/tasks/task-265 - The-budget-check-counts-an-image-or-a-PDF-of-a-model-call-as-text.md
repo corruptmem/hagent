@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-23 23:33'
-updated_date: '2026-12-29 14:02'
+updated_date: '2026-12-29 14:38'
 labels:
   - bug
 dependencies: []
@@ -31,6 +31,8 @@ The relay reserves the budget of a call by the size of its JSON: 4 characters ar
 2026-12-29: landed in e8dabb6b, not deployed. The full check passed on the merge e8dabb6b: 5921 app tests, 458 and 316 integration tests, web and hagent-cli. Not deployed. Images reserve by their size in pixels and the rules of each provider. Criterion 1 is met for images only. A PDF still reserves by its encoded size. Two review rounds broke each cheap page estimate: a forged or plain text PDF cost 32 to 455 times its reservation. The operator must decide if the task closes for images only.
 
 2026-12-29: the operator decided to close the task for images only. Criterion 1 named PDFs too; it now names images.
+
+2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

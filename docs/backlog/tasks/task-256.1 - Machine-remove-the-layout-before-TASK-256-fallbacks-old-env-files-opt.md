@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-19 02:15'
-updated_date: '2026-12-29 05:15'
+updated_date: '2026-12-29 14:38'
 labels: []
 dependencies:
   - TASK-256
@@ -39,4 +39,6 @@ TASK-256 moved each machine to one /hagent folder (ipc/, bin/, run/). To keep th
 2026-12-25 backlog review at 6339f742. To Do is correct: no work started. No live machine has the old layout, so the task can start. The host folder opt/ is still on the VM.
 
 2026-12-29: landed in e8dabb6b, not deployed. The full check passed on the merge e8dabb6b: 5921 app tests, 458 and 316 integration tests, web and hagent-cli. Not deployed. Criteria 1 to 3: TASK-261 removed this code; a search confirms that nothing remains. The app refuses only the old mounts (hagent-opt, hagent-meta, run/hagent) at a start, a reconnect and a revert. Any other edit by hand gives one warning. Criterion 6 is open: the documents are done, the host folder opt/ is still on the VM. Before the deployment: 43 saved versions on the VM (28 and 15) have the old layout and cannot be restored after it; both live machines have the present form. The real Incus tests do not boot on the build server, also not on main, so they need a run on another host.
+
+2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
 <!-- SECTION:NOTES:END -->

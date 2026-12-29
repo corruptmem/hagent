@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-22 02:12'
-updated_date: '2026-12-29 07:21'
+updated_date: '2026-12-29 14:38'
 labels:
   - machine
   - permissions
@@ -47,4 +47,6 @@ Context:
 2026-12-29: the app, the UI and hagent-cli landed in d5c979c9, not deployed. The full check passed there. Verified with app, web and CLI tests, and in review with races, null input and misleading text. Criterion 4: the agent uses hagent-cli; its instructions are in the branch feat/task-260-permission-requests of hagent-default-template (7242fa4, base room-chat), not merged and not released. hagent_runner no longer exists (TASK-261). Before the deployment: make a fresh backup of the database. The migration builds machine_requests again, and an older release cannot read it. Not checked: a real machine, radio store or proxy connection.
 
 2026-12-29: the template branch for this task is on main in components/default-template (TASK-281.1). A release of the image is still missing.
+
+2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
 <!-- SECTION:NOTES:END -->
