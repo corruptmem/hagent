@@ -21,7 +21,8 @@ These parts are not:
 
 ## Start
 
-You need mise, and Docker with a user that can use it.
+You need mise, and Docker 28 or newer with a user that can use it. The computer needs an
+x86-64 processor. Podman is not supported: a test with it did not start.
 
 ```sh
 mise run playground
@@ -37,7 +38,8 @@ address of the UI. You do not need to set up anything in HA.
 3. Approve the request. The agent then switches the light. You can see it in HA, on
    the second address that the command printed.
 
-Press Ctrl-C to stop. This deletes the containers and their data.
+Press Ctrl-C to stop. This deletes the containers and their data. The built images
+stay, so the next start takes less than a minute.
 
 The playground listens only on the computer that runs it. To open it from another
 computer, make a tunnel with SSH, and keep the same port numbers:

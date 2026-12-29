@@ -2,7 +2,7 @@
 ``mise run playground`` and the tasks that start with ``playground:``.
 
 It needs only the standard library, docker-compose (mise gives it) and a running
-Docker or Podman.
+Docker.
 """
 
 from __future__ import annotations
