@@ -132,12 +132,17 @@ git push origin default-template-v1.2.3
 ```
 
 Use the address of the tagged release. The latest release can be an app
-release. The app still uses the previous image repository by default.
+release. The app starts new machines from the tag in `DEFAULT_IMAGE_URL`.
 
 ```
 https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz
 https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz.sha256
 ```
+
+After you publish the image and its hash file, change the line with
+`/releases/download/default-template-v…/machine.tar.xz` in `DEFAULT_IMAGE_URL`.
+The next app release uses that tag as its built-in default.
+[`harness/kinds.py`](../hagentd/src/hagent_app/harness/kinds.py)
 
 The Debian packages come from the archive of one day (`SNAPSHOT` in
 `image/Dockerfile`), and `agentd/uv.lock` fixes the Python packages. To get newer

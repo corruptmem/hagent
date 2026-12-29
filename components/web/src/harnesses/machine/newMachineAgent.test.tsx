@@ -23,6 +23,7 @@ import { renderApp } from "../../test/render";
 
 const OTHER = "https://files.example.com/v2/machine.tar.xz";
 const DEFAULT = MACHINE_NEW.image;
+const DEFAULT_RELEASE = "default-template-v1.2.0";
 const HASH = "3f9c2a18".repeat(8);
 const NEW_HASH = "8d41e070".repeat(8);
 
@@ -62,7 +63,7 @@ function setUp(change: Partial<Host> = {}) {
       const body: ImageCheck = {
         address: url,
         url,
-        release: url === DEFAULT ? "v1.0.0" : null,
+        release: url === DEFAULT ? DEFAULT_RELEASE : null,
         sha256: host.hash,
         imported: host.imported,
       };
@@ -141,7 +142,9 @@ describe("the New machine agent page (TASK-210.30)", () => {
     // The page shows the address, the release and the hash before Create.
     expect(within(el).getByLabelText(TEXT.image)).toHaveValue(DEFAULT);
     expect(await within(el).findByText(HASH)).toBeInTheDocument();
-    expect(within(el).getByText(/Release v1\.0\.0/)).toBeInTheDocument();
+    expect(
+      within(el).getByText(TEXT.release(DEFAULT_RELEASE), { exact: false }),
+    ).toBeInTheDocument();
     await userEvent.click(
       within(el).getByRole("button", { name: TEXT.create }),
     );
@@ -212,7 +215,9 @@ describe("the New machine agent page (TASK-210.30)", () => {
       within(el).getByRole("button", { name: TEXT.useDefault }),
     );
     expect(field).toHaveValue(DEFAULT);
-    await within(el).findByText(/Release v1\.0\.0/);
+    await within(el).findByText(TEXT.release(DEFAULT_RELEASE), {
+      exact: false,
+    });
   });
 
   it("shows the new hash when the image changed after the check", async () => {

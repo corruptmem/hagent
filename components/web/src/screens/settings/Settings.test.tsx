@@ -2,7 +2,13 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { SettingsResponse } from "../../api/types";
-import { fakeApi, HARNESSES, makeSkill, type Call } from "../../test/fakeApi";
+import {
+  fakeApi,
+  HARNESSES,
+  MACHINE_NEW,
+  makeSkill,
+  type Call,
+} from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { settingsBody, SETTINGS_WITHOUT_UI } from "../../test/settings";
 
@@ -172,8 +178,7 @@ describe("settings", () => {
   });
 
   it("saves the default image", async () => {
-    const builtIn =
-      "https://github.com/example/image/releases/latest/download/machine.tar.xz";
+    const builtIn = MACHINE_NEW.image;
     const api = settingsApi((call) =>
       call.path === "/api/settings"
         ? ok(makeSettings({ defaults: { default_image: builtIn } }))

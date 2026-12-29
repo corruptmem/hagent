@@ -24,7 +24,7 @@ import {
 } from "./help";
 import settingNames from "./test/fixtures/settings-names.json";
 import { SCOPES, SETTINGS_WITHOUT_UI, settingsBody } from "./test/settings";
-import { DEFAULTS, fakeApi } from "./test/fakeApi";
+import { DEFAULTS, MACHINE_NEW, fakeApi } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 
 const HELP_FILE = "src/help.ts";
@@ -123,8 +123,7 @@ function settings(): SettingsResponse {
         install_mib: 2048,
       },
       egress_refused_networks: [],
-      default_image:
-        "https://github.com/example/image/releases/latest/download/machine.tar.xz",
+      default_image: MACHINE_NEW.image,
       database_warning_mb: 4096,
       allowed_models: ["*"],
       library_skills_default: ["agent-notes", "systematic-debugging"],

@@ -45,3 +45,10 @@ independently of the app release.
   across the channel needs two branches and two sets of checks.
 - Ship the agent with each app release. This gives one version to track,
   but couples releases again and risks local changes on an update.
+
+## Implementation
+
+On 29 December, TASK-281.4 switched the built-in address to the image of the
+`default-template-v1.2.0` tag in this repository. To select the next default,
+change that tag in `DEFAULT_IMAGE_URL` for an app release.
+[Image address](https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.0/machine.tar.xz)

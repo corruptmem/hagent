@@ -6726,9 +6726,12 @@ machine agents from published images" gives the reasons.
 ### 19.1 The address
 
 - The setting `machine.default_image` holds the address of the image of each new
-  agent. The built-in value is the newest release of `hagent-default-template`.
+  agent. The app uses a tagged image release of this repository by default.
   Only a person can change the setting, because the code of the image runs as
   root in the new machine. An agent gets no route and no tool for it.
+- To select a newer built-in default, change the tag in `DEFAULT_IMAGE_URL` for
+  an app release.
+  [Image address](https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.0/machine.tar.xz)
 - A person can give another address on the New machine agent page.
 - The address must use `https`. The app reads the hash from the address with
   `.sha256` at its end. It follows redirects to `https` addresses only.
@@ -6739,16 +6742,17 @@ machine agents from published images" gives the reasons.
   The default is the empty list. The option is in no setting of the UI, because
   the code of the image runs as root in the new machine. A redirect must go to a
   listed origin, or it follows the normal rule.
-- When a redirect shows the name of a release (`/releases/download/<name>/`), the
-  app keeps the address of that release. So a newer release cannot replace the
-  file during the create. Another server gives no release name.
+- The app keeps the tagged file address when the hash request or a redirect on
+  the same host has a release name (`/releases/download/<name>/`). A redirect to
+  the server that stores the file can have a temporary address. The app uses
+  the tagged address to download the image later.
 
 ### 19.2 The pinned hash
 
 The page shows the address, the release and the hash before Create. The create
 request names the address and the hash. When the address has another hash by
-then, the create fails with `image_changed`, and the page shows the new release
-and its hash. The agent record keeps the address, the file address, the release
+then, the create fails with `image_changed`, and the page checks the address
+again. The agent record keeps the address, the file address, the release
 and the hash (table `machine_agent_images`).
 
 The hash comes from the same server as the file. So it protects against a

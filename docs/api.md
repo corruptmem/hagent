@@ -2023,7 +2023,7 @@ API has these routes: an agent cannot call them. Each route gives 503
     "max": {"daily_usd": 5.0, "memory_mib": 1024, "cpus": 1.0, "disk_gib": 10}
   },
   "skills": [{"name": "<skill>", "description": "<text>", "source": "<source>"}],
-  "image": "https://<host>/<path>/releases/latest/download/machine.tar.xz"
+  "image": "https://<host>/<path>/releases/download/<tag>/machine.tar.xz"
 }
 ```
 
@@ -2052,7 +2052,7 @@ does not download the image.
 }
 ```
 
-`release` is null when the redirects of the server show no release name.
+`release` is null when the address and same-host redirects show no release name.
 `imported` is true when the app imported this image before: a create then
 downloads only the hash file.
 
