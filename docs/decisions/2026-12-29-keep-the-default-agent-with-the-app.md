@@ -1,0 +1,39 @@
+# Keep the default agent with the app
+
+## Context and Problem Statement
+
+[The decision of 23 December](2026-12-23-keep-agent-programs-out-of-this-repository.md)
+moved the default agent out of this repository. The app and agent had one
+release. Updates could overwrite local changes. App tests also depended on
+the agent source.
+
+Since [the decision of 25 December](2026-12-25-start-machine-agents-from-published-images.md),
+a new machine starts from a published image. An image contains the operating
+system, the agent and its packages. A release of the app leaves each machine
+alone. Separate repositories now make a change to the channel and its client
+harder to review and test together.
+
+## Decision
+
+Keep the default agent, its image build and its playground in
+`components/default-template`. This replaces only the rule of 23 December
+that kept the default agent outside this repository.
+
+- Publish images separately with tags that start with `default-template-v`.
+  A machine owns its copy. Only the agent or its operator updates that copy.
+- Keep the channel API as the only contract with an agent. App tests use a
+  stand-in. A test checks that neither component imports the other.
+- Keep the Python projects and their dependency locks separate. Run both
+  sets of checks from the root.
+
+The repository now holds more history. Checks need a second Python version.
+Image builds use CI time, and a change to the channel still needs to work
+with agents from older images. The operator must select an image release
+independently of the app release.
+
+## Alternatives Considered
+
+- Keep two repositories. This makes accidental imports harder, but a change
+  across the channel needs two branches and two sets of checks.
+- Ship the agent with each app release. This gives one version to track,
+  but couples releases again and risks local changes on an update.

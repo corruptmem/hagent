@@ -82,3 +82,5 @@ The operator decided this on 2026-12-23 (TASK-261).
   image that holds the agent and its packages.
 - Backlog: TASK-261 and its subtasks.
 - Revisit if installs with no access to a git host or to PyPI become a goal.
+- [Keep the default agent with the app](2026-12-29-keep-the-default-agent-with-the-app.md)
+  replaces the rule about the location of the default agent.

@@ -9,7 +9,7 @@ rm -f "$out"/machine.tar*
 
 commit=$(git rev-parse HEAD)
 [ -z "$(git status --porcelain)" ] || commit="$commit-dirty"
-version=$(git describe --tags --always --dirty)
+version=$(git describe --tags --match 'default-template-v*' --always --dirty)
 
 docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
     --file image/Dockerfile \

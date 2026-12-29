@@ -108,7 +108,7 @@ def check(path: Path) -> list[str]:  # noqa: PLR0912 - one step for each rule
                 if name.startswith("srv/agent/") and "/.venv" not in name:
                     tar.extract(item, folder, filter="data")
         agent = Path(folder) / "srv/agent"
-        problems += repository(agent)
+        problems += repository(agent, texts.get("etc/hagent-image", ""))
 
     files = {
         name.removeprefix("srv/agent/")
@@ -173,7 +173,7 @@ def check(path: Path) -> list[str]:  # noqa: PLR0912 - one step for each rule
     return problems
 
 
-def repository(agent: Path) -> list[str]:
+def repository(agent: Path, metadata: str) -> list[str]:
     """The repository of the machine: one commit, with nothing left over."""
 
     def git(*args: str) -> str:
@@ -188,6 +188,19 @@ def repository(agent: Path) -> list[str]:
         problems.append(f"the repository of the machine is not clean: {changed}")
     if set(git("ls-files").splitlines()) != AGENT:
         problems.append("the commit of the machine does not hold the named files")
+    source = "hagent/components/default-template"
+    fields = dict(line.split("=", 1) for line in metadata.splitlines() if "=" in line)
+    commit = fields.get("COMMIT", "")
+    version = fields.get("RELEASE", "")
+    if fields.get("SOURCE") != source or not re.fullmatch(
+        "[0-9a-f]{40}(-dirty)?", commit
+    ):
+        problems.append("wrong source or commit in /etc/hagent-image")
+    if not re.fullmatch(r"(default-template-v.+|[0-9a-f]{7,40}(-dirty)?)", version):
+        problems.append("wrong release in /etc/hagent-image")
+    expected = f"Start from {source} {version}\n\nSource-Commit: {commit}"
+    if git("log", "-1", "--format=%B") != expected:
+        problems.append("the first commit does not match /etc/hagent-image")
     print(git("log", "-1", "--format=%an, %aI%n%B"))
     return problems
 

@@ -73,9 +73,9 @@ RUN uv sync --frozen --no-dev; \
     git config user.name "hagent agent"; \
     git config user.email "agent@hagent.invalid"; \
     git add --all; \
-    git commit --quiet -m "Start from hagent-default-template $VERSION" \
+    git commit --quiet -m "Start from hagent/components/default-template $VERSION" \
         -m "Source-Commit: $COMMIT"; \
     # IMAGE_VERSION is the version of the contract with hagent. \
-    printf 'IMAGE_VERSION=12\nSOURCE=hagent-default-template\nRELEASE=%s\nCOMMIT=%s\n' \
+    printf 'IMAGE_VERSION=12\nSOURCE=hagent/components/default-template\nRELEASE=%s\nCOMMIT=%s\n' \
         "$VERSION" "$COMMIT" > /etc/hagent-image; \
     rm -rf /tmp/* /root/.cache /root/.local /root/.config .venv/.lock

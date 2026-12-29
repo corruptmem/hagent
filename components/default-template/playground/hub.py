@@ -301,7 +301,8 @@ class Hub:
                 "inbox_full",
                 409,
             )
-        event |= {"count": 1, "first_at": now(), "last_at": now()}
+        created = now()
+        event |= {"count": 1, "first_at": created, "last_at": created}
         ident = self.put("event", event, name, inbox)
         if key is not None:
             self.keys[inbox, key] = ident

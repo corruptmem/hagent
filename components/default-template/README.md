@@ -11,13 +11,15 @@ hagent downloads the file and starts a machine from it.
 | `image/` | The build and the tests of the machine image. |
 | `playground/` | A page to try the agent on your computer. It never gets into the image. |
 
-[mise](https://mise.jdx.dev) has the commands. The builds need Docker.
+[mise](https://mise.jdx.dev) has the commands. Run them from the repository root.
+The image needs Docker with Buildx. The playground and scenes need the
+Docker Compose plugin (`docker compose`).
 
 | Command | Result |
 |---|---|
 | `mise run play` | Starts the playground at <http://127.0.0.1:8321>. |
 | `mise run scenes` | Plays scenes in a room with real agents, and writes a report. |
-| `mise run check` | Runs the lint, the types and the tests of the agent. |
+| `mise run check-agent` | Runs the lint, the types and the tests of the agent. |
 | `mise run image` | Builds `image/out/machine.tar.xz` and its SHA-256. |
 | `mise run image-test` | Tests the content of the built file. |
 
@@ -117,20 +119,23 @@ The scene `duo-latch` runs until the room is quiet, so it needs some minutes.
 
 ## Publish a release
 
-Each push builds and tests the image on GitHub. The boot test starts the file as
-a real machine in Incus, with a fake hagent and no network. To publish the tested
-file, push a version tag:
+A push that changes this folder or the machine workflow starts the checks
+on GitHub. A tag that starts with `default-template-v` also starts them.
+The boot test starts a machine in Incus with a fake hagent and no network.
+Only a tag publishes the tested image. For example, these commands publish
+version 1.2.3.
 
 ```sh
-git tag v1.2.3
-git push origin v1.2.3
+git tag default-template-v1.2.3
+git push origin default-template-v1.2.3
 ```
 
-The newest release is always at these addresses:
+Use the address of the tagged release. The latest release can be an app
+release. The app still uses the previous image repository by default.
 
 ```
-https://github.com/corruptmem/hagent-default-template/releases/latest/download/machine.tar.xz
-https://github.com/corruptmem/hagent-default-template/releases/latest/download/machine.tar.xz.sha256
+https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz
+https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz.sha256
 ```
 
 The Debian packages come from the archive of one day (`SNAPSHOT` in

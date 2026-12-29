@@ -212,9 +212,16 @@ def settings(tmp_path: Path) -> Settings:
 async def _running(
     settings: Settings, fake: FakeChannel, model: FakeModel
 ) -> AsyncIterator[None]:
+    class TestWorker(Worker):
+        def _drop(self, item_id: str) -> None:
+            # If the fake requeues inside renew(), the reader can take the
+            # item while the worker still holds it and discard that retry.
+            super()._drop(item_id)
+            fake.dropped(item_id)
+
     channel = fake.channel()
     task = asyncio.create_task(
-        Worker(settings, channel, Turns(settings, channel, model.make)).run()
+        TestWorker(settings, channel, Turns(settings, channel, model.make)).run()
     )
     try:
         yield

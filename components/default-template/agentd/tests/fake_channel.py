@@ -38,7 +38,7 @@ class FakeChannel:
     of a page of ``GET /messages`` and of a room. ``rooms`` has the messages of each
     room; an app with no rooms has none. ``members`` are the members of each room,
     and ``hears`` is what the agent program said. A lease of ``ends`` seconds ends
-    at once: the item comes back, or it is failed after 5 attempts."""
+    when the worker drops the item. It comes back or fails after 5 attempts."""
 
     facts: dict[str, Any] = field(
         default_factory=lambda: {
@@ -64,6 +64,15 @@ class FakeChannel:
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
+        self._expiring: set[str] = set()
+
+    def dropped(self, ident: str) -> None:
+        """A retry lease must outlast the request that sets it."""
+        with self._lock:
+            if ident in self._expiring:
+                self._expiring.remove(ident)
+                item = self.items[ident]
+                item["state"] = "queued" if item["attempt"] < 5 else "failed"
 
     def put(self, kind: str, data: Mapping[str, Any], **fields: Any) -> str:
         with self._lock:
@@ -254,7 +263,7 @@ class FakeChannel:
             case "POST", ["inbox", ident, "lease"]:
                 item = self.items[ident]
                 if body["seconds"] == self.ends:
-                    item["state"] = "queued" if item["attempt"] < 5 else "failed"
+                    self._expiring.add(ident)
                 return _json(item)
             case "POST", ["inbox", ident, "result"]:
                 self.results[ident] = body["result"]

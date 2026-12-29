@@ -4,6 +4,14 @@ This note records why hagent uses two type checkers, and where each one
 runs (TASK-212). It also records the time of the app tests and how to find
 a slow test (TASK-236).
 
+## Default agent
+
+`mise run check-agent` runs as part of `mise run check`. It uses the Python
+3.13 project and lock file in `components/default-template/agentd`. It runs
+Ruff, strict mypy and the agent and playground tests with four workers.
+The image build and its content test are separate tasks. See the
+[default template](../components/default-template/README.md).
+
 ## The two checkers
 
 - **mypy** is the reference type checker. It runs in strict mode with the
