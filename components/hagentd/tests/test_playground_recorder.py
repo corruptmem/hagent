@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
+import httpx2
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -28,6 +29,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from hagent_app.providers.decisions import (
+    DecisionModel,
+    DecisionRequest,
+    YesNoAnswer,
+    YesNoQuestion,
+)
 from playground_programs import FOLDER, load
 from test_playground_conversation import (
     Anthropic,
@@ -622,6 +629,59 @@ async def test_a_real_call_goes_encrypted_through_the_way_out(
                     assert answer.status == 502
     assert seen == ["api.openai.com"] * 2
     await runner.cleanup()
+
+
+async def test_the_app_gets_prices_and_decisions_through_the_recorder(
+    providers_env: Any,
+) -> None:
+    """TASK-281.6: the real provider code of the app, with no other way out."""
+    price = {"prompt": "0.00000007", "completion": "0.00000035"}
+    chat = {"id": "meta/muse-ember-1.1", "pricing": price, "context_length": 1000}
+    question = YesNoQuestion("warm", "Is it warm?")
+    decided = {
+        "answers": [{"type": "predicate", "name": "warm", "probability": 0.9}],
+        "usage": {"input_tokens": 1000, "output_tokens": 0},
+    }
+    async with running() as world, httpx2.AsyncClient() as client:
+        env = await providers_env(
+            http_client=client,
+            base_urls={
+                "openai": f"{world.models}/openai/v1",
+                "openrouter": f"{world.models}/openrouter/api/v1",
+            },
+            refresh_openrouter_prices=True,
+        )
+        app = env.component
+        assert not app.model_known("openrouter", chat["id"])
+        world.handler = answer_of(json.dumps({"data": [chat]}))
+        assert await app.refresh_catalogue()
+        assert app.price_known("openrouter", chat["id"])
+        (method, path, headers, _) = world.got.pop()
+        assert (method, path) == ("GET", "/api/v1/models")
+        # The list is public. The page shows only model calls.
+        assert "Authorization" not in headers
+        assert (await world.state())["agents"] == []
+
+        world.handler = answer_of(json.dumps(decided))
+        request = DecisionRequest(
+            DecisionModel("openai", "gpt-6-luna"), {"degrees": 30}, [question]
+        )
+        result = await app.decisions.decide(request, agent_id="a1")
+        assert result.answers["warm"] == YesNoAnswer("warm", 0.9)
+        (method, path, headers, body) = world.got.pop()
+        assert (method, path) == ("POST", "/v1/decisions")
+        key = headers["Authorization"].removeprefix("Bearer ")
+        assert key
+        (row,) = await env.calls()
+        assert row["cost_pusd"] == 1000 * 100_000
+        (call,) = calls_of((await world.state())["chat"])
+        assert call["model"] == "gpt-6-luna"
+        whole = (await world.get("/api/calls/unknown/0"))[1]
+        assert json.loads(whole) == {
+            "request": body.decode(),
+            "response": json.dumps(decided),
+        }
+        assert key not in whole + json.dumps(await world.state())
 
 
 # ------------------------------------------------------------------- the limit

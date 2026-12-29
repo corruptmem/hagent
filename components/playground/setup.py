@@ -5,7 +5,8 @@
 1. Make the user of HA and a long-lived token for the app.
 2. Add the integration hagent in HA, as a person does it on the page "Add
    integration".
-3. Name the image of the playground as the image of a new agent.
+3. Name the image of the playground as the image of a new agent, and the models that
+   an agent may use.
 
 A second run finds the work done and changes nothing.
 """
@@ -31,6 +32,7 @@ IMAGE = "http://incus.playground.invalid:8080/machine.tar.xz"
 TOKEN = Path("/playground/secrets/ha_token")
 CLIENT = f"{HA}/"
 WAIT_SECONDS = 240
+UI = {"X-Hagent-UI": "1"}
 
 type Json = dict[str, Any]
 
@@ -122,6 +124,19 @@ async def add_integration(http: aiohttp.ClientSession, token: str) -> None:
         raise RuntimeError(msg)
 
 
+async def settings(http: aiohttp.ClientSession, models: list[str]) -> Json:
+    """The settings of the app. With ``models``, an agent may use only these, and a new
+    agent gets the first one."""
+    if not models:
+        return {"machine.default_image": IMAGE}
+    if any(model.startswith("openrouter/") for model in models):
+        # The app came with an older list of prices. It refuses a model with no price,
+        # and its own first look at the list of OpenRouter is after a minute.
+        url = f"{APP}/api/models/catalogue/refresh"
+        await call(http, "POST", url, headers=UI)
+    return {"machine.default_image": IMAGE, "machine.allowed_models": models}
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
     try:
@@ -144,8 +159,8 @@ async def main() -> None:
             http,
             "PATCH",
             f"{APP}/api/settings",
-            headers={"X-Hagent-UI": "1"},
-            json={"machine.default_image": IMAGE},
+            headers=UI,
+            json=await settings(http, os.environ["PLAYGROUND_MODELS"].split()),
         )
         await wait_for(http, f"{APP}/api/machine/new", "the machines")
         await wait_for(http, IMAGE + ".sha256", "the first machine")

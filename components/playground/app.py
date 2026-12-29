@@ -40,10 +40,11 @@ def options(
     last_port: int,
     origin: str | None = None,
 ) -> dict[str, object]:
-    # The app cannot reach the internet, so it asks for no new prices.
     providers: dict[str, object] = {
+        # This list comes from GitHub, and no container reaches it.
         "genai_prices_auto_update": False,
-        "refresh_openrouter_prices": False,
+        # This one comes through the recorder. The app refuses a model with no price.
+        "refresh_openrouter_prices": not scripted,
         "base_urls": BASE_URLS,
     }
     if scripted:

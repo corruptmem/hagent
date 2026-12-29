@@ -25,16 +25,29 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Iterator, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from play import AGENT_DIR, HOST, HOST_NAME, KEYS, PAGE_PORTS, SUDO
+from play import (
+    AGENT_DIR,
+    HOST,
+    HOST_NAME,
+    KEY_FILE,
+    KEYS,
+    MODELS,
+    PAGE_PORTS,
+    SUDO,
+    PlaygroundError,
+    read_models,
+)
 
 # This program reads the branches of this repository and of its remote ``origin``.
 ROOT = Path(__file__).resolve().parents[2]
 NAME = "HAGENT_PLAYGROUND_SERVICE"
 DEFAULT_NAME = "hagent-playground-service"
 FIRST_PORT = 8500
+# The first one is the model of a new agent. The second one also takes decision calls.
+DEFAULT_MODELS = ("openrouter/meta/muse-ember-1.1", "openai/gpt-6-luna")
 PLAY = "components/playground/play.py"
 IMAGES = ("app", "web", "machine")
 ANSWER_SECONDS = 60
@@ -138,6 +151,8 @@ class Service:
     sudo: bool
     # This service made the rules of Tailscale for its ports.
     published: bool = False
+    # The only models that an agent may use, when the file with the keys is there.
+    models: list[str] = field(default_factory=lambda: [*DEFAULT_MODELS])
 
     def save(self) -> None:
         file = settings_file(self.name)
@@ -157,6 +172,11 @@ class Service:
         return folder("XDG_DATA_HOME", ".local/share") / self.name
 
     @property
+    def keys(self) -> Path:
+        """The private file with the keys of the person. This program never opens it."""
+        return settings_file(self.name).with_suffix(".env")
+
+    @property
     def unit(self) -> Path:
         return (
             folder("XDG_CONFIG_HOME", ".config") / f"systemd/user/{self.name}.service"
@@ -172,6 +192,8 @@ class Service:
             "PATH": f"{self.data / 'bin'}:/usr/local/bin:/usr/bin:/bin",
             HOST: self.host,
             SUDO: "1" if self.sudo else "0",
+            KEY_FILE: str(self.keys),
+            MODELS: " ".join(self.models),
             "HAGENT_PLAYGROUND_PROJECT": self.name,
             "HAGENT_PLAYGROUND_TAG": commit[:12],
             "HAGENT_PLAYGROUND_PORT": str(first),
@@ -186,7 +208,7 @@ class Service:
         return [str(python), str(self.version(commit) / PLAY), *args]
 
     def environment(self, commit: str) -> dict[str, str]:
-        """For ``play.py`` from this program: no key and no setting of the person."""
+        """For ``play.py`` from this program: nothing of hagent in the environment."""
         ours = ("HAGENT_", "PLAYGROUND_", "COMPOSE_")
         rest = {k: v for k, v in os.environ.items() if not k.startswith(ours)}
         return rest | self.variables(commit)
@@ -210,14 +232,22 @@ class Service:
                 return found[1]
         return None
 
-    def state(self) -> str:
-        """What systemd says, for example ``active`` or ``failed``."""
+    def ask(self, *question: str) -> str:
+        """The answer of systemd about the unit."""
         env = os.environ | {"XDG_RUNTIME_DIR": str(runtime())}
-        command = ["systemctl", "--user", "is-active", self.unit.name]
+        command = ["systemctl", "--user", *question, self.unit.name]
         done = subprocess.run(  # noqa: S603
             command, env=env, check=False, capture_output=True, text=True
         )
         return done.stdout.strip() or "unknown"
+
+    def state(self) -> str:
+        """For example ``active`` or ``failed``."""
+        return self.ask("is-active")
+
+    def model(self) -> str:
+        """What ``play.py`` said about the model of this start."""
+        return self.ask("show", "--property=StatusText", "--value")
 
     def about(self, commit: str) -> str:
         with contextlib.suppress(FileNotFoundError):
@@ -436,6 +466,8 @@ def install(first_port: int, ref: str) -> None:
         msg = "Tailscale gives no name for this computer"
         raise ServiceError(msg)
     service = Service(name, host, first_port, sudo=os.environ.get(SUDO) == "1")
+    if models := read_models(os.environ.get(MODELS, ""), {}):
+        service = replace(service, models=[*models])
     if taken := service.rules():
         msg = f"Tailscale already has rules for the ports {[*taken]}"
         raise ServiceError(msg)
@@ -486,7 +518,8 @@ def update(service: Service, ref: str) -> None:
         raise ServiceError(msg) from None
     service.publish()
     service.prune(keep=commit)
-    print(f"\nThis version runs: {service.about(commit)}\n\n{service.addresses()}")
+    print(f"\nThis version runs: {service.about(commit)}")
+    print(f"Model: {service.model()}\n\n{service.addresses()}")
 
 
 def still(service: Service, old: str | None) -> str:
@@ -521,6 +554,8 @@ def remove(service: Service) -> None:
         shutil.rmtree(service.data)
     settings_file(service.name).unlink()
     print("The service is gone. The build cache of Docker stays.")
+    if service.keys.exists():
+        print(f"Your keys stay in {service.keys}")
 
 
 def show(service: Service) -> bool:
@@ -530,7 +565,10 @@ def show(service: Service) -> bool:
         print("The service is installed, but no version runs. Update it.")
         return False
     state = service.state()
-    print(f"{state}: {service.about(commit)}\n\n{service.addresses()}")
+    print(f"{state}: {service.about(commit)}")
+    if state == "active":
+        print(f"Model: {service.model()}")
+    print(f"\n{service.addresses()}")
     return state == "active"
 
 
@@ -572,7 +610,7 @@ def main() -> None:
                     update(load(), args.ref)
                 else:
                     remove(load())
-    except ServiceError as err:
+    except (ServiceError, PlaygroundError) as err:
         sys.exit(f"playground:service: {err}")
     except KeyboardInterrupt:
         sys.exit(130)

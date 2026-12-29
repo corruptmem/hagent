@@ -16,6 +16,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -33,6 +34,12 @@ KEYS = (
     "HAGENT_ANTHROPIC_API_KEY",
     "HAGENT_OPENROUTER_API_KEY",
 )
+# The service names a private file with the keys. Then no key of the environment counts.
+KEY_FILE = "HAGENT_PLAYGROUND_KEY_FILE"
+MODELS = "HAGENT_PLAYGROUND_MODELS"
+# One model of the setting ``machine.allowed_models``, with no pattern.
+MODEL = re.compile(r"(openai|anthropic|openrouter)/[A-Za-z0-9][A-Za-z0-9._:/-]*")
+KEY_LINE = re.compile(r"(\w+)=([\"']?)([^\s\"']+)\2")
 SUDO = "HAGENT_PLAYGROUND_SUDO"
 HOST = "HAGENT_PLAYGROUND_HOST"
 HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
@@ -62,6 +69,11 @@ class Playground:
     # The tag of the images. The service has one for each commit.
     tag: str = "latest"
     scripted: bool = False
+    # The keys of the model providers, by the names in ``KEYS``.
+    keys: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # The only models that an agent may use. The first one is the model of a new agent.
+    # Empty: each model.
+    models: tuple[str, ...] = ()
     agent_dir: Path = DEFAULT_AGENT_DIR
     # Home Assistant shows this value, so the other programs know that it is the one of
     # this start (net.py).
@@ -99,10 +111,19 @@ class Playground:
             "PLAYGROUND_PAGE_PORT_FIRST": str(self.page_port),
             "PLAYGROUND_PAGE_PORT_LAST": str(self.page_port + PAGE_PORTS - 1),
             "PLAYGROUND_SCRIPTED": "1" if self.scripted else "0",
+            "PLAYGROUND_MODELS": "" if self.scripted else " ".join(self.models),
             "PLAYGROUND_PROOF": self.proof,
             "COMPOSE_PROFILES": "scripted" if self.scripted else "real",
-            **{k: "" if self.scripted else os.environ.get(k, "") for k in KEYS},
+            **{k: "" if self.scripted else self.keys.get(k, "") for k in KEYS},
         }
+
+    @property
+    def model(self) -> str:
+        """The model of this start, for a person."""
+        if self.scripted:
+            return "the scripted model (no key, no cost)"
+        names = ", ".join(self.models) or "each model of the keys"
+        return f"real models, which cost money: {names}"
 
     def command(self, *args: str) -> list[str]:
         program = shutil.which("docker-compose")
@@ -182,8 +203,16 @@ class Playground:
         raise PlaygroundError(msg)
 
     def down(self) -> None:
-        """Delete the containers and all their data."""
-        self.compose("down", "--volumes", "--remove-orphans", "--timeout=1", quiet=True)
+        """Delete the containers and all their data, also the ones of a start with
+        another kind of model."""
+        self.compose(
+            "--profile=*",
+            "down",
+            "--volumes",
+            "--remove-orphans",
+            "--timeout=1",
+            quiet=True,
+        )
 
 
 def run(
@@ -208,10 +237,61 @@ def run(
         raise PlaygroundError(msg)
 
 
-def configured() -> Playground:
-    """The playground that the environment names."""
+def read_keys(file: Path) -> dict[str, str]:
+    """The keys in a private file, one ``NAME=value`` in a line. No file: no keys. No
+    error shows a text of the file."""
+    try:
+        with file.open() as opened:
+            facts = os.fstat(opened.fileno())
+            if facts.st_uid != os.getuid() or stat.S_IMODE(facts.st_mode) & 0o077:
+                msg = f"others can read the keys in {file}: chmod 600 {file}"
+                raise PlaygroundError(msg)
+            lines = opened.read().splitlines()
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as err:
+        msg = f"cannot read {file}: {type(err).__name__}"
+        raise PlaygroundError(msg) from None
+    keys = {}
+    for number, line in enumerate(lines, 1):
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        found = KEY_LINE.fullmatch(text)
+        if found is None or found[1] not in KEYS:
+            msg = f"line {number} of {file} must be NAME=value with a name of {KEYS}"
+            raise PlaygroundError(msg)
+        keys[found[1]] = found[3]
+    if not keys:
+        msg = f"{file} has no key: delete it for the scripted model"
+        raise PlaygroundError(msg)
+    return keys
+
+
+def read_models(text: str, keys: Mapping[str, str]) -> tuple[str, ...]:
+    """The models in ``text``. With keys, each model needs the one of its provider."""
+    models = tuple(text.replace(",", " ").split())
+    for model in models:
+        found = MODEL.fullmatch(model)
+        if found is None:
+            msg = f"{MODELS} needs <provider>/<model> for each model: {model!r}"
+            raise PlaygroundError(msg)
+        name = f"HAGENT_{found[1].upper()}_API_KEY"
+        if keys and name not in keys:
+            msg = f"the model {model} needs the key {name}"
+            raise PlaygroundError(msg)
+    return models
+
+
+def configured(*, start: bool = True) -> Playground:
+    """The playground that the environment names. Only a ``start`` reads the file with
+    the keys: a stop must work also with a bad file."""
     agent = os.environ.get(AGENT_DIR)
-    scripted = not any(os.environ.get(k) for k in KEYS)
+    if file := os.environ.get(KEY_FILE):
+        keys = read_keys(Path(file)) if start else {}
+    else:
+        keys = {k: v for k in KEYS if (v := os.environ.get(k))}
+    models = read_models(os.environ.get(MODELS, ""), keys) if start else ()
     host = os.environ.get(HOST, "").lower()
     if host and not HOST_NAME.fullmatch(host):
         msg = f"{HOST} is not the name of a computer: {host!r}"
@@ -226,17 +306,20 @@ def configured() -> Playground:
         page_port=int(os.environ.get("HAGENT_PLAYGROUND_PAGE_PORT", "8410")),
         host=host,
         tag=os.environ.get("HAGENT_PLAYGROUND_TAG", "latest"),
-        scripted=scripted,
+        scripted=not keys,
+        keys=keys,
+        models=models,
         agent_dir=path.resolve(),
     )
 
 
-def tell_systemd() -> None:
-    """The service is ready (``Type=notify``). Without systemd this does nothing."""
+def tell_systemd(status: str) -> None:
+    """The service is ready (``Type=notify``), and ``service.py status`` shows the
+    ``status``. Without systemd this does nothing."""
     if place := os.environ.get("NOTIFY_SOCKET"):
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as line:
             line.connect(re.sub("^@", "\0", place))
-            line.sendall(b"READY=1")
+            line.sendall(f"READY=1\nSTATUS={status}".encode())
 
 
 def play(playground: Playground, *, service: bool = False) -> None:
@@ -256,21 +339,16 @@ def play(playground: Playground, *, service: bool = False) -> None:
         print("Starting.", flush=True)
         since = time.time()
         playground.up()
-        model = (
-            "the scripted model (no key, no cost)"
-            if playground.scripted
-            else "real models: they cost money, and the budgets of hagent apply"
-        )
         print(
             f"\nThe playground is ready after {time.monotonic() - started:.0f} s:"
             f" {playground.address(playground.port)}\n\n"
             f"  Home Assistant: {playground.address(playground.ha_port)}\n"
             f"  Model calls:    {playground.address(playground.calls_port)}\n"
-            f"  Model:          {model}",
+            f"  Model:          {playground.model}",
             flush=True,
         )
         if service:
-            tell_systemd()
+            tell_systemd(playground.model)
             playground.wait_for_fault(since)
         print("  Stop it with Ctrl-C. This deletes all its data.\n", flush=True)
         signal.pause()
@@ -298,14 +376,13 @@ def main() -> None:
     logs.add_argument("service", nargs="*")
     args = parser.parse_args()
     try:
-        playground = configured()
-        if args.order in {"build", "serve"}:
+        playground = configured(start=args.order in {"build", "serve", "start"})
+        if args.order == "build":
             playground = replace(playground, scripted=True)
-            if args.order == "serve":
-                play(playground, service=True)
-            else:
-                playground.check()
-                playground.build()
+            playground.check()
+            playground.build()
+        elif args.order == "serve":
+            play(playground, service=True)
         elif args.order == "start":
             if args.scripted:
                 playground = replace(playground, scripted=True)
