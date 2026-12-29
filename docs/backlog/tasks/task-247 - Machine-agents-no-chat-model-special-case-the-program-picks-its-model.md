@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:33'
-updated_date: '2026-12-29 17:23'
+updated_date: '2026-12-29 19:29'
 labels:
   - machine
   - frontend
@@ -23,10 +23,16 @@ A machine agent's definition has models.chat and reasoning_effort, GET /self has
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The machine definition has no chat-model field: the allowed models list (with an optional effort cap per model) is the only model setting; a migration or load rule keeps existing machine agents working (their chat model stays in the allowed list)
+- [x] #1 The machine definition has no chat-model field: the allowed models list (with an optional effort cap per model) is the only model setting; a migration or load rule keeps existing machine agents working (their chat model stays in the allowed list)
 - [ ] #2 GET /self drops chat_model and gives, for each allowed model, whether the agent can call it now and the cause if not
-- [ ] #3 The default agent reads its model and effort from /etc/default/hagent-agent (HAGENT_AGENT_MODEL, HAGENT_AGENT_EFFORT); with no model set it uses the first allowed model; a model or effort that the app refuses gives a clear message in the chat
-- [ ] #4 The composer model button and the machine-screen model control are gone; the machine UI shows the allowed models and their state
-- [ ] #5 The channel refuses an effort above the cap of the model, and a test proves it
-- [ ] #6 design-machine, docs/api.md and the default agent instructions describe the change; code and other harnesses keep models.chat
+- [x] #3 The default agent reads its model and effort from /etc/default/hagent-agent (HAGENT_AGENT_MODEL, HAGENT_AGENT_EFFORT); with no model set it uses the first allowed model; a model or effort that the app refuses gives a clear message in the chat
+- [x] #4 The composer model button and the machine-screen model control are gone; the machine UI shows the allowed models and their state
+- [x] #5 The channel refuses an effort above the cap of the model, and a test proves it
+- [x] #6 design-machine, docs/api.md and the default agent instructions describe the change; code and other harnesses keep models.chat
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Landed 5f223417 (2026-12-29). The names of the present agent are AGENTD_MODEL and AGENTD_EFFORT in /srv/agent/settings.env. Criterion 2 is open on purpose: GET /self has the new list allowed_models, but keeps chat_model and models, because the programs of the live machines Climate and Occupancy and the older images read them. The fields can go when both agents read their own setting. A rollback of the app needs the file storage/revert/20261229173537_machine_legacy_models.sql first, else the old app lists no agents. Only the API sets caps; a wrong key in a cap gives no error and limits nothing. openai/gpt-5-mini is still the built-in first offer; Pydantic AI lists its retirement as 2026-12-11 (not checked with OpenAI).
+<!-- SECTION:NOTES:END -->
