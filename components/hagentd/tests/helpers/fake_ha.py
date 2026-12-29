@@ -242,6 +242,9 @@ class FakeHA:
     ) -> asyncio.Task[None]:
         """Send ``<kind>_registry_updated`` for one entry, as HA Core
         2026.11 does. The event does not say the new values."""
+        if action == "update":
+            changes = {"entity_id": data["old_entity_id"]} if data else {}
+            data = {"changes": changes, **data}
         return self.fire_event(
             f"{kind}_registry_updated",
             {"action": action, f"{kind}_id": entry_id, **data},

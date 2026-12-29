@@ -1,8 +1,9 @@
-"""Hold one command of a load of the HA registries."""
+"""Hold one command of a load of the HA registries, or one async method."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from helpers.fake_ha import FakeHA
@@ -44,3 +45,44 @@ class Gate:
     def __exit__(self, *_exc: object) -> None:
         self.open.set()
         self._ha.handlers.pop(self._command, None)
+
+
+class Pause:
+    """Stop the first call of an async method that ``when`` takes, until the
+    block ends or the test sets ``open``. The call stops after the method did
+    its work, or before it."""
+
+    def __init__(
+        self,
+        owner: Any,
+        name: str,
+        when: Callable[..., bool] = lambda *_a, **_k: True,
+        *,
+        before: bool = False,
+    ) -> None:
+        self._owner, self._name, self._when, self._before = owner, name, when, before
+        self.waiting = asyncio.Event()
+        self.open = asyncio.Event()
+
+    def __enter__(self) -> Pause:
+        work = getattr(self._owner, self._name)
+
+        async def stop() -> None:
+            self.waiting.set()
+            await self.open.wait()
+
+        async def paused(*args: Any, **kwargs: Any) -> Any:
+            mine = not self.waiting.is_set() and self._when(*args, **kwargs)
+            if mine and self._before:
+                await stop()
+            result = await work(*args, **kwargs)
+            if mine and not self._before:
+                await stop()
+            return result
+
+        setattr(self._owner, self._name, paused)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.open.set()
+        delattr(self._owner, self._name)

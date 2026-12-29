@@ -417,6 +417,7 @@ async def live(host_script: None) -> AsyncIterator[Live]:
                     reader=_OneAgent(agent),  # type: ignore[arg-type]
                     ha=h.client,
                     states=h.states,
+                    grounds=h.grounds,
                     executor=lambda: h.executor,
                     registry=lambda: h.registry,
                     audit=lambda: h.audit,

@@ -13,6 +13,7 @@ from hagent_app.tools.base import (
     Tool,
     ToolEnv,
 )
+from hagent_app.tools.basis import Definitions, Grounds
 from hagent_app.tools.executor import ToolExecutor, tools_with
 from hagent_app.tools.monitor import ScopeMonitor
 from hagent_app.tools.registry import HARegistry, RegistryHandle
@@ -89,6 +90,11 @@ class ToolsComponent:
             ha=ctx.ha,
             states=ctx.states,
             registry=self.registry,
+            grounds=Grounds(
+                Definitions(AgentReader(ctx.db), self._events),
+                ctx.ha,
+                lambda: self.registry,
+            ),
             calls=self.calls,
             peers=self.peers,
             pins=self.pins,

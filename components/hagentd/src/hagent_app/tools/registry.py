@@ -14,7 +14,11 @@ Terms:
 - **Stale**: no part of the snapshot counts. This is true before the first
   load after a connect, after a disconnect, after a refused subscription,
   after a failed load, and after an event that names no entry. A load that
-  works ends it.
+  works ends it. No load starts before the client has set up all its
+  subscriptions: until then, HA can change an entry with no event.
+- **Version**: a number that changes with each change of the view, also when
+  only an entry comes in doubt or the snapshot gets stale. A permission from
+  another version needs a new check (``tools/basis.py``).
 
 An entry in doubt never gives access. The scope check denies a call that an
 entry in doubt could change, and each call that needs registry data while
@@ -34,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -63,6 +68,8 @@ _REGISTRY_IDS: Mapping[str, tuple[DoubtKind, str]] = {
     "label_registry_updated": ("labels", "label_id"),
 }
 _SERVICE_EVENTS = ("service_registered", "service_removed")
+_ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+_ACTIONS = frozenset({"create", "remove", "update"})
 # The events that change the data in a snapshot.
 REGISTRY_EVENTS = (*_REGISTRY_IDS, *_SERVICE_EVENTS)
 
@@ -550,24 +557,50 @@ def changed_entries(event: Event) -> tuple[DoubtKind, tuple[str, ...]] | None:
     """The entries that a registry event names. ``None`` when the event does
     not say it, for example the new order of the areas.
 
-    A renamed entity has two IDs: another entity can have the old one now."""
+    The event must have the form of HA Core. When a field is missing or
+    wrong, the app cannot know which entries changed: ``None`` too."""
     kind = event.get("event_type")
     data = event.get("data")
-    if not isinstance(data, Mapping):
+    if not isinstance(kind, str) or not isinstance(data, Mapping):
         return None
     if kind in _SERVICE_EVENTS:
         domain, service = _opt(data.get("domain")), _opt(data.get("service"))
-        if domain is None or service is None:
+        name = f"{domain}.{service}"
+        if domain is None or service is None or not _ENTITY_ID.fullmatch(name):
             return None
-        return "services", (f"{domain}.{service}",)
-    if not isinstance(kind, str) or kind not in _REGISTRY_IDS:
+        return "services", (name,)
+    if kind not in _REGISTRY_IDS or data.get("action") not in _ACTIONS:
         return None
     what, key = _REGISTRY_IDS[kind]
-    ids = [data.get(key)]
-    if "old_entity_id" in data:
-        ids.append(data["old_entity_id"])
-    named = tuple(i for i in ids if isinstance(i, str) and i)
-    return (what, named) if len(named) == len(ids) else None
+    if what == "entities":
+        ids = _changed_entity(data)
+        return None if ids is None else (what, ids)
+    entry = _opt(data.get(key))
+    return None if entry is None else (what, (entry,))
+
+
+def _changed_entity(data: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The ID of a changed entity. A rename gives the old ID too: another
+    entity can have it now. HA names the old ID of a rename in
+    ``old_entity_id`` and in ``changes``, and both must agree."""
+    entity_id = data.get("entity_id")
+    if not isinstance(entity_id, str) or not _ENTITY_ID.fullmatch(entity_id):
+        return None
+    changes = data.get("changes", {} if data["action"] != "update" else None)
+    if not isinstance(changes, Mapping):
+        return None
+    if "old_entity_id" not in data and "entity_id" not in changes:
+        return (entity_id,)
+    old = data.get("old_entity_id")
+    if (
+        data["action"] != "update"
+        or not isinstance(old, str)
+        or not _ENTITY_ID.fullmatch(old)
+        or changes.get("entity_id") != old
+        or old == entity_id
+    ):
+        return None
+    return entity_id, old
 
 
 class HARegistry:
@@ -584,6 +617,11 @@ class HARegistry:
         # The last load with the doubt of now, or None until someone asks.
         self._view: RegistrySnapshot | None = None
         self._stale = True
+        # True from the end of the setup of a connection to its loss. Only
+        # then does HA tell each change, so only then can a load start.
+        self._linked = False
+        # The number of the view (module text).
+        self.version = 0
         # The changes that the last load does not show for certain.
         self._changes = _Changes()
         # The changes since the start of the running load. After the load,
@@ -602,7 +640,7 @@ class HARegistry:
         self._refused: set[str] = set()
         self._listeners: list[ReloadListener] = []
         self._loaded = asyncio.Event()
-        # Ends the pause between two loads: the registry is stale.
+        # Ends the pause between two loads: a new connection.
         self._hurry = asyncio.Event()
         self._rest_since: float | None = None
         self.last_load_seconds: float | None = None
@@ -611,7 +649,7 @@ class HARegistry:
     @property
     def stale(self) -> bool:
         """True while no part of the snapshot counts (module text)."""
-        return self._stale or self._loaded_snapshot is None
+        return self._stale or self._loaded_snapshot is None or not self._linked
 
     @property
     def state(self) -> RegistryState:
@@ -694,6 +732,7 @@ class HARegistry:
         self._ha.add_connect_listener(self._on_connect)
         self._ha.add_disconnect_listener(self._on_disconnect)
         if self._ha.connected:
+            self._linked = True
             self._schedule()
 
     async def stop(self) -> None:
@@ -710,7 +749,10 @@ class HARegistry:
 
     async def _subscribe(self, event_type: str) -> None:
         self._subs[event_type] = await self._ha.subscribe_events(
-            self._on_event, event_type, on_refused=self._on_refused
+            self._on_event,
+            event_type,
+            on_refused=self._on_refused,
+            on_lost=self._on_lost,
         )
 
     def _on_refused(self, sub: Subscription, err: HAError) -> None:
@@ -734,7 +776,17 @@ class HARegistry:
         """No part of the snapshot counts, and no part of a running load."""
         self._stale = True
         self._during.whole = True
-        self._hurry.set()
+        self._new_view()
+
+    def _new_view(self) -> None:
+        self._view = None
+        self.version += 1
+
+    def _on_lost(self) -> None:
+        """The connection is lost. The client calls this at once, and
+        ``_on_disconnect`` later."""
+        self._linked = False
+        self._doubt_all()
 
     def _on_event(self, event: Event) -> None:
         changed = changed_entries(event)
@@ -743,17 +795,21 @@ class HARegistry:
         else:
             self._changes.add(*changed)
             self._during.add(*changed)
-            self._view = None
+            self._new_view()
         self._schedule()
 
     async def _on_connect(self) -> None:
+        self._linked = True
         self._doubt_all()
+        # A reconnect does not wait for the pause of an earlier load.
+        self._rest_since = None
+        self._hurry.set()
         self._synced = False
         self._failed = False
         self._schedule()
 
     async def _on_disconnect(self) -> None:
-        self._doubt_all()
+        self._on_lost()
         self._synced = False
         # A failure of the last connection must not count as a stuck load
         # of the next one (TASK-136): the next connect loads again.
@@ -761,13 +817,20 @@ class HARegistry:
 
     def _schedule(self) -> None:
         self._dirty = True
+        if not self._linked:
+            return  # The end of the setup starts the load.
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._reload_loop(), name="ha-registry")
 
+    def _can_load(self) -> bool:
+        """True while HA tells the app each change (``_linked``)."""
+        return self._linked
+
     async def _pause(self) -> None:
-        """Wait ``LOAD_PAUSE_SECONDS`` after the last load. A burst of
-        changes then gives few loads. A stale registry does not wait."""
-        if self._stale or self._rest_since is None:
+        """Wait ``LOAD_PAUSE_SECONDS`` after the last load, also after one
+        that did not count. A burst of changes then gives few loads. Only a
+        new connection does not wait."""
+        if self._rest_since is None:
             return
         left = self._rest_since + LOAD_PAUSE_SECONDS - time.monotonic()
         if left > 0:
@@ -779,6 +842,8 @@ class HARegistry:
         delay = RETRY_FIRST_SECONDS
         while self._dirty:
             await self._pause()
+            if not self._can_load():
+                return  # The next connect starts the loop again.
             self._dirty = False
             self._hurry.clear()
             # From here, before the first command, each change counts as not
@@ -794,7 +859,8 @@ class HARegistry:
                     _LOG.exception("cannot read the HA registries")
                 self._failed = True
                 self._stale = True
-                if not self._ha.connected:
+                self._new_view()
+                if not self._can_load():
                     # The next connect loads again.
                     return
                 # Retry with a backoff while the client is connected
@@ -802,17 +868,18 @@ class HARegistry:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, RETRY_MAX_SECONDS)
                 # A disconnect during the sleep ends the loop.
-                self._dirty = self._ha.connected
+                self._dirty = self._can_load()
                 continue
             if during.whole:
                 # A change that no entry shows, or a new connection: this
                 # load can mix old and new data. Load again.
+                self._rest_since = time.monotonic()
                 continue
             self.last_load_seconds = round(time.monotonic() - start, 3)
             self._loaded_snapshot = snapshot
             self._changes = during
-            self._view = None
             self._stale = False
+            self._new_view()
             self._synced = True
             self._failed = False
             self.reload_count += 1

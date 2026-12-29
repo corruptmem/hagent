@@ -37,7 +37,7 @@ from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError, FakeHA
-from helpers.gate import Gate
+from helpers.gate import Gate, Pause
 from helpers.home import populate
 from helpers.jump_clock import jump_clock
 from helpers.scheduling import keep_limits, set_limits
@@ -1038,6 +1038,83 @@ async def test_a_change_does_not_wait_without_an_end(
             await eventually(denied)
             [row] = await env.events(agent)
             assert (row["outcome"], row["detail"]) == ("denied", "registry_changing")
+        assert env.router.requests == []
+
+
+async def test_a_denial_does_not_use_up_the_wait_of_the_next_change(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scheduler_component, "REGISTRY_CHECK_SECONDS", 0.05)
+    async with scheduler_env(home, tmp_path) as env:
+        now = 1000.0
+        env.scheduler._monotonic = lambda: now
+        registry = env.tools.registry_handle.registry
+        assert registry is not None
+        light = home.entry("entity", "light.kitchen")
+        with Gate(home):
+            agent = await _doubt_kitchen(env, home)
+            light["area_id"] = "lounge"
+            await home.registry_changed("entity", "light.kitchen")
+            await home.set_state("light.kitchen", "on")
+            [sub] = env.scheduler._subs.values()
+            await wait_until(lambda: sub.unsure_since == now)
+
+        async def denied() -> bool:
+            return bool(await env.events(agent))
+
+        await eventually(denied)
+        [row] = await env.events(agent)
+        assert (row["outcome"], row["detail"]) == ("denied", "out_of_scope")
+        now += 310
+        await wait_until(lambda: registry.settled() is not None)
+        with Gate(home):
+            light["area_id"] = "kitchen"
+            await home.registry_changed("entity", "light.kitchen")
+            await wait_until(lambda: registry.state == "changing")
+            await home.set_state("light.kitchen", "off")
+            await wait_until(lambda: sub.unsure_since == now)
+            assert len(await env.events(agent)) == 1
+        await wait_until(lambda: bool(env.router.requests))
+        assert len(await env.events(agent)) >= 1
+        assert env.router.requests[0].data is not None
+
+
+@pytest.mark.parametrize("change", ["registry", "definition"])
+async def test_a_trigger_is_checked_just_before_its_turn(
+    home: FakeHA, tmp_path: Path, change: str
+) -> None:
+    """The light leaves the scope after the first check of the delivery."""
+    async with scheduler_env(home, tmp_path) as env:
+        kitchen = {"level": "read", "scope": {"areas": ["kitchen"]}}
+        agent = await env.agent(
+            tools__self=True, tools__ha=kitchen, scheduling__debounce_seconds=0
+        )
+        await env.create(agent, "subscription", {"entity_ids": ["light.kitchen"]})
+        registry = env.tools.registry_handle.registry
+        assert registry is not None
+        with Pause(env.scheduler, "_permitted") as pause:
+            await home.set_state("light.kitchen", "on")
+            async with asyncio.timeout(WAIT_SECONDS):
+                await pause.waiting.wait()
+            if change == "registry":
+                home.entry("entity", "light.kitchen")["area_id"] = "lounge"
+                await home.registry_changed("entity", "light.kitchen")
+                await wait_until(lambda: not registry.current().doubt)
+                loads = registry.reload_count
+                assert loads >= 1
+                await wait_until(lambda: registry.settled() is not None)
+            else:
+                data = json.loads(agent.definition.model_dump_json())
+                data["tools"]["ha"] = {"level": "read", "scope": {"areas": ["lounge"]}}
+                new = AgentDefinition.from_json(json.dumps(data))
+                await env.agents.update(agent.id, new)
+
+        async def denied() -> bool:
+            return bool(await env.events(agent))
+
+        await eventually(denied)
+        [row] = await env.events(agent)
+        assert (row["outcome"], row["detail"]) == ("denied", "out_of_scope")
         assert env.router.requests == []
 
 

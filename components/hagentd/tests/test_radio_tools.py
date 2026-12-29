@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -27,6 +28,7 @@ from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditLog
 from hagent_app.tools.base import ToolEnv
+from hagent_app.tools.basis import Definitions, Grounds
 from hagent_app.tools.executor import SURFACE_TOOLS, ToolExecutor
 from hagent_app.tools.radio_tools import (
     MAX_MINUTE_ROWS,
@@ -182,14 +184,17 @@ async def radio_env(tmp_path: Path, store: Any) -> AsyncIterator[Env]:
     db = await Database.open(tmp_path / "hagent.db")
     try:
         # The radio tools use no HA service of the env.
+        ha = cast("Any", SimpleNamespace(link=0))
+        agents = AgentService(db, events := ChangeEvents())
         env = ToolEnv(
-            ha=cast("Any", None),
+            ha=ha,
             states=cast("Any", None),
             registry=cast("Any", None),
+            grounds=Grounds(Definitions(agents.reader, events), ha, lambda: None),
             radio=store,
         )
         executor = ToolExecutor(env, AuditLog(db), tools=RADIO_TOOLS)
-        yield Env(db, AgentService(db, ChangeEvents()), executor, store)
+        yield Env(db, agents, executor, store)
     finally:
         await db.close()
 

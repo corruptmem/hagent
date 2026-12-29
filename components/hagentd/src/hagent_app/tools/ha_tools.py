@@ -554,6 +554,7 @@ def _command(args: AdminArgs, allowed: Any) -> dict[str, Any]:
 
 class _AdminTool(Tool):
     group = "ha"
+    checks_registry = False
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.tools.ha.admin

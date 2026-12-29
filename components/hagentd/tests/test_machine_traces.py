@@ -658,6 +658,7 @@ async def test_an_ha_call_has_the_trace_of_its_channel_call(tmp_path: Path) -> N
                 reader=h.agents.reader,
                 ha=h.client,
                 states=h.states,
+                grounds=h.grounds,
                 executor=lambda: h.executor,
                 registry=lambda: h.registry,
                 audit=lambda: h.audit,

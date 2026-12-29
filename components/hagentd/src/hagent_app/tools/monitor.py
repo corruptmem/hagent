@@ -164,7 +164,8 @@ class ScopeMonitor:
                 control=control,
             )
             if previous is None or not same:
-                if not (scope.read.by_registry and snapshot.touched):
+                by_registry = scope.read.by_registry or scope.control.by_registry
+                if not (by_registry and snapshot.touched):
                     await self._db.run(store)
                 # Else a later load gives the first baseline. One without the
                 # entities in doubt would report them as growth.

@@ -259,6 +259,10 @@ Rules of the HA check (`tools/scope.py`):
   leave out the entries in doubt: the scan of the service data must still find
   their IDs. `tests/test_registry_random.py` compares each answer with a full
   load.
+- A permission counts only for its basis (`tools/basis.py`). Code that waits
+  between a check and an act must call `Grounds.holds` just before the act, and
+  check again when it is false. A tool whose check does not read the
+  registries sets `checks_registry = False`.
 - While the state cache is not loaded or not in sync, `ha.call_service`,
   `ha.get_state` and `ha.find_entities` fail (`states_unavailable`). The
   group check and the data scan read the cache.

@@ -31,6 +31,7 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError
 from helpers.fake_incus import short_dir
 from helpers.gate import LISTS, Gate
+from helpers.home import DEV_KITCHEN
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, wait_until
 
@@ -94,6 +95,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
                 reader=h.agents.reader,
                 ha=h.client,
                 states=h.states,
+                grounds=h.grounds,
                 executor=lambda: h.executor,
                 registry=lambda: h.registry,
                 audit=lambda: h.audit,
@@ -603,6 +605,148 @@ async def test_too_many_events_that_wait_end_the_subscriptions(
             assert "wait for the HA registries" in ended["error"]["message"]
 
 
+async def test_a_filter_keeps_other_events_out_of_the_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ha_routes, "MAX_HELD", 1)
+    ha, registry = env.h.ha, env.h.registry
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        command = {"id": 1, "type": "subscribe_entities"}
+        await ws.send_json({**command, "entity_ids": ["light.kitchen"]})
+        assert (await _result(ws, 1))["success"] is True
+        assert list(await _change(ws)) == ["light.kitchen"]
+        others = ("switch.kettle", "light.hall", "light.lounge")
+        with Gate(ha):
+            for entity_id in (*others, "light.kitchen"):
+                await ha.registry_changed("entity", entity_id)
+            await wait_until(lambda: len(registry.current().doubt) == 4)
+            for entity_id in (*others, "light.kitchen"):
+                await ha.set_state(entity_id, "on")
+        assert await _change(ws) == {"light.kitchen": "on"}
+
+
+async def test_a_waiting_event_is_checked_just_before_it_goes_out(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scope permits both events. While the first one is on a slow
+    socket, the kettle leaves the scope: its event must not follow."""
+    ha, registry = env.h.ha, env.h.registry
+    sending, release = asyncio.Event(), asyncio.Event()
+    send = ha_routes._Session._send_unlocked
+
+    async def slow(session: Any, message: Any) -> None:
+        await send(session, message)
+        if message.get("type") == "event":
+            sending.set()
+            await release.wait()
+
+    async with _stream(env, "subscribe_events") as ws:
+        with Gate(ha):
+            for entity_id in KITCHEN_IDS:
+                await ha.registry_changed("entity", entity_id)
+            await wait_until(lambda: len(registry.current().doubt) == 2)
+            for entity_id in ("light.kitchen", "switch.kettle"):
+                await ha.set_state(entity_id, "on")
+            monkeypatch.setattr(ha_routes._Session, "_send_unlocked", slow)
+        async with asyncio.timeout(WAIT_SECONDS):
+            await sending.wait()
+        await wait_until(lambda: registry.settled() is not None)
+        ha.entry("entity", "switch.kettle")["area_id"] = "lounge"
+        await ha.registry_changed("entity", "switch.kettle")
+        loads = registry.reload_count
+        await wait_until(lambda: registry.reload_count > loads)
+        await wait_until(lambda: registry.settled() is not None)
+        release.set()
+        assert await _change(ws) == {"light.kitchen": "on"}
+        await ha.set_state("light.kitchen", "off")
+        assert await _change(ws) == {"light.kitchen": "off"}
+
+
+@pytest.mark.parametrize("offline", ["changed", "removed", "left the scope"])
+async def test_a_lost_link_gives_the_present_states_not_the_waiting_ones(
+    env: Env, offline: str
+) -> None:
+    ha, registry = env.h.ha, env.h.registry
+    async with _stream(env, "subscribe_entities") as ws:
+        assert sorted(await _change(ws)) == KITCHEN_IDS
+        with Gate(ha):
+            await ha.registry_changed("entity", "light.kitchen")
+            await wait_until(lambda: registry.state == "changing")
+            await ha.set_state("light.kitchen", "on")
+            await ha.set_state("switch.kettle", "on")
+            # The sender passed the light: its event waits.
+            assert await _change(ws) == {"switch.kettle": "on"}
+            await ha.restart()
+        await wait_until(lambda: not env.h.client.connected)
+        if offline == "changed":
+            await ha.set_state("light.kitchen", "off")
+        elif offline == "removed":
+            await ha.remove_state("light.kitchen")
+        else:
+            ha.entry("device", DEV_KITCHEN)["area_id"] = "lounge"
+        ha.up()
+        expected = "off" if offline == "changed" else None
+        assert await _change(ws) == {"light.kitchen": expected, "switch.kettle": "on"}
+        # The stream works, and nothing old follows.
+        await ha.set_state("switch.kettle", "off")
+        assert await _change(ws) == {"switch.kettle": "off"}
+
+
+async def test_a_lost_link_ends_a_raw_subscription_with_waiting_events(
+    env: Env,
+) -> None:
+    ha, registry = env.h.ha, env.h.registry
+    async with _stream(env, "subscribe_events") as ws:
+        with Gate(ha):
+            await ha.registry_changed("entity", "light.kitchen")
+            await wait_until(lambda: registry.state == "changing")
+            await ha.set_state("light.kitchen", "on")
+            await ha.set_state("switch.kettle", "on")
+            assert await _change(ws) == {"switch.kettle": "on"}
+            await ha.restart()
+        ended = await asyncio.wait_for(ws.receive_json(), WAIT_SECONDS)
+        assert (ended["id"], ended["success"]) == (1, False)
+        assert ended["error"]["code"] == "home_assistant_error"
+        assert "subscribe again" in ended["error"]["message"]
+        ha.up()
+        await wait_until(lambda: registry.settled() is not None)
+        await ha.set_state("light.kitchen", "off")
+        await ws.send_json({"id": 2, "type": "ping"})
+        assert await ws.receive_json() == {"id": 2, "type": "pong"}
+
+
+async def test_a_lost_link_keeps_a_raw_subscription_with_nothing_waiting(
+    env: Env,
+) -> None:
+    async with _stream(env, "subscribe_events") as ws:
+        await env.h.ha.restart()
+        env.h.ha.up()
+        await wait_until(lambda: not env.h.client.connected)
+        await wait_until(lambda: env.h.registry.settled() is not None)
+        await env.h.ha.set_state("light.kitchen", "on")
+        assert await _change(ws) == {"light.kitchen": "on"}
+
+
+async def test_an_entity_that_leaves_the_scope_gets_one_removal(env: Env) -> None:
+    ha, registry = env.h.ha, env.h.registry
+    async with _stream(env, "subscribe_entities") as ws:
+        assert sorted(await _change(ws)) == KITCHEN_IDS
+        with Gate(ha):
+            ha.entry("entity", "switch.kettle")["area_id"] = "lounge"
+            await ha.registry_changed("entity", "switch.kettle")
+            await wait_until(lambda: registry.state == "changing")
+            await ha.set_state("switch.kettle", "on")
+        assert await _change(ws) == {"switch.kettle": None}
+        await ha.set_state("switch.kettle", "off")
+        await ha.set_state("light.kitchen", "on")
+        assert await _change(ws) == {"light.kitchen": "on"}
+
+
 async def test_an_ha_failure_in_subscribe_keeps_the_connection(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -688,13 +832,13 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
     subscription with a result message success false and logs once."""
     monkeypatch.setattr(ha_routes, "MAX_QUEUED", 2)
     release = asyncio.Event()
-    fates = env.gateway.fates
+    write = ha_routes._Session._write
 
-    async def slow(agent_id: str, events: Any) -> list[ha_api.Fate]:
+    async def slow(session: Any, item: Any, *, removed: bool) -> None:
         await release.wait()
-        return await fates(agent_id, events)
+        await write(session, item, removed=removed)
 
-    monkeypatch.setattr(env.gateway, "fates", slow)
+    monkeypatch.setattr(ha_routes._Session, "_write", slow)
     connector = aiohttp.UnixConnector(path=str(env.sock))
     async with (
         aiohttp.ClientSession(connector=connector) as session,
@@ -708,10 +852,11 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
         await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
         for state in ("on", "off", "on", "off", "on", "off"):
             await env.h.ha.set_state("light.kitchen", state)
+        await wait_until(lambda: "too slow" in caplog.text)
+        release.set()
         ended = await asyncio.wait_for(_result(ws, 1), WAIT_SECONDS)
         assert ended["success"] is False
         assert ended["error"]["code"] == "home_assistant_error"
-        release.set()
         await wait_until(lambda: len(env.h.ha.commands_of("unsubscribe_events")) >= 1)
         # The subscription is gone: a new event does not reach the machine.
         await env.h.ha.set_state("light.kitchen", "on")

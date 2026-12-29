@@ -60,6 +60,7 @@ def _access(env: ToolEnv) -> PinAccess:
 
 class _PinTool(Tool):
     group = "self"
+    checks_registry = False
     writes = True
     audited = True
 

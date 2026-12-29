@@ -7,7 +7,8 @@ A tool has two steps:
 2. ``run`` acts on the prepared request only, never on the raw arguments.
 
 The executor runs ``authorize`` and the audit write before ``run``. A tool
-reaches HA or a store only in ``run``.
+reaches HA or a store only in ``run``. When something that the check read
+changed during the audit write, the executor runs ``authorize`` again.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from hagent_app.agents.models import Agent
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.ha import HAClient, State
+    from hagent_app.tools.basis import Grounds
     from hagent_app.tools.registry import HARegistry
     from hagent_app.tools.stores import (
         OutputAccess,
@@ -120,6 +122,8 @@ class ToolEnv:
     ha: HAClient
     states: StateView
     registry: HARegistry
+    # Tells if a permission still holds after a wait (``tools/basis.py``).
+    grounds: Grounds
     calls: ServiceCallObserver | None = None
     peers: PeerAccess | None = None
     # The pins of chat messages (TASK-158).
@@ -205,6 +209,9 @@ class Tool(ABC):
     # True if the audit log records each permitted call, also a read. The
     # executor then writes the audit row before ``run``, as for a change.
     audited: ClassVar[bool] = False
+    # False if ``authorize`` reads only the definition, not the HA
+    # registries. A change of the registries then needs no new check.
+    checks_registry: ClassVar[bool] = True
 
     def audit_request(self, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         """The audit form of the raw arguments of a call, before the scope
@@ -225,7 +232,10 @@ class Tool(ABC):
 
     @abstractmethod
     async def authorize(self, ctx: ToolContext, env: ToolEnv, args: Any) -> Prepared:
-        """Check the scope. Raise ``ScopeDeniedError``. Change nothing."""
+        """Check the scope. Raise ``ScopeDeniedError``. Change nothing.
+
+        The executor can call it again for one call, with the same
+        arguments (``tools/basis.py``)."""
 
     @abstractmethod
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:

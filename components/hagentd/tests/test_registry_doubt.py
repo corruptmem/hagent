@@ -441,7 +441,8 @@ def test_an_event_without_an_entry_doubts_all() -> None:
     def event(kind: str, data: Any) -> dict[str, Any]:
         return {"event_type": kind, "data": data}
 
-    named = changed_entries(event("area_registry_updated", {"area_id": "a"}))
+    area = {"action": "create", "area_id": "a"}
+    named = changed_entries(event("area_registry_updated", area))
     assert named == ("areas", ("a",))
     service = {"domain": "light", "service": "turn_on"}
     assert changed_entries(event("service_removed", service)) == (
@@ -482,6 +483,7 @@ def _gateway(h: Harness) -> HAGateway:
             reader=h.agents.reader,
             ha=h.client,
             states=h.states,
+            grounds=h.grounds,
             executor=lambda: h.executor,
             registry=lambda: h.registry,
             audit=lambda: h.audit,
@@ -550,11 +552,29 @@ async def test_a_burst_does_not_resolve_the_scope_again_for_each_event(
     with Gate(h.ha):
         for entity_id in ("light.hall", "light.lounge", "lock.front"):
             await h.ha.registry_changed("entity", entity_id)
-            assert await gateway.fates(agent.id, [event]) == ["pass"]
+            assert gateway.fate(agent.id, event) == "pass"
         await h.ha.registry_changed("entity", "light.kitchen")
         await wait_until(lambda: len(h.registry.current().doubt) == 4)
-        assert await gateway.fates(agent.id, [event]) == ["hold"]
+        assert gateway.fate(agent.id, event) == "hold"
     assert resolved == 0
+
+
+@pytest.mark.usefixtures("no_pause")
+async def test_the_first_baseline_waits_for_the_control_scope_too(h: Harness) -> None:
+    """The read scope of this agent needs no registry, its control scope does."""
+    monitor = ScopeMonitor(h.db, AgentReader(h.db), h.client)
+    await h.agent(
+        tools__ha={
+            "read": {"all": True},
+            "control": {"areas": ["kitchen"]},
+        }
+    )
+    with Gate(h.ha):
+        await h.ha.registry_changed("entity", "light.kitchen")
+        await wait_until(lambda: h.registry.state == "changing")
+        assert await monitor.check(h.registry.current()) == []
+    await _settled(h)
+    assert await monitor.check(h.registry.current()) == []
 
 
 @pytest.mark.usefixtures("no_pause")
@@ -588,7 +608,10 @@ async def test_the_monitor_reports_only_what_a_load_shows(h: Harness) -> None:
 
 
 async def test_a_grant_and_an_undo_say_to_try_again(h: Harness) -> None:
-    """They compare whole scopes, so they wait until nothing is in doubt."""
+    """They compare whole scopes, so they wait until nothing is in doubt.
+    An agent whose scope names only entities needs no registry data: its
+    grant for a named entity does not wait."""
+    named = await h.agent(**_control(entities=["light.kitchen"]))
     agent = await h.agent(**KITCHEN)
     gateway = _gateway(h)
     asked = Access.from_json(
@@ -617,6 +640,10 @@ async def test_a_grant_and_an_undo_say_to_try_again(h: Harness) -> None:
                 CHANGING_TEXT,
             )
         assert "try again in a few seconds" in CHANGING_TEXT
+        view = gateway.view()
+        assert view.changing
+        merged = merge(asked, asked, named.definition, 1, view)
+        assert "light.hall" in repr(merged)
     await _settled(h)
     assert gateway.view().snapshot is not None
     for act in both():

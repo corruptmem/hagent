@@ -132,6 +132,7 @@ from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL, CallSpec
 from hagent_app.providers.prices import TokenUsage, to_pusd
 from hagent_app.router.models import MAX_WAITING_INPUTS
+from hagent_app.tools.basis import Definitions, Grounds
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentDefinition
@@ -150,6 +151,7 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
     from hagent_app.tools.component import ToolsComponent
     from hagent_app.tools.executor import ToolExecutor
+    from hagent_app.tools.registry import HARegistry
 
 _LOG = logging.getLogger(__name__)
 # The scoped name of the refused networks of the egress proxy (TASK-210.40).
@@ -353,13 +355,19 @@ class MachineComponent:
         await self.images.load()
         self.machines.image_of = self.images.of_agent
         self.machines.image_mib_of = self.images.size_mib_of
+
+        def registry() -> HARegistry | None:
+            return None if self._tools is None else self._tools.registry
+
+        definitions = Definitions(self._reader, self._events)
         self.ha = HAGateway(
             HAServices(
                 reader=self._reader,
                 ha=ctx.ha,
                 states=ctx.states,
+                grounds=Grounds(definitions, ctx.ha, registry),
                 executor=self._executor,
-                registry=lambda: None if self._tools is None else self._tools.registry,
+                registry=registry,
                 audit=lambda: None if self._tools is None else self._tools.audit,
             )
         )

@@ -14,7 +14,10 @@
 5. For a call that changes HA, or a tool that is ``audited`` (the
    ``manage`` tools): write the audit row with status ``pending``. If the
    write fails, stop.
-6. ``run`` on the prepared request.
+6. ``run`` on the prepared request. Just before it, the executor asks if
+   the permission still holds (``tools/basis.py``). If not, it runs step 3
+   again and refuses a call that would change. The audit row then says
+   ``denied``. For a read, it asks again before it gives the answer.
 7. For a call with an audit row: write the final status, also when the
    invocation is cancelled.
 
@@ -39,6 +42,7 @@ import json
 import logging
 import weakref
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -58,6 +62,7 @@ from hagent_app.tools.base import (
     call_changes_ha,
     call_writes,
 )
+from hagent_app.tools.basis import Basis
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
@@ -110,6 +115,16 @@ NON_FINITE_MESSAGE = (
 HA_CHANGE_TOOLS: frozenset[str] = frozenset(
     t.name for t in SURFACE_TOOLS if t.changes_ha
 )
+
+
+# The checks of one call before the executor gives up.
+MAX_CHECKS = 5
+
+
+def _identity(prepared: Prepared) -> tuple[Any, ...]:
+    """What a new check must give again: what goes to HA, and on which path.
+    The entities of the data scan and the previous states can differ."""
+    return prepared.request, prepared.read_only, prepared.audit_level
 
 
 def _validation_message(err: ValidationError) -> str:
@@ -220,28 +235,12 @@ class ToolExecutor:
         except ValidationError as err:
             return await self._deny(call, "invalid_arguments", _validation_message(err))
 
-        # The scope check.
+        # The scope check. The permission holds only for its basis.
+        basis = self._env.grounds.take(ctx.agent, registry=tool.checks_registry)
         try:
-            prepared = await tool.authorize(ctx, self._env, args)
+            prepared = await self._check(ctx, tool, args)
         except ScopeDeniedError as err:
             return await self._deny(call, err.code, err.message)
-        except RegistryUnavailableError as err:
-            return await self._deny(call, "registry_unavailable", str(err))
-        except ToolUnavailableError as err:
-            return await self._deny(call, "unavailable", str(err))
-        except StoreError as err:
-            # A validation error or a missing target of a change tool.
-            return await self._deny(call, err.code, err.message)
-        except HATooLargeError as err:
-            return await self._deny(call, "too_large", str(err))
-        except (HAError, TimeoutError) as err:
-            return await self._deny(call, "ha_error", f"the check failed: {err}")
-        except Exception:
-            # Fail closed, and record the attempt.
-            _LOG.exception("the check of tool %s failed", name)
-            return await self._deny(
-                call, "check_failed", "the check failed because of an internal error"
-            )
         from_machine = ctx.origin in AUDIT_EACH_CALL_ORIGINS
         call = AuditCall(
             call.agent_id,
@@ -280,7 +279,20 @@ class ToolExecutor:
                 )
 
         try:
+            try:
+                ctx, prepared, basis = await self._again(
+                    ctx, tool, args, prepared, basis
+                )
+            except ScopeDeniedError as err:
+                return await self._refuse(call, audit_id, err)
+            # Nothing waits between this point and the start of ``run``.
             data = await tool.run(ctx, self._env, prepared)
+            if not call_writes(tool, prepared):
+                # The answer is worth no more than the permission to read it.
+                try:
+                    await self._again(ctx, tool, args, prepared, basis)
+                except ScopeDeniedError as err:
+                    return await self._withhold(call, audit_id, err)
         except asyncio.CancelledError:
             # HA can have acted already. Record the end, then stop.
             await asyncio.shield(
@@ -308,6 +320,90 @@ class ToolExecutor:
             audit_id, "ok", None, context_id if isinstance(context_id, str) else None
         )
         return ToolResult(True, data, audit_id=audit_id)
+
+    async def _check(self, ctx: ToolContext, tool: Tool, args: Any) -> Prepared:
+        """``authorize``. Each failure is a ``ScopeDeniedError``."""
+        try:
+            return await tool.authorize(ctx, self._env, args)
+        except ScopeDeniedError:
+            raise
+        except RegistryUnavailableError as err:
+            code, message = "registry_unavailable", str(err)
+        except ToolUnavailableError as err:
+            code, message = "unavailable", str(err)
+        except StoreError as err:
+            # A validation error or a missing target of a change tool.
+            code, message = err.code, err.message
+        except HATooLargeError as err:
+            code, message = "too_large", str(err)
+        except (HAError, TimeoutError) as err:
+            code, message = "ha_error", f"the check failed: {err}"
+        except Exception:
+            # Fail closed, and record the attempt.
+            _LOG.exception("the check of tool %s failed", tool.name)
+            code = "check_failed"
+            message = "the check failed because of an internal error"
+        raise ScopeDeniedError(code, message)
+
+    async def _again(
+        self,
+        ctx: ToolContext,
+        tool: Tool,
+        args: Any,
+        prepared: Prepared,
+        basis: Basis,
+    ) -> tuple[ToolContext, Prepared, Basis]:
+        """The permission as it is now (``tools/basis.py``). When its basis
+        changed, check the original arguments again. Raise
+        ``ScopeDeniedError`` when the check fails or gives another request.
+
+        It returns with no wait after the last look at the basis."""
+        grounds = self._env.grounds
+        for _ in range(MAX_CHECKS):
+            if grounds.holds(basis):
+                return ctx, prepared, basis
+            agent = await grounds.definitions.current(ctx.agent)
+            if agent is None or not tool.available(agent.definition):
+                msg = "the definition does not turn on the tool any more"
+                raise ScopeDeniedError("tool_off", msg)
+            ctx = replace(ctx, agent=agent)
+            basis = grounds.take(agent, registry=tool.checks_registry)
+            found = await self._check(ctx, tool, args)
+            if _identity(found) != _identity(prepared):
+                msg = (
+                    "the access of the agent or the HA registries changed during "
+                    "the call, and the request would change; try again"
+                )
+                raise ScopeDeniedError("request_changed", msg)
+            prepared = found
+        msg = "the access of the agent changed again and again; try again"
+        raise ScopeDeniedError("request_changed", msg)
+
+    async def _refuse(
+        self, call: AuditCall, audit_id: int | None, err: ScopeDeniedError
+    ) -> ToolResult:
+        """Deny a call that did not run and that can have its audit row."""
+        if audit_id is None:
+            return await self._deny(call, err.code, err.message)
+        try:
+            await self._audit.refused(audit_id, err.code, err.message)
+        except Exception:
+            _LOG.exception("cannot record the refusal in audit row %s", audit_id)
+        return ToolResult(
+            False, error_code=err.code, error=err.message, audit_id=audit_id
+        )
+
+    async def _withhold(
+        self, call: AuditCall, audit_id: int | None, err: ScopeDeniedError
+    ) -> ToolResult:
+        """End a read that ran, but whose answer the agent may not get any
+        more."""
+        if audit_id is None:
+            return await self._deny(call, err.code, err.message)
+        await self._finish(audit_id, "error", f"the answer was withheld: {err.message}")
+        return ToolResult(
+            False, error_code=err.code, error=err.message, audit_id=audit_id
+        )
 
     async def _dry_run(
         self, call: AuditCall, tool: Tool, prepared: Prepared

@@ -84,6 +84,7 @@ from hagent_app.scheduler.specs import (
 )
 from hagent_app.storage import transaction
 from hagent_app.tools.base import ToolContext, ToolEnv
+from hagent_app.tools.basis import Definitions, Grounds
 from hagent_app.tools.scope import REGISTRY_CHANGING, ScopeDeniedError
 from hagent_app.tools.stores import (
     Guard,
@@ -138,6 +139,8 @@ DEFER_MARGIN_SECONDS = 1.0
 _UNSURE = frozenset({"registry_unavailable", REGISTRY_CHANGING})
 REGISTRY_CHECK_SECONDS = 2.0
 REGISTRY_WAIT_SECONDS = 300.0
+# The reads of an agent before a delivery gives up: each one was old already.
+MAX_READS = 5
 
 
 @dataclass(slots=True)
@@ -526,6 +529,7 @@ class SchedulerComponent:
         self.calls = _CallObserver(self)
         self.tracker: OwnWriteTracker[Payload] | None = None
         self._ctx: AppContext | None = None
+        self._grounds: Grounds
         self._config = SchedulerConfig()
         self._tz: tzinfo = UTC
         self._key = ""
@@ -562,6 +566,11 @@ class SchedulerComponent:
     async def start(self, ctx: AppContext) -> None:
         """Restore the jobs and subscriptions, and apply the missed-run policy."""
         self._ctx = ctx
+        self._grounds = Grounds(
+            Definitions(self._reader, self._events),
+            ctx.ha,
+            lambda: None if self._tools is None else self._tools.registry,
+        )
         self._config = ctx.config.section("scheduler", SchedulerConfig)
         self._tz = (
             ZoneInfo(self._config.timezone)
@@ -1675,7 +1684,12 @@ class SchedulerComponent:
         registry = None if self._tools is None else self._tools.registry
         if registry is None or self._ctx is None:
             return None
-        return ToolEnv(ha=self._ctx.ha, states=self._ctx.states, registry=registry)
+        return ToolEnv(
+            ha=self._ctx.ha,
+            states=self._ctx.states,
+            registry=registry,
+            grounds=self._grounds,
+        )
 
     def _recheck(self, agent: Agent, sub: _Sub) -> str | None:
         """Check the event trigger against the current scope. Return a
@@ -1698,6 +1712,26 @@ class SchedulerComponent:
     async def _deliver(
         self, sub: _Sub, changes: list[Classified[Payload]], extra: int = 0
     ) -> None:
+        if not await self._deliver_batch(sub, changes, extra):
+            # The batch ended. The next one gets the whole wait time.
+            sub.unsure_since = None
+
+    async def _permitted(self, agent: Agent, sub: _Sub) -> tuple[Agent | None, str]:
+        """The agent and the denial (or "") as they are now. It returns with
+        no wait after the check, so the caller can act on it."""
+        current: Agent | None = agent
+        for _ in range(MAX_READS):
+            if current is None:
+                break
+            if self._grounds.definitions.newest(current.id, current.version):
+                return current, self._recheck(current, sub) or ""
+            current = await self._grounds.definitions.current(current)
+        return None, ""
+
+    async def _deliver_batch(  # noqa: PLR0911 - one outcome for each return
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int
+    ) -> bool:
+        """Deliver the changes. Return true when they wait for the registries."""
         agent = await self._reader.get(sub.agent_id)
 
         async def record(
@@ -1709,29 +1743,40 @@ class SchedulerComponent:
             ]
             await self._db.run(lambda c: store.insert_events(c, rows))
 
+        async def refused(denial: str) -> bool:
+            if denial in _UNSURE and self._wait_for_registry(sub, changes, extra):
+                return True
+            await record("denied", denial)
+            return False
+
         if agent is None or not agent.enabled:
             await record("dropped", "agent_unavailable")
-            return
-        denial = self._recheck(agent, sub)
-        if denial is not None:
-            waits = denial in _UNSURE and self._wait_for_registry(sub, changes, extra)
-            if not waits:
-                await record("denied", denial)
-            return
-        sub.unsure_since = None
+            return False
+        agent, denial = await self._permitted(agent, sub)
+        if agent is not None and denial:
+            return await refused(denial)
         item = await self._db.run(lambda c: store.get_item(c, sub.item_id))
         if item is None or not item.enabled:
             await record("dropped", "trigger_gone")
-            return
-        if _to_conversation(item):
+            return False
+        if agent is not None and _to_conversation(item):
             wait = await self._wait_for_slot(agent, item.spec)
             if wait is not None:
                 await self._hold_event(item, changes, extra, wait)
-                return
-            data = redact(self._payload(sub, changes, extra))
-            await self._deliver_event_turn(agent, item, data, record)
-            return
+                return False
         data = redact(self._payload(sub, changes, extra))
+        # The reads above waited: check again. Nothing waits from here to
+        # the router (``tools/basis.py``).
+        if agent is not None:
+            agent, denial = await self._permitted(agent, sub)
+        if agent is None or not agent.enabled:
+            await record("dropped", "agent_unavailable")
+            return False
+        if denial:
+            return await refused(denial)
+        if _to_conversation(item):
+            await self._deliver_event_turn(agent, item, data, record)
+            return False
         request = InvocationRequest(
             agent.id,
             "event",
@@ -1743,8 +1788,9 @@ class SchedulerComponent:
             handle: Handle = await self._router.submit(request)
         except Exception as err:
             await record("dropped", type(err).__name__)
-            return
+            return False
         await record("delivered", invocation_id=handle.invocation_id)
+        return False
 
     async def _deliver_event_turn(
         self,
@@ -1834,7 +1880,6 @@ class SchedulerComponent:
         if sub.unsure_since is None:
             sub.unsure_since = now
         if now - sub.unsure_since >= REGISTRY_WAIT_SECONDS:
-            sub.unsure_since = None
             return False
         sub.held = True  # the buffer keeps the newest changes only
         self._put_back(sub, changes, extra, REGISTRY_CHECK_SECONDS)
