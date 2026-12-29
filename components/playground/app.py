@@ -13,8 +13,14 @@ import sys
 import time
 from pathlib import Path
 
-from net import DOOR, NotOursError, address_of, prove_ha
+from net import DOOR, RECORDER, NotOursError, address_of, prove_ha
 
+# The app reaches each provider through the recorder (``recorder.py``).
+BASE_URLS = {
+    "openai": f"http://{RECORDER}:8000/openai/v1",
+    "anthropic": f"http://{RECORDER}:8000/anthropic",
+    "openrouter": f"http://{RECORDER}:8000/openrouter/api/v1",
+}
 # The value of ``model.DUMMY_KEY``.
 DUMMY_KEY = "playground-no-key"
 KEYS = (
@@ -27,21 +33,19 @@ TOKEN_SECONDS = 300
 
 
 def options(
-    *, scripted: bool, host: str, first_port: int, last_port: int
+    *, scripted: bool, hosts: list[str], first_port: int, last_port: int
 ) -> dict[str, object]:
     # The app cannot reach the internet, so it asks for no new prices.
     providers: dict[str, object] = {
         "genai_prices_auto_update": False,
         "refresh_openrouter_prices": False,
+        "base_urls": BASE_URLS,
     }
     if scripted:
-        providers |= {
-            "base_urls": {"openai": "http://model.playground.invalid:8000/v1"},
-            "openai_api_key": DUMMY_KEY,
-        }
+        providers["openai_api_key"] = DUMMY_KEY
     return {
         "log_level": os.environ.get("HAGENT_LOG_LEVEL") or "info",
-        "ingress": {"allowed_addresses": ["127.0.0.1", host], "ui_dir": "/ui"},
+        "ingress": {"allowed_addresses": ["127.0.0.1", *hosts], "ui_dir": "/ui"},
         "link": {"host": "app.playground.invalid"},
         "machine": {
             "incus_socket": os.environ["PLAYGROUND_INCUS_SOCKET"],
@@ -71,7 +75,8 @@ def scripted_mode(env: dict[str, str]) -> bool:
 def main() -> None:
     data = options(
         scripted=scripted_mode(dict(os.environ)),
-        host=address_of(DOOR),
+        # The recorder asks the app which agent made a call.
+        hosts=[address_of(DOOR), address_of(RECORDER)],
         first_port=int(os.environ["PLAYGROUND_PAGE_PORT_FIRST"]),
         last_port=int(os.environ["PLAYGROUND_PAGE_PORT_LAST"]),
     )

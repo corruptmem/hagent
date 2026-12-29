@@ -45,6 +45,7 @@ class Playground:
     project: str = "hagent-playground"
     port: int = 8400
     ha_port: int = 8401
+    calls_port: int = 8402
     page_port: int = 8410
     scripted: bool = False
     agent_dir: Path = DEFAULT_AGENT_DIR
@@ -60,6 +61,10 @@ class Playground:
     def ha_url(self) -> str:
         return f"http://127.0.0.1:{self.ha_port}"
 
+    @property
+    def calls_url(self) -> str:
+        return f"http://127.0.0.1:{self.calls_port}"
+
     def variables(self) -> dict[str, str]:
         """The variables of compose.yaml. In the scripted mode no real key goes to
         a container."""
@@ -68,6 +73,7 @@ class Playground:
             "PLAYGROUND_PROJECT": self.project,
             "PLAYGROUND_PORT": str(self.port),
             "PLAYGROUND_HA_PORT": str(self.ha_port),
+            "PLAYGROUND_CALLS_PORT": str(self.calls_port),
             "PLAYGROUND_PAGE_PORT_FIRST": str(self.page_port),
             "PLAYGROUND_PAGE_PORT_LAST": str(self.page_port + PAGE_PORTS - 1),
             "PLAYGROUND_SCRIPTED": "1" if self.scripted else "0",
@@ -164,6 +170,7 @@ def configured() -> Playground:
         project=os.environ.get("HAGENT_PLAYGROUND_PROJECT", "hagent-playground"),
         port=int(os.environ.get("HAGENT_PLAYGROUND_PORT", "8400")),
         ha_port=int(os.environ.get("HAGENT_PLAYGROUND_HA_PORT", "8401")),
+        calls_port=int(os.environ.get("HAGENT_PLAYGROUND_CALLS_PORT", "8402")),
         page_port=int(os.environ.get("HAGENT_PLAYGROUND_PAGE_PORT", "8410")),
         scripted=scripted,
         agent_dir=path.resolve(),
@@ -193,6 +200,7 @@ def play(playground: Playground) -> None:
             f"\nThe playground is ready after {time.monotonic() - started:.0f} s:"
             f" {playground.url}\n\n"
             f"  Home Assistant: {playground.ha_url}\n"
+            f"  Model calls:    {playground.calls_url}\n"
             f"  Model:          {model}\n"
             "  Stop it with Ctrl-C. This deletes all its data.\n",
             flush=True,

@@ -15,12 +15,13 @@ import os
 
 APP = "app.playground.invalid"
 HA = "ha.playground.invalid"
+RECORDER = "recorder.playground.invalid"
 
 
 def targets(first: int, last: int) -> dict[int, tuple[str, int]]:
     """Each port of this container and the place that it leads to."""
     pages = {port: (APP, port) for port in range(first, last + 1)}
-    return {8099: (APP, 8099), 8123: (HA, 8123), **pages}
+    return {8099: (APP, 8099), 8123: (HA, 8123), 8001: (RECORDER, 8001), **pages}
 
 
 async def copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

@@ -78,11 +78,12 @@ services:
       - ../integration/custom_components:/config/custom_components:ro
     stop_grace_period: 1s
 
-  # Only this container has the keys of the model providers.
+  # Only this container starts with the keys of the model providers. The recorder sees
+  # them in the calls.
   hagentd:
     <<: [*program, *closed]
     networks: { inside: { aliases: [app.playground.invalid] } }
-    depends_on: [door, ha, incus]
+    depends_on: [door, ha, incus, recorder]
     build: ../../build/playground/hagent
     entrypoint: ["python", "-u", "/playground/app.py"]
     init: true
@@ -93,8 +94,6 @@ services:
       HAGENT_ANTHROPIC_API_KEY: ${HAGENT_ANTHROPIC_API_KEY:-}
       HAGENT_OPENROUTER_API_KEY: ${HAGENT_OPENROUTER_API_KEY:-}
       HAGENT_LOG_LEVEL: ${HAGENT_LOG_LEVEL:-info}
-      # The clients of the providers use it. Nothing listens there with no real key.
-      HTTPS_PROXY: http://way-out.playground.invalid:3128
       PLAYGROUND_PROOF: ${PLAYGROUND_PROOF}
       PLAYGROUND_SCRIPTED: ${PLAYGROUND_SCRIPTED}
       PLAYGROUND_ROOT: /var/lib/hagent-machines
@@ -132,6 +131,7 @@ services:
     ports:
       - "127.0.0.1:${PLAYGROUND_PORT}:8099"
       - "127.0.0.1:${PLAYGROUND_HA_PORT}:8123"
+      - "127.0.0.1:${PLAYGROUND_CALLS_PORT}:8001"
       # The own pages of the agents. The UI names these ports, so they are the same
       # on the host.
       - "127.0.0.1:${PLAYGROUND_PAGE_PORT_FIRST}-${PLAYGROUND_PAGE_PORT_LAST}:${PLAYGROUND_PAGE_PORT_FIRST}-${PLAYGROUND_PAGE_PORT_LAST}"
@@ -140,6 +140,27 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+
+  # It sends each model call of the app on, and it has the page with the calls. It gets
+  # no key in its environment: the key is in the calls.
+  recorder:
+    <<: [*program, *closed]
+    networks: { inside: { aliases: [recorder.playground.invalid] } }
+    entrypoint: ["python", "-u", "/playground/recorder.py"]
+    init: true
+    environment:
+      PLAYGROUND_SCRIPTED: ${PLAYGROUND_SCRIPTED}
+      PLAYGROUND_CALLS_PORT: ${PLAYGROUND_CALLS_PORT}
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./recorder.py:/playground/recorder.py:ro
+      - ./record.py:/playground/record.py:ro
+      - ./conversation.py:/playground/conversation.py:ro
+      - ./page:/playground/page:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
 
   # The way to the model providers. play.py starts it only with a real key.
   way-out:

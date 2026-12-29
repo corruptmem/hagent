@@ -1,7 +1,7 @@
 """The scripted model of the playground: a model server with no model.
 
-It speaks the Responses API of OpenAI. The app sends the calls of the agents here
-when the playground runs with no key (``app.py``). It has a few fixed answers, so a
+It speaks the Responses API of OpenAI. The recorder sends the calls of the agents here
+when the playground runs with no key (``recorder.py``). It has a few fixed answers, so a
 chat costs nothing and a test gets the same result each time:
 
 - a text with ``run: <command>`` makes the agent run this command in its shell. The
@@ -16,9 +16,6 @@ nobody waits for ends its turn with no text, as a real model must do.
 
 **This server runs commands that stand in a chat.** So it takes only the dummy key of
 the playground. It refuses a call with any other key, and never prints one.
-
-The call goes through ``answer``. Another program can stand in its place, for example
-one that sends the call to a real provider and records it.
 """
 
 from __future__ import annotations
@@ -244,7 +241,7 @@ class Model:
             return web.json_response({"error": {"message": message}}, status=401)
         body = await request.json()
         self._number += 1
-        found = await self.answer(body)
+        found = decide(body)
         LOG.info("call %d: %s", self._number, found.tool or "a text")
         whole = response(body, found, self._number)
         if not body.get("stream"):
@@ -255,9 +252,6 @@ class Model:
             data = json.dumps({**event, "sequence_number": index})
             await stream.write(f"event: {event['type']}\ndata: {data}\n\n".encode())
         return stream
-
-    async def answer(self, body: Json) -> Answer:
-        return decide(body)
 
 
 async def main() -> None:

@@ -1,4 +1,5 @@
-"""The chat of the playground is the same content as its model calls."""
+"""TASK-281.3: the chat of the page with the model calls (``conversation.py`` of the
+playground) is the same content as the calls."""
 
 from __future__ import annotations
 
@@ -6,15 +7,12 @@ import json
 from typing import Any
 
 import pytest
-from conversation import (
-    Conversation,
-    head_of,
-    history_at,
-    items_of,
-    key_of,
-    read_answer,
-    settings_of,
-)
+from playground_programs import load
+
+conversation = load("conversation")
+Conversation = conversation.Conversation
+key_of, items_of = conversation.key_of, conversation.items_of
+read_answer = conversation.read_answer
 
 type Json = dict[str, Any]
 
@@ -186,7 +184,7 @@ APIS = [OpenAI(), Completions(), Anthropic()]
 each_api = pytest.mark.parametrize("api", APIS, ids=lambda a: type(a).__name__)
 
 
-def play(*calls: tuple[Json, str]) -> Conversation:
+def play(*calls: tuple[Json, str]) -> Any:
     """The conversation of ``calls``. It also proves the promise of the page:
     each request and each answer comes back from the rows."""
     found = Conversation()
@@ -196,15 +194,15 @@ def play(*calls: tuple[Json, str]) -> Conversation:
     for number, (request, text) in enumerate(calls):
         fork, row = next(
             (f, r)
-            for f in found.forks
+            for f in found.forks.values()
             for r in f.rows
             if r["type"] == "call" and r["number"] == number
         )
-        assert [key_of(i) for i in history_at(fork, number)] == [
+        assert [key_of(i) for i in conversation.history_at(fork.rows, number)] == [
             key_of(i) for i in items_of(request)
         ]
-        assert fork.head == head_of(request)
-        assert row["settings"] == settings_of(request)
+        assert fork.head == conversation.head_of(request)
+        assert row["settings"] == conversation.settings_of(request)
         assert row["output"] == read_answer(text).items
     return found
 
@@ -242,7 +240,7 @@ def test_a_cleared_tool_result_starts_a_fork(api: OpenAI) -> None:
         (api.request(*third), two),
     )
 
-    old, new = found.forks
+    old, new = found.forks.values()
     assert (new.parent, new.first_call) == (old.number, 2)
     assert new.why == ["1 earlier part is gone or changed"]
     marked = [r["item"] for r in new.rows if r.get("rewritten")]
@@ -292,7 +290,7 @@ def test_a_failed_call_is_no_part_of_the_history(api: OpenAI) -> None:
 
     found = play((request, refused), (request, two))
 
-    (fork,) = found.forks
+    (fork,) = found.forks.values()
     calls = [r for r in fork.rows if r["type"] == "call"]
     assert [c["complete"] for c in calls] == [False, True]
     assert calls[0]["error"] == {"message": "Too many calls"}
@@ -314,7 +312,7 @@ def test_a_stopped_answer_keeps_its_text(api: OpenAI) -> None:
         (api.request(*third), two),
     )
 
-    old, new = found.forks
+    old, new = found.forks.values()
     assert new.parent == old.number
     assert not next(r for r in old.rows if r.get("number") == 1)["complete"]
 
@@ -330,7 +328,7 @@ def test_a_text_of_the_program_has_its_label() -> None:
         (api.request(*first), refused), (api.request(*first, note, api.user("Go")), two)
     )
 
-    (fork,) = found.forks
+    (fork,) = found.forks.values()
     assert [r["by"] for r in fork.rows if r["type"] == "item"] == [
         "agent",
         "program",
@@ -362,3 +360,69 @@ def test_an_answer_shows_while_it_arrives() -> None:
 
     assert found.items[0]["content"][0]["text"] == "Hello"
     assert not found.complete
+
+
+@each_api
+def test_a_call_with_nothing_in_common_has_no_link(api: OpenAI) -> None:
+    """The quick check of a room: other instructions, no tools and another prompt."""
+    (_, two), (_, said) = api.answers()
+    first = [api.user("Hello")]
+    check = api.request(api.user("Must the agent read this?"), instructions="Decide.")
+    check["tools"] = []
+    last = [*first, *said, api.user("Again")]
+
+    found = play((api.request(*first), two), (check, two), (api.request(*last), two))
+
+    chat, other = found.forks.values()
+    assert (other.parent, other.why) == (None, [])
+    assert found.current is chat
+
+
+@each_api
+def test_a_new_history_with_the_same_instructions_has_a_link(api: OpenAI) -> None:
+    """For example a compaction that keeps no part as it was."""
+    (_, two), _ = api.answers()
+
+    found = play(
+        (api.request(api.user("Hello")), two), (api.request(api.user("Sum")), two)
+    )
+
+    old, new = found.forks.values()
+    assert new.parent == old.number
+    assert new.why
+
+
+@each_api
+def test_a_fork_goes_with_its_last_call(api: OpenAI) -> None:
+    (one, two), (back, said) = api.answers()
+    first = [api.user("What day is it?")]
+    second = [*first, *back, api.result("Wednesday")]
+    third = [*first, *back, api.result("[cleared]"), *said, api.user("Thanks")]
+    found = play(
+        (api.request(*first), one),
+        (api.request(*second), two),
+        (api.request(*third), two),
+    )
+
+    found.drop(0)
+    old, new = found.forks.values()
+    row = next(r for r in old.rows if r.get("number") == 0)
+    # The later call needs the answer, so its parts stay.
+    assert row["gone"]
+    assert row["output"]
+    found.drop(1)
+    assert list(found.forks.values()) == [new]
+    assert new.parent == old.number  # The page tells that it is gone.
+    found.drop(2)
+    assert (found.forks, found.current) == ({}, None)
+    found.start(3, api.request(*first))
+    found.drop(3)
+    found.end(3, read_answer(one))  # The call still ran.
+    assert found.forks == {}
+
+
+def test_an_unknown_form_of_an_answer_shows_as_it_is() -> None:
+    value = {"answers": [{"name": "warm", "probability": 0.9}], "usage": {"a": 1}}
+    found = read_answer(json.dumps(value))
+    assert found.items == [{"answers": value["answers"]}]
+    assert (found.usage, found.complete) == ({"a": 1}, True)

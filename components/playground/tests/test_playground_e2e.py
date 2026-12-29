@@ -44,6 +44,9 @@ CANARY = "sk-canary-of-the-playground-test"
 SOURCE_CANARY = "canary-in-the-folder-of-the-source"
 LEFT = "left-by-the-first-agent"
 PHONE = {"width": 390, "height": 844}
+DESKTOP = {"width": 1280, "height": 900}
+# ``model.DUMMY_KEY``: what the app sends as its key in the scripted mode.
+DUMMY_KEY = "playground-no-key"
 WAIT_SECONDS = 60
 
 
@@ -85,6 +88,10 @@ class World:
     def ha(self, path: str, method: str = "GET", body: object = None) -> Any:
         url = f"{self.playground.ha_url}/api/{path}"
         return request(url, method, body, self.ha_token)
+
+    def calls(self, query: str = "") -> Any:
+        """The state of the page with the model calls."""
+        return request(f"{self.playground.calls_url}/api/state?{query}")
 
     def light(self) -> str:
         return str(self.ha(f"states/{LIGHT}")["state"])
@@ -234,12 +241,13 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     (program / "link.py").symlink_to("../../.env")
     # One test removes it.
     (program / "removed.py").write_text("REMOVED = False\n")
-    first = free_ports(2 + play.PAGE_PORTS)
+    first = free_ports(3 + play.PAGE_PORTS)
     playground = play.Playground(
         project=f"hagent-playground-test-{os.getpid()}",
         port=first,
         ha_port=first + 1,
-        page_port=first + 2,
+        calls_port=first + 2,
+        page_port=first + 3,
         scripted=True,
         agent_dir=copy,
     )
@@ -447,6 +455,85 @@ def test_the_agents_work_after_a_restart_of_the_app(world: World) -> None:
     assert world.inside(slot, "stat -c '%i %z' /hagent/ipc/hagent.sock") != before
 
 
+def test_the_page_has_the_model_calls_of_each_agent(world: World, page: Page) -> None:
+    """TASK-281.3, with the prompts of the real agent. The recorder ran on when the app
+    started again, so it has all the calls until now."""
+    first, second = world.agents
+    # A text that would run as HTML.
+    evil = "<img src=x onerror='window.bad=1'><script>window.bad=1</script>"
+    assert "<img" in world.run(first, f"echo {_quoted(evil)}")
+    # The first chat. A quick check of the room can be the newest one.
+    state = world.calls(f"agent={first}&fork=0")
+    assert {a["id"]: a["name"] for a in state["agents"]} == {
+        first: "Kitchen",
+        second: "Hall",
+    }
+    assert state["faults"] == 0
+    rows = state["chat"]["rows"]
+    assert state["chat"]["head"]["instructions"]
+    assert "shell" in {tool["name"] for tool in state["chat"]["head"]["tools"]}
+    calls = [row for row in rows if row["type"] == "call"]
+    assert calls[-1]["complete"]
+    # The light of the first test: the prompt, the tool call and its result.
+    text = json.dumps(state["chat"])
+    for part in ("turn off the kitchen light", "function_call_output", "I asked you"):
+        assert part in text
+    # The first call has no history, and the page has each part of it.
+    base = f"{world.playground.calls_url}/api/calls/{first}"
+    whole = json.loads(request(f"{base}/0")["request"])
+    assert [r["item"] for r in rows[: len(whole["input"])]] == whole["input"]
+    assert state["chat"]["head"]["tools"] == whole["tools"]
+    # No key: not on the page, not in a call, not in a log.
+    logs = world.playground.output("logs", "--no-color")
+    everything = [logs, json.dumps(state), text]
+    everything += [json.dumps(request(f"{base}/{c['number']}")) for c in calls]
+    for found in everything:
+        assert DUMMY_KEY not in found
+        assert CANARY not in found
+
+    page.set_viewport_size(PHONE)
+    chat = page.locator("#chat")
+    page.goto(f"{world.playground.calls_url}/#agent={first}&chat=1")
+    chat.get_by_text("turn off the kitchen light").first.wait_for(timeout=30_000)
+    chat.get_by_text(re.compile("^Instructions · ")).first.wait_for()
+    chat.get_by_text(re.compile("^Tools · ")).first.wait_for()
+    chat.get_by_text("Calls shell").first.wait_for()
+    wide = page.evaluate("document.documentElement.scrollWidth")
+    assert wide <= PHONE["width"]
+    page.locator("main").evaluate("e => e.scrollTop = 0")
+    shot(page, "calls-phone")
+    chat.get_by_text("<img src=x onerror=").first.wait_for()
+    assert chat.locator("img").count() == 0
+    assert page.evaluate("window.bad") is None
+    page.set_viewport_size(DESKTOP)
+    shot(page, "calls-desktop")
+    page.locator("#agents").select_option(second)
+    page.wait_for_function(f"location.hash.includes('{second}')")
+    chat.get_by_text("heard").first.wait_for()
+    page.set_viewport_size(PHONE)
+
+
+def test_new_instructions_start_a_chat_with_a_link(world: World, page: Page) -> None:
+    agent = world.agents[0]
+    found = world.app(f"agents/{agent}")
+    definition = found["definition"] | {"operator_instructions": "Keep it warm."}
+    world.app(
+        f"agents/{agent}",
+        "PUT",
+        {"definition": definition},
+    )
+    assert "new-brief" in world.run(agent, "echo new-brief")
+    chats = [
+        world.calls(f"agent={agent}&fork={fork['number']}")["chat"]
+        for fork in world.calls(f"agent={agent}")["forks"]
+    ]
+    (after,) = [c for c in chats if "the instructions changed" in c["why"]]
+    assert after["parent"] == 0  # And not a quick check of the room.
+    page.goto(f"{world.playground.calls_url}/#agent={agent}&chat={after['number'] + 1}")
+    page.get_by_role("link", name="See the chat before that").click()
+    page.get_by_role("link", name="Go to it").last.wait_for()
+
+
 def _answers(world: World) -> bool:
     try:
         with urllib.request.urlopen(f"{world.playground.url}/api/settings"):  # noqa: S310
@@ -592,7 +679,7 @@ def test_the_containers_are_closed(world: World) -> None:
         if name in play.MACHINES:
             # The app gives each machine this word in the place of a key.
             assert set(re.findall(r"API_KEY=(.*)", env)) <= {"hagent"}
-            assert "playground-no-key" not in env
+            assert DUMMY_KEY not in env
             for folder in (
                 "/hagent/ipc",
                 "/hagent/run",
@@ -618,7 +705,7 @@ def test_no_container_reaches_the_network_of_the_computer(world: World) -> None:
         "    try: socket.create_connection((address, 443), 2); print('OPEN', address)\n"
         "    except OSError as err: print(err.errno)\n"
     )
-    closed = ("ha", "hagentd", "incus", "model", *play.MACHINES)
+    closed = ("ha", "hagentd", "incus", "model", "recorder", *play.MACHINES)
     # The door is the exception: its network has this computer as its gateway. The
     # others have no way to this address.
     route = "import socket, struct\nfor l in open('/proc/net/route'):\n f = l.split()"
@@ -635,7 +722,7 @@ def test_no_container_reaches_the_network_of_the_computer(world: World) -> None:
     assert not running & {"zeroconf", "ssdp", "dhcp", "bluetooth", "usb", "cloud"}
 
 
-def test_the_door_has_connections_only_to_the_app_and_home_assistant(
+def test_the_door_has_connections_only_to_its_fixed_places(
     world: World,
 ) -> None:
     """The network of the door does not stop others, so look at the real ones."""
@@ -646,14 +733,15 @@ def test_the_door_has_connections_only_to_the_app_and_home_assistant(
         "    address, port = there.split(':')\n"
         "    ip = socket.inet_ntoa(struct.pack('<I', int(address, 16)))\n"
         "    print(state, int(here.split(':')[1], 16), ip, int(port, 16))\n"
-        "for name in ('app', 'ha'):\n"
+        "for name in ('app', 'ha', 'recorder'):\n"
         "    print(name, socket.gethostbyname(name + '.playground.invalid'))\n"
     )
     local = ("127.0.0.1", world.playground.port)
-    # These connections stay open, so the door has one to the app and one to HA.
+    # These connections stay open, so the door has one to each of the three.
     with (
         socket.create_connection(local),
         socket.create_connection(("127.0.0.1", world.playground.ha_port)),
+        socket.create_connection(("127.0.0.1", world.playground.calls_port)),
     ):
         time.sleep(0.5)
         rows = [
@@ -663,7 +751,7 @@ def test_the_door_has_connections_only_to_the_app_and_home_assistant(
     ip = {row[0]: row[1] for row in rows if len(row) == 2}
     first = world.playground.page_port
     pages = range(first, first + play.PAGE_PORTS)
-    taken = {8099, 8123, *pages}
+    taken = {8099, 8123, 8001, *pages}
     # Docker answers the names on 127.0.0.11.
     started = {
         (row[2], int(row[3]))
@@ -673,7 +761,7 @@ def test_the_door_has_connections_only_to_the_app_and_home_assistant(
         and int(row[1]) not in taken
         and not row[2].startswith("127.")
     }
-    allowed = {(ip["app"], 8099), (ip["ha"], 8123)}
+    allowed = {(ip["app"], 8099), (ip["ha"], 8123), (ip["recorder"], 8001)}
     assert allowed <= started
     assert started <= allowed | {(ip["app"], port) for port in pages}
 

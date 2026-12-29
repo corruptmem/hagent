@@ -20,6 +20,8 @@ HA_HOST = "ha.playground.invalid"
 HA_PORT = 8123
 # The container that takes the connections of the person (``door.py``).
 DOOR = "door.playground.invalid"
+# The container between the app and the model provider (``recorder.py``).
+RECORDER = "recorder.playground.invalid"
 # HA serves the files of ``/config/www`` with no login.
 PROOF_FILE = "playground.txt"
 PROOF_PATH = f"/local/{PROOF_FILE}"
