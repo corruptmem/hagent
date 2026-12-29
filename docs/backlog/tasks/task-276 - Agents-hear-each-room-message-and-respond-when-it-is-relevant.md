@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@lead'
 created_date: '2026-12-26 18:02'
-updated_date: '2026-12-26 19:21'
+updated_date: '2026-12-29 07:21'
 labels:
   - peers
   - machine
@@ -35,4 +35,6 @@ Rooms wake an agent only for a mention. The operator expects a conversation: eac
 
 <!-- SECTION:NOTES:BEGIN -->
 Full check at 329445d7: pass. Expected cost with the live agents (long history, about 0.09 to 0.15 USD for each model call): about 0.20 to 0.30 USD for a reply, 0.0001 USD for a message that the quick check drops. Not deployed. The deployment, the template release and the update of the agents wait for the OK of the operator.
+
+2026-12-29: the template branch room-chat is on main in components/default-template (TASK-281.1). A release of the image is still missing.
 <!-- SECTION:NOTES:END -->
