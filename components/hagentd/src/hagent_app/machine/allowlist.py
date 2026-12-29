@@ -28,9 +28,6 @@ BIN_DEVICE = "hagent-bin"
 BIN_PATH = "/hagent/bin"
 RUN_DEVICE = "hagent-run"
 RUN_PATH = "/hagent/run"
-# The devices of the layout before TASK-256: ``/opt/hagent`` and the
-# metadata at ``/hagent``. The outer shell removes them and never adds them.
-OLD_LAYOUT_DEVICES = ("hagent-opt", "hagent-meta")
 CHANNEL_DEVICE = "hagent-channel"
 # The way to the egress proxy (TASK-210.39).
 EGRESS_SOCKET = "egress.sock"
@@ -284,27 +281,6 @@ def run_device(paths: MachinePaths) -> dict[str, str]:
 def _run(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     """Only the directory of this machine, read-only, at ``/hagent/run``."""
     return bool(paths.meta_dir) and dict(device) == run_device(paths)
-
-
-def old_layout_device(name: str, paths: MachinePaths) -> dict[str, str] | None:
-    """The exact device ``name`` of the layout before TASK-256, or ``None``.
-    A write never adds one. A removal of another device may only send it back
-    as it is."""
-    root = paths.bin_dir.rsplit("/", 1)[0]
-    found = {
-        "hagent-opt": (f"{root}/opt", "/opt/hagent"),
-        "hagent-meta": (paths.meta_dir, "/hagent"),
-    }.get(name)
-    if found is None or not paths.bin_dir or not paths.meta_dir:
-        return None
-    source, path = found
-    return {
-        "type": "disk",
-        "source": source,
-        "path": path,
-        "readonly": "true",
-        "shift": "true",
-    }
 
 
 def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:

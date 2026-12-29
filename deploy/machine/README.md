@@ -124,11 +124,6 @@ The app writes `bin/` at each start. Each machine sees it read-only at
 `/hagent/bin`. It holds `hagent-cli` and a README. A program there has
 mode 0755, each other file 0644.
 
-An app before TASK-256 wrote `opt/`. The machines of the old layout read
-their env file from it until their next start. The app still writes
-`opt/env` for a machine of an image before version 11. When no machine has
-the old layout, delete it (section 9).
-
 Warning: never put a secret in a brief. A host user who knows the ID of an
 agent can read the brief of that agent. The mode 0711 of `meta/` stops only
 a list of the agents. The agent can also read its brief.
@@ -351,20 +346,14 @@ A machine keeps the root file system of its create. The app never changes the
 agent in it, and a new image changes only new machines. The agent, or its
 operator, updates the programs of the machine.
 
-**The /hagent layout (TASK-256).** A machine that an app before TASK-256 made
-has the old layout: `/opt/hagent` with the env file, the channel at
-`/run/hagent` and the metadata at `/hagent`. The app moves the machine to the
-three mounts below `/hagent` at its next start, and after a revert. It moves a
-machine only when `/etc/hagent-image` in it shows version 11 or later, because
-an older image loads only `/opt/hagent/env`. Else the machine keeps the old
-layout and works, and the agent shows the problem `image_outdated`.
+**The machine folders.** The app supports only the three mounts
+`/hagent/ipc`, `/hagent/bin` and `/hagent/run`. Do not revert to a version
+that uses the earlier layout. The app cannot move it to the current layout.
 
-A machine can show this problem after a revert to an old version. Revert it to
-a version with a newer image, or move the agent to a new machine. No script
-updates such a machine: TASK-261.5 removed `update-agent.sh`.
-
-When no machine has the old layout and no agent shows `image_outdated`, delete
-`opt/` in the machine directory: `sudo rm -r /var/lib/hagent-machines/opt`.
+On an upgraded host, check that no machine uses the old folder
+`/var/lib/hagent-machines/opt`. Check its contents. If it holds only the
+obsolete files of the app, remove it with
+`sudo rm -r /var/lib/hagent-machines/opt`.
 
 **The image of an old machine.** An app before TASK-264.2 made machines from the
 alias `hagent-default`. The app no longer uses this alias. It never changes or

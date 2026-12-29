@@ -121,20 +121,6 @@ def disk_problem(*, start_failed: bool, full: bool, disk_gib: int) -> Problem | 
     return None
 
 
-def image_problem(version: int | None, needed: int) -> Problem:
-    """The problem of a machine that keeps the layout before TASK-256,
-    because its image is older than ``needed`` (``version``; ``None``: the
-    machine shows no version). The machine still works with that layout."""
-    shown = "an unknown version" if version is None else f"version {version}"
-    return Problem(
-        "image_outdated",
-        f"The machine has image {shown}. The /hagent layout needs version"
-        f" {needed}, so the machine keeps the old layout with /opt/hagent. Next"
-        " step: revert the machine to a version with a newer image, or move the"
-        " agent to a new machine",
-    )
-
-
 def _time(age: timedelta) -> str:
     minutes = int(age.total_seconds() // 60)
     return f"{minutes} minutes" if minutes < MAX_MINUTES else f"{minutes // 60} hours"

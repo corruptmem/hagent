@@ -17,7 +17,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-import aiohttp
 import pytest
 from hagent_app.config import Config
 from hagent_app.machine import states
@@ -25,7 +24,6 @@ from hagent_app.machine.allowlist import (
     BIN_DEVICE,
     CHANNEL_DEVICE,
     EGRESS_DEVICE,
-    OLD_LAYOUT_DEVICES,
     RAW_SECCOMP,
     ROOT_DEVICE,
     RUN_DEVICE,
@@ -35,7 +33,6 @@ from hagent_app.machine.allowlist import (
     check_create,
     check_devices,
     check_patch,
-    old_layout_device,
     paths_for,
 )
 from hagent_app.machine.check import check
@@ -767,55 +764,31 @@ def test_the_app_writes_hagent_cli(
 # -------------------------------------------------------------------- layout
 
 
-def _old_layout(shell: Shell, name: str, image: str | None = "11") -> dict[str, Any]:
-    """Make the instance ``name`` look like a machine of the layout before
-    TASK-256: /run/hagent on a tmpfs, /opt/hagent and the metadata at
-    /hagent. ``image`` is the ``IMAGE_VERSION`` in its /etc/hagent-image
-    (``None``: no such file). Version 11: the /hagent layout."""
-    files = shell.fake.files.setdefault(name, {})
-    files.pop("/etc/hagent-image", None)
-    if image is not None:
-        files["/etc/hagent-image"] = (
-            "file",
-            "0644",
-            f"IMAGE_ALIAS=hagent-default\nIMAGE_VERSION={image}\nSNAPSHOT=x\n".encode(),
-        )
-    data = shell.fake.instances[name]
-    channel = shell.config.channel_dir(name)
-    data["config"]["raw.lxc"] = (
+def _old_devices(paths: MachinePaths) -> dict[str, dict[str, str]]:
+    return {
+        "hagent-opt": {
+            "type": "disk",
+            "source": str(Path(paths.bin_dir).parent / "opt"),
+            "path": "/opt/hagent",
+            "readonly": "true",
+            "shift": "true",
+        },
+        "hagent-meta": {
+            "type": "disk",
+            "source": paths.meta_dir,
+            "path": "/hagent",
+            "readonly": "true",
+            "shift": "true",
+        },
+    }
+
+
+def _old_raw_lxc(paths: MachinePaths) -> str:
+    return (
         "lxc.mount.entry = tmpfs run tmpfs rw,nosuid,nodev,mode=755,create=dir 0 0\n"
-        f"lxc.mount.entry = {channel} run/hagent none bind,ro,create=dir 0 0\n"
+        f"lxc.mount.entry = {paths.channel_dir} run/hagent none "
+        "bind,ro,create=dir 0 0\n"
     )
-    devices = data["devices"]
-    devices.pop(BIN_DEVICE)
-    devices.pop(RUN_DEVICE)
-    devices["hagent-opt"] = {
-        "type": "disk",
-        "source": str(Path(shell.config.root_dir) / "opt"),
-        "path": "/opt/hagent",
-        "readonly": "true",
-        "shift": "true",
-    }
-    devices["hagent-meta"] = {
-        "type": "disk",
-        "source": str(shell.config.meta_dir(name)),
-        "path": "/hagent",
-        "readonly": "true",
-        "shift": "true",
-    }
-    return data
-
-
-def _assert_old_layout(shell: Shell, name: str) -> None:
-    data = shell.fake.instances[name]
-    assert "run/hagent" in data["config"]["raw.lxc"]
-    assert set(data["devices"]) == {
-        ROOT_DEVICE,
-        "hagent-opt",
-        "hagent-meta",
-        CHANNEL_DEVICE,
-        EGRESS_DEVICE,
-    }
 
 
 def _assert_new_layout(shell: Shell, name: str) -> None:
@@ -834,48 +807,14 @@ def _assert_new_layout(shell: Shell, name: str) -> None:
 
 
 def test_the_allowlist_refuses_the_old_layout(shell: Shell) -> None:
-    """AC #4: no write adds /opt/hagent, the metadata at /hagent, or the
-    tmpfs and the bind at /run/hagent."""
+    """Refuse both old mounts and the bind at /run/hagent."""
     paths = paths_for(shell.config, "hagent-a1")
     old = {
-        "hagent-opt": {
-            "type": "disk",
-            "source": paths.bin_dir,
-            "path": "/opt/hagent",
-            "readonly": "true",
-            "shift": "true",
-        },
-        "hagent-meta": {
-            "type": "disk",
-            "source": paths.meta_dir,
-            "path": "/hagent",
-            "readonly": "true",
-            "shift": "true",
-        },
-        BIN_DEVICE: {
-            "type": "disk",
-            "source": paths.bin_dir,
-            "path": "/opt/hagent",
-            "readonly": "true",
-            "shift": "true",
-        },
-        RUN_DEVICE: {
-            "type": "disk",
-            "source": paths.meta_dir,
-            "path": "/hagent",
-            "readonly": "true",
-            "shift": "true",
-        },
+        **_old_devices(paths),
+        BIN_DEVICE: {**_device_of(paths, BIN_DEVICE), "path": "/opt/hagent"},
+        RUN_DEVICE: {**_device_of(paths, RUN_DEVICE), "path": "/hagent"},
     }
-    # The exact devices of the old layout do not pass either.
-    exact: dict[str, dict[str, str]] = {}
-    for name in OLD_LAYOUT_DEVICES:
-        device = old_layout_device(name, paths)
-        assert device is not None
-        exact[name] = device
-    assert exact["hagent-opt"]["source"] == str(Path(shell.config.root_dir) / "opt")
-    assert exact["hagent-meta"]["path"] == "/hagent"
-    for name, device in [*old.items(), *exact.items()]:
+    for name, device in old.items():
         with pytest.raises(ForbiddenConfigError):
             check_patch({"devices": {name: device}}, paths, shell.config)
         with pytest.raises(ForbiddenConfigError):
@@ -890,10 +829,9 @@ def test_the_allowlist_refuses_the_old_layout(shell: Shell) -> None:
     )
     writable_ipc = paths.raw_lxc().replace("bind,ro,", "bind,")
     assert writable_ipc != paths.raw_lxc()
-    for text in (run_hagent, writable_ipc):
+    for text in (_old_raw_lxc(paths), run_hagent, writable_ipc):
         with pytest.raises(ForbiddenConfigError):
             check_patch({"config": {"raw.lxc": text}}, paths, shell.config)
-    assert set(OLD_LAYOUT_DEVICES) == {"hagent-opt", "hagent-meta"}
 
 
 def _device_of(paths: MachinePaths, name: str) -> dict[str, str]:
@@ -908,160 +846,57 @@ def _device_of(paths: MachinePaths, name: str) -> dict[str, str]:
     }
 
 
-async def test_a_stopped_machine_of_the_old_layout_moves_at_its_start(
-    shell: Shell,
-) -> None:
-    """AC #5: one PUT with the ETag moves the machine of image 11 before
-    Incus starts it. The next start sends no such write."""
+@pytest.mark.parametrize("name", ["hagent-opt", "hagent-meta"])
+async def test_a_removal_refuses_each_old_device(shell: Shell, name: str) -> None:
+    """The app must neither remove the device nor send it back in a PUT."""
     machine = await shell.machines.provision("a1")
-    _old_layout(shell, machine.name)
+    devices = shell.fake.instances[machine.name]["devices"]
+    devices[name] = _old_devices(machine.paths)[name]
     shell.fake.requests.clear()
-    await shell.machines.start("a1")
-    writes = shell.fake.writes()
-    assert [(w[0], w[1]) for w in writes] == [
-        ("PUT", f"/1.0/instances/{machine.name}"),
-        ("PUT", f"/1.0/instances/{machine.name}/state"),
-    ]
-    _assert_new_layout(shell, machine.name)
-    assert shell.fake.instances[machine.name]["status"] == "Running"
-    env = shell.config.meta_dir(machine.name) / "env"
-    assert "HAGENT_SOCKET=/hagent/ipc/hagent.sock" in env.read_text()
-    await shell.machines.stop("a1")
-    shell.fake.requests.clear()
-    await shell.machines.start("a1")
-    assert [w[1] for w in shell.fake.writes()] == [
-        f"/1.0/instances/{machine.name}/state"
-    ]
-
-
-async def test_a_running_machine_of_the_old_layout_keeps_it_until_its_start(
-    shell: Shell,
-) -> None:
-    """The app does not restart a machine for the move. ``mount_metadata``
-    adds no device below the read-only /hagent of the old layout, and the
-    removal of a port device still works."""
-    machine = await shell.machines.provision("a1")
-    await shell.machines.start("a1")
-    _old_layout(shell, machine.name)
-    await shell.machines.forward_port("a1", "mcp", 8100)
-    shell.fake.requests.clear()
-    result = await shell.machines.start("a1")
-    assert not result.started
-    assert not await shell.machines.mount_metadata("a1")
-    # One check for each app run (review N3): the next call reads nothing.
-    shell.fake.requests.clear()
-    assert not await shell.machines.mount_metadata("a1")
+    with pytest.raises(ForbiddenConfigError, match=name):
+        await shell.incus.remove_device(machine.name, name, machine.paths)
     assert shell.fake.requests == []
-    assert await shell.machines.unforward_port("a1", "mcp")
-    devices = shell.fake.instances[machine.name]["devices"]
-    assert set(OLD_LAYOUT_DEVICES) <= set(devices)
-    assert RUN_DEVICE not in devices
-    await shell.machines.stop("a1")
-    await shell.machines.start("a1")
-    _assert_new_layout(shell, machine.name)
-
-
-async def test_a_removal_sends_an_old_device_back_only_as_it_was(
-    shell: Shell,
-) -> None:
-    """A removal of another device sends the old devices back to Incus. The
-    allowlist checks them: only the exact device of the old layout passes."""
-    machine = await shell.machines.provision("a1")
-    _old_layout(shell, machine.name)
-    await shell.machines.forward_port("a1", "mcp", 8100)
-    devices = shell.fake.instances[machine.name]["devices"]
-    devices["hagent-opt"] = {**devices["hagent-opt"], "source": "/"}
-    shell.fake.requests.clear()
-    with pytest.raises(ForbiddenConfigError, match="hagent-opt"):
-        await shell.machines.unforward_port("a1", "mcp")
+    with pytest.raises(ForbiddenConfigError, match=name):
+        await shell.incus.remove_device(machine.name, BIN_DEVICE, machine.paths)
     assert shell.fake.writes() == []
 
 
-async def test_a_restore_of_an_old_version_gets_the_new_layout(shell: Shell) -> None:
-    """AC #6: a restore brings back the devices of the version. The reset
-    after it gives the machine the three mounts again, with no allowlist
-    error for the old devices."""
+async def test_a_removal_refuses_the_old_raw_lxc(shell: Shell) -> None:
     machine = await shell.machines.provision("a1")
-    _old_layout(shell, machine.name)
-    await shell.machines.reset_after_restore("a1")
-    _assert_new_layout(shell, machine.name)
-
-
-@pytest.mark.parametrize("image", ["10", None])
-async def test_a_machine_of_an_old_image_keeps_the_old_layout_at_its_start(
-    shell: Shell, image: str | None
-) -> None:
-    """Review of TASK-256: an image before version 11 loads only
-    /opt/hagent/env. Such a machine keeps the old layout and starts. The
-    app writes the env file of that layout, and the agent shows
-    ``image_outdated``. With version 11 in the file, the next start moves
-    it."""
-    machine = await shell.machines.provision("a1")
-    _old_layout(shell, machine.name, image=image)
+    config = shell.fake.instances[machine.name]["config"]
+    config["raw.lxc"] = _old_raw_lxc(machine.paths)
     shell.fake.requests.clear()
-    await shell.machines.start("a1")
-    assert shell.fake.instances[machine.name]["status"] == "Running"
-    _assert_old_layout(shell, machine.name)
-    assert [w[1] for w in shell.fake.writes()] == [
-        f"/1.0/instances/{machine.name}/state"
-    ]
-    assert shell.machines.old_image == {"a1": None if image is None else 10}
-    env = (Path(shell.config.root_dir) / "opt/env").read_text()
-    assert "HAGENT_SOCKET=/run/hagent/hagent.sock\n" in env
-    assert "/hagent/ipc" not in env
-    # The check of the mounts adds no device to the old layout.
-    assert not await shell.machines.mount_metadata("a1")
-    _assert_old_layout(shell, machine.name)
-    await shell.machines.stop("a1")
-    # The machine now shows version 11 in /etc/hagent-image.
-    shell.fake.files[machine.name]["/etc/hagent-image"] = (
-        "file",
-        "0644",
-        b"IMAGE_VERSION=11\n",
-    )
-    await shell.machines.start("a1")
-    _assert_new_layout(shell, machine.name)
-    assert shell.machines.old_image == {}
+    with pytest.raises(ForbiddenConfigError, match=r"raw\.lxc"):
+        await shell.incus.remove_device(machine.name, RUN_DEVICE, machine.paths)
+    assert shell.fake.writes() == []
 
 
-@pytest.mark.parametrize("fault", ["hang", "connection"])
-async def test_a_failed_image_read_keeps_the_old_layout(
-    shell: Shell, monkeypatch: pytest.MonkeyPatch, fault: str
-) -> None:
-    """Review 2 of TASK-256: root in the machine controls /etc/hagent-image,
-    for example with a named pipe. A read that hangs or fails ends within
-    its time limit, and the machine keeps the old layout and starts."""
+@pytest.mark.parametrize("name", ["hagent-opt", "hagent-meta"])
+async def test_a_restore_refuses_each_old_device(shell: Shell, name: str) -> None:
+    """Do not add mounts to a snapshot that uses a retired disk device."""
     machine = await shell.machines.provision("a1")
-    _old_layout(shell, machine.name)
-
-    async def read(*_args: object, **_kwargs: object) -> bytes | None:
-        if fault == "hang":
-            await asyncio.sleep(3600)
-        raise aiohttp.ClientConnectionError("closed")
-
-    monkeypatch.setattr("hagent_app.machine.lifecycle.IMAGE_READ_SECONDS", 0.05)
-    monkeypatch.setattr(shell.machines._incus, "read_small_file", read)
-    await shell.machines.start("a1")
-    assert shell.fake.instances[machine.name]["status"] == "Running"
-    _assert_old_layout(shell, machine.name)
-    assert shell.machines.old_image == {"a1": None}
+    devices = shell.fake.instances[machine.name]["devices"]
+    devices[name] = _old_devices(machine.paths)[name]
+    shell.fake.requests.clear()
+    with pytest.raises(ForbiddenConfigError, match=name):
+        await shell.machines.reset_after_restore("a1")
+    assert shell.fake.writes() == []
 
 
-async def test_a_restore_of_an_old_image_keeps_the_old_layout(shell: Shell) -> None:
-    """Review of TASK-256: a version saved with an older image keeps
-    the old layout after the reset. The reset still sets the root disk and
-    the egress device, and the machine starts."""
+async def test_a_restore_repairs_mounts_and_removes_retired_ports(shell: Shell) -> None:
+    """A version can lack the disk devices after a failed start."""
     machine = await shell.machines.provision("a1")
-    data = _old_layout(shell, machine.name, image="10")
-    data["devices"].pop(EGRESS_DEVICE)
-    old_lxc = data["config"]["raw.lxc"]
+    devices = shell.fake.instances[machine.name]["devices"]
+    for name in (BIN_DEVICE, RUN_DEVICE, EGRESS_DEVICE):
+        devices.pop(name)
+    devices["hagent-port-agui"] = {
+        "type": "proxy",
+        "bind": "host",
+        "listen": f"unix:{machine.paths.channel_dir}/port-agui.sock",
+        "connect": "tcp:127.0.0.1:8100",
+    }
     await shell.machines.reset_after_restore("a1")
-    _assert_old_layout(shell, machine.name)
-    assert shell.fake.instances[machine.name]["config"]["raw.lxc"] == old_lxc
-    assert shell.machines.old_image == {"a1": 10}
-    await shell.machines.start("a1")
-    assert shell.fake.instances[machine.name]["status"] == "Running"
-    _assert_old_layout(shell, machine.name)
+    _assert_new_layout(shell, machine.name)
 
 
 async def test_a_new_layout_start_adds_no_removed_device(shell: Shell) -> None:

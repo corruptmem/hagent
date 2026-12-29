@@ -226,54 +226,17 @@ with the stock `debian/13` image
   `/hagent/bin`. When that start also fails, it runs without `/hagent/run`
   too (section 3.6). `/hagent/run` holds the env file, so it goes last.
 - `/hagent/ipc` is on the root disk of the machine. Root in the machine
-  can write there. Before TASK-256, the bind went to a new tmpfs at each
-  start.
+  can write there.
 - Root in the machine can put a symlink at `/hagent` or at `/hagent/ipc`.
   We expect that LXC refuses a mount target with a symlink in its path.
   `optional` then skips the mount, so the bind does not go to another
   place. This is not proven yet. `test_machine_incus.py` tests both cases
   on the VM. Change this text when the test passes.
 - The app gives no signal when LXC skips the bind.
-- The tmpfs on `/run` of the first layout goes. systemd mounts its own
-  `/run`.
-
-**The layout before TASK-256.** A machine that an earlier app made has
-`/opt/hagent` (disk device `hagent-opt`, with the env file and a stub
-program), the channel at `/run/hagent` on a tmpfs, and the metadata at
-`/hagent` (disk device `hagent-meta`). The app moves the machine to the new
-layout at its next start, and after each restore, when its image allows
-it:
-
-- The move is one PUT of the instance with its ETag: the new `raw.lxc`, no
-  `hagent-opt` and no `hagent-meta`, and the devices `hagent-bin` and
-  `hagent-run`. The allowlist checks the whole result. Incus applies
-  `raw.lxc` only at a start, so the app moves only a machine that is off.
-- The app does not restart a running machine for the move. Until its next
-  start, the machine keeps the old layout and a working channel. The app
-  adds no device below the read-only `/hagent` of the old layout.
-- The allowlist refuses each add of `hagent-opt` and `hagent-meta`, and
-  each other `raw.lxc`. The outer shell only removes the two devices.
-- A removal of another device before the move sends the two devices back
-  to Incus. The allowlist then accepts only their exact form of the old
-  layout.
-- The app checks the mounts of a machine of the old layout once for each
-  app run, as for each other machine (review N3 of TASK-210.21).
-- **The image gate.** Images before version 11 load only
-  `/opt/hagent/env`. So before the move, the app reads `IMAGE_VERSION` in
-  `/etc/hagent-image` of the stopped machine, through the file API of
-  Incus. A machine with a version before 11, or with no version, keeps the
-  old layout. The app logs a warning, writes `opt/env` for it, and shows
-  the problem `image_outdated` (section 18.8). Root in the machine can
-  change the file. A false value harms only its own machine: the machine
-  keeps the old layout, or it loses its env file.
-- A new machine needs an image of the current contract version (sections 3.5
-  and 19). So it never has the old layout.
-- No script moves such a machine to a newer image: TASK-261.5 removed
-  `update-agent.sh`. The operator reverts the machine to a version with a
-  newer image, or moves the agent to a new machine.
-- The app writes the host folder `opt/` only for a machine of an old
-  image. The operator deletes it when no machine has the old layout and no
-  machine shows `image_outdated`.
+- systemd mounts its own `/run`.
+- The app supports only the three mounts below `/hagent`. To remove a
+  device, the app must send the whole instance to Incus. It checks all
+  remaining devices and the `raw.lxc` bind before it sends the request.
 
 A machine has no Incus profile. The outer shell creates it with exactly
 five devices: the root disk on the machine pool, `/hagent/bin`,
@@ -500,17 +463,14 @@ skills and the trigger data are text that the agent gets in any case.
   directory holds the env file of section 3.3. It is a plain file, not a
   part of the set below.
 - The machine sees the directory at `/hagent/run` (disk device
-  `hagent-run`). Before TASK-256, it saw it at `/hagent` (device
-  `hagent-meta`); section 3.2 gives the move.
+  `hagent-run`).
 - The device is `readonly=true`. Root in the machine cannot write to the
   directory and cannot mount it again as writable. The allowlist of the
   outer shell refuses each other source, path or mode.
 - A machine that started without the device gets it at the next
   invocation. Incus adds a disk device to a machine that runs, so the
-  design needs no restart. The same check adds `hagent-bin`. A machine of
-  the layout before TASK-256 gets nothing here: it moves at its next start
-  (section 3.2). A test on a real Incus server proves this step
-  (`test_machine_incus.py`). A revert
+  design needs no restart. The same check adds `hagent-bin`. A test on a
+  real Incus server proves this step (`test_machine_incus.py`). A revert
   brings back the devices of the version, so the app sets the device again
   after each revert. The app checks the device once after each app start
   and once after each restore, not at each invocation.
@@ -4384,7 +4344,7 @@ records them when the operator accepts this spec.
 
 | ADR | This spec | Reason |
 |---|---|---|
-| The channel is a UNIX socket at `/run/hagent/hagent.sock`. | The socket, and also the TCP address `127.0.0.1:3180` to the same host endpoint. | Stock SDKs and HA libraries take a TCP URL, not a socket path. |
+| The channel is a UNIX socket at `/run/hagent/hagent.sock`. | The socket at `/hagent/ipc/hagent.sock` and the TCP address `127.0.0.1:3180` to the same host endpoint. | Stock SDKs and HA libraries take a TCP URL, not a socket path. |
 | `/ha/websocket` | `/ha/api/websocket` | HA libraries append `/api/websocket` to the base URL. |
 | `/ui/...`: AG-UI events in both directions. | Removed. `/messages/...`, `/inbox/...`, `/requests/...` and `/otel/v1/traces` (sections 5.7, 5.10, 5.11). | ADR 2026-12-10. The first spec had the `agui` port and `/ui/events`. |
 | Port modes `ui`, `api`, `a2a`, `webhook`. | The same four modes, plus `mcp` for views until TASK-210.20. The first spec added `agui` and `mcp`; ADR 2026-12-10 removed `agui`. | The agent pulls its chat and invocations from the inbox. |
@@ -5333,7 +5293,6 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
 |---|---|---|
 | `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
 | `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
-| `image_outdated` | The machine has an image before version 11, so it keeps the layout before TASK-256 (section 3.2). The machine still works. The message names the version and the next step: revert the machine to a version with a newer image, or move the agent to a new machine. | `/etc/hagent-image` of the machine, through the file API of Incus |
 | `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
@@ -6176,7 +6135,7 @@ option for each one:
 port device with owner `uid=0`, `gid=0` and mode `644`. Incus makes it as root
 of the host. Root in the machine is an unprivileged user of the host. So the
 machine cannot connect to the socket, also through its read-only view at
-`/hagent/ipc` (`/run/hagent` before TASK-256): the machine cannot use the host side of its own port. Another
+`/hagent/ipc`. The machine cannot use the host side of its own port. Another
 user of the host cannot connect either: the host directory of the machine has
 mode `700`. Only root of the host can connect.
 

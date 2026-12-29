@@ -134,9 +134,6 @@ class FakeIncus:
     terminal_input: list[bytes] = field(default_factory=list)
     # The shell takes no notice of the hang-up signal: only a kill ends it.
     hangup_ignored: bool = False
-    # The files that the file API reads, by instance and path: the type, the
-    # mode and the data.
-    files: dict[str, dict[str, tuple[str, str, bytes]]] = field(default_factory=dict)
     # The images by fingerprint: the properties, the aliases and the parts of
     # the import (TASK-264.2). ``TEST_IMAGE`` is an image that a person made.
     images: dict[str, dict[str, Any]] = field(
@@ -268,11 +265,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         request: web.Request,
         handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
-        # The file API takes the bytes of a file, not JSON (TASK-210.30).
         # An image import takes a multipart body (TASK-264.2).
-        is_json = request.can_read_body and not request.path.endswith(
-            ("/files", "/images")
-        )
+        is_json = request.can_read_body and not request.path.endswith("/images")
         body: dict[str, Any] = await request.json() if is_json else {}
         fake.requests.append((request.method, request.path, body))
         request[BODY] = body
@@ -365,17 +359,6 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             next(reversed(fake._operations.values()))["status"] = "Running"
             return answer
         return op(ok=True)
-
-    async def read_file(request: web.Request) -> web.Response:
-        if find(request) is None:
-            return _error(404, "Instance not found")
-        found = fake.files.get(request.match_info["name"], {}).get(
-            request.query["path"]
-        )
-        if found is None:
-            return _error(404, "Not found")
-        kind, _mode, data = found
-        return web.Response(body=data, headers={"X-Incus-type": kind})
 
     async def list_instances(_: web.Request) -> web.Response:
         if fake.list_error:
@@ -689,7 +672,6 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         return ws
 
     app = web.Application(middlewares=[record], client_max_size=256 * 1024 * 1024)
-    app.router.add_get("/1.0/instances/{name}/files", read_file)
     app.router.add_get("/1.0/images/{fingerprint}", image)
     app.router.add_delete("/1.0/images/{fingerprint}", delete_image)
     app.router.add_post("/1.0/images", import_image)
