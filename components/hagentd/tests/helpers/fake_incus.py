@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import errno
 import hashlib
 import io
 import json
@@ -24,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import yaml
 from aiohttp import BodyPartReader, web
@@ -717,21 +719,46 @@ async def fake_incus(folder: Path) -> AsyncIterator[FakeIncus]:
         await runner.cleanup()
 
 
-def free_range(size: int = 8) -> int:
-    """The first port of a range of free ports on 127.0.0.1, for the sandbox
-    origins of a test."""
+@asynccontextmanager
+async def reserve_origin_ports(size: int = 8) -> AsyncIterator[int]:
+    """Hold the sandbox origin range until the listeners take its sockets."""
+    loop = asyncio.get_running_loop()
+    create_server = loop.create_server
+    reserved: dict[int, socket.socket] = {}
+
+    async def listen(
+        protocol_factory: Callable[[], asyncio.BaseProtocol],
+        host: Any = None,
+        port: int | None = None,
+        **options: Any,
+    ) -> asyncio.Server:
+        if host == "127.0.0.1" and isinstance(port, int):
+            held = reserved.pop(port, None)
+            if held is not None:
+                held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                return await create_server(protocol_factory, sock=held, **options)
+        return await create_server(protocol_factory, host, port, **options)
+
     for _ in range(50):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            first = int(s.getsockname()[1])
-        if first + size > 65535:
-            continue
-        try:
-            for port in range(first, first + size):
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", port))
-        except OSError:
-            continue
-        return first
+        with contextlib.ExitStack() as sockets:
+            sock = sockets.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            first = int(sock.getsockname()[1])
+            if first + size - 1 > 65535:
+                continue
+            reserved = {first: sock}
+            try:
+                for port in range(first + 1, first + size):
+                    sock = sockets.enter_context(socket.socket())
+                    sock.bind(("127.0.0.1", port))
+                    reserved[port] = sock
+            except OSError as err:
+                if err.errno != errno.EADDRINUSE:
+                    raise
+                continue
+
+            with patch.object(loop, "create_server", listen):
+                yield first
+            return
     msg = "no free port range"
     raise AssertionError(msg)

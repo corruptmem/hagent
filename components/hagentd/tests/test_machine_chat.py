@@ -60,7 +60,7 @@ from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
-from helpers.fake_incus import FakeIncus, fake_incus, free_range, short_dir
+from helpers.fake_incus import FakeIncus, fake_incus, reserve_origin_ports, short_dir
 from helpers.images import TEST_IMAGE
 from helpers.no_machines import NO_MACHINES
 from helpers.other_kind import other_kind
@@ -168,6 +168,7 @@ async def env(  # noqa: PLR0915 - one start for each part
         short_dir() as folder,
         fake_incus(folder) as fake,
         harness(tmp_path) as h,
+        reserve_origin_ports() as first,
     ):
         root = folder / "m"
         root.mkdir()
@@ -179,9 +180,9 @@ async def env(  # noqa: PLR0915 - one start for each part
                 "machine": {
                     "incus_socket": fake.socket,
                     "root_dir": str(root),
-                    # A free range: tests run side by side (TASK-210.6).
+                    # Hold the range while tests run side by side (TASK-210.6).
                     "origin_host": "127.0.0.1",
-                    "origin_port_first": (first := free_range()),
+                    "origin_port_first": first,
                     "origin_port_last": first + 7,
                 },
                 # The sandbox origins check the address (TASK-210.6).

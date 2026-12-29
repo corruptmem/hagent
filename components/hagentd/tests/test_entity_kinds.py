@@ -362,10 +362,10 @@ def test_a_pattern_that_can_block_is_refused(bad: str) -> None:
 
 
 def test_the_slowest_pattern_is_fast() -> None:
-    begin = time.process_time()
+    begin = time.thread_time()
     for _ in range(3):
         assert not pattern.matches(r"[^\d]*[^\d]*" + "a{9}" * 20 + "b", "a" * 255)
-    assert time.process_time() - begin < 1.0
+    assert time.thread_time() - begin < 1.0
 
 
 async def test_a_pattern_covers_the_full_text(env: Env) -> None:

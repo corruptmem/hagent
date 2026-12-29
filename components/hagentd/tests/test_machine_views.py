@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import socket
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,7 +39,7 @@ from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import VIEW_CSP, Tokens, proxy_page
 from hagent_app.tools.audit import AuditLog
-from helpers.fake_incus import FakeIncus, fake_incus, short_dir
+from helpers.fake_incus import FakeIncus, fake_incus, reserve_origin_ports, short_dir
 from helpers.fake_mcp import VIEW_HTML, FakeAgent, fake_mcp
 from helpers.no_machines import NO_MACHINES
 from helpers.other_kind import other_kind
@@ -107,25 +106,6 @@ class Env:
         )
 
 
-def _free_range(size: int = 8) -> int:
-    """The first port of a range of free ports on 127.0.0.1."""
-    for _ in range(50):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            first = int(s.getsockname()[1])
-        if first + size > 65535:
-            continue
-        try:
-            for port in range(first, first + size):
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", port))
-        except OSError:
-            continue
-        return first
-    msg = "no free port range"
-    raise AssertionError(msg)
-
-
 @pytest.fixture
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with (
@@ -133,10 +113,10 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         fake_incus(folder) as fake,
         fake_mcp() as endpoint,
         harness(tmp_path) as h,
+        reserve_origin_ports() as first,
     ):
         root = folder / "m"
         root.mkdir()
-        first = _free_range()
         config = Config(
             ha_url=h.ha.url,
             ha_token=h.ha.token,

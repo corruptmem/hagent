@@ -12,6 +12,15 @@ rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt"
 "npm:backlog.md" = "1.49.3"
 "pipx:pre-commit" = "4.7.0"
 
+[settings]
+# The full check has twelve independent parts. Use -j to lower the limit.
+jobs = 12
+
+[env]
+# Use a disk-backed folder by default. On a host with enough space in /tmp,
+# set PYTEST_DEBUG_TEMPROOT=/tmp to use memory for the pytest temporary files.
+PYTEST_DEBUG_TEMPROOT = "{% if env.PYTEST_DEBUG_TEMPROOT | default(value='') %}{{ env.PYTEST_DEBUG_TEMPROOT }}{% else %}/var/tmp{% endif %}"
+
 [tasks.setup]
 description = "Install dependencies and git hooks"
 run = [
@@ -63,33 +72,41 @@ run = ["uv run ruff format .", "uv run ruff check --fix ."]
 
 [tasks.typecheck]
 description = "Static type checking"
-run = "HAGENT_HEAVY_CLASS=typecheck {{config_root}}/scripts/heavy uv run mypy"
+run = "uv run mypy"
 
 # pytest-xdist runs the app tests in HAGENT_TEST_WORKERS processes (default
-# 4). Each worker gets its own folder under the base temp folder. Set
+# 14). Each worker gets its own folder under the base temp folder. Set
 # HAGENT_TEST_WORKERS=0 to run in one process.
 [tasks.test]
 description = "Run tests"
-run = "{{config_root}}/scripts/heavy uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal"
+run = "uv run pytest -n ${HAGENT_TEST_WORKERS:-14} --dist worksteal"
 
 # The HA integration has its own uv project
 # (components/integration/pyproject.toml), because HA Core pins conflict with
 # the app. Two environments: components/integration/.venv (HA Core 2026.10.4
-# with pytest-homeassistant-custom- component) and
+# with pytest-homeassistant-custom-component) and
 # components/integration/.venv-ha2611 (HA Core 2026.11.1, for mypy and the
 # EVALUATE and input tests).
 [tasks.test-integration]
 description = "Integration tests against HA Core in memory"
+depends = ["test-integration-ha2610", "test-integration-ha2611"]
+
+[tasks.test-integration-ha2610]
+hide = true
 dir = "components/integration"
-run = [
-  "{{config_root}}/scripts/heavy uv run pytest",
-  "{{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 pytest tests_ha2611",
-]
+run = "uv run pytest -n ${HAGENT_INTEGRATION_WORKERS:-8} --dist worksteal"
+
+[tasks.test-integration-ha2611]
+hide = true
+dir = "components/integration"
+env = { UV_PROJECT_ENVIRONMENT = ".venv-ha2611" }
+run = "uv run --no-default-groups --group ha2611 pytest -n ${HAGENT_INTEGRATION_WORKERS:-2} --dist worksteal tests_ha2611"
 
 [tasks.typecheck-integration]
 description = "Static type checking of the integration (HA Core 2026.11.1)"
 dir = "components/integration"
-run = "HAGENT_HEAVY_CLASS=typecheck {{config_root}}/scripts/heavy env UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv run --no-default-groups --group ha2611 mypy"
+env = { UV_PROJECT_ENVIRONMENT = ".venv-ha2611" }
+run = "uv run --no-default-groups --group ha2611 mypy"
 
 # hagent-cli, the program of the machines (components/hagent-cli). The last
 # step runs the program against the real channel code of the app.
@@ -101,7 +118,7 @@ run = [
   "cargo clippy --locked --all-targets -- -D warnings",
   "cargo test --locked",
   "cargo build --locked",
-  "HAGENT_CLI=$PWD/target/x86_64-unknown-linux-musl/debug/hagent-cli {{config_root}}/scripts/heavy uv run --project {{config_root}} --directory {{config_root}} pytest components/hagentd/tests/test_hagent_cli.py",
+  "HAGENT_CLI=$PWD/target/x86_64-unknown-linux-musl/debug/hagent-cli uv run --project {{config_root}} --directory {{config_root}} pytest components/hagentd/tests/test_hagent_cli.py",
 ]
 
 [tasks.cli-build]
@@ -114,11 +131,29 @@ run = [
 
 [tasks.frontend]
 description = "Front end: eslint, prettier, tsc and vitest"
+depends = ["frontend-lint", "frontend-format", "frontend-typecheck", "frontend-test"]
+
+[tasks.frontend-lint]
+hide = true
 dir = "components/web"
-# Three processes of vitest, because the app tests run at the same time in
-# `mise run check`. Each one uses up to 650 MB of memory.
+run = "npm run lint -- --concurrency=2"
+
+[tasks.frontend-format]
+hide = true
+dir = "components/web"
+run = "npm run format:check"
+
+[tasks.frontend-typecheck]
+hide = true
+dir = "components/web"
+run = "npm run typecheck"
+
+[tasks.frontend-test]
+hide = true
+dir = "components/web"
+# Limit Vitest because it runs with ESLint and the Python suites.
 env = { VITEST_MAX_WORKERS = "{{env.VITEST_MAX_WORKERS | default(value='3')}}" }
-run = "npm run check"
+run = "npm run test"
 
 [tasks.frontend-build]
 description = "Build the management UI into components/web/dist"
@@ -134,19 +169,8 @@ description = "Release X.Y.Z: collect docs/changes/ into CHANGELOG.md and set VE
 usage = 'arg "<version>" help="The new version, X.Y.Z"'
 run = 'uv run python scripts/release.py "$usage_version"'
 
-# One lock of scripts/heavy covers all the tests of the check, so that the
-# test suites run at the same time. With a lock for each suite they
-# would run one after the other, and the small ones use one CPU only
-# (TASK-236, docs/tooling.md). The type checks take their own lock. With
-# `raw`, a failed check returns only when its other parts have stopped.
 [tasks.check]
 description = "Run every check that CI and pre-commit run"
-raw = true
-run = "{{config_root}}/scripts/heavy mise run check-parts"
-
-[tasks.check-parts]
-description = "The parts of the check, at the same time. Run `mise run check`"
-hide = true
 depends = [
   "lint",
   "check-agent",

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import base64
-from time import perf_counter
+import re
+from time import thread_time
 
 import pytest
 from hagent_app.json_media import Media, media
@@ -106,12 +107,26 @@ def test_jpeg_standalone_markers_do_not_have_a_length_field() -> None:
     assert _openai_image("image/jpeg", header, "gpt-6.3-astra").tokens == 5
 
 
-def test_large_base64_with_a_bad_end_is_rejected_quickly() -> None:
+def test_large_base64_with_a_bad_end_only_decodes_its_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     prefix = "iVBORw0KGgoAAAAA"
     payload = prefix + "A" * (30_000_000 - len(prefix) - 1) + "!"
     part = {"type": "input_image", "image_url": f"data:image/png;base64,{payload}"}
     body = {"input": [{"content": [part]}]}
-    start = perf_counter()
+    decode = base64.b64decode
+    lengths = []
+
+    def counted(value: str) -> bytes:
+        lengths.append(len(value))
+        return decode(value)
+
+    monkeypatch.setattr(base64, "b64decode", counted)
+    # Compare with one native scan of the same invalid payload.
+    start = thread_time()
+    assert re.fullmatch(r"[A-Za-z0-9+/]++={0,2}", payload) is None
+    reference = thread_time() - start
+    start = thread_time()
     assert media(body, "openai_responses", "gpt-6.3-astra") == Media()
-    elapsed = perf_counter() - start
-    assert elapsed < 1.0
+    assert thread_time() - start < min(1.0, 3 * reference)
+    assert lengths == [16]

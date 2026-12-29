@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 import logging
 import shutil
-import socket
 import stat
 import subprocess
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -573,15 +572,12 @@ async def test_the_public_check_has_no_result_on_403_or_404(
 
 
 async def test_the_public_check_has_no_result_on_a_network_failure(
-    rig: Rig,
+    rig: Rig, closed_port: int
 ) -> None:
     """Real git against a closed port: no result, so the push fails closed
     (before TASK-66.11.1 this counted as private)."""
     git = rig.service.git(REPO)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    url = f"http://127.0.0.1:{port}/example-owner/heating.git"
+    url = f"http://127.0.0.1:{closed_port}/example-owner/heating.git"
     with (
         credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred,
         pytest.raises(GitError) as err,

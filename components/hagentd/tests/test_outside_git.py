@@ -1634,10 +1634,9 @@ async def test_git_runs_with_a_low_priority(
 
 
 async def test_a_reader_that_stops_gives_its_place_back(
-    out: Git, monkeypatch: pytest.MonkeyPatch
+    out: Git, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(git_http, "WAIT_SECONDS", 4.0)
-    monkeypatch.setattr(git_http, "SLOW_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(git_http, "SLOW_SECONDS", 1.0)
     agent, other = await _large_agent(out), await out.agent("Other")
     first, second = await out.program(agent), await out.program(agent)
     opened = [await _open_fetch(out, p, agent) for p in (first, first, first, second)]
@@ -1648,12 +1647,22 @@ async def test_a_reader_that_stops_gives_its_place_back(
             await asyncio.sleep(0.1)
 
     tasks = [asyncio.create_task(drip(r)) for r in opened]
-    await (await out.program(other)).clone(other)
-    for task in tasks:
-        task.cancel()
-    await asyncio.wait(tasks)
-    for response in opened:
-        response.close()
+    try:
+        await wait_until(
+            lambda: any(
+                record.name == git_http.__name__
+                and record.msg == "a fetch of a connected program stopped: %s"
+                and record.args == (TimeoutError,)
+                for record in caplog.records
+            )
+        )
+        await (await out.program(other)).clone(other)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for response in opened:
+            response.close()
 
 
 async def test_a_steady_slow_reader_gets_all(
@@ -1697,14 +1706,17 @@ async def test_a_steady_slow_reader_gets_all(
 async def test_the_end_of_an_access_frees_its_places(
     out: Git, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(git_http, "WAIT_SECONDS", 4.0)
+    monkeypatch.setattr(git_http, "SLOW_SECONDS", 2 * WAIT_SECONDS)
     agent, other = await _large_agent(out), await out.agent("Other")
     first, second = await out.program(agent), await out.program(agent)
     opened = [await _open_fetch(out, p, agent) for p in (first, first, first, second)]
-    await out.accesses.end([first.access.id, second.access.id])
-    await (await out.program(other)).clone(other)
-    for response in opened:
-        response.close()
+    try:
+        await out.accesses.end([first.access.id, second.access.id])
+        async with asyncio.timeout(WAIT_SECONDS):
+            await (await out.program(other)).clone(other)
+    finally:
+        for response in opened:
+            response.close()
 
 
 @pytest.mark.parametrize("ended", [False, True])
@@ -1712,11 +1724,12 @@ async def test_a_reader_that_stops_at_the_end(
     out: Git, monkeypatch: pytest.MonkeyPatch, ended: bool
 ) -> None:
     """git is done, and the last bytes wait for the client."""
-    monkeypatch.setattr(git_http, "WAIT_SECONDS", 4.0)
     monkeypatch.setattr(git_http, "SLOW_SECONDS", 60.0 if ended else 1.0)
     agent, other = await out.agent(), await out.agent("Other")
     first, second = await out.program(agent), await out.program(agent)
     real = web.StreamResponse.write_eof
+    release = asyncio.Event()
+    waiting: set[int] = set()
 
     async def stuck(self: web.StreamResponse, data: bytes = b"") -> None:
         request = self._req
@@ -1726,22 +1739,25 @@ async def test_a_reader_that_stops_at_the_end(
             and agent.id in request.path
             and not git_http._gone(request)
         ):
-            await asyncio.sleep(30)
+            waiting.add(id(request))
+            await release.wait()
         await real(self, data)
 
     monkeypatch.setattr(web.StreamResponse, "write_eof", stuck)
     opened = [await _open_fetch(out, p, agent) for p in (first, first, first, second)]
-    if ended:
-        await out.accesses.end([first.access.id, second.access.id])
-    await (await out.program(other)).clone(other)
-    for response in opened:
-        response.close()
+    try:
+        await wait_until(lambda: len(waiting) == len(opened))
+        if ended:
+            await out.accesses.end([first.access.id, second.access.id])
+        async with asyncio.timeout(WAIT_SECONDS):
+            await (await out.program(other)).clone(other)
+    finally:
+        release.set()
+        for response in opened:
+            response.close()
 
 
-async def test_a_push_that_waits_for_its_repository_takes_no_place(
-    out: Git, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(git_http, "WAIT_SECONDS", 2.0)
+async def test_a_push_that_waits_for_its_repository_takes_no_place(out: Git) -> None:
     agent, other = await out.agent(), await out.agent("Other")
     clone = await (await out.program(agent)).clone(agent)
     change = await commit(clone, "c.txt")
@@ -1749,17 +1765,21 @@ async def test_a_push_that_waits_for_its_repository_takes_no_place(
     free = await (await out.program(other)).clone(other)
     await commit(free, "c.txt")
     command = f"{ZERO} {change} refs/heads/fix"
-    async with out.proposals._lock(agent.id, REPO):
+    async with asyncio.TaskGroup() as group, out.proposals._lock(agent.id, REPO):
+        lock = out.proposals._locks[agent.id, REPO]
         tasks = [
-            asyncio.create_task(
+            group.create_task(
                 (await out.program(agent)).raw_push(agent, command, pack=pack)
             )
             for _ in range(git_http.MAX_TRANSFERS)
         ]
-        await asyncio.sleep(0.5)
-        await git(free, "push", "-q", "origin", "HEAD:fix")
-    for answer in await asyncio.gather(*tasks):
-        assert "ok refs/heads/fix" in answer
+        await wait_until(
+            lambda: len(getattr(lock, "_waiters", None) or ()) == git_http.MAX_TRANSFERS
+        )
+        async with asyncio.timeout(WAIT_SECONDS):
+            await git(free, "push", "-q", "origin", "HEAD:fix")
+    for task in tasks:
+        assert "ok refs/heads/fix" in task.result()
 
 
 @pytest.mark.parametrize("change", ["end", "less"])

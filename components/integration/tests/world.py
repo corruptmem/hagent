@@ -202,6 +202,15 @@ class World:
         return command["value"]
 
 
+def ha_state_update_timing_warning(record: logging.LogRecord) -> bool:
+    """Match HA's wall-time warning, which can also come from host load."""
+    return (
+        record.levelno == logging.WARNING
+        and record.name == "homeassistant.helpers.entity"
+        and record.msg == "Updating state for %s (%s) took %.3f seconds. Please %s"
+    )
+
+
 def problems(caplog: pytest.LogCaptureFixture) -> list[str]:
     """The log records that show an error, or a warning about this
     integration, for example about a deprecated member of HA."""
@@ -212,13 +221,7 @@ def problems(caplog: pytest.LogCaptureFixture) -> list[str]:
         or (
             record.levelno >= logging.WARNING
             and "hagent" in f"{record.name} {record.getMessage()}"
-            # HA also emits this warning when the host pauses the loop.
-            and not (
-                record.levelno == logging.WARNING
-                and record.name == "homeassistant.helpers.entity"
-                and record.msg
-                == "Updating state for %s (%s) took %.3f seconds. Please %s"
-            )
+            and not ha_state_update_timing_warning(record)
             # The warning of HA about each custom integration.
             and "has not been tested by Home Assistant" not in record.getMessage()
             and "hagent link" not in record.getMessage()
