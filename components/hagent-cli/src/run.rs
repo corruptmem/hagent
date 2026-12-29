@@ -271,7 +271,10 @@ fn model(args: &Args) -> Result<()> {
         } else {
             facts.get("chat_model") // Older apps.
         };
-        if let Some(problem) = first.and_then(|m| m.get("problem")).and_then(Value::as_str) {
+        // The app answers a call with its own error for a spent budget.
+        let spent = first.and_then(|m| m.get("problem_code")) == Some(&Value::from("budget_spent"));
+        let problem = first.and_then(|m| m.get("problem")).and_then(Value::as_str);
+        if let Some(problem) = problem.filter(|_| !spent) {
             return Err(Failure::new("model_not_allowed", problem));
         }
         first

@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import permutations
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -27,6 +27,7 @@ from agentd.models import (
     BlockedError,
     build_model,
     call_refused,
+    effort_settings,
     model_client,
 )
 from agentd.settings import Settings
@@ -410,3 +411,37 @@ async def test_only_an_error_that_stays_is_a_refused_call(
         with pytest.raises(ModelHTTPError) as caught:
             await Agent(build_model(key, settings, http)).run("Hi")
     assert call_refused(caught.value) is refused
+
+
+@pytest.mark.parametrize(
+    ("key", "effort", "sent"),
+    [
+        ("openrouter/openai/gpt-5-mini", "minimal", "minimal"),
+        ("openrouter/openai/gpt-5.2", "minimal", "low"),
+        ("openrouter/vendor/model", "minimal", "low"),
+        ("openrouter/openai/gpt-5-mini", "high", "high"),
+    ],
+)
+async def test_an_openrouter_model_gets_minimal_only_if_it_has_it(
+    settings: Settings, key: str, effort: str, sent: str
+) -> None:
+    async with model_client() as http:
+        found = effort_settings(key, build_model(key, settings, http), effort, settings)
+    assert found is not None
+    body = cast("dict[str, Any]", found["extra_body"])
+    assert body["reasoning"]["effort"] == sent
+
+
+async def test_claude_opus_4_5_gets_an_effort_and_a_budget(settings: Settings) -> None:
+    """With a budget only, its default effort applies: high."""
+    key = "anthropic/claude-opus-4-5"
+    async with model_client() as http:
+        model = build_model(key, settings, http)
+        found = effort_settings(key, model, "minimal", settings)
+        assert found == {
+            "anthropic_effort": "low",
+            "anthropic_thinking": {"type": "enabled", "budget_tokens": 1024},
+        }
+        # The output limit is too small for a budget.
+        small = replace(settings, max_tokens=1024)
+        assert effort_settings(key, model, "low", small) == {"anthropic_effort": "low"}

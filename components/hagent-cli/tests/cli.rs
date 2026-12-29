@@ -562,6 +562,28 @@ fn model_ask_uses_the_first_offer_and_honours_a_block() {
 }
 
 #[test]
+fn a_spent_budget_does_not_block_the_first_model() {
+    let channel = fake(|_, seen, mut stream| {
+        let (status, body) = if seen.line == "GET /self" {
+            (
+                200,
+                r#"{"allowed_models":[{"key":"a/b","problem":"spent","problem_code":"budget_spent"}]}"#,
+            )
+        } else {
+            (
+                402,
+                r#"{"error":{"message":"daily budget of the agent","code":"budget_spent"}}"#,
+            )
+        };
+        stream
+            .write_all(reply(status, "application/json", body).as_bytes())
+            .unwrap();
+    });
+    let failure = channel.run(&["model", "ask", "x"], b"");
+    assert!(failure.err.contains("budget_spent"), "{}", failure.err);
+}
+
+#[test]
 fn a_model_answer_is_the_text() {
     let channel = fake(|_, seen, mut stream| {
         let body = match seen.line.as_str() {

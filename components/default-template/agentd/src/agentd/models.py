@@ -17,6 +17,7 @@ from pydantic_ai.models.openai import (
     OpenAIResponsesModel,
     OpenAIResponsesModelSettings,
 )
+from pydantic_ai.profiles.openai import openai_model_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings, ThinkingLevel, merge_model_settings
@@ -37,6 +38,8 @@ PAYMENT_REQUIRED = 402
 # The start of the message of an HTTP 402 of the app. Each other 402 comes
 # from the provider: its account has no credit.
 BUDGET_SPENT = "daily budget of "
+# The code of the same cause in a row of ``allowed_models`` (``GET /self``).
+BUDGET_CODE = "budget_spent"
 # The start of the message that the channel sends in place of an HTTP 401 or
 # 403 of the provider, also in an older app. The status of this
 # reply is 502.
@@ -181,7 +184,10 @@ def model_key(settings: Settings, facts: Mapping[str, Any]) -> str:
             msg = "the app offers no allowed model"
             raise NoModelError(msg)
         first = offered[0]
-        if problem := first.get("problem"):
+        # A spent budget does not block the model. ``CallState.spent`` has it. As a
+        # problem, each change of it would start work that paid too often again.
+        spent = first.get("problem_code") == BUDGET_CODE
+        if (problem := first.get("problem")) and not spent:
             msg = f"the model {first['key']} is not callable: {problem}"
             raise NoModelError(msg)
         return str(first["key"])
@@ -210,7 +216,11 @@ def small_model(settings: Settings, facts: Mapping[str, Any]) -> str | None:
     except NoModelError:
         return None
     if "allowed_models" in facts:
-        keys = [str(row["key"]) for row in facts["allowed_models"] if row["callable"]]
+        keys = [
+            str(row["key"])
+            for row in facts["allowed_models"]
+            if row["callable"] or row.get("problem_code") == BUDGET_CODE
+        ]
     else:
         offered = facts.get("models")
         keys = [str(k) for k in offered] if isinstance(offered, list) else []
@@ -246,12 +256,33 @@ def check_settings(key: str, model: Model, settings: Settings) -> ModelSettings:
 
 
 def reasoning_effort(settings: Settings, facts: Mapping[str, Any]) -> str | None:
-    """Only inherit an effort with the model of an older app."""
-    if settings.effort or settings.model or "allowed_models" in facts:
+    """The local effort. With no local model either, the effort that the app saved
+    for the offered model: a machine from before TASK-247 then keeps its effort."""
+    if settings.effort or settings.model:
         return settings.effort or None
     chat = facts.get("chat_model")
-    effort = chat.get("reasoning_effort") if isinstance(chat, Mapping) else None
-    return effort if isinstance(effort, str) else None
+    if not isinstance(chat, Mapping):
+        return None
+    try:
+        key = model_key(settings, facts)
+    except NoModelError:
+        return None
+    effort = chat.get("reasoning_effort")
+    return effort if key == chat.get("key") and isinstance(effort, str) else None
+
+
+def _openrouter_level(key: str, effort: str) -> str:
+    """``minimal`` only for a model that is known to have it, else ``low``. The
+    effort cap of the app has the same rule."""
+    if effort != "minimal":
+        return effort
+    model = key.removeprefix(OPENROUTER)
+    if model.startswith(OPENAI):
+        profile = openai_model_profile(model.removeprefix(OPENAI))
+        efforts = profile.get("openai_reasoning_efforts")
+        if isinstance(efforts, set | frozenset) and effort in efforts:
+            return effort
+    return "low"
 
 
 def effort_settings(
@@ -267,7 +298,7 @@ def effort_settings(
         # that the code harness sends, also for each model. OpenRouter decides
         # what a model does with it. Some models refuse a forced tool call with
         # reasoning, so the result of an invocation forces none.
-        level = "low" if effort == "minimal" else effort
+        level = _openrouter_level(key, effort)
         reasoning = {"effort": level, "enabled": True}
         return ModelSettings(extra_body={"reasoning": reasoning, "tool_choice": "auto"})
     if isinstance(model, AnthropicModel) and not model.profile.get(
@@ -276,11 +307,14 @@ def effort_settings(
         # An older model gets a token budget for its thinking. Anthropic refuses
         # a budget that is not below the output limit.
         budget = min(THINKING_TOKENS.get(effort, 0), settings.max_tokens // 2)
-        if budget < MIN_THINKING_TOKENS:
-            return None
-        return AnthropicModelSettings(
-            anthropic_thinking={"type": "enabled", "budget_tokens": budget}
-        )
+        found = AnthropicModelSettings()
+        if model.profile.get("anthropic_supports_effort"):
+            # Claude Opus 4.5 takes both. With no effort, its default is high.
+            level = "low" if effort == "minimal" else effort
+            found["anthropic_effort"] = cast("Any", level)
+        if budget >= MIN_THINKING_TOKENS:
+            found["anthropic_thinking"] = {"type": "enabled", "budget_tokens": budget}
+        return found or None
     return ModelSettings(thinking=cast("ThinkingLevel", effort))
 
 
