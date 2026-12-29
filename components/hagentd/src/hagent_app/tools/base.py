@@ -212,6 +212,9 @@ class Tool(ABC):
     # False if ``authorize`` reads only the definition, not the HA
     # registries. A change of the registries then needs no new check.
     checks_registry: ClassVar[bool] = True
+    # True if ``run`` reads HA in pages. Each page is a new read, so the
+    # executor gives the tool a client that checks before each command.
+    paged: ClassVar[bool] = False
 
     def audit_request(self, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         """The audit form of the raw arguments of a call, before the scope

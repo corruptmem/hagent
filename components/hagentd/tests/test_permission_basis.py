@@ -11,14 +11,19 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
+from hagent_app.machine import ha_api
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
+from hagent_app.tools import ToolContext
 from hagent_app.tools import registry as registry_module
+from hagent_app.tools.audit import MACHINE_ORIGIN
 from hagent_app.tools.registry import changed_entries
+from hagent_app.tools.scope import agent_scope
 from helpers.fake_ha import FakeHA
 from helpers.gate import LISTS, Gate, Pause
 from helpers.home import DEV_KITCHEN, DEV_THERMO
@@ -36,7 +41,8 @@ LIGHT_ON = {
 
 def _logbook(ha: FakeHA, _msg: dict[str, Any]) -> list[dict[str, Any]]:
     """One row for each entity, also without a filter."""
-    return [{"when": 1.0, "entity_id": e, "message": "on"} for e in ha.states]
+    when = datetime.fromisoformat(START).timestamp() + 1800
+    return [{"when": when, "entity_id": e, "message": "on"} for e in ha.states]
 
 
 @pytest.fixture
@@ -207,6 +213,7 @@ async def test_a_read_uses_the_scope_after_the_audit_write(
 ) -> None:
     agent = await h.agent(**KITCHEN)
     read = _reads(_gateway(h), agent.id)[name]
+    assert "'light.kitchen'" in repr(await read())  # else the test proves nothing
     h.reset()
     with Pause(h.audit, "begin") as pause:
         work = asyncio.create_task(read())
@@ -222,47 +229,170 @@ async def test_a_read_uses_the_scope_after_the_audit_write(
     assert "light.kitchen'" not in repr(h.ha.ha_commands())
 
 
-@pytest.mark.parametrize(
-    ("name", "command"),
-    [
-        ("history", "history/history_during_period"),
-        ("logbook", "logbook/get_events"),
-        ("statistics", "recorder/statistics_during_period"),
-        ("registry", LISTS[0]),
-    ],
-)
-async def test_an_answer_of_ha_is_checked_before_it_goes_to_the_agent(
-    h: Harness, name: str, command: str
+PAGED = {
+    "history": "history/history_during_period",
+    "statistics": "recorder/statistics_during_period",
+}
+
+
+@pytest.mark.parametrize("name", PAGED)
+@pytest.mark.parametrize("path", ["tool", "channel"])
+@pytest.mark.parametrize("first", ["time zone", "page"])
+async def test_each_page_is_a_new_read(
+    h: Harness, name: str, path: str, first: str
 ) -> None:
+    """The scope ends after the first command of the read. HA gets no other
+    one."""
     agent = await h.agent(**KITCHEN)
-    read = _reads(_gateway(h), agent.id)[name]
-    with Pause(h.client, "command_sized", lambda m: m["type"] == command) as pause:
+    gateway = _gateway(h)
+    ids = ["light.kitchen"]
+    # A time with no zone needs the configuration of HA first. A long time
+    # needs pages.
+    start, end = "2026-01-01T00:00:00", "2026-12-29T00:00:00"
+    if first == "page":
+        start, end = f"{start}+00:00", f"{end}+00:00"
+    times = {"start_time": start, "end_time": end}
+    query = {"statistic_ids": ids, "period": "5minute", **times}
+
+    async def read() -> str | None:
+        key = "entity_ids" if name == "history" else "statistic_ids"
+        if path == "tool":
+            arguments = {key: ids, "start": start, "end": end}
+            result = await h.call(agent, f"ha.get_{name}", arguments)
+            assert result.data is None
+            return result.error_code
+        try:
+            if name == "history":
+                await gateway.history(agent.id, start, end, ids, {})
+            else:
+                await gateway.statistics(agent.id, query)
+        except HAFailure as err:
+            return err.code
+        return None
+
+    h.reset()
+    with Pause(h.client, "command_sized") as pause:
         work = asyncio.create_task(read())
         await _at(pause)
         await _rescoped(h, agent)
         pause.open.set()
-        if name == "registry":
-            kept = [e["entity_id"] for e in await work]
-            assert "light.kitchen" not in kept
-            assert "light.lounge" in kept
-        else:
-            with pytest.raises(HAFailure) as info:
-                await work
-            assert info.value.code == "ha_unavailable"
-            assert (await _rows(h))[-1]["status"] == "error"
+        expected = "out_of_scope" if path == "tool" else "ha_unavailable"
+        assert await work == expected
+    sent = [c["type"] for c in h.ha.ha_commands()]
+    assert sent == (["get_config"] if first == "time zone" else [PAGED[name]])
+    if path == "channel":
+        assert (await _rows(h))[-1]["status"] == "error"
 
 
-async def test_a_tool_withholds_an_answer_that_lost_its_scope(h: Harness) -> None:
+@pytest.mark.parametrize("name", READS)
+async def test_an_answer_that_was_permitted_reaches_the_agent(
+    h: Harness, name: str
+) -> None:
+    """The time of the check of a read is the time when the app takes the
+    data. A later change does not take the answer back."""
     agent = await h.agent(**KITCHEN)
-    arguments = {"entity_ids": ["light.kitchen"], "start": START}
-    with Pause(h.client, "command_sized") as pause:
-        work = asyncio.create_task(h.call(agent, "ha.get_history", arguments))
+    read = _reads(_gateway(h), agent.id)[name]
+    with Pause(h.audit, "finish", before=True) as pause:
+        work = asyncio.create_task(read())
         await _at(pause)
         await _rescoped(h, agent)
         pause.open.set()
-        result = await work
-    assert (result.ok, result.data) == (False, None)
-    assert result.error_code == "out_of_scope"
+        assert "'light.kitchen'" in repr(await work)
+
+
+@pytest.mark.parametrize("change", [_loaded, _rescoped])
+async def test_a_search_gives_one_registry_view(
+    h: Harness, change: Callable[[Harness, Agent], Awaitable[None]]
+) -> None:
+    agent = await h.agent(**KITCHEN)
+    ctx = ToolContext(agent, origin=MACHINE_ORIGIN)
+
+    async def search() -> list[str]:
+        result = await h.executor.execute(ctx, "ha.find_entities", {})
+        assert result.ok
+        return [e["entity_id"] for e in result.data]
+
+    assert "light.kitchen" in await search()
+    with Pause(h.audit, "begin") as pause:
+        work = asyncio.create_task(search())
+        await _at(pause)
+        await change(h, agent)
+        pause.open.set()
+        found = await work
+    current = await h.agents.get(agent.id)
+    scope = agent_scope(current.definition, h.registry.current())
+    assert found
+    assert "light.kitchen" not in found
+    assert all(scope.read.contains(e) for e in found)
+
+
+# ------------------------------------------- the registry lists
+
+
+def _ids(entries: list[dict[str, Any]], which: str) -> list[str]:
+    key = {"device": "id"}.get(which, f"{which}_id")
+    return sorted(e[key] for e in entries)
+
+
+@pytest.mark.parametrize("which", ["entity", "device", "area"])
+async def test_a_registry_list_comes_from_one_view(h: Harness, which: str) -> None:
+    """The thermostat moves to the kitchen device between two lists. Its old
+    device and its old area are outside the scope before and after."""
+    agent = await h.agent(**KITCHEN)
+    gateway = _gateway(h)
+    before = _ids(await gateway.registry_list(agent.id, which), which)
+    command = "config/entity_registry/list"
+    with Pause(h.client, "command_sized", lambda m: m["type"] == command) as pause:
+        work = asyncio.create_task(gateway.registry_list(agent.id, which))
+        await _at(pause)
+        h.ha.entry("entity", "climate.lounge")["device_id"] = DEV_KITCHEN
+        loads = h.registry.reload_count
+        await h.ha.registry_changed("entity", "climate.lounge")
+        await wait_until(lambda: h.registry.reload_count > loads)
+        await _settled(h)
+        pause.open.set()
+        found = _ids(await work, which)
+    assert found == _ids(await gateway.registry_list(agent.id, which), which)
+    if which == "entity":
+        assert set(found) - set(before) == {"climate.lounge"}
+    else:
+        assert found == before
+
+
+async def test_a_registry_list_of_a_deleted_agent_stops(h: Harness) -> None:
+    agent = await h.agent(**KITCHEN)
+    gateway = _gateway(h)
+    h.reset()
+    with Pause(h.client, "command_sized") as pause:
+        work = asyncio.create_task(gateway.registry_list(agent.id, "area"))
+        await _at(pause)
+        await _deleted(h, agent)
+        pause.open.set()
+        with pytest.raises(HAFailure) as info:
+            await work
+    assert info.value.code == "not_found"
+    assert [c["type"] for c in h.ha.commands] == [LISTS[0]]
+
+
+async def test_a_registry_list_gives_up_when_each_try_meets_a_change(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await h.agent(**KITCHEN)
+    gateway = _gateway(h)
+    sized = h.client.command_sized
+
+    async def changing(message: Any) -> Any:
+        answer = await sized(message)
+        h.registry._new_view()  # as each registry event does
+        return answer
+
+    monkeypatch.setattr(h.client, "command_sized", changing)
+    h.reset()
+    with pytest.raises(HAFailure) as info:
+        await gateway.registry_list(agent.id, "area")
+    assert info.value.code == "ha_unavailable"
+    assert "try again in a few seconds" in info.value.message
+    assert len(h.ha.commands) == ha_api.MAX_READS
 
 
 # ------------------------------------------- the set-up of a link (M2)
@@ -357,6 +487,9 @@ OLD, NEW = "light.kitchen", "light.renamed"
         {"entity_id": "Light Kitchen", "changes": {}},
         {"entity_id": ["light.renamed"], "changes": {}},
         {"changes": {}},
+        {"entity_id": OLD, "changes": {}, "action": []},
+        {"entity_id": OLD, "changes": {}, "action": {}},
+        {"entity_id": OLD, "changes": {}, "action": None},
     ],
 )
 async def test_a_rename_that_does_not_name_both_ids_doubts_all(

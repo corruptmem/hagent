@@ -327,6 +327,7 @@ class GetHistory(_ReadTool):
         "for each state) and get only a summary."
     )
     args_model = HistoryArgs
+    paged = True
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: HistoryArgs
@@ -381,6 +382,7 @@ class GetStatistics(_ReadTool):
         "(one row for each period) and get only a summary."
     )
     args_model = StatisticsArgs
+    paged = True
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: StatisticsArgs

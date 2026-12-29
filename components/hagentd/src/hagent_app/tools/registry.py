@@ -569,7 +569,9 @@ def changed_entries(event: Event) -> tuple[DoubtKind, tuple[str, ...]] | None:
         if domain is None or service is None or not _ENTITY_ID.fullmatch(name):
             return None
         return "services", (name,)
-    if kind not in _REGISTRY_IDS or data.get("action") not in _ACTIONS:
+    action = data.get("action")
+    known = isinstance(action, str) and action in _ACTIONS
+    if kind not in _REGISTRY_IDS or not known:
         return None
     what, key = _REGISTRY_IDS[kind]
     if what == "entities":

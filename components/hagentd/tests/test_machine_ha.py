@@ -11,7 +11,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -30,7 +30,7 @@ from hagent_app.tools.scope import agent_scope
 from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError
 from helpers.fake_incus import short_dir
-from helpers.gate import LISTS, Gate
+from helpers.gate import LISTS, Gate, Pause
 from helpers.home import DEV_KITCHEN
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, wait_until
@@ -724,9 +724,11 @@ async def test_a_lost_link_keeps_a_raw_subscription_with_nothing_waiting(
     env: Env,
 ) -> None:
     async with _stream(env, "subscribe_events") as ws:
+        link = env.h.client.link
         await env.h.ha.restart()
         env.h.ha.up()
-        await wait_until(lambda: not env.h.client.connected)
+        # The link can be back at once, so the test looks at its number.
+        await wait_until(lambda: env.h.client.link > link)
         await wait_until(lambda: env.h.registry.settled() is not None)
         await env.h.ha.set_state("light.kitchen", "on")
         assert await _change(ws) == {"light.kitchen": "on"}
@@ -745,6 +747,173 @@ async def test_an_entity_that_leaves_the_scope_gets_one_removal(env: Env) -> Non
         await ha.set_state("switch.kettle", "off")
         await ha.set_state("light.kitchen", "on")
         assert await _change(ws) == {"light.kitchen": "on"}
+
+
+@pytest.mark.parametrize("bad", [[], {}, ["light.kitchen"], None, 7])
+async def test_an_event_with_a_bad_field_does_not_stop_the_stream(
+    env: Env, bad: Any
+) -> None:
+    stream = ha_routes._Stream(1, True, frozenset({"light.kitchen"}))
+    assert not stream.wants({"data": {"entity_id": bad}})
+    scope = (await env.gateway.scoped(env.agent.id)).scope
+    assert event_fate(scope, {"event_type": bad, "data": {}}) == "drop"
+
+
+class _Sink:
+    """A socket that keeps the messages."""
+
+    def __init__(self) -> None:
+        self.messages: list[dict[str, Any]] = []
+
+    async def send_str(self, text: str) -> None:
+        self.messages.append(json.loads(text))
+
+    async def close(self) -> None:
+        """Nothing to close."""
+
+
+async def _session(env: Env, sink: _Sink, agent_id: str = "") -> ha_routes._Session:
+    session = ha_routes._Session(
+        env.gateway,
+        env.h.client,
+        agent_id or env.agent.id,
+        sink,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+    )
+    await session._subscribe(1, None, entities=True)
+    return session
+
+
+async def test_the_lists_after_a_reconnect_let_the_event_loop_run(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Many machines need all their states at the same time. In one turn of
+    the event loop, the app builds one part of one list."""
+    monkeypatch.setattr(ha_routes, "LIST_PART", 2)
+    sinks = [_Sink() for _ in range(8)]
+    sessions = [await _session(env, sink) for sink in sinks]
+    built = most = 0
+    compress = ha_api.compressed_state
+
+    def count(state: Any) -> Any:
+        nonlocal built
+        built += 1
+        return compress(state)
+
+    async def watch() -> None:
+        nonlocal most
+        while True:
+            before = built
+            await asyncio.sleep(0)
+            most = max(most, built - before)
+
+    monkeypatch.setattr(ha_routes, "compressed_state", count)
+    watcher = asyncio.create_task(watch())
+    streams = [next(iter(s._streams.values())) for s in sessions]
+    await asyncio.gather(
+        *(s._send_states(st) for s, st in zip(sessions, streams, strict=True))
+    )
+    watcher.cancel()
+    assert built == len(KITCHEN_IDS) * len(sessions)
+    assert most <= 2
+    for sink in sinks:
+        assert sorted(sink.messages[-1]["event"]["a"]) == KITCHEN_IDS
+    for session in sessions:
+        await session.close()
+
+
+@pytest.mark.parametrize("change", ["scope", "stream", "link"])
+async def test_a_list_of_states_is_checked_again_after_each_part(
+    env: Env, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    monkeypatch.setattr(ha_routes, "LIST_PART", 1)
+    sink = _Sink()
+    session = await _session(env, sink)
+    stream = session._streams[1]
+    sent = len(sink.messages)
+    compress = ha_api.compressed_state
+    reached = asyncio.get_running_loop().create_future()
+
+    def note(state: Any) -> Any:
+        if not reached.done():
+            reached.set_result(None)
+        return compress(state)
+
+    monkeypatch.setattr(ha_routes, "compressed_state", note)
+    work = asyncio.create_task(session._send_states(stream))
+    await reached
+    if change == "scope":
+        env.h.grounds.definitions._newest[env.agent.id] = 2
+        read = env.h.agents.reader.get
+
+        async def narrow(_self: Any, agent_id: str) -> Any:
+            found = await read(agent_id)
+            assert found is not None
+            data = json.loads(found.definition.model_dump_json())
+            data["tools"]["ha"] = {"level": "read", "scope": {"areas": ["lounge"]}}
+            new = AgentDefinition.from_json(json.dumps(data))
+            return replace(found, version=2, definition=new)
+
+        monkeypatch.setattr(type(env.h.agents.reader), "get", narrow)
+    elif change == "stream":
+        del session._streams[1]
+    else:
+        env.h.client.link += 1
+    await work
+    new = sink.messages[sent:]
+    if change == "scope":
+        [message] = new
+        assert "light.kitchen" not in message["event"]["a"]
+        assert "light.lounge" in message["event"]["a"]
+        assert message["event"]["r"] == KITCHEN_IDS
+    elif change == "stream":
+        assert new == []
+        assert stream not in session._behind
+    else:
+        # A new list, all with the new link.
+        [message] = new
+        assert sorted(message["event"]["a"]) == KITCHEN_IDS
+    await session.close()
+
+
+async def test_an_ended_stream_gets_no_list(env: Env) -> None:
+    sink = _Sink()
+    session = await _session(env, sink)
+    stream = session._streams[1]
+    sent = len(sink.messages)
+    env.gateway.invalidate(env.agent.id)
+    with Pause(env.gateway, "_load") as pause:
+        work = asyncio.create_task(session._send_states(stream))
+        async with asyncio.timeout(WAIT_SECONDS):
+            await pause.waiting.wait()
+        await session._unsubscribe(2, 1)
+        pause.open.set()
+        await work
+    assert [m["type"] for m in sink.messages[sent:]] == ["result"]
+    assert not session._held
+    assert not session._behind
+    await session.close()
+
+
+async def test_an_event_waits_when_the_definition_changes_again_and_again(
+    env: Env,
+) -> None:
+    sink = _Sink()
+    session = await _session(env, sink)
+    reads = 0
+
+    async def known(_agent_id: str) -> bool:
+        nonlocal reads
+        reads += 1
+        return True
+
+    gateway: Any = env.gateway
+    gateway.fate, gateway.known = lambda *_a: None, known
+    event = {"event_type": "state_changed", "data": {"entity_id": "light.kitchen"}}
+    item = ha_routes._Item(session._streams[1], event, env.h.client.link)
+    assert await session._deliver(item) == "hold"
+    assert reads == ha_api.MAX_READS
+    await session.close()
 
 
 async def test_an_ha_failure_in_subscribe_keeps_the_connection(

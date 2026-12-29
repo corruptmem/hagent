@@ -5,13 +5,25 @@ the HA registries and the link to HA. Each one can change while the app waits,
 for example during the audit write or on a slow socket. A permission from
 before the change can then be wrong.
 
-So one rule holds for each place that waits between a check and an act:
+So one rule holds for the time of a permission:
+
+- **A command** changes something. Nothing may wait between its check and
+  the hand-over to the link to HA.
+- **A read** has its check at the moment when the app takes the data: from
+  the state cache, or before each command to HA. A new page is a new read.
+- What a check permitted at that moment may reach the agent a little later,
+  also when the permission ends meanwhile. The same holds for an event that a
+  trigger or a stream accepted. The agent could read it a moment before.
+
+A place that waits after its check does this:
 
 1. Take a ``Basis`` before the check (``Grounds.take``).
-2. Just before the act, ask if it holds (``Grounds.holds``). Nothing may
-   wait between this question and the act.
+2. After the wait, ask if it holds (``Grounds.holds``).
 3. If it does not hold, check again with the original arguments. Refuse when
    the check fails or gives another request.
+
+The state cache is not a part of the basis. So a change of the members of a
+group during a wait does not cause a new check.
 
 ``holds`` compares a few numbers. An event for another entity changes the
 view too, so a new check is normal in a burst of changes.
@@ -20,9 +32,9 @@ view too, so a new check is normal in a burst of changes.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentReader
@@ -56,17 +68,24 @@ class Definitions:
     def __init__(self, reader: AgentReader, events: ChangeEvents | None) -> None:
         self._reader = reader
         self._newest: dict[str, float] = {}
+        self._changes: dict[str, int] = {}
         if events is not None:
             events.subscribe(self._on_change)
 
     def _on_change(self, event: ChangeEvent) -> None:
         if event.topic != "agents":
             return
+        self._changes[event.id] = self.changes(event.id) + 1
         version = event.data.get("version")
         if event.action == "deleted":
             self._newest[event.id] = math.inf
         elif isinstance(version, int):
             self._newest[event.id] = max(version, self._newest.get(event.id, 0))
+
+    def changes(self, agent_id: str) -> int:
+        """The number of change events of the agent. It also counts a turn on
+        or off, which adds no version."""
+        return self._changes.get(agent_id, 0)
 
     def newest(self, agent_id: str, version: int) -> bool:
         """True if no event named a later version, or a delete."""
@@ -112,3 +131,20 @@ class Grounds:
             and basis.registry in (None, self._view())
             and self.definitions.newest(basis.agent_id, basis.definition)
         )
+
+
+class CheckedHA:
+    """The HA client of a paged read (``ha.paging``). ``check`` runs before
+    each command. It raises when the agent may not read any more."""
+
+    def __init__(self, ha: HAClient, check: Callable[[], Awaitable[object]]) -> None:
+        self._ha = ha
+        self._check = check
+
+    async def command(self, message: Mapping[str, Any]) -> Any:
+        await self._check()
+        return await self._ha.command(message)
+
+    async def command_sized(self, message: Mapping[str, Any]) -> tuple[Any, int]:
+        await self._check()
+        return await self._ha.command_sized(message)

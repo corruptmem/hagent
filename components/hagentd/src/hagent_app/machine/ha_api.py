@@ -19,8 +19,7 @@ and WebSocket forms. The gateway never trusts the machine:
   (TASK-277). So an agent does not keep an old state.
 - **Waits.** A scope is worth something only for its ``Basis``
   (``tools/basis.py``). ``current`` compares the basis and never waits. A read
-  asks again after the audit write, before each command and after the last
-  answer of HA.
+  asks again after the audit write and before each command to HA.
 - **Limits.** At most ``HA_CALLS`` calls in ``HA_WINDOW`` seconds for each
   agent (design-machine section 6).
 
@@ -50,16 +49,17 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from hagent_app.agents.definition import INDIRECT_DOMAINS, READ_ALLOWLIST
 from hagent_app.ha import paging
 from hagent_app.ha.client import HAError, HATooLargeError
-from hagent_app.machine.grants import HAView
+from hagent_app.machine.grants import CHANGING_TEXT, HAView
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
 from hagent_app.tools.base import ToolContext
+from hagent_app.tools.basis import CheckedHA
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import (
     ENTITY_ID,
@@ -181,7 +181,7 @@ class HAServices:
 
 
 @dataclass(slots=True)
-class _Scoped:
+class Scoped:
     agent: Agent
     scope: AgentScope
     snapshot: RegistrySnapshot | None
@@ -254,11 +254,31 @@ def event_fate(scope: AgentScope, event: Mapping[str, Any]) -> Fate:
         return "drop"
     names = event_entities(event)
     if not names:
-        return "pass" if event.get("event_type") in NO_ENTITY_EVENTS else "drop"
+        kind = event.get("event_type")
+        free = isinstance(kind, str) and kind in NO_ENTITY_EVENTS
+        return "pass" if free else "drop"
     missing = [name for name in names if not scope.read.contains(name)]
     if not missing:
         return "pass"
     return "hold" if all(map(scope.read.in_doubt, missing)) else "drop"
+
+
+def entity_fate(scope: AgentScope, entity_id: str) -> Fate:
+    """``event_fate`` of an event that names only this entity."""
+    if scope.admin or (scope.can_read and scope.read.contains(entity_id)):
+        return "pass"
+    return "hold" if scope.can_read and scope.read.in_doubt(entity_id) else "drop"
+
+
+def compressed_state(state: Any) -> dict[str, Any]:
+    """``compressed`` of a cached state (``ha.state_cache.State``)."""
+    out = {"s": state.state, "a": dict(state.attributes)}
+    if isinstance(state.context.get("id"), str):
+        out["c"] = state.context["id"]
+    out["lc"] = state.last_changed.timestamp()
+    if state.last_updated != state.last_changed:
+        out["lu"] = state.last_updated.timestamp()
+    return out
 
 
 def state_data(state: Any) -> dict[str, Any]:
@@ -291,7 +311,10 @@ class HAGateway:
         self._clock = clock
         # Each agent with the time of its read, and its scope.
         self._agents: dict[str, tuple[Agent, float]] = {}
-        self._scopes: dict[str, _Scoped] = {}
+        self._scopes: dict[str, Scoped] = {}
+        # One machine at a time builds the list of all its states. After a
+        # reconnect, each machine needs one, and the app must not stop.
+        self.builds = asyncio.Lock()
         self._calls: dict[str, deque[float]] = {}
         self._config: dict[str, Any] | None = None
 
@@ -336,7 +359,7 @@ class HAGateway:
             )
         return out
 
-    async def scoped(self, agent_id: str) -> _Scoped:
+    async def scoped(self, agent_id: str) -> Scoped:
         """The agent and its scope as they are now. Raise ``HAFailure``. It
         returns with no wait after the check."""
         for _ in range(MAX_READS):
@@ -347,7 +370,7 @@ class HAGateway:
         msg = "the definition of the agent changes again and again; try again"
         raise HAFailure("ha_unavailable", msg)
 
-    def current(self, agent_id: str) -> _Scoped | None:
+    def current(self, agent_id: str) -> Scoped | None:
         """The agent and its scope as they are now, with no wait. ``None``
         when the app must read the agent first (``_load``). Raise
         ``HAFailure``."""
@@ -380,17 +403,16 @@ class HAGateway:
                 registry = self._s.registry()
                 why = str(err) if registry is None else registry.problem
                 raise HAFailure("ha_unavailable", why) from None
-        found = self._scopes[agent_id] = _Scoped(agent, scope, snapshot, basis)
+        found = self._scopes[agent_id] = Scoped(agent, scope, snapshot, basis)
         return found
 
     async def _load(self, agent_id: str) -> None:
         """Read the agent for ``current``. Raise ``HAFailure``."""
-        at = self._clock()
         agent = await self._s.reader.get(agent_id)
         if agent is None:
             self.invalidate(agent_id)
             raise HAFailure("not_found", "the agent does not exist")
-        self._agents[agent_id] = (agent, at)
+        self._agents[agent_id] = (agent, self._clock())
 
     @staticmethod
     def _certain(read: ResolvedScope, entity_ids: Iterable[str]) -> None:
@@ -436,7 +458,7 @@ class HAGateway:
 
     # ------------------------------------------------------------ audit
 
-    async def _readable(self, agent_id: str) -> _Scoped:
+    async def _readable(self, agent_id: str) -> Scoped:
         """``scoped``, for an agent with read access."""
         scoped = await self.scoped(agent_id)
         if not scoped.scope.can_read:
@@ -459,7 +481,7 @@ class HAGateway:
     @asynccontextmanager
     async def _reading(
         self, agent_id: str, tool: str, request: Mapping[str, Any]
-    ) -> AsyncIterator[_Scoped]:
+    ) -> AsyncIterator[Scoped]:
         """Check the read level and write the audit row of a read. The block
         gets the scope after that write, and the row gets its result."""
         scoped = await self.scoped(agent_id)
@@ -499,7 +521,7 @@ class HAGateway:
 
     async def _denied(
         self,
-        scoped: _Scoped,
+        scoped: Scoped,
         tool: str,
         request: Mapping[str, Any],
         err: ScopeDeniedError,
@@ -527,7 +549,7 @@ class HAGateway:
         check: Callable[[], Awaitable[object]],
     ) -> Any:
         """A paged read (``ha.paging``). ``check`` runs before each page."""
-        ha = _CheckedHA(self._s.ha, check)
+        ha = cast("HAClient", CheckedHA(self._s.ha, check))
         # The answer goes back in one HTTP answer: INLINE_TOTAL.
         work = read(ha, message, limit=paging.INLINE_TOTAL, hint=_PAGED_HINT)
         return await self._ha_errors(work)
@@ -593,9 +615,10 @@ class HAGateway:
     async def services(self, agent_id: str) -> dict[str, dict[str, Any]]:
         """The services that the agent may call, as ``get_services`` gives
         them: domain -> service -> description."""
-        async with self._reading(agent_id, "ha.get_services", {"path": "services"}):
+        async with self._reading(
+            agent_id, "ha.get_services", {"path": "services"}
+        ) as scoped:
             raw = await self._command({"type": "get_services"})
-            scoped = await self._readable(agent_id)
         if not isinstance(raw, Mapping):
             return {}
         out: dict[str, dict[str, Any]] = {}
@@ -665,7 +688,6 @@ class HAGateway:
                 command["end_time"] = end
             check = partial(self._same_access, agent_id, ids)
             raw = await self._pages(paging.history, command, check)
-            await check()
         if not isinstance(raw, Mapping):
             return []
         asked = set(ids)
@@ -736,7 +758,6 @@ class HAGateway:
                     "ask for a shorter time or for fewer IDs"
                 )
                 raise HAFailure("upstream_error", msg) from None
-            await check()
         if not isinstance(raw, Mapping):
             return {}
         asked = set(ids)
@@ -773,6 +794,8 @@ class HAGateway:
                 command["entity_ids"] = ids
             check = partial(self._same_access, agent_id, ids)
             raw = await self._pages(paging.logbook, command, check)
+            # The filter below hides a cause that left the scope between two
+            # pages.
             read = await check()
         rows = raw if isinstance(raw, list) else []
         return await asyncio.to_thread(
@@ -787,18 +810,21 @@ class HAGateway:
 
     async def registry_list(self, agent_id: str, which: str) -> list[dict[str, Any]]:
         """A registry list (``entity``, ``device`` or ``area``) with the
-        entities in the read scope, and the devices and areas of those."""
-        entities: Any = None
-        devices_raw: Any = None
-        areas_raw: Any = None
-        async with self._reading(agent_id, f"ha.{which}_registry", {"list": which}):
-            entities = await self._command({"type": "config/entity_registry/list"})
-            if which != "entity":
-                kind = "config/device_registry/list"
-                devices_raw = await self._command({"type": kind})
-            if which == "area":
-                areas_raw = await self._command({"type": "config/area_registry/list"})
-            scoped = await self._readable(agent_id)
+        entities in the read scope, and the devices and areas of those.
+
+        The lists and the scope must come from one registry view: an old list
+        and a new scope together can name a device outside both."""
+        request = {"list": which}
+        async with self._reading(agent_id, f"ha.{which}_registry", request) as first:
+            scoped = first
+            for _ in range(MAX_READS):
+                lists = await self._registry_lists(scoped.basis, which)
+                if lists is not None:
+                    break
+                scoped = await self._readable(agent_id)
+            else:
+                raise HAFailure("ha_unavailable", CHANGING_TEXT)
+        entities, devices_raw, areas_raw = lists
         read = scoped.scope.read
         kept = [
             e
@@ -827,6 +853,17 @@ class HAGateway:
             if isinstance(a, Mapping)
             and (scoped.scope.admin or a.get("area_id") in area_ids - {None})
         ]
+
+    async def _registry_lists(self, basis: Basis, which: str) -> list[Any] | None:
+        """The entity list, and for ``device`` and ``area`` the lists that
+        they need too. ``None`` when the basis ends before the last answer."""
+        needs = {"entity": 1, "device": 2, "area": 3}[which]
+        lists: list[Any] = [None] * 3
+        for n, kind in enumerate(("entity", "device", "area")[:needs]):
+            lists[n] = await self._command({"type": f"config/{kind}_registry/list"})
+            if not self._s.grounds.holds(basis):
+                return None
+        return lists
 
     # ---------------------------------------------------- service calls
 
@@ -884,7 +921,11 @@ class HAGateway:
             return False
         return True
 
-    async def present(self, agent_id: str) -> tuple[AgentScope, list[Any]] | None:
+    def holds(self, scoped: Scoped) -> bool:
+        """True if ``scoped`` is still right. It never waits."""
+        return self._s.grounds.holds(scoped.basis)
+
+    async def present(self, agent_id: str) -> tuple[Scoped, list[Any]] | None:
         """The scope and every state as they are now, or ``None`` while the
         app does not know one of them. It returns with no wait after the
         look."""
@@ -895,24 +936,7 @@ class HAGateway:
         states = self._s.states
         if not states.ready or states.stale:
             return None
-        return scoped.scope, list(states)
-
-
-class _CheckedHA:
-    """The HA client of a paged read. ``check`` runs before each command and
-    raises when the agent may not read any more."""
-
-    def __init__(self, ha: HAClient, check: Callable[[], Awaitable[object]]) -> None:
-        self._ha = ha
-        self._check = check
-
-    async def command(self, message: Mapping[str, Any]) -> Any:
-        await self._check()
-        return await self._ha.command(message)
-
-    async def command_sized(self, message: Mapping[str, Any]) -> tuple[Any, int]:
-        await self._check()
-        return await self._ha.command_sized(message)
+        return scoped, list(states)
 
 
 def _history_row(entity_id: str, row: Any) -> dict[str, Any]:

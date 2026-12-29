@@ -1716,23 +1716,23 @@ class SchedulerComponent:
             # The batch ended. The next one gets the whole wait time.
             sub.unsure_since = None
 
-    async def _permitted(self, agent: Agent, sub: _Sub) -> tuple[Agent | None, str]:
-        """The agent and the denial (or "") as they are now. It returns with
-        no wait after the check, so the caller can act on it."""
-        current: Agent | None = agent
+    async def _permitted(self, sub: _Sub) -> tuple[Agent | None, str]:
+        """The agent and the denial (or "") as they are now. ``None`` when
+        the agent is gone or off. It returns with no wait after the check."""
+        changes = self._grounds.definitions.changes
         for _ in range(MAX_READS):
-            if current is None:
+            seen = changes(sub.agent_id)
+            agent = await self._reader.get(sub.agent_id)
+            if agent is None or not agent.enabled:
                 break
-            if self._grounds.definitions.newest(current.id, current.version):
-                return current, self._recheck(current, sub) or ""
-            current = await self._grounds.definitions.current(current)
+            if changes(sub.agent_id) == seen:
+                return agent, self._recheck(agent, sub) or ""
         return None, ""
 
     async def _deliver_batch(  # noqa: PLR0911 - one outcome for each return
         self, sub: _Sub, changes: list[Classified[Payload]], extra: int
     ) -> bool:
         """Deliver the changes. Return true when they wait for the registries."""
-        agent = await self._reader.get(sub.agent_id)
 
         async def record(
             outcome: str, detail: str | None = None, invocation_id: str | None = None
@@ -1749,27 +1749,27 @@ class SchedulerComponent:
             await record("denied", denial)
             return False
 
-        if agent is None or not agent.enabled:
+        agent, denial = await self._permitted(sub)
+        if agent is None:
             await record("dropped", "agent_unavailable")
             return False
-        agent, denial = await self._permitted(agent, sub)
-        if agent is not None and denial:
+        if denial:
             return await refused(denial)
         item = await self._db.run(lambda c: store.get_item(c, sub.item_id))
         if item is None or not item.enabled:
             await record("dropped", "trigger_gone")
             return False
-        if agent is not None and _to_conversation(item):
+        if _to_conversation(item):
             wait = await self._wait_for_slot(agent, item.spec)
             if wait is not None:
                 await self._hold_event(item, changes, extra, wait)
                 return False
         data = redact(self._payload(sub, changes, extra))
-        # The reads above waited: check again. Nothing waits from here to
-        # the router (``tools/basis.py``).
-        if agent is not None:
-            agent, denial = await self._permitted(agent, sub)
-        if agent is None or not agent.enabled:
+        # The reads above waited: check again. Here the trigger accepts the
+        # event. The router can wait before the turn starts, and the turn then
+        # still gets the event (``tools/basis.py``).
+        agent, denial = await self._permitted(sub)
+        if agent is None:
             await record("dropped", "agent_unavailable")
             return False
         if denial:

@@ -37,11 +37,14 @@ from hagent_app.machine.bodies import (
     read_body,
 )
 from hagent_app.machine.ha_api import (
+    MAX_READS,
     Fate,
     HAFailure,
     HAGateway,
+    Scoped,
     compressed,
-    event_fate,
+    compressed_state,
+    entity_fate,
     gather_quietly,
     split_target,
     state_data,
@@ -92,6 +95,9 @@ MAX_QUEUED = 2000
 # Of a state, only the newest event waits. Past this the machine loses its
 # subscriptions, as with a slow reader.
 MAX_HELD = 10_000
+# The states that one step of a list of all states takes. The event loop
+# runs between two steps.
+LIST_PART = 250
 # The time between two checks of the events that wait.
 HELD_CHECK_SECONDS = 0.5
 # The statistics reads of one connection that run at the same time. A paged
@@ -132,7 +138,8 @@ class _Stream:
         if self.wanted is None:
             return True
         data = event.get("data")
-        return isinstance(data, Mapping) and data.get("entity_id") in self.wanted
+        entity_id = data.get("entity_id") if isinstance(data, Mapping) else None
+        return isinstance(entity_id, str) and entity_id in self.wanted
 
 
 @dataclass(frozen=True, slots=True)
@@ -594,46 +601,76 @@ class _Session:
                 {"id": msg_id, "type": "result", "success": True, "result": None}
             )
             if entities:
-                await self._send_states(stream)
+                await self._send_states(stream, first=True)
 
-    async def _send_states(self, stream: _Stream) -> None:
-        """Send all states of ``subscribe_entities``: at its start, and after
-        the link to HA was lost. The caller holds the lock. While the app has
-        no present states or no scope, send none, and all of them later.
+    async def _send_states(self, stream: _Stream, *, first: bool = False) -> None:
+        """Send all states of ``subscribe_entities``: at its start
+        (``first``), and after the link to HA was lost. The caller holds the
+        lock. While the app has no present states or no scope, all of them
+        come later.
 
         A state that the scope cannot permit yet comes later, as an event. An
         entity that the machine knows and that is gone, or out of the scope,
         gets a removal."""
-        added: dict[str, Any] = {}
-        open_ids: set[str] = set()
-        present = await self._gateway.present(self._agent_id)
-        scope, states = (None, []) if present is None else present
-        link = self._ha.link
-        for state in states:
-            if scope is None or (
-                stream.wanted is not None and state.entity_id not in stream.wanted
-            ):
+        for _ in range(MAX_READS):
+            async with self._gateway.builds:
+                present = await self._gateway.present(self._agent_id)
+                if present is None:
+                    break
+                found = await self._list(stream, *present)
+            if not self._owns(stream):
+                return
+            if found is None:
                 continue
-            event = _state_event(state)
-            fate = event_fate(scope, event)
-            if fate == "pass":
-                added[state.entity_id] = compressed(event["data"]["new_state"])
-            elif fate == "hold":
-                open_ids.add(state.entity_id)
-                self._hold(_Item(stream, event, link))
-        change: dict[str, Any] = {"a": added}
-        if scope is None:
-            self._behind.add(stream)
-        else:
+            # Nothing waits from the last check in ``_list`` to the write.
+            added, waiting = found
             self._behind.discard(stream)
+            for item in waiting:
+                self._hold(item)
+            change: dict[str, Any] = {"a": added}
+            open_ids = {item.event["data"]["entity_id"] for item in waiting}
             if gone := stream.shown - added.keys() - open_ids:
                 change["r"] = sorted(gone)
                 stream.shown -= gone
-        stream.shown.update(added)
+            stream.shown.update(added)
+            self._wake()
+            await self._send_unlocked(
+                {"id": stream.msg_id, "type": "event", "event": change}
+            )
+            return
+        if not self._owns(stream):
+            return
+        self._behind.add(stream)
         self._wake()
-        await self._send_unlocked(
-            {"id": stream.msg_id, "type": "event", "event": change}
-        )
+        if first:
+            await self._send_unlocked(
+                {"id": stream.msg_id, "type": "event", "event": {"a": {}}}
+            )
+
+    async def _list(
+        self, stream: _Stream, scoped: Scoped, states: list[Any]
+    ) -> tuple[dict[str, Any], list[_Item]] | None:
+        """The states for ``_send_states``, and the ones that must wait. The
+        event loop runs between two parts. ``None`` when the scope or the
+        stream ended in that time."""
+        added: dict[str, Any] = {}
+        waiting: list[_Item] = []
+        link = self._ha.link
+        for start in range(0, len(states), LIST_PART):
+            if start:
+                await asyncio.sleep(0)
+                if not self._owns(stream) or not self._gateway.holds(scoped):
+                    return None
+            for state in states[start : start + LIST_PART]:
+                entity_id = state.entity_id
+                if stream.wanted is not None and entity_id not in stream.wanted:
+                    continue
+                fate = entity_fate(scoped.scope, entity_id)
+                if fate == "pass":
+                    added[entity_id] = compressed_state(state)
+                elif fate == "hold":
+                    waiting.append(_Item(stream, _state_event(state), link))
+        return added, waiting
 
     def _wake(self) -> None:
         """Let the sender look at the events that wait."""
@@ -779,7 +816,7 @@ class _Session:
         """Send the event if the scope permits it now. The check comes under
         the send lock, and nothing waits between it and the write: a slow
         socket must not make an old permission count."""
-        while True:
+        for _ in range(MAX_READS):
             async with self._send_lock:
                 if not self._owns(item.stream):
                     return "drop"
@@ -796,12 +833,11 @@ class _Session:
                     return fate
             if not await self._gateway.known(self._agent_id):
                 return "drop"
+        return "hold"  # The definition changes again and again.
 
     async def _release(self) -> None:
         """Send what waited and what the scope permits now."""
         for stream in list(self._behind):
-            if await self._gateway.present(self._agent_id) is None:
-                break
             async with self._send_lock:
                 if self._owns(stream) and stream in self._behind:
                     await self._send_states(stream)

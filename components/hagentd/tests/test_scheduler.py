@@ -1079,7 +1079,7 @@ async def test_a_denial_does_not_use_up_the_wait_of_the_next_change(
         assert env.router.requests[0].data is not None
 
 
-@pytest.mark.parametrize("change", ["registry", "definition"])
+@pytest.mark.parametrize("change", ["registry", "definition", "off"])
 async def test_a_trigger_is_checked_just_before_its_turn(
     home: FakeHA, tmp_path: Path, change: str
 ) -> None:
@@ -1103,6 +1103,8 @@ async def test_a_trigger_is_checked_just_before_its_turn(
                 loads = registry.reload_count
                 assert loads >= 1
                 await wait_until(lambda: registry.settled() is not None)
+            elif change == "off":
+                await env.agents.set_enabled(agent.id, False)
             else:
                 data = json.loads(agent.definition.model_dump_json())
                 data["tools"]["ha"] = {"level": "read", "scope": {"areas": ["lounge"]}}
@@ -1114,8 +1116,37 @@ async def test_a_trigger_is_checked_just_before_its_turn(
 
         await eventually(denied)
         [row] = await env.events(agent)
-        assert (row["outcome"], row["detail"]) == ("denied", "out_of_scope")
+        expected = ("denied", "out_of_scope")
+        if change == "off":
+            expected = ("dropped", "agent_unavailable")
+        assert (row["outcome"], row["detail"]) == expected
         assert env.router.requests == []
+
+
+async def test_a_turn_off_during_the_last_read_counts(
+    home: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app reads the agent as on, and then the operator turns it off. This
+    adds no version."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **READ_HALL)
+        await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
+        [sub] = env.scheduler._subs.values()
+        real = env.scheduler._reader
+
+        class Reader:
+            async def get(self, agent_id: str) -> Any:
+                return await real.get(agent_id)
+
+        slow = Reader()
+        monkeypatch.setattr(type(env.scheduler), "_reader", slow)
+        with Pause(slow, "get") as pause:
+            work = asyncio.create_task(env.scheduler._permitted(sub))
+            async with asyncio.timeout(WAIT_SECONDS):
+                await pause.waiting.wait()
+            await env.agents.set_enabled(agent.id, False)
+            pause.open.set()
+            assert await work == (None, "")
 
 
 async def test_a_turned_off_agent_gets_no_events(home: FakeHA, tmp_path: Path) -> None:

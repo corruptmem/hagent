@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from hagent_app.agents import Agent
@@ -418,8 +418,12 @@ class World(Model):
         }
         self.asking = ""
         self.wrong: list[str] = []
-        self.counts = dict.fromkeys(("sent", "read", "refused", "lost", "bad"), 0)
+        self.counts = dict.fromkeys(
+            ("sent", "read", "listed", "refused", "lost", "bad"), 0
+        )
         self.turmoil = True
+        # What the agent may see at the moment of each registry list.
+        self.moments: list[dict[str, set[str]]] = []
 
     # What can happen while a call waits
 
@@ -503,6 +507,31 @@ class World(Model):
         await self.pause()
         return SimpleNamespace(context_id="c", response=None)
 
+    async def command_of_agent(self, message: dict[str, Any]) -> Any:
+        """One registry list, as the channel asks for it."""
+        what = message["type"].removeprefix("config/").removesuffix("_registry/list")
+        answer = copy.deepcopy(list(self.data[what].values()))
+        self.moments.append(self.visible())
+        # Quiet moments are needed too, else no list ever ends.
+        if self.rng.random() < 0.3:
+            await self.pause()
+        return answer
+
+    def visible(self) -> dict[str, set[str]]:
+        """What each registry list may show at this moment."""
+        scope, truth = self.scope()
+        entities = [
+            e for e in truth.entities.values() if scope.read.contains(e.entity_id)
+        ]
+        devices = {e.device_id for e in entities if e.device_id is not None}
+        areas = {e.area_id for e in entities}
+        areas |= {truth.devices[d].area_id for d in devices if d in truth.devices}
+        return {
+            "entity": {e.entity_id for e in entities},
+            "device": devices,
+            "area": {a for a in areas if a is not None},
+        }
+
     async def command_sized(self, message: dict[str, Any]) -> tuple[Any, int]:
         ids = message["entity_ids"]
         if not self.scope()[0].read.covers(ids):
@@ -536,7 +565,34 @@ class World(Model):
         self.counts["refused"] += 1
 
     async def finish(self, *_a: Any, **_k: Any) -> None:
-        """The row ends."""
+        await self.pause()
+
+
+class ChannelHA:
+    """The HA client of the channel. The world can then tell the lists of an
+    agent from the loads of the app."""
+
+    def __init__(self, world: Any) -> None:
+        self._world = world
+        self.command = world.command_of_agent
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._world, name)
+
+
+KEYS_OF_LISTS = ("entity", "device", "area")
+
+
+async def _list(world: Any, gateway: HAGateway, which: str) -> None:
+    """A registry list. All of it must fit one moment."""
+    world.moments.clear()
+    try:
+        entries = await gateway.registry_list(world.asking, which)
+    except HAFailure:
+        return
+    world.counts["listed"] += 1
+    found = {e[KEYS[which]] for e in entries}
+    assert any(found <= m[which] for m in world.moments), (which, found, world.moments)
 
 
 async def _ask(
@@ -548,7 +604,18 @@ async def _ask(
     agent = world.agents[world.asking]
     entities = [e for e in seen if "." in e]
     names = rng.sample(entities, min(3, len(entities)))
-    kind = rng.choice(["tool", "call", "state", "states", "history", "all"])
+    kinds = [
+        "tool",
+        "tool",
+        "call",
+        "call",
+        "state",
+        "states",
+        "history",
+        "all",
+        *KEYS_OF_LISTS,
+    ]
+    kind = rng.choice(kinds)
     truth = world.truth()
     for _ in range(40):
         call = _calls(rng, world, seen)
@@ -572,6 +639,9 @@ async def _ask(
         answer = gateway.state(agent.id, names[0])
     elif kind == "states":
         answer = gateway.states(agent.id)
+    elif kind in KEYS_OF_LISTS:
+        await _list(world, gateway, kind)
+        return
     else:
         asked = names if kind == "history" else None
         answer = gateway.history(agent.id, "2026-12-29T00:00:00Z", None, asked, {})
@@ -584,9 +654,6 @@ async def _ask(
     world.counts["read"] += 1
     what = f"{kind} {names} of {world.agents[agent.id].definition}"
     assert "secret" not in repr(data), what
-    if kind in {"history", "all"}:
-        got = [row[0]["entity_id"] for row in data if row]
-        assert world.scope()[0].read.covers(got), f"{what}: {got}"
 
 
 @pytest.mark.parametrize("seed", range(24))
@@ -606,7 +673,7 @@ async def test_no_wait_makes_an_old_permission_count(
     gateway = HAGateway(
         HAServices(
             reader=reader,
-            ha=world,
+            ha=cast(Any, ChannelHA(world)),
             states=world,
             grounds=grounds,
             executor=lambda: executor,

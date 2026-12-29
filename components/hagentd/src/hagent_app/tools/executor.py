@@ -17,7 +17,7 @@
 6. ``run`` on the prepared request. Just before it, the executor asks if
    the permission still holds (``tools/basis.py``). If not, it runs step 3
    again and refuses a call that would change. The audit row then says
-   ``denied``. For a read, it asks again before it gives the answer.
+   ``denied``. A tool that reads HA in pages does the same before each page.
 7. For a call with an audit row: write the final status, also when the
    invocation is cancelled.
 
@@ -43,7 +43,8 @@ import logging
 import weakref
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel, ValidationError
 
@@ -62,7 +63,7 @@ from hagent_app.tools.base import (
     call_changes_ha,
     call_writes,
 )
-from hagent_app.tools.basis import Basis
+from hagent_app.tools.basis import Basis, CheckedHA
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
@@ -71,6 +72,9 @@ from hagent_app.tools.radio_tools import RADIO_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
+
+if TYPE_CHECKING:
+    from hagent_app.ha.client import HAClient
 
 _LOG = logging.getLogger(__name__)
 
@@ -285,14 +289,16 @@ class ToolExecutor:
                 )
             except ScopeDeniedError as err:
                 return await self._refuse(call, audit_id, err)
+            env = self._env
+            if tool.paged:
+                check = partial(self._again, ctx, tool, args, prepared, basis)
+                env = replace(env, ha=cast("HAClient", CheckedHA(env.ha, check)))
             # Nothing waits between this point and the start of ``run``.
-            data = await tool.run(ctx, self._env, prepared)
-            if not call_writes(tool, prepared):
-                # The answer is worth no more than the permission to read it.
-                try:
-                    await self._again(ctx, tool, args, prepared, basis)
-                except ScopeDeniedError as err:
-                    return await self._withhold(call, audit_id, err)
+            data = await tool.run(ctx, env, prepared)
+        except ScopeDeniedError as err:
+            # The permission ended between two pages. HA got the first ones.
+            await self._finish(audit_id, "error", err.message)
+            return ToolResult(False, error_code=err.code, error=err.message)
         except asyncio.CancelledError:
             # HA can have acted already. Record the end, then stop.
             await asyncio.shield(
@@ -389,18 +395,6 @@ class ToolExecutor:
             await self._audit.refused(audit_id, err.code, err.message)
         except Exception:
             _LOG.exception("cannot record the refusal in audit row %s", audit_id)
-        return ToolResult(
-            False, error_code=err.code, error=err.message, audit_id=audit_id
-        )
-
-    async def _withhold(
-        self, call: AuditCall, audit_id: int | None, err: ScopeDeniedError
-    ) -> ToolResult:
-        """End a read that ran, but whose answer the agent may not get any
-        more."""
-        if audit_id is None:
-            return await self._deny(call, err.code, err.message)
-        await self._finish(audit_id, "error", f"the answer was withheld: {err.message}")
         return ToolResult(
             False, error_code=err.code, error=err.message, audit_id=audit_id
         )

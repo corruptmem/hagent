@@ -260,8 +260,10 @@ Rules of the HA check (`tools/scope.py`):
   their IDs. `tests/test_registry_random.py` compares each answer with a full
   load.
 - A permission counts only for its basis (`tools/basis.py`). Code that waits
-  between a check and an act must call `Grounds.holds` just before the act, and
-  check again when it is false. A tool whose check does not read the
+  between a check and a command must call `Grounds.holds` just before the
+  command, and check again when it is false. A read needs its check when it
+  takes the data. A tool that reads HA in pages sets `paged = True`: its HA
+  client then checks before each command. A tool whose check does not read the
   registries sets `checks_registry = False`.
 - While the state cache is not loaded or not in sync, `ha.call_service`,
   `ha.get_state` and `ha.find_entities` fail (`states_unavailable`). The
