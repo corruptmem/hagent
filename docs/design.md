@@ -1253,13 +1253,22 @@ A narrowed `admin` would therefore be a false limit.
 - **A permission has a basis** (TASK-277). A permission counts only for the
   registry view, the definition and the HA connection that it was made with.
   These three numbers are its *basis* (`tools/basis.py`). Each place that
-  waits after a check compares the basis just before it acts, with no wait in
-  between. If the basis changed, it checks the original arguments again. It
+  waits after a check compares the basis again before it acts. If the basis changed, it checks the original arguments again. It
   refuses when the check fails or when the request would change
   (`request_changed`). The places are the executor after the audit write, the
   reads of the machine channel, the sender of its events, and the event
-  triggers. The audit row of such a call says `denied`: HA did not get it. For
-  a read, the app compares again before it gives the answer.
+  triggers. The audit row of such a call says `denied`: HA did not get it.
+  The state cache is not a part of the basis. So a change of the members of a
+  group during such a wait does not cause a new check.
+- **The time of a permission** (TASK-277). A *command* changes something.
+  Nothing may wait between its check and the hand-over to the HA connection.
+  A *read* has its check at the moment when the app takes the data: from the
+  state cache, or before each command to HA. A new page is a new read. Data
+  that was permitted at that moment may reach the agent some milliseconds
+  later, also when the permission ends in the meantime. The same holds for an
+  event that a trigger or a stream accepted. This is not a leak: the agent
+  could read the data a moment before. A registry list needs up to three
+  commands. All of its lists and the scope come from one registry view.
 
 **The old form** (TASK-248.1). Before TASK-248, `tools.ha` had one
 `level` (`none`, `read`, `control` or `admin`), one `scope` and a

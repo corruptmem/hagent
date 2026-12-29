@@ -47,6 +47,13 @@ A wrong permission is much worse than a refusal, because the app has administrat
 - **A permission counts only for its basis.** A call can wait after its check, for example for the audit
   write. The app compares the basis just before it acts. If the basis changed, the app checks the original
   arguments again, and it refuses a call that would change.
+- **One rule for the time of a permission.** A command changes something: nothing may wait between its check
+  and the hand-over to the HA connection. A read has its check at the moment when the app takes the data:
+  from the state cache, or before each command to HA. Data that was permitted at that moment may reach the
+  agent some milliseconds later, also when the permission ends in the meantime. The same holds for an event
+  that a trigger or a stream accepted. This is not a leak: the agent could read the data a moment before.
+- **A registry list comes from one registry view.** An old list and a new scope together can name a device
+  that was never in the scope. If the view changes, the app reads all lists again, 5 times at most.
 
 ### Why this is safe
 
@@ -70,6 +77,10 @@ The time between a change in HA and the arrival of its event stays. It was there
 - An agent whose scope names only entities or domains can get a grant for a named entity while an entry is
   in doubt. This grant needs no registry data.
 - In a burst, the app checks most calls twice.
+- The members of a group are in the state cache, not in the basis. A change of them during the wait of a
+  call does not cause a new check.
+- After a new connection, the app builds the list of all states for one machine at a time, in small parts.
+  The last machine gets its list later, and the other work of the app goes on.
 - An agent sees `registry_changing` for a few seconds after a change of an entity that it uses.
 - HA sends no event when only the description of a service changes. The app sees it at the next load.
   This is not new.
@@ -85,6 +96,8 @@ The time between a change in HA and the arrival of its event stays. It was there
   misses them and permits a wrong call.
 - **One lock for the check, the audit write and the command.** Rejected: a slow disk or a slow socket would
   hold back the registry events, and the lock cannot stop a change in HA.
+- **Check each answer again before it goes to the agent.** Rejected: there is always one more wait after the
+  last check, and the agent could read the same data a moment before.
 - **Hold the call until the load ends.** Rejected: it hides the delay from the agent, and calls can pile up.
 - **Ignore events that name only fields such as the name or the icon.** It permits more. Not used now: it
   trusts HA to name each changed field.

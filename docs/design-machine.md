@@ -1021,10 +1021,16 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   `home_assistant_error`, and the text says to subscribe again. If no
   event waited, it goes on. HA does not send the events of the time without a
   connection.
-- **Reads.** The app takes the scope after the audit write, before each
-  command to HA and before it gives the answer. If the scope does not permit
-  the request any more, the read returns 503 `ha_unavailable`. The audit row
-  has the result of the read.
+- **Reads.** The app takes the scope after the audit write and before each
+  command to HA. A new page of a long read is a new command. If the scope does
+  not permit the request any more, the read returns 503 `ha_unavailable`. The
+  audit row has the result of the read. Data that the scope permitted when the
+  app took it can arrive a moment after a change of the scope (`design.md`,
+  "The time of a permission").
+- **Registry lists.** All parts of one answer come from one registry view. If
+  HA changes the registries during the read, the app reads again, 5 times at
+  most. Then the read returns 503 `ha_unavailable` with "try again in a few
+  seconds".
 - A read of one entity in doubt returns 503 `ha_unavailable` with "try again
   in a few seconds", not `not_found`. A list leaves the entity out.
 - A machine whose reader is too slow loses its subscriptions when more
