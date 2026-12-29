@@ -2,11 +2,13 @@
 
 The recorder (``recorder.py``) sends a call on and gives the record a copy. The copy
 goes into a queue, and one thread reads the queue. So the record can be slow or have a
-fault, and the call does not wait and does not fail.
+fault, and the call does not wait and does not fail. The queue has a limit: above it, a
+call goes on with no complete copy, and the page tells it.
 
 **The record keeps no header of a call**, so it keeps no key of a provider. A provider
-can write a part of the key into its answer, so two more rules apply. The record
-replaces each key that the recorder saw. It keeps no answer with the status 401 or 403.
+can write the key into its answer, so two more rules apply. The record replaces each key
+that the recorder saw (``mask.py``). It keeps no answer with the status 401 or 403,
+because such an answer can have a part of the key.
 
 It has only the standard library.
 """
@@ -17,6 +19,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import queue
 import re
 import secrets
@@ -29,10 +32,20 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from conversation import Answer, Conversation, Fork, blocks_of, items_of, read_answer
+from conversation import (
+    Answer,
+    Conversation,
+    Fork,
+    events_of,
+    items_of,
+    read_answer,
+    texts_of,
+)
+from mask import Mask
 
 LOG = logging.getLogger("playground.record")
-# The bytes of all requests and answers that the record holds.
+# The bytes of all requests and answers that the record holds. The queue can have as
+# many bytes again.
 LIMIT_BYTES = 100 * 1024 * 1024
 # A provider answer with one of these statuses can have a part of the key.
 KEY_STATUSES = frozenset({401, 403})
@@ -41,8 +54,13 @@ NO_KEY = (
     " answer, because it can have a part of the key."
 )
 UNREAD = "The playground could not read this answer. See the whole response."
-# A shorter text is no key. To replace it could change the record.
-MIN_KEY = 8
+SPLIT = (
+    "This answer has the key of the provider in more than one part. The playground does"
+    " not keep the answer as it was."
+)
+LOST = "The recorder had too much to do, so the record of this answer is not complete."
+# The memory of one entry in the queue, with no data.
+ENTRY_BYTES = 512
 # The files that the page shows. A type of another kind stays text.
 FILE = re.compile(r"data:(image/(?:png|jpeg|gif|webp)|application/pdf);base64,")
 
@@ -65,10 +83,7 @@ def prompts_of(request: Json) -> Iterable[str]:
     for item in reversed(items_of(request)):
         if item.get("role") != "user":
             continue
-        for block in reversed(blocks_of(item)):
-            text = block["content"][0].get("text")
-            if isinstance(text, str):
-                yield text
+        yield from reversed([*texts_of(item)])
 
 
 class Agents:
@@ -83,7 +98,7 @@ class Agents:
         self.names: dict[str, str] = {}
 
     def of(self, request: Json) -> str:
-        """The ID of the agent, or ``UNKNOWN``."""
+        """The ID of an agent of the app, or ``UNKNOWN``."""
         if found := SESSION.match(str(request.get("session_id"))):
             return self._known(found[1])
         for text in prompts_of(request):
@@ -96,7 +111,8 @@ class Agents:
     def _known(self, agent: str) -> str:
         if agent not in self.names:
             self._read()
-        return agent
+        # A program can invent an ID. It gets no place of its own.
+        return agent if agent in self.names else UNKNOWN
 
     def _owner(self, item: int) -> str | None:
         if item not in self._items:
@@ -152,14 +168,21 @@ class Book:
     count: int = 0
     gone: int = 0
     changes: int = 0
+    # The files of each fork: the name in the page -> the data.
+    files: dict[int, dict[str, str]] = field(default_factory=dict)
 
 
 class Tape:
     """The side of the recorder: one call. No method waits, and none can fail."""
 
-    def __init__(self, put: Callable[[Callable[[], None]], None], record: Record):
-        self._put, self._record = put, record
+    def __init__(self, record: Record) -> None:
+        self._record = record
         self._place: tuple[str, int] | None = None
+        self._started = self._lost = False
+
+    def _put(self, size: int, work: Callable[[], None]) -> None:
+        if not self._lost and not self._record.put(size, work):
+            self._lost = True
 
     def start(self, provider: str, request: bytes, keys: frozenset[str]) -> None:
         at, started = datetime.now(UTC), time.monotonic()
@@ -167,17 +190,25 @@ class Tape:
         def work() -> None:
             self._place = self._record.start(provider, request, keys, at, started)
 
-        self._put(work)
+        self._put(len(request), work)
+        self._started = not self._lost
 
     def status(self, status: int) -> None:
-        self._put(lambda: self._record.status(self._place, status))
+        self._put(0, lambda: self._record.status(self._place, status))
 
     def part(self, data: bytes) -> None:
-        self._put(lambda: self._record.part(self._place, data))
+        self._put(len(data), lambda: self._record.part(self._place, data))
 
     def end(self, error: str | None = None) -> None:
-        at = time.monotonic()
-        self._put(lambda: self._record.end(self._place, at, error))
+        """The queue always takes the end of a call that it has the start of."""
+        if not self._started:
+            return
+        at, lost = time.monotonic(), self._lost
+        self._record.put(
+            0,
+            lambda: self._record.end(self._place, at, LOST if lost else error, lost),
+            always=True,
+        )
 
 
 class Record:
@@ -189,35 +220,53 @@ class Record:
         self._find, self._names, self._limit = find, names, limit
         self._ident = secrets.token_hex(4)  # The page sees a new start.
         self._lock = threading.Lock()
-        self._keys: frozenset[str] = frozenset()
+        self._mask = Mask()
         self._books: dict[str, Book] = {}
         self._newest = UNKNOWN
         self._order: deque[tuple[str, int]] = deque()
         self._size = 0
         self._faults = 0
-        self._files: dict[str, str] = {}
-        self._queue: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        self._queue: queue.SimpleQueue[tuple[int, Callable[[], None]]] = (
+            queue.SimpleQueue()
+        )
+        # The bytes in the queue. The recorder never holds this lock for long, so a call
+        # does not wait for the lock of the record.
+        self._waiting = 0
+        self._count = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
 
     def tape(self) -> Tape:
-        return Tape(self._queue.put, self)
+        return Tape(self)
+
+    def put(self, size: int, work: Callable[[], None], *, always: bool = False) -> bool:
+        """Give work to the thread. ``False``: the queue is full. This is a fault."""
+        size += ENTRY_BYTES
+        with self._count:
+            if not always and self._waiting + size > self._limit:
+                self._faults += 1
+                return False
+            self._waiting += size
+        self._queue.put((size, work))
+        return True
+
+    def _fault(self, what: str, err: Exception) -> None:
+        # Only the kind: the text of an error can have a part of the call.
+        LOG.warning("%s: %s", what, type(err).__name__)
+        with self._count:
+            self._faults += 1
 
     def _run(self) -> None:
         while True:
-            work = self._queue.get()
+            size, work = self._queue.get()
             try:
                 work()
             except Exception as err:
-                # Only the kind: the text of an error can have a part of the call.
-                LOG.warning("a fault of the record: %s", type(err).__name__)
-                self._faults += 1
+                self._fault("a fault of the record", err)
+            del work  # It has the data.
+            with self._count:
+                self._waiting -= size
 
     # ------------------------------------------------------------- one call
-
-    def _clean(self, data: bytes) -> bytes:
-        for key in self._keys:
-            data = data.replace(key.encode(), b"***")
-        return data
 
     def start(
         self,
@@ -227,8 +276,8 @@ class Record:
         at: datetime,
         started: float,
     ) -> tuple[str, int]:
-        self._keys |= {k for k in keys if len(k) >= MIN_KEY}
-        request = self._clean(request)
+        self._mask.learn(keys)
+        request = self._mask.data(request)
         body = json.loads(request)
         try:
             agent = self._find(body)
@@ -247,7 +296,10 @@ class Record:
             self._order.append((agent, number))
             self._grow(len(request))
             if number in book.calls:
-                book.talk.start(number, body)
+                try:
+                    book.talk.start(number, body)
+                except Exception as err:
+                    self._fault("no known form of a request", err)
         return agent, number
 
     def _call(self, place: tuple[str, int] | None) -> tuple[Book, Call] | None:
@@ -266,36 +318,68 @@ class Record:
     def part(self, place: tuple[str, int] | None, data: bytes) -> None:
         with self._lock:
             found = self._call(place)
-            if found and found[1].status not in KEY_STATUSES:
-                found[1].raw += data
-                self._grow(len(data))
+            if not found or found[1].status in KEY_STATUSES:
+                return
+            raw = found[1].raw
+            before = len(raw)
+            raw += data
+            # A key can be in this part and the ones before it.
+            first = max(0, before - self._mask.reach)
+            raw[first:] = self._mask.data(bytes(raw[first:]))
+            self._grow(len(raw) - before)
 
-    def end(self, place: tuple[str, int] | None, at: float, error: str | None) -> None:
+    def end(
+        self,
+        place: tuple[str, int] | None,
+        at: float,
+        error: str | None,
+        lost: bool = False,
+    ) -> None:
         with self._lock:
             found = self._call(place)
             if not found or place is None:
                 return
             book, call = found
             call.seconds = round(at - call.started, 1)
-            before = len(call.raw)
-            call.raw = bytearray(self._clean(bytes(call.raw)))
-            self._size += len(call.raw) - before
-            answer = Answer(error=NO_KEY)
-            if call.status not in KEY_STATUSES:
-                answer = self._answer(call)
-                answer.error = answer.error or error
+            answer = self._answer(call, part=error is not None)
+            answer.complete = answer.complete and not lost
+            answer.error = error if lost else answer.error or error
             call.usage = answer.usage
             book.talk.end(place[1], answer)
+            if call.status not in KEY_STATUSES:
+                raw = self._shown(call, part=not answer.complete).encode()
+                before, call.raw = len(call.raw), bytearray(raw)
+                self._grow(len(raw) - before)
 
-    def _answer(self, call: Call) -> Answer:
-        """The answer until now. A form that the program does not know is no fault of
-        the call: the page still has the whole answer."""
-        text = self._clean(bytes(call.raw)).decode(errors="replace")
+    def _answer(self, call: Call, *, part: bool) -> Answer:
+        """The answer until now, with no key. A form that the program does not know is
+        no fault of the call: the page still has the whole answer."""
+        if call.status in KEY_STATUSES:
+            return Answer(error=NO_KEY)
         try:
-            return read_answer(text)
+            found = read_answer(call.raw.decode(errors="replace"), call.status or 200)
         except Exception as err:
             LOG.warning("no known form of an answer: %s", type(err).__name__)
             return Answer(error=UNREAD)
+        part = part or not found.complete
+        found.items = self._mask.value(found.items, part=part)
+        found.error = self._mask.value(found.error, part=part)
+        usage = self._mask.value(found.usage)
+        found.usage = usage if isinstance(usage, dict) else {}
+        return found
+
+    def _shown(self, call: Call, *, part: bool) -> str:
+        """The answer as it was, with no key."""
+        if call.status in KEY_STATUSES:
+            return ""
+        text = call.raw.decode(errors="replace")
+        events = events_of(text)
+        if events and part:
+            # The last line is no event yet, so ``split`` cannot look at it.
+            text = text[: max(text.rfind("\n"), text.rfind("\r")) + 1]
+        if self._mask.split(events, part=part):
+            return SPLIT
+        return self._mask.text(text, part=part)
 
     def _grow(self, size: int) -> None:
         """Count new bytes, and drop the oldest calls above the limit."""
@@ -305,9 +389,11 @@ class Record:
             book = self._books[agent]
             self._size -= book.calls.pop(number).size
             book.talk.drop(number)
+            book.files = {
+                n: files for n, files in book.files.items() if n in book.talk.forks
+            }
             book.gone += 1
             book.changes += 1
-            self._files.clear()  # The page asks again.
 
     # ------------------------------------------------------------- the page
 
@@ -348,7 +434,11 @@ class Record:
                 "version": version,
             }
             if version != seen:
-                state["chat"] = shown and self._light(self._chat(book, shown))
+                state["chat"] = None
+                if shown:
+                    files = book.files.setdefault(shown.number, {})
+                    place = f"/api/files/{agent}/{shown.number}"
+                    state["chat"] = light(self._chat(book, shown), files, place)
             return json.dumps(state).encode()
 
     def _chat(self, book: Book, fork: Fork) -> Json:
@@ -369,7 +459,7 @@ class Record:
                     )
                 }
                 if call.seconds is None:  # The answer still arrives.
-                    facts["output"] = self._answer(call).items
+                    facts["output"] = self._answer(call, part=True).items
                 rows.append(row | facts)
             else:
                 rows.append(row)
@@ -388,26 +478,11 @@ class Record:
             ],
         }
 
-    def _light(self, value: Any) -> Any:
-        """``value`` with the address of each file in place of its data: the page gets
-        its state again and again."""
-        if isinstance(value, list):
-            return [self._light(v) for v in value]
-        if isinstance(value, dict):
-            if value.get("type") == "base64" and isinstance(value.get("data"), str):
-                data = f"data:{value.get('media_type')};base64,{value['data']}"
-                return value | {"data": self._light(data)}
-            return {k: self._light(v) for k, v in value.items()}
-        if isinstance(value, str) and FILE.match(value):
-            name = hashlib.sha256(value.encode()).hexdigest()[:16]
-            self._files.setdefault(name, value)
-            return f"/api/files/{name}"
-        return value
-
-    def file(self, name: str) -> tuple[str, bytes] | None:
+    def file(self, agent: str, fork: int, name: str) -> tuple[str, bytes] | None:
         """The type and the data of a file that the page shows."""
         with self._lock:
-            value = self._files.get(name, "")
+            book = self._books.get(agent)
+            value = book.files.get(fork, {}).get(name, "") if book else ""
         found = FILE.match(value)
         return found and (found[1], base64.b64decode(value[found.end() :]))
 
@@ -418,30 +493,53 @@ class Record:
             call = book.calls.get(number) if book else None
             if call is None:
                 return None
-            answer = self._clean(bytes(call.raw))
-            request = call.request
-        return {
-            "request": request.decode(errors="replace"),
-            "response": answer.decode(errors="replace"),
-        }
+            request = call.request.decode(errors="replace")
+            if call.seconds is None:
+                return {"request": request, "response": self._shown(call, part=True)}
+            return {"request": request, "response": call.raw.decode(errors="replace")}
+
+
+def light(value: Any, files: dict[str, str], place: str) -> Any:
+    """``value`` with the address of each file in place of its data: the page gets its
+    state again and again. The addresses start with ``place``, and ``files`` gets the
+    data."""
+    if isinstance(value, list):
+        return [light(v, files, place) for v in value]
+    if isinstance(value, dict):
+        if value.get("type") == "base64" and isinstance(value.get("data"), str):
+            data = f"data:{value.get('media_type')};base64,{value['data']}"
+            return value | {"data": light(data, files, place)}
+        return {k: light(v, files, place) for k, v in value.items()}
+    if isinstance(value, str) and FILE.match(value):
+        name = hashlib.sha256(value.encode()).hexdigest()[:16]
+        files.setdefault(name, value)
+        return f"{place}/{name}"
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)  # Python reads it, but it is no JSON for the browser.
+    return value
 
 
 def tokens(usage: Json) -> int:
-    first = usage.get("input_tokens", usage.get("prompt_tokens")) or 0
-    last = usage.get("output_tokens", usage.get("completion_tokens")) or 0
-    return int(first + last)
+    """The tokens of a call. A provider can send any value: then the count is 0."""
+
+    def number(*names: str) -> int:
+        found = next((usage[n] for n in names if usage.get(n) is not None), 0)
+        good = isinstance(found, int | float) and math.isfinite(found)
+        return int(found) if good else 0
+
+    return number("input_tokens", "prompt_tokens") + number(
+        "output_tokens", "completion_tokens"
+    )
 
 
 def title_of(fork: Fork) -> str:
     """The start of the first prompt, with no line about its inbox item."""
     for row in fork.rows:
         item = row.get("item") or {}
-        if item.get("role") == "user":
-            for block in blocks_of(item):
-                text = str(block["content"][0].get("text") or "")
-                if CHECK.match(text):
-                    return "The quick check of a room"
-                lines = [x for x in text.splitlines() if x and not x.startswith("[")]
-                if lines:
-                    return lines[0][:60]
+        for text in texts_of(item) if item.get("role") == "user" else ():
+            if CHECK.match(text):
+                return "The quick check of a room"
+            lines = [x for x in text.splitlines() if x and not x.startswith("[")]
+            if lines:
+                return lines[0][:60]
     return ""

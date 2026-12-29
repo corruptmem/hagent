@@ -202,8 +202,10 @@ class Page:
                 whole = await asyncio.to_thread(self._record.whole, agent, int(number))
                 if whole is not None:
                     return web.json_response(whole)
-            case ["api", "files", name]:
-                file = await asyncio.to_thread(self._record.file, name)
+            case ["api", "files", agent, fork, name] if fork.isdecimal():
+                file = await asyncio.to_thread(
+                    self._record.file, agent, int(fork), name
+                )
                 if file is not None:
                     return web.Response(body=file[1], content_type=file[0])
         return problem(404, "the record does not have this")

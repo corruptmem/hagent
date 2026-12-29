@@ -192,7 +192,10 @@ async def test_the_page_gives_back_each_request_and_each_answer(api: OpenAI) -> 
             assert chat["head"] == conversation.head_of(request)
             row = calls_of(chat)[number]
             assert row["settings"] == conversation.settings_of(request)
-            assert row["output"] == conversation.read_answer(answer).items
+            # What the agent sends back is the same answer, made with no parser.
+            sent = items_of(api.request(*[back, said, said][number]))
+            want = [key_of(i) for i in sent if i.get("role") != "system"]
+            assert [key_of(i) for i in row["output"]] == want
             assert (row["status"], row["complete"]) == (200, True)
             # And each byte, from the line of the call.
             _, whole = await world.get(f"/api/calls/{state['agent']}/{number}")
@@ -641,11 +644,12 @@ async def test_the_page_tells_that_old_calls_are_gone() -> None:
         first = (await world.state(f"fork={min(held)}"))["chat"]
         assert first["parent_gone"]
         assert (await world.get("/api/calls/unknown/0"))[0] == 404
-        # One call that is larger than the limit still goes on.
+        # One call that is larger than the limit still goes on. The record does not take
+        # it, and the page tells it.
         await world.say(api, api.request(api.user("x" * limit)), text)
         state = await world.state()
-        assert (state["agents"][0]["gone"], state["chat"]) == (9, None)
-        assert world.record._size == 0
+        assert state["faults"] == 1
+        assert state["agents"] == [agent]
 
 
 # -------------------------------------------------------------------- the page

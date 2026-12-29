@@ -97,12 +97,18 @@ common with the chat, so it has a chat of its own with no link.
   item. A program that an agent wrote can call a model with another prompt. Such a call
   is below "No known agent". Such a program can also write a wrong ID, so the name is no
   proof.
+- **Calls at the same time.** Each one gets its own chat, with a link. The answer of one
+  is no part of the history of the other.
 - **The limit.** The record is in memory. It holds the newest 100 MiB of all calls. The
-  page tells how many calls are gone. A restart of the app keeps the record. A stop of
-  the playground deletes it.
-- **The keys.** The record keeps no header, so it keeps no key. It replaces the key with
-  `***` in each text. It does not keep an answer with the status 401 or 403, because a
-  provider can write a part of the key into it.
+  page tells how many calls are gone. A chat keeps the answers of its gone calls, because
+  the later calls have them in their history. As many bytes again can wait for the
+  record. Above that, a call goes on with no complete copy, and the page counts a fault.
+  A restart of the app keeps the record. A stop of the playground deletes it.
+- **The keys.** The record keeps no header, so it keeps no key. A provider can also write
+  the key into an answer. The recorder knows the exact key, so it puts `***` in its place.
+  This also works for a key with JSON escapes. When a key is in more than one event of a
+  stream, the page does not have the whole response of this call. It does not keep an
+  answer with the status 401 or 403, because such an answer can have a part of the key.
 - **A fault of the record** does not change a call. The page tells how many faults there
   were. When the recorder cannot reach the provider, the app gets the status 502.
 - **What differs from the call of the app:** the recorder asks the provider for an
@@ -200,8 +206,8 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `runner.py` is the first program of a machine. It starts the agent and connects it
   to the sockets of the app. `wire.py` is its connection to the stand-in.
 - `recorder.py` sends each model call on. `record.py` keeps the copies in memory.
-  `conversation.py` makes the chats and the forks from them. The folder `page/` has the
-  page.
+  `conversation.py` makes the chats and the forks from them. `mask.py` takes the keys out.
+  The folder `page/` has the page.
 - `model.py` is the scripted model.
 - `door.py` takes your connections. `way_out.py` leads to the model providers.
 

@@ -154,14 +154,15 @@ function drawCall(call) {
     : [failed && (call.status >= 400 ? `failed (${call.status})` : "stopped before its end"),
       `${count(u.input_tokens ?? u.prompt_tokens)} tokens in${cached ? ` (${count(cached)} cached)` : ""}`,
       `${count(u.output_tokens ?? u.completion_tokens)} out`, `${call.seconds} s`].filter(Boolean).join(", ");
-  const effort = call.settings.reasoning?.effort ?? call.settings.reasoning_effort;
+  const settings = call.settings ?? {}; // A call whose record is gone has none.
+  const effort = settings.reasoning?.effort ?? settings.reasoning_effort;
   const box = make("div");
   const whole = `/api/calls/${state.agent}/${call.number}`;
   const head = fold(`Call ${call.number + 1}${call.model ? ` · ${call.model.split("/").pop()}` : ""}${effort ? ` · ${effort}` : ""} · ${facts}`, () => {
     const inner = make("div", "inner");
-    inner.append(make("h4", "", "The settings of this call"), block(call.settings));
-    if (call.gone) inner.append(make("div", "note", "The whole request and response are gone."));
-    else for (const name of ["request", "response"]) inner.append(fold(`The whole ${name}, as it was`, () => {
+    if (call.gone) return [make("div", "note", "Its settings, whole request and whole response are gone.")];
+    inner.append(make("h4", "", "The settings of this call"), block(settings));
+    for (const name of ["request", "response"]) inner.append(fold(`The whole ${name}, as it was`, () => {
       const pre = make("pre", "", "…");
       fetch(whole).then((r) => r.ok ? r.json() : { [name]: "This call is gone." }).then((d) => { pre.textContent = indented(d[name]); });
       return pre;
