@@ -1206,7 +1206,8 @@ A narrowed `admin` would therefore be a false limit.
   agent with a control target, `services` must permit the service too.
   The declared target and field checks and the template check apply. A
   service with an optional response or no response fails on the read
-  path. Without metadata, or with stale registry data, the call fails.
+  path. Without metadata, or when the registry data does not prove the
+  call ("Registry data that changes"), the call fails.
   Such a call is a read: the audit log does not record it as a change to
   HA, and a test invocation performs it, as for the other read tools. A
   call on an entity outside the control scope that is not on the read
@@ -1215,6 +1216,26 @@ A narrowed `admin` would therefore be a false limit.
   the user moves an entity. The runtime resolves each scope again when the HA
   registries change. If a scope grows, the runtime sends an HA notification
   and shows the change in the management UI.
+- **Registry data that changes** (TASK-277, ADR 2026-12-29 "Keep the
+  registry snapshot during a burst of changes"). The app holds one copy of
+  the HA registries: the *snapshot*. An event says which entry changed, but
+  not the new values. So the entry is *in doubt* until a full load that
+  started after the event shows it. The rules:
+  - An entry in doubt never gives access. An entity is in a scope by area,
+    device, floor or label only when no entry on its path (entity, device,
+    area) is in doubt. An entity that a scope names by ID or by domain needs
+    no registry data.
+  - A call that depends on an entry in doubt fails with `registry_changing`:
+    "try again in a few seconds". Each other call goes on.
+  - A call on an area, a device, a floor or a label fails when an entity of
+    the service domain could enter or leave the target. The app does not act
+    on a part of a target in silence.
+  - After the last change, the snapshot equals a full load. This takes at
+    most the rest of the running load, a pause of 1 s and one more load.
+  - The whole snapshot is *stale* before the first load after a connect,
+    after a disconnect, after a refused subscription, after a failed load and
+    after an event with no usable ID. Then each check that needs it fails
+    with `registry_unavailable`, and the message gives the cause.
 
 **The old form** (TASK-248.1). Before TASK-248, `tools.ha` had one
 `level` (`none`, `read`, `control` or `admin`), one `scope` and a

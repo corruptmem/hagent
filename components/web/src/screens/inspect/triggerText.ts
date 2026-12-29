@@ -35,6 +35,12 @@ export function denialOf(event: TriggerEvent): Denial | null {
       reason: null,
       next: TEXT.noRegistryNext,
     };
+  if (detail === "registry_changing")
+    return {
+      what: TEXT.noRegistry(name),
+      reason: null,
+      next: TEXT.registryChangingNext,
+    };
   return {
     what: TEXT.scope(name),
     reason: (TEXT.codes[detail] ?? visible(detail)) || null,

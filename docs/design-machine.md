@@ -1010,7 +1010,19 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   `entity_ids` list narrows it.
 - The scope check of an event uses a cached scope. A definition change
   of the agent clears the cache at once. The cache also ends after 5 s
-  and after a registry reload.
+  and after a registry reload. A registry event does not end it: the app
+  only takes the entries in doubt out of the cached scope.
+- **Events that wait (TASK-277).** Design section 8 ("Registry data that
+  changes") defines *in doubt* and *stale*. While an entity is in doubt or
+  the registries are stale, the app cannot decide on some events. It keeps
+  these events and checks them again each 0.5 s. Of the states of one entity
+  it keeps only the newest event. So the machine gets the current state when
+  the doubt ends, and no event when the entity left the scope. The first
+  states of `subscribe_entities` leave out an entity in doubt. It comes later
+  as `a`. When more than 10,000 events wait on one connection, the channel
+  ends the subscriptions as for a slow reader.
+- A read of one entity in doubt returns 503 `ha_unavailable` with "try again
+  in a few seconds", not `not_found`. A list leaves the entity out.
 - A machine whose reader is too slow loses its subscriptions when more
   than 2000 events wait on one connection. The channel ends each
   subscription of the connection with a result message with `success:
@@ -4831,7 +4843,7 @@ option for each one:
   unpin and the inbox item commit together. A failure changes nothing.
 - **Held parts.** At the level `none`, the agent cannot read its inputs
   over HA. So an input is not held then. While the registry is not
-  current, only the listed entities and domains count as held. An output
+  current or has an entry in doubt, only the listed entities and domains count as held. An output
   counts as held for control, unless its domain is indirect.
 - **Level of the request.** When the app removes the held parts and no
   control part and no service stays, the level of the request becomes
@@ -4896,7 +4908,9 @@ option for each one:
   `decision.version` is `null`.
 - **HA not loaded.** When a level rise needs the entities and the app has
   no current registry or states, `grant` is `null` and the approval fails
-  with 503 `ha_unavailable`. The operator can still deny.
+  with 503 `ha_unavailable`. The operator can still deny. This also applies
+  while a registry entry is in doubt. The message then says "try again in a
+  few seconds" (TASK-277).
 - **The card.** The card is a message with the role `app` and the field
   `request_id`. The agent can read it on `GET /messages/<id>`. It cannot
   pin or unpin it. Its pin does not count against the 20 pins.

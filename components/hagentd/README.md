@@ -184,6 +184,8 @@ Terms:
   `self` or `peer`.
 - **Registry snapshot**: one copy of the HA entity, device, area, floor and
   label registries and the HA service list (`tools/registry.py`).
+- **In doubt**: a registry entry that HA changed after the start of the last
+  load. The snapshot does not know its new values.
 - **Prepared call**: a service call that passed the check. Its target names
   explicit entity IDs only, so HA acts on exactly the checked entities.
 
@@ -249,7 +251,14 @@ Rules of the HA check (`tools/scope.py`):
   the data, and group members, and saves their states before the call. If
   that scan cannot finish (for example a template in the data), the audit
   note says that the list can be short.
-- While the registry is stale, every check that needs it fails.
+- While the registry is stale, every check that needs it fails
+  (`registry_unavailable`). `RegistryState` gives the causes.
+- An entry in doubt never gives access (TASK-277). A check that depends on it
+  fails with `registry_changing`. `scope.py` must use `snapshot.doubt` and
+  `snapshot.touched` in each new rule that reads the registry. Do not only
+  leave out the entries in doubt: the scan of the service data must still find
+  their IDs. `tests/test_registry_random.py` compares each answer with a full
+  load.
 - While the state cache is not loaded or not in sync, `ha.call_service`,
   `ha.get_state` and `ha.find_entities` fail (`states_unavailable`). The
   group check and the data scan read the cache.
@@ -271,7 +280,8 @@ scope grew within the same definition version, it creates an HA persistent
 notification and publishes `tools` / `scope_grown`. It stores the last
 result in `tool_scope_snapshots`, so it also finds growth across a restart.
 After growth, it stores the new result only when HA accepts the
-notification. Otherwise the next reload sends it again.
+notification. Otherwise the next reload sends it again. An entity in doubt
+is no growth. It keeps its place in the stored result until a load shows it.
 
 ### How to plug in a store
 
