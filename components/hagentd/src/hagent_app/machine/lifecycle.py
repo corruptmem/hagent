@@ -19,10 +19,6 @@ A machine is an unprivileged Incus system container:
 - ``/hagent/run``: a read-only directory device with the env file and the
   metadata of the agent (``metadata.py``).
 
-A machine of the layout before TASK-256 (``/opt/hagent``, ``/run/hagent``
-and the metadata at ``/hagent``) moves to this layout at its next start and
-after a restore (``relayout``).
-
 Each value comes from the machine settings and the machine name, never
 from agent input. The allowlist checks each write (``allowlist.py``).
 """
@@ -44,8 +40,6 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
 
-import aiohttp
-
 from hagent_app.machine.allowlist import (
     AGENT_KEY,
     BIN_DEVICE,
@@ -54,42 +48,36 @@ from hagent_app.machine.allowlist import (
     CHANNEL_TCP,
     EGRESS_DEVICE,
     MANAGED_KEY,
-    OLD_LAYOUT_DEVICES,
     PORT_DEVICE_PREFIX,
     RAW_SECCOMP,
     RETIRED_DEVICES,
     RETIRED_PORT_MODES,
     ROOT_DEVICE,
     RUN_DEVICE,
+    ForbiddenConfigError,
     MachinePaths,
     bin_device,
     broken_device,
     broken_snapshot,
+    check_config,
+    check_devices,
     egress_device,
     is_port_device,
+    old_mount,
     paths_for,
     run_device,
 )
 from hagent_app.machine.allowlist import port_device_name as port_device
 from hagent_app.machine.allowlist import port_socket_name as port_socket
-from hagent_app.machine.client_dir import write_env, write_old_env
+from hagent_app.machine.client_dir import write_env
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.images import Image, ImageError
-from hagent_app.machine.incus import IMAGE_FILE, IncusClient, IncusError
+from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.limits import Limits, effective
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.states import Change, StateRecords, caused
 
 _LOG = logging.getLogger(__name__)
-# The first image version with the /hagent layout (TASK-256). A machine of an
-# older image keeps the old layout. It is not the version that a new image
-# needs (``images.CONTRACT``).
-LAYOUT_IMAGE_VERSION = 11
-# The time limit of the read of /etc/hagent-image. Root in the machine controls
-# that path, for example with a named pipe, so the read must not hold the
-# machine lock for the Incus time limit.
-IMAGE_READ_SECONDS = 5.0
-_IMAGE_VERSION = re.compile(r"^IMAGE_VERSION=([0-9]{1,6})\s*$", re.MULTILINE)
 _DEVICE_PATHS = {BIN_DEVICE: "/hagent/bin", RUN_DEVICE: "/hagent/run"}
 # The tries of a restore that Incus refuses with "In use". On the VM, three
 # reverts in a row got it at once after the stop (TASK-210.7), then the
@@ -273,14 +261,12 @@ class Machines:
         self.start_disk_full: set[str] = set()
         # Writes a record of each start and stop (TASK-210.9).
         self.records: StateRecords | None = None
-        # The machines that keep the old layout because their image is older
-        # than ``LAYOUT_IMAGE_VERSION``: the version that the machine shows,
-        # or ``None`` when it shows none. By agent ID (TASK-256).
-        self.old_image: dict[str, int | None] = {}
         # The machines whose devices below ``/hagent`` this app run checked.
         self._meta_checked: set[str] = set()
         # The same for the device of the egress proxy.
         self._egress_checked: set[str] = set()
+        # A reconnect and later invocations can check the same machine.
+        self._layout_warned: set[str] = set()
         # The app calls it when the machine of an agent went off.
         self.stopped: Callable[[str], None] | None = None
         # The app holds it around each stop and restart of the machine of an
@@ -456,9 +442,7 @@ class Machines:
             await self.started(agent_id)
         return result
 
-    async def _start_machine(  # noqa: PLR0912 - one branch for each fault
-        self, agent_id: str
-    ) -> StartResult:
+    async def _start_machine(self, agent_id: str) -> StartResult:
         """Start the machine. With the host switch ``quota_override``, Incus
         starts a machine with a full disk as each other machine. Without it,
         Incus can refuse the start: the root disk then gets the reserve, and
@@ -470,27 +454,18 @@ class Machines:
         idle: after a stop that cut an SFTP session, Incus still holds the
         machine and the first start fails (seen on the VM). When it fails again,
         it runs without ``/hagent/bin`` and ``/hagent/run``: root in the machine
-        can put a file there that the mount cannot use.
-
-        A stopped machine of the old layout moves to the new layout first
-        (``_relayout``), when its image is version 11 or later
-        (``_may_move``). A machine that runs keeps its layout until its next
-        start."""
+        can put a file there that the mount cannot use."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
+            data = await self._checked_instance(agent_id, paths)
             # A disk device with no source stops the start.
             self._meta_dir(paths)
-            if not await self._runs(paths.machine):
-                data = await self._incus.instance(paths.machine)
-                if not _old_layout(data, paths):
-                    self.old_image.pop(agent_id, None)
-                elif await self._may_move(agent_id, paths):
-                    await self._relayout(paths)
             # No start without the filter: an Incus error here ends the start.
             # Incus loads the filter only at a start, so a machine that runs
             # without it restarts.
-            if await self._add_filter(paths) and await self._runs(paths.machine):
+            if await self._add_filter(paths, data) and await self._runs(paths.machine):
                 await self._restart_for_filter(agent_id, paths)
+            await self._prepare_channel_and_ports(paths, data)
             if self.starting is not None and await self._is_off(paths.machine):
                 await self.starting(agent_id)
             self.start_disk_full.discard(agent_id)
@@ -522,73 +497,61 @@ class Machines:
                     raise
                 return result
 
-    async def _relayout(self, paths: MachinePaths) -> bool:
-        """Move a stopped machine of the old layout to the layout of TASK-256
-        in one write (``IncusClient.relayout``): the new ``raw.lxc``, the
-        devices of ``/hagent/bin`` and ``/hagent/run``, and no ``/opt/hagent``
-        or metadata at ``/hagent``. ``_add_filter`` sets ``raw.seccomp``.
-        Return true when the machine changed. The caller holds the lock."""
-        moved = await self._incus.relayout(
-            paths.machine,
-            paths,
-            {"raw.lxc": paths.raw_lxc()},
-            {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)},
-        )
-        if moved:
-            self._meta_checked.discard(paths.machine)
-            _LOG.warning("machine %s moved to the /hagent layout", paths.machine)
-        return moved
-
-    async def _may_move(self, agent_id: str, paths: MachinePaths) -> bool:
-        """True when the stopped machine of the old layout may move to the
-        new layout: its image is version ``LAYOUT_IMAGE_VERSION`` or later.
-        An older image loads only ``/opt/hagent/env``, so after the move its
-        services would have no env file and no socket. Such a machine keeps
-        the old layout, gets the env file of that layout, and shows the
-        problem ``image_outdated``.
-
-        The version comes from ``/etc/hagent-image`` of the machine, which
-        root in the machine can change. A false value harms only this
-        machine: it keeps the old layout, or it loses its env file."""
-        version = await self._image_version(paths)
-        if version is not None and version >= LAYOUT_IMAGE_VERSION:
-            self.old_image.pop(agent_id, None)
-            return True
-        if self.old_image.get(agent_id, -1) != version:
-            _LOG.warning(
-                "machine %s keeps the old layout: its image version is %s, the"
-                " new layout needs %d. Revert it to a version with a newer image, or"
-                " move the agent to a new machine",
-                paths.machine,
-                "unknown" if version is None else version,
-                LAYOUT_IMAGE_VERSION,
-            )
-        self.old_image[agent_id] = version
-        await asyncio.to_thread(write_old_env, self._config.old_opt_dir)
-        return False
-
-    async def _image_version(self, paths: MachinePaths) -> int | None:
-        """``IMAGE_VERSION`` of ``/etc/hagent-image`` of the machine, or
-        ``None``."""
-        try:
-            async with asyncio.timeout(IMAGE_READ_SECONDS):
-                data = await self._incus.read_small_file(
-                    paths.machine, paths, IMAGE_FILE
+    async def _checked_instance(
+        self, agent_id: str, paths: MachinePaths
+    ) -> dict[str, Any]:
+        """Refuse only the old mounts. A hand edit must not cut the channel."""
+        data = await self._incus.instance(paths.machine)
+        if mount := old_mount(data):
+            msg = f"cannot start {paths.machine} with the old machine layout ({mount})"
+            raise MachineError(msg)
+        if paths.machine not in self._layout_warned:
+            difference = self._layout_difference(agent_id, paths, data)
+            if difference:
+                _LOG.warning(
+                    "machine %s has a different configuration (%s), continuing",
+                    paths.machine,
+                    difference,
                 )
-        except (IncusError, aiohttp.ClientError, OSError, TimeoutError) as err:
-            _LOG.warning("cannot read the image version of %s: %s", paths.machine, err)
-            return None
-        found = _IMAGE_VERSION.search((data or b"").decode("utf-8", "replace"))
-        return int(found.group(1)) if found else None
+                self._layout_warned.add(paths.machine)
+        return data
 
-    async def _add_filter(self, paths: MachinePaths) -> bool:
+    def _layout_difference(
+        self, agent_id: str, paths: MachinePaths, data: Mapping[str, Any]
+    ) -> str | None:
+        """Report the first difference without logging any config values."""
+        devices = data["devices"]
+        # Incus adds runtime keys and properties of the image.
+        config = {
+            k: v
+            for k, v in data["config"].items()
+            if not k.startswith(("volatile.", "image."))
+        }
+        try:
+            check_devices(
+                {k: v for k, v in devices.items() if k not in RETIRED_DEVICES}, paths
+            )
+            check_config(config, paths, self._config)
+        except ForbiddenConfigError as err:
+            return str(err)
+        reserve = agent_id in self.reserve_used
+        expected = self._devices(paths, reserve=reserve, agent_id=agent_id)
+        for name, device in expected.items():
+            if devices.get(name) != device:
+                return name
+        base = int(config.get("security.idmap.base", "0"))
+        for key, value in self._instance_config(agent_id, base, paths).items():
+            if config.get(key) != value:
+                return key
+        return None
+
+    async def _add_filter(self, paths: MachinePaths, data: Mapping[str, Any]) -> bool:
         """Give the machine the seccomp filter when it lacks it (TASK-210.43):
         an earlier app version made it. The filter refuses the btrfs ioctls
         that make a subvolume, because the data of a new subvolume does not
         count against the disk limit. Incus loads the filter at the start.
         Return true when the key changed."""
-        data = await self._incus.instance(paths.machine)
-        if (data.get("config") or {}).get("raw.seccomp") == RAW_SECCOMP:
+        if data["config"].get("raw.seccomp") == RAW_SECCOMP:
             return False
         _LOG.warning("machine %s gets the seccomp filter", paths.machine)
         await self._incus.patch(
@@ -740,6 +703,7 @@ class Machines:
         async with self._lock(paths.machine):
             with self.stopping(agent_id):
                 await self._stop_locked(paths, force=force)
+                self._layout_warned.discard(paths.machine)
 
     async def _stop_locked(self, paths: MachinePaths, *, force: bool) -> None:
         """The stop of ``_stop_machine``. The caller holds the lock."""
@@ -767,6 +731,7 @@ class Machines:
         paths = self.paths(agent_id)
         self._meta_checked.discard(paths.machine)
         self._egress_checked.discard(paths.machine)
+        self._layout_warned.discard(paths.machine)
         async with self._lock(paths.machine):
             found = await self.get(agent_id)
         if found is None:
@@ -780,7 +745,6 @@ class Machines:
         await asyncio.to_thread(self._remove_meta_dir, paths)
         self.reserve_used.discard(agent_id)
         self.start_disk_full.discard(agent_id)
-        self.old_image.pop(agent_id, None)
         _LOG.info("machine %s removed", paths.machine)
         return True
 
@@ -840,10 +804,6 @@ class Machines:
         when it lacks them: after a start without them. Incus adds them to a
         machine that runs. Return true when one was added.
 
-        A machine of the old layout gets nothing here: its ``/hagent`` is
-        the read-only mount of the old metadata device, so no mount point
-        can go below it. It moves at its next start (``_relayout``).
-
         Incus gets one check for each app run and one after each restore
         and after each start without the devices, not one for each
         invocation. An Incus error ends the check too: root in the machine
@@ -853,15 +813,8 @@ class Machines:
             return False
         wanted = {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)}
         async with self._lock(paths.machine):
-            data = await self._incus.instance(paths.machine)
-            if _old_layout(data, paths):
-                # One check for each app run here too: ``_relayout`` starts a
-                # new one after the move. An old image shows its problem also
-                # while the machine runs.
-                self._meta_checked.add(paths.machine)
-                await self._may_move(agent_id, paths)
-                return False
-            found = data.get("devices") or {}
+            data = await self._checked_instance(agent_id, paths)
+            found = data["devices"]
             missing = {k: v for k, v in wanted.items() if found.get(k) != v}
             if not missing:
                 self._meta_checked.add(paths.machine)
@@ -953,16 +906,27 @@ class Machines:
             await self.unforward_port(agent_id, key)
         return [key for key, _ in missing] + stale
 
-    async def drop_retired_ports(self, agent_id: str) -> list[str]:
-        """Remove the proxy devices of removed port modes (``agui``,
-        TASK-210.16). Return the devices that were there."""
-        paths = self.paths(agent_id)
-        async with self._lock(paths.machine):
-            return [
-                device
-                for device in RETIRED_DEVICES
-                if await self._incus.remove_device(paths.machine, device, paths)
-            ]
+    async def _prepare_channel_and_ports(
+        self, paths: MachinePaths, data: Mapping[str, Any]
+    ) -> None:
+        """A port removal sends the whole instance, including raw.lxc.
+        If the bind needs repair, both writes wait for a stopped machine."""
+        if data["config"].get("raw.lxc") != paths.raw_lxc():
+            if not await self._stopped(paths.machine):
+                return
+            await self._incus.patch(
+                paths.machine, {"config": {"raw.lxc": paths.raw_lxc()}}, paths
+            )
+            _LOG.warning(
+                "machine %s reset raw.lxc to the /hagent/ipc bind", paths.machine
+            )
+        for device in RETIRED_DEVICES:
+            if device in data["devices"] and await self._incus.remove_device(
+                paths.machine, device, paths
+            ):
+                _LOG.info(
+                    "removed retired port %s from machine %s", device, paths.machine
+                )
 
     # ------------------------------------------------ versions (210.7)
 
@@ -1014,37 +978,29 @@ class Machines:
 
     async def reset_after_restore(self, agent_id: str) -> None:
         """Set the values of the outer shell again after a restore. The
-        restore brings back the config and the devices of the snapshot: so
-        the layout of TASK-256 (a version from before it has the old one),
-        the limits and the root disk of the settings, the device of the
-        egress proxy (an old version can lack it), no ``/mnt/broken`` (its
-        source can be gone), and no reserve."""
+        restore brings back the config and devices of the snapshot. Reset
+        the limits and the mounts, remove retired ports and drop the broken
+        version mount because its source can be gone."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             base = int((data.get("config") or {})["security.idmap.base"])
+            devices = data.get("devices") or {}
+            if mount := old_mount(data):
+                msg = f"cannot reset the old machine layout ({mount})"
+                raise ForbiddenConfigError(msg)
             self._meta_dir(paths)
-            config = self._instance_config(agent_id, base, paths)
-            # A version of the old layout with an image before version 11
-            # keeps the old layout (``_may_move``). Its ``raw.lxc`` stays.
-            if _old_layout(data, paths) and not await self._may_move(agent_id, paths):
-                config.pop("raw.lxc")
-            else:
-                # A version can also lack a device of the new layout.
-                await self._relayout(paths)
             await self._incus.patch(
                 paths.machine,
                 {
-                    "config": config,
-                    "devices": {
-                        ROOT_DEVICE: self._root(
-                            paths, reserve=False, agent_id=agent_id
-                        ),
-                        EGRESS_DEVICE: egress_device(paths),
-                    },
+                    "config": self._instance_config(agent_id, base, paths),
+                    "devices": self._devices(paths, reserve=False, agent_id=agent_id),
                 },
                 paths,
             )
+            for name in RETIRED_DEVICES:
+                if name in devices:
+                    await self._incus.remove_device(paths.machine, name, paths)
             await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
         self.reserve_used.discard(agent_id)
 
@@ -1052,6 +1008,7 @@ class Machines:
         # The restore brings back the devices of the version.
         self._meta_checked.discard(paths.machine)
         self._egress_checked.discard(paths.machine)
+        self._layout_warned.discard(paths.machine)
         for attempt in range(1, RESTORE_TRIES + 1):
             try:
                 await self._incus.snapshot_restore(paths.machine, snapshot, paths)
@@ -1267,14 +1224,3 @@ class Machines:
             pass
         except OSError as err:
             _LOG.warning("channel directory %s stays: %s", paths.channel_dir, err)
-
-
-def _old_layout(data: Mapping[str, Any], paths: MachinePaths) -> bool:
-    """True for an instance of the layout before TASK-256: it has a device
-    of ``/opt/hagent`` or of the metadata at ``/hagent``, or another
-    ``raw.lxc``."""
-    devices = data.get("devices") or {}
-    config = data.get("config") or {}
-    return config.get("raw.lxc") != paths.raw_lxc() or any(
-        name in devices for name in OLD_LAYOUT_DEVICES
-    )

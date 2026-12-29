@@ -742,6 +742,7 @@ async def test_the_card_shows_a_problem_of_another_field(
     problem = {
         "code": "definition_invalid",
         "message": "the agent definition is not valid: the model is not allowed",
+        "details": [error],
     }
     _, listed = await env.manage(agent, "GET", "/requests")
     (card,) = listed["requests"]
@@ -753,6 +754,38 @@ async def test_the_card_shows_a_problem_of_another_field(
     assert (await env.call(agent, "GET", "/requests"))[1]["requests"] == [found]
     assert (await env.current(agent)).version == 1
     assert env.ha_calls() == []
+
+
+async def test_the_card_and_preview_carry_the_real_budget_issue(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer of the real limit check on the card and on a dry run."""
+    agent = await env.agent(KITCHEN, budget__daily_usd=5)
+    env.machine.type_budget = lambda: 2.0
+    monkeypatch.setattr(env.h.agents, "_check", env.machine.limit_check)
+    found = await env.ask(agent, control={"entities": ["light.hall"]})
+    issue = {
+        "loc": ["budget", "daily_usd"],
+        "msg": (
+            "the daily budget is at most 2.00 USD, the daily budget of all"
+            " machine agents together (settings)"
+        ),
+        "type": "limit_above_setting",
+        "ctx": {"value": 5, "limit": 2.0, "kind": "machine"},
+    }
+    problem = {
+        "code": "definition_invalid",
+        "message": (
+            "the agent definition is not valid: the daily budget is at most"
+            " 2.00 USD, the daily budget of all machine agents together (settings)"
+        ),
+        "details": [issue],
+    }
+    _, listed = await env.manage(agent, "GET", "/requests")
+    (card,) = listed["requests"]
+    assert (card["grant"], card["grant_problem"]) == (None, problem)
+    status, body = await env.decide(agent, found, "approve", dry_run=True)
+    assert (status, body) == (200, {"grant": None, "grant_problem": problem})
 
 
 async def test_a_bad_decision_keeps_the_request_open(env: Env) -> None:

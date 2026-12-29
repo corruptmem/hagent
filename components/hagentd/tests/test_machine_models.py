@@ -9,14 +9,17 @@ reaches the provider, and no key reaches the machine.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import sqlite3
+import struct
+import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiohttp
 import anthropic
@@ -24,6 +27,7 @@ import httpx2
 import openai
 import pytest
 from hagent_app.json_body import InlineBody
+from hagent_app.json_media import Family
 from hagent_app.machine import bodies as bodies_module
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.providers.meter import OperatorTurn, current_operator
@@ -1088,3 +1092,313 @@ async def test_an_operator_turn_does_not_skip_the_budget(
         Decimal(0)
         == (await env.providers.component.meter.budget_state(AGENT)).spent_usd
     )
+
+
+def _image_body(family: Family, data: str) -> dict[str, Any]:
+    if family == "anthropic_messages":
+        part = {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": data},
+        }
+        return {
+            "model": ANTHROPIC_MODEL,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": [part]}],
+        }
+    url = f"data:image/png;base64,{data}"
+    part = (
+        {"type": "image_url", "image_url": {"url": url, "detail": "low"}}
+        if family == "openai_chat"
+        else {"type": "input_image", "image_url": url, "detail": "low"}
+    )
+    return {
+        "model": "gpt-4o-mini",
+        "max_tokens" if family == "openai_chat" else "max_output_tokens": 16,
+        "messages" if family == "openai_chat" else "input": [
+            {"role": "user", "content": [part]}
+        ],
+    }
+
+
+_MEDIA_FAMILIES = [
+    ("openai_chat", "/llm/openai/v1/chat/completions"),
+    ("openai_responses", "/llm/openai/v1/responses"),
+    ("anthropic_messages", "/llm/anthropic/v1/messages"),
+]
+
+
+def _png_base64(width: int = 256, height: int = 256, *, level: int = 0) -> str:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(height * (1 + 3 * width)), level=level))
+        + chunk(b"IEND", b"")
+    )
+    return base64.b64encode(png).decode()
+
+
+@pytest.mark.parametrize(("family", "path"), _MEDIA_FAMILIES)
+async def test_the_image_reservation_fits_and_text_cannot_use_it(
+    make_env: Callable[..., Awaitable[Env]], family: Family, path: str
+) -> None:
+    budget = 0.06 if family == "anthropic_messages" else 0.005
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=budget)
+    env.upstream.reply = lambda _r: _json(200, _chat_reply())
+    data = _png_base64()
+    body = _image_body(family, data)
+    status, raw, _ = await env.call("POST", path, body)
+    assert status == 200, raw
+    assert env.upstream.body() == body
+
+    # A base64 string can contain ordinary text. A caller's MIME type and
+    # content type labels alone cannot make that string cheap.
+    text = "A message with no image data. " * 10_000
+    fake = base64.b64encode(text.encode()).decode()
+    status, _, _ = await env.call("POST", path, _image_body(family, fake))
+    assert status == 402
+
+    # A schema can describe media-shaped data. Its examples are still text.
+    key = "input" if family == "openai_responses" else "messages"
+    [message] = body[key]
+    schema = {"type": "object", "examples": message["content"]}
+    if family == "anthropic_messages":
+        tool = {"name": "lookup", "input_schema": schema}
+    elif family == "openai_responses":
+        tool = {"type": "function", "name": "lookup", "parameters": schema}
+    else:
+        tool = {
+            "type": "function",
+            "function": {"name": "lookup", "parameters": schema},
+        }
+    text_body = {**body, key: [{"role": "user", "content": "Hello."}], "tools": [tool]}
+    status, _, _ = await env.call("POST", path, text_body)
+    assert status == 402
+    assert len(env.upstream.seen) == 1
+
+
+class MediaCase(NamedTuple):
+    name: str
+    family: Family
+    model: str
+    attachment: str
+    tokens: int
+    long_history: bool = False
+
+
+_MEDIA_CASES = [
+    MediaCase("Small image", "openai_responses", "openai/gpt-6.3-astra", "icon", 2),
+    MediaCase("Large image", "openai_chat", "openai/gpt-6.2-sol", "large_png", 1229),
+    MediaCase(
+        "Icon with history", "openai_responses", "openai/gpt-6.1-terra", "icon", 2, True
+    ),
+    MediaCase("Fixed low detail", "openai_chat", "openai/gpt-4o-mini", "icon", 2833),
+    MediaCase(
+        "Small image", "anthropic_messages", "anthropic/claude-opus-5-5", "icon", 4
+    ),
+    MediaCase(
+        "Large image",
+        "anthropic_messages",
+        "anthropic/claude-opus-5-5",
+        "large_png",
+        1369,
+    ),
+    MediaCase(
+        "Unknown sizing and context",
+        "openai_chat",
+        "openrouter/example/vision-next",
+        "icon",
+        2,
+    ),
+    MediaCase(
+        "Claude via OpenRouter",
+        "openai_responses",
+        "openrouter/anthropic/claude-opus-5.5",
+        "large_png",
+        1369,
+    ),
+]
+
+
+@pytest.fixture(scope="module")
+def media_attachments() -> dict[str, str]:
+    return {
+        "icon": _png_base64(32, 32, level=9),
+        "large_png": _png_base64(1024, 1024),
+    }
+
+
+@pytest.mark.parametrize(
+    "case", _MEDIA_CASES, ids=lambda case: f"{case.model}-{case.name}"
+)
+async def test_relay_media_reservation_against_legacy(
+    make_env: Callable[..., Awaitable[Env]],
+    case: MediaCase,
+    media_attachments: dict[str, str],
+) -> None:
+    provider, model = case.model.split("/", 1)
+    # Deterministic prices also let the fixture exercise a new model before
+    # the catalogue knows its context window or image sizing.
+    env = await make_env(
+        anthropic_api_key=KEYS[2],
+        agent_daily_budget_usd=10.0,
+        price_overrides={f"{provider}:{model}": {"input": 2, "output": 8}},
+    )
+    component = env.providers.component
+    env.upstream.reply = lambda _r: _json(
+        200, {"usage": {"input_tokens": 20, "output_tokens": 5}}
+    )
+    data = media_attachments[case.attachment]
+    body = _image_body(case.family, data)
+    body["model"] = case.model
+    key = "input" if case.family == "openai_responses" else "messages"
+    if case.family == "openai_chat" and model != "gpt-4o-mini":
+        body[key][0]["content"][0]["image_url"]["detail"] = "auto"
+    if case.attachment == "large_png" and case.family == "openai_responses":
+        body[key][0]["content"][0]["detail"] = "high"
+    if case.long_history:
+        body[key].insert(0, {"role": "user", "content": "x" * 200_000})
+
+    status, raw, _ = await env.call("POST", dict(_MEDIA_FAMILIES)[case.family], body)
+    assert status == 200, raw
+    sent = env.upstream.body()
+    assert sent["model"] == model
+    assert sent[key] == body[key]
+    chars = len(json.dumps(sent))
+    window = component.catalogue.context_window(provider, model)
+    if model == "example/vision-next":
+        assert window is None
+    before = chars // 3 + 1
+    file_bytes = len(base64.b64decode(data))
+    after = (chars - len(data)) // 3 + 1 + case.tokens
+    if window:
+        before, after = min(before, window), min(after, window)
+    if case.name == "Fixed low detail":
+        assert after > before
+    else:
+        assert after <= before
+
+    [row] = await env.rows()
+    output = 1 if case.family == "anthropic_messages" else 16
+    before_pusd = (2 * before + 8 * output) * 1_000_000
+    assert row["reserved_pusd"] == (2 * after + 8 * output) * 1_000_000
+    assert row["cost_pusd"] < row["reserved_pusd"]
+    # Run with pytest -s to capture the measured table for the report.
+    print(
+        case.name,
+        case.model,
+        file_bytes,
+        before,
+        after,
+        before_pusd,
+        row["reserved_pusd"],
+    )
+
+
+@pytest.mark.parametrize(("family", "path"), _MEDIA_FAMILIES)
+async def test_a_pdf_keeps_the_legacy_reservation(
+    make_env: Callable[..., Awaitable[Env]], family: Family, path: str
+) -> None:
+    provider, model = (
+        ("anthropic", ANTHROPIC_MODEL)
+        if family == "anthropic_messages"
+        else ("openai", "gpt-4o-mini")
+    )
+    env = await make_env(
+        anthropic_api_key=KEYS[2],
+        price_overrides={f"{provider}:{model}": {"input": 2, "output": 8}},
+    )
+    env.upstream.reply = lambda _r: _json(200, {"usage": {"input_tokens": 20}})
+    # A one-page PDF large enough that a page-based estimate would discount it.
+    stream = b"q Q\n" * 4096
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    xref = b"xref\n0 5\n0000000000 65535 f \n"
+    for number, obj in enumerate(objects, 1):
+        xref += b"%010d 00000 n \n" % len(pdf)
+        pdf.extend(b"%d 0 obj\n" % number + obj + b"\nendobj\n")
+    pdf += xref + b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % len(
+        pdf
+    )
+    data = base64.b64encode(pdf).decode()
+    file = {"filename": "page.pdf", "file_data": data}
+    part: dict[str, Any]
+    if family == "anthropic_messages":
+        part = {
+            "type": "document",
+            "source": {"type": "base64", "media_type": "application/pdf", "data": data},
+        }
+    elif family == "openai_chat":
+        part = {"type": "file", "file": file}
+    else:
+        part = {"type": "input_file", **file}
+    key = "input" if family == "openai_responses" else "messages"
+    limit = "max_output_tokens" if family == "openai_responses" else "max_tokens"
+    body = {"model": model, limit: 16, key: [{"role": "user", "content": [part]}]}
+    status, raw, _ = await env.call("POST", path, body)
+    assert status == 200, raw
+    assert env.upstream.body() == body
+    legacy = len(json.dumps(body)) // 3 + 1
+    [row] = await env.rows()
+    assert row["reserved_pusd"] == (2 * legacy + 8 * 16) * 1_000_000
+
+
+@pytest.mark.parametrize("family", ["anthropic_messages", "openai_responses"])
+async def test_attachments_in_tool_results_use_the_media_estimate(
+    make_env: Callable[..., Awaitable[Env]],
+    media_attachments: dict[str, str],
+    family: Family,
+) -> None:
+    env = await make_env(
+        anthropic_api_key=KEYS[2],
+        agent_daily_budget_usd=0.03,
+        price_overrides={
+            "anthropic:claude-opus-5-5": {"input": 2, "output": 8},
+            "openai:gpt-4o-mini": {"input": 2, "output": 8},
+        },
+    )
+    env.upstream.reply = lambda _r: _json(
+        200, {"usage": {"input_tokens": 20, "output_tokens": 5}}
+    )
+    body = _image_body(family, media_attachments["large_png"])
+    if family == "anthropic_messages":
+        parts = body["messages"][0]["content"]
+        body["messages"][0]["content"] = [
+            {"type": "tool_result", "tool_use_id": "t", "content": parts}
+        ]
+    else:
+        [part] = body["input"][0]["content"]
+        body["input"] = [
+            {"type": "function_call_output", "call_id": "t", "output": [part]}
+        ]
+    status, raw, _ = await env.call("POST", dict(_MEDIA_FAMILIES)[family], body)
+    assert status == 200, raw
+    assert env.upstream.body() == body
+
+
+async def test_a_recognized_image_with_no_size_uses_its_maximum_in_the_budget(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    env = await make_env(
+        agent_daily_budget_usd=0.005,
+        price_overrides={"openai:gpt-6.3-astra": {"input": 2, "output": 8}},
+    )
+    header = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+    body = _image_body("openai_responses", header)
+    body["model"] = "gpt-6.3-astra"
+    body["input"][0]["content"][0]["detail"] = "high"
+    status, _, _ = await env.call("POST", "/llm/openai/v1/responses", body)
+    assert status == 402
+    assert env.upstream.seen == []

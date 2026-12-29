@@ -102,10 +102,11 @@ export function rowText(
     return Array.isArray(value) && value.length
       ? value.map((id) => agentName(String(id))).join(", ")
       : "none";
-  const options = (
-    DEFINITION_OPTIONS as Record<string, Record<string, string>>
-  )[path];
-  if (options && typeof value === "string") return options[value] ?? value;
+  const options = Object.hasOwn(DEFINITION_OPTIONS, path)
+    ? (DEFINITION_OPTIONS as Record<string, Record<string, string>>)[path]
+    : undefined;
+  if (options && typeof value === "string")
+    return Object.hasOwn(options, value) ? (options[value] ?? value) : value;
   if (path === "models.chat.reasoning_effort")
     return typeof value === "string" ? value : "Provider default";
   return undefined;

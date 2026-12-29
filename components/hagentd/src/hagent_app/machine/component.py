@@ -73,7 +73,6 @@ from hagent_app.machine.inbox import (
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
 from hagent_app.machine.lifecycle import (
-    LAYOUT_IMAGE_VERSION,
     Machine,
     MachineError,
     Machines,
@@ -100,7 +99,6 @@ from hagent_app.machine.problems import (
     budget_problems,
     disk_problem,
     first_problems,
-    image_problem,
     inbox_problem,
     limit_problems,
     refused_call,
@@ -1460,6 +1458,8 @@ class MachineComponent:
                     "added /hagent/bin and /hagent/run to the machine of agent %s",
                     agent_id,
                 )
+        except MachineError:
+            raise
         except Exception:
             _LOG.exception(
                 "cannot add /hagent/bin and /hagent/run to the machine of agent %s",
@@ -1531,13 +1531,6 @@ class MachineComponent:
         await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
         await self._add_egress(agent_id)
-        retired = await machines.drop_retired_ports(agent_id)
-        if retired:
-            _LOG.info(
-                "removed the devices of removed port modes of agent %s: %s",
-                agent_id,
-                ", ".join(retired),
-            )
         result = await machines.start(agent_id)
         self._ended(agent_id, running=True)
         await self._after_start(agent_id)
@@ -1674,12 +1667,7 @@ class MachineComponent:
             full=use is not None and use.full,
             disk_gib=self.machines.limits_of(agent.id).disk_gib,
         )
-        image = (
-            [image_problem(self.machines.old_image[agent.id], LAYOUT_IMAGE_VERSION)]
-            if agent.id in self.machines.old_image
-            else []
-        )
-        return [*([disk] if disk else []), *image, *found]
+        return [disk, *found] if disk else found
 
     def _saw_budget(self, agent_id: str, *, spent: bool) -> None:
         """Note the budget of the agent. An agent can stop its reads while it is

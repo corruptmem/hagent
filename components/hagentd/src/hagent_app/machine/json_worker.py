@@ -34,6 +34,7 @@ from typing import Any
 
 from hagent_app import json_body
 from hagent_app.json_body import BodyRefusedError, Changes, Content, Fields
+from hagent_app.json_media import Media
 from hagent_app.json_text import Raw
 
 _LOG = logging.getLogger(__name__)
@@ -174,7 +175,7 @@ class WorkerBody:
         size = json_body.max_size(self._size, self.fields.values, changes)
         out = memoryview(mmap.mmap(-1, size))
         self._in_worker = keep
-        size, ascii_size = await self._worker.run(
+        size, ascii_size, attachments = await self._worker.run(
             json_body.write,
             out[:],  # the step releases its view, also in the app
             changes.model,
@@ -182,8 +183,9 @@ class WorkerBody:
             dict(changes.default),
             changes.marks,
             keep,
+            changes.family,
         )
-        return Content(out[:size].toreadonly(), ascii_size)
+        return Content(out[:size].toreadonly(), ascii_size, Media(*attachments))
 
     async def drop(self) -> None:
         if self._in_worker:

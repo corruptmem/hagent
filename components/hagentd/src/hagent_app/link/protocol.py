@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 22. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 23. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -50,9 +50,11 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # the command ``radio_records``; TASK-266.2: revision 19 adds the field
 # ``inbox`` of the command ``invoke``; TASK-271: revision 20 adds the input
 # field ``device`` and the field ``user_name`` of the command ``input``. The
-# managed inputs of machine agents use the messages of revision 4.
+# managed inputs of machine agents use the messages of revision 4. TASK-279:
+# revision 23 adds the field ``unit`` of the command ``input`` for a number
+# and for the temperatures of a climate.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 22
+PROTOCOL_REVISION = 23
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
 # sends its own revision in this header of the upgrade request. No header means
 # an older integration: the app then leaves out what it cannot handle
@@ -157,7 +159,8 @@ def _old_agent(agent: Mapping[str, Any], revision: int) -> dict[str, Any]:
 def for_revision(message: dict[str, Any], revision: int) -> dict[str, Any]:
     """``message`` without the outputs and the inputs that an integration of
     ``revision`` cannot handle. The other entities of the agent stay."""
-    if revision >= PROTOCOL_REVISION:
+    # The newest revision that added a kind: revision 23 adds none.
+    if revision >= LIGHT_REVISION:
         return message
     if message.get("type") == "agent":
         return {**message, "agent": _old_agent(message["agent"], revision)}
@@ -490,6 +493,9 @@ class InputCommand:
     user_id: str | None
     context_id: str | None
     user_name: str | None = None
+    # Revision 23: the unit of a number or a temperature as the integration
+    # sent it, in a tuple. ``None``: the command names no unit.
+    unit: tuple[str | None] | None = None
 
 
 _INPUT_KEY = re.compile(r"[a-z][a-z0-9_]{0,47}")
@@ -530,6 +536,15 @@ def parse_input(msg: Mapping[str, Any]) -> InputCommand:
         raise LinkError(INVALID_MESSAGE, "'user_name' must be a text or null")
     # A name with no user ID names nobody.
     user_name = clean_name(name, user_id) if name and user_id else None
+    unit = msg.get("unit")
+    if unit is not None and not isinstance(unit, str):
+        raise LinkError(INVALID_MESSAGE, "'unit' must be a text or null")
     return InputCommand(
-        agent_id, key, value, user_id, _ha_id(msg, "context_id"), user_name
+        agent_id,
+        key,
+        value,
+        user_id,
+        _ha_id(msg, "context_id"),
+        user_name,
+        (unit,) if "unit" in msg else None,
     )

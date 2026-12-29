@@ -1,12 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { ApiError, api } from "../api/client";
+import { api } from "../api/client";
 import { defaultsQuery, keys } from "../api/queries";
 import type { Agent, AgentDefinition, AgentKind } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Loading } from "../components/ui";
-import { issuePath } from "../definition";
 import { DEFINITION_FIELDS, NEW_AGENT_TEXT } from "../help";
 import "../screens/definition/definition.css";
 
@@ -29,6 +28,7 @@ export function NewAgentForm({
   blocked = false,
   namePlaceholder = NEW_AGENT_TEXT.namePlaceholder,
   pendingText,
+  fieldLabels,
 }: {
   kind: AgentKind;
   /** The definition fields that the harness sets from its controls. It
@@ -46,6 +46,8 @@ export function NewAgentForm({
   namePlaceholder?: string;
   /** What a long create does now. */
   pendingText?: string;
+  /** The labels of the definition fields, when the form uses other words. */
+  fieldLabels?: Readonly<Record<string, string>> | undefined;
 }) {
   const defaults = useQuery(defaultsQuery());
   const client = useQueryClient();
@@ -73,7 +75,6 @@ export function NewAgentForm({
   });
   if (defaults.error) return <ErrorMessage error={defaults.error} />;
   if (!defaults.data) return <Loading />;
-  const issues = create.error instanceof ApiError ? create.error.issues : [];
   return (
     <div className="new-agent-layout">
       <form
@@ -117,17 +118,7 @@ export function NewAgentForm({
             {pendingText}
           </p>
         ) : null}
-        {issues.length ? (
-          <div className="error-box" role="alert">
-            {issues.map((issue, i) => (
-              <p key={i}>
-                <code>{issuePath(issue) || "(definition)"}</code>: {issue.msg}
-              </p>
-            ))}
-          </div>
-        ) : (
-          <ErrorMessage error={create.error} />
-        )}
+        <ErrorMessage error={create.error} labels={fieldLabels} />
       </form>
       {aside}
     </div>

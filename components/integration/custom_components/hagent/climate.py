@@ -254,7 +254,11 @@ class HagentInputClimate(HagentObjectInput, ClimateEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Send the target temperatures, and the mode if the action has one,
         in one patch. HA converted the temperatures to the unit of the
-        agent."""
+        agent.
+
+        ``unit`` names that unit: the app refuses the command when the input
+        has another unit by then (link revision 23)."""
+        unit = self.native_temperature_unit
         patch: dict[str, Any] = {
             # The rounded value can be just outside the limits.
             name: min(
@@ -269,7 +273,9 @@ class HagentInputClimate(HagentObjectInput, ClimateEntity):
             # HA checks the mode only in its own action for the mode.
             self._valid_mode_or_raise("hvac", mode, self.hvac_modes)
             patch["hvac_mode"] = str(mode)
-        await self._send(patch)
+        # A mode alone means the same in each unit.
+        temperatures = not patch.keys().isdisjoint(TEMPERATURES.values())
+        await self._send(patch, {"unit": unit} if temperatures else None)
 
     async def async_set_humidity(self, humidity: int) -> None:
         """Send the target humidity."""

@@ -57,6 +57,7 @@ from weakref import WeakValueDictionary
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
+from hagent_app.entities import units
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inputs import store
 from hagent_app.inputs.changes import Change, Writer, apply, fit, value_room
@@ -123,6 +124,21 @@ def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
             "outputs_too_large",
             f"your inputs can have up to {size} bytes in the HA link, more "
             f"than {MAX_OUTPUTS_BYTES}; delete inputs or shorten their options",
+        )
+
+
+def _check_unit(row: InputRow, sent: tuple[str | None] | None) -> None:
+    """Refuse a number or a temperature that HA sent in a unit that the input has
+    no longer (TASK-279). The agent can change the unit while the command is on
+    its way."""
+    if sent is None or row.spec["platform"] not in {"number", "climate"}:
+        return
+    unit = row.spec.get("unit")
+    if not units.same_unit(sent[0], unit):
+        raise StoreError(
+            "unit_changed",
+            f"the unit of {row.key} changed from {sent[0] or 'no unit'} to "
+            f"{unit or 'no unit'}; enter the value again",
         )
 
 
@@ -431,15 +447,19 @@ class InputsComponent:
         user_id: str | None,
         user_name: str | None,
         context_id: str | None,
+        unit: tuple[str | None] | None = None,
     ) -> dict[str, Any]:
         """Take a change from HA. Return the data of the link response.
+
+        ``unit`` holds the unit in which HA sent a number or a temperature, or is
+        ``None`` when the command does not say it.
 
         Raise ``StoreError`` when the app does not take the change: the stored
         value is then the old one, and the agent gets no item."""
         # A link that closes cancels the command. The steps still end, so the
         # value and the item agree.
         task = asyncio.create_task(
-            self._change(agent_id, key, value, user_id, user_name, context_id)
+            self._change(agent_id, key, value, user_id, user_name, context_id, unit)
         )
         return await asyncio.shield(task)
 
@@ -451,6 +471,7 @@ class InputsComponent:
         user_id: str | None,
         user_name: str | None,
         context_id: str | None,
+        unit: tuple[str | None] | None,
     ) -> dict[str, Any]:
         now = _now()
 
@@ -459,6 +480,7 @@ class InputsComponent:
             row = _need(conn, agent_id, key)
             if not agent.enabled:
                 raise StoreError(AGENT_OFF, "the agent is off")
+            _check_unit(row, unit)
             change = _applied(row, value, "ha")
             if change.changed:
                 limit = agent.definition.guardrails.max_output_changes

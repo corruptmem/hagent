@@ -21,6 +21,18 @@
  * entry here.
  */
 
+/** The label of the daily budget field of an agent definition (TASK-278). */
+export const AGENT_BUDGET_LABEL = "Daily budget";
+
+/** The labels of the limit fields of a new machine agent (TASK-278). The
+ * form and its alert use this object. */
+export const NEW_MACHINE_FIELD_LABELS = {
+  "budget.daily_usd": "Budget (USD per day)",
+  "machine.limits.memory_mib": "Memory (MiB)",
+  "machine.limits.cpus": "CPUs",
+  "machine.limits.disk_gib": "Disk (GiB)",
+} as const;
+
 /** The text of one form field. */
 export interface FieldText {
   /** The visible label. An empty label hides it (the control has its own). */
@@ -152,15 +164,15 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "The hosts that the programs of the machine can reach, as host:port or *.domain:port. Empty: no host.",
   },
   "machine.limits.memory_mib": {
-    label: "Memory (MiB)",
+    label: NEW_MACHINE_FIELD_LABELS["machine.limits.memory_mib"],
     help: "The memory of the machine. Empty: the value of the machine settings. A value above the settings fails. 128 to 1,048,576.",
   },
   "machine.limits.cpus": {
-    label: "CPU time (CPUs)",
+    label: NEW_MACHINE_FIELD_LABELS["machine.limits.cpus"],
     help: "The CPU time of the machine, in CPUs: 0.5 is half of one CPU. Empty: the value of the machine settings. A value above the settings fails. 0.1 to 256.",
   },
   "machine.limits.disk_gib": {
-    label: "Disk (GiB)",
+    label: NEW_MACHINE_FIELD_LABELS["machine.limits.disk_gib"],
     help: "The root disk of the machine, without the image. Empty: the value of the machine settings. A value above the settings fails. 1 to 65,536.",
   },
   "machine.notify_critical": {
@@ -257,7 +269,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "On: HA lists the agent as an Assist conversation agent. You can then select it in an Assist pipeline or in the HA chat window. Only HA administrators can talk to it. Off: Assist cannot reach the agent. The Chat tab works in both cases.",
   },
   "budget.daily_usd": {
-    label: "Daily budget (USD)",
+    label: AGENT_BUDGET_LABEL,
     help: "The maximum cost of the agent in one day. When the agent reaches it, agent turns stop and return the fallback result until the next day. Rules continue. Your chat messages and a manual compaction still run, and their cost counts toward the budget. Empty: the default agent budget of the settings. 0 to 1000.",
   },
   "concurrency.mode": {
@@ -1249,10 +1261,10 @@ export const NEW_MACHINE_TEXT = {
     disk_gib: number;
   }) =>
     `Default limits: ${l.daily_usd.toFixed(2)} USD per day, ${String(l.memory_mib)} MiB memory, ${String(l.cpus)} CPU${l.cpus === 1 ? "" : "s"}, ${String(l.disk_gib)} GiB disk.`,
-  budget: "Budget (USD per day)",
-  memory: "Memory (MiB)",
-  cpus: "CPUs",
-  disk: "Disk (GiB)",
+  budget: NEW_MACHINE_FIELD_LABELS["budget.daily_usd"],
+  memory: NEW_MACHINE_FIELD_LABELS["machine.limits.memory_mib"],
+  cpus: NEW_MACHINE_FIELD_LABELS["machine.limits.cpus"],
+  disk: NEW_MACHINE_FIELD_LABELS["machine.limits.disk_gib"],
   max: (value: string) => `At most ${value}, the limit of the settings.`,
 } as const;
 
