@@ -6733,6 +6733,13 @@ machine agents from published images" gives the reasons.
 - A person can give another address on the New machine agent page.
 - The address must use `https`. The app reads the hash from the address with
   `.sha256` at its end. It follows redirects to `https` addresses only.
+- The option `machine.image_origins` of `options.json` can name exceptions
+  (TASK-281.2). An **origin** is a scheme, a host and a port, for example
+  `http://192.0.2.5:8080`. An address of a listed origin can use `http` and a
+  private address. This serves a person who builds an image in the home network.
+  The default is the empty list. The option is in no setting of the UI, because
+  the code of the image runs as root in the new machine. A redirect must go to a
+  listed origin, or it follows the normal rule.
 - When a redirect shows the name of a release (`/releases/download/<name>/`), the
   app keeps the address of that release. So a newer release cannot replace the
   file during the create. Another server gives no release name.
@@ -6759,7 +6766,8 @@ agent and removes the file:
 1. The download goes to the disk as it comes (`machine-images/` in the data
    folder). The app calculates the hash at the same time. The app refuses
    private addresses and the networks of its own interfaces, as for each other
-   download.
+   download. Only an origin of `machine.image_origins` can have such an address.
+   The other steps stay the same for it.
 2. The app compares the hash.
 3. A separate process reads the tar file (`machine/image_tar.py`). It unpacks
    nothing. It has a memory limit of 512 MiB and a CPU limit of 300 s.

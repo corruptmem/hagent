@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -92,6 +92,9 @@ class SettingsComponent:
         self.kind_of: Callable[[str], str] = lambda _agent_id: UNKNOWN_AGENT_KIND
         # The names of the shared skills (the skills component, TASK-230).
         self.shared_skills: SharedNames | None = None
+        # The option ``machine.image_origins`` (the machine component,
+        # TASK-281.2).
+        self.image_origins: Callable[[], Collection[str]] = tuple
 
     def routes(self) -> list[web.RouteDef]:
         """The routes under ``/api/settings``."""

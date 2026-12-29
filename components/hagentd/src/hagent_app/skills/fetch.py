@@ -18,6 +18,10 @@ The rules:
   ``MAX_REDIRECTS`` redirects.
 - ``HttpFetcher`` can take a list of hosts. It then sends a request to
   these hosts only, also after a redirect (``skills/github.py``).
+- ``HttpFetcher`` can take a list of **origins** (scheme, host and port). Only
+  for these it permits HTTP and private addresses, also after a redirect. The
+  machine option ``image_origins`` sets it for machine images. The default is
+  the empty list, and no API path can set it.
 - A request names no person and no install: the user agent is ``hagent``.
 - Each fetch has a byte limit and a time limit.
 - Git runs with no system or user configuration, no credential prompts,
@@ -41,7 +45,7 @@ import signal
 import socket
 import tempfile
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -250,6 +254,11 @@ class CheckedUrl:
     host: str
     port: int
 
+    @property
+    def origin(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{self.scheme}://{host}:{self.port}"
+
 
 def check_url(
     url: str, *, schemes: tuple[str, ...] = ("https",), allow_private: bool = False
@@ -287,6 +296,29 @@ def check_url(
     return CheckedUrl(url.strip(), scheme, host, port or default)
 
 
+def parse_origin(text: str) -> str:
+    """The one form ``scheme://host:port`` of an origin: ``http`` or ``https``,
+    a host and an optional port, with no path. Raise ``FetchError``."""
+    checked = check_url(text, schemes=("http", "https"), allow_private=True)
+    parts = urlsplit(checked.url)
+    if parts.path not in {"", "/"} or "?" in checked.url or "#" in checked.url:
+        msg = "an origin has a scheme, a host and an optional port only"
+        raise FetchError(msg, "invalid_url")
+    return checked.origin
+
+
+def check_source(url: str, origins: Collection[str] = ()) -> CheckedUrl:
+    """``check_url`` for a fetch with a list of ``origins``. A URL of a listed
+    origin can use HTTP and a private address. Each other URL gets the normal
+    rule: HTTPS and a public address."""
+    if origins:
+        with contextlib.suppress(FetchError):
+            checked = check_url(url, schemes=("http", "https"), allow_private=True)
+            if checked.origin in origins:
+                return checked
+    return check_url(url)
+
+
 async def resolve_public(
     host: str, port: int, *, allow_private: bool = False
 ) -> list[tuple[int, str]]:
@@ -320,18 +352,27 @@ class PublicResolver(AbstractResolver):
     aiohttp connects to the addresses that this resolver returns, so the
     check and the connection use the same addresses. aiohttp skips the
     resolver for an IP literal host: ``check_url`` checks those.
+
+    ``private`` names the hosts and ports that can have a private address.
     """
 
-    def __init__(self, *, allow_private: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        allow_private: bool = False,
+        private: Collection[tuple[str, int]] = (),
+    ) -> None:
         self._allow_private = allow_private
+        self._private = private
 
     async def resolve(
         self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
     ) -> list[ResolveResult]:
         """Resolve ``host``. Raise ``OSError`` if an address is not public."""
         del family
+        allow = self._allow_private or (host.lower(), port) in self._private
         try:
-            found = await resolve_public(host, port, allow_private=self._allow_private)
+            found = await resolve_public(host, port, allow_private=allow)
         except FetchError as err:
             raise OSError(err.message) from err
         return [
@@ -380,10 +421,11 @@ class HttpFetcher:
     """Fetch one URL with the SSRF checks, a byte limit and a time limit.
 
     ``hosts`` limits the requests to these ``host:port`` values. ``None``
-    allows each public host.
+    allows each public host. ``origins`` are the origins that can use HTTP and
+    a private address (``check_source``).
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the options of a fetch
         self,
         *,
         max_bytes: int = MAX_DOWNLOAD_BYTES,
@@ -391,8 +433,10 @@ class HttpFetcher:
         allow_private: bool = False,
         schemes: tuple[str, ...] = ("https",),
         hosts: frozenset[str] | None = None,
+        origins: Collection[str] = (),
     ) -> None:
         self.max_bytes = max_bytes
+        self._origins = frozenset(parse_origin(o) for o in origins)
         self.hosts = hosts
         self._timeout = timeout
         self._allow_private = allow_private
@@ -417,9 +461,12 @@ class HttpFetcher:
 
     def _check(self, url: str) -> CheckedUrl:
         """The checks of one request: the URL itself and each redirect."""
-        checked = check_url(
-            url, schemes=self._schemes, allow_private=self._allow_private
-        )
+        if self._origins:
+            checked = check_source(url, self._origins)
+        else:
+            checked = check_url(
+                url, schemes=self._schemes, allow_private=self._allow_private
+            )
         if self.hosts is not None and f"{checked.host}:{checked.port}" not in (
             self.hosts
         ):
@@ -509,7 +556,13 @@ class HttpFetcher:
         on the way. ``raw``: the body as the server sent it, with no limit but
         ``STALL_SECONDS`` for one read; the caller limits the whole time."""
         connector = aiohttp.TCPConnector(
-            resolver=PublicResolver(allow_private=self._allow_private),
+            resolver=PublicResolver(
+                allow_private=self._allow_private,
+                private=[
+                    (at.hostname or "", at.port or 0)
+                    for at in map(urlsplit, self._origins)
+                ],
+            ),
             use_dns_cache=False,
             force_close=True,
         )

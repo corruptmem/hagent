@@ -232,7 +232,7 @@ class SettingsApi:
         if not isinstance(raw, dict):
             raise ApiError(400, "invalid_body", "the body must be a JSON object")
         try:
-            patch = parse_patch(raw)
+            patch = parse_patch(raw, image_origins=self._component.image_origins())
         except SettingsPatchError as err:
             raise ApiError(
                 422, "settings_invalid", "the settings are not valid", err.details

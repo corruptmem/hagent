@@ -265,6 +265,7 @@ guardrail.
 | `incus_socket` | `/var/lib/incus/unix.socket` | The admin socket. |
 | `project` | `default` | The Incus project of the machines. |
 | `pool` | `machines` | The pool. |
+| `image_origins` | `[]` | The origins that can serve a machine image over `http` or from a private address, for example `["http://192.0.2.5:8080"]`. The code of an image runs as root in the new machine, so name only a server that you control. Each other address needs `https` and a public address. |
 | `image_size_mib` | 512 | The smallest image size that the app adds to the disk limit of a root disk. The app adds the real size of a larger image. |
 | `root_dir` | `/var/lib/hagent-machines` | The machine directory. |
 | `name_prefix` | `hagent-` | The prefix of each machine name. |

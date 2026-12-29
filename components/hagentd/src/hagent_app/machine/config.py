@@ -13,11 +13,13 @@ connect paths, ``raw.lxc`` mounts). So the app container must mount
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from hagent_app.common.host_memory import memory_limit
 from hagent_app.machine.bodies import MAX_TOTAL_BYTES, MIB
+from hagent_app.skills.fetch import FetchError, parse_origin
 
 # A host path that goes into a ``raw.lxc`` mount entry and into device
 # values. Only these characters, so that no value can add an entry.
@@ -55,6 +57,10 @@ class MachineConfig:
     - ``pool``: the storage pool of the machines (decision D3: btrfs).
     - ``image``: not in use since TASK-264.2: a new agent names its image. The
       key stays, so that an old ``options.json`` still loads.
+    - ``image_origins``: the origins (``http://192.0.2.5:8080``) of machine
+      images that can use http and a private address. The image is code that
+      runs as root in each new machine, so the list is only here and in no
+      setting of the UI. The default is empty: https and public addresses only.
     - ``image_size_mib``: the smallest disk space of an image. The btrfs quota
       counts the shared image data, so the root disk gets this size on top
       of the disk limit. A larger image gets its own size (``images.py``).
@@ -121,6 +127,7 @@ class MachineConfig:
     project: str = "default"
     pool: str = "machines"
     image: str = ""
+    image_origins: Sequence[str] = ()
     image_size_mib: int = 512
     root_dir: str = "/var/lib/hagent-machines"
     name_prefix: str = "hagent-"
@@ -161,6 +168,15 @@ class MachineConfig:
         if not SAFE_PATH.match(self.root_dir):
             msg = f"machine.root_dir is not a safe absolute path: {self.root_dir!r}"
             raise ValueError(msg)
+        if isinstance(self.image_origins, str):
+            msg = "machine.image_origins must be a list of origins"
+            raise ValueError(msg)  # noqa: TRY004 - as each other bad option
+        try:
+            origins = tuple(parse_origin(o) for o in self.image_origins)
+        except FetchError as err:
+            msg = f"machine.image_origins: {err.message}"
+            raise ValueError(msg) from None
+        object.__setattr__(self, "image_origins", origins)
         if not self.pool_dir:
             # The default follows the pool name (review N1).
             object.__setattr__(

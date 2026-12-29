@@ -349,7 +349,9 @@ class MachineComponent:
         self.machines = Machines(config, self._incus)
         self.machines.limits_of = self._limits_of
         data_dir = Path(ctx.config.data_dir)
-        self.images = Images(ctx.db, self._incus, data_dir / WORK_DIR)
+        self.images = Images(
+            ctx.db, self._incus, data_dir / WORK_DIR, origins=config.image_origins
+        )
         await self.images.load()
         self.machines.image_of = self.images.of_agent
         self.machines.image_mib_of = self.images.size_mib_of
@@ -690,6 +692,10 @@ class MachineComponent:
         if self._db is None or self._reader is None:
             return None
         return self._db, self._reader
+
+    def image_origins(self) -> Sequence[str]:
+        """The option ``image_origins``: no origin while the harness is off."""
+        return () if self._config is None else self._config.image_origins
 
     def new_agent_api(self, agents: AgentsComponent) -> NewAgentApi:
         """The API of the New machine agent page (TASK-210.30). Only the
