@@ -20,7 +20,6 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import AgentDefinition, AgentService
-from hagent_app.agents.definition import ModelRef, Models
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.ha import HAClient, StateCache
@@ -552,7 +551,6 @@ async def test_meter_enforces_the_definition_budget(tmp_path: Path) -> None:
             kind="machine",
             name="Budget agent",
             instructions="Test.",
-            models=Models(chat=ModelRef(provider="openai", model="gpt-4o-mini")),
         )
         agent = await service.create(sample)
         meter = env.providers.meter

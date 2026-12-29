@@ -223,73 +223,41 @@ def limit_problems(hits: Sequence[inbox_rows.LimitHit]) -> list[Problem]:
     ]
 
 
-def refused_call(  # noqa: PLR0913, PLR0917 - what decides if a call counts
+def refused_call(  # noqa: PLR0913 - the agent and the time window
     conn: sqlite3.Connection,
     agent_id: str,
-    chat: tuple[str, str],
     changed_at: str,
     now: datetime,
     today: str,
     *,
     waiting: bool,
 ) -> Problem | None:
-    """The refused call that stops the agent, or ``None``. ``chat`` is its chat
-    model (provider, model).
-
-    With waiting items, the agent tries again every 10 minutes. So only a new
-    refusal counts: the one of the last call, or of the last call of the chat
-    model. A program in the machine can use another model that works.
-
-    With no waiting item, no new call comes. Then only the last call counts,
-    and only when it called the chat model.
-
-    A call of another model from before the last change of the definition
-    (``changed_at``) does not count: the operator can have replaced it."""
+    """Show the last refusal. While work waits, check each model's latest
+    call in the retry window. A helper model can work while another fails."""
     first = date.fromisoformat(today)
-    days = [(first - timedelta(days=n)).isoformat() for n in range(DAYS)]
-    last = _last_call(conn, agent_id, days)
-    if last is None:
-        return None
-    at = datetime.fromisoformat(last["finished_at"])
-    own = (last["provider"], last["model"]) == chat
-    if not waiting:
-        return _refusal(last) if own else None
-    oldest = now - WAITING_AGE
-    if at < oldest:
-        return None
     changed = datetime.fromisoformat(changed_at).timestamp()
-    if own or at.timestamp() >= changed:
-        found = _refusal(last)
-        if found is not None or own:
-            return found
-    # The calls of the last ``WAITING_AGE`` are from two days at most.
-    row = _last_call(conn, agent_id, days[:2], chat)
-    if row is None or datetime.fromisoformat(row["finished_at"]) < oldest:
-        return None
-    return _refusal(row)
-
-
-def _last_call(
-    conn: sqlite3.Connection,
-    agent_id: str,
-    days: Sequence[str],
-    chat: tuple[str, str] | None = None,
-) -> sqlite3.Row | None:
-    """The last model call of the agent in ``days`` (the newest day first). One
-    query for each day reads the index ``provider_calls_day`` from its end,
-    with no sort."""
-    sql = (
-        "SELECT provider, model, error, finished_at FROM provider_calls"
-        " WHERE budget_day = ? AND agent_id = ? AND purpose = 'machine'"
-    )
-    if chat is not None:
-        sql += " AND provider = ? AND model = ?"
-    for day in days:
-        row: sqlite3.Row | None = conn.execute(
-            sql + " ORDER BY id DESC LIMIT 1", (day, agent_id, *(chat or ()))
-        ).fetchone()
-        if row is not None:
-            return row
+    seen: set[tuple[str, str]] = set()
+    for n in range(2 if waiting else DAYS):
+        day = (first - timedelta(days=n)).isoformat()
+        rows = conn.execute(
+            "SELECT provider, model, error, started_at, finished_at FROM provider_calls"
+            " WHERE budget_day = ? AND agent_id = ? AND purpose = 'machine'"
+            " ORDER BY id DESC",
+            (day, agent_id),
+        )
+        for row in rows:
+            at = datetime.fromisoformat(row["finished_at"])
+            if datetime.fromisoformat(row["started_at"]).timestamp() < changed:
+                return None
+            if not waiting:
+                return _refusal(row)
+            if at < now - WAITING_AGE:
+                return None
+            key = (row["provider"], row["model"])
+            if key not in seen:
+                seen.add(key)
+                if found := _refusal(row):
+                    return found
     return None
 
 

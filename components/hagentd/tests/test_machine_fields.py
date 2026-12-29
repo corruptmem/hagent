@@ -410,11 +410,6 @@ async def _skills(env: Env) -> Pair:
 PROBES: dict[str, Probe] = {
     "name": _pair({"name": "First"}, {"name": "Second"}, _facts("name")),
     "kind": _kind,
-    "models.chat": _pair(
-        {},
-        {"models": {"chat": {"provider": "openai", "model": "gpt-5.2"}}},
-        _facts("models", 0),
-    ),
     **_ha_probes(),
     "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),

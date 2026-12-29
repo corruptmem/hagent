@@ -126,9 +126,8 @@ from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
 from hagent_app.pins import store as pin_store
-from hagent_app.providers.errors import PriceUnknownError
-from hagent_app.providers.meter import HOLD_CHECK_INTERVAL, CallSpec
-from hagent_app.providers.prices import TokenUsage, to_pusd
+from hagent_app.providers.meter import HOLD_CHECK_INTERVAL
+from hagent_app.providers.prices import to_pusd
 from hagent_app.router.models import MAX_WAITING_INPUTS
 from hagent_app.tools.basis import Definitions, Grounds
 
@@ -1645,22 +1644,63 @@ class MachineComponent:
             raise RuntimeError(msg)
         return agent.definition.machine.effort_caps.get(key)
 
-    def _chat_model(self, agent_id: str, definition: AgentDefinition) -> dict[str, Any]:
-        """The chat model part of ``GET /self``: the chat model of the
-        definition with its reasoning effort, and ``problem``, the reason why
-        the agent cannot call it now (None when it can). The default agent uses
-        only this model (TASK-210.12)."""
-        chat = definition.models.chat
-        key = f"{chat.provider}/{chat.model}"
+    async def model_facts(
+        self, agent: Agent, *, spent: bool | None = None
+    ) -> dict[str, Any]:
+        """The allowed models plus the compatibility fields for older images."""
+        if spent is None:
+            spent = bool(
+                (await self._budget(agent.id, agent.definition.budget.daily_usd)).get(
+                    "spent"
+                )
+            )
+        saved = None
+        if self._db is not None:
+            saved = await self._db.run(
+                lambda c: c.execute(
+                    "SELECT model_key, effort FROM machine_legacy_models"
+                    " WHERE agent_id = ?",
+                    (agent.id,),
+                ).fetchone()
+            )
+        previous = saved["model_key"] if saved else None
         relay = self._model_relay()
-        if relay is None:
-            problem: str | None = "the model providers of the app have not started"
-        else:
-            problem = relay.model_problem(key, agent_id)
-        return {
+        keys = relay.allowed_keys(MACHINE.kind, previous) if relay else []
+        key = previous or (keys[0] if keys else "")
+        problem = (
+            relay.model_problem(key, agent.id)
+            if relay
+            else "the model providers of the app have not started"
+        )
+        # Do not add price or budget to this old contract. An empty list
+        # prevents older clients from switching past a blocked choice.
+        chat = {
             "key": key,
             "problem": problem,
-            "reasoning_effort": chat.reasoning_effort,
+            "reasoning_effort": saved["effort"] if saved else None,
+        }
+        models = []
+        if relay and not problem:
+            models = list(dict.fromkeys([key, *relay.models(MACHINE.kind)]))
+        rows = []
+        if relay:
+            for name in keys:
+                reason = relay.call_problem(name, agent.id)
+                if not reason and spent:
+                    reason = "daily budget is spent"
+                rows.append(
+                    {
+                        "key": name,
+                        "callable": reason is None,
+                        "problem": reason,
+                        "effort_cap": agent.definition.machine.effort_caps.get(name),
+                    }
+                )
+        return {
+            "allowed_models": rows,
+            "model_problem": problem if previous and previous not in keys else None,
+            "models": models,
+            "chat_model": chat,
         }
 
     async def problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
@@ -1788,47 +1828,33 @@ class MachineComponent:
         return first_problems(problems)
 
     async def _model_problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
-        chat = agent.definition.models.chat
-        found = self._chat_model(agent.id, agent.definition)["problem"]
-        if self._db is None or self._providers is None or self._relay is None:
-            return [] if found is None else [Problem("model_not_callable", found)]
+        relay = self._model_relay()
+        if self._db is None or self._providers is None or relay is None:
+            return [
+                Problem(
+                    "model_not_callable",
+                    "the model providers of the app have not started",
+                )
+            ]
         meter = self._providers.meter
-        if found is None:
-            # The relay refuses a call with no price, with no record of it.
-            spec = CallSpec(agent.id, chat.provider, "chat", chat.model, chat.provider)
-            try:
-                meter.estimate(spec, TokenUsage(input_tokens=1))
-            except PriceUnknownError:
-                found = f"no price is known for {chat.provider}/{chat.model}"
         problems = budget_problems(await self._spent_budgets(agent.id, meter))
-        if found is not None:
-            return [Problem("model_not_callable", found), *problems]
+        reason = "no models are allowed"
+        for key in relay.allowed_keys(MACHINE.kind):
+            problem = relay.call_problem(key, agent.id)
+            if problem is None:
+                break
+            reason = problem
+        else:
+            return [Problem("model_not_callable", reason), *problems]
         if not agent.enabled:
-            # It makes no call, so the app cannot know if a call works.
             return problems
-        key, now, day = (chat.provider, chat.model), datetime.now(UTC), meter.today()
+        now, day = datetime.now(UTC), meter.today()
         refused = await self._db.run(
             lambda c: refused_call(
-                c, agent.id, key, agent.updated_at, now, day, waiting=waiting
+                c, agent.id, agent.updated_at, now, day, waiting=waiting
             )
         )
         return [*problems, *([refused] if refused else [])]
-
-    def _models(self, chat: dict[str, Any]) -> list[str]:
-        """The model keys of ``GET /self``: the models that the agent may
-        call now, its chat model first (TASK-210.12). ``allowed_models``
-        holds patterns (the default is ``*``), so the list comes from the
-        catalogue, never from the patterns. When the agent cannot call its
-        chat model, the list is empty: an agent that takes the first key
-        must not fall back to a model that the operator did not choose."""
-        relay = self._model_relay()
-        if relay is None or chat["problem"] is not None:
-            return []
-        keys = relay.models(MACHINE.kind)
-        first = chat["key"]
-        if first in keys:
-            keys.remove(first)
-        return [first, *keys]
 
     async def _budget(self, agent_id: str, daily: float | None) -> dict[str, Any]:
         """The budget part of ``GET /self``."""
@@ -1883,16 +1909,15 @@ class MachineComponent:
         config = self._config
         machines = self._machines()
         limits = effective(config, definition.machine.limits)
-        chat = self._chat_model(agent_id, definition)
+        budget = await self._budget(agent_id, daily)
         use = await machines.disk_use(agent_id)
         return {
             "name": agent.name,
             "kind": definition.kind,
             "app_version": __version__,
             "operator_instructions": definition.operator_instructions,
-            "budget": await self._budget(agent_id, daily),
-            "chat_model": chat,
-            "models": self._models(chat),
+            "budget": budget,
+            **await self.model_facts(agent, spent=bool(budget.get("spent"))),
             "limits": {
                 "memory_mib": limits.memory_mib,
                 "cpu_percent": limits.cpu_percent,

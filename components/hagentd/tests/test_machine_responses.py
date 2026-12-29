@@ -14,13 +14,13 @@ from typing import Any, cast
 
 import httpx2
 import pytest
-from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.providers.errors import provider_refused
+from hagent_app.providers.errors import PriceUnknownError, provider_refused
 from hagent_app.providers.prices import TokenUsage, to_pusd
 from hagent_app.providers.relay import UpstreamError
 from hagent_app.providers.service import ProvidersComponent
 from helpers.fake_providers import OPENAI_KEY, provider_options, sse_from_json
 from helpers.other_kind import other_kind
+from test_allowed_models import _Settings
 from test_machine_chat import Env as ChatEnv
 
 # These names are fixtures.
@@ -37,6 +37,7 @@ from test_machine_models import (  # noqa: F401
 from test_machine_traces import env  # noqa: F401
 
 MODEL = "openai/gpt-5.2"
+OTHER = "openai/gpt-5-mini"
 PATH = "/llm/openai/v1/responses"
 USAGE = {
     "input_tokens": 1000,
@@ -250,6 +251,107 @@ async def _problems(env: ChatEnv, agent_id: str) -> dict[str, Any]:
 type Calls = tuple[ChatEnv, Upstream, ProvidersComponent]
 
 
+async def test_a_removed_permission_does_not_switch_the_saved_model(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, upstream, providers = calls
+    monkeypatch.setattr(providers, "_settings", _Settings((OTHER,)))
+    agent = await env.machine_agent()
+
+    def save(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute(
+                "INSERT INTO machine_legacy_models VALUES (?, ?, 'medium')",
+                (agent.id, MODEL),
+            )
+
+    await env.ctx.db.run(save)
+    status, facts = await env.call(agent.id, "GET", "/self")
+    assert status == 200
+    assert facts["models"] == []
+    assert facts["chat_model"]["key"] == MODEL
+    assert facts["chat_model"]["reasoning_effort"] == "medium"
+    assert facts["chat_model"]["problem"] == facts["model_problem"]
+    assert MODEL in facts["model_problem"]
+    assert [row["key"] for row in facts["allowed_models"]] == [OTHER]
+    assert await _model_call(env, agent.id, MODEL) == 403
+    assert not upstream.seen
+
+
+async def test_permissions_show_the_same_models_as_the_channel(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, upstream, providers = calls
+    agent = await env.machine_agent(machine__effort_caps={MODEL: "low"})
+    relay = env.machine._model_relay()
+    assert relay is not None
+    ember = "openrouter/meta/muse-ember-1.1"
+    luna = "openai/gpt-6-luna"
+    allowed = [ember, luna, "openai/gpt-5.2*", MODEL]
+    monkeypatch.setattr(relay, "_allowed", lambda _kind: allowed)
+    status, facts = await env.call(agent.id, "GET", "/self")
+    assert status == 200
+    response = await env.api.get(f"/api/agents/{agent.id}/machine/models")
+    assert response.status == 200
+    rows = facts["allowed_models"]
+    assert await response.json() == {"allowed_models": rows, "model_problem": None}
+    keys = [row["key"] for row in rows]
+    assert keys[:3] == [ember, luna, MODEL]
+    assert len(keys) == len(set(keys))
+    assert facts["chat_model"]["key"] == ember
+    assert rows[2] == {
+        "key": MODEL,
+        "effort_cap": "low",
+        "problem": None,
+        "callable": True,
+    }
+    allowed.append("openai/*")
+    assert relay.allowed_keys("machine")[0] == OTHER
+    assert relay.allowed_keys("machine", MODEL)[0] == MODEL
+    assert "anthropic/unlisted" not in relay.allowed_keys(
+        "machine", "anthropic/unlisted"
+    )
+
+    def no_price(*_args: Any) -> None:
+        raise PriceUnknownError
+
+    monkeypatch.setattr(providers.meter, "estimate", no_price)
+    allowed[:] = [MODEL]
+    _, facts = await env.call(agent.id, "GET", "/self")
+    assert facts["chat_model"]["problem"] is None
+    (row,) = facts["allowed_models"]
+    assert not row["callable"]
+    assert "no price" in row["problem"]
+    assert not upstream.seen
+
+
+@pytest.mark.parametrize(
+    ("path", "key", "fields"),
+    [
+        ("/llm/openai/v1/chat/completions", MODEL, {"reasoning_effort": "low"}),
+        (
+            "/llm/openai/v1/chat/completions",
+            "openrouter/openai/gpt-4o-mini",
+            {"reasoning": {"max_tokens": 2048}},
+        ),
+        (
+            "/llm/anthropic/v1/messages",
+            f"anthropic/{ANTHROPIC_MODEL}",
+            {"thinking": {"type": "enabled", "budget_tokens": 2048}},
+        ),
+    ],
+)
+async def test_effort_at_the_cap_reaches_the_provider(
+    calls: Calls, path: str, key: str, fields: dict[str, Any]
+) -> None:
+    env, upstream, _ = calls
+    agent = await env.machine_agent(machine__effort_caps={key: "low"})
+    upstream.reply = _works
+    body = {"model": key, "max_tokens": 4096, "messages": [], **fields}
+    assert (await env.call(agent.id, "POST", path, body))[0] == 200
+    assert len(upstream.seen) == 1
+
+
 @pytest.mark.parametrize(
     ("path", "key", "fields"),
     [
@@ -307,20 +409,9 @@ async def test_effort_cap_changes_on_the_next_call(calls: Calls) -> None:
     assert len(upstream.seen) == 1
 
 
-def _with_chat(definition: AgentDefinition, model: str) -> AgentDefinition:
-    chat = definition.models.chat.model_copy(update={"model": model})
-    models = definition.models.model_copy(update={"chat": chat})
-    return definition.model_copy(update={"models": models})
-
-
 async def _model_call(env: ChatEnv, agent_id: str, model: str) -> int:
     body = {"model": model, "input": "Hi"}
     return (await env.call(agent_id, "POST", PATH, body))[0]
-
-
-def _key(agent: Agent) -> str:
-    chat = agent.definition.models.chat
-    return f"{chat.provider}/{chat.model}"
 
 
 def _works(_request: httpx2.Request) -> httpx2.Response:
@@ -355,8 +446,7 @@ async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
 ) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
-    chat = agent.definition.models.chat
-    key = f"{chat.provider}/{chat.model}"
+    key = OTHER
     nothing = {"problems": [], "waiting": 0, "last_read": None}
     assert await _problems(env, agent.id) == nothing
 
@@ -376,7 +466,7 @@ async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
     )
     assert datetime.fromisoformat(problem["since"]).tzinfo is not None
 
-    # Another model that works does not hide the problem of the chat model.
+    # While items wait, a helper model can work even when another fails.
     upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
     assert await _model_call(env, agent.id, "openai/gpt-5.2") == 200
     assert len((await _problems(env, agent.id))["problems"]) == 1
@@ -401,7 +491,7 @@ async def test_an_error_that_can_pass_is_no_problem(
     agent = await env.machine_agent()
     upstream.reply = _error(status, message)
     await _wait(env, agent.id)
-    assert await _model_call(env, agent.id, _key(agent)) == status
+    assert await _model_call(env, agent.id, OTHER) == status
     assert (await _problems(env, agent.id))["problems"] == []
 
 
@@ -415,12 +505,12 @@ async def test_an_account_with_no_credit_is_a_problem(
     agent = await env.machine_agent()
     error = {"message": "Buy more credit", "type": code, "code": code}
     upstream.reply = lambda _r: _json(status, {"error": error})
-    assert await _model_call(env, agent.id, _key(agent)) == status
+    assert await _model_call(env, agent.id, OTHER) == status
     (problem,) = (await _problems(env, agent.id))["problems"]
-    provider = agent.definition.models.chat.provider
+    provider = "openai"
     assert problem["message"] == (
         f"The account of the app at {provider} has no credit or no quota for"
-        f" {_key(agent)} (HTTP {status}). This is not a budget of hagent:"
+        f" {OTHER} (HTTP {status}). This is not a budget of hagent:"
         " Buy more credit"
     )
 
@@ -432,7 +522,7 @@ async def test_a_spent_budget_of_hagent_has_its_own_text(calls: Calls) -> None:
     agent = await env.machine_agent()
     upstream.reply = _works
     providers.meter.set_agent_budgets({agent.id: 0.0000001})
-    body = {"model": _key(agent), "input": "Hi"}
+    body = {"model": OTHER, "input": "Hi"}
     status, reply = await env.call(agent.id, "POST", PATH, body)
     assert status == 402
     # A part of the contract: agent programs compare the start of this text.
@@ -553,7 +643,7 @@ async def test_an_error_inside_a_stream_is_in_the_records(
     upstream.reply = lambda _r: httpx2.Response(
         200, content=text.encode(), headers=headers
     )
-    body = {"model": _key(agent), "input": "Hi", "messages": [], "stream": True}
+    body = {"model": OTHER, "input": "Hi", "messages": [], "stream": True}
     assert (await env.call(agent.id, "POST", path, body))[0] == 200
     rows = await env.ctx.db.run(
         lambda c: c.execute("SELECT * FROM provider_calls").fetchall()
@@ -598,7 +688,7 @@ async def test_with_waiting_items_only_a_new_refusal_is_a_problem(
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(400, "No")
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     await _age(env, 31)
     # No new call comes, so the app still shows the last one with its time.
     assert len((await _problems(env, agent.id))["problems"]) == 1
@@ -608,17 +698,16 @@ async def test_with_waiting_items_only_a_new_refusal_is_a_problem(
     assert len((await _problems(env, agent.id))["problems"]) == 1
 
 
-async def test_a_program_with_a_bad_call_is_a_problem_only_for_waiting_items(
+async def test_a_refusal_of_any_model_is_visible(
     calls: Calls,
 ) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _works
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     upstream.reply = _error(400, "A bad parameter")
     await _model_call(env, agent.id, MODEL)
-    assert (await _problems(env, agent.id))["problems"] == []
-    # It can also be the own model of the agent (``HAGENT_AGENT_MODEL``).
+    assert len((await _problems(env, agent.id))["problems"]) == 1
     await _wait(env, agent.id)
     assert len((await _problems(env, agent.id))["problems"]) == 1
 
@@ -629,12 +718,14 @@ async def test_an_old_refusal_ends_when_the_agent_uses_another_model(
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(400, "Old")
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     upstream.reply = _works
     await _model_call(env, agent.id, MODEL)
     assert (await _problems(env, agent.id))["problems"] == []
-    # And after a change to the other model and back.
-    await env.h.agents.update(agent.id, _with_chat(agent.definition, "gpt-5.2"))
+    # A later edit cannot revive the refusal.
+    await env.h.agents.update(
+        agent.id, agent.definition.model_copy(update={"operator_instructions": "New"})
+    )
     await env.h.agents.update(agent.id, agent.definition)
     assert (await _problems(env, agent.id))["problems"] == []
 
@@ -643,7 +734,7 @@ async def test_a_switched_off_agent_has_no_refused_call(calls: Calls) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(400, "No")
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     await env.h.agents.set_enabled(agent.id, False)
     assert (await _problems(env, agent.id))["problems"] == []
 
@@ -667,7 +758,7 @@ async def _cause_of(calls: Calls, body: bytes) -> str:
     agent = await env.machine_agent()
     headers = {"content-type": "application/json"}
     upstream.reply = lambda _r: httpx2.Response(400, content=body, headers=headers)
-    await _model_call(env, agent.id, _key(agent))
+    await _model_call(env, agent.id, OTHER)
     (problem,) = (await _problems(env, agent.id))["problems"]
     return str(problem["message"]).partition("(HTTP 400): ")[2]
 
@@ -707,52 +798,53 @@ async def test_a_refused_key_never_shows_the_key(calls: Calls) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(401, f"Incorrect API key: sk-...{OPENAI_KEY[-4:]}")
-    chat = agent.definition.models.chat
-    body = {"model": f"{chat.provider}/{chat.model}", "input": "Hi"}
+    body = {"model": OTHER, "input": "Hi"}
     status, reply = await env.call(agent.id, "POST", PATH, body)
     assert status == 502
     # A part of the contract: agent programs compare the start of this text.
     assert reply["error"]["message"].startswith("the provider refused the key ")
     (problem,) = (await _problems(env, agent.id))["problems"]
     assert problem["message"] == (
-        f"The provider refused the key or the access for {_key(agent)} (HTTP 401)"
+        f"The provider refused the key or the access for {OTHER} (HTTP 401)"
     )
     assert OPENAI_KEY[-4:] not in json.dumps(problem)
 
 
-async def test_a_new_chat_model_ends_the_problem_of_the_old_one(calls: Calls) -> None:
+async def test_a_definition_change_clears_an_old_refusal(calls: Calls) -> None:
     env, upstream, _ = calls
     agent = await env.machine_agent()
     upstream.reply = _error(404, "No such model")
-    chat = agent.definition.models.chat
-    await _model_call(env, agent.id, f"{chat.provider}/{chat.model}")
+    await _model_call(env, agent.id, OTHER)
     assert len((await _problems(env, agent.id))["problems"]) == 1
-    await env.h.agents.update(agent.id, _with_chat(agent.definition, "gpt-5.2"))
+    await env.h.agents.update(
+        agent.id, agent.definition.model_copy(update={"operator_instructions": "New"})
+    )
     assert (await _problems(env, agent.id))["problems"] == []
-    # The agent has its own model (``HAGENT_AGENT_MODEL``): it calls it again.
+    # A new refusal of the same model still counts.
     await _wait(env, agent.id)
-    await _model_call(env, agent.id, f"{chat.provider}/{chat.model}")
+    await _model_call(env, agent.id, OTHER)
     assert len((await _problems(env, agent.id))["problems"]) == 1
 
 
-async def test_a_spent_budget_and_a_model_with_no_price_are_problems(
+async def test_a_spent_budget_blocks_all_models(
     calls: Calls,
 ) -> None:
     env, upstream, providers = calls
     agent = await env.machine_agent()
     upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
     providers.meter.set_agent_budgets({agent.id: 0.0000001})
-    chat = agent.definition.models.chat
-    assert await _model_call(env, agent.id, f"{chat.provider}/{chat.model}") == 402
+    assert await _model_call(env, agent.id, OTHER) == 402
     (problem,) = (await _problems(env, agent.id))["problems"]
     assert problem["code"] == "budget_spent"
     assert problem["message"].startswith("The daily budget of this agent is spent")
     until = datetime.fromisoformat(problem["until"])
     assert until - datetime.now(until.tzinfo) <= timedelta(days=1, hours=1)
 
-    changed = replace(agent, definition=_with_chat(agent.definition, "no-such"))
-    found = await env.machine.problems(changed, waiting=False)
-    assert found[0].code == "model_not_callable"
+    status, facts = await env.call(agent.id, "GET", "/self")
+    assert status == 200
+    assert all(not row["callable"] for row in facts["allowed_models"])
+    assert "budget" in facts["allowed_models"][0]["problem"]
+    assert facts["chat_model"]["problem"] is None
 
 
 async def test_a_refused_openrouter_model_is_found_behind_a_model_that_works(
@@ -761,12 +853,6 @@ async def test_a_refused_openrouter_model_is_found_behind_a_model_that_works(
     """The model ID of OpenRouter has a slash of its own."""
     env, upstream, _ = calls
     agent = await env.machine_agent()
-    chat = agent.definition.models.chat.model_copy(
-        update={"provider": "openrouter", "model": "openai/gpt-4o-mini"}
-    )
-    models = agent.definition.models.model_copy(update={"chat": chat})
-    changed = agent.definition.model_copy(update={"models": models})
-    await env.h.agents.update(agent.id, changed)
     path = "/llm/openai/v1/chat/completions"
     body = {"model": "openrouter/openai/gpt-4o-mini", "messages": []}
     upstream.reply = _error(404, "No endpoints found")

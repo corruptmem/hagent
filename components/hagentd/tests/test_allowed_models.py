@@ -149,25 +149,27 @@ def test_the_migration_changes_a_stored_empty_list() -> None:
 
 def test_definition_errors_name_each_model_out_of_the_list() -> None:
     definition = _definition(
-        models={
-            "chat": {"provider": "openrouter", "model": "vendor/big"},
-        },
+        machine={"effort_caps": {"openrouter/vendor/big": "medium"}},
         # An old allowlist: the definition drops it (TASK-157).
         guardrails={"models": [{"provider": "openrouter", "model": "vendor/other"}]},
     )
     assert definition_errors(DEFAULT_ALLOWED_MODELS, definition) == []
     errors = definition_errors(("openai/*",), definition)
-    assert [e["loc"] for e in errors] == [["models", "chat"]]
+    assert [e["loc"] for e in errors] == [
+        ["machine", "effort_caps", "openrouter/vendor/big"]
+    ]
     assert all(e["type"] == "model_not_allowed" for e in errors)
 
 
 def test_the_definition_check_uses_the_current_list() -> None:
     patterns: list[str] = ["*"]
     check = DefinitionChecker(lambda _kind: patterns)
-    definition = _definition()
+    definition = _definition(machine={"effort_caps": {"openai/gpt-5-mini": "medium"}})
     assert check(definition) == []
     patterns[:] = ["openrouter/*"]
-    assert [e["loc"] for e in check(definition)] == [["models", "chat"]]
+    assert [e["loc"] for e in check(definition)] == [
+        ["machine", "effort_caps", "openai/gpt-5-mini"]
+    ]
 
 
 class _Settings:
@@ -267,8 +269,8 @@ async def test_each_built_in_model_is_known(providers_env: Any) -> None:
     env = await providers_env()
     providers = env.component
     defaults = AgentDefinition.from_json(json.dumps(default_definition_data()))
-    chat = defaults.models.chat
-    assert providers.model_known(chat.provider, chat.model)
+    assert "models" not in defaults.to_data()
+    assert providers.model_known("openai", "gpt-5-mini")
     for model in DEFAULT_DECISION_MODELS:
         assert providers.model_known(model.provider, model.model, decision=True)
 
@@ -294,15 +296,14 @@ async def test_a_near_miss_openrouter_id_is_unknown(providers_env: Any) -> None:
 
 def test_a_save_refuses_a_model_that_the_app_does_not_know() -> None:
     """TASK-156 review S2: the definition check refuses an unknown
-    chat model with model_unknown."""
+    model in an effort cap with model_unknown."""
     known = {("openai", "gpt-6-luna")}
     check = DefinitionChecker(None, lambda p, m: (p, m) in known)
-    definition = _definition()
-    chat = definition.models.chat
-    known.add((chat.provider, chat.model))
+    definition = _definition(machine={"effort_caps": {"openai/gpt-5-mini": "medium"}})
+    known.add(("openai", "gpt-5-mini"))
     assert check(definition) == []
     known.clear()
     errors = check(definition)
     assert [e["type"] for e in errors] == ["model_unknown"]
-    assert errors[0]["loc"] == ["models", "chat"]
+    assert errors[0]["loc"] == ["machine", "effort_caps", "openai/gpt-5-mini"]
     assert "self.list_models" in errors[0]["msg"]

@@ -184,7 +184,8 @@ async def test_each_kind_has_its_own_schema(api: Api) -> None:  # noqa: F811
     assert machine["properties"]["kind"]["const"] == "machine"
     # The machine agent has no field of the removed harnesses.
     assert not {"library_skills", "tools_knowledge"} & set(machine["properties"])
-    assert set(machine["$defs"]["Models"]["properties"]) == {"chat"}
+    assert "models" not in machine["properties"]
+    assert "effort_caps" in machine["$defs"]["MachineFields"]["properties"]
     # The common schema route stays the same.
     _, schema = await api.call("GET", "/api/agents/schema")
     assert schema == AgentDefinition.model_json_schema(by_alias=True, mode="validation")

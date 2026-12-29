@@ -1,7 +1,7 @@
 """The installation list of allowed models (TASK-109).
 
 The installation setting ``allowed_models`` is a backstop of the operator.
-An agent can change its own model choices in its definition. It cannot
+Each program chooses its own model. It cannot
 use a model that this list does not allow.
 
 Terms:
@@ -103,10 +103,12 @@ class ModelUnknownError(ProviderError):
 def _definition_models(
     definition: AgentDefinition,
 ) -> list[tuple[tuple[str | int, ...], str, str]]:
-    """The location, provider and model of the chat model of
-    ``definition``."""
-    chat = definition.models.chat
-    return [(("models", "chat"), chat.provider, chat.model)]
+    """Each model key with a limit in this definition."""
+    result: list[tuple[tuple[str | int, ...], str, str]] = []
+    for key in definition.machine.effort_caps:
+        provider, _, model = key.partition("/")
+        result.append((("machine", "effort_caps", key), provider, model))
+    return result
 
 
 def definition_errors(

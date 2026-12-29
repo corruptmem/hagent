@@ -665,6 +665,36 @@ class ModelRelay:
                 keys.append(f"{entry.provider}/{entry.model}")
         return keys
 
+    def allowed_keys(self, kind: str, saved: str | None = None) -> list[str]:
+        """The ordered offers of /self. Keep even a literal outside the catalogue."""
+        allowed = self._allowed(kind)
+        keys: dict[str, None] = {}
+        if saved:
+            provider, _, model = saved.partition("/")
+            if model_allowed(allowed, provider, model):
+                keys[saved] = None
+        if model_allowed(allowed, "openai", "gpt-5-mini"):
+            keys["openai/gpt-5-mini"] = None
+        for entry in allowed:
+            if not set(entry) & set("*?["):
+                keys[entry] = None
+        for item in self._catalogue.entries():
+            if model_allowed(allowed, item.provider, item.model):
+                keys[f"{item.provider}/{item.model}"] = None
+        return list(keys)
+
+    def call_problem(self, key: str, agent_id: str) -> str | None:
+        """The relay checks, including the reserve for a missing price."""
+        if problem := self.model_problem(key, agent_id):
+            return problem
+        provider, _, model = key.partition("/")
+        spec = CallSpec(agent_id, provider, "chat", model, provider)
+        try:
+            self._meter.estimate(spec, TokenUsage(input_tokens=1))
+        except PriceUnknownError:
+            return f"no price is known for {key}"
+        return None
+
     def model_problem(self, key: str, agent_id: str) -> str | None:
         """Why the agent cannot call the model ``key`` (``provider/model``)
         now, or None when it can. The key, provider and model checks of
