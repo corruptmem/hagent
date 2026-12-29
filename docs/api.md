@@ -405,7 +405,7 @@ every default value.
 | `kind` | `machine` | `machine` | The kind of agent: the harness that runs it (see "Harness descriptors"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A stored agent of a removed kind (`pipeline`, `code`) is an unsupported agent (see "List agents"). |
 | `instructions` | text | (needed) | 1 to 100,000 characters. A machine agent does not read it: use `operator_instructions`. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. The brief of the operator for the agent. The machine reads it through its channel. |
-| `models.chat` | model | (needed) | The chat model: the default model of the agent. |
+| `machine.effort_caps` | object | `{}` | Maximum reasoning effort by exact model key, for example `{"openai/gpt-5.2": "low"}`. |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. No harness reads it since TASK-255.3. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls in one invocation. null sets no limit for one invocation: the daily budget still applies. |
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs and managed inputs of the agent, counted together (see "Managed outputs" and "Managed inputs"). 0 refuses each new one. |
@@ -450,16 +450,11 @@ app drops these fields, and the next save leaves them out.
 
 Formats:
 
-- A **model** is `{"provider": "openai" | "openrouter" | "anthropic", "model": "<name>",
-  "reasoning_effort": "minimal" | "low" | "medium" | "high" | null}`.
-  `reasoning_effort` is optional, and `null` is the default. A **reasoning
-  effort** tells a reasoning model how much to think before it answers.
-  `null` sends nothing, so the provider default applies. The app sends the
-  effort in the form of each provider (design section 16): `reasoning.effort`
-  to OpenAI, `reasoning: {"effort": ..., "enabled": true}` to
-  OpenRouter, and the thinking settings of the Messages API to Anthropic.
-  It sends no effort to an OpenAI model without reasoning. The provider
-  `anthropic` is the direct Anthropic Messages API (TASK-195).
+- A **model key** is a provider and model name joined by a slash.
+  A **reasoning effort** tells the model how much to think. A cap can
+  be `minimal`, `low`, `medium` or `high`. A cap cannot grant access.
+  A machine program chooses the model and effort. See section 5.1 of
+  design-machine for the request checks.
 - An **entity ID** is `<domain>.<object ID>`, in lower-case letters, digits
   and underscores. For example, `climate.<room>`.
 - A **service name** is `<domain>.<service>`. The service can be `*` for
@@ -830,7 +825,7 @@ hash. When the source has no image record, the copy starts from the default
 image. While the machine harness does not run, both routes give 503
 `harness_unavailable` for a machine agent.
 
-A chat model that the app does not know fails with 422
+An effort cap for a model that the app does not know fails with 422
 `definition_invalid`, with the error type `model_unknown` at the field
 (TASK-157). The same check applies to each save of a definition. The UI
 creates a machine agent with "New machine agent".
@@ -969,7 +964,7 @@ kind name.
                          "operator_instructions"],
    "other_fields": [],
    "hidden_fields": [],
-   "shown_fields": ["name", "kind", "models.chat", "..."],
+   "shown_fields": ["name", "kind", "..."],
    "tabs": ["machine"],
    "commands": [],
    "new_agent_order": 0,
@@ -2993,6 +2988,18 @@ A peer edit applies only the added and the removed agents to the newest
 list. The allowed models are a setting of the machine type
 (`machine.allowed_models`). The panel shows them with no edit.
 
+### Read the model permissions of a machine
+
+`GET api/agents/{id}/machine/models`
+
+Returns `{"allowed_models": [...], "model_problem": null}`. The list has
+the same order and checks as `GET /self` on the channel (design-machine
+section 5.4). Each row has a model `key`, a boolean `callable`, a
+`problem` if a call cannot start and an optional limit in `effort_cap`.
+The last two fields are null when they do not apply. A previous choice
+that the settings now exclude gives a message in `model_problem`.
+The route makes no provider call. A provider can still reject a request.
+
 ## Peer tools
 
 The `peer` group has two tools (design section 7.7). The core turns it on
@@ -3916,9 +3923,8 @@ Query parameters, each optional:
   model (TASK-229). A key is "set" when the settings or the options hold
   a key for the provider. The app does not call the provider to test the
   key, so a wrong or expired key still gives `true`. With `false`, each
-  call to the model fails. The answer never holds the key value. The chat
-  model picker and the chat model panel of a machine agent show such a
-  model as "No key" and do not let the operator pick it.
+  call to the model fails. The answer never holds the key value. The permissions
+  panel of a machine shows the cause for a model with no key.
 
 A bad query parameter returns 400 `invalid_query`.
 
@@ -4088,7 +4094,7 @@ The settings (the plain names):
 | `anthropic_max_output_tokens` | The output token limit (`max_tokens`) of each request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. The meter reserves the same number of output tokens for the request. Thinking tokens count against the limit, so a low value can cut a reply after a long thought (`stop_reason` `max_tokens`). A value above the maximum output of the model is cut to that maximum, in the request and in the reservation. A model with no known maximum (Claude 3, Claude 4.0 and 4.1) gets the Pydantic AI default instead (4,096 without thinking). A model with extended thinking (no adaptive thinking) gets at least its thinking budget plus 4,096, because the API refuses a limit that is not above the budget. A change applies to each chat model that the app builds after it, normally from the next turn. Other providers do not get the setting. The default is `32000`. |
 | `compaction_max_output_tokens` | The output token limit (`max_tokens`) of each on-demand compaction request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. It replaces `anthropic_max_output_tokens` for that request, and the meter reserves it. The summary and the thinking of the model must fit in it: a summary that the limit cuts fails the compaction. The default is `16000`. |
 | `cache_lifetime_overrides` | Entries of the **lifetime table**, keyed by `"<provider>:<model>"`. The table says which prompt cache lifetimes a model supports, and what a cache write costs for each lifetime. The meter reads it for the price of a cache write. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. A lifetime is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the lifetimes of a model. |
-| `allowed_models` | The models that agents may use (TASK-109): a list of at most 200 patterns of `"<provider>/<model>"`, for example `"*"` (each model, the default), `"openai/*"` or `"openrouter/anthropic/claude-*"`. A pattern with no `/` must start with `*`, for example `"*claude*"`: `"claude-*"` can never match, because each model starts with its provider. A save changes an empty list to `["*"]` (TASK-231.5). `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat model is not in the list fails with the error type `model_not_allowed`. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
+| `allowed_models` | The models that agents may use (TASK-109): a list of at most 200 patterns of `"<provider>/<model>"`, for example `"*"` (each model, the default), `"openai/*"` or `"openrouter/anthropic/claude-*"`. A pattern with no `/` must start with `*`, for example `"*claude*"`: `"claude-*"` can never match, because each model starts with its provider. A save changes an empty list to `["*"]` (TASK-231.5). `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition with an effort cap for a model outside the list fails with the error type `model_not_allowed`. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `record_retention` | Harness setting (TASK-66.16). The retention of the audit and chat rows of agents (see "Retention of agent rows"). An object with 4 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads in the audit log. `chat_days` (2 to 3,660, default 400) and `chats_per_agent` (100 to 10,000,000, default 20,000): the messages and the invocations. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 7 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `mib_per_hour` (16 to 1,000,000, default 256): the trace data that the app writes for one agent in one hour; the app drops and counts the spans past it. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
@@ -4815,14 +4821,12 @@ gives 404 `invocation_not_found`.
     `{"input_tokens", "output_tokens"}`, the token counts that the meter
     priced. `input_tokens` is the input of the reservation.
     `output_tokens` is `estimated_output_tokens`.
-- `reasoning_effort` is the requested reasoning effort: the effort of the
-  model reference of the call (see "Agent definition"). It is not the
-  level that went out: Pydantic AI can send the nearest level that the
-  model accepts (for example `minimal` as `low`). The UI labels it
-  "Requested effort". It is `null` when the definition set
-  none, and for calls from before this field. `reasoning_effort_sent` is `true` when the request carried the
-  effort. It is `false` when the model has no reasoning, so the request
-  left the effort out.
+- `reasoning_effort` gives the effort that the caller requested.
+  Pydantic AI can send the nearest level that the model accepts (for
+  example `minimal` as `low`). The UI labels it "Requested effort".
+  It is `null` when the call record has no requested effort.
+  `reasoning_effort_sent` is true when the request carried the effort.
+  A model without reasoning gets no effort.
 - The `cache_write` rate is the rate for the cache lifetime of the call:
   the rate for that lifetime in a price override, else (for a lifetime
   that the request named) the input rate times the write multiplier of the

@@ -739,6 +739,22 @@ and other tools read it to check a key.
   `allowed_models` allows (TASK-157). The harness settings of the machine
   harness can narrow the list (ADR note of 2026-12-09 on per-harness
   settings). Else: `model_not_allowed`.
+- A **reasoning effort** tells the model how much to think. The operator
+  can limit it for an exact model key in `machine.effort_caps`. The relay
+  reads the current definition for the agent of the socket on each call.
+  It checks each supplied control before it reserves money or sends data.
+  A cap does not grant permission.
+- On a capped model, set `reasoning_effort` for Chat Completions or
+  `reasoning.effort` for Responses. OpenRouter also accepts a bound in
+  `reasoning.effort` or `reasoning.max_tokens`, or `reasoning.enabled`
+  set to false. Anthropic Messages can omit thinking or disable it.
+  For enabled thinking, set `thinking.budget_tokens`. For adaptive
+  thinking, set `output_config.effort`.
+- In increasing order, the caps are `minimal`, `low`, `medium` and
+  `high`. The corresponding token limits are 1,024, 2,048, 10,000 and
+  16,384. The level `none` is below each cap. The relay refuses a
+  higher, unknown or unbounded effort with HTTP 403 `model_not_allowed`.
+  With no cap, the provider can apply its default.
 - The surface routes the call to the provider and pins the upstream as
   for the other harnesses (design section 16).
 
@@ -1355,6 +1371,11 @@ budget day from the meter (TASK-210.4).
   "app_version": "0.6.0",
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
+  "allowed_models": [
+    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "effort_cap": "low"},
+    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "effort_cap": null}
+  ],
+  "model_problem": null,
   "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
   "models": ["openai/gpt-5.2", "anthropic/claude-sonnet-5-5"],
   "limits": {"memory_mib": 1024, "cpu_percent": 100, "processes": 1000, "disk_gib": 10},
@@ -1379,23 +1400,39 @@ budget day from the meter (TASK-210.4).
   is 0 or less, or it refused a call of this agent in the last 30 minutes that
   needs more than the rest. A refused call of another agent does not count. So
   no agent can stop the others with a large call that costs nothing.
-- `chat_model` is the chat model of the definition. `problem` is null
-  when the agent can call the model now. Else it names the cause: the
-  provider has no key, `allowed_models` does not allow the model, the app
-  does not know the model, or the model providers of the app have not
-  started. The relay gives the cause from the key, provider and model
-  checks of a model call (TASK-210.12). A model with no known price
-  passes here; a call to it fails with `model_not_allowed` and the cause.
-  `reasoning_effort` is the reasoning effort of the definition: `minimal`,
-  `low`, `medium` or `high`, or null for the default of the provider
-  (TASK-210.36).
-- `models` lists the model keys that the agent may call now: the models
-  of the catalogue that `allowed_models` of the machine harness allows,
-  for each provider with a key. The chat model comes first. The list
-  never holds a pattern of `allowed_models` such as `*`. When the agent
-  cannot call its chat model, the list is empty. So an agent that takes
-  the first key does not use a model that the operator did not choose
-  (TASK-210.12).
+- `allowed_models` gives each permitted model key once. The previous
+  choice of an existing machine comes first if permitted. Next comes
+  `openai/gpt-5-mini` if permitted, then literal entries in setting order,
+  then catalogue matches. A literal entry can name a model outside the
+  catalogue. No row contains a pattern.
+- `callable` is true when the relay knows the model, the provider has a
+  key, the meter can reserve a cost and the daily budget has not stopped
+  calls. Otherwise `problem` gives the cause. No check contacts a provider.
+  A particular request can still cost too much or fail at the provider.
+  `effort_cap` gives the maximum effort, or null for no cap.
+- If the previous choice is no longer permitted, `model_problem` gives
+  the cause. A program with no local choice must report the problem.
+  It must also report a problem on the first row. Never switch to a
+  different model on a refusal.
+- The default program reads `AGENTD_MODEL` and `AGENTD_EFFORT` from
+  `/srv/agent/settings.env`. Without a model it uses the first row.
+  From a phone, ask the agent in chat to use a model key and an effort.
+  It checks the permission and cap, saves a machine version, edits and
+  commits the file, replies and schedules a restart of `agentd`. If chat
+  stops, restore the saved version or repair the key, permission or budget.
+- **Compatibility (TASK-247).** The app and image have separate releases.
+  An app upgrade copies the current key and effort of each machine once.
+  Later definition edits leave the copy intact. Older programs still get
+  `chat_model` with that key, the key and permission check in `problem`,
+  and the original `reasoning_effort`. A new machine gets the first key
+  and null effort. The old `models` list starts with that key and is empty
+  if the check fails. A new image uses the old app's `chat_model` only
+  when `allowed_models` is absent and it has no local choice.
+- Before removing these fields and the copy, each owner must move the
+  key and effort to local settings for every program and service that
+  reads them. Check the choice after a restart. Wait until all owners
+  confirm the change and no supported image, command line client or
+  machine that an operator can restore needs the old fields.
 - `GET /self/scope` returns the resolved read and control scope as lists
   of entity IDs, and the allowed services: `{"level", "read", "control",
   "services"}`. The lists hold only entities that HA knows. `services` is
@@ -2261,7 +2298,7 @@ read.
 | Field | Reader |
 |---|---|
 | `name`, `kind` | `GET /self`; the router picks the harness by the kind. |
-| `models.chat` | `GET /self` lists it first. The default agent takes the first model at each run. The machine screen shows it, and the operator changes it there. A model change from the machine screen removes `reasoning_effort`. |
+| `machine.effort_caps` | Optional maximum effort for each exact model key. The program chooses the model and effort within the limits of section 5.1. |
 | `tools.ha.read.*`, `tools.ha.control.*`, `tools.ha.services.any`, `tools.ha.services.allow`, `tools.ha.admin`, `inputs.*` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
 | `skills` | The metadata directory (section 3.6): `skills/` and `skills.json`. |
 | `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
@@ -5460,7 +5497,7 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
 | `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
-| `model_not_callable` | The agent cannot call its chat model: no key, not allowed, not known, or no price. | the checks of the relay, as `chat_model.problem` of `GET /self`, and the price table |
+| `model_not_callable` | The agent has no callable model. | The relay and price checks of `allowed_models` in `GET /self`. |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). `since` is the time of that call. | the model calls of the meter |
 
@@ -5472,14 +5509,12 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
   of the default agent. The budget can be free then, so the box does not show it.
 - **Refused call with waiting items.** The default agent tries again every 10
   minutes. So only a refusal of the last 30 minutes counts. The app reads the
-  last model call of the agent, and the last call of its chat model. A program
-  in the machine can use another model that works, and that does not hide the
-  problem of the chat model. A call of another model from before the last change
-  of the definition does not count: the operator can have replaced this model.
+  last call of each model. A successful call of another model does not
+  hide a refusal. Calls before the last definition change do not count.
 - **Refused call with no waiting item.** No new call comes, so the app cannot
   know if the cause is still there. The title of the box is then "The last model
   call failed", with the time of the call. Only the last call of the agent
-  counts, and only when it called the chat model. The app reads the last 7 days.
+  counts. The app reads the last 7 days.
 - **Switched-off agent.** It makes no call, so the box shows no refused call.
 - **Account of the provider.** The text of a 402 or a spent quota names the
   account of the app at the provider, and says that it is not a budget of
@@ -6032,7 +6067,7 @@ size limit or an unsafe path. Only `skills.json` shows that (section 3.6).
 The machine agent screen has no "Chat · Code · Report" tab strip, as on the
 design board of the machine chat. Two panels take the place of the tabs:
 
-- `/versions`: the chat model of the agent, the disk use of the versions and
+- `/versions`: the disk use of the versions and
   one row for each version, with Revert, Export and Delete. A row wraps its
   actions below its text on a narrow panel.
 - `/report`: the totals of the last 24 hours, the cost of each day, the
@@ -6129,8 +6164,9 @@ the services list), not against `haRows` (`haAccess.test.ts`).
 
 **Models.** A machine agent has no list of allowed models of its own. The
 panel shows `machine.allowed_models` of the type settings with no edit, and
-links to Settings > Machine agents > Models. The chat model of the agent stays
-in the panel, because the model chip of the composer opens /permissions.
+links to Settings > Machine agents > Models. The read-only list
+shows each model key, its availability or the cause of a refusal, and
+any effort cap. The program can supply its own composer options.
 
 **Peer agents.** The panel edits `peers.send_to` and `peers.accept_from`.
 A save applies only the added and the removed IDs to the newest list, so an

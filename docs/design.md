@@ -672,7 +672,7 @@ machine path reads these parts (`design-machine.md` section 5.9):
 | Part | Content |
 |---|---|
 | Name and operator instructions | The name, and the brief of the user for the agent. |
-| Model | The chat model (`models.chat`): the default model of the agent. |
+| Model | The program chooses a permitted model. The operator can set a maximum effort for each model in `machine.effort_caps`. |
 | HA access | `tools.ha`: what the agent can read and control (section 8). |
 | Inputs | Entities or devices that the agent can read too. |
 | Radio | `tools.radio`: read access to the radio store (section 8). |
@@ -2449,10 +2449,11 @@ rate for the lifetime.
 Reasoning effort (task-40). A **reasoning effort** tells a reasoning model
 how much to think before it answers. The provider bills the reasoning
 tokens as output tokens, and on a busy agent they can be more than half of
-the output cost. So the model reference of the definition has an optional
-`reasoning_effort`: `minimal`, `low`, `medium` or `high`. These values are
-provider-neutral. Not set (`null`) sends nothing, so the provider default
-applies.
+the output cost. A program in a machine chooses its effort. The
+relay checks the request against the optional cap for that model
+(see design-machine section 5.1). A model adapter can take `minimal`,
+`low`, `medium` or `high`. With no setting, the provider default applies
+if the relay permits it.
 
 The chat adapter sends the effort as the unified Pydantic AI `thinking`
 setting. Pydantic AI writes it in the form of each provider:
