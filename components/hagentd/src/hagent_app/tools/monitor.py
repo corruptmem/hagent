@@ -23,6 +23,9 @@ an object with ``model``), and the monitor takes a new baseline without a
 report when it finds a baseline of the old form (a plain list). After growth,
 it stores the new result only when HA accepts the notification. If HA does
 not accept it, the next reload finds the same growth and sends it again.
+
+During a burst of registry changes, a load can leave entities in doubt
+(TASK-277). They are no growth. The load after the last change reports them.
 """
 
 from __future__ import annotations
@@ -146,6 +149,13 @@ class ScopeMonitor:
                 continue
             read = scope.read.entity_set(known)
             control = scope.control.entity_set(known)
+            previous = await self._db.run(partial(_load, agent_id=agent.id))
+            same = previous is not None and previous[0] == agent.version
+            if previous is not None and same:
+                # An entity in doubt is no growth and no loss: it keeps its
+                # place in the baseline until a load shows it.
+                read |= {e for e in previous[1] if scope.read.in_doubt(e)}
+                control |= {e for e in previous[2] if scope.control.in_doubt(e)}
             store = partial(
                 _store,
                 agent_id=agent.id,
@@ -153,9 +163,12 @@ class ScopeMonitor:
                 read=read,
                 control=control,
             )
-            previous = await self._db.run(partial(_load, agent_id=agent.id))
-            if previous is None or previous[0] != agent.version:
-                await self._db.run(store)
+            if previous is None or not same:
+                by_registry = scope.read.by_registry or scope.control.by_registry
+                if not (by_registry and snapshot.touched):
+                    await self._db.run(store)
+                # Else a later load gives the first baseline. One without the
+                # entities in doubt would report them as growth.
                 continue
             added_read = (
                 frozenset() if scope.read.all else frozenset(read - previous[1])

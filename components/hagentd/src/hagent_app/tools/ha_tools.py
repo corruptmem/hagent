@@ -61,8 +61,9 @@ def scope_of(ctx: ToolContext, env: ToolEnv) -> AgentScope:
     """The resolved scope of the agent. Deny while the registry is stale."""
     try:
         return agent_scope(ctx.definition, snapshot_or_none(env))
-    except RegistryUnavailableError as err:
-        raise ScopeDeniedError("registry_unavailable", str(err)) from err
+    except RegistryUnavailableError:
+        # The reason of the registry tells an HA outage from a failed load.
+        raise ScopeDeniedError("registry_unavailable", env.registry.problem) from None
 
 
 def require_states(env: ToolEnv) -> None:
@@ -239,16 +240,15 @@ class FindEntities(_ReadTool):
         require_states(env)
         reg = snapshot_or_none(env)
         if args.area_id is not None and reg is None:
-            raise ScopeDeniedError(
-                "registry_unavailable", "the HA registry data is not current"
-            )
+            raise ScopeDeniedError("registry_unavailable", env.registry.problem)
         known = {s.entity_id for s in env.states}
         if reg is not None:
             known |= set(reg.entities)
         # Area membership, not service target resolution (TASK-132): a
         # search also finds a hidden entity whose device is in the area.
         area_entities = (
-            reg.entities_in_areas([args.area_id])
+            # Not the old area of an entity that a change touched.
+            reg.entities_in_areas([args.area_id]) - reg.touched
             if reg is not None and args.area_id is not None
             else None
         )
@@ -327,6 +327,7 @@ class GetHistory(_ReadTool):
         "for each state) and get only a summary."
     )
     args_model = HistoryArgs
+    paged = True
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: HistoryArgs
@@ -381,6 +382,7 @@ class GetStatistics(_ReadTool):
         "(one row for each period) and get only a summary."
     )
     args_model = StatisticsArgs
+    paged = True
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: StatisticsArgs
@@ -487,8 +489,10 @@ class CallService(Tool):
                 return_response=args.return_response,
                 group_members=members,
             )
-        except RegistryUnavailableError as err:
-            raise ScopeDeniedError("registry_unavailable", str(err)) from err
+        except RegistryUnavailableError:
+            raise ScopeDeniedError(
+                "registry_unavailable", env.registry.problem
+            ) from None
         previous = None
         note = None
         entities = call.entities | call.data_entities
@@ -552,6 +556,7 @@ def _command(args: AdminArgs, allowed: Any) -> dict[str, Any]:
 
 class _AdminTool(Tool):
     group = "ha"
+    checks_registry = False
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.tools.ha.admin

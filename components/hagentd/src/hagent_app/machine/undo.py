@@ -70,7 +70,7 @@ from hagent_app.agents.definition import (
     AgentDefinition,
 )
 from hagent_app.agents.models import DefinitionInvalidError
-from hagent_app.machine.grants import Access, RequestError
+from hagent_app.machine.grants import CHANGING_TEXT, Access, RequestError
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
     AgentScope,
@@ -205,17 +205,19 @@ def _any_needed(later: Sequence[LaterGrant]) -> str | None:
     return None
 
 
+_NO_REGISTRY = (
+    "the HA registry is not loaded, so the app cannot check what the undo "
+    "changes; try again when HA is connected"
+)
+
+
 def _scope(
     definition: AgentDefinition, snapshot: RegistrySnapshot | None
 ) -> AgentScope:
     try:
         return agent_scope(definition, snapshot)
     except RegistryUnavailableError:
-        msg = (
-            "the HA registry is not loaded, so the app cannot check what the "
-            "undo changes; try again when HA is connected"
-        )
-        raise RequestError("ha_unavailable", msg) from None
+        raise RequestError("ha_unavailable", _NO_REGISTRY) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -627,21 +629,22 @@ def plan(
     later: Sequence[LaterGrant],
     snapshot: RegistrySnapshot | None,
     known: Iterable[str] = (),
+    *,
+    changing: bool = False,
 ) -> Plan:
     """The undo of the grant of version ``history[1]``. ``history`` holds
     the versions from V-1 to the current version, in order. ``later`` holds
     the grants of other requests that still hold and that can name a part
     of this grant. ``known`` holds the entity IDs that HA knows.
+    ``changing`` tells why there is no snapshot (``HAView``).
 
     Raise ``RequestError`` ``conflict`` when the undo cannot keep to the
     rules, ``ha_unavailable`` when the app has no registry snapshot, and
     ``DefinitionInvalidError`` when the result is not valid."""
     if snapshot is None:
-        msg = (
-            "the HA registry is not loaded, so the app cannot check what the "
-            "undo changes; try again when HA is connected"
+        raise RequestError(
+            "ha_unavailable", CHANGING_TEXT if changing else _NO_REGISTRY
         )
-        raise RequestError("ha_unavailable", msg)
     current = history[-1].definition
     taken, kept = _list_parts(history, later, _old_rise_moves(history))
     level, held = _any_part(history, later)

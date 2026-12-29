@@ -130,11 +130,13 @@ class Subscription:
         handler: EventHandler,
         event_type: str | None,
         on_refused: RefusedHandler | None = None,
+        on_lost: Callable[[], None] | None = None,
     ) -> None:
         self._client = client
         self.handler = handler
         self.event_type = event_type
         self.on_refused = on_refused
+        self.on_lost = on_lost
         self.ha_id: int | None = None
 
     async def unsubscribe(self) -> None:
@@ -176,6 +178,10 @@ class HAClient:
         self._connected = asyncio.Event()
         self.ha_version: str | None = None
         self.connect_count = 0
+        # The number of the link to HA. It changes at the moment when a
+        # connection is lost, so what the app got or checked with another
+        # number is from before the loss (TASK-277).
+        self.link = 0
 
     @property
     def connected(self) -> bool:
@@ -306,6 +312,7 @@ class HAClient:
         event_type: str | None = None,
         *,
         on_refused: RefusedHandler | None = None,
+        on_lost: Callable[[], None] | None = None,
     ) -> Subscription:
         """Register an event subscription and return it.
 
@@ -321,8 +328,11 @@ class HAClient:
         drops it and calls ``on_refused(subscription, error)`` before the
         connect listeners. It is a plain function and must be fast, as a
         handler.
+
+        ``on_lost()`` runs at once when the connection is lost: HA sends no
+        event of the time until the next connect. The same rules apply.
         """
-        sub = Subscription(self, handler, event_type, on_refused)
+        sub = Subscription(self, handler, event_type, on_refused, on_lost)
         self._subs.append(sub)
         if self._ws is not None and not self._ws.closed:
             try:
@@ -420,15 +430,19 @@ class HAClient:
         try:
             await self._read(ws)
         finally:
-            setup.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await setup
+            # First the parts that do not wait: from here, nothing can use
+            # the connection or count it as current.
             self._ws = None
             self._connected.clear()
+            self.link += 1
+            setup.cancel()
             self._fail_pending()
-            for sub in self._subs:
+            for sub in list(self._subs):
                 sub.ha_id = None
+                self._lost(sub)
             self._by_ha_id.clear()
+            with contextlib.suppress(asyncio.CancelledError):
+                await setup
             if not ws.closed:
                 await ws.close()
         _LOG.warning("connection to HA closed")
@@ -467,6 +481,15 @@ class HAClient:
             sub.on_refused(sub, err)
         except Exception:
             _LOG.exception("the owner of a refused subscription failed")
+
+    @staticmethod
+    def _lost(sub: Subscription) -> None:
+        if sub.on_lost is None:
+            return
+        try:
+            sub.on_lost()
+        except Exception:
+            _LOG.exception("the owner of a subscription failed")
 
     async def _notify(self, listeners: list[Listener]) -> None:
         for listener in list(listeners):

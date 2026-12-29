@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
+import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -34,9 +37,14 @@ from hagent_app.machine.bodies import (
     read_body,
 )
 from hagent_app.machine.ha_api import (
+    MAX_READS,
+    Fate,
     HAFailure,
     HAGateway,
+    Scoped,
     compressed,
+    compressed_state,
+    entity_fate,
     gather_quietly,
     split_target,
     state_data,
@@ -83,6 +91,15 @@ COMMANDS_PER_PAUSE = 100
 # past this loses its subscriptions: each gets a result message with
 # success false (section 4.2).
 MAX_QUEUED = 2000
+# The events of one connection that wait for the HA registries (TASK-277).
+# Of a state, only the newest event waits. Past this the machine loses its
+# subscriptions, as with a slow reader.
+MAX_HELD = 10_000
+# The states that one step of a list of all states takes. The event loop
+# runs between two steps.
+LIST_PART = 250
+# The time between two checks of the events that wait.
+HELD_CHECK_SECONDS = 0.5
 # The statistics reads of one connection that run at the same time. A paged
 # read can send up to 256 HA commands (``paging.MAX_PAGES``). So each read
 # runs in a task of its own, and the other commands of the connection do not
@@ -95,7 +112,44 @@ DEFAULT_PERIOD = timedelta(days=1)
 _NO_RETRY = frozenset({"scope_denied", "not_supported", "too_large"})
 _SERVER_ERROR = 500
 
+# The error of a raw subscription that lost events with the link to HA.
+LOST_TEXT = (
+    "the link to Home Assistant was lost, and events that waited for this "
+    "subscription are gone; subscribe again and read the states again"
+)
+
 type AgentOf = Callable[[web.Request], str]
+
+
+@dataclass(eq=False, slots=True)
+class _Stream:
+    """One subscription of the machine. ``entities`` marks
+    ``subscribe_entities``, and ``wanted`` is its filter (``None``: each).
+    ``shown`` holds the entity IDs that the machine has from it."""
+
+    msg_id: int
+    entities: bool
+    wanted: frozenset[str] | None = None
+    sub: Subscription | None = None
+    shown: set[str] = field(default_factory=set)
+
+    def wants(self, event: Mapping[str, Any]) -> bool:
+        """True if the filter of the subscription takes the event."""
+        if self.wanted is None:
+            return True
+        data = event.get("data")
+        entity_id = data.get("entity_id") if isinstance(data, Mapping) else None
+        return isinstance(entity_id, str) and entity_id in self.wanted
+
+
+@dataclass(frozen=True, slots=True)
+class _Item:
+    """An event for one subscription, and the link that it came with
+    (``HAClient.link``)."""
+
+    stream: _Stream
+    event: Mapping[str, Any]
+    link: int
 
 
 def rest_error(code: str, message: str) -> web.Response:
@@ -297,15 +351,20 @@ class _Session:
         self._ha = ha
         self._agent_id = agent_id
         self._ws = ws
-        self._subs: dict[int, Subscription] = {}
-        self._queue: asyncio.Queue[tuple[int, str, dict[str, Any]]] = asyncio.Queue(
-            MAX_QUEUED
-        )
+        self._streams: dict[int, _Stream] = {}
+        # ``None`` only wakes the sender.
+        self._queue: asyncio.Queue[_Item | None] = asyncio.Queue(MAX_QUEUED)
+        # The events that wait until the app knows the scope (TASK-277).
+        self._held: dict[tuple[int, str | int], _Item] = {}
+        self._held_ids = itertools.count()
+        self._held_due = 0.0
+        # The entity streams that need all their states again: the link to
+        # HA was lost, or the states were not current at the start.
+        self._behind: set[_Stream] = set()
         self._sender: asyncio.Task[None] | None = None
         self._send_lock = asyncio.Lock()
-        # The entity filter of each ``subscribe_entities`` (None: each).
-        self._wanted: dict[int, set[str] | None] = {}
-        # The tasks that tell the machine about a refused subscription.
+        # The tasks that end a subscription that HA refused or that lost
+        # events.
         self._refusals: set[asyncio.Task[None]] = set()
         # The task that ends the subscriptions after a queue overflow.
         self._overflow: asyncio.Task[None] | None = None
@@ -363,10 +422,10 @@ class _Session:
                 await self._handle(item)
 
     async def close(self) -> None:
-        for sub in list(self._subs.values()):
-            with contextlib.suppress(Exception):
-                await sub.unsubscribe()
-        self._subs.clear()
+        streams = list(self._streams.values())
+        self._streams.clear()
+        for stream in streams:
+            await self._leave(stream)
         await gather_quietly(*self._reads)
         if self._overflow is not None:
             await gather_quietly(self._overflow)
@@ -499,35 +558,36 @@ class _Session:
         if event_type in UNFILTERED_EVENT_TYPES:
             msg = f"HA refuses a subscription to {event_type} events with no filter"
             raise HAFailure("bad_request", msg)
-        if len(self._subs) >= MAX_SUBSCRIPTIONS:
+        if len(self._streams) >= MAX_SUBSCRIPTIONS:
             msg = f"more than {MAX_SUBSCRIPTIONS} subscriptions on one connection"
             raise HAFailure("rate_limited", msg)
         what = "subscribe_entities" if entities else "subscribe_events"
         await self._gateway.subscribe_check(self._agent_id, what)
-        wanted: set[str] | None = None
+        stream = _Stream(msg_id, entities)
         if entities and message is not None:
             ids = message.get("entity_ids")
             if isinstance(ids, list):
-                wanted = {e for e in ids if isinstance(e, str)}
-        kind = "entities" if entities else "events"
+                stream.wanted = frozenset(e for e in ids if isinstance(e, str))
 
         def handler(event: dict[str, Any]) -> None:
+            if not stream.wants(event):
+                return  # It must not fill the queue.
             try:
-                self._queue.put_nowait((msg_id, kind, event))
+                self._queue.put_nowait(_Item(stream, event, self._ha.link))
             except asyncio.QueueFull:
                 self._overflowed()
 
-        def refused(sub: Subscription, err: HAError) -> None:
+        def refused(_sub: Subscription, err: HAError) -> None:
             # The result of the subscribe has the lock first, if it waits.
-            task = asyncio.create_task(self._end_refused(msg_id, sub, err))
-            self._refusals.add(task)
-            task.add_done_callback(self._refusals.discard)
+            text = f"HA refused the subscription: {err}"[:300]
+            self._spawn_end(stream, "upstream_error", text)
 
         try:
-            sub = await self._ha.subscribe_events(
+            stream.sub = await self._ha.subscribe_events(
                 handler,
                 "state_changed" if entities else (event_type or None),
                 on_refused=refused,
+                on_lost=self._lost,
             )
         except HATooLargeError as err:
             raise HAFailure("too_large", str(err)) from None
@@ -536,105 +596,289 @@ class _Session:
         # The lock keeps each event of the subscription after its result
         # (and after the first state list of subscribe_entities), as HA does.
         async with self._send_lock:
-            self._subs[msg_id] = sub
-            if entities:
-                self._wanted[msg_id] = wanted
+            self._streams[msg_id] = stream
             await self._send_unlocked(
                 {"id": msg_id, "type": "result", "success": True, "result": None}
             )
             if entities:
-                visible = await self._gateway.visible(
-                    self._agent_id,
-                    (s.entity_id for s in self._gateway.current_states()),
-                )
-                if wanted is not None:
-                    visible &= wanted
-                added = {
-                    s.entity_id: compressed(state_data(s))
-                    for s in self._gateway.current_states()
-                    if s.entity_id in visible
-                }
-                await self._send_unlocked(
-                    {"id": msg_id, "type": "event", "event": {"a": added}}
-                )
+                await self._send_states(stream, first=True)
 
-    async def _end_refused(self, msg_id: int, sub: Subscription, err: HAError) -> None:
-        """HA refused a subscription after a connect: the machine gets an
-        error result for its ID (section 4.2)."""
-        async with self._send_lock:
-            if self._subs.get(msg_id) is not sub:
+    async def _send_states(self, stream: _Stream, *, first: bool = False) -> None:
+        """Send all states of ``subscribe_entities``: at its start
+        (``first``), and after the link to HA was lost. The caller holds the
+        lock. While the app has no present states or no scope, all of them
+        come later.
+
+        A state that the scope cannot permit yet comes later, as an event. An
+        entity that the machine knows and that is gone, or out of the scope,
+        gets a removal."""
+        for _ in range(MAX_READS):
+            async with self._gateway.builds:
+                present = await self._gateway.present(self._agent_id)
+                if present is None:
+                    break
+                found = await self._list(stream, *present)
+            if not self._owns(stream):
                 return
-            del self._subs[msg_id]
-            self._wanted.pop(msg_id, None)
-            text = f"HA refused the subscription: {err}"[:300]
-            with contextlib.suppress(Exception):
-                await self._send_unlocked(_error_result(msg_id, "upstream_error", text))
+            if found is None:
+                continue
+            # Nothing waits from the last check in ``_list`` to the write.
+            added, waiting = found
+            self._behind.discard(stream)
+            for item in waiting:
+                self._hold(item)
+            change: dict[str, Any] = {"a": added}
+            open_ids = {item.event["data"]["entity_id"] for item in waiting}
+            if gone := stream.shown - added.keys() - open_ids:
+                change["r"] = sorted(gone)
+                stream.shown -= gone
+            stream.shown.update(added)
+            self._wake()
+            await self._send_unlocked(
+                {"id": stream.msg_id, "type": "event", "event": change}
+            )
+            return
+        if not self._owns(stream):
+            return
+        self._behind.add(stream)
+        self._wake()
+        if first:
+            await self._send_unlocked(
+                {"id": stream.msg_id, "type": "event", "event": {"a": {}}}
+            )
 
-    def _overflowed(self) -> None:
-        """The event queue is full: end each subscription once (section 4.2)."""
+    async def _list(
+        self, stream: _Stream, scoped: Scoped, states: list[Any]
+    ) -> tuple[dict[str, Any], list[_Item]] | None:
+        """The states for ``_send_states``, and the ones that must wait. The
+        event loop runs between two parts. ``None`` when the scope or the
+        stream ended in that time."""
+        added: dict[str, Any] = {}
+        waiting: list[_Item] = []
+        link = self._ha.link
+        for start in range(0, len(states), LIST_PART):
+            if start:
+                await asyncio.sleep(0)
+                if not self._owns(stream) or not self._gateway.holds(scoped):
+                    return None
+            for state in states[start : start + LIST_PART]:
+                entity_id = state.entity_id
+                if stream.wanted is not None and entity_id not in stream.wanted:
+                    continue
+                fate = entity_fate(scoped.scope, entity_id)
+                if fate == "pass":
+                    added[entity_id] = compressed_state(state)
+                elif fate == "hold":
+                    waiting.append(_Item(stream, _state_event(state), link))
+        return added, waiting
+
+    def _wake(self) -> None:
+        """Let the sender look at the events that wait."""
+        with contextlib.suppress(asyncio.QueueFull):
+            self._queue.put_nowait(None)
+
+    def _lost(self) -> None:
+        """The link to HA is lost. No event from before it may count as the
+        present state. An entity stream gets its states again. A raw stream
+        has no such list, so it ends when events of it waited."""
+        lost = {item.stream for item in self._held.values()}
+        self._held.clear()
+        while not self._queue.empty():
+            item = self._queue.get_nowait()
+            if item is not None:
+                lost.add(item.stream)
+        for stream in self._streams.values():
+            if stream.entities:
+                self._behind.add(stream)
+        for stream in lost:
+            self._missed(stream)
+        self._wake()
+
+    def _missed(self, stream: _Stream) -> None:
+        """An event of the stream is gone with the link."""
+        if not stream.entities:
+            self._spawn_end(stream, "ha_unavailable", LOST_TEXT)
+
+    def _spawn_end(self, stream: _Stream, code: str, text: str) -> None:
+        task = asyncio.create_task(self._end(stream, code, text))
+        self._refusals.add(task)
+        task.add_done_callback(self._refusals.discard)
+
+    async def _end(self, stream: _Stream, code: str, text: str) -> None:
+        """End one subscription: the machine gets an error result for its ID
+        (section 4.2)."""
+        async with self._send_lock:
+            if not self._owns(stream):
+                return
+            del self._streams[stream.msg_id]
+            self._forget(stream)
+            with contextlib.suppress(Exception):
+                await self._send_unlocked(_error_result(stream.msg_id, code, text))
+        await self._leave(stream)
+
+    def _owns(self, stream: _Stream) -> bool:
+        """False after the end of the stream, also when a later one has its
+        ID."""
+        return self._streams.get(stream.msg_id) is stream
+
+    def _forget(self, stream: _Stream) -> None:
+        self._behind.discard(stream)
+        self._held = {k: v for k, v in self._held.items() if v.stream is not stream}
+
+    @staticmethod
+    async def _leave(stream: _Stream) -> None:
+        if stream.sub is not None:
+            with contextlib.suppress(Exception):
+                await stream.sub.unsubscribe()
+
+    def _overflowed(
+        self,
+        reason: str = f"the reader is too slow: more than {MAX_QUEUED} events wait",
+    ) -> None:
+        """Too many events wait: end each subscription once (section 4.2)."""
         if self._overflow is not None and not self._overflow.done():
             return
         _LOG.warning(
-            "machine HA events: the reader of agent %s is too slow;"
-            " the channel ends its %d subscriptions",
+            "machine HA events of agent %s: %s; the channel ends its %d subscriptions",
             self._agent_id,
-            len(self._subs),
+            reason,
+            len(self._streams),
         )
-        self._overflow = asyncio.create_task(self._end_subscriptions())
+        self._overflow = asyncio.create_task(self._end_subscriptions(reason))
 
-    async def _end_subscriptions(self) -> None:
-        subs = dict(self._subs)
-        self._subs.clear()
-        self._wanted.clear()
-        for sub in subs.values():
-            with contextlib.suppress(Exception):
-                await sub.unsubscribe()
+    async def _end_subscriptions(self, reason: str) -> None:
+        streams = list(self._streams.values())
+        self._streams.clear()
+        self._behind.clear()
+        self._held.clear()
+        for stream in streams:
+            await self._leave(stream)
         # Drop the queued events of the ended subscriptions.
         while not self._queue.empty():
             self._queue.get_nowait()
-        message = f"the reader is too slow: more than {MAX_QUEUED} events wait"
-        for msg_id in subs:
+        for stream in streams:
             with contextlib.suppress(Exception):
-                await self.send(_error_result(msg_id, "rate_limited", message))
+                await self.send(_error_result(stream.msg_id, "rate_limited", reason))
 
     async def _unsubscribe(self, msg_id: Any, subscription: Any) -> None:
-        sub = (
-            self._subs.pop(subscription, None)
+        stream = (
+            self._streams.pop(subscription, None)
             if isinstance(subscription, int)
             else None
         )
-        if sub is None:
+        if stream is None:
             raise HAFailure("not_found", "Subscription not found.")
-        self._wanted.pop(subscription, None)
-        await sub.unsubscribe()
+        self._forget(stream)
+        await self._leave(stream)
         await self._result(msg_id)
+
+    def _hold(self, item: _Item) -> None:
+        """Keep an event until the app knows if the scope permits it."""
+        key = self._key(item)
+        self._held.pop(key, None)
+        self._held[key] = item
+        if len(self._held) > MAX_HELD:
+            self._overflowed(f"more than {MAX_HELD} events wait for the HA registries")
+
+    def _key(self, item: _Item) -> tuple[int, str | int]:
+        """One key for the states of an entity: the newest event holds its
+        current state. Each other event has a key of its own."""
+        entity_id = (item.event.get("data") or {}).get("entity_id")
+        if item.event.get("event_type") == "state_changed" and isinstance(
+            entity_id, str
+        ):
+            return item.stream.msg_id, entity_id
+        return item.stream.msg_id, next(self._held_ids)
+
+    async def _next_item(self) -> _Item | None:
+        """The next event, or ``None`` when it is time to check what waits."""
+        if not (self._held or self._behind):
+            return await self._queue.get()
+        left = self._held_due - time.monotonic()
+        if left <= 0:
+            return None
+        try:
+            async with asyncio.timeout(left):
+                return await self._queue.get()
+        except TimeoutError:
+            return None
 
     async def _send_events(self) -> None:
         while True:
-            msg_id, kind, event = await self._queue.get()
-            if msg_id not in self._subs:
-                continue
-            if not await self._gateway.passes(self._agent_id, event):
-                continue
-            if msg_id not in self._subs:
-                continue  # the subscription ended during the scope check
-            if kind == "events":
-                await self.send({"id": msg_id, "type": "event", "event": event})
-                continue
-            data = event.get("data") or {}
-            entity_id = data.get("entity_id")
-            wanted = self._wanted.get(msg_id)
-            if not isinstance(entity_id, str) or (
-                wanted is not None and entity_id not in wanted
-            ):
-                continue
-            new = data.get("new_state")
-            change: dict[str, Any] = (
-                {"a": {entity_id: compressed(new)}}
-                if isinstance(new, Mapping)
-                else {"r": [entity_id]}
-            )
-            await self.send({"id": msg_id, "type": "event", "event": change})
+            item = await self._next_item()
+            if (self._held or self._behind) and time.monotonic() >= self._held_due:
+                await self._release()
+                self._held_due = time.monotonic() + HELD_CHECK_SECONDS
+            if item is not None and await self._deliver(item) == "hold":
+                self._hold(item)
+
+    async def _deliver(self, item: _Item) -> Fate:
+        """Send the event if the scope permits it now. The check comes under
+        the send lock, and nothing waits between it and the write: a slow
+        socket must not make an old permission count."""
+        for _ in range(MAX_READS):
+            async with self._send_lock:
+                if not self._owns(item.stream):
+                    return "drop"
+                if item.link != self._ha.link:
+                    self._missed(item.stream)
+                    return "drop"
+                fate = self._gateway.fate(self._agent_id, item.event)
+                if fate == "hold":
+                    return fate
+                if fate is not None:
+                    # An older state of the entity must not follow this one.
+                    self._held.pop(self._key(item), None)
+                    await self._write(item, removed=fate == "drop")
+                    return fate
+            if not await self._gateway.known(self._agent_id):
+                return "drop"
+        return "hold"  # The definition changes again and again.
+
+    async def _release(self) -> None:
+        """Send what waited and what the scope permits now."""
+        for stream in list(self._behind):
+            async with self._send_lock:
+                if self._owns(stream) and stream in self._behind:
+                    await self._send_states(stream)
+        for key, item in list(self._held.items()):
+            if self._gateway.fate(self._agent_id, item.event) == "hold":
+                continue  # the usual answer: no lock
+            if self._held.get(key) is not item:
+                continue  # a newer event took its place
+            del self._held[key]
+            if await self._deliver(item) == "hold":
+                self._held.setdefault(key, item)
+
+    async def _write(self, item: _Item, *, removed: bool) -> None:
+        """Send the event. The caller holds the lock. ``removed``: the entity
+        is out of the scope. A machine that has it from an entity stream gets
+        one removal, so that no old state stays; else nothing goes out."""
+        stream, change = item.stream, item.event
+        if stream.entities:
+            data = item.event.get("data") or {}
+            entity_id, new = data.get("entity_id"), data.get("new_state")
+            if not isinstance(entity_id, str):
+                return
+            if isinstance(new, Mapping) and not removed:
+                stream.shown.add(entity_id)
+                change = {"a": {entity_id: compressed(new)}}
+            elif entity_id in stream.shown:
+                stream.shown.discard(entity_id)
+                change = {"r": [entity_id]}
+            else:
+                return
+        elif removed:
+            return
+        await self._send_unlocked(
+            {"id": stream.msg_id, "type": "event", "event": change}
+        )
+
+
+def _state_event(state: Any) -> dict[str, Any]:
+    """A ``state_changed`` event of a state from the cache."""
+    data = {"entity_id": state.entity_id, "new_state": state_data(state)}
+    return {"event_type": "state_changed", "data": data}
 
 
 def _error_result(msg_id: Any, code: str, message: str) -> dict[str, Any]:

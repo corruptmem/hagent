@@ -1044,6 +1044,8 @@ export const DENIED_EVENT_TEXT = {
     `The app could not check the scope for this event (${event}), so it did not deliver it.`,
   noRegistryNext:
     "Check the connection to Home Assistant. The app checks each new event again.",
+  registryChangingNext:
+    "Home Assistant changes this entity or its device again and again. Find the integration that does it. The app checks each new event again.",
   reason: (text: string) => `Reason: ${text}`,
   /** The plain words of a denial code. Another code shows as it is. */
   codes: {

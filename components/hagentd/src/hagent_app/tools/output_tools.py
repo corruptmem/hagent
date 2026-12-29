@@ -122,6 +122,7 @@ class OutputSet(Tool):
 
     name = "output.set"
     group = "self"
+    checks_registry = False
     description = (
         "Set the values of your managed outputs: values maps each output key "
         "to its value. A binary_sensor takes true or false, an enum sensor "

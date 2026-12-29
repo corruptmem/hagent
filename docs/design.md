@@ -1206,7 +1206,8 @@ A narrowed `admin` would therefore be a false limit.
   agent with a control target, `services` must permit the service too.
   The declared target and field checks and the template check apply. A
   service with an optional response or no response fails on the read
-  path. Without metadata, or with stale registry data, the call fails.
+  path. Without metadata, or when the registry data does not prove the
+  call ("Registry data that changes"), the call fails.
   Such a call is a read: the audit log does not record it as a change to
   HA, and a test invocation performs it, as for the other read tools. A
   call on an entity outside the control scope that is not on the read
@@ -1215,6 +1216,59 @@ A narrowed `admin` would therefore be a false limit.
   the user moves an entity. The runtime resolves each scope again when the HA
   registries change. If a scope grows, the runtime sends an HA notification
   and shows the change in the management UI.
+- **Registry data that changes** (TASK-277, ADR 2026-12-29 "Keep the
+  registry snapshot during a burst of changes"). The app holds one copy of
+  the HA registries: the *snapshot*. An event says which entry changed, but
+  not the new values. So the entry is *in doubt* until a full load that
+  started after the event shows it. The rules:
+  - An entry in doubt never gives access. An entity is in a scope by area,
+    device, floor or label only when no entry on its path (entity, device,
+    area) is in doubt. An entity that a scope names by ID or by domain needs
+    no registry data.
+  - A call that depends on an entry in doubt fails with `registry_changing`:
+    "try again in a few seconds". Each other call goes on.
+  - A call on an area, a device, a floor or a label fails when an entity of
+    the service domain could enter or leave the target. The app does not act
+    on a part of a target in silence.
+  - The refusal can be wider than the scope needs. The app keeps one list of
+    the entities that a change touches, for all ways into a scope. So a change
+    of a label also refuses an entity with this label in a scope that names
+    only its area.
+  - After the last change, the snapshot equals a full load. This takes at
+    most the rest of the running load, the work of its listeners (the scope
+    monitor), a pause of 1 s and one more load. The pause also holds for a
+    load that did not count. Only a new connection does not wait for it.
+  - The whole snapshot is *stale* before the first load after a connect,
+    after a disconnect, after a refused subscription, after a failed load and
+    after an event with no usable ID. A rename must name the old ID in both
+    fields of HA (`old_entity_id` and `changes`), else it has no usable ID.
+    An update of an entity that no load and no event showed counts as such an
+    event too.
+    Then each check that needs the snapshot fails with `registry_unavailable`,
+    and the message gives the cause. No load starts before the client has all
+    its subscriptions back.
+  - A grant for a request of an agent waits until nothing is in doubt. One
+    exception: an agent whose scope names only entities or domains needs no
+    registry data, so a grant for a named entity does not wait.
+- **A permission has a basis** (TASK-277). A permission counts only for the
+  registry view, the definition and the HA connection that it was made with.
+  These three numbers are its *basis* (`tools/basis.py`). Each place that
+  waits after a check compares the basis again before it acts. If the basis changed, it checks the original arguments again. It
+  refuses when the check fails or when the request would change
+  (`request_changed`). The places are the executor after the audit write, the
+  reads of the machine channel, the sender of its events, and the event
+  triggers. The audit row of such a call says `denied`: HA did not get it.
+  The state cache is not a part of the basis. So a change of the members of a
+  group during such a wait does not cause a new check.
+- **The time of a permission** (TASK-277). A *command* changes something.
+  Nothing may wait between its check and the hand-over to the HA connection.
+  A *read* has its check at the moment when the app takes the data: from the
+  state cache, or before each command to HA. A new page is a new read. Data
+  that was permitted at that moment may reach the agent some milliseconds
+  later, also when the permission ends in the meantime. The same holds for an
+  event that a trigger or a stream accepted. This is not a leak: the agent
+  could read the data a moment before. A registry list needs up to three
+  commands. All of its lists and the scope come from one registry view.
 
 **The old form** (TASK-248.1). Before TASK-248, `tools.ha` had one
 `level` (`none`, `read`, `control` or `admin`), one `scope` and a

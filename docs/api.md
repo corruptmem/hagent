@@ -722,7 +722,9 @@ The denial codes of the read path:
 | `no_target` | The call names no target entity, and `allow` does not name the service. |
 | `indirect_service` | The service is indirect, and `allow` does not name it. |
 | `out_of_scope` | An entity is outside the read scope, or the call names `all` or `none`. |
-| `registry_unavailable` | The registry data is not current. |
+| `registry_unavailable` | The app has no current registry data. The message gives the cause: no connection to HA, the first load, a failed load or a refused subscription. |
+| `registry_changing` | HA changed a registry entry that the call depends on, and the app loads it. HA is available. Try again in a few seconds. |
+| `request_changed` | The definition or the HA registries changed during the call, and the call would now send another request. HA got nothing. Try again. |
 
 A call fails with `too_large` when its JSON text for HA has 4 MiB or more.
 The app does not send it: HA would close the connection of all agents. Each
@@ -4938,6 +4940,7 @@ denied calls of the agent (`limit`, default 100):
 
 ```json
 {"agent_id": "<32 hex>", "version": 3, "registry_stale": false,
+ "registry_state": "current",
  "ha": {"level": "control", "services": {"any": true, "allow": []},
         "read": {"all": false, "entities": ["light.<room>"],
                  "domains": ["weather"]},
@@ -4957,6 +4960,9 @@ denied calls of the agent (`limit`, default 100):
 - `registry_stale` is true when the app uses the last known HA registries.
   When the scope needs registries that the app never loaded, `ha` has
   `unavailable` with a reason, and no `read` or `control`.
+- `registry_state` is `current`, `changing`, `disconnected`, `loading`,
+  `failed` or `refused` ("Diagnostics" gives the meaning). While it is
+  `changing`, `entities` leaves out the entities in doubt.
 
 Error: 404 `agent_not_found`.
 
@@ -4992,7 +4998,9 @@ TASK-160. The route `api/inspect/schedules` is gone (404).
 - When the scope of the agent does not permit an event, the outcome is
   `denied` too. The `detail` is then the code of the scope check, for example
   `out_of_scope`. `registry_unavailable` means that the app could not check
-  the scope, because it did not know the HA registries.
+  the scope, because it did not know the HA registries. `registry_changing`
+  means that HA changed the registry entry of the entity again and again. In
+  both cases the app kept the change and tried for 300 s first.
 - `runs` and `events` list the newest 50 trigger runs and events (design
   section 12). A run of a conversation delivery has the source `review`.
   Runs of the minimum wake-up from before TASK-160 have no `item_id`.
@@ -5258,9 +5266,24 @@ tracemalloc. It reads no file and is cheap:
                                  "oldest_raw_at": 1797000000.0,
                                  "oldest_minute_at": 1797000000.0,
                                  "devices": 640, "present": 590,
-                                 "session_started_at": 1797000000.0}}}
+                                 "session_started_at": 1797000000.0}}},
+  "ha_registry": {"state": "changing", "in_doubt": 2, "entities": 3100,
+                  "loads": 14, "last_load_seconds": 0.42}
 }
 ```
+
+- `ha_registry` is the copy of the HA registries (TASK-277), or `null`
+  before the tools run. `state` is one of these:
+  - `current`: the copy shows each change.
+  - `changing`: HA changed `in_doubt` entries, and a load is on its way. Only
+    the calls that depend on these entries fail. This is no HA outage.
+  - `disconnected`: the app has no connection to HA.
+  - `loading`: the app is connected and makes the first load.
+  - `failed`: the last load failed. The app tries again.
+  - `refused`: HA refused the subscription to the registry events.
+
+  In the last four states, each call that needs the registries fails.
+  `loads` counts the loads that worked since the start of the app.
 
 - `stall_seconds` and `stall_ms` are the stall threshold (the setting
   `stall_threshold_ms`).

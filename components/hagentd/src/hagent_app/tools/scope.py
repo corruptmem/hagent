@@ -25,6 +25,8 @@ service on targets in the read scope (the read path). The check denies a
 call when:
 
 - the registry is stale and the call or the scope needs registry data;
+- an entry in doubt could change the answer (``registry_changing``, see
+  below);
 - HA does not have the service;
 - the target has an unknown key, a value that is not text, or an unknown
   device, area, floor or label;
@@ -78,13 +80,29 @@ A service with an optional response or no response, and a call without
 
 ``admin`` is a blanket scope with no narrower form. The check passes every
 ``admin`` call unchanged.
+
+**Entries in doubt** (``tools/registry.py``, TASK-277). HA changed them, and
+no load shows the new values yet. The rules:
+
+- A device, area, floor or label scope never permits an entity that a change
+  touched (``RegistrySnapshot.touched``). An entity that the scope names by
+  ID or by domain needs no registry data.
+- A device, area, floor or label target fails when an entity of the service
+  domain could enter or leave it. The app does not act on a part of a target
+  in silence.
+- The scan of the service data looks for the old IDs and for the IDs in
+  doubt. Else a call could name a new device, and the check would not see it.
+- A service in doubt fails.
+
+The code is ``registry_changing`` only when the doubt is the one reason. The
+caller can then try again in a few seconds.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from hagent_app.agents.definition import (
@@ -94,7 +112,11 @@ from hagent_app.agents.definition import (
     HAScope,
     HAServices,
 )
-from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
+from hagent_app.tools.registry import (
+    RegistrySnapshot,
+    RegistryUnavailableError,
+    ServiceInfo,
+)
 
 # Use fullmatch: "$" in Python also matches before a final newline.
 ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
@@ -117,26 +139,68 @@ class ScopeDeniedError(Exception):
         self.message = message
 
 
+REGISTRY_CHANGING = "registry_changing"
+
+
+def registry_changing(what: str) -> ScopeDeniedError:
+    """The denial of a call that an entry in doubt could change."""
+    return ScopeDeniedError(
+        REGISTRY_CHANGING,
+        f"HA changed the registry entries of {what}, and the app loads them; "
+        "try again in a few seconds",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedScope:
-    """The entity IDs and domains that a scope permits."""
+    """The entity IDs and domains that a scope permits.
+
+    ``listed`` holds the entities that the definition names. ``derived``
+    holds the entities of its devices, areas, floors and labels, as of the
+    last load. With ``by_registry``, the scope names such targets, and
+    ``touched`` holds the entities that a change since then touched: they
+    count as derived only after the next load.
+    """
 
     all: bool = False
-    entities: frozenset[str] = frozenset()
+    listed: frozenset[str] = frozenset()
     domains: frozenset[str] = frozenset()
+    derived: frozenset[str] = frozenset()
+    by_registry: bool = False
+    touched: frozenset[str] = frozenset()
+
+    @property
+    def entities(self) -> frozenset[str]:
+        """The entities that the scope permits by ID or by a target."""
+        return self.listed | (self.derived - self.touched)
 
     def contains(self, entity_id: str) -> bool:
         """True if the scope permits the entity."""
-        if self.all or entity_id in self.entities:
+        if self.all or entity_id in self.listed:
+            return True
+        if entity_id in self.derived and entity_id not in self.touched:
             return True
         return entity_id.split(".", 1)[0] in self.domains
+
+    def in_doubt(self, entity_id: str) -> bool:
+        """True if the scope does not permit the entity now, but could do so
+        after the next load."""
+        return (
+            self.by_registry
+            and entity_id in self.touched
+            and not self.contains(entity_id)
+        )
+
+    def with_touched(self, touched: frozenset[str]) -> ResolvedScope:
+        """The same scope after other changes. It resolves nothing again."""
+        return replace(self, touched=touched) if self.by_registry else self
 
     def covers(self, entity_ids: Iterable[str]) -> bool:
         """True if the scope permits every entity."""
         return all(self.contains(e) for e in entity_ids)
 
     def entity_set(self, known: Iterable[str]) -> frozenset[str]:
-        """The permitted entities among ``known``, plus the listed ones."""
+        """The permitted entities among ``known``, plus ``entities``."""
         return frozenset(e for e in known if self.contains(e)) | self.entities
 
     def union(self, other: ResolvedScope) -> ResolvedScope:
@@ -144,8 +208,11 @@ class ResolvedScope:
         if self.all or other.all:
             return EVERYTHING
         return ResolvedScope(
-            entities=self.entities | other.entities,
+            listed=self.listed | other.listed,
             domains=self.domains | other.domains,
+            derived=self.derived | other.derived,
+            by_registry=self.by_registry or other.by_registry,
+            touched=self.touched | other.touched,
         )
 
 
@@ -167,16 +234,23 @@ def resolve_scope(scope: HAScope, reg: RegistrySnapshot | None) -> ResolvedScope
     """
     if scope.all:
         return EVERYTHING
-    entities = set(scope.entities)
-    if scope_needs_registry(scope):
-        if reg is None:
-            msg = "the scope uses registry targets and the registry is not current"
-            raise RegistryUnavailableError(msg)
-        entities |= reg.entities_of_devices(scope.devices)
-        areas = set(scope.areas) | reg.areas_of_floors(scope.floors)
-        entities |= reg.entities_of_areas(areas)
-        entities |= reg.entities_of_labels(scope.labels)
-    return ResolvedScope(entities=frozenset(entities), domains=frozenset(scope.domains))
+    listed, domains = frozenset(scope.entities), frozenset(scope.domains)
+    if not scope_needs_registry(scope):
+        return ResolvedScope(listed=listed, domains=domains)
+    if reg is None:
+        msg = "the scope uses registry targets and the registry is not current"
+        raise RegistryUnavailableError(msg)
+    derived = reg.entities_of_devices(scope.devices)
+    areas = set(scope.areas) | reg.areas_of_floors(scope.floors)
+    derived |= reg.entities_of_areas(areas)
+    derived |= reg.entities_of_labels(scope.labels)
+    return ResolvedScope(
+        listed=listed,
+        domains=domains,
+        derived=frozenset(derived),
+        by_registry=True,
+        touched=reg.touched,
+    )
 
 
 NO_SERVICES = HAServices()
@@ -223,6 +297,14 @@ class AgentScope:
             return "control"
         return "read" if self.has_read else "none"
 
+    def with_touched(self, touched: frozenset[str]) -> AgentScope:
+        """The same scope after other changes in the HA registries."""
+        return replace(
+            self,
+            read=self.read.with_touched(touched),
+            control=self.control.with_touched(touched),
+        )
+
 
 ADMIN = AgentScope(
     EVERYTHING,
@@ -234,18 +316,23 @@ ADMIN = AgentScope(
 )
 
 
-def inputs_entities(
+def inputs_scope(
     definition: AgentDefinition, reg: RegistrySnapshot | None
-) -> frozenset[str]:
+) -> ResolvedScope:
     """The input entities, also those of the input devices. Raise
     ``RegistryUnavailableError`` for input devices with no registry."""
-    found = set(definition.inputs.entities)
-    if definition.inputs.devices:
-        if reg is None:
-            msg = "the inputs use devices and the registry is not current"
-            raise RegistryUnavailableError(msg)
-        found |= reg.entities_of_devices(definition.inputs.devices)
-    return frozenset(found)
+    listed = frozenset(definition.inputs.entities)
+    if not definition.inputs.devices:
+        return ResolvedScope(listed=listed)
+    if reg is None:
+        msg = "the inputs use devices and the registry is not current"
+        raise RegistryUnavailableError(msg)
+    return ResolvedScope(
+        listed=listed,
+        derived=frozenset(reg.entities_of_devices(definition.inputs.devices)),
+        by_registry=True,
+        touched=reg.touched,
+    )
 
 
 def agent_scope(
@@ -260,7 +347,7 @@ def agent_scope(
     ha = definition.tools.ha
     if ha.admin:
         return ADMIN
-    extra = ResolvedScope(entities=inputs_entities(definition, reg))
+    extra = inputs_scope(definition, reg)
     read = NOTHING if ha.read.empty else resolve_scope(ha.read, reg)
     control = NOTHING if ha.control.empty else resolve_scope(ha.control, reg)
     return AgentScope(
@@ -322,7 +409,8 @@ def check_read(
     scope ``targets`` of the definition, the denial says so for each
     entity that a scoped device, area, floor or label holds by membership.
     Other denials keep the plain message, so it tells nothing about
-    entities outside the scope.
+    entities outside the scope. When a change in the HA registries is the
+    one reason, the code is ``registry_changing``.
     """
     if not scope.can_read:
         raise ScopeDeniedError("level", "the agent has no HA read access")
@@ -330,9 +418,12 @@ def check_read(
     for entity_id in ids:
         if not isinstance(entity_id, str) or not ENTITY_ID.fullmatch(entity_id):
             raise ScopeDeniedError("invalid_target", f"not an entity ID: {entity_id!r}")
-    outside = sorted({e for e in ids if not scope.read.contains(e)})
-    if not outside:
+    missing = sorted({e for e in ids if not scope.read.contains(e)})
+    if not missing:
         return
+    outside = [e for e in missing if not scope.read.in_doubt(e)]
+    if not outside:
+        raise registry_changing(", ".join(missing))
     message = f"outside the read scope: {', '.join(outside)}"
     left_out = (
         []
@@ -440,9 +531,11 @@ def _scan_text(
     # (cv.entity_ids), so the check does the same.
     for piece in value.split(","):
         name = piece.strip().lower()
-        if ENTITY_ID.fullmatch(name) and (name in known or name in reg.entities):
+        if ENTITY_ID.fullmatch(name) and (
+            name in known or name in reg.entities or name in reg.doubt.entities
+        ):
             refs.entities.add(name)
-        if name in reg.devices:
+        if name in reg.devices or name in reg.doubt.devices:
             refs.devices.add(name)
 
 
@@ -606,6 +699,48 @@ def _check_read_path(  # noqa: PLR0913
             )
 
 
+def _check_target_doubt(
+    reg: RegistrySnapshot, domain: str, refs: Mapping[str, Collection[str]]
+) -> None:
+    """Deny a device, area, floor or label target when a change could move an
+    entity of the service domain into it or out of it."""
+    doubt = reg.doubt
+    if not doubt or not any(refs[k] for k in TARGET_KEYS if k != "entity_id"):
+        return
+    for key, ids in (
+        ("device_id", doubt.devices),
+        ("area_id", doubt.areas),
+        ("floor_id", doubt.floors),
+        ("label_id", doubt.labels),
+    ):
+        changed = ", ".join(sorted(set(refs[key]) & ids))
+        if changed:
+            raise registry_changing(changed)
+    # A floor or a label can hold an area, and an area, a floor or a label can
+    # hold a device. A device target needs the entity entries only.
+    by_area = bool(refs["floor_id"] or refs["label_id"])
+    by_device = by_area or bool(refs["area_id"])
+    if any(e.split(".", 1)[0] == domain for e in doubt.entities) or any(
+        entry.indirect_target
+        and entry.entity_id.split(".", 1)[0] == domain
+        and (
+            (by_device and entry.device_id in doubt.devices)
+            or (by_area and reg.area_of(entry.entity_id) in doubt.areas)
+        )
+        for entry in reg.entities.values()
+    ):
+        what = f"{domain} entities that the target could hold"
+        raise registry_changing(what)
+
+
+def _widest(scope: AgentScope, info: ServiceInfo | None) -> ResolvedScope:
+    """The scope that could permit the service: the read scope when the call
+    could take the read path, else the control scope."""
+    if not scope.has_control or (info is not None and info.response_only):
+        return scope.read
+    return scope.control
+
+
 def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
     scope: AgentScope,
     reg: RegistrySnapshot | None,
@@ -643,6 +778,9 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
     if reg is None:
         msg = "the HA registry data is not current"
         raise RegistryUnavailableError(msg)
+    if f"{domain}.{service}" in reg.doubt.services:
+        what = f"the service {domain}.{service}"
+        raise registry_changing(what)
     if not reg.has_service(domain, service):
         raise ScopeDeniedError(
             "unknown_service", f"HA has no service {domain}.{service}"
@@ -666,6 +804,7 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
     for entity_id in explicit:
         if not ENTITY_ID.fullmatch(entity_id):
             raise ScopeDeniedError("invalid_target", f"not an entity ID: {entity_id!r}")
+    _check_target_doubt(reg, domain, refs)
     for key, known, what in (
         ("device_id", reg.devices, "device"),
         ("area_id", reg.areas, "area"),
@@ -698,6 +837,13 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
     data_refs = _DataRefs()
     _walk_data(data, reg, known_entities, data_refs)
     data_entities = set(data_refs.entities)
+    if data_refs.devices and (
+        reg.doubt.entities or data_refs.devices & reg.doubt.devices
+    ):
+        # Each entity of the device must be in the scope, and an entity in
+        # doubt can belong to it now.
+        what = "a device in the service data"
+        raise registry_changing(what)
     for device_id in data_refs.devices:
         device_entities = reg.all_entities_of_device(device_id)
         if not device_entities:
@@ -739,6 +885,7 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         # path. Any other call keeps the control denial (out_of_scope).
         info = reg.info(domain, service)
         read_candidate = info is not None and info.response_only
+    widest = _widest(scope, reg.info(domain, service))
     if in_control and permitted:
         if not entities and not special and not named:
             raise ScopeDeniedError(
@@ -777,6 +924,12 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
             f"{domain}.{service} names no target entity; the read scope permits "
             "only response-only services on target entities",
         )
+    elif any(map(widest.in_doubt, refs_all)) and all(
+        widest.contains(e) or widest.in_doubt(e) for e in refs_all
+    ):
+        # A change in the HA registries is the one reason for the denial.
+        waits = sorted(e for e in explicit | data_refs.entities if widest.in_doubt(e))
+        raise registry_changing(", ".join(waits) or "a member of a group")
     else:
         # With no control scope, name the entities outside the read scope.
         limit = scope.control if scope.has_control else scope.read
@@ -826,9 +979,9 @@ class AdminEntities:
     """The entities that an ``admin`` call names, as far as known.
 
     ``complete`` is false when the scan could not finish, for example with
-    no current registry, with a template in the data, or with groups that
-    are nested too deep. The audit note then says that the list can be
-    short.
+    no current registry, with an entry in doubt, with a template in the
+    data, or with groups that are nested too deep. The audit note then says
+    that the list can be short.
     """
 
     entities: frozenset[str]
@@ -848,7 +1001,7 @@ def admin_entities(  # noqa: PLR0912
     scans the service data for entity and device IDs and expands groups.
     """
     found: set[str] = set()
-    complete = reg is not None
+    complete = reg is not None and not reg.doubt
     data = dict(data or {})
     sources = [target or {}, {k: v for k, v in data.items() if k in TARGET_KEYS}]
     for source in sources:

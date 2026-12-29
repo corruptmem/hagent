@@ -21,6 +21,7 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.storage import Database
 from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, ToolResult
 from hagent_app.tools.base import ToolEnv
+from hagent_app.tools.basis import Definitions, Grounds
 from hagent_app.tools.executor import tools_with
 from hagent_app.tools.stores import StateKind
 
@@ -271,6 +272,7 @@ class Harness:
     agents: AgentService
     audit: AuditLog
     executor: ToolExecutor
+    grounds: Grounds
     agent_state: FakeAgentState = field(default_factory=FakeAgentState)
     sub_router: FakeSubRouter | None = None
     peers: SpyPeers | None = None
@@ -337,7 +339,11 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
         try:
             await wait_until(lambda: states.ready and not registry.stale)
             agent_state = FakeAgentState()
-            agents = AgentService(db, ChangeEvents())
+            events = ChangeEvents()
+            agents = AgentService(db, events)
+            grounds = Grounds(
+                Definitions(agents.reader, events), client, lambda: registry
+            )
             sub_router = FakeSubRouter()
             peer_service = PeerService()
             peer_service.bind(db, agents.reader)
@@ -350,6 +356,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 ha=client,
                 states=states,
                 registry=registry,
+                grounds=grounds,
                 peers=peers,
                 outputs=outputs,
                 pins=pins,
@@ -365,6 +372,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 agents,
                 audit,
                 executor,
+                grounds,
                 agent_state=agent_state,
                 sub_router=sub_router,
                 peers=peers,

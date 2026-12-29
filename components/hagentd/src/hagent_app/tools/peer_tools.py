@@ -60,6 +60,7 @@ class PeerList(Tool):
 
     name = "peer.list"
     group = "peer"
+    checks_registry = False
     description = (
         "List your peer agents. 'send_to' lists the agents that you may "
         "message, each with a status: ok, off, not_found, or not_accepted "
@@ -88,6 +89,7 @@ class PeerSend(Tool):
 
     name = "peer.send"
     group = "peer"
+    checks_registry = False
     description = (
         "Send a short text message to a peer agent (by ID or name, from "
         "peer.list). The message starts a new invocation of the peer with "

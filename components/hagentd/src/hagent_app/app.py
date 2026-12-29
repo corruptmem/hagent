@@ -477,6 +477,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # TASK-219: a large database goes to HA as a repair issue.
     link.database = diagnostics.database_state
     diagnostics.radio = link.radio_stats
+
+    def registry_status() -> dict[str, Any] | None:
+        registry = tools.registry_handle.registry
+        return None if registry is None else registry.status()
+
+    diagnostics.ha_registry = registry_status
     diagnostics.on_database_change = link.database_changed
     http.add_routes(diagnostics.routes())
     return [
