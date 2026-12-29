@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import aiohttp
 import anthropic
@@ -40,6 +40,7 @@ from helpers.fake_providers import (
     OPENAI_KEY,
     OPENROUTER_KEY,
 )
+from helpers.pdf import plain_pdf, stream_object
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import WAIT_SECONDS, polls
 from pydantic_ai import Agent
@@ -1196,36 +1197,51 @@ async def test_the_image_reservation_fits_and_text_cannot_use_it(
     assert len(env.upstream.seen) == 1
 
 
-def _pdf_base64(pages: int, repeats: int = 0, *, nested_catalog: bool = False) -> str:
+def _pdf_base64(
+    pages: int,
+    repeats: int = 0,
+    *,
+    nested_catalog: bool = False,
+    content: Literal["blank", "text", "scan"] = "blank",
+) -> str:
     catalog = b"<< /Type /Catalog /Pages 2 0 R"
     if nested_catalog:
         catalog += b" /ViewerPreferences << /HideToolbar true >>"
     refs = " ".join(f"{i} 0 R" for i in range(4, 4 + pages))
-    stream = b"q Q\n" * repeats
+    resources = b"<< >>"
+    extra = []
+    commands = b"q Q\n" * repeats
+    if content == "text":
+        resources = (
+            b"<< /Font << /F1 << /Type /Font /Subtype /Type1 "
+            b"/BaseFont /Helvetica >> >> >>"
+        )
+        line = b"BT /F1 12 Tf (Sample document text) Tj ET\n"
+        commands = line * (20 * 1024 * 1024 // len(line) + 1)
+    elif content == "scan":
+        resources = b"<< /XObject << /Scan %d 0 R >> >>" % (4 + pages)
+        commands = b"q 612 0 0 612 0 0 cm /Scan Do Q\n"
+        pixels = bytes(range(256)) * (3 * 1024 * 1024 // 256)
+        extra.append(
+            stream_object(
+                pixels,
+                b"/Type /XObject /Subtype /Image /Width 1024 /Height 1024 "
+                b"/ColorSpace /DeviceRGB /BitsPerComponent 8",
+            )
+        )
     objects = [
         catalog + b" >>",
         f"<< /Type /Pages /Kids [{refs}] /Count {pages} >>".encode(),
-        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"endstream",
+        stream_object(commands),
     ]
     objects.extend(
         [
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            b"/Resources << >> /Contents 3 0 R >>"
+            b"/Resources " + resources + b" /Contents 3 0 R >>"
         ]
         * pages
     )
-    pdf = bytearray(b"%PDF-1.4\n")
-    offsets = []
-    for number, obj in enumerate(objects, 1):
-        offsets.append(len(pdf))
-        pdf.extend(f"{number} 0 obj\n".encode() + obj + b"\nendobj\n")
-    xref = f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
-    xref += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
-    trailer = (
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-        f"startxref\n{len(pdf)}\n%%EOF\n"
-    )
-    return base64.b64encode(pdf + xref + trailer.encode()).decode()
+    return base64.b64encode(plain_pdf(objects + extra)).decode()
 
 
 class MediaCase(NamedTuple):
@@ -1233,7 +1249,7 @@ class MediaCase(NamedTuple):
     family: Family
     model: str
     attachment: str
-    tokens: int | None
+    tokens: int | Literal["floor"] | None
     long_history: bool = False
 
 
@@ -1303,16 +1319,42 @@ _MEDIA_CASES = [
         "compact_pdf",
         None,
     ),
+    MediaCase(
+        "Forged PDF page count",
+        "openai_responses",
+        "openai/gpt-6.3-astra",
+        "forged_pdf",
+        None,
+    ),
+    MediaCase(
+        "20 MiB text on one PDF page",
+        "openai_responses",
+        "openai/gpt-6.3-astra",
+        "text_pdf",
+        "floor",
+    ),
+    MediaCase(
+        "3 MiB scan with ten PDF pages",
+        "openai_responses",
+        "openai/gpt-6.3-astra",
+        "scan_pdf",
+        "floor",
+    ),
 ]
 
 
 @pytest.fixture(scope="module")
 def media_attachments() -> dict[str, str]:
+    many_pages = _pdf_base64(3, 26_000)
+    forged = base64.b64decode(many_pages).replace(b"/Count 3", b"/Count 1")
     return {
         "icon": _png_base64(32, 32, level=9),
         "large_png": _png_base64(1024, 1024),
         "one_page": _pdf_base64(1, 4096),
-        "many_pages": _pdf_base64(3, 26_000),
+        "many_pages": many_pages,
+        "forged_pdf": base64.b64encode(forged).decode(),
+        "text_pdf": _pdf_base64(1, content="text"),
+        "scan_pdf": _pdf_base64(10, content="scan"),
         "nested_catalog": _pdf_base64(1, 4096, nested_catalog=True),
         "compact_pdf": _pdf_base64(1),
     }
@@ -1360,9 +1402,9 @@ async def test_relay_media_reservation_against_legacy(
     if model == "example/vision-next":
         assert window is None
     before = chars // 3 + 1
-    after = (
-        before if case.tokens is None else (chars - len(data)) // 3 + 1 + case.tokens
-    )
+    file_bytes = len(base64.b64decode(data))
+    tokens = (file_bytes + 63) // 64 if case.tokens == "floor" else case.tokens
+    after = before if tokens is None else (chars - len(data)) // 3 + 1 + tokens
     if window:
         before, after = min(before, window), min(after, window)
     if case.name == "Fixed low detail":
@@ -1379,9 +1421,74 @@ async def test_relay_media_reservation_against_legacy(
     print(
         case.name,
         case.model,
-        len(base64.b64decode(data)),
+        file_bytes,
         before,
         after,
         before_pusd,
         row["reserved_pusd"],
     )
+
+
+async def test_the_budget_rejects_a_pdf_with_a_forged_count(
+    make_env: Callable[..., Awaitable[Env]], media_attachments: dict[str, str]
+) -> None:
+    env = await make_env(
+        agent_daily_budget_usd=0.04,
+        price_overrides={"openai:gpt-6.3-astra": {"input": 2, "output": 8}},
+    )
+    body = _media_body("openai_responses", "pdf", media_attachments["forged_pdf"])
+    body["model"] = "gpt-6.3-astra"
+    status, _, _ = await env.call("POST", "/llm/openai/v1/responses", body)
+    assert status == 402
+    assert env.upstream.seen == []
+
+
+@pytest.mark.parametrize("family", ["anthropic_messages", "openai_responses"])
+async def test_attachments_in_tool_results_use_the_media_estimate(
+    make_env: Callable[..., Awaitable[Env]],
+    media_attachments: dict[str, str],
+    family: Family,
+) -> None:
+    env = await make_env(
+        anthropic_api_key=KEYS[2],
+        agent_daily_budget_usd=0.03,
+        price_overrides={
+            "anthropic:claude-opus-5-5": {"input": 2, "output": 8},
+            "openai:gpt-4o-mini": {"input": 2, "output": 8},
+        },
+    )
+    env.upstream.reply = lambda _r: _json(
+        200, {"usage": {"input_tokens": 20, "output_tokens": 5}}
+    )
+    data = media_attachments["many_pages"]
+    body = _media_body(family, "pdf", data)
+    if family == "anthropic_messages":
+        parts = body["messages"][0]["content"]
+        body["messages"][0]["content"] = [
+            {"type": "tool_result", "tool_use_id": "t", "content": parts}
+        ]
+    else:
+        [part] = body["input"][0]["content"]
+        part["file_data"] = data  # Responses also accepts raw base64.
+        body["input"] = [
+            {"type": "function_call_output", "call_id": "t", "output": [part]}
+        ]
+    status, raw, _ = await env.call("POST", dict(_MEDIA_FAMILIES)[family], body)
+    assert status == 200, raw
+    assert env.upstream.body() == body
+
+
+async def test_a_recognized_image_with_no_size_uses_its_maximum_in_the_budget(
+    make_env: Callable[..., Awaitable[Env]],
+) -> None:
+    env = await make_env(
+        agent_daily_budget_usd=0.005,
+        price_overrides={"openai:gpt-6.3-astra": {"input": 2, "output": 8}},
+    )
+    header = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+    body = _media_body("openai_responses", "image", header)
+    body["model"] = "gpt-6.3-astra"
+    body["input"][0]["content"][0]["detail"] = "high"
+    status, _, _ = await env.call("POST", "/llm/openai/v1/responses", body)
+    assert status == 402
+    assert env.upstream.seen == []

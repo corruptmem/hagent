@@ -9,9 +9,11 @@ from collections.abc import Iterator
 from math import ceil, floor, sqrt
 from typing import Any, Literal, NamedTuple
 
+from hagent_app.json_pdf import pdf_pages
+
 type Family = Literal["openai_chat", "openai_responses", "anthropic_messages"]
 
-_BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+_BASE64 = re.compile(r"[A-Za-z0-9+/]++={0,2}")
 _HEADER_CHARS = 16
 _SNAPSHOT = re.compile(r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _IMAGE_HEADERS = {
@@ -23,17 +25,9 @@ _IMAGE_HEADERS = {
 _PDF_URL = "data:application/pdf;base64,"
 
 CHARS_PER_TOKEN = 3
-# Decode only bounded slices. These lengths are multiples of four base64 chars.
+# Limit the image header scan to multiples of four base64 characters.
 _SCAN_CHARS = 64 * 1024
 _IMAGE_SIZE_CHARS = 40
-_PDF_OBJECT = re.compile(
-    rb"(?:^|[\r\n])[ \t]*(\d{1,10})\s+(\d{1,5})\s+obj\s*<<([^<>]{0,8192})>>"
-)
-_CATALOG = re.compile(rb"/Type\s*/Catalog\b")
-_PAGE_TREE = re.compile(rb"/Type\s*/Pages\b")
-_PAGE_ROOT = re.compile(rb"/Pages\s+(\d{1,10})\s+(\d{1,5})\s+R\b")
-_PAGE_COUNT = re.compile(rb"/Count\s+([1-9]\d{0,5})(?=\s*(?:/|$))")
-
 # Claude PDF support and OpenAI File inputs, accessed 2026-12-29:
 # https://platform.claude.com/docs/en/build-with-claude/pdf-support
 # https://developers.openai.com/api/docs/guides/file-inputs
@@ -41,6 +35,7 @@ _PAGE_COUNT = re.compile(rb"/Count\s+([1-9]\d{0,5})(?=\s*(?:/|$))")
 # visual tokens per page. OpenAI documents both components but gives no
 # per-page count, so use the same estimate for OpenAI-shaped requests.
 _PDF_PAGE_TOKENS = 3000 + 1568
+_PDF_BYTES_PER_TOKEN = 64
 
 # OpenAI Images and vision, accessed 2026-12-29:
 # https://developers.openai.com/api/docs/guides/images-vision
@@ -59,6 +54,9 @@ _TILE_COSTS = {
     "o1-pro": (75, 150),
     "o3": (75, 150),
 }
+# These older models use a 1,536-patch budget and different multipliers.
+_OLDER_PATCH_MULTIPLIERS = {"gpt-4.1-nano": 246, "o4-mini": 172, "gpt-5-nano": 150}
+_JPEG_STANDALONE = {0x01, *range(0xD0, 0xD8)}
 _DETAILS = ("low", "high", "original", "auto")
 _CLAUDE_STANDARD = re.compile(
     r"claude-(?:[23](?:[.-]|$)|(?:opus|sonnet|haiku)-4"
@@ -142,7 +140,8 @@ def _patch_rule(model: str) -> tuple[tuple[tuple[int, int], ...], int]:
         return ((2048, 6144),) * 4, 120
     if model == "gpt-4.1-mini":
         return ((2048, 6144),) * 4, 162
-    return _LATEST_PATCHES, 120
+    multiplier = _OLDER_PATCH_MULTIPLIERS.get(model)
+    return (((2048, 1536),) * 4, multiplier) if multiplier else (_LATEST_PATCHES, 120)
 
 
 def _image_tokens(family: Family, model: str, detail: Any, size: Size | None) -> int:
@@ -209,6 +208,9 @@ def _jpeg_size(data: bytes) -> Size | None:
         if pos + 3 > len(data):
             break
         marker = data[pos]
+        if marker in _JPEG_STANDALONE:
+            pos += 1
+            continue
         length = int.from_bytes(data[pos + 1 : pos + 3], "big")
         # C0-CF are frame markers apart from the Huffman table, JPEG
         # extension and arithmetic conditioning markers.
@@ -264,36 +266,18 @@ def _image_size(value: str, pos: int, mime: str) -> Size | None:
     return size if size and min(size) > 0 else None
 
 
-def _pdf_pages(value: str, pos: int) -> int | None:
-    if len(value) - pos <= 2 * _SCAN_CHARS:
-        samples = [base64.b64decode(value[pos:])]
-    else:
-        samples = [
-            base64.b64decode(value[pos : pos + _SCAN_CHARS]),
-            base64.b64decode(value[-_SCAN_CHARS:]),
-        ]
-    # Read a plain Catalog and its root Pages dictionary. Compressed objects,
-    # incremental revisions and roots outside the scan fall back to byte size.
-    if any(b"/Prev" in sample for sample in samples):
-        return None
-    objects = [
-        match.groups() for sample in samples for match in _PDF_OBJECT.finditer(sample)
-    ]
-    catalogs = [body for _, _, body in objects if _CATALOG.search(body)]
-    if len(catalogs) != 1 or not (root := _PAGE_ROOT.search(catalogs[0])):
-        return None
-    roots = [body for number, gen, body in objects if (number, gen) == root.groups()]
-    if len(roots) != 1 or not _PAGE_TREE.search(roots[0]):
-        return None
-    counts = _PAGE_COUNT.findall(roots[0])
-    return int(counts[0]) if len(counts) == 1 else None
-
-
 def _pdf(value: Any, pos: int) -> Media:
     chars = _payload_chars(value, pos, (b"%PDF-",))
-    if chars and (pages := _pdf_pages(value, pos)):
-        tokens = pages * _PDF_PAGE_TOKENS
-        if tokens < chars // CHARS_PER_TOKEN:
+    if not chars:
+        return Media()
+    legacy = chars // CHARS_PER_TOKEN
+    decoded = chars // 4 * 3 - (value.endswith("=") + value.endswith("=="))
+    floor_tokens = (decoded + _PDF_BYTES_PER_TOKEN - 1) // _PDF_BYTES_PER_TOKEN
+    if max(_PDF_PAGE_TOKENS, floor_tokens) >= legacy:
+        return Media()
+    if pages := pdf_pages(value, pos):
+        tokens = max(pages * _PDF_PAGE_TOKENS, floor_tokens)
+        if tokens < legacy:
             return Media(chars, tokens)
     return Media()
 
