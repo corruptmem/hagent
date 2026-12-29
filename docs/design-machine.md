@@ -847,9 +847,29 @@ and other tools read it to check a key.
   fallback list) and `route` can serve a model that `allowed_models` does
   not allow. The channel refuses a body with one of them
   (`model_not_allowed`).
-- The reservation: the whole request body as input (3 characters for
-  each token, at most the context window), and the output limit of the
-  request (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
+- The reservation estimates input and output tokens. It counts 1 token
+  for each 3 ASCII JSON characters in the text, also in a call with media.
+  The relay uses the same image rules for direct OpenAI, Anthropic
+  and OpenRouter calls. It reads the dimensions of inline PNG, JPEG, GIF
+  and WebP images. It uses the maximum image estimate for the rule when
+  the image header does not give a size.
+  - OpenAI patch models count 32 by 32 pixel blocks of the resized image.
+    The default, also for new models, uses a multiplier of 1.2 and limits
+    of 256 patches for low detail, 2,500 for high detail and 30,000 for
+    original or automatic detail. OpenAI tile models count a fixed base
+    plus a charge per 512 by 512 pixel tile at high or automatic detail.
+  - Claude counts 28 by 28 pixel blocks, up to 1,568 tokens for standard
+    resolution and 4,784 for high resolution. The default is high resolution.
+  - An inline PDF keeps the request text rate of 1 token per 3 base64
+    characters. The relay has no quick, reliable way to estimate how
+    much text the provider extracts. A small compressed PDF can expand
+    to much more text. For media by URL or file ID, the estimate counts
+    the reference in the request. Reported usage corrects the estimate
+    after the call.
+  - A known context window caps the total input estimate. The estimate
+    works without a known context window.
+- The output reservation uses the request limit
+  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
   The price table has no output limit for each model. So a request
   without a limit reserves the setting `chat_max_output_tokens`, and the
   meter records the real cost after the call.
@@ -5018,9 +5038,9 @@ option for each one:
     or a colon can grow, by at most 16 bytes for each value. So the app counts
     the size of the body plus 16 bytes for each value before the dump. A lone
     surrogate is not valid in UTF-8. It becomes its JSON escape.
-  - The budget reservation still uses the size in ASCII JSON, where DEL has 6
-    bytes and an emoji has 12. So the reservation is the same as before
-    TASK-210.35.
+  - The text part of the budget reservation uses the size in ASCII JSON,
+    where DEL has 6 bytes and an emoji has 12. The worker reports recognized
+    inline media separately (section 5.1).
   - `/otel/` has its own limit: the app reads one body of an agent at a time.
 
   A refusal has the error shape of its path. The HA WebSocket sends a result
