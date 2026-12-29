@@ -455,20 +455,24 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     """Criterion 8."""
     agent = world.agents[0]
     slot = world.slot(agent)
-    find = "pgrep -o -f 'python -m agentd'"
+    # The brackets: the command must not find itself.
+    find = "pgrep -o -f '[p]ython -m agentd'"
     # The start of the first process: the container itself must not start again.
     born = "cut -d' ' -f22 /proc/1/stat"
     container = world.inside(slot, born)
     before = world.inside(slot, find)
     file = world.playground.agent_dir / "agentd/src/agentd/__init__.py"
-    file.write_text(file.read_text() + "\nCHANGED = True\n")
-    until(
-        lambda: (
-            world.inside(slot, f"{find} || true").strip() not in {"", before.strip()}
-        ),
-        "new process of the agent",
-        20,
+    # A shell of a person in the container (``docker exec``) lives on.
+    wait = (
+        f"for i in $(seq 100); do now=$({find});"
+        f' [ -n "$now" ] && [ "$now" != {before.strip()} ] && echo new && exit;'
+        " sleep 0.2; done; exit 1"
     )
+    with ThreadPoolExecutor(1) as pool:
+        seen = pool.submit(world.inside, slot, wait)
+        time.sleep(1)
+        file.write_text(file.read_text() + "\nCHANGED = True\n")
+        assert seen.result() == "new\n"
     assert "CHANGED" in world.inside(slot, "cat /srv/agent/src/agentd/__init__.py")
     assert "back" in world.run(agent, "echo back")
     assert world.inside(slot, born) == container

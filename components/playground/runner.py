@@ -152,21 +152,25 @@ def in_container() -> bool:
 def processes(spare: set[int]) -> list[int]:
     """The processes of the machine without the init of the container, this
     program and the sessions ``spare``. A process that ended and waits for its
-    parent (a zombie) does not count.
+    parent (a zombie) does not count. A session that came from outside with
+    ``docker exec`` is no part of the agent, so it does not count either.
 
     The caller kills them, so outside a container this is an error."""
     if not in_container():
         msg = "this program runs only in a machine container of the playground"
         raise RuntimeError(msg)
-    found = []
+    found: list[tuple[int, int]] = []
+    outside = set()
     for path in Path("/proc").glob("[0-9]*"):
         with contextlib.suppress(OSError):
             fields = path.joinpath("stat").read_text().rpartition(")")[2].split()
-            pid, session = int(path.name), int(fields[3])
+            pid, parent, session = int(path.name), int(fields[1]), int(fields[3])
+            if parent == 0 and pid != 1:
+                outside.add(session)
             kept = pid in {1, os.getpid()} or session in spare
             if not kept and fields[0] != "Z":
-                found.append(pid)
-    return found
+                found.append((pid, session))
+    return [pid for pid, session in found if session not in outside]
 
 
 class Machine:
