@@ -39,6 +39,16 @@ address of the UI. You do not need to set up anything in HA.
 
 Press Ctrl-C to stop. This deletes the containers and their data.
 
+The playground listens only on the computer that runs it. To open it from another
+computer, make a tunnel with SSH, and keep the same port numbers:
+
+```sh
+ssh -L 8400:127.0.0.1:8400 -L 8401:127.0.0.1:8401 <the computer>
+```
+
+Then open `http://127.0.0.1:8400` in the browser. For the own pages of the agents, add
+`-L` for the ports 8410 to 8417.
+
 ## Models
 
 The scripted model knows these texts, in a chat, in a room and in the text of a
@@ -100,7 +110,8 @@ part of `mise run check`.
 
 ## What differs from a real machine
 
-- **Four agents at most.** A fifth agent gets an error that says so.
+- **Four agents at most.** A fifth agent gets no machine: its status page shows "No
+  machine yet" and "The machine did not start". Delete an agent first.
 - **No systemd.** `systemctl`, timers and `systemd-run` fail. The instructions of the
   agent name them. Use a background process or `tmux`.
 - **No internet.** An agent cannot install packages, also not from a host that you

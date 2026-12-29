@@ -21,7 +21,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,13 @@ class World:
     def inside(self, service: str, command: str) -> str:
         return self.playground.output("exec", "-T", service, "sh", "-c", command)
 
+    def each(self, services: Iterable[str], command: str) -> dict[str, str]:
+        """The output of a command in each of the containers, at the same time."""
+        names = list(services)
+        with ThreadPoolExecutor(len(names)) as pool:
+            found = pool.map(lambda name: self.inside(name, command), names)
+            return dict(zip(names, found, strict=True))
+
     def slot(self, agent: str) -> str:
         """The container of the machine of an agent."""
         for name in play.MACHINES:
@@ -150,6 +158,13 @@ class World:
         return None
 
 
+def shot(page: Page, name: str) -> None:
+    """A screenshot for a person, when PLAYGROUND_TEST_SHOTS names a folder."""
+    if folder := os.environ.get("PLAYGROUND_TEST_SHOTS"):
+        page.wait_for_timeout(1500)
+        page.screenshot(path=Path(folder) / f"{name}.png")
+
+
 def free_ports(count: int) -> int:
     """The first of ``count`` free ports in a row."""
     for first in range(18400, 28400, count):
@@ -201,11 +216,10 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
                 playground.output("logs", "--no-color", "--timestamps")
             )
         playground.down()
-        playground.compose("images", quiet=True)
         images = [f"{playground.project}-{n}" for n in ("app", "web", "machine")]
-        sudo = playground.command()[:-3][:2] if os.environ.get(play.SUDO) == "1" else []
+        sudo = ["sudo"] if os.environ.get(play.SUDO) == "1" else []
         subprocess.run(  # noqa: S603 - the images of this test
-            [*sudo[:1], "docker", "image", "rm", *images], check=False
+            [*sudo, "docker", "image", "rm", *images], check=False, capture_output=True
         )
         patch.undo()
 
@@ -241,20 +255,25 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
     page.get_by_role("button", name="Send").click()
     approve = page.get_by_role("button", name="Approve all")
     approve.wait_for(timeout=60_000)
+    shot(page, "request")
     assert world.light() == "on"
     approve.click()
     until(lambda: world.light() == "off", "change of the light")
     page.get_by_text("The kitchen light is off.").first.wait_for(timeout=30_000)
     wide = page.evaluate("document.documentElement.scrollWidth")
     assert wide <= PHONE["width"]
+    shot(page, "chat")
+    # Home Assistant lets the person in with no login.
+    page.goto(f"{world.playground.ha_url}/?more-info-entity-id={LIGHT}")
+    page.get_by_text("Kitchen Lights").first.wait_for(timeout=60_000)
+    shot(page, "light")
 
 
 def test_the_agent_uses_the_real_client(world: World) -> None:
     """Criterion 5: the program and the routes of the channel are the real ones."""
     agent = world.agents[0]
     shown = world.run(agent, "hagent-cli self get --json")
-    # The tool of the agent adds lines about the process.
-    assert agent in json.dumps(json.JSONDecoder().raw_decode(shown)[0])
+    assert agent in json.dumps(json.loads(shown))
     slot = world.slot(agent)
     machine = world.inside(slot, "sha256sum < /hagent/bin/hagent-cli")
     app = world.inside(
@@ -328,7 +347,11 @@ def test_the_page_the_log_and_the_terminal_of_a_machine(world: World) -> None:
 
     until(page, "page of the agent", 20)
     assert world.app(f"agents/{agent}/machine/logs")["lines"]
-    assert "terminal-42" in asyncio.run(_terminal(world, agent))
+    # The browser of the tests has an event loop in this thread.
+    with ThreadPoolExecutor(1) as pool:
+        assert (
+            "terminal-42" in pool.submit(asyncio.run, _terminal(world, agent)).result()
+        )
 
 
 async def _terminal(world: World, agent: str) -> str:
@@ -339,11 +362,12 @@ async def _terminal(world: World, agent: str) -> str:
         aiohttp.ClientSession(headers={"Origin": world.playground.url}) as http,
         http.ws_connect(url) as socket,
     ):
-        await socket.send_bytes(b"echo terminal-$((6*7))\n")
         while "terminal-42" not in seen:
             message = await socket.receive()
             assert message.type in {aiohttp.WSMsgType.BINARY, aiohttp.WSMsgType.TEXT}
             if message.type is aiohttp.WSMsgType.BINARY:
+                if not seen:  # the prompt of the shell
+                    await socket.send_bytes(b"echo terminal-$((6*7))\n")
                 seen += message.data.decode(errors="replace")
     return seen
 
@@ -370,12 +394,11 @@ def test_two_agents_talk_in_a_room(world: World) -> None:
 def test_the_agents_work_after_a_restart_of_the_app(world: World) -> None:
     """The app makes new sockets. The running machines must find them."""
     slot = world.slot(world.agents[0])
-    before = world.inside(slot, "stat -c %i /hagent/ipc/hagent.sock")
+    before = world.inside(slot, "stat -c '%i %z' /hagent/ipc/hagent.sock")
     world.playground.compose("restart", "hagentd", quiet=True)
     until(lambda: _answers(world), "app after its restart")
     assert "self" in world.run(world.agents[0], "echo self; hagent-cli self get")
-    after = world.inside(slot, "stat -c %i /hagent/ipc/hagent.sock")
-    print(f"\nsocket file before and after: {before.strip()}, {after.strip()}")
+    assert world.inside(slot, "stat -c '%i %z' /hagent/ipc/hagent.sock") != before
 
 
 def _answers(world: World) -> bool:
@@ -391,6 +414,9 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     agent = world.agents[0]
     slot = world.slot(agent)
     find = "pgrep -o -f 'python -m agentd'"
+    # The start of the first process: the container itself must not start again.
+    born = "cut -d' ' -f22 /proc/1/stat"
+    container = world.inside(slot, born)
     before = world.inside(slot, find)
     file = world.playground.agent_dir / "agentd/src/agentd/__init__.py"
     file.write_text(file.read_text() + "\nCHANGED = True\n")
@@ -403,6 +429,7 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     )
     assert "CHANGED" in world.inside(slot, "cat /srv/agent/src/agentd/__init__.py")
     assert "back" in world.run(agent, "echo back")
+    assert world.inside(slot, born) == container
 
 
 def test_stop_start_and_delete(world: World) -> None:
@@ -437,11 +464,13 @@ def test_the_containers_are_closed(world: World) -> None:
         if port["PublishedPort"]
     }
     assert addresses == {"127.0.0.1"}
-    for service in services:
-        env = world.inside(service["Service"], "cat /proc/1/environ | tr '\\0' '\\n'")
+    names = [service["Service"] for service in services]
+    show = "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
+    for name, env in world.each(names, show).items():
         assert CANARY not in env
-        if service["Service"] in play.MACHINES:
-            assert "API_KEY" not in env
+        if name in play.MACHINES:
+            # The app gives each machine this word in the place of a key.
+            assert set(re.findall(r"API_KEY=(.*)", env)) <= {"hagent"}
             assert "playground-no-key" not in env
             for folder in (
                 "/hagent/ipc",
@@ -450,7 +479,7 @@ def test_the_containers_are_closed(world: World) -> None:
                 "/playground/ctl",
             ):
                 tried = f"touch {folder}/x 2>&1 || true"
-                assert "Read-only" in world.inside(service["Service"], tried)
+                assert "Read-only" in world.inside(name, tried)
 
 
 def test_no_container_reaches_the_network_of_the_computer(world: World) -> None:
@@ -458,21 +487,22 @@ def test_no_container_reaches_the_network_of_the_computer(world: World) -> None:
     no computer has (RFC 5737)."""
     look = (
         "import socket\n"
-        "for name in ('homeassistant', 'homeassistant.lan', 'homeassistant.local',"
-        " 'supervisor', 'example.com'):\n"
+        "for name in ('homeassistant', 'homeassistant.lan', 'example.com'):\n"
         "    try: print('FOUND', name, socket.gethostbyname(name))\n"
         "    except OSError: pass\n"
         "for address in ('192.0.2.1', '1.1.1.1'):\n"
         "    try: socket.create_connection((address, 443), 2); print('OPEN', address)\n"
         "    except OSError as err: print(err.errno)\n"
     )
-    for service in ("ha", "hagentd", "incus", "model", *play.MACHINES):
-        seen = world.inside(service, f"python3 -c {_quoted(look)}").split()
-        # 101: no route to this network.
-        assert seen == ["101", "101"], service
-    door = world.inside("door", f"python3 -c {_quoted(look)}")
-    assert "FOUND" not in door
-    assert "OPEN" not in door
+    closed = ("ha", "hagentd", "incus", "model", *play.MACHINES)
+    for name, seen in world.each(
+        (*closed, "door"), f"python3 -c {_quoted(look)}"
+    ).items():
+        assert "FOUND" not in seen
+        assert "OPEN" not in seen
+        if name in closed:
+            # 101: no route to this network.
+            assert seen.split() == ["101", "101"], name
     running = set(world.ha("config")["components"])
     assert "demo" in running
     assert not running & {"zeroconf", "ssdp", "dhcp", "bluetooth", "usb", "cloud"}

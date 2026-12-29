@@ -54,6 +54,7 @@ APPROVED = "[The operator decided on your request and can wait for the result."
 CHECK = "Must the agent read the new messages now?"
 _FRAME = re.compile(r"<data source=\"[^\"]*\">\n(.*?)\n</data>", re.DOTALL)
 _RUN = re.compile(r"\brun: *(\S.*)")
+_PROCESS = re.compile(r"^PID: \d+ ", re.MULTILINE)
 _LIGHT = re.compile(r"\bturn (on|off) the kitchen lights?\b", re.IGNORECASE)
 
 type Json = dict[str, Any]
@@ -73,10 +74,15 @@ def light_command(state: str) -> str:
     return (
         f"# Turn {state} the kitchen light\n"
         f"hagent-cli ha call-service light.turn_{state} --entity {LIGHT}"
-        f" && echo 'The kitchen light is {state}.'"
-        " || { [ $? = 6 ] && hagent-cli request create"
-        " --reason 'To switch the kitchen light'"
-        f" --control {LIGHT} --service light.turn_on --service light.turn_off; }}"
+        " > /tmp/light 2>&1\n"
+        "case $? in\n"
+        f"0) echo 'The kitchen light is {state}.' ;;\n"
+        "6) hagent-cli request create --reason 'To switch the kitchen light'"
+        f" --control {LIGHT} --service light.turn_on --service light.turn_off"
+        " > /tmp/light 2>&1 && echo 'I have no access to the kitchen light, so I"
+        " asked you for it.' || cat /tmp/light ;;\n"
+        "*) cat /tmp/light ;;\n"
+        "esac"
     )
 
 
@@ -149,7 +155,14 @@ def decide(body: Json) -> Answer:
         output = items[-1].get("output")
         if not isinstance(output, str):
             output = "\n".join(str(part.get("text", "")) for part in output or ())
-        return Answer(f"The command gave:\n\n```\n{output.strip()}\n```")
+        # The shell tool of the agent adds lines about the process.
+        output = _PROCESS.split(output)[0].strip()
+        call = next(
+            (i for i in reversed(items) if i.get("type") == "function_call"), {}
+        )
+        if "# Turn o" in str(call.get("arguments")):
+            return Answer(output)
+        return Answer(f"The command gave:\n\n```\n{output}\n```")
     command = command_of(newest)
     if command is None and APPROVED in newest:
         # Do again what needed the access, as a real model does.
