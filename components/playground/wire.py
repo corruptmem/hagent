@@ -39,7 +39,7 @@ class Host(Protocol):
 
     async def stop(self) -> None: ...
 
-    async def reset(self) -> None: ...
+    def leave(self) -> None: ...
 
 
 class Journal:
@@ -142,7 +142,7 @@ class Commands:
         kinds: dict[str, Callable[[Json], Awaitable[Json]]] = {
             "start": self._start,
             "stop": self._stop,
-            "reset": self._reset,
+            "leave": self._leave,
             "connect": self._connect,
             "exec": self._exec,
             "signal": self._signal,
@@ -164,8 +164,8 @@ class Commands:
         await self._machine.stop()
         return {}
 
-    async def _reset(self, _order: Json) -> Json:
-        await self._machine.reset()
+    async def _leave(self, _order: Json) -> Json:
+        self._machine.leave()
         return {}
 
     @staticmethod

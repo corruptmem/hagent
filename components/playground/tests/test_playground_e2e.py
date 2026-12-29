@@ -24,8 +24,9 @@ import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 import pytest
@@ -39,6 +40,9 @@ LIGHT = "light.kitchen_lights"
 # Not a real key. It stands in the environment of the start, as a key of a person
 # does, and it must not reach any container of the scripted mode.
 CANARY = "sk-canary-of-the-playground-test"
+# It stands in files next to the source of the agent, where a person can keep a key.
+SOURCE_CANARY = "canary-in-the-folder-of-the-source"
+LEFT = "left-by-the-first-agent"
 PHONE = {"width": 390, "height": 844}
 WAIT_SECONDS = 60
 
@@ -71,7 +75,8 @@ def request(
 @dataclass
 class World:
     playground: play.Playground
-    ha_token: str
+    # A failed test shows its values.
+    ha_token: str = field(repr=False)
     agents: list[str] = field(default_factory=list)
 
     def app(self, path: str, method: str = "GET", body: object = None) -> Any:
@@ -182,13 +187,49 @@ def free_ports(count: int) -> int:
     pytest.fail("no free ports")
 
 
+def finish(playground: play.Playground) -> None:
+    """Save the logs when PLAYGROUND_TEST_LOGS names a file, and always delete the
+    playground."""
+    try:
+        if file := os.environ.get("PLAYGROUND_TEST_LOGS"):
+            logs = playground.output("logs", "--no-color", "--timestamps")
+            Path(file).write_text(logs)
+    except (OSError, subprocess.CalledProcessError) as err:
+        print(f"no logs: {err}")
+    finally:
+        playground.down()
+
+
+def test_a_failure_of_the_logs_does_not_stop_the_clean_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = []
+
+    class Fake:
+        def output(self, *_args: str) -> str:
+            return "logs"
+
+        def down(self) -> None:
+            done.append("down")
+
+    monkeypatch.setenv("PLAYGROUND_TEST_LOGS", str(tmp_path / "missing/logs"))
+    finish(cast("play.Playground", Fake()))
+    assert done == ["down"]
+
+
+def test_a_failed_test_does_not_show_the_token_of_home_assistant() -> None:
+    assert "token-42" not in repr(World(cast("play.Playground", None), "token-42"))
+
+
 @pytest.fixture(scope="module")
 def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     # A copy of the agent, because one test changes its source.
     source = play.configured().agent_dir
     copy = tmp_path_factory.mktemp("copy") / "agent"
-    skip = shutil.ignore_patterns(".git", ".venv", "__pycache__", ".*_cache")
+    skip = shutil.ignore_patterns(".git", ".venv", "__pycache__", ".*_cache", ".env*")
     shutil.copytree(source, copy, ignore=skip)
+    for name in (".env", "src/.env", "src/agentd/.env", "src/agentd/keys.json"):
+        (copy / "agentd" / name).write_text(SOURCE_CANARY)
     first = free_ports(2 + play.PAGE_PORTS)
     playground = play.Playground(
         project=f"hagent-playground-test-{os.getpid()}",
@@ -211,11 +252,7 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         )
         yield World(playground, token.strip())
     finally:
-        if os.environ.get("PLAYGROUND_TEST_LOGS"):
-            Path(os.environ["PLAYGROUND_TEST_LOGS"]).write_text(
-                playground.output("logs", "--no-color", "--timestamps")
-            )
-        playground.down()
+        finish(playground)
         images = [f"{playground.project}-{n}" for n in ("app", "web", "machine")]
         sudo = ["sudo"] if os.environ.get(play.SUDO) == "1" else []
         subprocess.run(  # noqa: S603 - the images of this test
@@ -445,16 +482,80 @@ def test_stop_start_and_delete(world: World) -> None:
     world.app(route, "POST", {"action": "start"})
     until(lambda: world.app(route)["state"] == "running", "running machine")
     assert "again" in world.run(agent, "echo again")
-    slot = world.slot(other)
-    world.inside(slot, "echo secret > /srv/left-behind")
-    world.app(f"agents/{other}", "DELETE")
-    until(
-        lambda: (
-            not world.inside(slot, "ls /srv /hagent/ipc").count("left-behind")
-            and "hagent.sock" not in world.inside(slot, "ls /hagent/ipc")
-        ),
-        "empty container after the delete",
+    _delete(world, other)
+
+
+def _delete(world: World, agent: str) -> None:
+    """Delete the agent and wait until its container is a new one."""
+    slot = world.slot(agent)
+    # The start of the first process, and what is in the folders of the slot.
+    look = "cut -d' ' -f22 /proc/1/stat; ls /hagent/ipc /hagent/run | grep -v :; true"
+    before = world.inside(slot, look).split()[0]
+    world.app(f"agents/{agent}", "DELETE")
+    world.agents.remove(agent)
+
+    def free() -> bool:
+        try:
+            now = world.inside(slot, look).split()
+        except subprocess.CalledProcessError:  # the container starts again
+            return False
+        return len(now) == 1 and now[0] != before
+
+    until(free, "new container after the delete")
+
+
+def test_a_new_agent_finds_nothing_of_a_deleted_one(world: World) -> None:
+    """The new agent gets the same container."""
+    folders = "/srv /root /home /opt /var/lib /var/tmp /tmp /run /dev/shm"
+    first = world.new_agent("First")
+    world.run(
+        first,
+        f"for f in {folders}; do echo {LEFT} > $f/{LEFT} || echo failed $f; done;"
+        f" setsid nohup sh -c 'while :; do sleep 9; done' {LEFT} > /dev/null 2>&1 &"
+        " echo ok",
     )
+    slot = world.slot(first)
+    find = (
+        f"ls {folders} /hagent/ipc /hagent/run; cat /proc/[0-9]*/cmdline | tr '\\0' ' '"
+    )
+    seen = world.inside(slot, find)
+    # One for each folder, and the arguments of the process.
+    assert seen.count(LEFT) == len(folders.split()) + 1, seen
+    old = {line["cursor"] for line in _log(world, first)}
+    assert old
+    _delete(world, first)
+    deleted = time.time()
+    second = world.new_agent("Second")
+    assert LEFT not in world.run(second, find)
+    assert world.slot(second) == slot
+    lines = _log(world, second)
+    assert lines
+    assert not old & {line["cursor"] for line in lines}
+    assert all(_seconds(line["time"]) >= deleted - 5 for line in lines), lines[:2]
+    # The agent has its program and its repository, and it can write.
+    shown = world.run(second, "cd /srv/agent && git log --oneline | wc -l; id -un")
+    assert shown.split() == ["1", "root"]
+    refused = world.run(second, "touch /etc/x /usr/x 2>&1; true")
+    assert refused.count("Read-only") == 2
+
+
+def _log(world: World, agent: str) -> list[dict[str, Any]]:
+    path = f"agents/{agent}/machine/logs"
+    return list(until(lambda: world.app(path)["lines"], "log of the machine"))
+
+
+def _seconds(text: str) -> float:
+    return datetime.fromisoformat(text).timestamp()
+
+
+def test_no_machine_sees_the_other_files_of_a_person(world: World) -> None:
+    look = (
+        f"grep -rl {SOURCE_CANARY} /playground /srv /hagent /root 2>/dev/null;"
+        " ls /playground/agentd/src/agentd"
+    )
+    for name, seen in world.each(play.MACHINES, look).items():
+        assert "__main__.py" in seen, name
+        assert {Path(line).suffix for line in seen.split()} == {".py", ".md"}, seen
 
 
 def test_the_containers_are_closed(world: World) -> None:
@@ -488,29 +589,78 @@ def test_the_containers_are_closed(world: World) -> None:
 
 
 def test_no_container_reaches_the_network_of_the_computer(world: World) -> None:
-    """A home can have a real Home Assistant. 192.0.2.1 is an address for tests that
-    no computer has (RFC 5737)."""
+    """A home can have a real Home Assistant. 192.0.2.1 and 198.51.100.1 are addresses
+    for tests that no computer has (RFC 5737)."""
     look = (
         "import socket\n"
-        "for name in ('homeassistant', 'homeassistant.lan', 'example.com'):\n"
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "def find(name):\n"
         "    try: print('FOUND', name, socket.gethostbyname(name))\n"
         "    except OSError: pass\n"
-        "for address in ('192.0.2.1', '1.1.1.1'):\n"
+        "names = ('homeassistant', 'homeassistant.lan', 'example.com')\n"
+        "with ThreadPoolExecutor(3) as pool: list(pool.map(find, names))\n"
+        "for address in ('192.0.2.1', '198.51.100.1', 'GATEWAY'):\n"
         "    try: socket.create_connection((address, 443), 2); print('OPEN', address)\n"
         "    except OSError as err: print(err.errno)\n"
     )
     closed = ("ha", "hagentd", "incus", "model", *play.MACHINES)
-    for name, seen in world.each(
-        (*closed, "door"), f"python3 -c {_quoted(look)}"
-    ).items():
-        assert "FOUND" not in seen
-        assert "OPEN" not in seen
-        if name in closed:
-            # 101: no route to this network.
-            assert seen.split() == ["101", "101"], name
+    # The door is the exception: its network has this computer as its gateway. The
+    # others have no way to this address.
+    route = "import socket, struct\nfor l in open('/proc/net/route'):\n f = l.split()"
+    route += "\n if f[1] == '00000000':"
+    route += " print(socket.inet_ntoa(struct.pack('<I', int(f[2], 16))))"
+    gateway = world.inside("door", f"python3 -c {_quoted(route)}").strip()
+    assert gateway
+    look = look.replace("GATEWAY", gateway)
+    for name, seen in world.each(closed, f"python3 -c {_quoted(look)}").items():
+        # 101: no route to this network.
+        assert seen.split() == ["101", "101", "101"], (name, seen)
     running = set(world.ha("config")["components"])
     assert "demo" in running
     assert not running & {"zeroconf", "ssdp", "dhcp", "bluetooth", "usb", "cloud"}
+
+
+def test_the_door_has_connections_only_to_the_app_and_home_assistant(
+    world: World,
+) -> None:
+    """The network of the door does not stop others, so look at the real ones."""
+    look = (
+        "import socket, struct\n"
+        "for line in open('/proc/net/tcp').readlines()[1:]:\n"
+        "    _, here, there, state = line.split()[:4]\n"
+        "    address, port = there.split(':')\n"
+        "    ip = socket.inet_ntoa(struct.pack('<I', int(address, 16)))\n"
+        "    print(state, int(here.split(':')[1], 16), ip, int(port, 16))\n"
+        "for name in ('app', 'ha'):\n"
+        "    print(name, socket.gethostbyname(name + '.playground.invalid'))\n"
+    )
+    local = ("127.0.0.1", world.playground.port)
+    # These connections stay open, so the door has one to the app and one to HA.
+    with (
+        socket.create_connection(local),
+        socket.create_connection(("127.0.0.1", world.playground.ha_port)),
+    ):
+        time.sleep(0.5)
+        rows = [
+            line.split()
+            for line in world.inside("door", f"python3 -c {_quoted(look)}").splitlines()
+        ]
+    ip = {row[0]: row[1] for row in rows if len(row) == 2}
+    first = world.playground.page_port
+    pages = range(first, first + play.PAGE_PORTS)
+    taken = {8099, 8123, *pages}
+    # Docker answers the names on 127.0.0.11.
+    started = {
+        (row[2], int(row[3]))
+        for row in rows
+        if len(row) == 4
+        and row[0] != "0A"
+        and int(row[1]) not in taken
+        and not row[2].startswith("127.")
+    }
+    allowed = {(ip["app"], 8099), (ip["ha"], 8123)}
+    assert allowed <= started
+    assert started <= allowed | {(ip["app"], port) for port in pages}
 
 
 def test_the_set_up_stops_with_no_home_assistant(world: World) -> None:

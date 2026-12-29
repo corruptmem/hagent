@@ -59,6 +59,7 @@ IMAGE_FILE = "machine.tar.xz"
 # The app waits 30 s for a stop, and a new disk needs a moment.
 ORDER_SECONDS = 60.0
 CONNECT_SECONDS = 10.0
+MIRROR_SECONDS = 0.5
 RUNNING, STOPPED = 103, 102
 NOT_THERE = 501
 # The names of the versions that the app saves by itself (machine/versions.py).
@@ -100,6 +101,7 @@ class Slot:
         self._numbers = itertools.count(1)
         self._answers: dict[int, asyncio.Future[Json]] = {}
         self._streams: dict[str, asyncio.Future[Stream]] = {}
+        self._came = asyncio.Event()
         # The state that the machine of this slot must have, set by ``Server``.
         self.connected: Callable[[], Awaitable[None]] | None = None
 
@@ -133,6 +135,7 @@ class Slot:
         self, hello: Json, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         self._writer = writer
+        self._came.set()
         self._contract(str(hello.get("image", "")))
         LOG.info("slot %s: the container is there", self.name)
         again = None
@@ -177,6 +180,19 @@ class Slot:
         """Send an order and wait for its end."""
         _, answer = self.send(op, **values)
         return checked(await asyncio.wait_for(answer, ORDER_SECONDS))
+
+    async def renew(self) -> None:
+        """End the container and wait for the new one, which Docker starts. The
+        writable folders, the processes and the log end with the old one."""
+        self._came = asyncio.Event()
+        # The container can end before its answer is here.
+        with contextlib.suppress(IncusError):
+            await self.order("leave")
+        try:
+            await asyncio.wait_for(self._came.wait(), ORDER_SECONDS)
+        except TimeoutError:
+            msg = f"the container of slot {self.name} did not start again"
+            raise IncusError(500, msg) from None
 
     async def stream(
         self, op: str, **values: Any
@@ -271,6 +287,58 @@ class Exec:
                 await self.slot.order(
                     "signal", exec=self.number, signal=int(order["signal"])
                 )
+
+
+class Mirror:
+    """The source of the agent for the machines: a copy of the program files only.
+
+    The folder of a person can hold more, for example a file with a key. No machine
+    mounts it. This program has it read-only and copies the files with these
+    endings, as the image does (``image/Dockerfile.dockerignore``)."""
+
+    ENDINGS = (".py", ".md")
+
+    def __init__(self, source: Path, target: Path) -> None:
+        self._source = source
+        self._target = target
+        self._seen: dict[Path, tuple[int, int]] = {}
+
+    def _scan(self) -> dict[Path, tuple[int, int]]:
+        found = {}
+        for path in self._source.rglob("*"):
+            name = path.relative_to(self._source)
+            hidden = any(p.startswith(".") or p == "__pycache__" for p in name.parts)
+            if hidden or path.suffix not in self.ENDINGS or path.is_symlink():
+                continue
+            # An editor can remove a file now.
+            with contextlib.suppress(FileNotFoundError):
+                facts = path.stat()
+                if path.is_file():
+                    found[name] = (facts.st_mtime_ns, facts.st_size)
+        return found
+
+    def copy(self) -> None:
+        """Copy each change. A machine never sees a part of a file."""
+        now = self._scan()
+        for name, facts in now.items():
+            if self._seen.get(name) == facts:
+                continue
+            place, part = self._target / "src" / name, self._target / "part"
+            place.parent.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(FileNotFoundError):
+                shutil.copy2(self._source / name, part)
+                part.replace(place)
+        for name in self._seen.keys() - now.keys():
+            (self._target / "src" / name).unlink(missing_ok=True)
+        self._seen = now
+
+    async def run(self) -> None:
+        while True:
+            await asyncio.sleep(MIRROR_SECONDS)
+            try:
+                await asyncio.to_thread(self.copy)
+            except OSError as err:
+                LOG.warning("the source of the agent: %s", err)
 
 
 class Server:
@@ -547,7 +615,7 @@ class Server:
         if instance["status"] == "Running":
             raise IncusError(400, "The instance is currently running, stop it first")
         name, slot = instance["name"], self._slot(instance)
-        await slot.order("reset")
+        await slot.renew()
         async with self._lock:
             await asyncio.to_thread(self._release, name, slot)
             del self.instances[name]
@@ -876,6 +944,11 @@ async def main() -> None:
     root = Path(os.environ["PLAYGROUND_ROOT"])
     api = Path(os.environ["PLAYGROUND_INCUS_SOCKET"])
     server = Server(root, Path(os.environ["PLAYGROUND_STATE"]))
+    mirror = Mirror(
+        Path(os.environ["PLAYGROUND_SOURCE"]), Path(os.environ["PLAYGROUND_MIRROR"])
+    )
+    mirror.copy()
+    copying = asyncio.create_task(mirror.run())
     listeners = [await slot.listen() for slot in server.slots.values()]
     runners = [
         web.AppRunner(app, access_log=None) for app in (server.api(), server.files())
@@ -890,6 +963,7 @@ async def main() -> None:
     try:
         await asyncio.Event().wait()
     finally:
+        copying.cancel()
         for runner in runners:
             await runner.cleanup()
 

@@ -1,9 +1,10 @@
 """The door of the playground: it takes the connections of the person.
 
 The other containers are in a network with no way out, and Docker publishes no port of
-such a network. So this container is in a second network too. It is the smallest
-exception: it sends the bytes of each published port to one fixed container, and it
-starts no other connection.
+such a network. So this container is in a second network too, and there Docker does
+not keep it away from this computer. This program does: it connects only to the fixed
+places of ``targets``. It reads nothing of what it forwards, so no request can name
+another place, and no code of an agent runs here.
 """
 
 from __future__ import annotations

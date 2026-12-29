@@ -13,7 +13,8 @@
 # - The programs prove that Home Assistant is the one of this start (net.py).
 #
 # Two containers are also in another network: `door` takes the connections of the
-# person, on 127.0.0.1 only. `way-out` exists only with a real key, and it leads only
+# person, on 127.0.0.1 only. This network leads to this computer (its gateway), and
+# only the program door.py keeps the door away from it. `way-out` exists only with a real key, and it leads only
 # to the model providers.
 
 x-closed: &closed
@@ -30,6 +31,11 @@ x-program: &program
 
 # A machine: the container of one agent. It has no network, and it mounts only the
 # folders of its own slot, read-only.
+#
+# Its image is read-only too. The agent writes only to the folders below `tmpfs`. They
+# are in memory and end with the container. When a person deletes the agent, runner.py
+# ends the container and Docker starts it again. So the next agent finds no file, no
+# process and no log of the one before.
 x-machine: &machine
   image: ${PLAYGROUND_PROJECT}-machine
   pull_policy: never
@@ -37,10 +43,22 @@ x-machine: &machine
   working_dir: /
   init: true
   network_mode: none
-  mem_limit: 1g
+  read_only: true
+  tmpfs:
+    - /srv:exec,mode=755
+    - /root:exec,mode=700
+    - /home:exec,mode=755
+    - /opt:exec,mode=755
+    - /var:exec,mode=755
+    - /run:exec,mode=755
+    - /tmp:exec,mode=1777
+  # Also for the files in these folders.
+  mem_limit: 2g
   pids_limit: 2000
   stop_grace_period: 1s
   restart: unless-stopped
+  depends_on:
+    pristine: { condition: service_completed_successfully }
 
 services:
   ha:
@@ -170,8 +188,13 @@ services:
       PLAYGROUND_ROOT: /var/lib/hagent-machines
       PLAYGROUND_INCUS_SOCKET: /run/incus/unix.socket
       PLAYGROUND_STATE: /state
+      PLAYGROUND_SOURCE: /source
+      PLAYGROUND_MIRROR: /mirror
     volumes:
       - ./incus.py:/playground/incus.py:ro
+      # The machines get only the program files of this folder (`Mirror`).
+      - ${HAGENT_AGENT_DIR}/agentd/src:/source:ro
+      - source:/mirror
       - state:/state
       - incus:/run/incus
       - root:/var/lib/hagent-machines
@@ -214,17 +237,29 @@ services:
       - ./net.py:/playground/net.py:ro
       - secrets:/playground/secrets
 
-  machine-1:
-    <<: *machine
+  # It copies the folders that an agent can write to out of the image, then it ends.
+  # A machine cannot see them in its own image: its empty folders are above them.
+  pristine:
+    image: ${PLAYGROUND_PROJECT}-machine
+    pull_policy: never
     build:
       context: ${HAGENT_AGENT_DIR}
       dockerfile: image/Dockerfile
       args: { VERSION: playground, COMMIT: playground, SOURCE_DATE_EPOCH: 1767225600 }
+    command: ["/usr/bin/cp", "-a", "/srv", "/root", "/home", "/opt", "/var", "/pristine/"]
+    working_dir: /
+    network_mode: none
+    volumes:
+      - pristine:/pristine
+
+  machine-1:
+    <<: *machine
     environment: { PLAYGROUND_SLOT: "1" }
     volumes:
       - ./runner.py:/playground/runner.py:ro
       - ./wire.py:/playground/wire.py:ro
-      - ${HAGENT_AGENT_DIR}/agentd:/playground/agentd:ro
+      - source:/playground/agentd:ro
+      - pristine:/playground/pristine:ro
       - ctl-1:/playground/ctl:ro
       - ipc-1:/hagent/ipc:ro
       - run-1:/hagent/run:ro
@@ -236,7 +271,8 @@ services:
     volumes:
       - ./runner.py:/playground/runner.py:ro
       - ./wire.py:/playground/wire.py:ro
-      - ${HAGENT_AGENT_DIR}/agentd:/playground/agentd:ro
+      - source:/playground/agentd:ro
+      - pristine:/playground/pristine:ro
       - ctl-2:/playground/ctl:ro
       - ipc-2:/hagent/ipc:ro
       - run-2:/hagent/run:ro
@@ -248,7 +284,8 @@ services:
     volumes:
       - ./runner.py:/playground/runner.py:ro
       - ./wire.py:/playground/wire.py:ro
-      - ${HAGENT_AGENT_DIR}/agentd:/playground/agentd:ro
+      - source:/playground/agentd:ro
+      - pristine:/playground/pristine:ro
       - ctl-3:/playground/ctl:ro
       - ipc-3:/hagent/ipc:ro
       - run-3:/hagent/run:ro
@@ -260,7 +297,8 @@ services:
     volumes:
       - ./runner.py:/playground/runner.py:ro
       - ./wire.py:/playground/wire.py:ro
-      - ${HAGENT_AGENT_DIR}/agentd:/playground/agentd:ro
+      - source:/playground/agentd:ro
+      - pristine:/playground/pristine:ro
       - ctl-4:/playground/ctl:ro
       - ipc-4:/hagent/ipc:ro
       - run-4:/hagent/run:ro
@@ -274,7 +312,8 @@ networks:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
   door:
     driver_opts:
-      # A connection that starts in this network gets no answer from outside.
+      # A connection to another computer gets no answer. This does not stop one to
+      # the gateway, which is this computer.
       com.docker.network.bridge.enable_ip_masquerade: "false"
   outside:
 
@@ -287,6 +326,8 @@ volumes:
   incus:
   root:
   bin:
+  source:
+  pristine:
   ipc-1:
   ipc-2:
   ipc-3:

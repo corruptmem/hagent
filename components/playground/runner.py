@@ -33,12 +33,14 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from wire import CONTROL, Commands, Journal, join
 
-# The source of the agent on the computer of the person, read-only.
+# The source of the agent of the person: only the files that ``incus.Mirror`` takes.
 SOURCE = Path("/playground/agentd")
 IPC = Path("/hagent/ipc")
 RUN_ENV = Path("/hagent/run/env")
@@ -47,10 +49,8 @@ FORWARDS = {3180: "hagent.sock", 3128: "egress.sock"}
 AGENT = Path("/srv/agent")
 STATE = Path("/var/lib/agentd")
 COMMAND = (f"{AGENT}/.venv/bin/python", "-m", "agentd")
-# The folders that a new agent gets back as the image made them.
-KEPT = ("/srv", "/root", "/home", "/opt", "/usr/local")
-CLEARED = ("/tmp", "/var/tmp", "/var/lib/agentd")  # noqa: S108 - of the machine
-PRISTINE = Path("/var/lib/playground/pristine")
+# The folders of the image that an agent can write to (compose.yaml, `pristine`).
+PRISTINE = Path("/playground/pristine")
 BASE_ENV = {
     "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "HOME": "/root",
@@ -113,9 +113,9 @@ class Source:
             found[name] = (facts.st_mtime_ns, facts.st_size)
         return found
 
-    def copy(self, *, everything: bool = False) -> bool:
+    def copy(self) -> bool:
         """Copy the changes. True when a file of the machine changed."""
-        now, before = self.scan(), {} if everything else self._seen
+        now, before = self.scan(), self._seen
         changed = False
         for name, facts in now.items():
             if before.get(name) == facts:
@@ -176,6 +176,8 @@ class Machine:
         self.journal = Journal()
         self.source = Source()
         self.terminals: set[int] = set()
+        self.left = asyncio.Event()
+        self._filled = False
         self._lock = asyncio.Lock()
         self._on = False
         self._agent: asyncio.subprocess.Process | None = None
@@ -184,6 +186,10 @@ class Machine:
     async def start(self) -> None:
         async with self._lock:
             if not self._on:
+                # Only now, so a machine with no agent uses little memory.
+                if not self._filled:
+                    await asyncio.to_thread(fill)
+                    self._filled = True
                 self._on = True
                 await asyncio.to_thread(self.source.copy)
                 self._keeper = asyncio.create_task(self._keep())
@@ -193,12 +199,10 @@ class Machine:
             self._on = False
             await self._end(set())
 
-    async def reset(self) -> None:
-        """Give the disk back as the image made it, for the next agent."""
-        await self.stop()
-        async with self._lock:
-            await asyncio.to_thread(restore)
-            await asyncio.to_thread(self.source.copy, everything=True)
+    def leave(self) -> None:
+        """End the container: its agent is deleted. Docker starts it again, with
+        empty folders and no process for the next agent."""
+        self.left.set()
 
     def _wanted(self) -> bool:
         """The stand-in started the machine. A method, because another task changes
@@ -279,33 +283,16 @@ class Machine:
             await asyncio.sleep(0.05)
 
 
-def keep_pristine() -> None:
-    """Keep a copy of the folders that a new agent gets back."""
-    if PRISTINE.exists():
-        return
-    part = PRISTINE.with_name("part")
-    shutil.rmtree(part, ignore_errors=True)
-    for name in KEPT:
-        target = part / name.lstrip("/")
-        shutil.copytree(name, target, symlinks=True)
-    part.rename(PRISTINE)
-
-
-def restore() -> None:
-    """Delete the folders of the last agent and give the first ones back."""
+def fill() -> None:
+    """Fill the writable folders as the image made them. They are in memory and
+    empty at each start of the container (compose.yaml)."""
     if not in_container():
         msg = "this program runs only in a machine container of the playground"
         raise RuntimeError(msg)
-    for name in (*KEPT, *CLEARED):
-        folder = Path(name)
-        for path in folder.iterdir() if folder.is_dir() else ():
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
-    for name in KEPT:
-        source = PRISTINE / name.lstrip("/")
-        shutil.copytree(source, name, symlinks=True, dirs_exist_ok=True)
+    for folder in sorted(PRISTINE.iterdir()):
+        subprocess.run(  # noqa: S603 - a fixed command
+            ["/usr/bin/cp", "-a", f"{folder}/.", f"/{folder.name}/"], check=True
+        )
 
 
 async def serve(machine: Machine) -> None:
@@ -332,16 +319,22 @@ async def main() -> None:
     if not in_container():
         sys.exit("runner.py runs only in a machine container of the playground")
     machine = Machine()
-    await asyncio.to_thread(keep_pristine)
     servers = [await forward(port, name) for port, name in FORWARDS.items()]
     serving = asyncio.gather(serve(machine), machine.watch())
     loop = asyncio.get_running_loop()
-    loop.add_signal_handler(signal.SIGTERM, serving.cancel)
-    with contextlib.suppress(asyncio.CancelledError):
+    loop.add_signal_handler(signal.SIGTERM, machine.leave)
+    leaving = asyncio.create_task(machine.left.wait())
+    both: set[asyncio.Future[Any]] = {serving, leaving}
+    await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
+    failed = serving.done() and not serving.cancelled() and serving.exception()
+    serving.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
         await serving
     for server in servers:
         server.close()
     await machine.stop()
+    if failed:
+        raise failed
 
 
 if __name__ == "__main__":

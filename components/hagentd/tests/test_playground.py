@@ -1,8 +1,9 @@
 """TASK-281.2: the stand-ins of the playground (``components/playground``) and the
 app. The test uses the real ``Machines`` and ``IncusClient`` of the app, the real
-stand-in for Incus and the real ``wire.py`` of a container. So a new call of the app
-to Incus cannot stay missing in the playground. No test starts a container:
-``mise run playground:test`` does.
+stand-in for Incus and the real ``wire.py`` of a container. It covers the calls that
+these tests make: the life of a machine, its ports, log, terminal, versions and
+events. A new call of the app in another place needs its own test here. No test starts
+a container: ``mise run playground:test`` does.
 """
 
 # ruff: noqa: ASYNC110, ASYNC240 - a test can wait for a file
@@ -10,6 +11,7 @@ to Incus cannot stay missing in the playground. No test starts a container:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import os
@@ -83,6 +85,8 @@ class FakeMachine:
     orders: list[str] = field(default_factory=list)
     journal: Any = field(default_factory=wire.Journal)
     terminals: set[int] = field(default_factory=set)
+    left: asyncio.Event = field(default_factory=asyncio.Event)
+    starts: int = 0
 
     async def start(self) -> None:
         self.orders.append("start")
@@ -90,8 +94,9 @@ class FakeMachine:
     async def stop(self) -> None:
         self.orders.append("stop")
 
-    async def reset(self) -> None:
-        self.orders.append("reset")
+    def leave(self) -> None:
+        self.orders.append("leave")
+        self.left.set()
 
 
 @dataclass
@@ -109,6 +114,22 @@ class Setup:
 
 
 async def _container(control: Path, machine: FakeMachine) -> None:
+    """The container with this machine. Docker starts it again after its end."""
+    while True:
+        machine.left.clear()
+        machine.starts += 1
+        serving = asyncio.create_task(_serve(control, machine))
+        leaving = asyncio.create_task(machine.left.wait())
+        try:
+            await asyncio.wait({serving, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            serving.cancel()
+            leaving.cancel()
+            await asyncio.gather(serving, leaving, return_exceptions=True)
+        await asyncio.sleep(0.05)
+
+
+async def _serve(control: Path, machine: FakeMachine) -> None:
     """The loop of ``runner.serve`` with this machine."""
     reader, writer = await asyncio.open_unix_connection(str(control))
     writer.write(b'{"hello": "1", "image": "IMAGE_VERSION=12\\n"}\n')
@@ -224,8 +245,67 @@ async def test_the_life_of_a_machine(play: Setup) -> None:
     assert not meta.exists(follow_symlinks=False)
     assert not list((slot / "ipc").iterdir())
     assert not list((slot / "run").iterdir())
-    orders = next(m.orders for m in play.containers if m.orders)
-    assert orders == ["start", "stop", "reset"]
+    used = next(m for m in play.containers if m.orders)
+    assert used.orders == ["start", "stop", "leave"]
+    # The delete ends with the new container of the slot.
+    assert used.starts == 2
+    assert play.server.slots[slot.name].ready
+
+
+async def test_a_container_that_does_not_come_back_keeps_its_slot(
+    play: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So no other agent can get what is still in it."""
+    machine = await play.machines.provision("one")
+    monkeypatch.setattr(incus, "ORDER_SECONDS", 0.2)
+    monkeypatch.setattr(FakeMachine, "leave", lambda _machine: None)
+    with pytest.raises(IncusError, match="did not start again"):
+        await play.machines.remove("one")
+    assert machine.name in play.server.instances
+
+
+async def test_the_app_hears_the_events_of_the_machines(play: Setup) -> None:
+    machine = await play.machines.provision("one")
+    async with asyncio.timeout(5), play.client.events() as events:
+        await play.machines.start("one")
+        event = await anext(events)
+    assert event["type"] == "lifecycle"
+    assert event["metadata"]["action"] == "instance-started"
+    assert machine.name in event["metadata"]["source"]
+
+
+def test_the_machines_get_only_the_program_files_of_the_source(tmp_path: Path) -> None:
+    """The folder of a person can hold a file with a key."""
+    source, target = tmp_path / "source", tmp_path / "target"
+    (source / "agentd/__pycache__").mkdir(parents=True)
+    (source / ".venv").mkdir()
+    target.mkdir()
+    program = source / "agentd/tools.py"
+    program.write_text("ONE = 1")
+    (source / "agentd/instructions.md").write_text("text")
+    for name in (".env", "agentd/.env", "agentd/.env.py", "agentd/keys.json"):
+        (source / name).write_text("canary")
+    (source / "agentd/__pycache__/x.py").write_text("canary")
+    (source / ".venv/x.py").write_text("canary")
+    (source / "agentd/link.py").symlink_to(source / ".env")
+    mirror = incus.Mirror(source, target)
+
+    def seen() -> dict[str, str]:
+        return {
+            str(path.relative_to(target)): path.read_text()
+            for path in target.rglob("*")
+            if path.is_file()
+        }
+
+    mirror.copy()
+    assert seen() == {
+        "src/agentd/tools.py": "ONE = 1",
+        "src/agentd/instructions.md": "text",
+    }
+    program.write_text("ONE = 11")
+    (source / "agentd/instructions.md").unlink()
+    mirror.copy()
+    assert seen() == {"src/agentd/tools.py": "ONE = 11"}
 
 
 async def test_each_agent_has_its_own_container(play: Setup) -> None:
@@ -515,7 +595,7 @@ def test_only_two_containers_are_in_a_network_with_a_way_out() -> None:
     assert compose["networks"]["inside"]["internal"] is True
     for name, service in compose["services"].items():
         mode = service.get("network_mode")
-        if name.startswith("machine-") or name == "web":
+        if name.startswith("machine-") or name in {"web", "pristine"}:
             assert mode == "none"
         elif name == "setup":
             assert mode == "service:hagentd"
@@ -532,6 +612,51 @@ def test_only_two_containers_are_in_a_network_with_a_way_out() -> None:
         assert "privileged" not in service
         assert "docker.sock" not in json.dumps(service)
     assert compose["services"]["way-out"]["profiles"] == ["real"]
+
+
+def test_a_machine_keeps_nothing_and_sees_no_folder_of_a_person() -> None:
+    compose = _compose()
+    for number in range(1, 5):
+        machine = compose["services"][f"machine-{number}"]
+        # What the agent writes ends with the container.
+        assert machine["read_only"] is True
+        assert "/srv:exec,mode=755" in machine["tmpfs"]
+        for mount in machine["volumes"]:
+            source, _, mode = mount.split(":")
+            assert mode == "ro"
+            assert source in {"./runner.py", "./wire.py", *compose["volumes"]}
+
+
+async def test_the_door_connects_only_to_its_fixed_places(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its network does not keep it away from this computer: only its program does."""
+    places = door.targets(8410, 8417)
+    assert set(places.values()) == {
+        ("app.playground.invalid", 8099),
+        ("ha.playground.invalid", 8123),
+        *(("app.playground.invalid", port) for port in range(8410, 8418)),
+    }
+    real, asked = asyncio.open_connection, []
+
+    async def connect(*place: Any) -> Any:
+        asked.append(place)
+        raise OSError
+
+    monkeypatch.setattr(asyncio, "open_connection", connect)
+    for place in places.values():
+        async with await door.forward(0, *place) as server:
+            port = server.sockets[0].getsockname()[1]
+            for request in (
+                b"CONNECT 192.0.2.1:22 HTTP/1.1\r\nHost: 192.0.2.1\r\n\r\n",
+                b"GET http://192.0.2.1/ HTTP/1.1\r\nHost: 192.0.2.1\r\n\r\n",
+            ):
+                reader, writer = await real("127.0.0.1", port)
+                writer.write(request)
+                with contextlib.suppress(ConnectionError):
+                    assert await reader.read() == b""
+                writer.close()
+    assert asked == [place for place in places.values() for _ in range(2)]
 
 
 def test_each_name_is_one_that_no_network_has() -> None:
