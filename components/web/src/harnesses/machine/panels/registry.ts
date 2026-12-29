@@ -39,7 +39,7 @@ export const PANELS: readonly PanelSpec[] = [
   {
     name: "versions",
     title: "Versions",
-    hint: "Chat model, versions and revert",
+    hint: "Machine versions and revert",
     icon: "M12 7v5l3 2M4 12a8 8 0 1 0 2.3-5.7M4 4v3h3",
     content: load(() => import("./VersionsPanel")),
   },

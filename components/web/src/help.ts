@@ -72,11 +72,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Instructions",
     help: "The fallback instructions: what the agent is for and how it must work, in plain text. The agent reads this text in each agent turn. The agent cannot change it. A change starts a new history epoch and queues one review turn. A history epoch is one part of the agent history. When an epoch starts, the summary model writes a summary of the old history, and that call costs money.",
   },
-  "models.chat": {
-    label: "Chat model",
-    help: "The model that the agent uses. Select the provider and type the model name.",
-    example: "openai · gpt-5-mini",
-  },
   "guardrails.max_chain_depth": {
     label: "Maximum handlers per call",
     help: "The most handlers that run in one invocation. A handler whose match is false does not count. When the limit is reached, the next handlers do not run and the fallback gets the invocation, with the reason. 1 to 50.",
@@ -106,10 +101,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   "guardrails.sub_agent_depth": {
     label: "Sub-agent depth",
     help: "How deep the agent can nest sub-agents. 0: the agent cannot create sub-agents. 0 to 3. A depth of 1 or more needs a daily budget: the spend of the sub-agents counts toward it.",
-  },
-  "models.chat.reasoning_effort": {
-    label: "Chat reasoning effort",
-    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low.",
   },
   "inputs.entities": {
     label: "Input entities",
@@ -306,7 +297,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
 /** The section titles of the definition view. */
 export const DEFINITION_SECTIONS = {
   general: "General",
-  models: "Models",
   io: "Inputs and outputs",
   tools: "Tools and access",
   skills: "Skills",
@@ -441,7 +431,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   allowed_models: {
     label: "Allowed models",
-    help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
+    help: "The models that agents may use. Each entry is a pattern of <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. * alone allows each model. An agent can choose its own models only inside this list. The app refuses each call outside the list. The list has no price limits: the harness daily budget limits cost. It applies to the agents of this harness only. Only a person can change this setting.",
     example: "openai/* or openrouter/anthropic/claude-*",
   },
   default_image: {
@@ -599,7 +589,7 @@ export const SETTINGS_SECTIONS = {
   models: {
     title: "Models",
     intro:
-      "The models that agents of this type can use. The app refuses a definition or a model call with another model.",
+      "The models that agents of this type can use. The app refuses calls outside this list.",
   },
   skills: { title: "Skills" },
   modelLabels: {

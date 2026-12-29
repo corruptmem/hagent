@@ -24,7 +24,7 @@ function own<T>(
 }
 
 /** The label of the field of an issue, with the part of the path that no
- * label covers, in the words of the form. For example "Chat model, extra_key". */
+ * label covers, in the words of the form. For example "Daily budget, extra_key". */
 function fieldName(
   path: string,
   labels: Readonly<Record<string, string>> | undefined,

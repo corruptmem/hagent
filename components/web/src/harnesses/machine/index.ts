@@ -14,7 +14,7 @@ registerHarnessUi("machine", {
   report: () => import("./ReportStates"),
   // The quota state of the machine pool (TASK-210.32).
   health: () => import("./PoolHealth"),
-  // /versions holds the chat model and the versions
+  // /versions holds the versions
   // (TASK-210.7), /report the report (TASK-231.10).
   tabPanels: { versions: "versions", report: "report" },
 });

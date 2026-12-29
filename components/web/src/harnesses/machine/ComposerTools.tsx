@@ -1,6 +1,6 @@
 /**
  * The tools of the composer of the machine chat (TASK-210.22): the file
- * button, the options that the agent declared, the chat model and the
+ * button, the options that the agent declared and the
  * budget of today. TASK-210.41 made a choice a menu with hints and the
  * budget a percent.
  */
@@ -19,7 +19,6 @@ import type {
   MachineOption,
   OptionValues,
 } from "../../api/machineChat";
-import { agentQuery } from "../../api/queries";
 import { usageTodayQuery } from "../../api/usage";
 import { BudgetBar } from "../../components/BudgetBar";
 import { used } from "../../components/budget";
@@ -350,27 +349,6 @@ function OptionMenu({
           )
         : null}
     </>
-  );
-}
-
-/** The chat model of the agent. It opens the panel that changes it. */
-export function ModelButton({ agentId }: { agentId: string }) {
-  const nav = useMachineNav();
-  const agent = useQuery(agentQuery(agentId));
-  const chat = agent.data?.definition.models.chat;
-  if (!chat) return null;
-  return (
-    <button
-      type="button"
-      className="ghost model-chip"
-      aria-label={`Chat model: ${chat.model}`}
-      title={`${chat.provider} / ${chat.model}`}
-      onClick={() => {
-        nav.open("permissions");
-      }}
-    >
-      <span className="model-chip-name">{chat.model.split("/").at(-1)}</span>
-    </button>
   );
 }
 

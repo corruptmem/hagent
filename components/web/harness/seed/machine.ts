@@ -1176,6 +1176,30 @@ export function machineAnswer(
       return {
         requests: approved.state === "open" ? [approved, REQUEST] : [REQUEST],
       };
+    case "models":
+      return {
+        model_problem: null,
+        allowed_models: [
+          {
+            key: "openai/gpt-5-mini",
+            callable: true,
+            problem: null,
+            effort_cap: "low",
+          },
+          {
+            key: "openai/gpt-5.2",
+            callable: true,
+            problem: null,
+            effort_cap: null,
+          },
+          {
+            key: "anthropic/claude-haiku-4-5",
+            callable: false,
+            problem: "No key for Anthropic",
+            effort_cap: null,
+          },
+        ],
+      };
     case "options":
       return { options: OPTIONS, version: 1 };
     case "problems":

@@ -600,7 +600,7 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   Home and End move the focus; Escape closes the menu and gives the focus
   back to the button (TASK-210.41).
 - At phone width all composer controls stay on one row. A choice shows only
-  its value. The model chip and the options give way first; the options
+  its value. The options
   then scroll sideways in their part of the row, and a fade at the right
   edge shows that more follow.
 - The budget meter shows the used part of the daily budget as a percent
@@ -627,8 +627,7 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   the text for the agent.
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
-- The screen has no tab strip (TASK-231.10). `/versions` shows the chat
-  model and the versions with Revert, Export and Delete. `/report` shows
+- The screen has no tab strip (TASK-231.10). `/versions` shows the versions with Revert, Export and Delete. `/report` shows
   the totals, the cost of each day and the runs. A run opens its trace page.
 
 ### Rooms

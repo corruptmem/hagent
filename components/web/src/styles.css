@@ -3388,58 +3388,6 @@ main.main-chat .chat-thread {
   margin-left: auto;
 }
 
-.model-chip {
-  max-width: 260px;
-  min-height: 32px;
-  border: 1px solid var(--hg-color-border) !important;
-  border-radius: var(--hg-radius-pill) !important;
-}
-
-.model-chip.chosen {
-  border-color: var(--hg-color-primary) !important;
-  color: var(--hg-color-primary-text) !important;
-}
-
-.model-chip-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.model-chip .dot {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: currentcolor;
-}
-
-.model-search {
-  display: block;
-  margin: 6px 4px;
-}
-
-.model-search input {
-  width: 100%;
-}
-
-.model-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.model-row[aria-pressed="true"] {
-  background: var(--hg-color-primary-tint);
-}
-
-/* A model whose provider has no API key (TASK-229): muted by the disabled
- * button style, and not pickable. */
-.model-row.no-key {
-  cursor: not-allowed;
-}
-
-/* The machine screen (TASK-210.13): the chat model panel above the
- * versions. Its model list scrolls inside the panel. */
 .machine-screen {
   display: grid;
   /* minmax(0, 1fr): the column does not grow to the min-content width of
@@ -3482,9 +3430,20 @@ main.main-chat .chat-thread {
   gap: var(--hg-space-2);
 }
 
-.machine-model .model-list {
-  max-height: 360px;
+.machine-model-access {
+  max-height: 12rem;
   overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.machine-model-access li {
+  display: grid;
+  gap: 2px;
+  padding-block: 6px;
+  border-top: 1px solid var(--hg-color-border);
 }
 
 .chat-layout.docked {
@@ -3661,7 +3620,6 @@ main.main-chat .chat-thread {
   }
 
   button.ghost.agent-menu-button,
-  button.ghost.model-chip,
   .segmented button,
   .segmented .segmented-option,
   .menu-item.small {
@@ -3808,16 +3766,6 @@ main.main-chat .chat-thread {
   border-radius: 8px;
 }
 
-.composer .model-chip {
-  min-height: 28px;
-  border: 0 !important;
-  font-size: var(--hg-font-size-s);
-}
-
-.composer .model-chip {
-  max-width: 100%;
-}
-
 /* Touch targets of 44 px on a phone. A transparent border grows the tap
  * area of a small pill or a round button; the visible shape stays. */
 @media (max-width: 720px) {
@@ -3952,31 +3900,6 @@ main.main-chat .chat-thread {
 
 .composer-row > * {
   flex-shrink: 0;
-}
-
-.composer-row .model-chip {
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.composer-row .model-chip > * {
-  flex-shrink: 0;
-}
-
-.composer-row .model-chip > .model-chip-name {
-  flex-shrink: 1;
-  min-width: 0;
-}
-
-@media (max-width: 720px) {
-  /* At phone width the model name has the room. The picker shows the
-   * effort when it opens. */
-  .composer-row .model-chip > .dot,
-  .composer-row .model-chip > .dot + span {
-    display: none;
-  }
 }
 
 /* ------------------------ The look of the design canvas (TASK-231.7) */
@@ -5184,13 +5107,13 @@ button.pinned-label:hover {
 }
 
 /* The tools of the composer have the frame of a small button. */
-.composer-row > :is(.composer-slash, .composer-attach, .model-chip) {
+.composer-row > :is(.composer-slash, .composer-attach) {
   border: 1px solid var(--hg-color-border) !important;
   border-radius: 7px !important;
   background: var(--hg-button-fill);
 }
 
-.composer-row > :is(.composer-slash, .composer-attach, .model-chip):hover {
+.composer-row > :is(.composer-slash, .composer-attach):hover {
   background: var(--hg-button-fill-hover);
 }
 
@@ -5208,10 +5131,6 @@ button.pinned-label:hover {
   .composer-row > :is(.composer-slash, .composer-attach) {
     width: 44px !important;
     min-height: 44px !important;
-  }
-
-  .composer-row .model-chip {
-    padding-inline: 8px;
   }
 
   /* The name of the agent needs the room of the top bar. */
@@ -7829,12 +7748,7 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
   /* All controls stay on one row (TASK-210.41). The agent declares the
    * options, so their number is not known: the options scroll sideways
    * in their own part of the row. A choice shows only its value; its
-   * accessible name keeps the label. The model chip and the options give
-   * way; "/", the clip, the budget and Send keep their width. */
-  .machine-chat .composer-row > .model-chip {
-    flex: 0 1 auto;
-    min-width: 44px;
-  }
+   * accessible name keeps the label. The options give way and "/", the clip, the budget and Send keep their width. */
 
   .machine-options {
     display: flex;

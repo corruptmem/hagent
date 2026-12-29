@@ -61,8 +61,7 @@ function undescribed(container: HTMLElement): string[] {
 
 /**
  * The help entry of a leaf path: the entry of the path, or of the nearest
- * parent. A model field (`models.chat`) has one entry for its provider and
- * its name.
+ * parent.
  */
 function definitionHelp(path: string): FieldText | undefined {
   const parts = path.split(".");

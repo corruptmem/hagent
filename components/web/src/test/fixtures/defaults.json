@@ -4,13 +4,6 @@
     "kind": "machine",
     "instructions": "Describe what the agent is for.",
     "operator_instructions": null,
-    "models": {
-      "chat": {
-        "provider": "openai",
-        "model": "gpt-5-mini",
-        "reasoning_effort": null
-      }
-    },
     "guardrails": {
       "max_chain_depth": 10,
       "max_model_calls": null,

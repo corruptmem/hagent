@@ -48,7 +48,7 @@ import {
   type HaRow,
   type Registry,
 } from "../haAccess";
-import { MachineChatModel } from "../MachineChatModel";
+import { machineChatApi, machineChatKeys } from "../../../api/machineChat";
 import type { PanelProps } from "./registry";
 
 export default function PermissionsPanel({ agentId }: PanelProps) {
@@ -828,6 +828,16 @@ function AddService({ saving }: { saving: Saving }) {
 /** The allowed models of the machine type. A machine agent has no list of
  * its own (operator decision 2026-12-11). */
 function Models({ agent }: { agent: Agent }) {
+  const [search, setSearch] = useState("");
+  const access = useQuery({
+    queryKey: machineChatKeys.models(agent.id),
+    queryFn: () => machineChatApi.models(agent.id),
+    refetchInterval: 30_000,
+  });
+  const rows = access.data?.allowed_models ?? [];
+  const visible = rows.filter((row) =>
+    row.key.toLowerCase().includes(search.trim().toLowerCase()),
+  );
   const settings = useQuery(settingsQuery());
   const data = settings.data;
   const stored = data
@@ -848,7 +858,6 @@ function Models({ agent }: { agent: Agent }) {
         </Link>
       }
     >
-      <MachineChatModel agentId={agent.id} />
       <div className="machine-permission-line">
         <span className="machine-permission-label">Allowed</span>
         {data ? (
@@ -863,6 +872,35 @@ function Models({ agent }: { agent: Agent }) {
           <ErrorMessage error={settings.error} />
         )}
       </div>
+      <ErrorMessage error={access.error} />
+      {access.data?.model_problem ? <p>{access.data.model_problem}</p> : null}
+      {access.isPending ? <Loading /> : null}
+      {rows.length > 5 || search ? (
+        <input
+          type="search"
+          aria-label="Search allowed models"
+          placeholder="Search allowed models"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+          }}
+        />
+      ) : null}
+      {visible.length ? (
+        <ul className="machine-model-access" aria-label="Model availability">
+          {visible.map((row) => (
+            <li key={row.key}>
+              <code>{row.key}</code>
+              <span className="meta">
+                {row.callable ? "Available" : row.problem}
+                {row.effort_cap ? ` · Maximum effort ${row.effort_cap}` : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : access.data ? (
+        <p className="meta">No matching models.</p>
+      ) : null}
     </Section>
   );
 }

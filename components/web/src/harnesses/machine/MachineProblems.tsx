@@ -1,7 +1,7 @@
 /**
  * What stops the work of a machine agent: a full disk (TASK-210.38), an inbox
  * that the agent does not read (TASK-210.33), or the cause of no model call
- * (TASK-210.36): a spent budget, a chat model that is not callable, or a call
+ * (TASK-210.36): a spent budget, no callable model, or a call
  * that the provider refuses each time. A limit that refused inbox items of a
  * program in the machine (TASK-266.1), and an inbox of a program that nobody
  * reads or that builds up (TASK-266.3), show here too. The inbox items wait, and

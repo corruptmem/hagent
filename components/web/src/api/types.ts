@@ -6,13 +6,6 @@ export const PROVIDERS: readonly Provider[] = [
   "openrouter",
   "anthropic",
 ];
-export interface ModelRef {
-  provider: Provider;
-  model: string;
-  /** The reasoning effort; null or missing sends none (TASK-40). */
-  reasoning_effort?: ReasoningEffort | null;
-}
-
 /** A reasoning effort of a chat or summary model (design section 16). */
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
 /** A prompt cache lifetime (design section 16). */
@@ -214,9 +207,6 @@ export interface AgentDefinition {
   instructions: string;
   /** The brief of the operator (TASK-210.30). */
   operator_instructions: string | null;
-  models: {
-    chat: ModelRef;
-  };
   guardrails: {
     max_chain_depth: number;
     /** null: no limit for one invocation (task-52). */
@@ -269,6 +259,7 @@ export interface AgentDefinition {
   machine: {
     /** A `critical` message may pass Do Not Disturb on the phone. */
     notify_critical: boolean;
+    effort_caps?: Record<string, ReasoningEffort>;
     /** The hosts that the machine can reach: `host:port` or `*.domain:port`.
      * Only a machine agent has the list (TASK-210.39). */
     egress?: string[];
