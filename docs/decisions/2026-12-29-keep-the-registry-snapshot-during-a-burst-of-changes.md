@@ -20,6 +20,7 @@ A wrong permission is much worse than a refusal, because the app has administrat
 | Load | The six commands that read all entries from HA. |
 | In doubt | An entry that HA changed, and that no load shows yet. |
 | Stale | The app cannot trust any entry of the snapshot. |
+| Basis | The registry view, the definition and the HA connection that a permission was made with. |
 
 ## Decision
 
@@ -33,11 +34,18 @@ A wrong permission is much worse than a refusal, because the app has administrat
 - **The search for entities in the service data also uses the IDs in doubt.** An entry that the app
   only removed would be invisible, and the call would pass.
 - **Each load is a full load, and each load that works is used.** Only the entries with an event since
-  the start of that load stay in doubt. While changes come, the app waits 1 s between two loads.
+  the start of that load stay in doubt. While changes come, the app waits 1 s between two loads. Only a
+  new connection does not wait.
 - **The whole snapshot is stale** after a connect, a disconnect, a refused subscription, a failed load
-  and an event with no usable ID. All checks that need it then fail, as before.
+  and an event with no usable ID. All checks that need it then fail, as before. A rename that does not
+  name its old ID in both fields of HA counts as an event with no usable ID. After a connect, no load
+  starts before all subscriptions are back: before that, HA can change an entry and the app gets no event.
 - **Withheld events wait.** A state change of an entity in doubt goes to the agent after the load, if the
-  scope permits it then.
+  scope permits it then. After a lost connection, no old event goes out: a list of states starts again,
+  and a raw subscription with waiting events ends with an error.
+- **A permission counts only for its basis.** A call can wait after its check, for example for the audit
+  write. The app compares the basis just before it acts. If the basis changed, the app checks the original
+  arguments again, and it refuses a call that would change.
 
 ### Why this is safe
 
@@ -55,6 +63,12 @@ The time between a change in HA and the arrival of its event stays. It was there
 
 - During a burst of light changes, `light.turn_on` on an area is refused, also when the changed lights are
   in another area. The event does not say where a light went. A call that names the light works.
+- A change of a label also refuses an entity with this label in a scope that names only its area. The app
+  keeps one list of touched entities for all ways into a scope. A list for each way permits more, but it
+  is a second set of rules that can be wrong.
+- An agent whose scope names only entities or domains can get a grant for a named entity while an entry is
+  in doubt. This grant needs no registry data.
+- In a burst, the app checks most calls twice.
 - An agent sees `registry_changing` for a few seconds after a change of an entity that it uses.
 - HA sends no event when only the description of a service changes. The app sees it at the next load.
   This is not new.
@@ -68,6 +82,8 @@ The time between a change in HA and the arrival of its event stays. It was there
   the full load, and an error in it is a wrong permission.
 - **Remove the entries in doubt from the snapshot.** Simple. Rejected: the search in the service data then
   misses them and permits a wrong call.
+- **One lock for the check, the audit write and the command.** Rejected: a slow disk or a slow socket would
+  hold back the registry events, and the lock cannot stop a change in HA.
 - **Hold the call until the load ends.** Rejected: it hides the delay from the agent, and calls can pile up.
 - **Ignore events that name only fields such as the name or the icon.** It permits more. Not used now: it
   trusts HA to name each changed field.

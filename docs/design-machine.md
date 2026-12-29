@@ -1020,7 +1020,24 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   the doubt ends, and no event when the entity left the scope. The first
   states of `subscribe_entities` leave out an entity in doubt. It comes later
   as `a`. When more than 10,000 events wait on one connection, the channel
-  ends the subscriptions as for a slow reader.
+  ends the subscriptions as for a slow reader. An event outside the
+  `entity_ids` of its subscription does not count.
+- **The check comes last.** The channel checks each event under the send
+  lock, just before it writes it. An event that waited behind a slow socket
+  gets no old permission. When an entity of `subscribe_entities` left the scope,
+  its next event becomes one `r`.
+- **A lost connection to HA.** No event from before the loss goes out after
+  it. `subscribe_entities` gets all present states again as `a`, and `r` for
+  each entity that is gone or out of the scope. This comes when the app has
+  the states and the registries again. `subscribe_events` has no such
+  list. If events of it waited, the subscription ends with the error
+  `home_assistant_error`, and the text says to subscribe again. If no
+  event waited, it goes on. HA does not send the events of the time without a
+  connection.
+- **Reads.** The app takes the scope after the audit write, before each
+  command to HA and before it gives the answer. If the scope does not permit
+  the request any more, the read returns 503 `ha_unavailable`. The audit row
+  has the result of the read.
 - A read of one entity in doubt returns 503 `ha_unavailable` with "try again
   in a few seconds", not `not_found`. A list leaves the entity out.
 - A machine whose reader is too slow loses its subscriptions when more

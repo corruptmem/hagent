@@ -723,6 +723,7 @@ The denial codes of the read path:
 | `out_of_scope` | An entity is outside the read scope, or the call names `all` or `none`. |
 | `registry_unavailable` | The app has no current registry data. The message gives the cause: no connection to HA, the first load, a failed load or a refused subscription. |
 | `registry_changing` | HA changed a registry entry that the call depends on, and the app loads it. HA is available. Try again in a few seconds. |
+| `request_changed` | The definition or the HA registries changed during the call, and the call would now send another request. HA got nothing. Try again. |
 
 A call fails with `too_large` when its JSON text for HA has 4 MiB or more.
 The app does not send it: HA would close the connection of all agents. Each

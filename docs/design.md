@@ -1230,12 +1230,34 @@ A narrowed `admin` would therefore be a false limit.
   - A call on an area, a device, a floor or a label fails when an entity of
     the service domain could enter or leave the target. The app does not act
     on a part of a target in silence.
+  - The refusal can be wider than the scope needs. The app keeps one list of
+    the entities that a change touches, for all ways into a scope. So a change
+    of a label also refuses an entity with this label in a scope that names
+    only its area.
   - After the last change, the snapshot equals a full load. This takes at
-    most the rest of the running load, a pause of 1 s and one more load.
+    most the rest of the running load, the work of its listeners (the scope
+    monitor), a pause of 1 s and one more load. The pause also holds for a
+    load that did not count. Only a new connection does not wait for it.
   - The whole snapshot is *stale* before the first load after a connect,
     after a disconnect, after a refused subscription, after a failed load and
-    after an event with no usable ID. Then each check that needs it fails
-    with `registry_unavailable`, and the message gives the cause.
+    after an event with no usable ID. A rename must name the old ID in both
+    fields of HA (`old_entity_id` and `changes`), else it has no usable ID.
+    Then each check that needs the snapshot fails with `registry_unavailable`,
+    and the message gives the cause. No load starts before the client has all
+    its subscriptions back.
+  - A grant for a request of an agent waits until nothing is in doubt. One
+    exception: an agent whose scope names only entities or domains needs no
+    registry data, so a grant for a named entity does not wait.
+- **A permission has a basis** (TASK-277). A permission counts only for the
+  registry view, the definition and the HA connection that it was made with.
+  These three numbers are its *basis* (`tools/basis.py`). Each place that
+  waits after a check compares the basis just before it acts, with no wait in
+  between. If the basis changed, it checks the original arguments again. It
+  refuses when the check fails or when the request would change
+  (`request_changed`). The places are the executor after the audit write, the
+  reads of the machine channel, the sender of its events, and the event
+  triggers. The audit row of such a call says `denied`: HA did not get it. For
+  a read, the app compares again before it gives the answer.
 
 **The old form** (TASK-248.1). Before TASK-248, `tools.ha` had one
 `level` (`none`, `read`, `control` or `admin`), one `scope` and a
