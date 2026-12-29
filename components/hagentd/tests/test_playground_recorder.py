@@ -126,13 +126,12 @@ class World:
         """The state, when the record has all the calls."""
         async with asyncio.timeout(10):
             while True:
+                # Before the page: the thread can finish its work after it.
+                # Not the queue: its last entry leaves it before the work.
+                idle = self.record._waiting == 0
                 _, text = await self.get(f"/api/state?{query}")
                 state: Json = json.loads(text)
-                if live or (
-                    # Not the queue: its last entry leaves it before the work.
-                    self.record._waiting == 0
-                    and not any(a["live"] for a in state["agents"])
-                ):
+                if live or (idle and not any(a["live"] for a in state["agents"])):
                     return state
                 await asyncio.sleep(0.02)
 
@@ -416,10 +415,12 @@ async def test_a_fault_of_the_record_does_not_break_a_call(
         for step in ("start", "status", "part", "end"):
             with monkeypatch.context() as patch:
                 patch.setattr(world.record, step, fail)
+                before = world.record._faults
                 await world.say(api, api.request(api.user(step)), text)
-                while not world.record._queue.empty():
-                    await asyncio.sleep(0.01)
-                await asyncio.sleep(0.05)
+                # The app has the answer before the record has the end of the call.
+                async with asyncio.timeout(10):
+                    while world.record._faults == before:
+                        await asyncio.sleep(0.01)
         await world.say(api, api.request(api.user("Well")), text)
         state = await world.state(live=True)
         assert state["faults"] >= 4
@@ -730,7 +731,9 @@ async def test_the_page_tells_that_old_calls_are_gone() -> None:
         for number in range(8):
             request = api.request(api.user(f"{number}" * 4000))
             await world.say(api, request, text)
-        state = await world.state()
+            # The queue has the same small limit: with more calls in it, it loses one.
+            state = await world.state()
+        assert state["faults"] == 0
         (agent,) = state["agents"]
         assert agent["calls"] == 8
         assert agent["gone"] >= 3
