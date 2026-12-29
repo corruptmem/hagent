@@ -1276,13 +1276,16 @@ describe("/outputs (TASK-210.28)", () => {
     ]);
     expect(await loose.findByText("locked")).toBeVisible();
     // The devices come first, then the entities with no device, then the
-    // entities that the agent changed (TASK-245).
-    const regions = panel.getAllByRole("region").map((r) => r.ariaLabel);
-    expect(regions).toEqual([
+    // entities that the agent changed (TASK-245). The limits are last
+    // (TASK-241.5). Their name comes from their heading, not an aria-label.
+    const regions = panel.getAllByRole("region");
+    expect(regions.map((r) => r.ariaLabel)).toEqual([
       "Boiler",
       "Presence",
       "Entities without a device",
       "Entities the agent changed",
+      null,
     ]);
+    expect(regions.at(-1)).toBe(panel.getByRole("region", { name: "Limits" }));
   });
 });
