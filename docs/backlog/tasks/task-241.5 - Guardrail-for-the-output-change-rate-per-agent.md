@@ -1,11 +1,11 @@
 ---
 id: TASK-241.5
 title: Guardrail for the output change rate per agent
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12 19:23'
-updated_date: '2026-12-25 21:10'
+updated_date: '2026-12-29 18:31'
 labels:
   - machine
 dependencies: []
@@ -23,7 +23,7 @@ The outputs store lets each agent change at most 120 output values in 60 s (MAX_
 <!-- AC:BEGIN -->
 - [x] #1 A definition field guardrails.max_output_changes (changed output values in 60 s) sets the bound per agent; the default is 120; docs/api.md gives the range
 - [x] #2 The outputs store, the self tools, output.set, rule writes and the machine /outputs routes all use the bound of the agent; a test covers a raised and a lowered bound
-- [ ] #3 The management UI shows and edits the field with the other guardrails
+- [x] #3 The management UI shows and edits the field with the other guardrails
 - [x] #4 A changes fragment names the field
 <!-- AC:END -->
 
@@ -53,3 +53,9 @@ Merged (e18b0082) and on the VM. The Climate machine agent runs two code-agent r
 
 2026-12-25 backlog review at 6339f742. Criteria 1, 2 and 4: test_outputs.py (the_rate_bound_is_the_guardrail_of_each_agent), test_machine_outputs.py, api.md and docs/changes/TASK-241.5.md. Criterion 3 is not true now: the definition view shows the field, but it is read-only. No screen of a machine agent edits a guardrail.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Landed 7f10867d (criterion 3). The /outputs panel of a machine agent edits guardrails.max_output_changes (0 to 2000) and shows max_outputs with the present count, output_keys and output_platforms read-only. The save changes only this field and refuses a stale version. Like each other guardrail save, it wakes the agent once.
+<!-- SECTION:FINAL_SUMMARY:END -->
