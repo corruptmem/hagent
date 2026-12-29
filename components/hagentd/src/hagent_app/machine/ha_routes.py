@@ -42,10 +42,10 @@ from hagent_app.machine.grants import CHANGING_TEXT
 from hagent_app.machine.ha_api import (
     LIST_PART,
     MAX_READS,
-    Answer,
     Fate,
     HAFailure,
     HAGateway,
+    Make,
     Scoped,
     compressed,
     compressed_state,
@@ -194,22 +194,24 @@ def _ids(request: web.Request) -> list[str] | None:
 
 async def _send_large[T](
     gateway: HAGateway,
-    read: Callable[[], Awaitable[Answer]],
+    read: Callable[[], Awaitable[Make]],
     message: Callable[[Any], Any],
     lock: AbstractAsyncContextManager[Any],
     leave: Callable[[str], Awaitable[T]],
 ) -> T:
     """Send an answer that can have some MB: REST and WebSocket.
 
-    A thread makes the text of ``message(data)`` (TASK-188). The scope can end
+    A thread makes the text of ``message(data)`` (TASK-188). The access can end
     in each wait: the read, the thread and the ``lock``. So the last check comes
     after all of them, and ``leave`` must write with no wait before. When the
-    scope ended, the read starts again."""
-    for _ in range(MAX_READS):
-        answer = await read()
+    answer holds something that the scope does not permit any more, the app
+    makes it one time again from the same data. HA gets no new command."""
+    make = await read()
+    for _ in range(2):
+        answer = await make()
         text = await asyncio.to_thread(json_text.dumps_large, message(answer.data))
         async with lock:
-            if gateway.still(answer):
+            if await gateway.permits(answer):
                 return await leave(text)
     raise HAFailure("ha_unavailable", CHANGING_TEXT)
 
@@ -256,7 +258,7 @@ class HARoutes:
     async def _run_large(
         self,
         request: web.Request,
-        read: Callable[[str], Awaitable[Answer]],
+        read: Callable[[str], Awaitable[Make]],
         message: Callable[[Any], Any] = lambda data: data,
     ) -> web.Response:
         """``_run`` for an answer that can have some MB (``_send_large``)."""
@@ -495,7 +497,7 @@ class _Session:
         )
 
     async def _large_result(
-        self, msg_id: Any, read: Callable[[], Awaitable[Answer]]
+        self, msg_id: Any, read: Callable[[], Awaitable[Make]]
     ) -> None:
         """``_result`` for an answer that can have some MB (``_send_large``)."""
         await _send_large(
@@ -531,7 +533,7 @@ class _Session:
         agent_id = self._agent_id
         try:
             gateway.count(agent_id)
-            reads: Mapping[str, Callable[[], Awaitable[Answer]]] = {
+            reads: Mapping[str, Callable[[], Awaitable[Make]]] = {
                 "get_states": lambda: gateway.states(agent_id),
                 "get_services": lambda: gateway.services(agent_id),
             } | {
@@ -560,7 +562,7 @@ class _Session:
         except HAFailure as err:
             await self._error(msg_id, err.code, err.message)
 
-    def _start_read(self, msg_id: Any, read: Callable[[], Awaitable[Answer]]) -> None:
+    def _start_read(self, msg_id: Any, read: Callable[[], Awaitable[Make]]) -> None:
         """Run a long read in a task of its own (MAX_STATISTICS_READS)."""
         if len(self._reads) >= MAX_STATISTICS_READS:
             msg = (
@@ -572,9 +574,7 @@ class _Session:
         self._reads.add(task)
         task.add_done_callback(self._reads.discard)
 
-    async def _run_read(
-        self, msg_id: Any, read: Callable[[], Awaitable[Answer]]
-    ) -> None:
+    async def _run_read(self, msg_id: Any, read: Callable[[], Awaitable[Make]]) -> None:
         try:
             await self._large_result(msg_id, read)
         except ConnectionError:

@@ -25,6 +25,7 @@ from hagent_app.tools import registry as registry_module
 from hagent_app.tools.monitor import ScopeMonitor
 from hagent_app.tools.registry import RegistrySnapshot, changed_entries, parse_snapshot
 from hagent_app.tools.scope import agent_scope
+from helpers.answers import taken
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.gate import LISTS, Gate
 from helpers.home import DEV_KITCHEN, DEV_THERMO
@@ -529,7 +530,7 @@ async def test_the_channel_does_not_say_not_found_for_an_entity_in_doubt(
             await gateway.state(agent.id, "light.lounge")
         assert info.value.code == "not_found"
         # A list holds only what the scope permits for certain.
-        listed = [s["entity_id"] for s in (await gateway.states(agent.id)).data]
+        listed = [s["entity_id"] for s in await taken(gateway.states(agent.id))]
         assert listed == ["switch.kettle"]
 
 

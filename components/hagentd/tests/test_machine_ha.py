@@ -31,6 +31,7 @@ from hagent_app.machine.ha_api import HAGateway, HAServices, event_fate
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.scope import agent_scope
 from helpers.agents import definition
+from helpers.answers import taken
 from helpers.fake_ha import FakeCommandError
 from helpers.fake_incus import short_dir
 from helpers.gate import LISTS, Gate, Pause
@@ -1391,23 +1392,21 @@ def test_the_statistics_limit_is_under_the_wait_of_the_clients() -> None:
 async def test_the_loop_runs_while_a_machine_reads_all_states(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The list of all states is made in parts. When the scope ends between
-    two parts, the app starts again with the new scope."""
-    monkeypatch.setattr(ha_api, "LIST_PART", 2)
-    parts: list[str] = []
-    data = ha_api.state_data
+    monkeypatch.setattr(ha_api, "LIST_PART", 1)
+    data, runs = ha_api.state_data, list[int]()
+    parts = 0
 
-    def first(state: Any) -> dict[str, Any]:
-        if not parts:
-            # A registry change between this part and the next one.
-            asyncio.get_running_loop().call_soon(env.h.registry._new_view)
-        parts.append(state.entity_id)
+    def part(state: Any) -> dict[str, Any]:
+        nonlocal parts
+        parts += 1
+        asyncio.get_running_loop().call_soon(lambda: runs.append(parts))
         return data(state)
 
-    monkeypatch.setattr(ha_api, "state_data", first)
-    found = (await env.gateway.states(env.agent.id)).data
+    monkeypatch.setattr(ha_api, "state_data", part)
+    found = await taken(env.gateway.states(env.agent.id))
     assert sorted(s["entity_id"] for s in found) == KITCHEN_IDS
-    assert len(parts) > len(KITCHEN_IDS)
+    # The loop ran after each part.
+    assert runs == list(range(1, len(KITCHEN_IDS) + 1))
 
 
 async def test_large_answers_become_text_off_the_loop(
@@ -1544,8 +1543,10 @@ async def test_a_rest_answer_does_not_leave_after_its_scope_ended(
     marker = LARGE_REST[path]
     assert marker in texts.made[0]  # else the test proves nothing
     assert marker not in json.dumps(body)
-    assert status == 200
-    assert len(texts.made) == 2
+    if "light.kitchen" in path:  # The request names it.
+        assert (status, body["code"], len(texts.made)) == (503, "ha_unavailable", 1)
+    else:
+        assert (status, len(texts.made)) == (200, 2)
 
 
 @asynccontextmanager
@@ -1598,35 +1599,115 @@ async def test_a_websocket_answer_does_not_leave_after_its_scope_ended(
 async def test_the_state_list_takes_the_scope_after_the_wait_for_its_turn(
     env: Env,
 ) -> None:
-    """One machine at a time builds its list. All states fit one part here, so
-    no check between two parts can help."""
-    assert len(env.h.states) < ha_api.LIST_PART
+    """One machine at a time builds its list."""
     async with env.gateway.builds:
-        work = asyncio.create_task(env.gateway.states(env.agent.id))
+        work = asyncio.create_task(taken(env.gateway.states(env.agent.id)))
         await wait_until(lambda: bool(env.gateway.builds._waiters))
         await env.rescope(HALL)
-    found = {s["entity_id"] for s in (await work).data}
+    found = {s["entity_id"] for s in await work}
     assert found
     assert not found & set(KITCHEN_IDS)
 
 
-@pytest.mark.usefixtures("rows")
-async def test_a_large_answer_gives_up_when_the_scope_changes_each_time(
+async def test_a_large_answer_gives_up_after_the_second_loss(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def change() -> None:
-        env.h.registry._new_view()  # as each registry event does
-
-    texts = Texts(monkeypatch, change, each=True)
+    scopes = iter([HALL, KITCHEN])  # Each one loses what the other permits.
+    texts = Texts(monkeypatch, lambda: env.rescope(next(scopes)), each=True)
     status, body, _ = await env.call("GET", "/ha/api/states")
     assert (status, body["code"]) == (503, "ha_unavailable")
-    assert len(texts.made) == ha_api.MAX_READS
-    # The access to the entities of a history stays: no new read.
-    texts.made.clear()
-    path = "/ha/api/history/period?filter_entity_id=light.kitchen"
-    status, body, _ = await env.call("GET", path)
-    assert (status, body[0][0]["entity_id"]) == (200, "light.kitchen")
+    assert len(texts.made) == 2
+
+
+async def _edited(env: Env, _patch: pytest.MonkeyPatch) -> None:
+    await env.rescope(
+        {**KITCHEN, "scope": {"areas": ["kitchen"], "entities": ["light.hall"]}}
+    )
+
+
+async def _expired(env: Env, patch: pytest.MonkeyPatch) -> None:
+    later = env.gateway._clock() + 2 * ha_api.SCOPE_TTL
+    patch.setattr(env.gateway, "_clock", lambda: later)
+    env.h.registry._new_view()
+
+
+async def _other_entity(env: Env, _patch: pytest.MonkeyPatch) -> None:
+    """HA changes an entity outside the scope, and the app loads it."""
+    loads = env.h.registry.reload_count
+    env.h.ha.entry("entity", "light.hall")["name"] = "Other"
+    await env.h.ha.registry_changed("entity", "light.hall")
+    await wait_until(
+        lambda: (
+            env.h.registry.reload_count > loads and env.h.registry.settled() is not None
+        )
+    )
+
+
+async def _other_doubt(env: Env, _patch: pytest.MonkeyPatch) -> None:
+    """As above, but the app has not loaded it yet (``Gate``)."""
+    await env.h.ha.registry_changed("entity", "light.hall")
+    await wait_until(lambda: env.h.registry.state == "changing")
+
+
+@pytest.mark.usefixtures("rows")
+@pytest.mark.parametrize("change", [_edited, _expired, _other_entity, _other_doubt])
+@pytest.mark.parametrize("path", [*LARGE_REST, *LARGE_WS])
+async def test_a_change_that_keeps_the_access_costs_no_read(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    change: Callable[[Env, pytest.MonkeyPatch], Awaitable[None]],
+) -> None:
+    """A heating controller reads all the time. It must get its answer, and HA
+    must get each read one time."""
+    sent: list[int] = []
+    gate = Gate(env.h.ha)
+
+    async def during() -> None:
+        if change is _other_doubt:
+            gate.__enter__()
+        await change(env, monkeypatch)
+        sent.append(len(env.h.ha.commands))
+
+    texts = Texts(monkeypatch, during, each=True)
+    try:
+        if path in LARGE_REST:
+            marker = LARGE_REST[path]
+            status, body, _ = await env.call("GET", f"/ha/api/{path}")
+            assert status == 200, body
+        else:
+            fields, marker = LARGE_WS[path]
+            [reply] = await _ws_commands(env, [{"type": path, **fields}])
+            assert reply["success"], reply
+            body = reply["result"]
+    finally:
+        gate.open.set()
+        env.h.ha.handlers.pop(LISTS[0], None)
+    assert marker in json.dumps(body)
     assert len(texts.made) == 1
+    assert sent == [sent[0]]
+    if change is not _other_doubt:  # There, the app now loads its lists.
+        assert len(env.h.ha.commands) == sent[0]
+
+
+async def test_an_entity_in_doubt_leaves_the_list_of_states(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other entities of the machine still arrive."""
+    gate = Gate(env.h.ha)
+
+    async def doubt() -> None:
+        gate.__enter__()
+        await env.h.ha.registry_changed("entity", "light.kitchen")
+        await wait_until(lambda: env.h.registry.state == "changing")
+
+    texts = Texts(monkeypatch, doubt)
+    try:
+        status, body, _ = await env.call("GET", "/ha/api/states")
+    finally:
+        gate.__exit__()
+    assert _LIGHT in texts.made[0]
+    assert (status, [s["entity_id"] for s in body]) == (200, ["switch.kettle"])
 
 
 async def test_a_deleted_agent_gets_no_large_answer(

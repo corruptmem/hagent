@@ -36,7 +36,13 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha import State
 from hagent_app.http.events import ChangeEvents
 from hagent_app.machine import ha_api
-from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices, event_fate
+from hagent_app.machine.ha_api import (
+    Answer,
+    HAFailure,
+    HAGateway,
+    HAServices,
+    event_fate,
+)
 from hagent_app.tools import ToolContext, ToolExecutor
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.base import ToolEnv
@@ -595,15 +601,28 @@ async def _list(world: Any, gateway: HAGateway, which: str) -> None:
     """A registry list. All of it must fit one moment."""
     world.moments.clear()
     try:
-        answer = await gateway.registry_list(world.asking, which)
+        make = await gateway.registry_list(world.asking, which)
+        answer = await make()
     except HAFailure:
         return
     world.counts["listed"] += 1
     found = {e[KEYS[which]] for e in answer.data}
     assert any(found <= m[which] for m in world.moments), (which, found, world.moments)
-    await world.pause()  # The app makes the text.
-    if gateway.still(answer):
-        assert found <= world.visible()[which], which
+    if await _leaves(world, gateway, answer):
+        if which == "entity":
+            # HA can have renamed one: the question is only the permission.
+            assert world.scope()[0].read.covers(found), found
+        else:
+            assert found <= world.visible()[which], which
+
+
+async def _leaves(world: Any, gateway: HAGateway, answer: Answer) -> bool:
+    """The app makes the text of the answer. Then the last check."""
+    await world.pause()
+    try:
+        return await gateway.permits(answer)
+    except HAFailure:
+        return False
 
 
 async def _ask(
@@ -658,6 +677,9 @@ async def _ask(
         answer = gateway.history(agent.id, "2026-12-29T00:00:00Z", None, asked, {})
     try:
         data = await answer
+        if kind not in ("call", "state"):
+            large = await data()
+            data = large.data
     except HAFailure:
         return
     if kind == "call":
@@ -665,11 +687,8 @@ async def _ask(
     world.counts["read"] += 1
     what = f"{kind} {names} of {world.agents[agent.id].definition}"
     assert "secret" not in repr(data), what
-    if kind == "state":
-        return
-    await world.pause()  # The app makes the text.
-    if gateway.still(data):
-        rows = data.data if kind == "states" else [r for e in data.data for r in e]
+    if kind != "state" and await _leaves(world, gateway, large):
+        rows = data if kind == "states" else [r for e in data for r in e]
         read = world.scope()[0].read
         assert read.covers(r["entity_id"] for r in rows), what
 

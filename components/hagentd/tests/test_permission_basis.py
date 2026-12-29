@@ -24,6 +24,7 @@ from hagent_app.tools import registry as registry_module
 from hagent_app.tools.audit import MACHINE_ORIGIN
 from hagent_app.tools.registry import changed_entries
 from hagent_app.tools.scope import agent_scope
+from helpers.answers import taken
 from helpers.fake_ha import FakeHA
 from helpers.gate import LISTS, Gate, Pause
 from helpers.home import DEV_KITCHEN, DEV_THERMO
@@ -203,11 +204,6 @@ def _reads(gateway: HAGateway, agent_id: str) -> dict[str, Callable[[], Any]]:
     }
 
 
-def _data(answer: Any) -> Any:
-    """What the agent gets: an ``Answer`` also holds the scope."""
-    return answer.data if isinstance(answer, ha_api.Answer) else answer
-
-
 READS = list(_reads(None, ""))  # type: ignore[arg-type]
 
 
@@ -219,15 +215,15 @@ async def test_a_read_uses_the_scope_after_the_audit_write(
     agent = await h.agent(**KITCHEN)
     read = _reads(_gateway(h), agent.id)[name]
     # Else the test proves nothing.
-    assert "'light.kitchen'" in repr(_data(await read()))
+    assert "'light.kitchen'" in repr(await taken(read()))
     h.reset()
     with Pause(h.audit, "begin") as pause:
-        work = asyncio.create_task(read())
+        work = asyncio.create_task(taken(read()))
         await _at(pause)
         await change(h, agent)
         pause.open.set()
         try:
-            answer = _data(await work)
+            answer = await work
         except HAFailure as err:
             answer = err.code
     assert "light.kitchen" not in repr(answer).replace("light.kitchen_spot", "")
@@ -290,21 +286,36 @@ async def test_each_page_is_a_new_read(
         assert (await _rows(h))[-1]["status"] == "error"
 
 
-@pytest.mark.parametrize("name", READS)
-async def test_an_answer_that_was_permitted_reaches_the_agent(
-    h: Harness, name: str
-) -> None:
-    """The time of the check of a read is the time when the app takes the
-    data. A later change does not take the data back. The route checks a large
-    answer again before it leaves (``HAGateway.still``, TASK-188)."""
+async def test_the_state_that_was_permitted_reaches_the_agent(h: Harness) -> None:
+    """The time of the check of a small read is the time when the app takes
+    the data. A later change does not take the answer back."""
     agent = await h.agent(**KITCHEN)
-    read = _reads(_gateway(h), agent.id)[name]
+    read = _reads(_gateway(h), agent.id)["state"]
     with Pause(h.audit, "finish", before=True) as pause:
         work = asyncio.create_task(read())
         await _at(pause)
         await _rescoped(h, agent)
         pause.open.set()
-        assert "'light.kitchen'" in repr(_data(await work))
+        assert "'light.kitchen'" in repr(await work)
+
+
+@pytest.mark.parametrize("name", [n for n in READS if n != "state"])
+async def test_a_large_answer_uses_the_scope_of_its_last_moment(
+    h: Harness, name: str
+) -> None:
+    """TASK-188: the app waits a second time, for the text of the answer."""
+    agent = await h.agent(**KITCHEN)
+    read = _reads(_gateway(h), agent.id)[name]
+    with Pause(h.audit, "finish", before=True) as pause:
+        work = asyncio.create_task(taken(read()))
+        await _at(pause)
+        await _rescoped(h, agent)
+        pause.open.set()
+        try:
+            found = repr(await work)
+        except HAFailure as err:
+            found = err.code
+    assert "'light.kitchen'" not in found
 
 
 @pytest.mark.parametrize("change", [_loaded, _rescoped])
@@ -347,10 +358,10 @@ async def test_a_registry_list_comes_from_one_view(h: Harness, which: str) -> No
     device and its old area are outside the scope before and after."""
     agent = await h.agent(**KITCHEN)
     gateway = _gateway(h)
-    before = _ids((await gateway.registry_list(agent.id, which)).data, which)
+    before = _ids(await taken(gateway.registry_list(agent.id, which)), which)
     command = "config/entity_registry/list"
     with Pause(h.client, "command_sized", lambda m: m["type"] == command) as pause:
-        work = asyncio.create_task(gateway.registry_list(agent.id, which))
+        work = asyncio.create_task(taken(gateway.registry_list(agent.id, which)))
         await _at(pause)
         h.ha.entry("entity", "climate.lounge")["device_id"] = DEV_KITCHEN
         loads = h.registry.reload_count
@@ -358,8 +369,8 @@ async def test_a_registry_list_comes_from_one_view(h: Harness, which: str) -> No
         await wait_until(lambda: h.registry.reload_count > loads)
         await _settled(h)
         pause.open.set()
-        found = _ids((await work).data, which)
-    assert found == _ids((await gateway.registry_list(agent.id, which)).data, which)
+        found = _ids(await work, which)
+    assert found == _ids(await taken(gateway.registry_list(agent.id, which)), which)
     if which == "entity":
         assert set(found) - set(before) == {"climate.lounge"}
     else:

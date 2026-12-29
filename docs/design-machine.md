@@ -1027,14 +1027,22 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
 - **The last check of a large answer (TASK-188).** Large answers are the lists of
   states, services and registry entries, the history, the logbook and the
   statistics. A thread makes the text of such an answer. So the app waits after it
-  took the data, and the scope can end in this time. The app checks the scope again
-  after its last wait, directly before it writes the answer. This is the same for
-  REST and WebSocket. If the scope ended, the app reads again, 5 times at most.
-  Then the read returns 503 `ha_unavailable`. For the history and the statistics,
-  a change that keeps the access to the entities does not start a new read. The
-  audit row of a read does not say that the app dropped its answer. The WebSocket
-  has no compression, because the library compresses a large message in a thread
-  after the check.
+  took the data, and the access can end in this time.
+  - The app resolves the scope again after its last wait, directly before it writes
+    the answer. It asks one question: does the scope of now permit each entity,
+    device, area and service that the answer holds? Then the answer leaves. This is
+    the same for REST and WebSocket.
+  - Another change does not matter: an edit of the definition that keeps the access,
+    or a change of another entity in HA.
+  - If the access to a part ended, the app makes the answer one time again from the
+    data that it has. A list then leaves the part out. A request that names an
+    entity without access returns 503 `ha_unavailable`. The second loss in one
+    request also returns 503.
+  - HA gets no command for the check or for the second answer. The request has one
+    audit row. The row is about the read of HA. It does not say that the app left
+    out a part or dropped the answer.
+  - The WebSocket has no compression, because the library compresses a large
+    message in a thread after the check.
 - **Registry lists.** All parts of one answer come from one registry view. If
   HA changes the registries during the read, the app reads again, 5 times at
   most. Then the read returns 503 `ha_unavailable` with "try again in a few
