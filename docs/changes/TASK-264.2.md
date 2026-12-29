@@ -4,4 +4,3 @@
 - `/status` of an agent shows the release and the hash of its image. An agent from before this release shows none. Its machine stays as it is.
 - hagent removes an image that it imported when no agent uses it. It never removes another image. The key `image` of the `machine` section in `options.json` has no effect now.
 - Database: the migration `20261225212012_machine_images` adds the tables of the images. It drops the tables `machine_templates` and `machine_template_keys` and the setting `machine.default_template`. Before a downgrade, run the revert file `storage/revert/20261225212012_machine_images.sql` (`components/hagentd/README.md`, "How to revert a migration").
-- This repository no longer holds the default agent, its library, its tests or the build of the machine image. They are in `hagent-default-template`.

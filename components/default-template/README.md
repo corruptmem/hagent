@@ -1,8 +1,9 @@
-# hagent-default-template
+# Default machine template
 
-The default agent of [hagent](https://github.com/corruptmem/hagent), an agent
-manager for Home Assistant. This repository publishes the agent as a complete
-machine: one file, `machine.tar.xz`, with a Debian 13 system and the agent in it.
+This folder holds the default agent of
+[hagent](https://github.com/corruptmem/hagent), an agent manager for Home
+Assistant. The build in this folder makes a machine image. The file
+`machine.tar.xz` contains Debian 13 and the agent.
 hagent downloads the file and starts a machine from it.
 
 | Folder | Content |
@@ -170,4 +171,6 @@ changes them. So a new release changes only new machines.
 `agentd/src/agentd/instructions.md` tells the agent how to change its program.
 
 This repository is public. Do not commit secrets, names, addresses or entity IDs
-of a real home. It has the MIT licence (`LICENSE`).
+of a real home.
+
+The [MIT licence](LICENSE) applies only to `components/default-template`.

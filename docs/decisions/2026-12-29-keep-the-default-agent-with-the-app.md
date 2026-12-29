@@ -26,6 +26,14 @@ that kept the default agent outside this repository.
 - Keep the Python projects and their dependency locks separate. Run both
   sets of checks from the root.
 
+Keep the built-in image address on `hagent-default-template` until the
+operator publishes an image here. At the switch, replace the rule of
+25 December that selects the newest release. The address `releases/latest`
+can point to an app release without an image. Use a specific image tag in
+the built-in address. New installations then get a newer default image only
+when an app release updates that tag. An operator can still set another
+image address.
+
 The repository now holds more history. Checks need a second Python version.
 Image builds use CI time, and a change to the channel still needs to work
 with agents from older images. The operator must select an image release

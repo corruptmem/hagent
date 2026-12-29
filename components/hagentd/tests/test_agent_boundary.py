@@ -15,6 +15,14 @@ def _imports(path: Path, forbidden: str) -> list[int]:
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and not node.level:
             names = [node.module or ""]
+        elif (
+            isinstance(node, ast.Call)
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and ast.unparse(node.func) in {"importlib.import_module", "__import__"}
+        ):
+            names = [node.args[0].value]
         else:
             continue
         if any(name.split(".")[0] == forbidden for name in names):
@@ -51,3 +59,14 @@ def test_nested_and_aliased_imports(tmp_path: Path) -> None:
         "    import agentd_other\n"
     )
     assert _imports(path, "agentd") == [1, 3]
+
+
+def test_literal_dynamic_imports(tmp_path: Path) -> None:
+    path = tmp_path / "client.py"
+    path.write_text(
+        'importlib.import_module("agentd.channel")\n'
+        '__import__("hagent_app")\n'
+        'log("agentd")\n'
+    )
+    assert _imports(path, "agentd") == [1]
+    assert _imports(path, "hagent_app") == [2]

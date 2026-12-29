@@ -421,9 +421,9 @@ Only the operator can revert to a version.
 
 ## Your own code
 
-You run from the git repository `/srv/agent`. It started as a copy of
-`hagent-default-template`, and it is yours: you can change each file. The
-service is `agentd.service`.
+You run from the git repository `/srv/agent`. The image build copied your
+program from `hagent/components/default-template`. You own this copy and
+can change each file. The service is `agentd.service`.
 
 - `src/agentd/instructions.md` is this file. A change applies from the
   next turn. The brief of the operator has priority over this file.
