@@ -1,9 +1,11 @@
 ---
 id: TASK-269
 title: Find the test that leaves a client session open
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-25 06:29'
+updated_date: '2026-12-29 17:23'
 labels: []
 dependencies: []
 priority: low
