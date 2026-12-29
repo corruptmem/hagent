@@ -4,7 +4,7 @@ title: 'One repository: default template and a playground with the full hagent'
 status: In Progress
 assignee: []
 created_date: '2026-12-29 06:24'
-updated_date: '2026-12-29 08:38'
+updated_date: '2026-12-29 14:39'
 labels:
   - machine
   - tooling
@@ -29,4 +29,6 @@ The operator asked on 2026-12-29 to move hagent-default-template back into this 
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-29: both subtasks are done. The operator has not tried the playground yet.
+
+2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
 <!-- SECTION:NOTES:END -->

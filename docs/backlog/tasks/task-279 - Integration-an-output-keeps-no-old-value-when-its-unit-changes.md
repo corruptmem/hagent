@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-29 03:55'
-updated_date: '2026-12-29 05:14'
+updated_date: '2026-12-29 14:39'
 labels:
   - integration
   - outputs
@@ -26,6 +26,12 @@ When an agent changes the unit of a sensor or number output, the HA entity can s
 - [x] #2 After a change of the unit, the entity shows no old value with the new unit
 - [x] #3 A change of another option, for example the name or the icon, keeps the value
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

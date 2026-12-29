@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-13 16:43'
-updated_date: '2026-12-29 04:30'
+updated_date: '2026-12-29 14:38'
 labels:
   - machine
   - frontend
@@ -28,6 +28,12 @@ The /files panel of a machine agent lists each symbolic link as its own kind, "l
 - [x] #3 A broken link or a link loop lists as a link with no target kind, and the listing does not fail
 - [x] #4 Tests cover the three cases; the target resolves through the machine SFTP channel only
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

@@ -106,6 +106,23 @@ The script runs `scripts/package-app.sh` and then `podman build`. It tags
 the image `localhost/hagent:<version>` and `localhost/hagent:latest`. The
 first build takes about 10 minutes.
 
+The image also holds the commit of the sources and the build time. The UI
+shows them with the version at the end of the Settings page. So you can see
+which build runs. The script reads the commit from git, and it adds `-dirty`
+when the sources have changes. The build time is in UTC. The browser shows it
+in its own time zone.
+
+A folder with no `.git` (for example an exported copy of the sources) has no
+commit. Set the values before the script:
+
+```sh
+sudo HAGENT_BUILD_COMMIT=<commit> deploy/standalone/build.sh
+```
+
+`<commit>` is 7 to 64 lower-case hexadecimal characters, with `-dirty` when it
+applies. `HAGENT_BUILD_TIME` replaces the build time, as ISO 8601 text with a
+time zone, for example `2026-12-29T14:20:00Z`.
+
 The base image comes from `BUILD_FROM` in `deploy/standalone/Dockerfile` (the HA
 Debian base image). The script keeps that default. To use another base
 image, set `BUILD_FROM` before the script:

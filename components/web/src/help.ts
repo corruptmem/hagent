@@ -446,7 +446,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   default_image: {
     label: "Default image",
-    help: "The https address of the machine image that a new machine agent starts from when you name no other one. The release must have a SHA-256 file or digest. The code of the image runs as root in the new machine. A change applies only to new agents.",
+    help: "The https address of the machine image that a new machine agent starts from when you name no other one. Add .sha256 to this address to get the address of the hash file. The code of the image runs as root in the new machine. A change applies only to new agents.",
   },
   library_skills_default: {
     label: "Default skills",
@@ -625,7 +625,7 @@ export const SETTINGS_SECTIONS = {
   newMachines: {
     title: "Image of new machines",
     intro:
-      "A new machine agent starts from the newest release at this address. The agent owns its copy, and hagent never updates it. Only you can change this value.",
+      "A new machine agent starts from the image at this address. Only you can change this value.",
   },
   traceLimits: {
     title: "Traces",

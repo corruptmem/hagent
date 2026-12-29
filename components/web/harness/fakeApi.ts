@@ -132,7 +132,16 @@ const EMPTY =
 const GET: Route[] = [
   [
     /^api\/session$/,
-    () => ok({ login: true, person: { id: "p1", name: "Person A" } }),
+    () =>
+      ok({
+        login: true,
+        person: { id: "p1", name: "Person A" },
+        build: {
+          version: "0.6.0",
+          commit: "1a2b3c4d",
+          built_at: "2026-11-29T14:20:00+00:00",
+        },
+      }),
   ],
   [/^api\/push$/, () => ok(pushState())],
   [/^api\/programs$/, () => ok(programList())],

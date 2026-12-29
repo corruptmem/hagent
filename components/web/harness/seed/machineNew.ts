@@ -6,6 +6,8 @@ import type {
   MachineNew,
 } from "../../src/api/machineNew";
 
+const RELEASE = "default-template-v1.2.0";
+
 export const MACHINE_NEW: MachineNew = {
   limits: {
     daily_usd: 0.5,
@@ -21,8 +23,7 @@ export const MACHINE_NEW: MachineNew = {
       source: null,
     },
   ],
-  image:
-    "https://github.com/example/image/releases/latest/download/machine.tar.xz",
+  image: `https://github.com/corruptmem/hagent/releases/download/${RELEASE}/machine.tar.xz`,
 };
 
 const SHA256 = "3f9c2a18d41e07c0".repeat(4);
@@ -32,8 +33,8 @@ export function imageCheck(body: unknown): ImageCheck {
   const { url } = JSON.parse(String(body)) as { url: string };
   return {
     address: url,
-    url: url.replace("latest/download", "download/v1.2.0"),
-    release: "v1.2.0",
+    url,
+    release: /\/releases\/download\/([^/]+)\//.exec(url)?.[1] ?? null,
     sha256: SHA256,
     imported: url === MACHINE_NEW.image,
   };
@@ -41,8 +42,8 @@ export function imageCheck(body: unknown): ImageCheck {
 
 export const AGENT_IMAGE: AgentImage = {
   address: MACHINE_NEW.image,
-  url: MACHINE_NEW.image.replace("latest/download", "download/v1.2.0"),
-  release: "v1.2.0",
+  url: MACHINE_NEW.image,
+  release: RELEASE,
   sha256: SHA256,
   created_at: "2026-12-20T09:00:00+00:00",
 };

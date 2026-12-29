@@ -11,6 +11,7 @@ import type {
   MemoryReport,
 } from "../../src/api/types";
 import { HEATING } from "./agents";
+import { MACHINE_NEW } from "./machineNew";
 import type { OutputWrite } from "../../src/api/outputs";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 import HARNESSES from "../../src/test/fixtures/harnesses.json";
@@ -186,8 +187,7 @@ const SETTING_DEFAULTS: SettingValues = {
     install_mib: 2048,
   },
   egress_refused_networks: [],
-  default_image:
-    "https://github.com/example/image/releases/latest/download/machine.tar.xz",
+  default_image: MACHINE_NEW.image,
   database_warning_mb: 4096,
   stall_threshold_ms: 500,
   pin_notify: { users: [], services: [] },

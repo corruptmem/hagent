@@ -22,10 +22,10 @@ from hagent_app.harness.descriptor import (
 )
 
 # The image of a new machine agent when the person names no other one
-# (TASK-264.2): the newest release with the default agent.
+# (TASK-281.4): a tagged release of the default agent in this repository.
 DEFAULT_IMAGE_URL = (
-    "https://github.com/corruptmem/hagent-default-template"
-    "/releases/latest/download/machine.tar.xz"
+    "https://github.com/corruptmem/hagent"
+    "/releases/download/default-template-v1.2.0/machine.tar.xz"
 )
 
 # The rows of the definition view of a machine agent (TASK-210.13): the

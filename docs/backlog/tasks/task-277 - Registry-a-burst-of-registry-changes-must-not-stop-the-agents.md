@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-29 03:55'
-updated_date: '2026-12-29 06:24'
+updated_date: '2026-12-29 14:38'
 labels:
   - app
   - tools
@@ -35,6 +35,12 @@ Goal: a registry change affects only the calls that depend on the changed data, 
 - [x] #5 The refusal and the diagnostics tell a registry that is not current apart from an HA outage
 - [x] #6 The design documents describe the rule, and an ADR records why it is safe
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

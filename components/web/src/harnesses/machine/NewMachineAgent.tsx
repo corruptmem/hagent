@@ -133,7 +133,7 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
             image: { url: image.address, sha256: image.sha256 },
           });
         } catch (error) {
-          // Show the new release and its hash.
+          // Show the current hash and release, if the address names one.
           if (error instanceof ApiError && error.code === "image_changed")
             void check.refetch();
           throw error;

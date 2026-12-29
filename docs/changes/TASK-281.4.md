@@ -1,0 +1,1 @@
+- Start new machine agents from the tagged `default-template-v1.2.0` image in the hagent repository by default.
