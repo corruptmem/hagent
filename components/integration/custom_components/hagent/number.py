@@ -84,7 +84,13 @@ class HagentInputNumber(HagentInputEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Send the new value to the app. HA converts a value from the unit
-        that it shows, and that leaves digits that nobody entered."""
-        if self.native_unit_of_measurement != self.unit_of_measurement:
+        that it shows, and that leaves digits that nobody entered.
+
+        ``unit`` names the unit of the number: the app refuses the command
+        when the input has another unit by then (link revision 23)."""
+        unit = self.native_unit_of_measurement
+        if unit != self.unit_of_measurement:
             value = round(value, CONVERTED_DIGITS)
-        await self._send(int(value) if float(value).is_integer() else value)
+        await self._send(
+            int(value) if float(value).is_integer() else value, {"unit": unit}
+        )

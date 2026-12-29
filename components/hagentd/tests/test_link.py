@@ -919,7 +919,7 @@ async def test_hello_keeps_protocol_1_and_adds_revision_22(env: Env) -> None:
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 22)
+    assert (hello["protocol"], hello["revision"]) == (1, 23)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (

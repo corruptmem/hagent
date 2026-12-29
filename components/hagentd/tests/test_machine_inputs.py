@@ -17,6 +17,7 @@ from hagent_app.agents.store import delete_agent
 from hagent_app.http import HttpServer
 from hagent_app.inputs.component import InputsComponent
 from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
+from hagent_app.link.protocol import LinkError, parse_input
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.metadata import _INPUT_FIELDS
 from hagent_app.router.errors import RouterNotRunningError
@@ -48,8 +49,14 @@ async def _put(env: Env, agent_id: str, key: str, spec: dict[str, Any]) -> Any:
     return body
 
 
-async def _change(
-    env: Env, agent_id: str, key: str, value: Any, user: str | None = "ann"
+async def _change(  # noqa: PLR0913 - one value for each field of the command
+    env: Env,
+    agent_id: str,
+    key: str,
+    value: Any,
+    user: str | None = "ann",
+    *,
+    unit: tuple[str | None] | None = None,
 ) -> dict[str, Any]:
     return await env.inputs.change(
         agent_id,
@@ -58,6 +65,7 @@ async def _change(
         user_id=user,
         user_name=None if user is None else user.title(),
         context_id="ctx",
+        **({} if unit is None else {"unit": unit}),
     )
 
 
@@ -613,3 +621,45 @@ async def test_the_same_unit_keeps_the_number(env: Env, change: dict[str, Any]) 
     await _change(env, agent.id, "it", 20)
     body = await _put(env, agent.id, "it", {**HEAT, **change})
     assert (body["value"], body["user_id"]) == (20, "ann")
+
+
+@pytest.mark.parametrize("sent", ["°C", None], ids=["old unit", "no unit"])
+async def test_a_late_number_in_another_unit_is_refused(
+    env: Env, sent: str | None
+) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", HEAT)
+    await _change(env, agent.id, "it", 20)
+    assert len(await _waiting(env, agent.id, 1)) == 1
+    await env.read(agent.id)
+    await _put(env, agent.id, "it", {**HEAT, "unit": "°F"})
+    with pytest.raises(StoreError) as refused:
+        await _change(env, agent.id, "it", 20, unit=(sent,))
+    assert refused.value.code == "unit_changed"
+    assert "°F" in refused.value.message
+    [row] = await env.inputs.rows(agent.id)
+    assert (row.value, row.value_at) == (None, None)
+    assert await env.read(agent.id) == []
+
+
+@pytest.mark.parametrize(
+    ("unit", "sent"),
+    [("m³", ("m3",)), ("°F", ("°F",)), (None, (None,)), ("°F", None)],
+    ids=["other spelling", "same unit", "no unit", "older integration"],
+)
+async def test_a_number_in_the_unit_of_the_input_is_taken(
+    env: Env, unit: str | None, sent: tuple[str | None] | None
+) -> None:
+    agent = await env.machine_agent()
+    spec = {"name": "Level", "platform": "number", "min": 0, "max": 200}
+    await _put(env, agent.id, "it", {**spec, "unit": unit})
+    assert (await _change(env, agent.id, "it", 20, unit=sent))["status"] == "queued"
+
+
+def test_the_command_input_reads_the_unit() -> None:
+    command = {"agent_id": "a", "key": "it", "value": 1}
+    assert parse_input(command).unit is None
+    assert parse_input({**command, "unit": None}).unit == (None,)
+    assert parse_input({**command, "unit": "kW"}).unit == ("kW",)
+    with pytest.raises(LinkError):
+        parse_input({**command, "unit": 1})

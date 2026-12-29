@@ -70,7 +70,9 @@ class FakeRuntime:
         self.hub_identifier = ("hagent", "app_entry")
         self.connected = True
         self.reply = reply
-        self.calls: list[tuple[str, str, Any, Context | None]] = []
+        self.calls: list[
+            tuple[str, str, Any, Context | None, Mapping[str, Any] | None]
+        ] = []
 
     def index(self, agent: Mapping[str, Any]) -> AgentIndex:
         return index_agent(agent)
@@ -82,9 +84,14 @@ class FakeRuntime:
         return str(item["name"])
 
     async def set_input(
-        self, agent_id: str, key: str, value: Any, context: Context | None
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        context: Context | None,
+        fields: Mapping[str, Any] | None = None,
     ) -> Any:
-        self.calls.append((agent_id, key, value, context))
+        self.calls.append((agent_id, key, value, context, fields))
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
@@ -155,6 +162,11 @@ async def test_each_kind_sends_its_value_with_the_context() -> None:
         ("boost", True),
     ]
     assert all(c[0] == AGENT and c[3] is context for c in runtime.calls)
+    # Only a number names its unit (link revision 23).
+    units = [c[4] for c in runtime.calls]
+    assert units == [
+        {"unit": "°C"} if c[1] == "target" else None for c in runtime.calls
+    ]
 
 
 @pytest.mark.parametrize(

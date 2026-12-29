@@ -646,3 +646,10 @@ async def test_a_value_after_a_new_unit_stays(env: Env) -> None:
     # The agent declares the output again, as at each start.
     _, body, _ = await env.call(agent, "PUT", "/outputs/t", new)
     assert (body["unit"], body["value"]) == ("°F", 68)
+
+
+async def test_a_statistics_alias_of_the_unit_keeps_the_value(env: Env) -> None:
+    spec = {"name": "Gas", "platform": "sensor", "state_class": "total"}
+    agent = await _written(env, {**spec, "unit": "m3"})
+    _, body, _ = await env.call(agent, "PUT", "/outputs/t", {**spec, "unit": "m³"})
+    assert (body["unit"], body["value"]) == ("m³", 20)

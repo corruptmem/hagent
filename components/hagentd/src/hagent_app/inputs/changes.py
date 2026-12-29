@@ -129,7 +129,7 @@ def fit(
     stale = (
         isinstance(spec, NumberSpec)
         and isinstance(old, NumberSpec)
-        and units.canonical(old.unit) != units.canonical(spec.unit)
+        and not units.same_unit(old.unit, spec.unit)
     )
     try:
         check_value(spec, current)

@@ -464,9 +464,7 @@ class OutputsComponent:
                 # A value and its attributes are in the old unit (TASK-279).
                 stale = (
                     current.value is not None or bool(current.attributes)
-                ) and units.canonical(spec.get("unit")) != units.canonical(
-                    current.spec.get("unit")
-                )
+                ) and not units.same_unit(spec.get("unit"), current.spec.get("unit"))
                 try:
                     value = check_value(new.parsed(), current.value)
                 except OutputValueError:

@@ -1389,13 +1389,18 @@ class HagentRuntime:
         )
 
     async def set_input(
-        self, agent_id: str, key: str, value: Any, context: Context | None
+        self,
+        agent_id: str,
+        key: str,
+        value: Any,
+        context: Context | None,
+        fields: Mapping[str, Any] | None = None,
     ) -> Any:
         """Send the change of a managed input: the command ``input``.
 
         ``context`` is the HA context of the change. Its user ID is the user
         who acted, or ``None`` for an automation. An app before revision 20
-        ignores the name of the user.
+        ignores the name of the user. ``fields`` are more fields of the command.
         """
         user_id = None if context is None else context.user_id
         user = None if user_id is None else await self.hass.auth.async_get_user(user_id)
@@ -1408,6 +1413,7 @@ class HagentRuntime:
                 "user_id": user_id,
                 "user_name": None if user is None else user.name,
                 "context_id": None if context is None else context.id,
+                **(fields or {}),
             },
             COMMAND_TIMEOUT,
         )
