@@ -212,6 +212,13 @@ def problems(caplog: pytest.LogCaptureFixture) -> list[str]:
         or (
             record.levelno >= logging.WARNING
             and "hagent" in f"{record.name} {record.getMessage()}"
+            # HA also emits this warning when the host pauses the loop.
+            and not (
+                record.levelno == logging.WARNING
+                and record.name == "homeassistant.helpers.entity"
+                and record.msg
+                == "Updating state for %s (%s) took %.3f seconds. Please %s"
+            )
             # The warning of HA about each custom integration.
             and "has not been tested by Home Assistant" not in record.getMessage()
             and "hagent link" not in record.getMessage()

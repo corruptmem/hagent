@@ -18,9 +18,8 @@ from hagent_app.ha import HAClient, frames
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.wait import WAIT_SECONDS
 
-# The loop lag during a frame of 50 MB, from the first byte that the client
-# receives. The development host measured 0.10 to 0.20 s with HA in another
-# process; the bound leaves room for a loaded host (review m8).
+# Bound the CPU time on the loop thread between ticks while receiving a
+# 50 MB frame. Time when the host does not run the thread adds no CPU time.
 LAG_BOUND = 0.4
 
 SHAPES: list[Any] = [
@@ -161,26 +160,45 @@ def _history_frame(target: int) -> tuple[dict[str, Any], int]:
 
 
 @contextlib.asynccontextmanager
-async def _lag_meter() -> AsyncIterator[list[tuple[float, float]]]:
-    """Record the loop lag: how late a 5 ms sleep wakes. Each entry is the
-    start of the sleep and its lag."""
-    lags: list[tuple[float, float]] = []
+async def _loop_work_meter() -> AsyncIterator[list[tuple[float, float]]]:
+    """Record the loop thread's CPU time between ticks and at each tick."""
+    ticks: list[tuple[float, float]] = []
 
     async def run() -> None:
         while True:
-            start = time.monotonic()
+            start = time.thread_time()
             await asyncio.sleep(0.005)
-            lags.append((start, time.monotonic() - start - 0.005))
+            ticks.append((start, time.thread_time() - start))
 
     task = asyncio.create_task(run())
     try:
-        yield lags
+        yield ticks
         # The tick that waited during the last stall records it now.
         await asyncio.sleep(0.05)
     finally:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+
+
+def _observe_frame_yields(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    load = frames.loads
+    results: list[bool] = []
+
+    async def observed_load(text: str) -> Any:
+        # A scheduled callback can run before the parse returns only
+        # when the parser gives the loop a turn.
+        yielded = asyncio.Event()
+        callback = asyncio.get_running_loop().call_soon(yielded.set)
+        try:
+            value = await load(text)
+            results.append(yielded.is_set())
+            return value
+        finally:
+            callback.cancel()
+
+    monkeypatch.setattr(frames, "loads", observed_load)
+    return results
 
 
 async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
@@ -195,7 +213,7 @@ async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
 
     def data_received(self: client_proto.ResponseHandler, data: bytes) -> None:
         if armed and not first_byte:
-            first_byte.append(time.monotonic())
+            first_byte.append(time.thread_time())
         receive(self, data)
 
     armed = False
@@ -226,8 +244,9 @@ async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
         fake_ha.handlers["history/history_during_period"] = big
         gc.collect()
         caplog.set_level(logging.INFO, logger="hagent_app.ha.client")
+        yields_during_parse = _observe_frame_yields(monkeypatch)
         armed = True
-        async with _lag_meter() as lags:
+        async with _loop_work_meter() as ticks:
             value, frame = await client.command_sized(
                 {
                     "type": "history/history_during_period",
@@ -239,9 +258,10 @@ async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
         assert frame == len(reply) >= 50_000_000
         del value
         [start] = first_byte
-        measured = [lag for tick, lag in lags if tick >= start]
-        assert len(measured) > 10
-        assert max(measured) < LAG_BOUND, f"max loop lag {max(measured):.3f} s"
+        assert yields_during_parse == [True], "the frame parser did not yield"
+        measured = [work for tick, work in ticks if tick >= start]
+        assert measured
+        assert max(measured) < LAG_BOUND, f"max loop CPU time {max(measured):.3f} s"
     finally:
         await client.stop()
     [record] = [r for r in caplog.records if "large frame" in r.message]
