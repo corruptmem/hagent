@@ -13,8 +13,8 @@ rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt"
 "pipx:pre-commit" = "4.7.0"
 
 [settings]
-# The full check has eleven independent parts. Use -j to lower the limit.
-jobs = 11
+# The full check has twelve independent parts. Use -j to lower the limit.
+jobs = 12
 
 [env]
 # Use a disk-backed folder by default. On a host with enough space in /tmp,
@@ -25,11 +25,42 @@ PYTEST_DEBUG_TEMPROOT = "{% if env.PYTEST_DEBUG_TEMPROOT | default(value='') %}{
 description = "Install dependencies and git hooks"
 run = [
   "uv sync --all-packages",
+  "uv sync --frozen --project components/default-template/agentd",
   "uv sync --project components/integration",
   "UV_PROJECT_ENVIRONMENT=.venv-ha2611 uv sync --project components/integration --no-default-groups --group ha2611",
   "npm ci --prefix components/web",
   "pre-commit install",
 ]
+
+[tasks.play]
+description = "Try the agent in a browser, at http://127.0.0.1:8321"
+dir = "components/default-template/playground"
+run = """
+trap : INT TERM
+docker compose down --volumes --timeout 2 2> /dev/null
+docker compose up --build || true
+docker compose down --volumes --timeout 2
+"""
+
+[tasks.scenes]
+dir = "components/default-template"
+description = "Play scenes in a room with real agents: mise run scenes -- --help"
+run = "playground/scenes/run.sh"
+
+[tasks.check-agent]
+dir = "components/default-template"
+description = "Lint, types and tests of the agent"
+run = "agentd/check.sh"
+
+[tasks.image]
+dir = "components/default-template"
+description = "Build the machine image: image/out/machine.tar.xz"
+run = "image/build.sh"
+
+[tasks.image-test]
+dir = "components/default-template"
+description = "Test the content of the built image"
+run = "python3 image/tests/test_content.py"
 
 [tasks.lint]
 description = "Lint and check formatting"
@@ -142,6 +173,7 @@ run = 'uv run python scripts/release.py "$usage_version"'
 description = "Run every check that CI and pre-commit run"
 depends = [
   "lint",
+  "check-agent",
   "typecheck",
   "test",
   "typecheck-integration",

@@ -1,0 +1,7 @@
+*
+!agentd/pyproject.toml
+!agentd/uv.lock
+!agentd/src
+!playground/agent
+**/__pycache__
+!image/rootfs/etc/tmux.conf

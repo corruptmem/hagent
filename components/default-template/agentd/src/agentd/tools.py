@@ -1,0 +1,359 @@
+"""The tools of the default agent, and the steps that the chat shows.
+
+The agent has a shell, a tool to look at an image or a PDF (``files``), and one
+tool that ends a turn with no text. For all
+things of hagent (messages, questions, requests, Home Assistant) it runs
+``hagent-cli`` in the shell.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from pydantic_ai import (
+    ModelRetry,
+    RunContext,
+    SkipToolExecution,
+    TextOutput,
+    ToolOutput,
+)
+from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
+from pydantic_ai.messages import (
+    Authority,
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+)
+from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai_harness import Shell
+
+from agentd.answer import Answer
+from agentd.channel import Channel, ChannelError, Item
+from agentd.prompts import room_late, room_post, room_react
+from agentd.rooms import TALK_MESSAGES, RoomView
+from agentd.trace import traceparent
+
+log = logging.getLogger(__name__)
+
+# The time for the look into the room before a post.
+LATE_SECONDS = 5.0
+
+
+@dataclass(slots=True)
+class Turn:
+    """The dependencies of a run: the channel and the inbox item. ``answer``
+    is the text for the operator in a turn of the chat. ``reply`` is true when
+    the operator waits for it. ``called`` is true after the first model call
+    that worked. ``view`` is the room of a room item. ``reminded`` is true after the
+    one reminder for a turn that wants to end with nothing. ``held`` is true after
+    the one post that waited for newer messages."""
+
+    channel: Channel
+    item: Item
+    answer: Answer | None = None
+    reply: bool = False
+    called: bool = False
+    view: RoomView | None = None
+    reminded: bool = False
+    held: bool = False
+
+    async def late(self, command: str) -> str | None:
+        """The notice for a ``command`` that posts in the room of this turn, when
+        others wrote there after the model read it. The command must not run then.
+
+        It holds back one post of a turn at most, so it cannot loop. When the app
+        does not answer soon, the post goes out."""
+        view = self.view
+        if view is None or self.held:
+            return None
+        if not re.search(rf"\broom\s+post\s+['\"]?{re.escape(view.room)}\b", command):
+            return None
+        try:
+            async with asyncio.timeout(LATE_SECONDS):
+                page = await asyncio.to_thread(
+                    self.channel.room_messages,
+                    view.room,
+                    after=view.last,
+                    limit=TALK_MESSAGES,
+                )
+        except (ChannelError, TimeoutError) as err:
+            log.info("cannot look for newer messages before a post: %r", err)
+            return None
+        newer = [
+            m
+            for m in page.get("messages") or ()
+            if view.is_new(m) and not m.get("withheld")
+        ]
+        # Another command of the same answer can be faster.
+        if not newer or self.held:
+            return None
+        self.held = True
+        return room_late(view, newer)
+
+    def acted(self) -> bool:
+        """True when the agent posted or reacted in the room in this turn. When the
+        app does not tell it, the turn must not go on for that."""
+        if self.view is None:
+            return False
+        try:
+            return self.view.mark.acted(self.channel)
+        except ChannelError as err:
+            log.info("cannot read what this turn did in the room: %s", err)
+            return True
+
+    @property
+    def quiet(self) -> bool:
+        """True in a turn of the chat that nobody waits for."""
+        return self.answer is not None and not self.reply
+
+
+SHELL_TEXT = """Run a shell command in this machine as root and return its output.
+
+`foreground` (the default) waits up to `timeout` seconds (default 120, at most
+270). It returns stdout and stderr together, then the PID, the path of the log,
+the path of the status file and the exit code. A command that still runs at the
+timeout is not stopped. `background` returns the PID and the paths at once. Read
+the log later with `tail`, and stop the command with the `kill` command that the
+result names. Nothing tells you when it ends.
+
+The output is cut to its last 16 KB. The log has all of it. Read a long file or
+log in parts of 15000 bytes: `head -c 15000 FILE`, then `tail -c +15001 FILE |
+head -c 15000`, and so on."""
+
+
+class PlainShell(Shell[Turn]):
+    """The shell of the Pydantic AI harness with a text of its own: the one of the
+    harness names a tool ``read_file``. It also has no line about the working
+    directory. That comes after the brief, and ``instructions.md`` has it."""
+
+    async def prepare_tools(
+        self, ctx: RunContext[Turn], tool_defs: list[ToolDefinition]
+    ) -> list[ToolDefinition]:
+        del ctx
+        return [
+            replace(d, description=SHELL_TEXT) if d.name == "shell" else d
+            for d in tool_defs
+        ]
+
+    async def for_run(self, ctx: RunContext[Turn]) -> AbstractCapability[Turn]:
+        del ctx
+        return self
+
+
+# The machine belongs to the agent, so no command is blocked and nothing is
+# hidden in the output.
+SHELL = PlainShell(
+    id="shell",
+    tools=["shell"],
+    denied_commands=[],
+    allow_interactive=True,
+    default_timeout=120,
+)
+# The harness keeps a folder with the log of each command, and never deletes one.
+JOBS = Path(".pydantic-ai-harness/shell")
+JOB_DAYS = 1
+
+
+def workspace(
+    folder: Path, levels: Mapping[str, Authority] | None = None
+) -> LocalWorkspace[Turn]:
+    """The place where the commands run, with the whole environment of the
+    agent. ``levels`` has the paths of the texts that the operator wrote."""
+    return LocalWorkspace(
+        folder, env=dict(os.environ), authority="none", path_authority=levels or None
+    )
+
+
+def forget_jobs(folder: Path) -> None:
+    """Delete the logs of the commands that ended more than a day ago. A command
+    that runs keeps its log."""
+    old = time.time() - JOB_DAYS * 86400
+    for status in (folder / JOBS).glob("*/status.json"):
+        try:
+            job = json.loads(status.read_bytes())
+            runs = job["exit_code"] is None and Path(f"/proc/{job['pid']}").exists()
+            if not runs and status.stat().st_mtime < old:
+                shutil.rmtree(status.parent)
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            log.warning("the log folder %s stays: %r", status.parent.name, err)
+
+
+def end_silently(ctx: RunContext[Turn]) -> None:
+    """End the turn with no more text. Use it when the operator needs to know
+    nothing new: nothing changed for them, or you sent it already with
+    `hagent-cli message post`. In a room, use it after a post or a reaction, or
+    when you have nothing to add. When nobody waits for an answer, the chat shows
+    nothing, also not a text that you write beside this call. When the operator
+    waits for an answer, write the answer first: the text of the turn is the
+    answer.
+    """
+    turn = ctx.deps
+    # A text that is there is the answer. A refusal makes the model write it
+    # a second time.
+    if turn.reply and turn.answer and turn.answer.text:
+        return
+    if turn.item.kind == "room":
+        # A mention asks for a response. One reminder is enough: the agent can
+        # still have a reason to stay quiet.
+        if turn.reminded or turn.acted():
+            return
+        turn.reminded = True
+        raise ModelRetry(_reminder(turn))
+    if turn.reply:
+        msg = "The operator waits for an answer. End the turn with a text."
+        raise ModelRetry(msg)
+
+
+def _reminder(turn: Turn) -> str:
+    answer = (
+        "answer with a text"
+        if turn.reply
+        else f"answer with `{room_post(turn.item, turn.view)}` in the shell"
+    )
+    return (
+        "You were mentioned, and the room shows no reply and no reaction from you."
+        f" Now {answer}, or react with `{room_react(turn.item)}`. When there is a good"
+        " reason to stay quiet, call `end_silently` again."
+    )
+
+
+def _plain_text(ctx: RunContext[Turn], text: str) -> str | None:
+    """A plain text in a turn that nobody waits for. A model writes one by
+    habit, so the model must first choose an end. The text of the last try
+    goes to the chat, or to the room of a mention: a lost message is worse than
+    one too many. After news of a room, it goes nowhere: a remark that nobody asked
+    for is worse there."""
+    item = ctx.deps.item
+    if item.kind == "room_news":
+        if ctx.deps.reminded:
+            log.info("%s: a plain text goes nowhere", item.id)
+            return None
+        ctx.deps.reminded = True
+        msg = (
+            "This text did not get into the room. When it adds something new that the"
+            f" others need, send it now with `{room_post(item)}` in the shell. Then,"
+            " or when it does not, call `end_silently`."
+        )
+        raise ModelRetry(msg)
+    if ctx.retry < ctx.max_retries and item.kind == "room":
+        msg = (
+            "This text did not get into the room. When the sender needs it to go on,"
+            f" send it now with `{room_post(item, ctx.deps.view)}` in the shell. Then,"
+            " or when nobody needs it, call `end_silently`."
+        )
+        raise ModelRetry(msg)
+    if ctx.retry < ctx.max_retries:
+        msg = (
+            "This text did not reach the operator. When it tells them something"
+            " new, for example a result, a problem or a change that you made,"
+            " send it now with `hagent-cli message post` in the shell. Then, or when"
+            " there is nothing new for them, call `end_silently`."
+        )
+        raise ModelRetry(msg)
+    log.warning("%s: the model chose no end, so its text posts", ctx.deps.item.id)
+    return text.strip()
+
+
+# How a turn of the chat ends. The two kinds have the same output tool, so a
+# request has the same tools in both.
+SILENT_END = ToolOutput(end_silently, name="end_silently")
+# The operator waits: the text of the model is the answer.
+REPLY_OUTPUT = [SILENT_END, str]
+# Nobody waits. ``TextOutput`` keeps the tool choice of the provider free: not
+# each model permits a forced one, and a model that must call a tool can call the
+# same one again and again.
+QUIET_OUTPUT = [SILENT_END, TextOutput(_plain_text)]
+
+
+def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
+    """The step of a tool call, or ``None`` for a tool with no step."""
+    if tool == "shell":
+        # The instructions ask for a comment in the first line.
+        lines = str(args.get("command") or "").strip().splitlines()
+        return (lines[0].lstrip("#!").strip() if lines else "") or "Run a command"
+    if tool == "attach_file":
+        return f"Look at {Path(str(args.get('path') or 'a file')).name}"
+    if tool in {"load_capability", "load_skill"}:
+        return f"Read the skill {args.get('name') or args.get('id') or ''}".strip()
+    return None
+
+
+@dataclass
+class EmptyEnd(AbstractCapability[Turn]):
+    """Make an empty response a silent end in a chat turn that nobody waits
+    for, and in a turn of a room. Without it, the run asks for a text again, fails
+    and comes back. Pydantic AI can take ``None`` as an output, but then the model
+    gets a second tool for the same end."""
+
+    async def after_model_request(
+        self,
+        ctx: RunContext[Turn],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        del request_context
+        ctx.deps.called = True
+        if (
+            not (ctx.deps.quiet or ctx.deps.item.kind == "room")
+            # A cut or refused response is a failure, not an end.
+            or response.finish_reason in {"length", "content_filter", "error"}
+            or response.state != "complete"
+            or not all(
+                isinstance(p, ThinkingPart)
+                or (isinstance(p, TextPart) and not p.content.strip())
+                for p in response.parts
+            )
+        ):
+            return response
+        call = ToolCallPart("end_silently", {})
+        return replace(response, parts=[*response.parts, call])
+
+
+@dataclass
+class Steps(AbstractCapability[Turn]):
+    """Hold back a post when the room has newer messages (``Turn.late``). Post a step
+    before each other tool call, and give a command the trace of its
+    call. The hook runs inside the span of the
+    tool call, so the step links to this span."""
+
+    async def before_tool_execute(
+        self,
+        ctx: RunContext[Turn],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        del tool_def
+        if call.tool_name == "shell":
+            late = await ctx.deps.late(str(args.get("command") or ""))
+            if late is not None:
+                raise SkipToolExecution(late)
+        text = step_text(call.tool_name, args)
+        if text is not None:
+            try:
+                await asyncio.to_thread(ctx.deps.channel.step, text)
+            except ChannelError as err:
+                # A step is only information. It never stops the work.
+                log.info("the step did not post: %s", err)
+        context = traceparent()
+        if call.tool_name == "shell" and context is not None:
+            # hagent-cli sends it, so the app counts its calls under this step.
+            # The history keeps the command of the model.
+            line = f"export TRACEPARENT={shlex.quote(context)}\n"
+            return {**args, "command": line + args["command"]}
+        return args

@@ -24,11 +24,10 @@ only these names of units, for the logs panel: `agentd.service`,
 `hagent-agent.service` and `hagent-template-agent.service`. An agent
 with a testing mode can use the output format of section 20.6.
 
-**The default agent is in its own repository.** `hagent-default-template` builds
-the default machine image with the default agent, and publishes it at each
-release (section 19). No program of an agent is in this repository. Where this
-document names the default agent, it describes an example of a client of the
-channel, not a part of the contract.
+**The default agent is a client of the channel.** Its source and image build
+are in [components/default-template](../components/default-template/README.md).
+The image has its own releases (section 19). The default agent shows how a
+client can use the channel. Other agents can implement it differently.
 
 This document specifies the interface and the rules of the machine
 harness. It does not plan the implementation. The backlog tasks
@@ -337,8 +336,8 @@ templates for `/etc/hostname` and `/etc/hosts` (section 19.4).
 The app of this version takes version 12 only. A machine that exists keeps its
 file system, so it can have an older version (section 3.2).
 
-The default image is in the repository `hagent-default-template`. That
-repository documents its content, its build and its agent.
+The [default template](../components/default-template/README.md) describes
+the image, its build and its agent.
 
 ### 3.6 The metadata directory: `/hagent/run` (TASK-210.21, TASK-256)
 
@@ -5434,7 +5433,7 @@ option for each one:
 
 ### 18.7 Removed: the build notes of the default agent (TASK-210.19)
 
-The default agent is in the repository `hagent-default-template` (section 19).
+The default agent is in `components/default-template` (section 19).
 The git history before TASK-264.2 has its build notes. Two notes are about the
 app:
 

@@ -34,9 +34,9 @@ use case. Agents build use-case logic from the generic primitives.
 - `components/hagentd/`: the hagent app (the machine harness, the channel of
   each machine and the management UI back end). A machine is the system
   container of one agent.
-- No agent program is in this repository. Do not add one: the channel API is the
-  only contract with an agent (ADR 2026-12-23). The repository
-  `hagent-default-template` holds the default agent and its machine image.
+- `components/default-template/`: the default agent, its machine image and
+  its playground. The channel API is the only contract with an agent.
+  Keep imports separate in both directions (ADR 2026-12-29).
 - `deploy/standalone/`: the image and the install guide of the app.
   `deploy/machine/`: the set-up of Incus.
 - `components/integration/custom_components/hagent/`: the HA integration. HA
@@ -47,9 +47,9 @@ use case. Agents build use-case logic from the generic primitives.
   `tests_ha2611/` and mypy run against HA Core 2026.11.1.
 - `docs/link.md`: the link protocol between the app and the integration.
 
-All Python code targets Python 3.14, the version that HA Core requires. The
-app uses the same version, so that the app and the integration can share code
-and tooling.
+The app and the integration use Python 3.14, the version that HA Core requires.
+The default agent uses Python 3.13 in its own uv project.
+
 - `components/hagent-cli/`: hagent-cli, the program of each machine for the
   channel (Rust). A new channel route needs a command in its `src/table.rs`.
   `docs/hagent-cli.md` is generated from this table.
@@ -82,6 +82,7 @@ Run `mise run check` before you commit. It runs:
 - `pytest`: tests.
 - the checks of hagent-cli (`check-cli`): rustfmt, clippy, `cargo test` and
   the tests against the channel of the app.
+- `check-agent` for the default agent and its playground.
 - the integration type check and tests (`typecheck-integration`,
   `test-integration`).
 - `npm run check` in `components/web/`: eslint, prettier, tsc and vitest.

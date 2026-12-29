@@ -4,6 +4,14 @@ This note records why hagent uses two type checkers, and where each one
 runs (TASK-212). It also records the time of the app tests and how to find
 a slow test (TASK-236).
 
+## Default agent
+
+`mise run check-agent` runs as part of `mise run check`. It uses the Python
+3.13 project and lock file in `components/default-template/agentd`. It runs
+Ruff, strict mypy and the agent and playground tests with four workers.
+The image build and its content test are separate tasks. See the
+[default template](../components/default-template/README.md).
+
 ## The two checkers
 
 - **mypy** is the reference type checker. It runs in strict mode with the
@@ -170,7 +178,8 @@ processes called workers. The app uses 14 workers. The HA 2026.10 and
 2026.11 integration suites run at the same time with 8 and 2 workers,
 respectively. The four front-end checks run as separate tasks. ESLint uses
 2 threads and checks every file. Vitest uses 3 workers by default. The CLI
-channel tests use one process.
+channel tests use one process. The default agent runs its type check and
+tests in parallel as one more mise task.
 
 Set `HAGENT_TEST_WORKERS` to change the app worker count. Set
 `HAGENT_INTEGRATION_WORKERS` to set the worker count of each integration

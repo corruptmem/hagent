@@ -49,3 +49,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Let outside programs reach agents](2026-12-26-let-outside-programs-reach-agents.md) (2026-12-26)
 - [Let agents hear each room message](2026-12-26-let-agents-hear-each-room-message.md) (2026-12-26)
 - [Keep the registry snapshot during a burst of changes](2026-12-29-keep-the-registry-snapshot-during-a-burst-of-changes.md) (2026-12-29)
+- [Keep the default agent with the app](2026-12-29-keep-the-default-agent-with-the-app.md) (2026-12-29)
