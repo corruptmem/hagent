@@ -209,7 +209,8 @@ async def test_the_query_uses_the_index(providers_env: StartEnv) -> None:
         assert "TEMP B-TREE" not in plan, plan
     assert "model>?" in models
     assert "purpose>?" in purposes
-    assert "started_at>?" in rows
+    # SQLite 3.53 uses the row value as the bound; an older one its first column.
+    assert "started_at>?" in rows or "(started_at,rowid)>(?,?)" in rows, rows
 
 
 class _CountingDb:
