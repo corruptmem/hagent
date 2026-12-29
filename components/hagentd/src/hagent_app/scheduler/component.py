@@ -84,7 +84,7 @@ from hagent_app.scheduler.specs import (
 )
 from hagent_app.storage import transaction
 from hagent_app.tools.base import ToolContext, ToolEnv
-from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.scope import REGISTRY_CHANGING, ScopeDeniedError
 from hagent_app.tools.stores import (
     Guard,
     ItemStore,
@@ -132,6 +132,12 @@ async def fire_job(key: str, job_id: str) -> None:
 
 # The margin after the minimum interval before a deferred run fires.
 DEFER_MARGIN_SECONDS = 1.0
+# The refusals of a scope check that a load of the HA registries can end
+# (TASK-277): the time between two checks of the changes that wait, and the
+# longest wait.
+_UNSURE = frozenset({"registry_unavailable", REGISTRY_CHANGING})
+REGISTRY_CHECK_SECONDS = 2.0
+REGISTRY_WAIT_SECONDS = 300.0
 
 
 @dataclass(slots=True)
@@ -337,6 +343,8 @@ class _Sub:
     # the buffer is held, and ``extra`` counts the changes that it dropped.
     held: bool = False
     extra: int = 0
+    # The time (monotonic) since when changes wait for the HA registries.
+    unsure_since: float | None = None
     # The reason why HA refused the event type, when a record has it.
     refused: str | None = None
 
@@ -1706,8 +1714,11 @@ class SchedulerComponent:
             return
         denial = self._recheck(agent, sub)
         if denial is not None:
-            await record("denied", denial)
+            waits = denial in _UNSURE and self._wait_for_registry(sub, changes, extra)
+            if not waits:
+                await record("denied", denial)
             return
+        sub.unsure_since = None
         item = await self._db.run(lambda c: store.get_item(c, sub.item_id))
         if item is None or not item.enabled:
             await record("dropped", "trigger_gone")
@@ -1720,7 +1731,7 @@ class SchedulerComponent:
             data = redact(self._payload(sub, changes, extra))
             await self._deliver_event_turn(agent, item, data, record)
             return
-        data = redact(self._payload(sub, changes))
+        data = redact(self._payload(sub, changes, extra))
         request = InvocationRequest(
             agent.id,
             "event",
@@ -1777,17 +1788,7 @@ class SchedulerComponent:
         sub = self._subs.get(item.id)
         if sub is None:
             return
-        # Two deliveries of the trigger can hold in either order: keep the
-        # order of arrival.
-        sub.pending = sorted([*changes, *sub.pending], key=lambda c: c.payload[1])
-        sub.extra += extra
-        self._trim(sub)
-        if sub.timer is not None:
-            sub.timer.cancel()
-        loop = asyncio.get_running_loop()
-        sub.timer = loop.call_later(
-            wait + DEFER_MARGIN_SECONDS, self._flush, sub.item_id
-        )
+        self._put_back(sub, changes, extra, wait + DEFER_MARGIN_SECONDS)
         if sub.held:
             return
         sub.held = True
@@ -1805,6 +1806,39 @@ class SchedulerComponent:
             )
         )
         _LOG.info("event trigger %s comes too soon; it waits %.0f s", item.id, wait)
+
+    def _put_back(
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int, wait: float
+    ) -> None:
+        """Put the changes back into the buffer, and flush it after ``wait``."""
+        # Two deliveries of the trigger can hold in either order: keep the
+        # order of arrival.
+        sub.pending = sorted([*changes, *sub.pending], key=lambda c: c.payload[1])
+        sub.extra += extra
+        self._trim(sub)
+        if sub.timer is not None:
+            sub.timer.cancel()
+        loop = asyncio.get_running_loop()
+        sub.timer = loop.call_later(wait, self._flush, sub.item_id)
+
+    def _wait_for_registry(
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int
+    ) -> bool:
+        """Keep changes that the app cannot check now, because the HA
+        registries changed or are not loaded (TASK-277). Else an agent would
+        miss a change of an entity in its scope. Return false after
+        ``REGISTRY_WAIT_SECONDS``: the changes then count as denied."""
+        if self._subs.get(sub.item_id) is not sub:
+            return False
+        now = self._monotonic()
+        if sub.unsure_since is None:
+            sub.unsure_since = now
+        if now - sub.unsure_since >= REGISTRY_WAIT_SECONDS:
+            sub.unsure_since = None
+            return False
+        sub.held = True  # the buffer keeps the newest changes only
+        self._put_back(sub, changes, extra, REGISTRY_CHECK_SECONDS)
+        return True
 
     def _trim(self, sub: _Sub) -> None:
         """Keep the newest changes of a held buffer; count the others."""

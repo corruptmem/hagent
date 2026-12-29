@@ -273,7 +273,11 @@ class RequestDecisions:
                 for n in range(number - 1, agent.version + 1)
             ]
             found = undo.plan(
-                history, _later_grants(conn, row), view.snapshot, view.known or ()
+                history,
+                _later_grants(conn, row),
+                view.snapshot,
+                view.known or (),
+                changing=view.changing,
             )
             parts.update(row=row, plan=found)
             return Amendment(found.definition, undo.version_note(ident, found))

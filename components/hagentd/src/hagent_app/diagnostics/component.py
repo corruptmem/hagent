@@ -99,6 +99,9 @@ class DiagnosticsComponent:
         # TASK-254.1: the settings and counts of the radio tap
         # (``LinkComponent.radio_stats``).
         self.radio: Callable[[], dict[str, Any]] | None = None
+        # The state of the HA registries (``HARegistry.status``), or ``None``
+        # before the tools run.
+        self.ha_registry: Callable[[], dict[str, Any] | None] = lambda: None
         self._size: dict[str, Any] | None = None
         self._large: bool | None = None
         self._db_task: asyncio.Task[None] | None = None
@@ -144,6 +147,7 @@ class DiagnosticsComponent:
             "tracemalloc": self.trace.status(),
             "database": self._database(),
             "radio": None if self.radio is None else self.radio(),
+            "ha_registry": self.ha_registry(),
         }
 
     def apply_stall_threshold(self) -> None:

@@ -17,7 +17,9 @@ WebSocket API that the app uses:
 - the registry lists (``config/<kind>_registry/list`` for entity,
   device, area, floor and label), ``config/entity_registry/get`` and
   ``get_services``, from ``FakeHA.registry`` and ``FakeHA.services``.
-  ``FakeHA.registry_updated`` sends ``<kind>_registry_updated``;
+  ``FakeHA.registry_changed`` sends ``<kind>_registry_updated`` with the
+  ID of the entry, as HA does. ``FakeHA.registry_updated`` sends it with no
+  ID, so the app must doubt each entry;
 - ``history/history_during_period`` and
   ``recorder/statistics_during_period``. They return an entry for each
   entity in ``states``, so that a test can see a reply that names more
@@ -52,6 +54,7 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import inspect
 import itertools
 import uuid
 from collections.abc import Callable, Mapping
@@ -230,8 +233,24 @@ class FakeHA:
         self._down = False
 
     def registry_updated(self, kind: str) -> asyncio.Task[None]:
-        """Send ``<kind>_registry_updated``, as HA does after a change."""
-        return self.fire_event(f"{kind}_registry_updated", {"action": "update"})
+        """Send ``<kind>_registry_updated`` with no entry ID, as HA does for
+        a new order of the areas or the floors."""
+        return self.fire_event(f"{kind}_registry_updated", {"action": "reorder"})
+
+    def registry_changed(
+        self, kind: str, entry_id: str, action: str = "update", **data: Any
+    ) -> asyncio.Task[None]:
+        """Send ``<kind>_registry_updated`` for one entry, as HA Core
+        2026.11 does. The event does not say the new values."""
+        return self.fire_event(
+            f"{kind}_registry_updated",
+            {"action": action, f"{kind}_id": entry_id, **data},
+        )
+
+    def entry(self, kind: str, entry_id: str) -> Message:
+        """The registry entry, to change it in a test."""
+        key = {"device": "id"}.get(kind, f"{kind}_id")
+        return next(e for e in self.registry[kind] if e[key] == entry_id)
 
     def ha_commands(self) -> list[Message]:
         """The commands that act on HA or read HA data.
@@ -291,11 +310,20 @@ class FakeHA:
         self.connections_accepted += 1
         conn = _Conn(ws, user)
         self._conns.append(conn)
+        tasks: list[asyncio.Task[None]] = []
         try:
             async for frame in ws:
                 if frame.type is WSMsgType.TEXT:
-                    await self._command(conn, frame.json())
+                    msg = frame.json()
+                    if inspect.iscoroutinefunction(self.handlers.get(msg.get("type"))):
+                        # As HA does: an async command does not hold back
+                        # the commands after it.
+                        tasks.append(asyncio.create_task(self._command(conn, msg)))
+                    else:
+                        await self._command(conn, msg)
         finally:
+            for task in tasks:
+                task.cancel()
             if conn in self._conns:
                 self._conns.remove(conn)
         return ws

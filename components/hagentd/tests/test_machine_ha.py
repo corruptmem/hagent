@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,11 +24,13 @@ from hagent_app.ha import paging
 from hagent_app.ha.client import HAError
 from hagent_app.machine import ha_api, ha_routes
 from hagent_app.machine.channel import ChannelServer, ChannelServices
-from hagent_app.machine.ha_api import HAGateway, HAServices, event_passes
+from hagent_app.machine.ha_api import HAGateway, HAServices, event_fate
+from hagent_app.tools import registry as registry_module
 from hagent_app.tools.scope import agent_scope
 from helpers.agents import definition
 from helpers.fake_ha import FakeCommandError
 from helpers.fake_incus import short_dir
+from helpers.gate import LISTS, Gate
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, wait_until
 
@@ -489,6 +492,117 @@ async def test_subscribe_entities_sends_the_scope_in_compressed_form(env: Env) -
         assert change["event"]["a"]["switch.kettle"]["s"] == "on"
 
 
+# ------------------------------- events that wait for the registries (TASK-277)
+
+
+@asynccontextmanager
+async def _stream(
+    env: Env, kind: str
+) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        command: dict[str, Any] = {"id": 1, "type": kind}
+        if kind == "subscribe_events":
+            command["event_type"] = "state_changed"
+        await ws.send_json(command)
+        assert (await _result(ws, 1))["success"] is True
+        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        yield ws
+
+
+async def _change(ws: aiohttp.ClientWebSocketResponse) -> dict[str, str | None]:
+    """The next event, as entity ID to state."""
+    event = (await asyncio.wait_for(ws.receive_json(), WAIT_SECONDS))["event"]
+    if "data" in event:
+        return {event["data"]["entity_id"]: event["data"]["new_state"]["state"]}
+    return {k: v["s"] for k, v in event.get("a", {}).items()} | dict.fromkeys(
+        event.get("r", ())
+    )
+
+
+@pytest.mark.parametrize("kind", ["subscribe_events", "subscribe_entities"])
+@pytest.mark.parametrize("cause", ["doubt", "stale"])
+async def test_an_event_that_waited_comes_after_the_load(
+    env: Env, kind: str, cause: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent gets the newest state of each entity whose events waited."""
+    monkeypatch.setattr(registry_module, "RETRY_FIRST_SECONDS", 0.05)
+    ha, registry = env.h.ha, env.h.registry
+    async with _stream(env, kind) as ws:
+        if kind == "subscribe_entities":
+            assert sorted(await _change(ws)) == KITCHEN_IDS
+        gate = Gate(ha)
+        if cause == "stale":
+
+            def fail(_ha: Any, _msg: Any) -> None:
+                raise FakeCommandError("unknown_error", "no")
+
+            ha.handlers[LISTS[1]] = fail
+            await ha.registry_changed("entity", "light.hall")
+            await wait_until(lambda: registry.stale)
+        else:
+            gate.__enter__()
+            await ha.registry_changed("entity", "light.kitchen")
+            await wait_until(lambda: registry.state == "changing")
+        for state in ("on", "off", "on"):
+            await ha.set_state("light.kitchen", state)
+        await ha.set_state("light.lounge", "on")
+        if cause == "doubt":
+            # The events of other entities do not wait.
+            await ha.set_state("switch.kettle", "on")
+            assert await _change(ws) == {"switch.kettle": "on"}
+            gate.__exit__()
+        else:
+            del ha.handlers[LISTS[1]]
+        assert await _change(ws) == {"light.kitchen": "on"}
+        await wait_until(lambda: registry.settled() is not None)
+        # Nothing old follows, and nothing outside the scope came.
+        await ha.set_state("light.kitchen", "off")
+        assert await _change(ws) == {"light.kitchen": "off"}
+
+
+async def test_the_first_list_adds_an_entity_in_doubt_later(env: Env) -> None:
+    ha, registry = env.h.ha, env.h.registry
+    with Gate(ha):
+        ha.entry("entity", "switch.kettle")["area_id"] = "lounge"
+        await ha.registry_changed("entity", "switch.kettle")
+        await ha.registry_changed("entity", "light.kitchen")
+        ha.entry("entity", "light.hall")["area_id"] = "kitchen"
+        await ha.registry_changed("entity", "light.hall")
+        await wait_until(lambda: len(registry.current().doubt) == 3)
+        async with _stream(env, "subscribe_entities") as ws:
+            assert await _change(ws) == {}
+            ha.handlers.pop(LISTS[0])
+            await ha.registry_changed("entity", "lock.front")
+            added = await _change(ws) | await _change(ws)
+            assert sorted(added) == ["light.hall", "light.kitchen"]
+            # The kettle left the scope: its state never comes.
+            await ha.set_state("switch.kettle", "on")
+            await ha.set_state("light.kitchen", "on")
+            assert await _change(ws) == {"light.kitchen": "on"}
+
+
+async def test_too_many_events_that_wait_end_the_subscriptions(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ha_routes, "MAX_HELD", 1)
+    ha, registry = env.h.ha, env.h.registry
+    async with _stream(env, "subscribe_events") as ws:
+        with Gate(ha):
+            for entity_id in KITCHEN_IDS:
+                await ha.registry_changed("entity", entity_id)
+            await wait_until(lambda: len(registry.current().doubt) == 2)
+            for entity_id in KITCHEN_IDS:
+                await ha.set_state(entity_id, "on")
+            ended = await asyncio.wait_for(_result(ws, 1), WAIT_SECONDS)
+            assert ended["success"] is False
+            assert "wait for the HA registries" in ended["error"]["message"]
+
+
 async def test_an_ha_failure_in_subscribe_keeps_the_connection(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -574,13 +688,13 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
     subscription with a result message success false and logs once."""
     monkeypatch.setattr(ha_routes, "MAX_QUEUED", 2)
     release = asyncio.Event()
-    passes = env.gateway.passes
+    fates = env.gateway.fates
 
-    async def slow(agent_id: str, event: Any) -> bool:
+    async def slow(agent_id: str, events: Any) -> list[ha_api.Fate]:
         await release.wait()
-        return await passes(agent_id, event)
+        return await fates(agent_id, events)
 
-    monkeypatch.setattr(env.gateway, "passes", slow)
+    monkeypatch.setattr(env.gateway, "fates", slow)
     connector = aiohttp.UnixConnector(path=str(env.sock))
     async with (
         aiohttp.ClientSession(connector=connector) as session,
@@ -616,18 +730,24 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
 async def test_the_event_filter_rules(env: Env) -> None:
     agent = await env.h.agents.get(env.agent.id)
     scope = agent_scope(agent.definition, env.h.registry.current())
+
+    def passes(event: dict[str, Any]) -> bool:
+        fate = event_fate(scope, event)
+        assert fate != "hold"  # nothing is in doubt
+        return fate == "pass"
+
     inside = {"entity_id": "light.kitchen"}
     outside = {"entity_id": "light.lounge"}
-    assert event_passes(scope, {"event_type": "state_changed", "data": inside})
-    assert not event_passes(scope, {"event_type": "state_changed", "data": outside})
+    assert passes({"event_type": "state_changed", "data": inside})
+    assert not passes({"event_type": "state_changed", "data": outside})
     # Each named entity must be in the scope.
     mixed = {"entity_id": ["light.kitchen", "light.lounge"]}
-    assert not event_passes(scope, {"event_type": "call_service", "data": mixed})
+    assert not passes({"event_type": "call_service", "data": mixed})
     hidden = {"entity_id": "light.kitchen", "new_state": {"entity_id": "light.lounge"}}
-    assert not event_passes(scope, {"event_type": "x", "data": hidden})
+    assert not passes({"event_type": "x", "data": hidden})
     # An event that names no entity passes only for three types.
-    assert event_passes(scope, {"event_type": "homeassistant_started", "data": {}})
-    assert not event_passes(scope, {"event_type": "call_service", "data": {}})
+    assert passes({"event_type": "homeassistant_started", "data": {}})
+    assert not passes({"event_type": "call_service", "data": {}})
 
 
 async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
