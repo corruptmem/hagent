@@ -16,6 +16,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -50,7 +51,8 @@ from hagent_app.outside.service import OutsideService
 from hagent_app.outside.stores import StoreLimits
 from hagent_app.skills import fetch
 from helpers.fake_incus import short_dir
-from helpers.git_bombs import busy_pack, delta_bomb
+from helpers.git_bombs import delta_bomb
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 
@@ -1512,19 +1514,59 @@ async def _open_fetch(
     return response
 
 
-async def test_the_check_of_a_push_ends_with_its_client(out: Git) -> None:
-    """A pack that only computes: git would use its whole time."""
+async def test_the_check_of_a_push_ends_with_its_client(
+    out: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client disconnect kills and reaps the active Git process."""
     agent = await out.agent()
     program = await out.program(agent)
-    pack = await asyncio.to_thread(busy_pack, 4000)
-    command = f"{ZERO} {'1' * 40} refs/heads/busy"
-    task = asyncio.create_task(program.raw_push(agent, command, pack=pack))
-    await _until(lambda: GIT_WRITES.active > 0)
-    await asyncio.sleep(0.3)
-    task.cancel()
-    await _until(lambda: GIT_WRITES.active == 0)
-    # The time counts, also for a push that did not end.
-    await _until(lambda: out.proposals.git_seconds(program.access.id) > 0.2)
+    clone = await program.clone(agent)
+    change = await commit(clone, "checked.txt")
+    pack = await _pack(clone, change, "^origin/main")
+    command = f"{ZERO} {change} refs/heads/checked"
+    assert out.proposals.git_seconds(program.access.id) == 0
+    stores = out.proposals._stores
+    assert stores is not None
+    spawn = stores._push_git.spawn
+    started: asyncio.Future[asyncio.subprocess.Process] = (
+        asyncio.get_running_loop().create_future()
+    )
+
+    async def held(
+        args: list[str], env: dict[str, str], **options: Any
+    ) -> asyncio.subprocess.Process:
+        if "receive-pack" not in args:
+            return await spawn(args, env, **options)
+        # This stand-in stays alive until the real Git runner kills it.
+        child = await spawn(
+            [sys.executable, "-c", "import signal; signal.pause()"], env, **options
+        )
+        started.set_result(child)
+        return child
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stores._push_git, "spawn", held)
+        task = asyncio.create_task(program.raw_push(agent, command, pack=pack))
+        try:
+            async with asyncio.timeout(WAIT_SECONDS):
+                child = await asyncio.shield(started)
+            assert started.result().returncode is None
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # This becomes positive after the cancelled push releases its slot.
+            await wait_until(lambda: out.proposals.git_seconds(program.access.id) > 0)
+            assert child.returncode is not None and child.returncode < 0
+            assert GIT_WRITES.active == 0
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if started.done():
+                child = started.result()
+                if child.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        child.kill()
+                    await child.wait()
     clone = await (await out.program(agent)).clone(agent)
     await commit(clone, "c.txt")
     await git(clone, "push", "-q", "origin", "HEAD:fix")

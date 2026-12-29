@@ -11,16 +11,17 @@ import asyncio
 import dataclasses
 import json
 import socket
-import time
-from collections.abc import AsyncIterator
+import threading
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import aiohttp
 import pytest
 from aiohttp import web
+from hagent_app import json_text
 from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.machine import bodies
+from hagent_app.machine import a2a, bodies
 from hagent_app.peers.rules import sender_refusal
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -597,7 +598,7 @@ async def test_an_a2a_body_follows_the_channel_body_rules(
 
 
 async def test_a_large_a2a_body_parses_off_the_event_loop(
-    env: Env, a2a_port: Port
+    env: Env, a2a_port: Port, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An accepted body near both limits: about 99,000 values and close to
     4 MiB. Its parse and its write for the port run off the event loop."""
@@ -607,18 +608,27 @@ async def test_a_large_a2a_body_parses_off_the_event_loop(
     body["message"]["metadata"]["text"] = "a" * room
     raw = json.dumps(body).encode()
     assert bodies.MAX_COMMAND_BYTES - 64 * 1024 < len(raw) < bodies.MAX_COMMAND_BYTES
-    gaps: list[float] = []
-    stop = asyncio.Event()
+    loop_thread = threading.get_ident()
+    parse_threads: list[int] = []
+    dump_threads: list[int] = []
+    load = json_text.loads_counted
+    dump = a2a._dumps
 
-    async def tick() -> None:
-        last = time.monotonic()
-        while not stop.is_set():
-            await asyncio.sleep(0.001)
-            now = time.monotonic()
-            gaps.append(now - last)
-            last = now
+    def observed_load(
+        text: json_text.Raw,
+        max_values: int = json_text.MAX_VALUES,
+        parse_constant: Callable[[str], Any] | None = json_text.refuse_constant,
+    ) -> tuple[Any, int]:
+        if len(text) == len(raw):
+            parse_threads.append(threading.get_ident())
+        return load(text, max_values, parse_constant)
 
-    ticker = asyncio.create_task(tick())
+    def observed_dump(value: Any) -> bytes:
+        dump_threads.append(threading.get_ident())
+        return dump(value)
+
+    monkeypatch.setattr(json_text, "loads_counted", observed_load)
+    monkeypatch.setattr(a2a, "_dumps", observed_dump)
     got, found = await env.call(
         sender.id,
         "POST",
@@ -626,13 +636,14 @@ async def test_a_large_a2a_body_parses_off_the_event_loop(
         data=raw,
         headers={"Content-Type": "application/json"},
     )
-    stop.set()
-    await ticker
     assert got == 200, found
     (request,) = [r for r in a2a_port.requests if r[0] == "POST"]
     sent = request[2]
     assert len(sent["message"]["metadata"]["values"]) == 98_900
     assert len(sent["message"]["metadata"]["text"]) == room
-    # Before the fix of the second review, the parse on the loop of a body of
-    # 1,300,000 values gave a gap of 186 ms.
-    assert max(gaps) < 0.1
+    [parse_thread] = parse_threads
+    [dump_thread] = dump_threads
+    assert parse_thread != loop_thread, "the request body parsed on the loop thread"
+    assert dump_thread != loop_thread, (
+        "the forwarded body serialized on the loop thread"
+    )
