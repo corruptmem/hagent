@@ -23,6 +23,8 @@ Rules:
   (TASK-231.5).
 - An agent has no model list of its own (TASK-157). It can call each
   model that the app knows and that this list allows.
+- The list also gives the chat model of a new agent when it does not allow
+  the built-in default (``new_agent_model``).
 - Two points check the list: the definition check at each save, and the
   provider at each model call that it charges to an agent.
 
@@ -71,6 +73,22 @@ def model_allowed(patterns: Iterable[str], provider: str, model: str) -> bool:
     """True if an entry of ``patterns`` matches the model key."""
     key = model_key(provider, model)
     return any(p == "*" or fnmatchcase(key, p) for p in patterns)
+
+
+def new_agent_model(
+    patterns: Iterable[str], provider: str, model: str
+) -> tuple[str, str]:
+    """The provider and the model of a new agent: the given default when
+    ``patterns`` allows it, else the first entry that names one model with no
+    pattern. With no such entry, the default stays, and the save tells the
+    person that the list does not allow it."""
+    entries = tuple(patterns)
+    if not model_allowed(entries, provider, model):
+        for entry in entries:
+            if not set(entry) & set("*?["):
+                first, _, rest = entry.partition("/")
+                return first, rest
+    return provider, model
 
 
 class ModelNotAllowedError(ProviderError):
@@ -161,6 +179,7 @@ __all__ = [
     "definition_errors",
     "model_allowed",
     "model_key",
+    "new_agent_model",
     "unknown_errors",
     "unknown_message",
 ]

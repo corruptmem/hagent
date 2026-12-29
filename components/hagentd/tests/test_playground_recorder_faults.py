@@ -447,7 +447,9 @@ async def test_a_gone_call_leaves_nothing(api: OpenAI) -> None:
             request = api.request(api.user("Hi")) | {"metadata": {"n": f"n{number}"}}
             async with world.call(api, request) as answer:
                 await answer.read()
-        state = await world.state()
+            # The queue has the same small limit: with more calls in it, it loses one.
+            state = await world.state()
+        assert (state["faults"], state["agents"][0]["calls"]) == (0, 30)
         held = world.record._books["unknown"].calls
         assert len(held) < 20
         rows = calls_of(state["chat"])
@@ -464,7 +466,9 @@ async def test_a_gone_call_keeps_the_history_of_the_later_ones() -> None:
             items = [*items, api.user(f"{number}" * 100)]
             await world.say(api, api.request(*items), two)
             items = [*items, *said]
-        state = await world.state()
+            # The queue has the same small limit: with more calls in it, it loses one.
+            state = await world.state()
+        assert state["faults"] == 0
         talk = world.record._books["unknown"].talk
         held = list(world.record._books["unknown"].calls)
         assert held[0] > 3
@@ -485,6 +489,7 @@ async def test_a_gone_call_of_one_agent_keeps_the_files_of_another() -> None:
     async with running(12_000) as world:
         world.items = {1: KITCHEN, 2: HALL}
         await world.say(api, api.request(api.user(prompt(1, "k" * 5000))), text)
+        await world.state()
         hall = api.request(
             {"role": "user", "content": [image]}, api.user(prompt(2, ""))
         )

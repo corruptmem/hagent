@@ -12,6 +12,7 @@ import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import AgentsComponent
+from hagent_app.agents.store import parse_definition
 from hagent_app.app import App, AppContext
 from hagent_app.common.egress_hosts import PYPI_HOSTS
 from hagent_app.config import Config
@@ -168,6 +169,23 @@ async def test_list_schema_and_defaults(api: Api) -> None:
     # A new agent takes the default agent budget of the settings.
     status, defaults = await api.call("GET", "/api/agents/defaults")
     assert defaults["definition"]["budget"]["daily_usd"] == 0.75
+
+
+def test_the_defaults_have_a_model_that_the_list_allows() -> None:
+    allowed = ["*"]
+    agents = AgentsComponent(
+        HttpServer(host="127.0.0.1", port=0).events,
+        allowed_models=lambda _kind: allowed,
+    )
+    data = agents.new_agent_defaults("machine")
+    built_in = data["models"]["chat"]
+    allowed[:] = ["openrouter/vendor/model", "openai/another"]
+    data = agents.new_agent_defaults("machine")
+    chat = {"provider": "openrouter", "model": "vendor/model"}
+    assert data["models"]["chat"] == built_in | chat
+    assert agents.definition_check(parse_definition(json.dumps(data))) == []
+    # A reset saves the same model, or its save fails.
+    assert agents._api._reset_defaults()["models"] == data["models"]
 
 
 # ----------------------------------------------------- edit, versions

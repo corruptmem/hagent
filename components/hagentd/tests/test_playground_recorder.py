@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
+import httpx2
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -28,6 +29,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from hagent_app.providers.decisions import (
+    DecisionModel,
+    DecisionRequest,
+    YesNoAnswer,
+    YesNoQuestion,
+)
 from playground_programs import FOLDER, load
 from test_playground_conversation import (
     Anthropic,
@@ -50,6 +57,7 @@ type Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 # Not a real key.
 KEY = "sk-canary-0123456789-of-the-recorder-test"
 KITCHEN, HALL = "a" * 32, "b" * 32
+BEARER = {"Authorization": f"Bearer {KEY}"}
 PORT = 8402
 HEADERS = {"Host": f"127.0.0.1:{PORT}"}
 # The provider and the path of each API, as the app calls them.
@@ -101,11 +109,7 @@ class World:
 
     def call(self, api: OpenAI, request: Json, **headers: str) -> Any:
         name, path = PLACES[type(api)]
-        key = (
-            {"x-api-key": KEY}
-            if name == "anthropic"
-            else {"Authorization": f"Bearer {KEY}"}
-        )
+        key = {"x-api-key": KEY} if name == "anthropic" else BEARER
         url = f"{self.models}/{name}{path}"
         return self.http.post(url, data=json.dumps(request), headers=key | headers)
 
@@ -122,12 +126,12 @@ class World:
         """The state, when the record has all the calls."""
         async with asyncio.timeout(10):
             while True:
+                # Before the page: the thread can finish its work after it.
+                # Not the queue: its last entry leaves it before the work.
+                idle = self.record._waiting == 0
                 _, text = await self.get(f"/api/state?{query}")
                 state: Json = json.loads(text)
-                if live or (
-                    self.record._queue.empty()
-                    and not any(a["live"] for a in state["agents"])
-                ):
+                if live or (idle and not any(a["live"] for a in state["agents"])):
                     return state
                 await asyncio.sleep(0.02)
 
@@ -411,17 +415,19 @@ async def test_a_fault_of_the_record_does_not_break_a_call(
         for step in ("start", "status", "part", "end"):
             with monkeypatch.context() as patch:
                 patch.setattr(world.record, step, fail)
+                before = world.record._faults
                 await world.say(api, api.request(api.user(step)), text)
-                while not world.record._queue.empty():
-                    await asyncio.sleep(0.01)
-                await asyncio.sleep(0.05)
+                # The app has the answer before the record has the end of the call.
+                async with asyncio.timeout(10):
+                    while world.record._faults == before:
+                        await asyncio.sleep(0.01)
         await world.say(api, api.request(api.user("Well")), text)
         state = await world.state(live=True)
         assert state["faults"] >= 4
         # What is no model call goes on too.
         world.handler = answer_of("not json")
         url = f"{world.models}/openai/v1/x"
-        async with world.http.post(url, data=b"not json") as answer:
+        async with world.http.post(url, data=b"not json", headers=BEARER) as answer:
             assert await answer.text() == "not json"
 
 
@@ -478,7 +484,7 @@ async def test_the_app_gets_what_the_provider_sent() -> None:
     async with running() as world:
         world.handler = handle
         url = URL(f"{world.models}/openai/v1/models?a=b%20c&d=%2F", encoded=True)
-        async with world.http.get(url, headers={"X-Own": "1"}) as answer:
+        async with world.http.get(url, headers={"X-Own": "1"} | BEARER) as answer:
             assert (answer.status, await answer.text()) == (429, '{"a": 1}')
             assert answer.headers["Retry-After"] == "7"
             assert answer.headers["X-Request-Id"] == "r1"
@@ -523,17 +529,54 @@ async def test_no_request_names_another_address() -> None:
                 await _raw(
                     world,
                     f"GET {target} HTTP/1.1\r\nHost: {evil}\r\n"
+                    f"Authorization: Bearer {KEY}\r\n"
                     "Connection: close\r\n\r\n",
                 )
             # A redirect goes to the app as it is.
             world.handler = _redirect(f"http://{evil}/")
             url = f"{world.models}/openai/v1/x"
-            async with world.http.get(url, allow_redirects=False) as answer:
+            async with world.http.get(
+                url, headers=BEARER, allow_redirects=False
+            ) as answer:
                 assert answer.status == 302
             assert got == []
         host = {headers["Host"] for _, _, headers, _ in world.got}
         assert len(host) == 1
         assert evil not in host
+
+
+async def test_only_the_price_list_needs_no_key() -> None:
+    prices = "/openrouter/api/v1/models"
+    async with running() as world:
+        for method, path, body in (
+            ("GET", f"{prices}?a=b", None),
+            ("GET", f"{prices}/", None),
+            ("GET", f"{prices}/x", None),
+            ("GET", prices, b"text"),
+            ("HEAD", prices, None),
+            ("POST", prices, None),
+            ("GET", "/openrouter/api/v1/credits", None),
+            ("GET", "/openai/v1/models", None),
+            ("POST", "/openrouter/api/v1/chat/completions", b"{}"),
+        ):
+            url = URL(f"{world.models}{path}", encoded=True)
+            async with world.http.request(method, url, data=body) as answer:
+                assert answer.status == 403, (method, path)
+        assert world.got == []
+
+        # A key does not go on with the public request.
+        secret = BEARER | {"x-api-key": KEY, "Cookie": KEY, "X-Own": KEY}
+        for headers in ({}, secret, {"Authorization": KEY}):
+            async with world.http.get(world.models + prices, headers=headers) as answer:
+                assert answer.status == 200
+            (method, path, sent, _) = world.got.pop()
+            assert (method, path) == ("GET", "/api/v1/models")
+            assert KEY not in str(sent)
+        # The app reads its balance with the key.
+        url = URL(f"{world.models}/openrouter/api/v1/credits")
+        async with world.http.get(url, headers=BEARER) as answer:
+            assert answer.status == 200
+        assert world.got[0][2]["Authorization"] == BEARER["Authorization"]
 
 
 def _redirect(place: str) -> Handler:
@@ -613,6 +656,7 @@ async def test_a_real_call_goes_encrypted_through_the_way_out(
                 caller.post(
                     models.make_url("/openai/v1/responses"),
                     json=api.request(api.user("Hi")),
+                    headers=BEARER,
                 ) as answer,
             ):
                 if trusted:
@@ -622,6 +666,59 @@ async def test_a_real_call_goes_encrypted_through_the_way_out(
                     assert answer.status == 502
     assert seen == ["api.openai.com"] * 2
     await runner.cleanup()
+
+
+async def test_the_app_gets_prices_and_decisions_through_the_recorder(
+    providers_env: Any,
+) -> None:
+    """TASK-281.6: the real provider code of the app, with no other way out."""
+    price = {"prompt": "0.00000007", "completion": "0.00000035"}
+    chat = {"id": "meta/muse-ember-1.1", "pricing": price, "context_length": 1000}
+    question = YesNoQuestion("warm", "Is it warm?")
+    decided = {
+        "answers": [{"type": "predicate", "name": "warm", "probability": 0.9}],
+        "usage": {"input_tokens": 1000, "output_tokens": 0},
+    }
+    async with running() as world, httpx2.AsyncClient() as client:
+        env = await providers_env(
+            http_client=client,
+            base_urls={
+                "openai": f"{world.models}/openai/v1",
+                "openrouter": f"{world.models}/openrouter/api/v1",
+            },
+            refresh_openrouter_prices=True,
+        )
+        app = env.component
+        assert not app.model_known("openrouter", chat["id"])
+        world.handler = answer_of(json.dumps({"data": [chat]}))
+        assert await app.refresh_catalogue()
+        assert app.price_known("openrouter", chat["id"])
+        (method, path, headers, _) = world.got.pop()
+        assert (method, path) == ("GET", "/api/v1/models")
+        # The list is public. The page shows only model calls.
+        assert "Authorization" not in headers
+        assert (await world.state())["agents"] == []
+
+        world.handler = answer_of(json.dumps(decided))
+        request = DecisionRequest(
+            DecisionModel("openai", "gpt-6-luna"), {"degrees": 30}, [question]
+        )
+        result = await app.decisions.decide(request, agent_id="a1")
+        assert result.answers["warm"] == YesNoAnswer("warm", 0.9)
+        (method, path, headers, body) = world.got.pop()
+        assert (method, path) == ("POST", "/v1/decisions")
+        key = headers["Authorization"].removeprefix("Bearer ")
+        assert key
+        (row,) = await env.calls()
+        assert row["cost_pusd"] == 1000 * 100_000
+        (call,) = calls_of((await world.state())["chat"])
+        assert call["model"] == "gpt-6-luna"
+        whole = (await world.get("/api/calls/unknown/0"))[1]
+        assert json.loads(whole) == {
+            "request": body.decode(),
+            "response": json.dumps(decided),
+        }
+        assert key not in whole + json.dumps(await world.state())
 
 
 # ------------------------------------------------------------------- the limit
@@ -634,7 +731,9 @@ async def test_the_page_tells_that_old_calls_are_gone() -> None:
         for number in range(8):
             request = api.request(api.user(f"{number}" * 4000))
             await world.say(api, request, text)
-        state = await world.state()
+            # The queue has the same small limit: with more calls in it, it loses one.
+            state = await world.state()
+        assert state["faults"] == 0
         (agent,) = state["agents"]
         assert agent["calls"] == 8
         assert agent["gone"] >= 3

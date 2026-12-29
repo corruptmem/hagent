@@ -43,6 +43,10 @@ REAL = {
     "openrouter": "https://openrouter.ai",
 }
 SCRIPTED = {"openai": "http://model.playground.invalid:8000"}
+# The only request with no key: the public list of the prices (``setup.py`` and the app
+# ask for it). It goes on with these headers and no others, so it can have no key.
+PRICES = "/openrouter/api/v1/models"
+PRICE_HEADERS = {"accept", "user-agent"}
 CONNECT_SECONDS = 30
 PAGE = Path(__file__).with_name("page")
 FILES = {
@@ -99,6 +103,9 @@ class Forward:
                 404, f"the playground has no way to the provider {name!r} now"
             )
         body = await request.read()
+        prices = request.method == "GET" and request.raw_path == PRICES and not body
+        if not prices and not keys_of(request.headers):
+            return problem(403, "the playground sends no such request without a key")
         tape = self._record.tape()
         if request.method == "POST":
             tape.start(name, body, keys_of(request.headers))
@@ -112,6 +119,8 @@ class Forward:
             encoded=True,
         )
         headers = without(request.headers, NOT_SENT)
+        if prices:
+            headers = without(headers, {h.lower() for h in headers} - PRICE_HEADERS)
         headers["Accept-Encoding"] = "identity"  # The record reads the answer.
         out: web.StreamResponse | None = None
         error: str | None = "The call stopped before its end."

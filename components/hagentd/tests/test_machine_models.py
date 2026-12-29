@@ -45,6 +45,7 @@ from helpers.wait import WAIT_SECONDS, polls
 from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from test_allowed_models import _Settings
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 AGENT = "m" * 32
@@ -225,6 +226,35 @@ async def test_a_chat_call_goes_out_with_the_app_key_and_is_metered(
     pool = await meter.budget_state("harness:machine")
     assert pool.spent_usd > 0
     assert (await meter.budget_state("harness:pipeline")).spent_usd == 0
+
+
+@pytest.mark.parametrize("path", ["chat/completions", "responses"])
+async def test_the_decision_model_is_also_a_normal_model(
+    make_env: Callable[..., Awaitable[Env]], path: str
+) -> None:
+    """TASK-281.6: an agent calls ``gpt-6-luna`` with the prices that came with the
+    app, and a list of allowed models that names it. The list stops another model."""
+    env = await make_env()
+    settings: Any = _Settings(("openrouter/vendor/chat", "openai/gpt-6-luna"))
+    env.providers.component._settings = settings
+    usage = {"input_tokens": 1000, "output_tokens": 100, "total_tokens": 1100}
+    reply = {"id": "r", "object": "response", "output": [], "usage": usage}
+    if path == "chat/completions":
+        reply = _chat_reply()
+        usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+        reply["usage"] = usage
+    env.upstream.reply = lambda _r: _json(200, reply)
+    for model, wanted in (("gpt-6-luna", 200), ("gpt-4o-mini", 403)):
+        body = {"model": f"openai/{model}", "input": "Hi", "messages": []}
+        status, _, _ = await env.call("POST", f"/llm/openai/v1/{path}", body)
+        assert status == wanted
+    (sent,) = env.upstream.seen
+    assert str(sent.url) == f"{OPENAI_BASE}/{path}"
+    assert env.upstream.body()["model"] == "gpt-6-luna"
+    (row,) = await env.rows()
+    assert (row["agent_id"], row["model"]) == (AGENT, "gpt-6-luna")
+    # USD 0.10 and 0.50 for a million tokens.
+    assert row["cost_pusd"] == 1000 * 100_000 + 100 * 500_000
 
 
 async def test_a_spent_budget_refuses_with_402_before_the_provider(

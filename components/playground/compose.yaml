@@ -257,6 +257,7 @@ services:
     environment:
       PLAYGROUND_PROOF: ${PLAYGROUND_PROOF}
       PLAYGROUND_PROOF_SECONDS: ${PLAYGROUND_PROOF_SECONDS:-}
+      PLAYGROUND_MODELS: ${PLAYGROUND_MODELS}
     volumes:
       - ./setup.py:/playground/setup.py:ro
       - ./net.py:/playground/net.py:ro
