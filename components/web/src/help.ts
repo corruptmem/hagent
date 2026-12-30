@@ -81,8 +81,8 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "The most model calls that the handlers make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
   },
   "guardrails.max_ha_changes": {
-    label: "Maximum HA control calls per minute",
-    help: "The app counts control calls from this agent in the last 60 seconds. Reads do not count. Leave empty for no additional limit. Set 0 to block control calls. Use 1 to 600 to stop a runaway agent. Choose a value well above normal use.",
+    label: "Maximum HA changes per minute",
+    help: "Limit HA service changes and admin changes across all calls of this agent in 60 seconds. Reads do not count. Set the limit in Outputs. Empty turns it off. Zero blocks each change. Choose a value well above normal use.",
   },
   "guardrails.max_outputs": {
     label: "Maximum managed outputs and inputs",
@@ -1057,6 +1057,11 @@ export const MACHINE_BUDGET_TEXT = {
 /** The labels and toggletips of the limits in the /outputs panel (TASK-241.5). */
 export const MACHINE_OUTPUTS_TEXT = {
   heading: "Limits",
+  maxHaChangesLabel: "HA changes per minute",
+  maxHaChanges:
+    "This limit counts HA service calls that can make changes and admin changes. Reads do not count. Leave empty for no extra limit. Set 0 to block changes or 1 to 600 to stop a runaway agent.",
+  invalidHaLimit: "Leave empty or enter a whole number from 0 to 600.",
+  zeroHaWarning: "0 blocks HA service changes and admin changes.",
   maxOutputChangesLabel: "Value changes per minute",
   maxOutputChanges:
     "The most managed output values that the agent changes in 60 seconds. A confirmation of an unchanged value does not count. Managed input changes have the same limit with counts of their own. 0 refuses every change. 0 to 2,000. Default: 120.",

@@ -105,13 +105,26 @@ def _check_tools(
     errors += _check_ha(child.tools.ha, parent.tools.ha, name)
     # Compare the rules themselves. Membership of a label or device can change.
     mine, top = child.tools.ha, parent.tools.ha
+
+    # Require Control exceptions on Read only when the child relies on
+    # the parent's Control for a read target or input.
+    def input_targets(agent: AgentDefinition) -> HAScope:
+        return HAScope.model_construct(
+            entities=agent.inputs.entities, devices=agent.inputs.devices
+        )
+
+    independent = (top.read, input_targets(parent))
+    from_control = not top.control.except_.empty and bool(
+        _scope_errors(mine.read, independent, "read", name)
+        or _scope_errors(input_targets(child), independent, "read", name)
+    )
     for key, scope in (("read", mine.read), ("control", mine.control)):
         inputs = key == "read" and (child.inputs.entities or child.inputs.devices)
         if scope.empty and not inputs:
             continue
         for field in ("entities", "devices", "labels", "domains"):
             required = set(getattr(top.read.except_, field))
-            if key == "control" or not top.control.empty:
+            if key == "control" or (from_control and not top.control.empty):
                 required.update(getattr(top.control.except_, field))
             kept = set(getattr(mine.read.except_, field))
             if key == "control":
@@ -357,6 +370,7 @@ def _check_runs(
 # empty: ``None`` would mean "no limit" or the setting (task-52).
 INHERITED_LIMITS: tuple[tuple[str, ...], ...] = (
     ("guardrails", "max_model_calls"),
+    ("guardrails", "max_ha_changes"),
     ("budget", "daily_usd"),
 )
 

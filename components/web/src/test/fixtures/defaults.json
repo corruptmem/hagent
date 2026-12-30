@@ -9,7 +9,6 @@
       "max_model_calls": null,
       "sub_agent_depth": 0,
       "max_outputs": 100,
-      "max_ha_changes": null,
       "max_output_changes": 120,
       "output_keys": [],
       "output_platforms": []

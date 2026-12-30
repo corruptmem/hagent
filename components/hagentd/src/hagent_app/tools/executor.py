@@ -67,7 +67,7 @@ from hagent_app.tools.base import (
     call_writes,
 )
 from hagent_app.tools.basis import Basis, CheckedHA
-from hagent_app.tools.ha_tools import HA_TOOLS
+from hagent_app.tools.ha_tools import HA_TOOLS, data_service
 from hagent_app.tools.notes import NOTE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
@@ -175,8 +175,8 @@ class ToolExecutor:
         self._tools = {tool.name: tool for tool in tools}
         self._ha_changes: dict[str, deque[float]] = {}
 
-    def _count_control(self, ctx: ToolContext) -> None:
-        """Reserve one control call in the agent's rolling 60 s window.
+    def _check_ha_limit(self, ctx: ToolContext, *, reserve: bool) -> None:
+        """Check or reserve one change in the agent's rolling 60 s window.
 
         The executor serves all transports on the same event loop. No await
         separates the final scope check, the reservation and the call.
@@ -189,9 +189,10 @@ class ToolExecutor:
         while calls and calls[0] <= now - 60:
             calls.popleft()
         if len(calls) >= limit:
-            msg = f"guardrails.max_ha_changes permits {limit} HA control calls in 60 s"
+            msg = f"guardrails.max_ha_changes permits {limit} HA changes in 60 s"
             raise ScopeDeniedError("rate_limited", msg)
-        calls.append(now)
+        if reserve:
+            calls.append(now)
 
     async def refuse(
         self, ctx: ToolContext, name: str, arguments: Any, code: str, message: str
@@ -326,8 +327,14 @@ class ToolExecutor:
                 ctx, prepared, basis = await self._again(
                     ctx, tool, args, prepared, basis
                 )
-                if prepared.audit_level == "control":
-                    self._count_control(ctx)
+                # Include service calls from the automation tool. Managed
+                # outputs use their own value limit.
+                if (
+                    (tool.group == "ha" or prepared.services)
+                    and call_changes_ha(tool, prepared)
+                    and not data_service(self._env, prepared)
+                ):
+                    self._check_ha_limit(ctx, reserve=True)
             except ScopeDeniedError as err:
                 return await self._refuse(call, audit_id, err)
             check = partial(self._again, ctx, tool, args, prepared, basis)
@@ -374,6 +381,10 @@ class ToolExecutor:
     async def _check(self, ctx: ToolContext, tool: Tool, args: Any) -> Prepared:
         """``authorize``. Each failure is a ``ScopeDeniedError``."""
         try:
+            if tool.name == "ha.admin_change" and not ctx.dry_run:
+                # Avoid even the previous-version lookup at a full window.
+                # Reserve only after authorization and revalidation.
+                self._check_ha_limit(ctx, reserve=False)
             return await tool.authorize(ctx, self._env, args)
         except ScopeDeniedError:
             raise

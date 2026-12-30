@@ -779,8 +779,8 @@ class Guardrails(_Model):
       ``budget.daily_usd``.
     - ``max_outputs``: the most managed outputs that the agent defines with
       the ``/outputs`` routes (task-64).
-    - ``max_ha_changes``: the most calls on the HA control path in 60 s.
-      None disables this guard. Zero refuses every control call.
+    - ``max_ha_changes``: the most HA service and admin changes in 60 s.
+      None disables this guard. Zero refuses every such change.
     - ``max_output_changes``: the most output values that the agent changes
       in 60 s (TASK-241.5). A write past the bound fails with
       ``rate_limited`` and stores nothing. A confirmation of an unchanged
@@ -799,7 +799,9 @@ class Guardrails(_Model):
     max_model_calls: int | None = Field(default=None, ge=0, le=100_000)
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
     max_outputs: int = Field(default=100, ge=0, le=500)
-    max_ha_changes: int | None = Field(default=None, ge=0, le=600)
+    max_ha_changes: int | None = Field(
+        default=None, ge=0, le=600, exclude_if=lambda value: value is None
+    )
     max_output_changes: int = Field(default=120, ge=0, le=2000)
     output_keys: Annotated[
         tuple[OutputKeyPattern, ...],

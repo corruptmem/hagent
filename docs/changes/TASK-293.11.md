@@ -1,1 +1,1 @@
-- An optional limit stops HA control calls past the configured number in 60 seconds per agent. Reads stay available.
+- In Outputs, set an optional limit on HA service changes and admin changes per minute for one agent. Reads stay available.
