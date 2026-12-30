@@ -3500,7 +3500,17 @@ names (section 18.1).
 - An approval names the digest of the content that the person saw. The app writes
   this content or nothing.
 - A change of the automation in HA after the proposal makes the approval fail
-  with `conflict`. The request stays open, so the person can deny it.
+  with `conflict`. This is also so when HA has the proposed content already: a
+  person made that edit. The request stays open, so the person can deny it.
+- The approval of a person is itself the permission. So it also works after the
+  agent lost the right to propose. The card says when the right is off now.
+- The request can expire while the app reads HA. The app checks the time again
+  when it records the start of the write.
+- The card names the automation by its name and its entity ID. When another
+  automation has the entity ID now, the approval fails with `conflict`.
+- The card also lists what a filled **blueprint** named at the check. A blueprint is
+  a template of HA for automations. The app does not compare it again at the
+  approval. A later change of the blueprint also changes the automation.
 - The `request_decision` item has `entity_id` and `automation_id`. `version` is
   `null`, because the definition does not change.
 
@@ -3516,15 +3526,27 @@ milliseconds between this read and the write.
 
 - The row of the request holds the content before the change. The app writes the
   row before it writes to HA.
-- When HA does not answer, the app reads the automation again. When that fails
-  too, the call fails with `ha_unavailable`, and `writing` is true. Nobody can
-  then decide or withdraw the request. The app looks again after 60 s and
-  records what HA has. It does the same after a restart.
+- A **pending operation** is a write or an undo that the app started and whose
+  result it does not know. The app stores it in the row before it calls HA, with
+  its direction. An index of the database permits one for each automation ID.
+- When HA does not answer, the app reads the automation again. When HA does not
+  have the result, the call fails with `ha_unavailable`, and `writing` is true.
+  The old content is no proof, because HA can still be at work.
+- While an operation is pending, no agent and no person can start another change
+  or undo of this automation (`conflict`). Nobody can decide or withdraw the request, and
+  it does not expire. This is also so after a restart.
+- The app looks again and again. When HA shows the result, the app records it
+  one time.
+- A person can end the wait on the card after 60 s. The app then looks one last time.
+  When HA does not show the result, a proposal is open again, an approval stays, and a change with no
+  question ends as `withdrawn`. HA can still do the operation later. A deleted
+  agent or a deleted card also ends the wait.
 
 **The undo.** A person can undo an approval and a change with no question. The app puts
 the content before the change back, or deletes a new automation. When HA has another
-content than the change wrote, the undo fails with `conflict`, so it never
-removes a later edit. The agent gets a `wake` item with the event
+content than the change wrote, the undo fails with `conflict`. An edit in HA in the
+milliseconds before the undo can still be lost, as for each write. When the
+automation has a new entity ID, the card shows it, and the undo names it. The agent gets a `wake` item with the event
 `automation_change_undone`. An undone change does not open again.
 
 **A loop.** An automation can call `hagent.invoke`, and the agent can start this
@@ -3534,6 +3556,10 @@ loop.
 
 **The records.** Each call has a row in the audit log. A row has the IDs and the
 digests. No row and no log line has the content or the text of an HA error about it.
+The app removes its own token from the text of an HA error before the agent gets it.
+
+**The checks of the rights.** The app checks the right again before each call to HA
+and before it gives private content. So a call stops when the right ends.
 
 `tools/automation_tools.py` holds the three reads and starts.
 `machine/automations.py` is the only code that writes an automation. Scripts and

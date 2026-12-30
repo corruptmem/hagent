@@ -32,7 +32,14 @@ as a request for more access.
 The operator must read a proposal to know its effect. The app can only list
 the names in it, and a template can hide more. HA has no write with a
 condition. So an edit in the milliseconds between the last read and the write can
-still be lost.
+still be lost. The editor of HA has the same gap, so we accept it.
+
+The approval is the permission of the person. It also works after the agent lost
+the right to propose.
+
+When HA gives no answer to a write, the app cannot know the result. It then blocks
+each other change of this automation until HA shows the result, or until a person
+ends the wait.
 
 ## Alternatives Considered
 
