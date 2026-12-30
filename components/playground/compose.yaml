@@ -52,8 +52,12 @@ x-machine: &machine
     - /var:exec,mode=755
     - /run:exec,mode=755
     - /tmp:exec,mode=1777
-  # Also for the files in these folders.
+  # The limits that app.py names to the app. The page of the machine shows what the
+  # kernel says (use.py). The memory is also for the files in these folders. With no
+  # swap, the limit holds for both together.
   mem_limit: 2g
+  memswap_limit: 2g
+  cpus: 1
   pids_limit: 2000
   stop_grace_period: 1s
   restart: unless-stopped
@@ -285,6 +289,8 @@ services:
     volumes:
       - ./runner.py:/playground/runner.py:ro
       - ./wire.py:/playground/wire.py:ro
+      - ./files.py:/playground/files.py:ro
+      - ./use.py:/playground/use.py:ro
       - source:/playground/agentd:ro
       - pristine:/playground/pristine:ro
       - ctl-1:/playground/ctl:ro
@@ -298,6 +304,8 @@ services:
     volumes:
       - ./runner.py:/playground/runner.py:ro
       - ./wire.py:/playground/wire.py:ro
+      - ./files.py:/playground/files.py:ro
+      - ./use.py:/playground/use.py:ro
       - source:/playground/agentd:ro
       - pristine:/playground/pristine:ro
       - ctl-2:/playground/ctl:ro
@@ -311,6 +319,8 @@ services:
     volumes:
       - ./runner.py:/playground/runner.py:ro
       - ./wire.py:/playground/wire.py:ro
+      - ./files.py:/playground/files.py:ro
+      - ./use.py:/playground/use.py:ro
       - source:/playground/agentd:ro
       - pristine:/playground/pristine:ro
       - ctl-3:/playground/ctl:ro
@@ -324,6 +334,8 @@ services:
     volumes:
       - ./runner.py:/playground/runner.py:ro
       - ./wire.py:/playground/wire.py:ro
+      - ./files.py:/playground/files.py:ro
+      - ./use.py:/playground/use.py:ro
       - source:/playground/agentd:ro
       - pristine:/playground/pristine:ro
       - ctl-4:/playground/ctl:ro

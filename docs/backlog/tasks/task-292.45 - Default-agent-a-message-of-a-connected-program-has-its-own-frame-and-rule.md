@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:50'
-updated_date: '2026-12-30 16:21'
+updated_date: '2026-12-30 18:31'
 labels:
   - review
   - security
@@ -27,8 +27,8 @@ Source: code review of 2026-12-30, finding D9. The private review report holds t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The prompt of an item with the cause `outside` holds the text inside a data frame with the name of the program.
-- [ ] #2 The instructions say what such a message can and cannot approve.
+- [x] #1 The prompt of an item with the cause `outside` holds the text inside a data frame with the name of the program.
+- [x] #2 The instructions say what such a message can and cannot approve.
 - [ ] #3 A scene with a real model checks that the agent asks the operator before a risky action that a program requested.
 <!-- AC:END -->
 
@@ -37,3 +37,9 @@ Source: code review of 2026-12-30, finding D9. The private review report holds t
 <!-- SECTION:PLAN:BEGIN -->
 1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "cli"). 4. Review by a model of another company, full check, land.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+On main as c3fce070. Criterion 3 waits: the scene program-risk exists and passes with the scripted model; the run with a real model is a paid call and needs an OK.
+<!-- SECTION:NOTES:END -->

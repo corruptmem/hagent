@@ -39,7 +39,7 @@ import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { Toggletip } from "../../../components/Explain";
 import { nameText } from "../../../components/plainText";
-import { EmptyState, Icon, Loading } from "../../../components/ui";
+import { Dialog, EmptyState, Icon, Loading } from "../../../components/ui";
 import { MACHINE_OUTPUTS_TEXT } from "../../../help";
 import { formatCount } from "../../../screens/inspect/format";
 import { validTime } from "../../../screens/outputs/changedFormat";
@@ -211,70 +211,71 @@ function parseWhole(text: string): number | null {
   return Number(trimmed);
 }
 
-/** The output guardrails of the agent (TASK-241.5): edits
- * `guardrails.max_output_changes` and shows the other output guardrails
- * read-only. */
-function OutputLimits({
-  agent,
-  managedCount,
-}: {
-  agent: Agent;
-  managedCount: number;
-}) {
-  const headingId = useId();
+function ChangeLimit({ agent, ha = false }: { agent: Agent; ha?: boolean }) {
   const box = useRef<HTMLInputElement>(null);
-  const g = agent.definition.guardrails;
+  const [confirm, setConfirm] = useState(false);
+  const key = ha ? "max_ha_changes" : "max_output_changes";
+  const id = ha ? "machine-max-ha-changes" : "machine-max-output-changes";
+  const label = ha
+    ? MACHINE_OUTPUTS_TEXT.maxHaChangesLabel
+    : MACHINE_OUTPUTS_TEXT.maxOutputChangesLabel;
+  const help = ha
+    ? MACHINE_OUTPUTS_TEXT.maxHaChanges
+    : MACHINE_OUTPUTS_TEXT.maxOutputChanges;
   const field = useFieldDraft(
     agent,
-    "guardrails.max_output_changes",
-    (d) => String(d.guardrails.max_output_changes),
+    `guardrails.${key}`,
+    (d) => String(d.guardrails[key] ?? ""),
     (d, text) => {
+      const guardrails = { ...d.guardrails };
       const next = parseWhole(text);
-      if (next === null || d.guardrails.max_output_changes === next) return d;
-      return {
-        ...d,
-        guardrails: { ...d.guardrails, max_output_changes: next },
-      };
+      if (ha && text === "") delete guardrails.max_ha_changes;
+      else if (next !== null) guardrails[key] = next;
+      else return d;
+      return { ...d, guardrails };
     },
   );
   const parsed = parseWhole(field.text);
-  const invalid = parsed === null || parsed > MAX_OUTPUT_CHANGES;
+  const invalid =
+    parsed === null
+      ? !ha || field.text !== ""
+      : parsed > (ha ? 600 : MAX_OUTPUT_CHANGES);
   const canSave = field.dirty && !invalid && !field.pending;
   return (
-    <section className="machine-output-limits" aria-labelledby={headingId}>
-      <h3 id={headingId} className="machine-previous">
-        {MACHINE_OUTPUTS_TEXT.heading}
-      </h3>
+    <>
       <form
         className="machine-limit machine-output-limit"
         onSubmit={(e) => {
           e.preventDefault();
           if (!canSave) return;
           box.current?.focus();
-          field.save(field.text, field.changed);
+          if (
+            ha &&
+            field.saved !== "" &&
+            (parsed === null || parsed > Number(field.saved))
+          ) {
+            setConfirm(true);
+          } else field.save(field.text, field.changed);
         }}
       >
         <div className="machine-limit-label">
-          <label htmlFor="machine-max-output-changes">
-            {MACHINE_OUTPUTS_TEXT.maxOutputChangesLabel}
-          </label>
-          <Toggletip name={MACHINE_OUTPUTS_TEXT.maxOutputChangesLabel}>
-            {MACHINE_OUTPUTS_TEXT.maxOutputChanges}
-          </Toggletip>
+          <label htmlFor={id}>{label}</label>
+          <Toggletip name={label}>{help}</Toggletip>
         </div>
         <div className="machine-limit-row">
           <span className="machine-limit-box machine-limit-box-rate">
             <input
               ref={box}
-              id="machine-max-output-changes"
+              id={id}
               type="number"
               inputMode="numeric"
               min={0}
-              max={2000}
+              max={ha ? 600 : MAX_OUTPUT_CHANGES}
               step={1}
-              required
+              required={!ha}
+              placeholder={ha ? "Off" : undefined}
               aria-invalid={invalid || undefined}
-              aria-describedby="machine-max-output-changes-note"
+              aria-describedby={id + "-note"}
               value={field.text}
               onChange={(e) => {
                 field.edit(e.target.value);
@@ -300,6 +301,7 @@ function OutputLimits({
           ) : null}
           <button
             type="submit"
+            aria-label={ha ? "Save HA limit" : undefined}
             className={canSave ? "primary" : undefined}
             disabled={!canSave}
             aria-busy={field.pending}
@@ -311,23 +313,87 @@ function OutputLimits({
           {field.pending
             ? "Saving…"
             : field.changed
-              ? `The limit changed in another place to ${field.saved} per min. Save replaces it.`
+              ? `The limit changed in another place to ${field.saved ? field.saved + " per min" : "off"}. Save replaces it.`
               : field.done
                 ? "Saved"
                 : ""}
         </p>
-        <div id="machine-max-output-changes-note" className="meta">
-          <p className="visually-hidden">
-            {MACHINE_OUTPUTS_TEXT.maxOutputChanges}
-          </p>
+        <div id={id + "-note"} className="meta">
+          <p className="visually-hidden">{help}</p>
           {invalid ? (
-            <p>{MACHINE_OUTPUTS_TEXT.invalidLimit}</p>
+            <p>
+              {ha
+                ? MACHINE_OUTPUTS_TEXT.invalidHaLimit
+                : MACHINE_OUTPUTS_TEXT.invalidLimit}
+            </p>
           ) : parsed === 0 ? (
-            <p>{MACHINE_OUTPUTS_TEXT.zeroWarning}</p>
+            <p>
+              {ha
+                ? MACHINE_OUTPUTS_TEXT.zeroHaWarning
+                : MACHINE_OUTPUTS_TEXT.zeroWarning}
+            </p>
           ) : null}
         </div>
         <ErrorMessage error={field.error} />
       </form>
+      {confirm && canSave ? (
+        <Dialog
+          label="Allow more HA changes?"
+          onClose={() => {
+            setConfirm(false);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirm(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setConfirm(false);
+                  field.save(field.text, field.changed);
+                }}
+              >
+                {parsed === null ? "Remove limit" : "Raise limit"}
+              </button>
+            </>
+          }
+        >
+          <p>
+            {parsed === null
+              ? "This removes the extra limit on HA changes."
+              : `The agent can make up to ${String(parsed)} HA changes per minute.`}{" "}
+            The current limit is {field.saved}.
+          </p>
+        </Dialog>
+      ) : null}
+    </>
+  );
+}
+
+/** The output and HA limits of one agent. */
+function OutputLimits({
+  agent,
+  managedCount,
+}: {
+  agent: Agent;
+  managedCount: number;
+}) {
+  const headingId = useId();
+  const g = agent.definition.guardrails;
+  return (
+    <section className="machine-output-limits" aria-labelledby={headingId}>
+      <h3 id={headingId} className="machine-previous">
+        {MACHINE_OUTPUTS_TEXT.heading}
+      </h3>
+      <ChangeLimit agent={agent} />
+      <ChangeLimit agent={agent} ha />
       <div className="machine-permission-line machine-output-guardrail">
         <span className="machine-output-guardrail-label">
           <span className="machine-permission-label">
