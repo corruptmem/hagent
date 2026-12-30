@@ -2769,10 +2769,10 @@ The chat and the decision:
     breaks it, the app keeps these services and says why. When the result
     still breaks the rule, or the undo would take nothing back, the undo
     fails with `conflict` and the reason.
-  - When the last target of the read and the control scope goes, the
-    inputs become the read scope. With no input either, the agent has no
-    HA access and no services. This is the rule of /permissions (section
-    18.14).
+  - When the undo removes the last read or control target, the input
+    entities and devices become the read scope. With no input either,
+    the agent has no HA access and no services. If HA access was already
+    off, the inputs stay inputs and give no HA read access.
   - The version has a note and no `request_id`. So the agent sees the
     change as each other definition change: `/hagent/permissions.json`
     and a `definition_changed` wake. A call outside the new scope never
