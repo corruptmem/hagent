@@ -34,22 +34,27 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import mmap
 import weakref
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterable, AsyncIterator, Iterator
 from typing import Any, Final
 
 import aiohttp
 from aiohttp import web
 from aiohttp.http_exceptions import HttpProcessingError
 
-from hagent_app import json_text
+from hagent_app import json_body, json_text
 from hagent_app.json_body import BodyRefusedError, InlineBody, ModelBody
 from hagent_app.machine.json_worker import JsonWorker
 
 MIB = 1024 * 1024
 # The largest body of a model call.
 MAX_BODY_BYTES = 32 * MIB
+# The largest answer to a decision call. 400 questions with 255 choices each need
+# about 5 MiB beside the texts of the choices, and the context window of the model
+# limits these texts.
+MAX_ANSWER_BYTES = 16 * MIB
 # A body or a WebSocket command of each other path. HA Core has the same
 # limit for a WebSocket message.
 MAX_COMMAND_BYTES = 4 * MIB
@@ -89,7 +94,8 @@ INLINE_BYTES = 16 * 1024
 
 class BodyError(Exception):
     """The channel refuses a body. ``code`` is ``bad_request``,
-    ``too_large`` or ``rate_limited`` (design-machine section 4.2)."""
+    ``too_large`` or ``rate_limited`` (design-machine section 4.2). For an answer
+    of a provider, it is ``too_large`` or ``upstream_error``."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -239,6 +245,41 @@ async def open_model_body(worker: JsonWorker, raw: json_text.Raw) -> ModelBody:
         return await worker.read(raw)
     except BodyRefusedError as err:
         raise BodyError("bad_request", str(err)) from None
+
+
+async def read_answer(
+    parts: AsyncIterable[bytes], hold: Hold, bodies: Bodies
+) -> tuple[bytearray, Any]:
+    """The whole answer of a provider in ``parts``, and its field ``usage`` (or
+    ``None``). ``hold`` counts the answer next to what it holds now. Raise
+    ``BodyError``: the provider did the call, so no code of it makes an SDK send the
+    call again."""
+    before = hold.size
+    raw = bytearray()
+    paid = "The provider did the call, and it has a cost"
+    async for part in parts:
+        if len(raw) + len(part) > MAX_ANSWER_BYTES:
+            msg = f"the answer is above {MAX_ANSWER_BYTES // MIB} MiB. {paid}"
+            raise BodyError("too_large", msg)
+        raw += part
+        try:
+            hold.resize(before + len(raw))
+        except BodyError as err:
+            msg = f"no memory for the answer: {err.message}. {paid}"
+            raise BodyError("too_large", msg) from None
+    async with bodies.turn(len(raw)):
+        view = memoryview(raw)
+        if len(raw) <= INLINE_BYTES:
+            status, found = json_body.answer(view)
+        else:
+            try:
+                (found,) = await hold.worker.run(json_body.answer, view)
+                status = json_body.OK
+            except BodyRefusedError as err:
+                status, found = json_body.REFUSED, str(err)
+    if status != json_body.OK:
+        raise BodyError("upstream_error", f"the provider reply has a fault: {found}")
+    return raw, json.loads(found)
 
 
 BODIES: Final = web.AppKey("bodies", Bodies)

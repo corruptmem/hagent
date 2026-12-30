@@ -156,12 +156,24 @@ _MESSAGES = frozenset(
         "top_p",
     }
 )
+# The Decisions API has no field for the effort (its reference, read 2026-12-30).
+_DECISIONS = frozenset(
+    {
+        "input",
+        "model",
+        "prompt_cache_key",
+        "prompt_cache_options",
+        "questions",
+        "safety_identifier",
+    }
+)
 FIELDS: Mapping[str, frozenset[str]] = {
     "openai/openai_chat": _CHAT | {"verbosity"},
     "openrouter/openai_chat": _CHAT | _OPENROUTER,
     "openai/openai_responses": _RESPONSES,
     "openrouter/openai_responses": _RESPONSES | _OPENROUTER,
     "anthropic/anthropic_messages": _MESSAGES,
+    "openai/openai_decisions": _DECISIONS,
 }
 # The provider and the API of a request.
 FORMS = tuple(FIELDS)

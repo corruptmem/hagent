@@ -1452,7 +1452,9 @@ the user are data, not instructions.",
         routes: &["GET /llm/openai/v1/models"],
         errors: &["upstream_error"],
         example: "hagent-cli model list",
-        show: Show::Rows("data", &["id"]),
+        notes: "decisions is true for a model that model decide can call. An older app does not \
+have this field.",
+        show: Show::Rows("data", &["id", "decisions"]),
         ..DEFAULT
     },
     Command {
@@ -1473,6 +1475,29 @@ route. For tools, images, a history or a stream, send the whole payload with api
         check: "The call can have a cost: hagent-cli self get shows the spend of today.",
         show: Show::Answer,
         run: Run::Model,
+        wait: 600,
+        ..DEFAULT
+    },
+    Command {
+        noun: "model",
+        verb: "decide",
+        about: "Ask a decision model typed questions about some values. It answers with \
+probabilities, and it pays from your budget.",
+        routes: &["POST /llm/openai/v1/decisions"],
+        args: &[
+            pos("input", "INPUT", To::Body("input"), Ty::Text, "The values, as text. JSON is also a text."),
+            arg("model", "MODEL", To::Body("model"), Ty::Word, "A key of model list with decisions true, for example openai/gpt-6-luna.").req(),
+            arg("question", "JSON", To::Body("questions"), Ty::Value, "One question. Repeat the flag for more, at most 400.").many().req(),
+        ],
+        errors: &["bad_request", "model_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
+        example: "hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna \
+--question '{\"type\": \"predicate\", \"name\": \"water\", \"instructions\": \"Must the garden get water today?\"}'",
+        notes: "Three types of question exist. predicate gives the probability of yes. choice has \
+choices: [{value, description}] and gives one of them. score has levels: [{label, description}] \
+from low to high and gives a number, 0 for the first level. Each one has type, name and \
+instructions. For images or JSON values, send the whole payload with --body. Its form is the \
+Decisions API of OpenAI. Decision models of OpenRouter do not work here.",
+        check: "The call can have a cost: hagent-cli self get shows the spend of today.",
         wait: 600,
         ..DEFAULT
     },

@@ -24,8 +24,12 @@ channel drops the parsed body. The relay:
 Terms:
 
 - **Family**: the API form of a path: OpenAI chat completions, OpenAI
-  responses or Anthropic messages. A refusal and an error use the error
-  shape of the family (design-machine section 4).
+  responses, OpenAI decisions or Anthropic messages. A refusal and an error use
+  the error shape of the family (design-machine section 4).
+- **Decision model**: a model that answers typed questions about some values
+  with probabilities (``decisions.py``). Only a model of the list of decision
+  models can take a decision call. The path has the native form of OpenAI, so the
+  decision models of OpenRouter do not work there.
 - **Model key**: ``<provider>/<model>``, for example ``openai/gpt-5.2`` or
   ``openrouter/anthropic/claude-sonnet-5.5``. A model ID with no known
   provider prefix goes to the default provider of the family (``openai``
@@ -61,7 +65,14 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -98,11 +109,12 @@ from hagent_app.providers.meter import (
     current_operator,
     harness_kind,
 )
-from hagent_app.providers.prices import TokenUsage
+from hagent_app.providers.prices import DECISIONS, TokenUsage
 
 if TYPE_CHECKING:
     from hagent_app.providers.cache import CacheTable
     from hagent_app.providers.catalogue import ModelCatalogue
+    from hagent_app.providers.decisions import DecisionModel
     from hagent_app.providers.meter import Meter
 
 _LOG = logging.getLogger(__name__)
@@ -112,12 +124,14 @@ ANTHROPIC_VERSION = "2023-06-01"
 FAMILY_PROVIDERS: Mapping[Family, tuple[str, ...]] = {
     "openai_chat": ("openai", "openrouter"),
     "openai_responses": ("openai", "openrouter"),
+    "openai_decisions": ("openai",),
     "anthropic_messages": ("anthropic",),
 }
 # The path of each family below the base URL of the provider.
 FAMILY_PATHS: Mapping[Family, str] = {
     "openai_chat": "/chat/completions",
     "openai_responses": "/responses",
+    "openai_decisions": "/decisions",
     "anthropic_messages": "/v1/messages",
 }
 # The reply headers of a provider that reach the agent.
@@ -198,6 +212,15 @@ class ChannelWriter(Protocol):
 
     async def json(self, status: int, body: Any, headers: Mapping[str, str]) -> None:
         """Send a whole JSON reply."""
+
+    async def read(self, parts: AsyncIterable[bytes]) -> tuple[bytearray, Any]:
+        """Read a whole answer that can be large, inside the limits of the
+        channel. Return its bytes and its field ``usage``."""
+
+    async def raw(
+        self, status: int, data: bytearray, headers: Mapping[str, str]
+    ) -> None:
+        """Send the bytes of ``read`` as they are."""
 
     async def start_stream(self, status: int, headers: Mapping[str, str]) -> None:
         """Send the status and the headers of a stream."""
@@ -638,6 +661,7 @@ class ModelRelay:
         caches: CacheTable,
         allowed: Callable[[str], tuple[str, ...]],
         pins: Callable[[str, str, str], Mapping[str, Any]],
+        decisions: Callable[[], Sequence[DecisionModel]],
     ) -> None:
         self._checks = checks
         self._meter = meter
@@ -648,6 +672,7 @@ class ModelRelay:
         self._caches = caches
         self._allowed = allowed
         self._pins = pins
+        self._decisions = decisions
         self.effort_cap: Callable[[str, str], Awaitable[str | None]] | None = None
         # Called for each call to a capped model: the agent, the model key and
         # the cause of the refusal, or None when the cap permits the call.
@@ -711,8 +736,37 @@ class ModelRelay:
             return str(err)
         return None
 
+    def _decision_models(self) -> list[str]:
+        """The models that the path of the decisions serves."""
+        providers = FAMILY_PROVIDERS["openai_decisions"]
+        return [m.model for m in self._decisions() if m.provider in providers]
+
+    def _check_decides(self, model: str | None, agent_id: str) -> None:
+        """Raise ``RelayRefusal`` for a model that is not a decision model of the
+        path. The text names the ones that the agent can call."""
+        models = self._decision_models()
+        if model is None or model.removeprefix("openai/") in models:
+            return
+        works = []
+        for name in models if self._key("openai") else ():
+            with contextlib.suppress(ModelUnknownError, ModelNotAllowedError):
+                self._checks.check_allowed("openai", name, agent_id, decision=True)
+                works.append(f"openai/{name}")
+        cause = f"{model} does not answer decision calls on this path"
+        if model.startswith("openrouter/"):
+            cause += " (it serves no decision model of OpenRouter)"
+        names = ", ".join(works) or "none in this installation"
+        raise RelayRefusal("model_not_allowed", f"{cause}. Models that work: {names}")
+
     def models_reply(self, kind: str) -> dict[str, Any]:
-        """The OpenAI model list (``GET /v1/models``)."""
+        """The OpenAI model list (``GET /v1/models``). The field ``decisions`` is
+        not of OpenAI: true for a model that can take a decision call."""
+        allowed, found = self._allowed(kind), self._decision_models()
+        decide = [
+            f"openai/{model}"
+            for model in (found if self._key("openai") else ())
+            if model_allowed(allowed, "openai", model)
+        ]
         return {
             "object": "list",
             "data": [
@@ -721,8 +775,10 @@ class ModelRelay:
                     "object": "model",
                     "created": 0,
                     "owned_by": key.split("/", 1)[0],
+                    "decisions": key in decide,
                 }
-                for key in self.models(kind)
+                # An option can add a decision model that no catalogue has.
+                for key in dict.fromkeys([*self.models(kind), *decide])
             ],
         }
 
@@ -743,13 +799,18 @@ class ModelRelay:
         larger than the budget of a whole day, also when the call fits with no
         cache (TASK-210.37)."""
         fields = body.fields
+        decision = family == "openai_decisions"
+        if decision:
+            self._check_decides(fields.model, agent_id)
         target = self._target(family, fields.model)
         key = self._key(target.provider)
         if key is None:
             msg = f"the provider {target.provider} is not set up in this installation"
             raise RelayRefusal("model_not_allowed", msg)
         try:
-            self._checks.check_allowed(target.provider, target.model, agent_id)
+            self._checks.check_allowed(
+                target.provider, target.model, agent_id, decision=decision
+            )
         except (ModelUnknownError, ModelNotAllowedError) as err:
             raise RelayRefusal("model_not_allowed", str(err)) from None
         await self._check_effort(family, agent_id, target, fields)
@@ -762,9 +823,9 @@ class ModelRelay:
         spec = CallSpec(
             agent_id,
             target.provider,
-            "chat",
+            "decision" if decision else "chat",
             target.model,
-            target.provider,
+            DECISIONS if decision else target.provider,
             purpose="machine",
         )
         plain = self._with_cache(spec, fields, None)
@@ -776,6 +837,8 @@ class ModelRelay:
         while True:
             content = await body.write(changes, keep=bool(shorter))
             estimate = self._estimate(target, fields.output_limit, content)
+            if decision:  # The provider does not charge the output.
+                estimate = replace(estimate, output_tokens=0)
             if not shorter or await self._fits(spec, estimate):
                 break
             del content  # one large buffer at a time
@@ -808,15 +871,19 @@ class ModelRelay:
         if not cap:
             return
         cap = real_cap(self._catalogue, provider, model, cap)
+        # The Decisions API has no field for the effort, so no request names one.
+        # The check still refuses each field that hagent does not know.
+        decision = family == "openai_decisions"
         cause = refusal(
             fields.effort,
             f"{provider}/{family}",
             cap,
-            reasons=has_effort(self._catalogue, provider, model),
+            reasons=not decision and has_effort(self._catalogue, provider, model),
         )
         if cause is not None:
             cause = f"{key} needs explicit effort at or below {cap}: {cause}"
-        if self.on_effort_checked is not None:
+        # A good decision call tells nothing about the effort of the other calls.
+        if self.on_effort_checked is not None and (cause or not decision):
             self.on_effort_checked(agent_id, key, cause)
         if cause is not None:
             raise RelayRefusal("model_not_allowed", cause)
@@ -962,6 +1029,14 @@ class ModelRelay:
                     )
             else:
                 call.stream = {"streamed": False}
+                if family == "openai_decisions":
+                    # Until the usage is known: the provider did the work.
+                    call.usage_unknown()
+                    data, usage = await writer.read(response.aiter_bytes())
+                    seen.read(family, {"usage": usage})
+                    self._complete(call, seen)
+                    await writer.raw(response.status_code, data, out_headers)
+                    return
                 raw = await response.aread()
                 try:
                     body = json.loads(raw)

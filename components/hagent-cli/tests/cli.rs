@@ -216,6 +216,8 @@ fn a_usage_fault_sends_nothing() {
         &["api", "GET", "/self", "--header", "X: a\r\nY: b"],
         &["pin", "remove", ".."],
         &["message", "stream"],
+        &["model", "decide", "x", "--model", "openai/m"],
+        &["model", "decide", "x", "--question", "{}"],
     ] {
         let found = channel.run(args, b"");
         assert_eq!((found.code, found.out.as_str()), (2, ""), "{args:?}");
@@ -232,6 +234,15 @@ fn a_cut_call_is_unknown_and_is_not_sent_again() {
         &["message", "ask", "x", "--title", "T", "--choice", "Yes"],
         &["agent", "send", "b4", "x"],
         &["model", "ask", "x", "--model", "openai/m"],
+        &[
+            "model",
+            "decide",
+            "x",
+            "--model",
+            "openai/m",
+            "--question",
+            "{}",
+        ],
         &["ha", "call-service", "light.turn_on", "--entity", "light.a"],
     ] {
         let found = channel.run(args, b"");
@@ -618,6 +629,41 @@ fn a_model_answer_is_the_text() {
     assert_eq!(seen.line, "POST /llm/anthropic/v1/messages");
     assert_eq!(seen.json()["system"], "s");
     assert_eq!(seen.json()["max_tokens"], 4096);
+}
+
+#[test]
+fn a_decision_sends_the_native_body() {
+    let channel = fixed(
+        200,
+        r#"{"answers":[{"type":"predicate","name":"q","probability":0.90}]}"#,
+    );
+    let question = r#"{"type":"predicate","name":"q","instructions":"Warm?"}"#;
+    let line = [
+        "model",
+        "decide",
+        "-",
+        "--model",
+        "openai/m",
+        "--question",
+        question,
+        "--question",
+        question,
+    ];
+    let found = channel.run(&line, br#"{"degrees": 30}"#);
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert!(found.out.contains("probability: 0.90"), "{}", found.out);
+    let seen = channel.next();
+    assert_eq!(seen.line, "POST /llm/openai/v1/decisions");
+    let body = seen.json();
+    assert_eq!(body["model"], "openai/m");
+    // The input stays a text.
+    assert_eq!(body["input"], r#"{"degrees": 30}"#);
+    assert_eq!(body["questions"].as_array().unwrap().len(), 2);
+    assert_eq!(body["questions"][0]["name"], "q");
+    let whole = r#"{"model":"openai/m","input":[{"role":"user"}],"questions":[]}"#;
+    let found = channel.run(&["model", "decide", "--body", whole], b"");
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert_eq!(channel.next().json()["input"][0]["role"], "user");
 }
 
 #[test]

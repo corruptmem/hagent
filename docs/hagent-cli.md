@@ -1355,6 +1355,8 @@ Route: `GET /llm/openai/v1/models`
 
 Errors: `upstream_error`.
 
+decisions is true for a model that model decide can call. An older app does not have this field.
+
 ```sh
 hagent-cli model list
 ```
@@ -1380,6 +1382,31 @@ stdout has only the text of the answer. A model anthropic/... uses the second ro
 
 ```sh
 hagent-cli model ask 'Give one word for a full tank.' --max-tokens 200
+```
+
+### hagent-cli model decide
+
+Ask a decision model typed questions about some values. It answers with probabilities, and it pays from your budget.
+
+Route: `POST /llm/openai/v1/decisions`
+
+| Argument | Meaning |
+|---|---|
+| `INPUT` | The values, as text. JSON is also a text. - reads stdin. |
+| `--model MODEL` | A key of model list with decisions true, for example openai/gpt-6-luna. Required. |
+| `--question JSON` | One question. Repeat the flag for more, at most 400. - reads stdin. Required. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 600. |
+
+Body fields with another name: `question` sets `questions`.
+
+Errors: `bad_request`, `model_not_allowed`, `budget_spent`, `rate_limited`, `too_large`, `upstream_error`.
+
+Three types of question exist. predicate gives the probability of yes. choice has choices: [{value, description}] and gives one of them. score has levels: [{label, description}] from low to high and gives a number, 0 for the first level. Each one has type, name and instructions. For images or JSON values, send the whole payload with --body. Its form is the Decisions API of OpenAI. Decision models of OpenRouter do not work here.
+
+```sh
+hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna --question '{"type": "predicate", "name": "water", "instructions": "Must the garden get water today?"}'
 ```
 
 ## agent

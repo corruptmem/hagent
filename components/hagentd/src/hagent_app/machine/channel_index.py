@@ -32,9 +32,16 @@ TEXTS: Mapping[str, str] = {
     "GET /proposals/<id>": "One proposal.",
     "GET /proposals/<id>/bundle": "The commits of an open proposal as a git bundle.",
     "POST /proposals/<id>/decline": "Refuse a proposal: {note}. The program reads it.",
-    "GET /llm/openai/v1/models": "The models that you can call.",
+    "GET /llm/openai/v1/models": (
+        "The models that you can call. decisions: the model can also answer"
+        " POST /llm/openai/v1/decisions."
+    ),
     "POST /llm/openai/v1/chat/completions": "OpenAI chat completions.",
     "POST /llm/openai/v1/responses": "OpenAI responses.",
+    "POST /llm/openai/v1/decisions": (
+        "OpenAI decisions: typed questions about some values, answered with"
+        " probabilities. {model, input, questions}."
+    ),
     "POST /llm/anthropic/v1/messages": "Anthropic messages.",
     "GET /ha/api/": "HA REST API: the API status.",
     "GET /ha/api/websocket": "HA WebSocket API, a subset.",
