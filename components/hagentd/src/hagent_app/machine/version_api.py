@@ -3,6 +3,8 @@ section 11, TASK-210.7).
 
 - ``GET /api/agents/<id>/machine/versions``: the versions, the disk use
   and the version at ``/mnt/broken``.
+- ``POST /api/agents/<id>/machine/versions``: save a version, with
+  ``{"label": "..."}`` as an option.
 - ``POST /api/agents/<id>/machine/versions/<version>/revert``: the
   operator revert, with ``{"mount_broken": true}`` as an option.
 - ``DELETE /api/agents/<id>/machine/versions/<version>``: remove a
@@ -69,6 +71,7 @@ class VersionApi:
     def routes(self) -> list[web.RouteDef]:
         return [
             web.get(f"{BASE}/versions", self._list),
+            web.post(f"{BASE}/versions", self._save),
             web.post(f"{VERSION}/revert", self._revert),
             web.delete(VERSION, self._delete),
             web.get(f"{VERSION}/export", self._export),
@@ -92,6 +95,16 @@ class VersionApi:
         with _errors():
             found = await versions.listing(agent_id)
         return json_response(found.to_json())
+
+    async def _save(self, request: web.Request) -> web.Response:
+        agent_id, versions = await self._agent(request)
+        body: Any = await read_json(request) if request.can_read_body else {}
+        label = body.get("label", "") if isinstance(body, dict) else None
+        if not isinstance(label, str) or set(body) - {"label"}:
+            raise ApiError(400, "bad_request", 'the body must be {"label": "..."}')
+        with _errors():
+            version = await versions.save_for_operator(agent_id, label)
+        return json_response(version.to_json(), status=201)
 
     async def _revert(self, request: web.Request) -> web.Response:
         agent_id, versions = await self._agent(request)

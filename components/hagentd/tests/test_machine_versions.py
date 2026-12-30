@@ -191,7 +191,13 @@ async def box(tmp_path: Path) -> AsyncIterator[Box]:
 
 
 def test_a_version_name_holds_its_reason_and_passes_the_allowlist_rule() -> None:
-    for reason in ("agent", "schedule", "definition_change", "before_revert"):
+    for reason in (
+        "agent",
+        "schedule",
+        "definition_change",
+        "before_revert",
+        "operator",
+    ):
         name = snapshot_name(reason, START)
         assert reason_of(name) == reason
     # A snapshot of another tool has no reason: retention leaves it.
@@ -975,6 +981,54 @@ async def test_a_revert_checks_the_snapshot_again_under_the_lock(box: Box) -> No
     assert box.wakes == []
 
 
+async def test_the_operator_saves_a_version_with_a_label(env: Env) -> None:
+    agent = await env.machine_agent()
+    url = f"/api/agents/{agent.id}/machine/versions"
+    # A save waits for the lock of the agent.
+    async with env.machine._agent_lock(agent.id):
+        waiting = asyncio.create_task(env.api.post(url, json={"label": "before X"}))
+        done, _ = await asyncio.wait({waiting}, timeout=0.3)
+        assert not done
+        assert _snaps(env, agent.id) == []
+    response = await waiting
+    assert response.status == 201, await response.text()
+    saved = await response.json()
+    assert (saved["reason"], saved["label"]) == ("operator", "before X")
+    assert reason_of(saved["id"]) == "operator"
+    # The label is an option, and so is the body.
+    for more in ({"json": {}}, {}):
+        response = await env.api.post(url, **more)
+        assert response.status == 201, await response.text()
+        assert (await response.json())["label"] == ""
+    listing = await (await env.api.get(url)).json()
+    assert [v["label"] for v in listing["versions"]].count("before X") == 1
+    assert {v["reason"] for v in listing["versions"]} == {"operator"}
+    # The agent sees the version too.
+    status, body = await env.channel(agent.id, "GET", "/versions")
+    assert status == 200
+    assert {v["reason"] for v in body["versions"]} == {"operator"}
+
+
+@pytest.mark.parametrize(
+    "body", [[], {"label": 1}, {"label": "x" * 201}, {"reason": "agent"}]
+)
+async def test_a_bad_operator_save_is_refused(env: Env, body: Any) -> None:
+    agent = await env.machine_agent()
+    url = f"/api/agents/{agent.id}/machine/versions"
+    response = await env.api.post(url, json=body)
+    assert response.status == 400
+    assert _snaps(env, agent.id) == []
+
+
+async def test_an_operator_save_needs_a_machine(env: Env) -> None:
+    agent = await env.machine_agent()
+    name = machine_name(env.machine._machines().config, agent.id)
+    del env.fake.instances[name]
+    response = await env.api.post(f"/api/agents/{agent.id}/machine/versions")
+    assert response.status == 404
+    assert (await response.json())["error"]["code"] == "not_found"
+
+
 async def test_the_operator_reverts_from_the_management_api(env: Env) -> None:
     agent = await env.machine_agent()
     status, saved = await env.channel(agent.id, "POST", "/versions", {"label": "ok"})
@@ -1328,6 +1382,54 @@ async def test_the_cap_never_removes_the_newest_scheduled_or_agent_version(
         finally:
             await b.machines._incus.close()
             await db.close()
+
+
+async def test_retention_keeps_a_fixed_number_of_operator_versions(box: Box) -> None:
+    keep = box.config.versions_operator
+    made = []
+    for n in range(keep + 3):
+        box.clock.now = START + timedelta(hours=n)
+        made.append((await box.versions.save(AGENT, "operator", str(n))).id)
+    assert box.snaps() == made[3:]
+    # No age rule: they stay until newer ones take their places.
+    box.clock.now = START + timedelta(days=400)
+    await box.versions.tick([AGENT])
+    assert [n for n in box.snaps() if reason_of(n) == "operator"] == made[3:]
+
+
+def test_retention_never_removes_the_newest_operator_version() -> None:
+    """Also not to make room for a save that can still fail."""
+    config = MachineConfig(versions_operator=1)
+    old, new = (
+        _Snap(
+            snapshot_name("operator", START - timedelta(hours=h)),
+            "operator",
+            START - timedelta(hours=h),
+            20 * GIB,
+        )
+        for h in (2, 1)
+    )
+    agent = _Snap(snapshot_name("agent", START), "agent", START, 20 * GIB)
+    for adding in (None, "operator", "agent"):
+        plan = retention_victims(
+            [old, new, agent],
+            now=START,
+            config=config,
+            adding=cast("Reason | None", adding),
+        )
+        assert plan.victims == [old.name]
+        assert plan.kept == 40 * GIB
+
+
+async def test_the_cap_never_removes_an_operator_version(box: Box) -> None:
+    """The saves of the agent cannot push out a version of the operator."""
+    hour = timedelta(hours=1)
+    own = [box.add_snap("operator", START - n * hour, 3 * GIB) for n in (9, 8)]
+    agent = [box.add_snap("agent", START - n * hour, 3 * GIB) for n in (7, 6)]
+    await box.versions.save(AGENT, "agent")
+    left = box.snaps()
+    assert set(own) <= set(left)
+    assert agent[0] not in left
 
 
 async def test_many_definition_changes_never_stop_a_new_version(box: Box) -> None:

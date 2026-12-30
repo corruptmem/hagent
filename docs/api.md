@@ -2312,7 +2312,8 @@ A version is a snapshot of the root file system of the machine of a
 machine agent (TASK-210.7, design-machine section 11). The agent saves
 versions through its channel (`POST /versions`). The app saves one each
 day while the machine runs, one before each definition change that changes
-more than the budget, and one before each revert (the broken version). Only the operator reverts or
+more than the budget, and one before each revert (the broken version). The
+operator saves versions with the route below. Only the operator reverts or
 removes a version. Each route gives 404 `not_found` for an agent of
 another harness, and 503 `harness_unavailable` while the machine harness
 does not run. A refused Incus request gives 502 `incus_error`.
@@ -2328,8 +2329,8 @@ does not run. A refused Incus request gives 502 `incus_error`.
  "disk_kept_bytes": 16384, "cap_full": false, "broken_mounted": null}
 ```
 
-Newest first. `reason` is `agent`, `schedule`, `definition_change` or
-`before_revert`. `bytes` is the exclusive size: the data that only this
+Newest first. `reason` is `agent`, `schedule`, `definition_change`,
+`before_revert` or `operator`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
 `revert_error` is `old_layout` if the snapshot has a device named
@@ -2337,13 +2338,24 @@ version holds. `broken` is true for the broken version of a revert.
 `/run/hagent`. For these versions the UI hides Revert and keeps Export
 and Delete. For all other versions `revert_error` is null.
 `disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
-a definition-change version, a broken version, the version at
-`/mnt/broken`, or the newest scheduled and agent versions. A save then
+a definition-change version, an operator version, a broken version, the
+version at `/mnt/broken`, or the newest scheduled and agent versions. A save then
 fails with `too_large` and removes no version, until the operator
 deletes versions. `disk_kept_bytes` is the use that the cap cannot
 remove, and `cap_full` is true when it fills the cap: no agent or
 scheduled version fits then (TASK-237). Retention keeps at most `versions_definition` (default 50)
-definition-change versions, and removes the oldest first.
+definition-change versions and `versions_operator` (default 10) operator
+versions, and removes the oldest first.
+
+`POST api/agents/{id}/machine/versions`
+
+Saves a version with the reason `operator` (TASK-293.9). The body is
+`{"label": "before the update"}`. The label is an option, with at most 200
+characters. The machine can run or stop. The route waits for the lock of the
+agent, so a save never runs beside a start, a stop or a revert. 201 with the
+version, as in the list. 400 `bad_request`: a bad body. 404 `not_found`: the
+agent has no machine yet. 413 `too_large`: no room below the cap; the save
+removed no version. Retention never removes the newest operator version.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`
 

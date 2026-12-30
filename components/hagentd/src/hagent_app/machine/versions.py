@@ -7,12 +7,13 @@ works also for a snapshot without a record. The table
 ``machine_versions`` holds the label, the definition version of a
 definition-change version and the time of each agent save.
 
-- Saves: at agent request (``POST /versions``), before each definition
+- Saves: at agent request (``POST /versions``), at the request of the
+  operator (the versions panel, TASK-293.9), before each definition
   change that the operator saves (not for the budget alone), on a schedule
   (an app task, not ``snapshots.schedule``: the cap rule of section 5.8
   applies before each save) and as the broken version before a revert.
-- Retention: the newest scheduled, agent and definition-change versions
-  stay; a definition-change version and a broken version stay for a number
+- Retention: the newest scheduled, agent, operator and definition-change
+  versions stay; a definition-change version and a broken version stay for a number
   of days. Past the disk cap, the oldest scheduled version goes first, then
   the oldest agent version; the newest of each stays, and the cap removes
   nothing when the other versions fill it alone. The outer shell removes
@@ -58,13 +59,16 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-type Reason = Literal["agent", "schedule", "definition_change", "before_revert"]
+type Reason = Literal[
+    "agent", "schedule", "definition_change", "before_revert", "operator"
+]
 # The snapshot name prefix of each reason.
 PREFIX: Mapping[Reason, str] = {
     "agent": "agent",
     "schedule": "schedule",
     "definition_change": "definition",
     "before_revert": "broken",
+    "operator": "operator",
 }
 REASON: Mapping[str, Reason] = {v: k for k, v in PREFIX.items()}
 MAX_LABEL = 200
@@ -189,8 +193,8 @@ class Retention:
 
     victims: list[str]
     used: int
-    # The disk use that the cap cannot remove: definition-change and broken
-    # versions, the mounted version and the newest scheduled and agent
+    # The disk use that the cap cannot remove: definition-change, operator and
+    # broken versions, the mounted version and the newest scheduled and agent
     # versions.
     kept: int
 
@@ -207,9 +211,10 @@ def retention_victims(
     that a save adds next: retention keeps room for it. ``mounted`` is the
     version at ``/mnt/broken``: retention never removes it.
 
-    The count rule keeps the newest scheduled, agent and definition-change
-    versions, and removes the oldest ones first. The age rule removes old
-    definition-change and broken versions.
+    The count rule keeps the newest scheduled, agent, definition-change and
+    operator versions, and removes the oldest ones first. It never removes the
+    newest operator version: a save that needs its place can still fail. The
+    age rule removes old definition-change and broken versions.
 
     The cap removes the oldest scheduled versions first, then the oldest
     agent versions. It never removes the newest scheduled version or the
@@ -224,11 +229,16 @@ def retention_victims(
         # The cap never removes a definition-change version: without this
         # count, many changes fill the cap (TASK-237).
         "definition_change": config.versions_definition,
+        # The cap never removes one of these: the agent fills the cap, and it
+        # must not push out a version of the operator (TASK-293.9).
+        "operator": config.versions_operator,
     }
     newest: set[str] = set()
     for reason, count in keep.items():
         if reason == adding:
             count -= 1  # noqa: PLW2901 - room for the new version
+        if reason == "operator":
+            count = max(1, count)  # noqa: PLW2901 - the newest one stays
         of_reason = [s for s in ordered if s.reason == reason]
         victims.extend(
             s.name
@@ -482,6 +492,13 @@ class MachineVersions:
         async with self._lock(agent_id):
             return await self.save_locked(agent_id, reason, label)
 
+    async def save_for_operator(self, agent_id: str, label: str) -> Version:
+        """Save a version at the request of the operator (TASK-293.9)."""
+        async with self._lock(agent_id):
+            if await self._machines.get(agent_id) is None:
+                raise VersionError("not_found", "the agent has no machine yet")
+            return await self.save_locked(agent_id, "operator", label)
+
     async def save_locked(
         self,
         agent_id: str,
@@ -516,8 +533,8 @@ class MachineVersions:
                 msg = (
                     f"the versions use {plan.used / gib:.1f} GiB of the disk cap"
                     f" of {self._config.version_cap_gib} GiB after retention;"
-                    f" {plan.kept / gib:.1f} GiB of it are definition-change"
-                    " versions, broken versions and the newest scheduled and"
+                    f" {plan.kept / gib:.1f} GiB of it are definition-change,"
+                    " operator and broken versions and the newest scheduled and"
                     " agent versions, which the cap does not remove. The"
                     " operator can delete versions, or lower"
                     " versions_definition."

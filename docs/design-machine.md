@@ -2392,7 +2392,7 @@ downloads.
 | `PUT /backup` | `{"exclude": [...]}` | `200` |
 
 `<version>` has `id`, `time`, `label`, `reason` (`agent`, `schedule`,
-`definition_change`, `before_revert`), `bytes` (the exclusive size) and
+`definition_change`, `before_revert`, `operator`), `bytes` (the exclusive size) and
 `broken` (true for the broken version of a revert).
 
 `disk_kept_bytes` is the disk use that the cap cannot remove (section 11.1,
@@ -4637,14 +4637,15 @@ The operator sees the records in the /report panel (`GET
 
 - **Saves.** The outer shell saves a version (an Incus snapshot):
   - when the agent asks (`POST /versions`);
+  - when the operator asks (the versions panel, TASK-293.9);
   - before each change of the definition that the operator saves, but not for a
     change of the budget alone (section 11.1);
   - on a schedule, by default once a day (`snapshots.schedule`).
 - **Retention.** Defaults, as machine harness settings: keep 14
   scheduled versions, the 20 newest agent versions and each
   definition-change version for 30 days, but at most the 50 newest ones
-  (TASK-237). The version disk cap (section 6)
-  applies on top: past the cap, the oldest scheduled version goes first,
+  (TASK-237), and the 10 newest versions of the operator. The version disk
+  cap (section 6) applies on top: past the cap, the oldest scheduled version goes first,
   then the oldest agent version. A broken version stays until the
   operator deletes it, or for 30 days.
 - **Disk use.** The disk use of a version is its exclusive size: the
@@ -4682,7 +4683,7 @@ The operator sees the records in the /report panel (`GET
 
 - **Version names.** The name of a snapshot holds the reason, the UTC
   time and a random part, for example `agent-20261209t120000z-a1b2c3`.
-  The prefixes are `agent`, `schedule`, `definition` and `broken`. So
+  The prefixes are `agent`, `schedule`, `definition`, `operator` and `broken`. So
   retention works also without a record in the database. The table
   `machine_versions` holds the label and the time of each agent save.
   Retention ignores a snapshot with another name.
@@ -4710,8 +4711,9 @@ The operator sees the records in the /report panel (`GET
   rule. The cap never removes the only good version:
   - The cap never removes the newest scheduled version or the newest
     agent version.
-  - The cap never removes a definition-change version, a broken version
-    or the version at `/mnt/broken`.
+  - The cap never removes a definition-change version, a version of the
+    operator, a broken version or the version at `/mnt/broken`. The agent
+    fills the cap, so it cannot push out a version of the operator.
   - When the versions that the cap cannot remove fill the cap alone, the
     cap removes nothing. The count and age rules still apply.
   - **Count of definition-change versions (TASK-237).** The cap never
