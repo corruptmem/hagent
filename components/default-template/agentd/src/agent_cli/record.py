@@ -7,8 +7,13 @@ An **event** is one JSON object with a ``type``. The same events go into
 - ``message``: a text of the model;
 - ``tool_call`` and ``tool_result``: with the same ``id``. A large result has its
   first and its last part and the ``path`` of the file with all of it;
-- ``turn_finished``: the answer, where it went, the tokens and the cost;
-- ``turn_failed``: the reason, and the same numbers.
+- ``turn_finished``: the answer, its ``destination``, the tokens and the cost;
+- ``turn_failed``: the reason, and the same numbers. ``answer`` is the text that the
+  destination got.
+
+The last two have the ID of the ``delivery`` too. A result that comes again after a
+crash has the same ID, and the turn that made it. ``delivered`` is false when the
+destination does not have the result yet.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from agent_cli import store
 from agent_cli.channel import Channel, ChannelError, Item
+from agent_cli.delivery import Delivery
 from agent_cli.spending import Used
 from agent_cli.store import TurnFolder
 
@@ -71,6 +77,11 @@ class Record:
     used: Used = field(default_factory=Used)
     ended: bool = False
     reason: str | None = None
+    # Where the result goes, and the result when there is one.
+    destination: str | None = None
+    sent: Delivery | None = None
+    # The turn did nothing, so its folder goes.
+    empty: bool = False
 
     def add(self, kind: str, /, **data: Any) -> None:
         now = f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%S.%f}"[:-3] + "Z"
@@ -78,23 +89,34 @@ class Record:
         self.folder.write(event)
         self.listener(event)
 
+    def ends(self, result: Delivery) -> None:
+        """The turn ended with a result."""
+        self.ended = True
+        self.reason = result.reason
+        found = end_event(result)
+        self.add(found.pop("type"), **{k: v for k, v in found.items() if k != "turn"})
+
     def finished(self, answer: str, destination: str | None) -> None:
+        """The turn ended well, and no result is on its way."""
         self.ended = True
         self.add(
             "turn_finished", answer=answer, destination=destination, **self.used.data()
         )
 
-    def failed(
-        self, reason: str, destination: str | None = None, answer: str = ""
-    ) -> None:
-        """``answer`` is the text that the ``destination`` got."""
+    def nothing(self) -> None:
+        """There was nothing to do."""
+        self.empty = True
+        self.finished("", None)
+
+    def failed(self, reason: str, *, delivered: bool) -> None:
+        """The turn ended with no result, or its destination does not have it."""
         self.ended = True
         self.reason = reason
         self.add(
             "turn_failed",
             reason=reason,
-            answer=answer,
-            destination=destination,
+            destination=self.destination,
+            delivered=delivered,
             **self.used.data(),
         )
 
@@ -142,6 +164,21 @@ def _bring(
         log.warning("a file of %s did not arrive: %s", item.id, type(err).__name__)
         return ref
     return {**ref, "file": str(path)}
+
+
+def end_event(result: Delivery) -> dict[str, Any]:
+    """The last event of the turn that made ``result``."""
+    failed = result.reason is not None
+    return {
+        "type": "turn_failed" if failed else "turn_finished",
+        "turn": result.turn,
+        **({"reason": result.reason} if failed else {}),
+        "answer": result.text,
+        "destination": result.place,
+        "delivery": result.id,
+        "delivered": result.place is not None,
+        **result.usage,
+    }
 
 
 def kept_line(path: Path) -> str:

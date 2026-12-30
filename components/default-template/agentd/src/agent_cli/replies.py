@@ -4,6 +4,9 @@ An item of the chat, of a room and of an invocation has a place of its own. Each
 item and each prompt gets the place of ``--default-reply``. With ``inbox:NAME``, the
 answer is an item of this inbox with the mark ``reply`` in its data. An item with this
 mark never gets an automatic reply, so two agents cannot answer each other for ever.
+
+The place is fixed before the turn starts. The record of the result (``delivery``) has
+it, so a retry never goes to the place of another reader.
 """
 
 from __future__ import annotations
@@ -11,13 +14,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from agent_cli.answer import CUT, Answer, RoomAnswer, must_arrive
+from agent_cli.answer import CUT, MAX_TEXT, Answer, RoomAnswer, must_arrive
 from agent_cli.args import Reply
-from agent_cli.channel import ROOM_KINDS, Channel, ChannelError, Item
-from agent_cli.store import TurnFolder
+from agent_cli.channel import PROMPT, ROOM_KINDS, Channel, ChannelError, Item
+from agent_cli.delivery import Delivery
 from agent_cli.terminal import Front
 
-PROMPT = "prompt"
 # The kinds that the operator waits for. After a decision on a request, they
 # can wait for the work that needed it.
 REPLY_KINDS = frozenset({"message", "answer", "request_decision"})
@@ -44,85 +46,74 @@ def default_applies(item: Item, default: Reply | None) -> bool:
     return not person_waits(item) and item.kind not in ROOM_KINDS
 
 
-class StdoutAnswer(Answer):
+class NoAnswer(Answer):
+    """The answer goes nowhere: nobody waits, and the chat is not the place for it. The
+    folder of the turn has it."""
+
+    place: str | None = None
+    limit = 1 << 40
+
+    async def _grow(self) -> None:
+        """Nobody reads a draft."""
+
+    async def posted(self) -> bool:
+        return False
+
+    async def finish(self, result: Delivery) -> None:
+        """Nothing to do."""
+
+
+class StdoutAnswer(NoAnswer):
     """The answer for the program that started this one."""
 
     place = "stdout"
-    limit = 1 << 40
 
-    def __init__(self, front: Front, channel: Channel, item: Item) -> None:
-        super().__init__(channel, item.id)
+    def __init__(self, front: Front, channel: Channel, item: str) -> None:
+        super().__init__(channel, item)
         self._front = front
 
-    async def _grow(self) -> None:
-        """stdout has no drafts."""
-
-    async def posted(self) -> bool:
-        return False
-
-    async def finish(self, text: str) -> None:
-        self._front.answer(text)
-
-    def arrived(self) -> None:
-        if self._front.gone:
-            msg = "nobody reads stdout"
-            raise BrokenPipeError(msg)
+    async def finish(self, result: Delivery) -> None:
+        self._front.answer(result.text)
 
 
-class OperatorAnswer(Answer):
-    """The answer to a prompt, as a message of the chat. No item belongs to it."""
+class OperatorAnswer(NoAnswer):
+    """The answer to a prompt, as a message of the chat. No item belongs to it. The key
+    makes a second try harmless."""
 
-    async def _grow(self) -> None:
-        """No draft: the chat shows no item that it could belong to."""
+    place = "operator"
+    limit = MAX_TEXT
 
-    async def posted(self) -> bool:
-        return False
-
-    async def finish(self, text: str) -> None:
-        await must_arrive(lambda: self._channel.post(text))
+    async def finish(self, result: Delivery) -> None:
+        await must_arrive(lambda: self._channel.post(result.text, key=result.key))
 
 
-class InboxAnswer(Answer):
+class InboxAnswer(NoAnswer):
     """The answer as an item of an inbox. The key makes a second try harmless."""
 
-    limit = 1 << 40
-
-    def __init__(
-        self, channel: Channel, item: Item, inbox: str, session: str, folder: TurnFolder
-    ) -> None:
-        super().__init__(channel, item.id)
+    def __init__(self, channel: Channel, item: str, inbox: str) -> None:
+        super().__init__(channel, item)
         self.place = f"inbox:{inbox}"
         self._inbox = inbox
-        self._session = session
-        self._folder = folder
-        # Each start of a session counts its prompts from 1.
-        self._key = folder.name if item.kind == PROMPT else item.id
 
-    async def _grow(self) -> None:
-        """An inbox has no drafts."""
-
-    async def posted(self) -> bool:
-        return False
-
-    async def finish(self, text: str) -> None:
+    async def finish(self, result: Delivery) -> None:
         mark: dict[str, Any] = {
-            "session": self._session,
-            "item": self._item,
-            "turn": self._folder.name,
-            "state": "failed" if self.failed else "done",
+            "delivery": result.id,
+            "session": result.session,
+            "item": result.item or None,
+            "turn": result.turn,
+            "state": "failed" if result.reason is not None else "done",
         }
-        short = text
+        text = result.text
         if len(text) > MAX_ITEM_TEXT:
-            short = text[: MAX_ITEM_TEXT - len(CUT)] + CUT
-            path = self._folder.keep_output("answer.txt", text.encode(errors="replace"))
-            if path is not None:
-                mark["file"] = str(path)
+            text = text[: MAX_ITEM_TEXT - len(CUT)] + CUT
+            if result.file:
+                mark["file"] = result.file
         body = {
             "inbox": self._inbox,
-            "name": f"Answer of the session {self._session}"[:120],
-            "text": short,
+            "name": f"Answer of the session {result.session}"[:120],
+            "text": text,
             "data": {"reply": mark},
-            "key": f"reply:{self._session}:{self._key}",
+            "key": result.key,
         }
         await must_arrive(lambda: self._add(body))
 
@@ -136,14 +127,43 @@ class InboxAnswer(Answer):
             raise
 
 
+def place_of(item: Item, default: Reply | None) -> str | None:
+    """The place of the answer to ``item``. ``None``: it goes nowhere."""
+    if item.kind in ROOM_KINDS:
+        return f"room:{item.room}"
+    if default is not None and default_applies(item, default):
+        return f"inbox:{default.inbox}" if default.kind == "inbox" else default.kind
+    # A prompt with no default, and the answer of another session.
+    if item.kind == PROMPT or is_reply(item):
+        return None
+    return "operator"
+
+
+def answer_at(
+    place: str | None, item: Item, channel: Channel, front: Front, *, again: bool
+) -> Answer:
+    """The way to ``place``. ``again``: the answer can be there already."""
+    if place is None:
+        return NoAnswer(channel, item.id)
+    if place == "stdout":
+        return StdoutAnswer(front, channel, item.id)
+    kind, _, name = place.partition(":")
+    if kind == "inbox":
+        return InboxAnswer(channel, item.id, name)
+    if kind == "room":
+        return RoomAnswer(channel, item, again=again)
+    # The ID of a prompt is only for this process.
+    if item.kind == PROMPT:
+        return OperatorAnswer(channel, item.id)
+    return Answer(channel, item.id, again=again or item.attempt > 1)
+
+
 __all__ = [
     "PROMPT",
     "Answer",
-    "InboxAnswer",
-    "OperatorAnswer",
-    "RoomAnswer",
-    "StdoutAnswer",
+    "answer_at",
     "default_applies",
     "is_reply",
     "person_waits",
+    "place_of",
 ]

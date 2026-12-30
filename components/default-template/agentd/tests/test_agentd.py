@@ -26,5 +26,7 @@ def test_the_main_session_starts_also_with_a_wrong_setting(
         monkeypatch.setenv("AGENTD_INSTRUCTIONS", str(tmp_path / named))
     options = parse(arguments())
     assert (options.open, options.inbox) == ("main", "default")
+    # Its stdout is the journal, and that is no place for the text of a turn.
+    assert "none" in arguments()
     assert options.default_reply is None
     assert options.instructions == (tmp_path / wanted if wanted else INSTRUCTIONS)

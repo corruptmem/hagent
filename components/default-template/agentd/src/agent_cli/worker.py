@@ -52,7 +52,6 @@ import time
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from typing import Any
 
 from agent_cli.answer import must_arrive
@@ -236,17 +235,11 @@ class Worker:
         self._prompts += 1
         self._open_prompts += 1
         self._queue(
-            Item(
-                id=f"prompt-{self._prompts}",
-                kind=PROMPT,
-                cause=PROMPT,
-                cause_text="",
-                created_at=f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
-                attempt=1,
-                deadline=None,
+            Item.prompt(
+                text,
+                self._channel,
+                ident=f"prompt-{self._prompts}",
                 traceparent=traceparent,
-                data={"text": text},
-                channel=self._channel,
             )
         )
 
@@ -400,6 +393,7 @@ class Worker:
         self._chat.put_nowait((rank, next(self._numbers), item))
 
     async def _chat_loop(self, group: asyncio.TaskGroup) -> None:
+        await self._turns.send_waiting()
         while True:
             if self._full:
                 await self._look_first(group)
@@ -537,8 +531,7 @@ class Worker:
             with trace_context(item):
                 await self._attempt(item, self._turns.chat(item, reply=True))
         except Exception as err:
-            log.debug("the prompt failed", exc_info=err)
-            self._turns.unfinished(err)
+            self._turns.unfinished(err, item)
         self._open_prompts -= 1
         if self._one:
             self.done.set()
@@ -609,7 +602,7 @@ class Worker:
         except BlockedError as err:
             log.warning("%s (%s) cannot run: %s", item.id, item.kind, err)
             if self._one:
-                self._turns.unfinished(err)
+                self._turns.unfinished(err, item)
                 await self._lease(item.id, STOP_LEASE)
             elif item.kind != "invocation":
                 if err.refused and self._own_fault(item):
@@ -631,7 +624,7 @@ class Worker:
                 "%s (%s) failed: %s", item.id, item.kind, cause_of(err), exc_info=err
             )
             if self._one:
-                self._turns.unfinished(err)
+                self._turns.unfinished(err, item)
             if item.kind != "invocation":
                 # The app was away, or nobody reads stdout: try soon. Each other
                 # failure: try later.
@@ -669,23 +662,23 @@ class Worker:
             and item.data.get("event") == "planned"
             and str(item.data.get("shutdown_id")) in self._over
         )
-        stopped_by = None
+        ended = True
         if item.id not in self._ended and not over:
-            stopped_by = await self._attempt(
+            await self._attempt(
                 item, self._turns.chat(item, reply=self._turns.waits(item))
             )
-            await self._end(item.id)
+            ended = await self._end(item.id)
         # After the mark of the end: a second attempt must show the same change.
-        await self._turns.settle(item)
+        await self._turns.settle(item, ended=ended)
         self._refused.pop(item.id, None)
         self._paid.pop(item.id, None)
-        if stopped_by != OPERATOR:
-            await self._ack(item.ack)
+        # For an item that the operator stopped, this confirms the end of the turn.
+        await self._ack(item.ack)
 
-    async def _end(self, item_id: str) -> None:
-        """Note that the work of the item is done."""
-        if self._inbox is not None:
-            await asyncio.to_thread(self._inbox.ended.add, item_id)
+    async def _end(self, item_id: str) -> bool:
+        """Note that the work of the item is done. True when that is on the disk."""
+        assert self._inbox is not None  # noqa: S101 - each item is of an inbox
+        return await asyncio.to_thread(self._inbox.ended.add, item_id)
 
     async def _ack(self, ack: Callable[[], None]) -> None:
         try:

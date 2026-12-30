@@ -46,10 +46,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Self
 
+from agent_cli.delivery import Deliveries, Delivery
 from agent_cli.history import (
     EndedItems,
     History,
-    ReadyAnswers,
     read_json,
     try_write,
     write_file,
@@ -89,7 +89,6 @@ OLD_SESSION = {
     "brief.json": "brief.json",
     "room-reads.json": "room-reads.json",
 }
-OLD_INBOX = ("ended-items.json", "ready-answers.json")
 
 
 SNAPSHOT = "context.json.gz"
@@ -416,6 +415,8 @@ class Session:
         found = read_json(self._path)
         self.facts: dict[str, Any] = found if isinstance(found, dict) else {}
         self.history = History(folder)
+        # All sessions share it: another session can get the item of a result.
+        self.deliveries = Deliveries(folder.parent.parent / "deliveries")
         # The number of the newest turn. It also counts the deleted turns.
         turns = turn_folders(folder)
         last = int(turns[-1].name.partition("-")[0]) if turns else 0
@@ -468,7 +469,6 @@ class InboxFiles:
     def __init__(self, folder: Path, lock: Lock | None = None) -> None:
         self.name = folder.name
         self.ended = EndedItems(folder)
-        self.ready = ReadyAnswers(folder)
         self._lock = lock
 
     def close(self) -> None:
@@ -598,8 +598,26 @@ class Store:
         _make(folder)
         lock = Lock.take(folder, f"the inbox {name}")
         if name == DEFAULT_INBOX:
-            self._adopt({self._root / k: folder / k for k in OLD_INBOX})
+            self._adopt_items(folder)
         return InboxFiles(folder, lock)
+
+    def _adopt_items(self, folder: Path) -> None:
+        """Take what the older program knew about the items. The IDs decide, so it does
+        not matter which program ran last. A file goes only when its content is safe."""
+        ended, ready = EndedItems(folder), Deliveries(self._root / "deliveries")
+        old = self._root / "ended-items.json"
+        found = read_json(old)
+        if isinstance(found, list) and ended.add(
+            *(str(i) for i in found if str(i) not in ended)
+        ):
+            _aside(old, folder / old.name)
+        old = self._root / "ready-answers.json"
+        found = read_json(old)
+        for ident, text in found.items() if isinstance(found, dict) else ():
+            if ident not in ended and ready.get(ident) is None:
+                ready.save(Delivery(ident, None, str(text), item=ident))
+        if old.exists() and ready.safe:
+            _aside(old, folder / old.name)
 
     @staticmethod
     def _adopt(moves: Mapping[Path, Path]) -> None:
@@ -610,12 +628,11 @@ class Store:
         for old, new in moves.items():
             if not old.exists():
                 continue
-            aside = new.with_name(f"{new.name}.old")
             if new.exists():
                 if not _newer(old, new):
-                    old.replace(aside)
+                    _aside(old, new)
                     continue
-                new.replace(aside)
+                _aside(new, new)
             old.replace(new)
             log.info("moved %s to %s", old, new)
 
@@ -769,6 +786,12 @@ class _Links:
             shutil.rmtree(path, ignore_errors=True)
         else:
             path.unlink(missing_ok=True)
+
+
+def _aside(path: Path, name: Path) -> None:
+    """Keep ``path`` as a copy beside ``name``, with the time in its name."""
+    now = f"{datetime.now(UTC):%Y%m%dT%H%M%S%f}Z"
+    path.replace(name.with_name(f"{name.name}.{now}.old"))
 
 
 def _newer(one: Path, other: Path) -> bool:

@@ -343,6 +343,11 @@ def _plain_text(ctx: RunContext[Turn], text: str) -> str | None:
     one too many. After news of a room, it goes nowhere: a remark that nobody asked
     for is worse there."""
     item = ctx.deps.item
+    nowhere = ctx.deps.answer is not None and ctx.deps.answer.place is None
+    if nowhere and (not ctx.deps.steps or ctx.retry >= ctx.max_retries):
+        # The answer of another session. An answer to it could go on for ever.
+        log.info("%s: the text of the model goes nowhere", item.id)
+        return None
     if item.kind == "room_news":
         if ctx.deps.reminded:
             log.info("%s: a plain text goes nowhere", item.id)

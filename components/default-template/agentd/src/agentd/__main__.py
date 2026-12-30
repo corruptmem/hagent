@@ -15,7 +15,9 @@ def arguments() -> list[str]:
     named = os.environ.get("AGENTD_INSTRUCTIONS")
     chosen = Path(named) if named and Path(named).is_file() else own
     text = ["--instructions", str(chosen)] if chosen.is_file() else []
-    return ["--session", "main", "--inbox", "default", *text]
+    # stdout is the journal, and that is no place for the text of a turn.
+    quiet = ["--default-reply", "none"]
+    return ["--session", "main", "--inbox", "default", *quiet, *text]
 
 
 def main() -> None:

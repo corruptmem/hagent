@@ -122,5 +122,5 @@ def test_an_answer_that_nobody_reads_is_a_failure(home: Home) -> None:
     assert process.stdout is not None
     process.stdout.close()
     assert process.wait(LIMIT) == 1
-    ready = home.folder / "state" / "inboxes" / "jobs"
-    assert "You said" in "".join(p.read_text() for p in ready.rglob("*") if p.is_file())
+    (ready,) = (home.folder / "state" / "deliveries").glob("*.json")
+    assert "You said" in ready.read_text()

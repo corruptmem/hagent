@@ -17,7 +17,8 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
 from agent_cli import store as stores
-from agent_cli.history import NO_HISTORY, EndedItems, History, ReadyAnswers
+from agent_cli.delivery import Deliveries
+from agent_cli.history import NO_HISTORY, EndedItems, History
 from agent_cli.store import (
     Fork,
     Session,
@@ -285,7 +286,7 @@ def _older(root: Path) -> None:
         if source.exists():
             source.rename(root / "threads" / f"chat.{end}")
     EndedItems(root).add("inbox-1")
-    ReadyAnswers(root).add("inbox-2", "Ready.")
+    (root / "ready-answers.json").write_text('{"inbox-2": "Ready."}')
     (root / "brief.json").write_text('{"last": "brief"}')
     (root / "room-reads.json").write_text("{}")
 
@@ -303,7 +304,9 @@ def test_the_older_files_become_main_and_default(store: Store) -> None:
     assert _texts(session.history) == ["old talk"]
     assert session.history.lost == NO_HISTORY
     assert "inbox-1" in inbox.ended
-    assert inbox.ready.get("inbox-2") == "Ready."
+    ready = Deliveries(root / "deliveries").get("inbox-2")
+    assert ready is not None
+    assert (ready.text, ready.place, ready.item) == ("Ready.", None, "inbox-2")
     assert (session.folder / "brief.json").read_text() == '{"last": "brief"}'
     assert (session.folder / "room-reads.json").exists()
     assert [p for p in root.rglob("*") if p.is_file() and p.parent == root] == []
@@ -348,7 +351,9 @@ def test_a_cut_move_goes_on_at_the_next_start(
     assert _texts(session.history) == ["old talk"]
     assert session.history.lost == NO_HISTORY
     assert "inbox-1" in inbox.ended
-    assert inbox.ready.get("inbox-2") == "Ready."
+    ready = Deliveries(root / "deliveries").get("inbox-2")
+    assert ready is not None
+    assert (ready.text, ready.place, ready.item) == ("Ready.", None, "inbox-2")
 
 
 def test_the_newer_file_wins_and_no_file_gets_lost(store: Store) -> None:
@@ -363,7 +368,7 @@ def test_the_newer_file_wins_and_no_file_gets_lost(store: Store) -> None:
     _age(session.history.path, 1)
     session = store.session("main")
     assert _texts(session.history) == ["later old talk"]
-    aside = session.folder / "context.json.old"
+    (aside,) = session.folder.glob("context.json.*.old")
     assert "new talk" in aside.read_text()
     session.close()
 
@@ -371,7 +376,11 @@ def test_the_newer_file_wins_and_no_file_gets_lost(store: Store) -> None:
     old.write_text("[]")
     _age(old, 2)
     assert _texts(store.session("main").history) == ["later old talk"]
-    assert aside.read_text() == "[]"
+    copies = [p.read_text() for p in session.folder.glob("context.json.*.old")]
+    # A second conflict leaves the first copy.
+    assert len(copies) == 2
+    assert "[]" in copies
+    assert any("new talk" in c for c in copies)
 
 
 # ------------------------------------------------------------------------ fork

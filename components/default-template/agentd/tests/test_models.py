@@ -556,8 +556,10 @@ async def test_only_a_cap_of_the_model_changes_the_request_of_a_turn(
         provider, fake = Provider(), FakeChannel()
         if rows is not None:
             fake.facts["allowed_models"] = rows
-        async with _models(own, provider) as make:
-            await _turn(own, fake, make, key)
+        # Each app starts with the same item ID.
+        home = replace(own, state=settings.state / str(rows is None) / str(sent))
+        async with _models(home, provider) as make:
+            await _turn(home, fake, make, key)
         assert provider.seen
         for _, _, body in provider.seen:
             fields = ("thinking", "output_config", "reasoning")

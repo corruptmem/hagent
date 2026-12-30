@@ -1,0 +1,139 @@
+"""The results that are on their way.
+
+A turn writes its result here before the result goes out. The **record** has all that a
+retry needs: the text, the place, the turn that made it and how that turn ended. So a
+retry of any reader sends the same result to the same place, with no new model call.
+
+The ID of a record is the one of the inbox item, or the session and the turn of a
+prompt. It is also the key of the post (``Channel.post``) and of the item
+(``Channel.add``), so the app takes a repeated one only once. Plain stdout has no such
+check: after a crash between the write and the note of it, the text comes again. The
+JSON events have the ID.
+
+A record goes after the end of the item is on the disk. The file of a long reply stays
+longer, because its reader is another session (``Store.tidy``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from agent_cli.history import read_json, write_file
+
+log = logging.getLogger(__name__)
+
+# The states of a record: the place does not have the result yet, or it has it.
+READY = "ready"
+DELIVERED = "delivered"
+_PLAIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
+
+
+@dataclass(slots=True)
+class Delivery:
+    """One result. ``place`` is as the option ``--default-reply`` names it, or a room
+    (``room:ID``). ``None``: a record of an older program, and then the item decides.
+    ``item`` is empty for a prompt. ``file`` has the whole text of a long reply."""
+
+    id: str
+    place: str | None
+    text: str
+    item: str = ""
+    session: str = ""
+    turn: str = ""
+    state: str = READY
+    reason: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
+    file: str = ""
+
+    @property
+    def key(self) -> str:
+        """The key of the message or of the inbox item."""
+        return f"reply:{self.id}"
+
+
+class Deliveries:
+    """The records in ``folder``, one file for each."""
+
+    def __init__(self, folder: Path) -> None:
+        self._folder = folder
+        # The records that a full disk refused. This process still knows them.
+        self._memory: dict[str, Delivery] = {}
+
+    def _path(self, ident: str, ending: str) -> Path:
+        """An ID can come from outside, so it is only a name here."""
+        plain = ident.replace(":", ".").removeprefix(".")
+        if not _PLAIN.fullmatch(plain.replace(".", "")):
+            plain = hashlib.sha256(ident.encode(errors="replace")).hexdigest()
+        return self._folder / f"{plain}.{ending}"
+
+    def get(self, ident: str) -> Delivery | None:
+        if ident in self._memory:
+            return self._memory[ident]
+        path = self._path(ident, "json")
+        return _read(path) if path.exists() else None
+
+    def save(self, delivery: Delivery) -> None:
+        """Write the record. A full disk must not stop the delivery."""
+        data = json.dumps(asdict(delivery), ensure_ascii=False)
+        try:
+            write_file(
+                self._path(delivery.id, "json"), data.encode(errors="surrogatepass")
+            )
+        except OSError as err:
+            log.warning("cannot write the record of a result: %s", err.strerror)
+            self._memory[delivery.id] = delivery
+        else:
+            self._memory.pop(delivery.id, None)
+
+    @property
+    def safe(self) -> bool:
+        """True when each record is on the disk."""
+        return not self._memory
+
+    def keep_text(self, ident: str, text: str) -> str:
+        """Save the whole text of a long reply. Return its path, or an empty text."""
+        path = self._path(ident, "txt")
+        try:
+            write_file(path, text.encode(errors="replace"))
+        except OSError as err:
+            log.warning("cannot keep the text of a long reply: %s", err.strerror)
+            return ""
+        return str(path)
+
+    def remove(self, ident: str) -> None:
+        """The result is at its place, and nothing brings its work back."""
+        self._memory.pop(ident, None)
+        try:
+            self._path(ident, "json").unlink(missing_ok=True)
+        except OSError as err:
+            log.warning("cannot delete the record of a result: %s", err.strerror)
+
+    def of_prompts(self, session: str) -> Iterator[Delivery]:
+        """The records of the prompts of ``session``, the oldest first."""
+        files = [p for p in self._folder.glob("*.json") if p.is_file()]
+        for path in sorted(files):
+            found = _read(path)
+            if found is not None and not found.item and found.session == session:
+                yield found
+
+    def all(self) -> Iterator[Delivery]:
+        for path in sorted(self._folder.glob("*.json")):
+            if (found := _read(path)) is not None:
+                yield found
+
+
+def _read(path: Path) -> Delivery | None:
+    data = read_json(path)
+    names = {f.name for f in fields(Delivery)}
+    try:
+        return Delivery(**{k: v for k, v in data.items() if k in names})
+    except (AttributeError, TypeError):
+        log.warning("%s is no record of a result", path)
+        return None

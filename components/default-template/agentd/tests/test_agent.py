@@ -87,7 +87,7 @@ from agent_cli.prompts import (
 )
 from agent_cli.rooms import look
 from agent_cli.settings import INSTRUCTIONS, Settings
-from agent_cli.store import InboxFiles
+from agent_cli.store import InboxFiles, Store
 from agent_cli.tools import JOBS, forget_jobs
 from agent_cli.turns import starter_instructions
 from agent_cli.worker import Block, Worker
@@ -257,6 +257,12 @@ async def _running(
             await task
         loop.set_default_executor(ThreadPoolExecutor())
         threads.shutdown()
+
+
+def _records(settings: Settings) -> list[dict[str, Any]]:
+    """The results that are on their way."""
+    folder = settings.state / "deliveries"
+    return [json.loads(p.read_bytes()) for p in folder.glob("*.json")]
 
 
 def _posts(fake: FakeChannel) -> list[Call]:
@@ -617,19 +623,18 @@ async def test_a_ready_answer_waits_for_the_channel(settings: Settings) -> None:
         return "Hello."
 
     model = FakeModel(script)
-    ready = inbox_folder(settings) / "ready-answers.json"
     async with _running(settings, fake, model):
-        await _until(lambda: 0 < fake.down < 990 and ready.exists())
+        await _until(lambda: 0 < fake.down < 990 and bool(_records(settings)))
     assert fake.posted() == []
-    (kept,) = json.loads(ready.read_bytes()).items()
-    assert kept == (item, "Hello.")
+    (kept,) = _records(settings)
+    assert (kept["item"], kept["text"]) == (item, "Hello.")
 
     fake.down = 0
     fake.items[item]["state"] = "queued"
     later = await _do(settings, fake, lambda *_: "never", item)
     assert (len(model.seen), len(later.seen)) == (1, 0)
     assert [(m["text"], m["in_reply_to"]) for m in fake.posted()] == [("Hello.", item)]
-    assert json.loads(ready.read_bytes()) == {}
+    assert _records(settings) == []
 
 
 async def test_a_crash_after_the_post_gives_no_second_answer(
@@ -1836,11 +1841,10 @@ async def test_a_second_attempt_shows_the_same_change(
         return "Done." if end == "told" else ModelHTTPError(500, "m", None)
 
     first = FakeModel(script)
-    ready = inbox_folder(settings) / "ready-answers.json"
     async with _running(settings, fake, first):
         await _until(lambda: 0 < fake.down < 990)
         if end == "told":
-            await _until(lambda: item in ready.read_text())
+            await _until(lambda: item in str(_records(settings)))
     fake.down = 0
     fake.items[item]["state"] = "queued"
     again = await _do(settings, fake, lambda *_: SILENT, item)
@@ -1925,9 +1929,8 @@ async def test_a_ready_text_of_a_trigger_waits_for_the_channel(
         return "It is cold."
 
     model = FakeModel(script)
-    ready = inbox_folder(settings) / "ready-answers.json"
     async with _running(settings, fake, model):
-        await _until(lambda: 0 < fake.down < 990 and ready.exists())
+        await _until(lambda: 0 < fake.down < 990 and bool(_records(settings)))
     fake.down = 0
     fake.items[item]["state"] = "queued"
     later = await _do(settings, fake, lambda *_: "never", item)
@@ -1936,15 +1939,16 @@ async def test_a_ready_text_of_a_trigger_waits_for_the_channel(
     (message,) = fake.posted()
     assert message["text"] == "It is cold."
     assert message["in_reply_to"] == message["started_by"] == item
-    assert json.loads(ready.read_bytes()) == {}
+    assert _records(settings) == []
 
 
 async def test_a_ready_answer_of_an_older_image_still_posts(settings: Settings) -> None:
     fake = FakeChannel()
     item = fake.put("trigger", {"trigger": {}}, cause="schedule")
-    inbox_folder(settings).mkdir(parents=True)
-    ready = inbox_folder(settings) / "ready-answers.json"
+    settings.state.mkdir()
+    ready = settings.state / "ready-answers.json"
     ready.write_text(json.dumps({item: "It is cold."}))
+    Store(settings.state).inbox("default").close()
     model = await _do(settings, fake, lambda *_: "never", item)
     assert model.seen == []
     assert [m["text"] for m in fake.posted()] == ["It is cold."]

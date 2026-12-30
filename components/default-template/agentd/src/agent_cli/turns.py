@@ -40,7 +40,7 @@ from pydantic_ai_harness.compaction import (
 )
 
 from agent_cli import metadata
-from agent_cli.answer import Answer, RoomAnswer, must_arrive
+from agent_cli.answer import Answer, must_arrive
 from agent_cli.args import Reply
 from agent_cli.channel import (
     ROOM_KINDS,
@@ -50,6 +50,7 @@ from agent_cli.channel import (
     Item,
 )
 from agent_cli.check import must_read
+from agent_cli.delivery import DELIVERED, READY, Delivery
 from agent_cli.files import attach_file
 from agent_cli.history import (
     Briefs,
@@ -71,14 +72,14 @@ from agent_cli.models import (
     run_settings,
 )
 from agent_cli.prompts import prompt
-from agent_cli.record import Record, Recorder, bring_files
+from agent_cli.record import Record, Recorder, bring_files, end_event
 from agent_cli.replies import (
+    MAX_ITEM_TEXT,
     PROMPT,
-    InboxAnswer,
-    OperatorAnswer,
-    StdoutAnswer,
+    answer_at,
     default_applies,
     person_waits,
+    place_of,
 )
 from agent_cli.rooms import RoomView, look
 from agent_cli.settings import Settings
@@ -89,7 +90,6 @@ from agent_cli.store import (
     TURN_FAILED,
     InboxFiles,
     Session,
-    TurnFolder,
 )
 from agent_cli.terminal import Front
 from agent_cli.tools import (
@@ -144,6 +144,15 @@ def cause_of(err: BaseException) -> str:
         text = error_text(err) or err
         return f"the model call failed ({err.status_code}): {text}"[:MAX_CAUSE]
     return f"{err or type(err).__name__}"[:MAX_CAUSE]
+
+
+def log_cause(err: BaseException) -> str:
+    """The cause for the journal. The text of an error can have a part of the prompt, so
+    only its class and its code go there. The folder of the turn has the text."""
+    status = getattr(err, "status", None) or getattr(err, "status_code", None)
+    code = getattr(err, "code", None)
+    known = [str(v) for v in (code, status) if isinstance(v, str | int)]
+    return " ".join([type(err).__name__, *known])
 
 
 def build_agent(settings: Settings) -> Agent[Turn, str]:
@@ -283,7 +292,7 @@ class Turns:
         # Tells if the operator stopped the turn of an item. The worker sets it.
         self.halted: Callable[[Item], Awaitable[bool]] | None = None
         self._history = session.history
-        self._ready = inbox.ready
+        self._deliveries = session.deliveries
         self._briefs = Briefs(session.folder)
         self._reads = RoomReads(session.folder)
         # The runs that ended well. A higher number proves that the model
@@ -431,65 +440,55 @@ class Turns:
         its room. The new messages of a room (``room_news``) get a turn only when
         the quick check says so. Else nothing of them gets into the history."""
         self.failure = None
-        room = item.kind in ROOM_KINDS
-        if item.kind != PROMPT and await self._answered(item):
+        if item.kind != PROMPT and await self._again(item):
             return
-        basis = await self._basis()
-        view = None
-        if room:
-            if await self._acted_before(item):
-                return
-            view = await self._view(item, basis)
-            wakes = item.kind == "room" or await self._must_read(item, basis, view)
-            if view is not None:
-                await asyncio.to_thread(self._reads.show, item.id, view.mark)
-            if not wakes:
-                return
-        async with self._recorded(item) as record:
-            answer = self._answer(item, record.folder)
-            turn = Turn(self._channel, item, record, answer, reply=reply, view=view)
+        # The turn and its place come first, so an early failure has them too.
+        place = place_of(item, self._default)
+        async with self._recorded(item, place) as record:
+            answer = answer_at(place, item, self._channel, self._front, again=False)
+            turn = Turn(self._channel, item, record, answer, reply=reply)
             turn.steps = self._main
-            await self._chat(turn, answer, basis)
+            try:
+                basis = await self._basis()
+                if item.kind in ROOM_KINDS and not await self._wakes(turn, basis):
+                    record.nothing()
+                    return
+                await self._chat(turn, answer, basis)
+            except Exception as err:
+                # An item comes back. Nothing brings a prompt back.
+                if item.kind != PROMPT or record.sent is not None:
+                    raise
+                text = _failure(err)
+                await self._finish(answer, turn, text, reason=cause_of(err))
+
+    async def _wakes(self, turn: Turn, basis: Basis) -> bool:
+        """Look at the room. False when it needs no turn."""
+        item = turn.item
+        if await self._acted_before(item):
+            return False
+        view = turn.view = await self._view(item, basis)
+        wakes = item.kind == "room" or await self._must_read(turn, basis)
+        if view is not None:
+            await asyncio.to_thread(self._reads.show, item.id, view.mark)
+        return wakes
 
     def waits(self, item: Item) -> bool:
         """True when somebody waits for the answer to ``item``."""
         return person_waits(item) or default_applies(item, self._default)
 
-    def _answer(self, item: Item, folder: TurnFolder) -> Answer:
-        """The place of the answer to ``item``."""
-        default = self._default
-        if item.kind in ROOM_KINDS:
-            return RoomAnswer(self._channel, item)
-        if default is not None and default_applies(item, default):
-            if default.kind == "stdout":
-                return StdoutAnswer(self._front, self._channel, item)
-            if default.kind == "inbox":
-                return InboxAnswer(
-                    self._channel, item, default.inbox, self._session.name, folder
-                )
-            if item.kind == PROMPT:
-                return OperatorAnswer(self._channel, item.id)
-        return Answer(self._channel, item.id, again=item.attempt > 1)
-
-    def unfinished(self, err: BaseException) -> None:
-        """Tell that a prompt got no turn, or no answer. No item brings it back."""
-        if self.failure is None:
-            self.failure = cause_of(err)
-            event = {"type": "turn_failed", "turn": None, "reason": self.failure}
-            self._front.event({**event, "destination": None})
-        log.error("the prompt failed: %s", self.failure)
+    def unfinished(self, err: BaseException, item: Item) -> None:
+        """Tell that a turn has no result, or that its result is not at its place. The
+        record of the result stays, and the next start sends it."""
+        self.failure = self.failure or cause_of(err)
+        log.error("no result of %s: %s", item.id, log_cause(err))
 
     @asynccontextmanager
-    async def _recorded(self, item: Item) -> AsyncIterator[Record]:
+    async def _recorded(self, item: Item, place: str | None) -> AsyncIterator[Record]:
         """The folder of a turn, from its start to its end."""
-        data = {
-            k: getattr(item, k)
-            for k in ("id", "kind", "cause", "cause_text", "created_at", "attempt")
-        }
-        folder = await asyncio.to_thread(
-            self._session.begin, {**data, "data": item.data}
-        )
-        record = Record(folder, self._front.event)
+        # A parked item can have the data of a merged one.
+        data = {**item.raw, "attempt": item.attempt, "data": item.data}
+        folder = await asyncio.to_thread(self._session.begin, data)
+        record = Record(folder, self._front.event, destination=place)
         path = str(folder.path / "input.json") if folder.path else None
         record.add("turn_started", item=item.id, kind=item.kind, input=path)
         try:
@@ -499,15 +498,20 @@ class Turns:
                 who = self.stops.get(item.id)
                 reason = f"the {who} stopped the turn" if who else "the agent stopped"
                 stopped = isinstance(err, asyncio.CancelledError)
-                record.failed(reason if stopped else cause_of(err))
+                record.failed(reason if stopped else cause_of(err), delivered=False)
             raise
         finally:
             self.failure = record.reason
-            state = TURN_FAILED if record.reason else FINISHED
-            await asyncio.to_thread(self._session.end, folder, state, record.context)
+            if record.empty:
+                await asyncio.to_thread(folder.delete)
+            else:
+                state = TURN_FAILED if record.reason else FINISHED
+                await asyncio.to_thread(
+                    self._session.end, folder, state, record.context
+                )
 
     async def _chat(self, turn: Turn, answer: Answer, basis: Basis) -> None:
-        """The part of ``chat`` that needs the folder of the turn."""
+        """The part of ``chat`` that calls the model."""
         reply, view, record = turn.reply, turn.view, turn.record
         room = turn.item.kind in ROOM_KINDS
         history = await asyncio.to_thread(self._history.load)
@@ -612,7 +616,7 @@ class Turns:
         if not turn.reply and isinstance(err, BlockedError) and unused:
             # The same, and the item waits for its model.
             raise err
-        failure = f"I could not finish this. Cause: {cause_of(err)}."
+        failure = _failure(err)
         refused = _content_refused(err)
         kept, lost, ending = run.messages, run.lost, failure
         if unused:
@@ -626,72 +630,129 @@ class Turns:
         note = await self._save(turn.record, after_failure(kept, ending), lost)
         if not turn.reply or isinstance(err, ChannelError):
             raise err
-        log.warning("the turn of %s failed: %r", turn.item.id, err)
+        log.warning("the turn of %s failed: %s", turn.item.id, log_cause(err))
         extra = () if turn.item.kind == "room" else (note, self._history.lost)
-        answer.failed = True
         await self._finish(
             answer, turn, answer.whole(failure, *extra), reason=cause_of(err)
         )
 
-    async def settle(self, item: Item) -> None:
+    async def settle(self, item: Item, *, ended: bool) -> None:
         """Call it when ``item`` ended: its turn checked the brief, and its
-        answer cannot post again."""
-        await asyncio.to_thread(self._ready.remove, item.id)
+        answer cannot post again. ``ended``: the end is on the disk. Else the record of
+        the result must stay, because only it stops a second answer."""
+        if ended:
+            await asyncio.to_thread(self._deliveries.remove, item.id)
         await asyncio.to_thread(self._briefs.settle, item.id)
         await asyncio.to_thread(self._reads.settle, item.id)
 
-    async def _answered(self, item: Item) -> bool:
+    async def _again(self, item: Item) -> bool:
         """End the work of an earlier attempt. True when its answer is at its place
         now."""
-        answer = self._answer(item, TurnFolder(None))
+        found = await asyncio.to_thread(self._deliveries.get, item.id)
+        if found is None:
+            # An older program can have posted with no record.
+            place = place_of(item, self._default)
+            return await self._at(place, item).posted()
+        self.failure = found.reason
+        if found.state == DELIVERED:
+            log.info("the result of %s is at its place already", item.id)
+            return True
+        if found.place is None:
+            found.place = place_of(item, self._default)
+        answer = self._at(found.place, item)
         if not await answer.posted():
-            ready = self._ready.get(item.id)
-            if ready is None:
-                return False
-            await self._post(answer, ready)
-            event = {"type": "turn_finished", "turn": None, "item": item.id}
-            self._front.event({**event, "answer": ready, "destination": answer.place})
-            self._arrived(answer)
-        await self._sent(item)
+            await self._deliver(answer, found, item)
+        else:
+            await self._arrived(found)
         return True
+
+    def _at(self, place: str | None, item: Item) -> Answer:
+        return answer_at(place, item, self._channel, self._front, again=True)
+
+    async def send_waiting(self) -> None:
+        """Send the results of the prompts of an earlier process. The program that
+        started it is gone, so its stdout is no place any more."""
+        found = await asyncio.to_thread(
+            lambda: list(self._deliveries.of_prompts(self._session.name))
+        )
+        for result in found:
+            if result.state == READY and result.place not in {None, "stdout"}:
+                item = Item.prompt("", self._channel)
+                try:
+                    await self._at(result.place, item).finish(result)
+                except ChannelError as err:
+                    log.warning("a result waits for the next start: %s", log_cause(err))
+                    return
+            await asyncio.to_thread(self._deliveries.remove, result.id)
 
     async def _finish(
         self, answer: Answer, turn: Turn, text: str, *, reason: str | None = None
     ) -> None:
-        """Send the answer and end the turn. Keep the answer until its place has it.
-        With a ``reason``, the turn failed."""
-        item = turn.item
-        if item.kind != PROMPT:
-            if self.halted is not None and await self.halted(item):
-                raise asyncio.CancelledError
-            await asyncio.to_thread(self._ready.add, item.id, text)
-        await self._post(answer, text)
-        if reason is None:
-            turn.record.finished(text, answer.place)
-        else:
-            turn.record.failed(reason, answer.place, text)
-        self._arrived(answer)
-        if item.kind != PROMPT:
-            await self._sent(item)
+        """Send the answer and end the turn. The record of the result comes first, so
+        each retry sends the same. With a ``reason``, the turn failed."""
+        item, record = turn.item, turn.record
+        if item.kind != PROMPT and self.halted is not None and await self.halted(item):
+            raise asyncio.CancelledError
+        prompt_id = f"{self._session.name}:{record.folder.name}"
+        result = record.sent = Delivery(
+            prompt_id if item.kind == PROMPT else item.id,
+            answer.place,
+            text,
+            item="" if item.kind == PROMPT else item.id,
+            session=self._session.name,
+            turn=record.folder.name,
+            reason=reason,
+            usage=record.used.data(),
+        )
+        if answer.place is None:
+            record.ends(result)
+            return
+        if answer.place.startswith("inbox:") and len(text) > MAX_ITEM_TEXT:
+            result.file = await asyncio.to_thread(
+                self._deliveries.keep_text, result.id, text
+            )
+        await asyncio.to_thread(self._deliveries.save, result)
+        await self._deliver(answer, result, item, record)
 
-    def _arrived(self, answer: Answer) -> None:
+    async def _deliver(
+        self,
+        answer: Answer,
+        result: Delivery,
+        item: Item,
+        record: Record | None = None,
+    ) -> None:
+        """Bring ``result`` to its place. ``record`` is the turn that made it, when it
+        still runs."""
         try:
-            answer.arrived()
-        except OSError:
-            self.on_gone()
-            raise
-
-    async def _sent(self, item: Item) -> None:
-        """Forget the ready answer of the chat. The one of a room stays until
-        ``settle``: after a crash, only its text shows that it is in the room."""
-        if item.kind != "room":
-            await asyncio.to_thread(self._ready.remove, item.id)
-
-    async def _post(self, answer: Answer, text: str) -> None:
-        await answer.finish(text)
+            await answer.finish(result)
+        except ChannelError as err:
+            if err.code != "stopped":
+                raise
+            # The stop of the operator came first.
+            self.stops[item.id] = "operator"
+            raise asyncio.CancelledError from err
         lost = self._history.lost
-        if lost and lost in text:
+        if lost and lost in result.text:
             self._history.told()
+        # With JSON lines, this event is the result on stdout.
+        if record is None:
+            self._front.event(end_event(result))
+        else:
+            record.ends(result)
+        if result.place == "stdout" and self._front.gone:
+            self.on_gone()
+            msg = "nobody reads stdout"
+            raise BrokenPipeError(msg)
+        await self._arrived(result)
+
+    async def _arrived(self, result: Delivery) -> None:
+        """Note that the place has the result. Nothing brings a prompt back, so its
+        record goes. The one of an item stays until ``settle``."""
+        if not result.item:
+            await asyncio.to_thread(self._deliveries.remove, result.id)
+            return
+        result.state = DELIVERED
+        await asyncio.to_thread(self._deliveries.save, result)
 
     async def _save(
         self, record: Record, messages: list[ModelMessage], lost: str
@@ -787,19 +848,20 @@ class Turns:
                 held = None
         return held
 
-    async def _must_read(self, item: Item, basis: Basis, view: RoomView | None) -> bool:
+    async def _must_read(self, turn: Turn, basis: Basis) -> bool:
         """True when the chat model must read the news of a room."""
+        view = turn.view
         if view is None or not view.news:
             return False
         try:
             return await must_read(
                 self._settings,
                 self._models,
-                metered=partial(self._metered, basis),
+                metered=partial(self._metered, basis, used=turn.record.used),
                 facts=basis.facts,
                 brief=basis.brief,
                 view=view,
-                item_data=item.data,
+                item_data=turn.item.data,
             )
         except BlockedError as err:
             err.worked = self.worked
@@ -811,7 +873,7 @@ class Turns:
         seconds = _seconds_left(item.deadline)
         if seconds <= 0:
             return
-        async with self._recorded(item) as record:
+        async with self._recorded(item, "caller") as record:
             await self._invocation(item, record)
 
     async def _invocation(self, item: Item, record: Record) -> None:
@@ -844,6 +906,10 @@ class Turns:
                 whole = result if isinstance(result, str) else json.dumps(result)
                 record.finished(whole, "caller")
                 return
+
+
+def _failure(err: BaseException) -> str:
+    return f"I could not finish this. Cause: {cause_of(err)}."
 
 
 def _content_refused(err: Exception) -> bool:

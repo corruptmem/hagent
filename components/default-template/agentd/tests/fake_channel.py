@@ -106,6 +106,9 @@ class FakeChannel:
         with self._lock:
             self.items[ident]["state"] = "expired"
             self.items[ident]["data"]["ended_by"] = "operator"
+            for message in self.messages.values():
+                if message["state"] == "draft" and message.get("in_reply_to") == ident:
+                    message["state"] = "cut"
 
     def mention(
         self, sender: Mapping[str, Any], text: str, room: str = "room-1"
@@ -273,6 +276,14 @@ class FakeChannel:
             case "GET", ["self"]:
                 return _json(self.facts)
             case "POST", ["messages"]:
+                for name in filter(None, map(body.get, ("in_reply_to", "started_by"))):
+                    if name not in {*self.items, *self.messages, "agent"}:
+                        return _error(404, "not_found")
+                    if name in self.items and _stopped(self.items[name]):
+                        return _error(409, "stopped")
+                for known in self.messages.values():
+                    if body.get("key") and known.get("key") == body["key"]:
+                        return _json(known)
                 ident = f"post-{len(self.messages):032x}"
                 state = "draft" if body.get("draft") else "final"
                 base = {"role": "agent", "kind": "text", "notice": "none"}
@@ -341,6 +352,9 @@ class FakeChannel:
             item = self.items.get(ident)
             if item is None:
                 answer["not_found"].append(ident)
+            elif _stopped(item):
+                item["data"]["stop_confirmed_at"] = "2026-12-10T10:00:00+00:00"
+                answer["acked"].append(ident)
             elif item["state"] in {"expired", "failed"}:
                 refused = {"id": ident, "state": item["state"], "code": "conflict"}
                 answer["refused"].append(refused)
@@ -353,6 +367,12 @@ class FakeChannel:
                 item["state"] = "acked"
                 answer["acked"].append(ident)
         return _json(answer)
+
+
+def _stopped(item: Mapping[str, Any]) -> bool:
+    return bool(
+        item["state"] == "expired" and item["data"].get("ended_by") == "operator"
+    )
 
 
 def _json(data: Any, status: int = 200) -> httpx2.Response:

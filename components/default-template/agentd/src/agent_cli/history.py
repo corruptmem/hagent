@@ -33,8 +33,8 @@ from agent_cli.rooms import Mark
 log = logging.getLogger(__name__)
 # The ended items that the agent remembers.
 MAX_ENDED = 500
-# The ready answers that the agent keeps.
-MAX_READY = 20
+# The open room items that the agent remembers.
+MAX_OPEN = 20
 # What the operator reads when the provider refused the saved history or the file
 # does not parse, from the smallest loss to the largest one.
 NO_REASONING = (
@@ -88,13 +88,15 @@ def read_json(path: Path) -> Any:
         return None
 
 
-def try_write(path: Path, value: Any) -> None:
+def try_write(path: Path, value: Any) -> bool:
     """Write ``value`` as JSON. A full disk must not stop the agent: the
-    process still has the value in its memory."""
+    process still has the value in its memory. False when the file is not written."""
     try:
         write_file(path, json.dumps(value).encode())
     except OSError as err:
         log.warning("cannot write %s: %s", path, err)
+        return False
+    return True
 
 
 class History:
@@ -305,9 +307,10 @@ class EndedItems:
     def __contains__(self, item_id: str) -> bool:
         return item_id in self._ids
 
-    def add(self, item_id: str) -> None:
-        self._ids = [*self._ids, item_id][-MAX_ENDED:]
-        try_write(self._path, self._ids)
+    def add(self, *item_ids: str) -> bool:
+        """Remember the IDs. True when they are on the disk."""
+        self._ids = [*self._ids, *item_ids][-MAX_ENDED:]
+        return try_write(self._path, self._ids)
 
 
 class Briefs:
@@ -409,7 +412,7 @@ class RoomReads:
 
     def show(self, item_id: str, mark: Mark) -> None:
         # An item that the app gave up never comes back: drop the oldest.
-        kept = list(self._open.items())[-(MAX_READY - 1) :]
+        kept = list(self._open.items())[-(MAX_OPEN - 1) :]
         self._open = {**dict(kept), item_id: mark}
         self._save()
 
@@ -437,34 +440,3 @@ class RoomReads:
         try_write(
             self._path, {"read": self._read, "open": opened, "holds": self._holds}
         )
-
-
-class ReadyAnswers:
-    """The answers that are ready but not in the chat yet, by item ID. When
-    the channel is away for a long time, the item comes back. The agent then
-    posts the ready answer and does not run the turn again."""
-
-    def __init__(self, folder: Path) -> None:
-        self._path = folder / "ready-answers.json"
-        found = read_json(self._path)
-        self._posts: dict[str, str] = (
-            {str(k): str(v) for k, v in found.items()}
-            if isinstance(found, dict)
-            else {}
-        )
-
-    def get(self, item_id: str) -> str | None:
-        return self._posts.get(item_id)
-
-    def add(self, item_id: str, text: str) -> None:
-        # An item that the app gave up never comes back: drop the oldest.
-        kept = list(self._posts.items())[-(MAX_READY - 1) :]
-        self._posts = {**dict(kept), item_id: text}
-        self._save()
-
-    def remove(self, item_id: str) -> None:
-        if self._posts.pop(item_id, None) is not None:
-            self._save()
-
-    def _save(self) -> None:
-        try_write(self._path, self._posts)

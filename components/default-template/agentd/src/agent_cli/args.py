@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_cli.store import DEFAULT_INBOX, Fork, StoreError, checked_name
+from agent_cli.store import Fork, StoreError, checked_name
 
 EPILOG = """\
 Without --prompt and --inbox, each line of stdin is one prompt, and the session goes on
@@ -23,13 +23,15 @@ that this process cannot use
 @dataclass(frozen=True, slots=True)
 class Reply:
     """Where the answer goes when the item or the prompt has no place of its own:
-    ``stdout``, ``operator`` or the ``inbox`` with the name ``inbox``."""
+    ``stdout``, ``operator`` or the ``inbox`` with the name ``inbox``. ``None`` in its
+    place: nowhere."""
 
     kind: str
     inbox: str = ""
 
 
 STDOUT = Reply("stdout")
+NOWHERE = "none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,9 +93,9 @@ def _reply(text: str) -> Reply:
     kind, sep, name = text.partition(":")
     if kind == "inbox" and sep:
         return Reply("inbox", _inbox(name))
-    if text in {"stdout", "operator"}:
+    if text in {"stdout", "operator", NOWHERE}:
         return Reply(text)
-    msg = f"{text!r} is not stdout, operator or inbox:NAME"
+    msg = f"{text!r} is not stdout, operator, inbox:NAME or none"
     raise argparse.ArgumentTypeError(msg)
 
 
@@ -152,8 +154,8 @@ def _parser() -> argparse.ArgumentParser:
         "--default-reply",
         metavar="PLACE",
         type=_reply,
-        help="stdout (the default), operator or inbox:NAME: where the answer goes"
-        " when the prompt or the item has no place of its own",
+        help="stdout (the default), operator, inbox:NAME or none: where the answer"
+        " goes when the prompt or the item has no place of its own",
     )
     work.add_argument(
         "--json", action="store_true", help="JSON lines on stdin and on stdout"
@@ -198,8 +200,10 @@ def parse(argv: Sequence[str]) -> Options:
         parser.error("--default-reply names the inbox that this session reads")
     if found.instructions is not None and not found.instructions.is_file():
         parser.error(f"there is no file {found.instructions}")
-    if reply is None and found.inbox != DEFAULT_INBOX:
+    if reply is None:
         reply = STDOUT
+    elif reply.kind == NOWHERE:
+        reply = None
     names = Options.__dataclass_fields__.keys() - {"fork", "default_reply"}
     return Options(
         **{name: getattr(found, name) for name in names},

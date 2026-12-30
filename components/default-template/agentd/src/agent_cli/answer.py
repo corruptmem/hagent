@@ -28,6 +28,7 @@ from agent_cli.channel import (
     Draft,
     Item,
 )
+from agent_cli.delivery import Delivery
 
 log = logging.getLogger(__name__)
 
@@ -69,10 +70,8 @@ class Answer:
     ``again`` is true when an earlier attempt can have posted the answer."""
 
     limit = MAX_TEXT
-    # The place of the answer, as an event names it.
-    place = "operator"
-    # True when the text tells about a failure of the turn.
-    failed = False
+    # The place of the answer, as an event names it. ``None``: the answer goes nowhere.
+    place: str | None = "operator"
 
     def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
         self._channel = channel
@@ -143,21 +142,23 @@ class Answer:
             return False
         return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
 
-    def arrived(self) -> None:
-        """Raise an error when the answer did not arrive after all."""
-
-    async def finish(self, text: str) -> None:
-        """Post ``text`` as the final answer, one time."""
+    async def finish(self, result: Delivery) -> None:
+        """Post the text of ``result`` as the final answer, one time."""
         draft = self._draft
-        if draft is None or not await self._finish_draft(draft, text):
-            await must_arrive(lambda: self._post(text))
+        if draft is None or not await self._finish_draft(draft, result.text):
+            await must_arrive(lambda: self._post(result))
 
-    def _post(self, text: str) -> None:
+    def _post(self, result: Delivery) -> None:
         # A call that failed can have arrived: its response got lost.
         if self._unsure and self._channel.reply_to(self._item) is not None:
             return
         self._unsure = True
-        self._channel.post(text, in_reply_to=self._item, started_by=self._item)
+        self._channel.post(
+            result.text,
+            in_reply_to=self._item,
+            started_by=self._item,
+            key=result.key,
+        )
 
     async def _finish_draft(self, draft: Draft, text: str) -> bool:
         """Make the draft final. Return false when the app closed it."""
@@ -180,8 +181,8 @@ class RoomAnswer(Answer):
 
     limit = MAX_ROOM_TEXT
 
-    def __init__(self, channel: Channel, item: Item) -> None:
-        super().__init__(channel, item.id, again=item.attempt > 1)
+    def __init__(self, channel: Channel, item: Item, *, again: bool = False) -> None:
+        super().__init__(channel, item.id, again=again or item.attempt > 1)
         self._room = item.room
         self.place = f"room:{item.room}"
         self._after = int(item.data.get("message_id") or 0)
@@ -194,17 +195,18 @@ class RoomAnswer(Answer):
         the text of the ready answer can show that it arrived (``_post``)."""
         return False
 
-    async def finish(self, text: str) -> None:
+    async def finish(self, result: Delivery) -> None:
         try:
-            await must_arrive(lambda: self._post(text))
+            await must_arrive(lambda: self._post(result))
         except ChannelError as err:
             if err.code != "not_found":
                 raise
             # The agent is not in the room now, so nobody there can get it.
             log.warning("no answer to %s: %s", self._item, err)
 
-    def _post(self, text: str) -> None:
+    def _post(self, result: Delivery) -> None:
         # A call that failed can have arrived: its response got lost.
+        text = result.text
         if self._unsure and self._channel.in_room(self._room, self._after, text):
             return
         self._unsure = True
