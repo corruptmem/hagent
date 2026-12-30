@@ -129,7 +129,11 @@ NOTES_DOMAIN = "entity_notes"
 NOTES_READS = frozenset(
     {"list_notes", "get_note", "list_device_notes", "get_device_note"}
 )
+GROUP_ATTRIBUTES = ("entity_id", "group_entities")
 TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
+# HA 2026.11 adds this target modifier. Scoped calls cannot use it until
+# the app can resolve it before sending explicit entity IDs.
+REFUSED_TARGET_KEYS = {"exclude"}
 _TEMPLATE_MARKS = ("{{", "{%", "{#")
 _SPECIAL = frozenset({"all", "none"})
 MAX_DEPTH = 12
@@ -527,6 +531,43 @@ class _DataRefs:
     special: bool = False
 
 
+MAX_SERVICE_TEXT = 256 * 1024
+MAX_SERVICE_PIECES = 32 * 1024
+MAX_SERVICE_VALUES = 6144
+
+
+def check_service_size(data: Any, target: Any) -> None:
+    """Bound the work before validation, including keys and nested lists."""
+    chars = MAX_SERVICE_TEXT
+    pieces = MAX_SERVICE_PIECES
+    values = MAX_SERVICE_VALUES
+
+    def visit(value: Any) -> None:
+        nonlocal chars, pieces, values
+        values -= 1
+        if values < 0:
+            raise ScopeDeniedError("too_large", "too many service values")
+        if isinstance(value, str):
+            chars -= len(value)
+            if chars < 0:
+                raise ScopeDeniedError("too_large", "too much text in service data")
+            # Bound the total work of _scan_text before it splits any text.
+            pieces -= value.count(",") + 1
+            if pieces < 0:
+                raise ScopeDeniedError("too_large", "too many service data text parts")
+        elif isinstance(value, Mapping):
+            for key, item in value.items():
+                visit(key)
+                visit(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item)
+
+    for part in (data, target):
+        if part is not None:
+            visit(part)
+
+
 def _scan_text(
     value: str, reg: RegistrySnapshot, known: Collection[str], refs: _DataRefs
 ) -> None:
@@ -553,7 +594,7 @@ def _expand_groups(
     """Add the members of group entities, also of nested groups.
 
     A group entity (for example a light group or a ``group.*`` entity)
-    acts on its members. HA lists them in the ``entity_id`` attribute.
+    acts on its members. HA lists them in the attributes in ``GROUP_ATTRIBUTES``.
     """
     found = set(entity_ids)
     frontier = set(found)
@@ -802,6 +843,12 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         )
 
     # The target and the target keys at the top level of the service data.
+    # Target keys outside TARGET_KEYS already fail below. Also refuse
+    # unsupported modifiers in REST bodies and WebSocket service data.
+    if refused := REFUSED_TARGET_KEYS.intersection(data):
+        raise ScopeDeniedError(
+            "unknown_field", f"unsupported target keys: {', '.join(sorted(refused))}"
+        )
     unknown = set(target) - set(TARGET_KEYS)
     if unknown:
         raise ScopeDeniedError(

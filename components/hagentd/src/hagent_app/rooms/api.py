@@ -24,6 +24,7 @@ from hagent_app.rooms.store import RoomError, Sender
 
 type Handler = Callable[[RoomsApi, web.Request], Awaitable[web.Response]]
 
+MAX_OFFSET_DIGITS: Final = 15
 STATUS: Final[Mapping[str, int]] = {
     "not_found": 404,
     "agent_not_found": 404,
@@ -31,6 +32,7 @@ STATUS: Final[Mapping[str, int]] = {
     "conflict": 409,
     "room_full": 409,
     "unavailable": 503,
+    "rate_limited": 429,
 }
 
 
@@ -76,6 +78,7 @@ class RoomsApi:
             web.get(base, self._list),
             web.post(base, self._create),
             web.get(one, self._get),
+            web.delete(one, self._delete),
             web.patch(one, self._change),
             web.put(member, self._add),
             web.delete(member, self._remove),
@@ -101,8 +104,23 @@ class RoomsApi:
 
     @_guarded
     async def _list(self, request: web.Request) -> web.Response:
-        found = await self._rooms.rooms_for_person(_reader(request))
-        return await self._json({"items": found})
+        offset = request.query.get("offset", "0")
+        if (
+            not offset.isascii()
+            or not offset.isdecimal()
+            or len(offset) > MAX_OFFSET_DIGITS
+        ):
+            raise RoomError("bad_request", "offset must be a non-negative integer")
+        page = store.checked_page(request.query)
+        found = await self._rooms.rooms_for_person(
+            _reader(request), int(offset), page.limit
+        )
+        return await self._json(found)
+
+    @_guarded
+    async def _delete(self, request: web.Request) -> web.Response:
+        await self._rooms.delete_room(request.match_info["room_id"])
+        return json_response({"deleted": True})
 
     @_guarded
     async def _create(self, request: web.Request) -> web.Response:

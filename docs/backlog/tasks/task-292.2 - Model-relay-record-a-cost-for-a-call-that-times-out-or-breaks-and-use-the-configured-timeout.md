@@ -3,9 +3,11 @@ id: TASK-292.2
 title: >-
   Model relay: record a cost for a call that times out or breaks, and use the
   configured timeout
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:46'
+updated_date: '2026-12-30 16:19'
 labels:
   - review
 dependencies: []
@@ -29,3 +31,9 @@ Source: code review of 2026-12-30, finding F2. The private review report holds t
 - [ ] #2 A connect error before the send still records cost 0.
 - [ ] #3 An unstreamed relayed call of 90 s passes with the default settings.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "relay"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

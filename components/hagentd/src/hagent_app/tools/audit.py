@@ -2,7 +2,7 @@
 
 The executor writes one row for each tool call that changes HA, one row
 for each call of an ``audited`` tool (the ``manage`` tools, task-31), and
-one row for each denied call of any tool. For a change or an audited call,
+a daily count after the limit of individual denials. For a change or an audited call,
 it writes the row with status ``pending`` before the call, and it sets the
 final status after the call. If the first write fails, the call does not
 run.
@@ -22,6 +22,7 @@ channel of a machine (``common/traces.py``). They only group the rows.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
@@ -80,7 +81,6 @@ class AuditCall:
     request: Any
     origin: str | None = None
     # TASK-66.16: a permitted read from code (``tool_audit.code_read``).
-    # Only such rows go by the retention rule (``code/retention.py``).
     code_read: bool = False
 
 
@@ -99,6 +99,115 @@ def row_origin(row: sqlite3.Row) -> str | None:
     return MACHINE_ORIGIN if row["machine"] else row["origin"]
 
 
+# Ten minutes of continuous refusals even at one per second would be 600.
+DENIALS_PER_DAY = 1000
+# One page of 100 ordinary requests needs at most 400 KiB of JSON.
+REQUEST_BYTES = 4096
+# Keep complete ordinary dashboards and expanded area calls in the permanent
+# record. A single change can use as much as 64 ordinary read requests.
+CHANGE_BYTES = 256 * 1024
+# Keep a page of IDs and scalar fields up to HA's usual identifier length.
+_TARGET_SAMPLE = 20
+_SHORT_TEXT = 255
+_ID_KEYS = ("entity_id", "entity_ids", "device_id", "area_id", "floor_id", "label_id")
+
+
+def _targets(request: dict[str, Any]) -> dict[str, Any]:
+    """Keep target IDs in the original shape for the list of changed entities."""
+    kept: dict[str, Any] = {}
+    count = 0
+    for key in ("target", "data", ""):
+        group = request.get(key) if key else request
+        if not isinstance(group, dict):
+            continue
+        ids: dict[str, Any] = {}
+        for name in _ID_KEYS:
+            value = group.get(name)
+            if isinstance(value, list):
+                count += len(value)
+                ids[name] = [
+                    v
+                    for v in value[:_TARGET_SAMPLE]
+                    if isinstance(v, str) and len(v) <= _SHORT_TEXT
+                ]
+            elif isinstance(value, str) and len(value) <= _SHORT_TEXT:
+                ids[name] = value
+                count += 1
+        if ids:
+            if key:
+                kept[key] = ids
+            else:
+                kept.update(ids)
+            kept["target_count"] = count
+            break
+    return kept
+
+
+def _request(request: Any, *, change: bool = False) -> str:
+    raw = _json(request)
+    limit = CHANGE_BYTES if change else REQUEST_BYTES
+    if len(raw) <= limit:
+        return raw
+    # Keep structured fields so the normal redaction still applies. Never
+    # embed a fragment of a JSON string that could hide a sensitive key.
+    part: dict[str, Any] = {
+        "request_bytes": len(raw),
+        "sha256": hashlib.sha256(raw.encode()).hexdigest(),
+    }
+    if isinstance(request, dict):
+        targets = _targets(request)
+        if len(_json({**part, **targets})) <= limit:
+            part.update(targets)
+        remaining = limit - len(_json(part))
+        for key, value in request.items():
+            if key in part or key == "target_count":
+                continue
+            if isinstance(value, (list, dict)) or (
+                isinstance(value, str) and len(value) > _SHORT_TEXT
+            ):
+                continue
+            # A one-field object has two braces instead of the comma and space.
+            size = len(_json({key: value}))
+            if size <= remaining:
+                part[key] = value
+                remaining -= size
+    return _json(part)
+
+
+def _summary(
+    conn: sqlite3.Connection, agent: str, version: int, now: str
+) -> int | None:
+    day = now[:10]
+    calls, ident = conn.execute(
+        "INSERT INTO audit_denials(agent_id,day,calls) VALUES(?,?,1)"
+        " ON CONFLICT(agent_id,day) DO UPDATE SET calls=calls+1 RETURNING"
+        " calls,summary",
+        (agent, day),
+    ).fetchone()
+    if calls <= DENIALS_PER_DAY:
+        return None
+    request = _json({"count": calls - DENIALS_PER_DAY})
+    if ident is not None:
+        conn.execute(
+            "UPDATE tool_audit SET request=?, finished_at=? WHERE id=?",
+            (request, now, ident),
+        )
+        return int(ident)
+    cur = conn.execute(
+        "INSERT INTO tool_audit (id,created_at,finished_at,agent_id,agent_version,"
+        " tool,level,request,decision,status,reason_code,reason)"
+        " VALUES((SELECT last_id+1 FROM"
+        " audit_sequence),?,?,?,?,'audit.denied','read',?,"
+        " 'denied','denied','daily_summary','Additional refusals today')",
+        (now, now, agent, version, request),
+    )
+    conn.execute(
+        "UPDATE audit_denials SET summary=? WHERE agent_id=? AND day=?",
+        (cur.lastrowid, agent, day),
+    )
+    return int(cur.lastrowid or 0)
+
+
 class AuditLog:
     """Write and read the audit log."""
 
@@ -110,23 +219,28 @@ class AuditLog:
         trace = current_trace.get()
 
         def run(conn: sqlite3.Connection) -> int:
+            now = _now()
+            summary = _summary(conn, call.agent_id, call.agent_version, now)
+            if summary is not None:
+                return summary
             cur = conn.execute(
-                "INSERT INTO tool_audit (created_at, finished_at, agent_id,"
+                "INSERT INTO tool_audit (id,created_at, finished_at, agent_id,"
                 " agent_version, invocation_id, tool, level, request, decision,"
                 " reason_code, reason, status, origin, machine, trace_id, span_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'denied', ?, ?, 'denied', ?, ?,"
+                " VALUES ((SELECT last_id+1 FROM audit_sequence), ?, ?, ?, ?,"
+                " ?, ?, ?, ?, 'denied', ?, ?, 'denied', ?, ?,"
                 " ?, ?)",
                 (
-                    _now(),
-                    _now(),
+                    now,
+                    now,
                     call.agent_id,
                     call.agent_version,
                     call.invocation_id,
                     call.tool,
                     call.level,
-                    _json(call.request),
+                    _request(call.request),
                     code,
-                    reason,
+                    reason[:1024],
                     *_stored(call.origin),
                     *(trace or (None, None)),
                 ),
@@ -147,10 +261,11 @@ class AuditLog:
 
         def run(conn: sqlite3.Connection) -> int:
             cur = conn.execute(
-                "INSERT INTO tool_audit (created_at, agent_id, agent_version,"
+                "INSERT INTO tool_audit (id,created_at, agent_id, agent_version,"
                 " invocation_id, tool, level, request, decision, status,"
                 " previous, previous_note, origin, machine, code_read, trace_id,"
-                " span_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'allowed', 'pending',"
+                " span_id) VALUES ((SELECT last_id+1 FROM audit_sequence), ?,"
+                " ?, ?, ?, ?, ?, ?, 'allowed', 'pending',"
                 " ?, ?, ?, ?, ?, ?, ?)",
                 (
                     _now(),
@@ -159,7 +274,9 @@ class AuditLog:
                     call.invocation_id,
                     call.tool,
                     call.level,
-                    _json(call.request),
+                    _request(
+                        call.request, change=not call.code_read and call.level != "read"
+                    ),
                     None if previous is None else _json(previous),
                     previous_note,
                     *_stored(call.origin),
@@ -178,29 +295,48 @@ class AuditLog:
         insert: Callable[[sqlite3.Connection], int],
     ) -> int:
         """Run ``insert``, and keep the row of its trace with it."""
-        if trace is None:
-            return await self._db.run(insert)
-        trace_id, now = trace[0], datetime.now(UTC)
 
         def run(conn: sqlite3.Connection) -> int:
             with transaction(conn):
                 row = insert(conn)
-                touch(conn, call.agent_id, trace_id, now)
+                if trace is not None:
+                    touch(conn, call.agent_id, trace[0], datetime.now(UTC))
                 return row
 
         return await self._db.run(run)
 
-    async def refused(self, row_id: int, code: str, reason: str) -> None:
+    async def refused(
+        self, row_id: int, call: AuditCall, code: str, reason: str
+    ) -> None:
         """Turn the row of a permitted call into a denied one: a new check
         after ``begin`` refused the call, so it did not run."""
-        await self._db.run(
-            lambda c: c.execute(
-                "UPDATE tool_audit SET decision = 'denied', status = 'denied',"
-                " reason_code = ?, reason = ?, code_read = 0, finished_at = ?"
-                " WHERE id = ?",
-                (code, reason, _now(), row_id),
-            )
-        )
+
+        def run(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = conn.execute(
+                    "SELECT agent_id,agent_version FROM tool_audit WHERE id=?"
+                    " AND status='pending'",
+                    (row_id,),
+                ).fetchone()
+                if row is None:
+                    return
+                now = _now()
+                if _summary(conn, row[0], row[1], now) is not None:
+                    conn.execute("DELETE FROM tool_audit WHERE id=?", (row_id,))
+                    return
+                # Use the original arguments for the digest, even if the
+                # pending row already held a shortened change request.
+                conn.execute(
+                    "DELETE FROM audit_large_calls WHERE audit_id=?", (row_id,)
+                )
+                conn.execute(
+                    "UPDATE tool_audit SET decision = 'denied', status = 'denied',"
+                    " request=?, reason_code=?, reason=?, code_read=0, finished_at=?"
+                    " WHERE id = ?",
+                    (_request(call.request), code, reason[:1024], now, row_id),
+                )
+
+        await self._db.run(run)
 
     async def finish(
         self,

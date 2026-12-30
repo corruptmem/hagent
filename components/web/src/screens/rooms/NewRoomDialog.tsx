@@ -25,7 +25,6 @@ export function NewRoomDialog({
   const create = useMutation({
     mutationFn: () => roomsApi.create(name.trim(), chosen),
     onSuccess: async (room) => {
-      // The room screen reads its room from the list.
       storeRoom(client, room);
       onClose();
       await navigate({ to: "/rooms/$roomId", params: { roomId: room.id } });

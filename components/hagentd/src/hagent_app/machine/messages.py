@@ -50,6 +50,7 @@ from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, insert_item, iso
 from hagent_app.pins import store as pin_store
 from hagent_app.pins.notify import Receiver
+from hagent_app.storage import message_limits
 from hagent_app.storage.database import Database, transaction
 
 _LOG = logging.getLogger(__name__)
@@ -59,6 +60,8 @@ MAX_STEP = 200
 MAX_TITLE = pin_store.MAX_TITLE_CHARS
 MAX_DRAFTS = 20
 MAX_STEPS_PER_HOUR = 600
+# As many text posts as steps, including drafts.
+MAX_TEXTS_PER_HOUR = 600
 DRAFT_IDLE = timedelta(minutes=10)
 MIN_EXPIRY = timedelta(minutes=1)
 MAX_EXPIRY = timedelta(days=30)
@@ -766,6 +769,7 @@ class Messages:
                 notice = None
                 if not draft:
                     notice = _finish(conn, agent_id, ident, fields, now)
+                _space(conn, agent_id, ident)
                 row = _row(conn, agent_id, ident)
                 assert row is not None  # noqa: S101 - written above
                 return message_json(conn, row), notice
@@ -864,6 +868,7 @@ class Messages:
                 notice = None
                 if final:
                     notice = _finish(conn, agent_id, row_id, fields, now)
+                _space(conn, agent_id, row_id)
                 after = _row(conn, agent_id, row_id)
                 assert after is not None  # noqa: S101 - updated above
                 return message_json(conn, after), notice
@@ -1238,6 +1243,7 @@ class Messages:
         pin_id, _ = pin_store.pin(
             conn, agent_id, post_id(ident), title, now, limit=False
         )
+        _space(conn, agent_id, ident)
         return ident, pin_id
 
     async def card_posted(
@@ -1368,16 +1374,22 @@ def _limits(
         if count >= MAX_DRAFTS:
             msg = f"the agent has {MAX_DRAFTS} open drafts, the limit"
             raise MessageError("rate_limited", msg)
-    if kind == "step":
-        since = iso(now_dt - timedelta(hours=1))
-        count = conn.execute(
-            "SELECT COUNT(*) FROM machine_messages WHERE agent_id = ?"
-            " AND kind = 'step' AND created_at >= ?",
-            (agent_id, since),
-        ).fetchone()[0]
-        if count >= MAX_STEPS_PER_HOUR:
-            msg = f"the agent posted {MAX_STEPS_PER_HOUR} steps in one hour, the limit"
-            raise MessageError("rate_limited", msg)
+    since = iso(now_dt - timedelta(hours=1))
+    limit = MAX_STEPS_PER_HOUR if kind == "step" else MAX_TEXTS_PER_HOUR
+    count = conn.execute(
+        "SELECT COUNT(*) FROM machine_messages WHERE agent_id = ?"
+        " AND kind = ? AND request_id IS NULL AND created_at > ?",
+        (agent_id, kind, since),
+    ).fetchone()[0]
+    if count >= limit:
+        msg = f"the agent posted {limit} {kind} messages in one hour"
+        raise MessageError("rate_limited", msg)
+
+
+def _space(conn: sqlite3.Connection, agent: str, ident: str) -> None:
+    message_limits.trim_chat(conn, agent, ident)
+    if message_limits.excess(conn, "chat", agent, message_limits.CHAT_BYTES) > 0:
+        raise MessageError("rate_limited", "no space for this chat message")
 
 
 def _reply_target(conn: sqlite3.Connection, agent_id: str, value: Any) -> str | None:

@@ -18,7 +18,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,6 +109,8 @@ _LOG = logging.getLogger(__name__)
 CHANNEL_VERSION = 2
 # Runaway limits of section 6.
 MAX_OPEN_REQUESTS = 256
+MAX_CONNECTIONS = 300
+KEEPALIVE_SECONDS = 60.0
 MAX_MODEL_CALLS = 16
 # After a refusal, aiohttp reads and drops the rest of the body for this time,
 # so that the agent gets the answer. It also waits for this time when the agent
@@ -168,11 +172,26 @@ NO_RETRY = frozenset(
 )
 
 
+# Match the HA read allowance. Each channel has one agent.
+RADIO_CALLS = 600
+RADIO_WINDOW = 60
+
+
 @dataclass
 class _Count:
     """The open requests of one channel."""
 
     value: int = 0
+    radio: deque[float] = field(default_factory=deque)
+
+    def admit_radio(self) -> bool:
+        now = time.monotonic()
+        while self.radio and self.radio[0] <= now - RADIO_WINDOW:
+            self.radio.popleft()
+        if len(self.radio) >= RADIO_CALLS:
+            return False
+        self.radio.append(now)
+        return True
 
 
 AGENT = web.AppKey("agent_id", str)
@@ -364,6 +383,31 @@ def channel_error(
     return response
 
 
+class _ChannelHTTPServer(web.Server):
+    """One server per socket. Count connections before the first request."""
+
+    def connection_made(
+        self, handler: web.RequestHandler, transport: asyncio.Transport
+    ) -> None:
+        if len(self.connections) >= MAX_CONNECTIONS:
+            transport.abort()
+            return
+        super().connection_made(handler, transport)
+
+
+class _ChannelRunner(web.AppRunner):
+    async def _make_server(self) -> web.Server:
+        # AppRunner sets up the application and its request factory. Keep
+        # those and all protocol options when adding the connection limit.
+        server = await super()._make_server()
+        return _ChannelHTTPServer(
+            server.request_handler,
+            request_factory=server.request_factory,
+            handler_cancellation=server.handler_cancellation,
+            **server._kwargs,
+        )
+
+
 @dataclass
 class _Site:
     runner: web.AppRunner
@@ -513,11 +557,12 @@ class ChannelServer:
                 services.shutdown, channel_error, lambda r: r.app[AGENT]
             ).add(app)
         app.router.add_route("*", "/{tail:.*}", self._other)
-        runner = web.AppRunner(
+        runner = _ChannelRunner(
             app,
             access_log=None,
             handle_signals=False,
             lingering_time=LINGER_SECONDS,
+            keepalive_timeout=KEEPALIVE_SECONDS,
         )
         await runner.setup()
         path.unlink(missing_ok=True)  # noqa: ASYNC240 - one local unlink
@@ -630,6 +675,8 @@ class ChannelServer:
             return channel_error(
                 "rate_limited", "too many open channel requests", retry_after=1
             )
+        if request.path.startswith("/radio/") and not count.admit_radio():
+            return channel_error("rate_limited", "too many radio calls", retry_after=1)
         count.value += counted
         try:
             with request.app[BODIES].hold() as hold:

@@ -10,13 +10,21 @@ shell sets its own values again after a restore.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
+import gc
 import io
 import json
+import os
+import random
+import stat
+import subprocess
+import sys
 import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 import aiohttp
@@ -30,7 +38,7 @@ from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.server import HttpServer
-from hagent_app.machine import inbox
+from hagent_app.machine import export_process, inbox, version_api
 from hagent_app.machine.allowlist import (
     BROKEN_DEVICE,
     RAW_SECCOMP,
@@ -612,6 +620,127 @@ def test_the_exclusion_list_has_rules() -> None:
     assert excluded("/home/agent/models/x.bin", ["/home/*/models/**"])
 
 
+def test_the_exclusions_follow_the_glob_rules() -> None:
+    """The same answers as ``PurePosixPath.full_match``."""
+    parts = ["a", "b", ".c", "ab", "a\nb", "*", "**", "?", "a*", "*b", "[ab]", "**b"]
+    rng = random.Random(1)  # noqa: S311 - test data
+    for _ in range(20_000):
+        pattern = "/" + "/".join(rng.choices(parts, k=rng.randint(1, 5)))
+        path = "/" + "/".join(rng.choices(parts[:5], k=rng.randint(1, 6)))
+        expected = PurePosixPath(path).full_match(pattern)
+        assert excluded(path, [pattern]) == expected, (path, pattern)
+    # A slash at the end, a double slash and "." do not change a pattern.
+    assert excluded("/var/cache", ["/var//./cache/"])
+    assert excluded("/var/cache", ["///var/cache"])
+    # A name that is no UTF-8.
+    assert excluded("/srv/\udcff.bin", ["/srv/*.bin"])
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "/" + "**/*/" * 10 + "zzz",
+        "/" + "**/*/" * 200 + "zzz",
+        "/**/" + "*a" * 500 + "b",
+        "/" + "/".join(["*"] * 511),
+    ],
+)
+def test_the_match_of_an_exclusion_has_a_bounded_time(pattern: str) -> None:
+    (accepted,) = parse_exclude({"exclude": [pattern]})
+    path = "/" + "/".join(["a" * 20] * 200)
+    code = (
+        "import json, sys, time\n"
+        "from hagent_app.machine.export import excluded\n"
+        "pattern, path = json.load(sys.stdin)\n"
+        "excluded('/x', [pattern])\n"
+        "start = time.process_time()\n"
+        "found = excluded(path, [pattern])\n"
+        "print(json.dumps([found, time.process_time() - start]))\n"
+    )
+    # A process of its own, so that its time limit holds.
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        input=json.dumps([accepted, path]),
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    found, seconds = json.loads(done.stdout)
+    assert found is False
+    assert seconds < 0.25
+
+
+def _archive(root: Path, patterns: list[str]) -> set[str]:
+    out = io.BytesIO()
+    write_export(root, patterns, out)
+    out.seek(0)
+    with tarfile.open(fileobj=out, mode="r:gz") as tar:
+        return set(tar.getnames())
+
+
+def test_the_archive_follows_the_rules_for_slashes(tmp_path: Path) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/history").write_text("x")
+    full = {"data", "data/history"}
+    # A path with exactly two slashes at its start is no path of the machine.
+    assert _archive(tmp_path, ["//data/**"]) == full
+    assert _archive(tmp_path, ["//**"]) == full
+    assert _archive(tmp_path, ["/data/**"]) == {"data"}
+    # A character class matches within one segment, as * and ? do.
+    assert _archive(tmp_path, ["/data[!0]history"]) == full
+    assert _archive(tmp_path, ["/data/[!0]istory"]) == {"data"}
+
+
+@pytest.mark.parametrize("failing", [1, 2])
+def test_a_folder_that_cannot_be_read_ends_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
+) -> None:
+    """The first scan is the check of the size, the second one the archive."""
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "folder/file").write_text("x")
+    scandir, scans = os.scandir, 0
+
+    def scan(path: Any) -> Any:
+        nonlocal scans
+        if os.fspath(path).endswith("/folder"):
+            scans += 1
+            if scans == failing:
+                raise OSError(errno.EIO, "Input/output error")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scan)
+    with pytest.raises(OSError, match="Input/output error"):
+        write_export(tmp_path, [], io.BytesIO(), max_bytes=1024)
+    assert scans == failing
+
+
+async def test_an_early_end_of_the_export_closes_its_pipes(tmp_path: Path) -> None:
+    (tmp_path / "big").write_bytes(os.urandom(2 * 1024 * 1024))
+
+    def handles() -> int:
+        return len(list(Path("/proc/self/fd").iterdir()))
+
+    async def early_end() -> None:
+        chunks = export_process.export_chunks(tmp_path, [])
+        assert await anext(chunks)
+        # The process goes on until the pipe is full.
+        await asyncio.sleep(0.25)
+        await chunks.aclose()
+
+    # The first process can open files that the event loop keeps.
+    await early_end()
+    gc.collect()
+    gc.disable()
+    try:
+        before = handles()
+        for _ in range(3):
+            await early_end()
+        await wait_until(lambda: handles() <= before, 5)
+    finally:
+        gc.enable()
+
+
 def test_the_export_applies_the_exclusions_and_never_follows_a_link(
     tmp_path: Path,
 ) -> None:
@@ -628,6 +757,9 @@ def test_the_export_applies_the_exclusions_and_never_follows_a_link(
     }.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text)
+    os.mkfifo(root / "etc/pipe")
+    os.mknod(root / "etc/socket", stat.S_IFSOCK | 0o600)
+    (root / "home/agent" / os.fsdecode(b"\xff.txt")).write_text("no UTF-8")
     # The agent made links to files of the host.
     (root / "home/agent/leak").symlink_to(secret)
     (root / "home/agent/leakdir").symlink_to(tmp_path / "secrets")
@@ -649,6 +781,10 @@ def test_the_export_applies_the_exclusions_and_never_follows_a_link(
     assert not any(n.startswith("var/cache/") for n in names)
     assert not any(n.startswith("home/agent/models/") for n in names)
     assert "home/agent/notes.txt" in names
+    # The export reads no pipe, and it keeps a name that is no UTF-8.
+    assert members["etc/pipe"].isfifo()
+    assert "etc/socket" not in names
+    assert "home/agent/\udcff.txt" in names
     assert members["home/agent/leak"].issym()
     assert members["home/agent/leakdir"].issym()
     assert "home/agent/leakdir/key" not in names
@@ -689,6 +825,14 @@ class Env:
         return cast("Agent", agent)
 
 
+class Server(TestServer):
+    """The test server of aiohttp cancels a handler when its client goes away. The
+    server of the app does not."""
+
+    async def _make_runner(self, **more: Any) -> web.AppRunner:
+        return web.AppRunner(self.app, **(more | {"handler_cancellation": False}))
+
+
 @pytest.fixture
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with (
@@ -720,7 +864,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         http.add_routes(machine.routes())
         await machine.start(ctx)
         await router.start(ctx)
-        api: TestClient[Any, Any] = TestClient(TestServer(http.make_app()))
+        api: TestClient[Any, Any] = TestClient(Server(http.make_app()))
         await api.start_server()
         try:
             yield Env(machine, fake, api, h)
@@ -895,6 +1039,226 @@ async def test_the_export_route_streams_the_version_without_exclusions(
         names = set(tar.getnames())
     assert {"etc/hostname", "var/cache"} <= names
     assert "var/cache/junk" not in names
+
+
+@dataclass
+class Exported:
+    """A saved version whose root file system is a folder of the test."""
+
+    url: str
+    rootfs: Path
+    agent_id: str
+
+
+@pytest.fixture
+async def exported(env: Env, tmp_path: Path) -> Exported:
+    agent = await env.machine_agent()
+    status, saved = await env.channel(agent.id, "POST", "/versions", {})
+    assert status == 201
+    name = machine_name(env.machine._machines().config, agent.id)
+    rootfs = tmp_path / "pool" / "containers-snapshots" / name / saved["id"] / "rootfs"
+    rootfs.mkdir(parents=True)
+    base = f"/api/agents/{agent.id}/machine"
+    return Exported(f"{base}/versions/{saved['id']}/export", rootfs, agent.id)
+
+
+def _sparse(path: Path, size: int) -> None:
+    with path.open("wb") as file:
+        file.truncate(size)
+
+
+def _export_processes(root: Path) -> list[int]:
+    """The export processes of ``root`` that run now."""
+    found: list[int] = []
+    for folder in Path("/proc").iterdir():
+        if folder.name.isdigit():
+            with contextlib.suppress(OSError):
+                line = (folder / "cmdline").read_bytes().split(b"\0")
+                if os.fsencode(root) in line:
+                    found.append(int(folder.name))
+    return found
+
+
+async def _no_export(root: Path, seconds: float) -> None:
+    async with asyncio.timeout(seconds):
+        await wait_until(lambda: not _export_processes(root))
+
+
+async def test_the_export_ends_when_the_browser_leaves(
+    env: Env, exported: Exported
+) -> None:
+    # Zeros compress well: the process works for minutes and sends little.
+    _sparse(exported.rootfs / "big", 200 * GIB)
+    response = await env.api.get(exported.url)
+    assert response.status == 200
+    await response.content.readany()
+    assert _export_processes(exported.rootfs)
+    response.close()
+    await _no_export(exported.rootfs, 5)
+
+
+@pytest.mark.parametrize(
+    ("owner", "step"),
+    [
+        (version_api.VersionApi, "_agent"),
+        (MachineVersions, "has"),
+        (MachineVersions, "exclude"),
+    ],
+)
+async def test_the_export_ends_when_the_browser_leaves_before_the_archive(
+    env: Env,
+    exported: Exported,
+    monkeypatch: pytest.MonkeyPatch,
+    owner: type,
+    step: str,
+) -> None:
+    started, ended = asyncio.Event(), asyncio.Event()
+
+    async def slow(*_: Any) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(owner, step, slow)
+    browser = asyncio.create_task(env.api.get(exported.url))
+    async with asyncio.timeout(WAIT_SECONDS):
+        await started.wait()
+    browser.cancel()
+    async with asyncio.timeout(5):
+        await ended.wait()
+    assert not _export_processes(exported.rootfs)
+
+
+async def test_the_time_limit_and_an_incus_fault_hold_for_the_lookup(
+    env: Env, exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fault(*_: Any) -> bool:
+        raise aiohttp.ServerTimeoutError
+
+    async def slow(*_: Any) -> bool:
+        await asyncio.sleep(60)
+        return True
+
+    monkeypatch.setattr(MachineVersions, "has", fault)
+    response = await env.api.get(exported.url)
+    assert response.status == 502
+    assert (await response.json())["error"]["code"] == "incus_error"
+    monkeypatch.setattr(version_api, "EXPORT_SECONDS", 0.5)
+    monkeypatch.setattr(MachineVersions, "has", slow)
+    response = await env.api.get(exported.url)
+    assert response.status == 504
+    assert (await response.json())["error"]["code"] == "timeout"
+
+
+async def test_a_version_that_goes_away_ends_the_export_with_an_error(
+    env: Env, exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def chunks(root: Path, patterns: list[str]) -> Any:
+        root.rmdir()
+        return export_process.export_chunks(root, patterns)
+
+    monkeypatch.setattr(version_api, "export_chunks", chunks)
+    response = await env.api.get(exported.url)
+    assert response.status == 502
+    assert (await response.json())["error"]["code"] == "export_failed"
+
+
+async def test_an_export_above_the_byte_limit_is_refused(
+    env: Env, exported: Exported
+) -> None:
+    (exported.rootfs / "small").write_text("x")
+    _sparse(exported.rootfs / "huge", 1024 * GIB)
+    response = await env.api.get(exported.url)
+    assert response.status == 413
+    error = (await response.json())["error"]
+    assert error["code"] == "too_large"
+    # The agent excludes the file: the export works.
+    status, _ = await env.channel(
+        exported.agent_id, "PUT", "/backup", {"exclude": ["/huge"]}
+    )
+    assert status == 200
+    response = await env.api.get(exported.url)
+    assert response.status == 200
+    with tarfile.open(fileobj=io.BytesIO(await response.read()), mode="r:gz") as tar:
+        assert tar.getnames() == ["small"]
+
+
+async def test_an_export_above_the_time_limit_ends_with_an_error(
+    env: Env, exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(version_api, "EXPORT_SECONDS", 3.0)
+    # Data that does not compress, so that the answer starts at once.
+    (exported.rootfs / "a").write_bytes(os.urandom(1024 * 1024))
+    _sparse(exported.rootfs / "big", 200 * GIB)
+    response = await env.api.get(exported.url)
+    assert response.status == 200
+    # The connection ends before the end of the body, so the browser shows a
+    # failed download.
+    with pytest.raises(aiohttp.ClientError):
+        await response.read()
+    await _no_export(exported.rootfs, WAIT_SECONDS)
+
+
+async def test_the_time_limit_holds_for_a_browser_that_does_not_read(
+    env: Env, exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(version_api, "EXPORT_SECONDS", 3.0)
+    (exported.rootfs / "big").write_bytes(os.urandom(32 * 1024 * 1024))
+    response = await env.api.get(exported.url)
+    assert response.status == 200
+    assert _export_processes(exported.rootfs)
+    # The client reads nothing more: its buffers and the pipe are full.
+    await _no_export(exported.rootfs, WAIT_SECONDS)
+    response.close()
+
+
+async def test_the_event_loop_runs_during_an_export(
+    env: Env, exported: Exported
+) -> None:
+    folder = exported.rootfs
+    for _ in range(64):
+        folder /= "d"
+    folder.mkdir(parents=True)
+    (folder / "file").write_bytes(os.urandom(4 * 1024 * 1024))
+    pattern = "/" + "**/*/" * 10 + "zzz"
+    status, _ = await env.channel(
+        exported.agent_id, "PUT", "/backup", {"exclude": [pattern]}
+    )
+    assert status == 200
+    longest: list[float] = []
+
+    async def watch() -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            start = loop.time()
+            await asyncio.sleep(0.001)
+            longest[-1] = max(longest[-1], loop.time() - start)
+
+    watcher = asyncio.create_task(watch())
+    try:
+        # A busy computer can delay the loop in one run, not in each run.
+        for _ in range(5):
+            longest.append(0.0)
+            async with asyncio.timeout(WAIT_SECONDS):
+                response = await env.api.get(exported.url)
+                assert response.status == 200
+                assert len(await response.read()) > 4 * 1024 * 1024
+            if longest[-1] < 0.05:
+                break
+    finally:
+        watcher.cancel()
+    assert min(longest) < 0.05, longest
+
+
+async def test_an_export_that_cannot_run_ends_with_an_error(
+    env: Env, exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(export_process, "PROGRAM", exported.rootfs / "missing.py")
+    response = await env.api.get(exported.url)
+    assert response.status == 502
+    assert (await response.json())["error"]["code"] == "export_failed"
 
 
 async def test_the_version_routes_refuse_an_agent_of_another_harness(
