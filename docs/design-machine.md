@@ -4141,6 +4141,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 
 | Store | One row or item | Per agent or stated scope | Retention and agent deletion | Code |
 |---|---|---|---|---|
+| `retention_runs` | Completion time and deletion counts | One row per cleanup job for the installation | Replace after each run. Keep across agent deletion | `storage/retention.py` |
 | `agents` | Identity and current version | One | Keep the identity for history | `agents/store.py` |
 | `agent_versions` | One validated definition | One per change, no count cap | Keep for history and references from the audit | `agents/store.py` |
 | `invocations` | One request and result, size varies by source | Chat rule for ended runs | Delete ended runs. Keep paid runs until the age limit for reports. Keep legacy history, active runs and the last row ID | `agents/record_retention.py` |

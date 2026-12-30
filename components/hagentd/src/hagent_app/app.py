@@ -33,6 +33,7 @@ from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
+from hagent_app.health import HEALTH_PATH
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
@@ -176,18 +177,20 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
 
     http = HttpServer()
     # The integration link connects from HA Core, which is not in the
-    # allowed addresses. The guard exempts only the link path; the link
-    # checks the shared secret.
-    guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
+    # allowed addresses. The guard exempts the link path; the link checks the
+    # shared secret. It also exempts the health route, which tells nothing:
+    # 127.0.0.1 of the health command is often not an allowed address.
+    guard = IngressGuard(exempt_paths=(*LinkComponent.exempt_paths, HEALTH_PATH))
     http.add_middleware(guard.middleware)
     # The Origin and Host check of the API (TASK-210.5): no cross-site
     # request and no DNS rebinding.
     origin = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
     http.add_middleware(origin.middleware)
     # The login (TASK-267.1). Each route needs a session, but not these: they
-    # check their caller themselves.
+    # check their caller themselves, or they tell nothing (the health route).
     login = LoginComponent(
         open_routes={
+            HEALTH_PATH,
             *LinkComponent.exempt_paths,
             *HOOK_ROUTES,
             *OutsideComponent.open_routes,
