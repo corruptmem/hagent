@@ -286,7 +286,7 @@ export interface HaGrant extends RequestGrant {
 }
 
 /** The grant of a request for hosts or for the radio data (TASK-260): `add`
- * names the hosts that go into `machine.egress`, or `radio`. */
+ * names the hosts that go into `machine.egress`, or `radio` or `notes`. */
 export interface PartGrant extends RequestGrant {
   add: string[];
 }
@@ -306,7 +306,7 @@ export interface GrantPreview {
 }
 
 /** What a request asks for, and what a decision granted: the HA access, the
- * hosts (`api.example.com:443`), or `true` for the radio data. */
+ * hosts (`api.example.com:443`), or `true` for the radio data or the notes. */
 export type RequestAccess = HaAccess | string[] | boolean;
 
 interface RequestOf<Access extends RequestAccess, Grant extends RequestGrant> {
@@ -363,8 +363,15 @@ export interface RadioRequest extends RequestOf<boolean, PartGrant> {
   radio: boolean;
 }
 
+/** A request for the right to change notes (TASK-291). */
+export interface NotesRequest extends RequestOf<boolean, PartGrant> {
+  kind: "notes";
+  notes: boolean;
+}
+
 /** A harness request: the agent asks for a permission. */
-export type HarnessRequest = HaScopeRequest | EgressRequest | RadioRequest;
+export type HarnessRequest =
+  HaScopeRequest | EgressRequest | RadioRequest | NotesRequest;
 
 /** One undo of a decision (TASK-210.42). `version` is the definition
  * version that took the grant back, or null when it changed nothing. */

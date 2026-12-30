@@ -18,6 +18,7 @@ from helpers.migrations import before
 
 VERSION = 20261210051033
 KINDS_VERSION = 20261229040241
+NOTES_VERSION = 20261230025253
 NOW = "2026-12-10T00:00:00+00:00"
 DEFINITION = {
     "kind": "machine",
@@ -93,5 +94,38 @@ def test_the_new_kinds_keep_each_old_request(tmp_path: Path) -> None:
         for r in conn.execute("SELECT name FROM pragma_index_list('machine_requests')")
     }
     assert {"machine_requests_agent", "machine_requests_open"} <= names
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    conn.close()
+
+
+def test_the_notes_kind_keeps_each_old_request(tmp_path: Path) -> None:
+    """TASK-291: the table is built again, with one column list for both."""
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, before(tmp_path, NOTES_VERSION))
+    agent = old_agent(conn, DEFINITION)
+    insert = (
+        "INSERT INTO machine_requests (rowid, id, agent_id, kind, state, reason,"
+        " access, message_id, decision, created_at, expires_at, updated_at, undos,"
+        " inbox, seen_version) VALUES (?, ?, ?, ?, 'open', 'x', 'true', 'm', '{}',"
+        " ?, ?, ?, '[1]', 'sensors', 4)"
+    )
+    conn.execute(insert, (7, "a", agent.id, "radio", NOW, NOW, NOW))
+    conn.commit()
+    select = "SELECT rowid AS n, * FROM machine_requests"
+    old = dict(conn.execute(select).fetchone())
+    assert NOTES_VERSION in migrate(conn, default_source())
+    assert dict(conn.execute(select).fetchone()) == old
+    for n, kind in enumerate(("notes", "automations", "automation_change"), start=8):
+        conn.execute(insert, (n, kind, agent.id, kind, NOW, NOW, NOW))
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(insert, (20, "b", agent.id, "budget", NOW, NOW, NOW))
+    sql = "SELECT name FROM pragma_index_list('machine_requests')"
+    names = {r["name"] for r in conn.execute(sql)}
+    assert {"machine_requests_agent", "machine_requests_open"} <= names
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN SELECT id FROM tool_audit WHERE agent_id = 'a' AND tool"
+        " IN ('notes.set', 'notes.restore') ORDER BY id DESC"
+    ).fetchall()
+    assert "tool_audit_notes" in str([tuple(r) for r in plan])
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()

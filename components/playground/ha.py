@@ -32,6 +32,7 @@ api:
 automation:
 config:
 demo:
+entity_notes:
 frontend:
 history:
 logbook:

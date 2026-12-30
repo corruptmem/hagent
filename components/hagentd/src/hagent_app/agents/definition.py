@@ -55,6 +55,7 @@ TOOL_GROUPS = (
     "ha",
     "peer",
     "radio",
+    "notes",
 )
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
@@ -510,12 +511,17 @@ class Tools(_Model):
     the event triggers on the derived radio events. It is off by default.
     It has no narrower form: the operator decided on 2026-12-18 that the
     radio data has no privacy limit.
+
+    ``notes`` lets the agent write and delete the notes of all entities and
+    devices (TASK-291). It is off by default. Each agent reads the notes in
+    the directory without it.
     """
 
     self_: bool = Field(default=False, alias="self")
     ha: HATools = HATools()
     peer: bool = False
     radio: bool = False
+    notes: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True

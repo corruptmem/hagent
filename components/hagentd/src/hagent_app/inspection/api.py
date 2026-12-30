@@ -22,6 +22,7 @@ from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
 from hagent_app.scheduler.redact import redact_text
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
+from hagent_app.tools.notes import NOTE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 
 if TYPE_CHECKING:
@@ -40,7 +41,10 @@ DECISIONS = frozenset({"allowed", "denied"})
 VIEWS = frozenset({"all", "changes", "actions"})
 # The "Other HA actions" list of the Outputs tab (TASK-111): the changes to
 # HA without the value writes of outputs, which the tab shows per output.
-HA_ACTION_TOOLS: frozenset[str] = HA_CHANGE_TOOLS - {t.name for t in OUTPUT_TOOLS}
+# It also has no changes of notes: they have a list of their own (TASK-291).
+HA_ACTION_TOOLS: frozenset[str] = HA_CHANGE_TOOLS - {
+    t.name for t in (*OUTPUT_TOOLS, *NOTE_TOOLS)
+}
 # The rule of an HA action (TASK-125, ``queries.HaActions``).
 HA_ACTIONS = queries.HaActions(HA_ACTION_TOOLS, READ_ALLOWLIST)
 MAX_LIMIT = 500

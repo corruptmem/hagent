@@ -134,6 +134,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Let the agent read the radio store",
     help: "On: the agent can read the radio store: the Bluetooth scanners of HA, the devices that they hear and the signal history of each device and scanner. Its triggers can also start on radio events, for example a new device or a device that the scanners no longer hear. Off: the agent has none of these tools, and its radio triggers do not start. The setting has no narrower form.",
   },
+  "tools.notes": {
+    label: "Let the agent change notes",
+    help: "On: the agent can write, change and delete the note of each entity and each device in Home Assistant. The app keeps the old text of each change, and you can put it back in the Outputs panel. Off: the agent can only read the notes. Each agent can always read them. The setting has no narrower form. Home Assistant needs the custom integration Entity Notes.",
+  },
   "peers.send_to": {
     label: "Peers that it may message",
     help: "The agents that this agent may send messages to. A message arrives only when the peer also accepts messages from this agent. A sub-agent is never a peer: only its parent talks to it. Turn on the peer tool group too.",

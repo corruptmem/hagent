@@ -65,6 +65,7 @@ from hagent_app.tools.base import (
 )
 from hagent_app.tools.basis import Basis, CheckedHA
 from hagent_app.tools.ha_tools import HA_TOOLS
+from hagent_app.tools.notes import NOTE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pin_tools import PIN_TOOLS
@@ -100,7 +101,9 @@ def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
     return HA_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
 
 
-_AFTER_HARNESS: tuple[Tool, ...] = PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS
+_AFTER_HARNESS: tuple[Tool, ...] = (
+    PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS + NOTE_TOOLS
+)
 # The tools of the surface: each executor has them. The harness tools come
 # from the app (``ToolsComponent.harness_tools``).
 SURFACE_TOOLS: tuple[Tool, ...] = tools_with()

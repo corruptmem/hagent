@@ -1,11 +1,13 @@
-"""The rules of a harness request for egress hosts and for the radio
-permission (design-machine section 5.10, TASK-260).
+"""The rules of a harness request for egress hosts, for the radio
+permission (design-machine section 5.10, TASK-260) and for the right to
+change notes (TASK-291).
 
 This module is pure: it takes definitions and the request, and it does no
 I/O. ``grants.py`` holds the rules of the kind ``ha_scope``.
 
 The access of these kinds is a list of **parts**. A part is one entry of
-``machine.egress``, or the word ``radio`` for ``tools.radio``. A definition
+``machine.egress``, the word ``radio`` for ``tools.radio``, or the word
+``notes`` for ``tools.notes``. A definition
 has a part or does not have it. So one set of rules serves each such kind:
 
 - An approval adds each approved part that the definition does not list, and
@@ -23,7 +25,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import ValidationError
 
@@ -44,6 +46,7 @@ type Parts = tuple[str, ...]
 # The hosts of one request. The card shows each one, uncut.
 MAX_HOSTS = 20
 RADIO = "radio"
+NOTES = "notes"
 
 
 def _bad(message: str) -> RequestError:
@@ -302,25 +305,33 @@ class Egress(PartKind):
         return found
 
 
-# ---------------------------------------------------------------- radio
+# ------------------------------------------------------ radio and notes
 
 
-class Radio(PartKind):
-    """The kind ``radio``: the switch ``tools.radio``."""
+class Switch(PartKind):
+    """A kind with one part: a switch of ``tools``."""
+
+    name: ClassVar[str]
 
     def parse(self, value: Any, what: str) -> Parts:
         if value is not True:
             msg = f"{what} must be true"
             raise _bad(msg)
-        return (RADIO,)
+        return (self.name,)
 
     def listed(self, definition: AgentDefinition) -> Parts:
-        return (RADIO,) if definition.tools.radio else ()
+        return (self.name,) if getattr(definition.tools, self.name) else ()
 
     def replaced(self, definition: AgentDefinition, parts: Parts) -> AgentDefinition:
         data = definition.to_data()
-        data["tools"]["radio"] = bool(parts)
+        data["tools"][self.name] = bool(parts)
         return _validated(data)
+
+
+class Radio(Switch):
+    """The kind ``radio``: the switch ``tools.radio``."""
+
+    name = RADIO
 
     def shown(self, part: str) -> str:
         return "radio access"
@@ -335,5 +346,24 @@ class Radio(PartKind):
         ]
 
 
+class NotesRight(Switch):
+    """The kind ``notes``: the switch ``tools.notes`` (TASK-291)."""
+
+    name = NOTES
+
+    def shown(self, part: str) -> str:
+        return "the right to change notes"
+
+    def title(self, parts: Parts) -> str:
+        return "Notes access request: change the notes of entities and devices"
+
+    def lines(self, add: Parts) -> list[str]:
+        return [
+            "Notes: on (the agent can write, change and delete the note of each "
+            "entity and each device in Home Assistant)"
+        ]
+
+
 EGRESS_RULES = Egress()
 RADIO_RULES = Radio()
+NOTES_RULES = NotesRight()

@@ -15,6 +15,7 @@ import type {
   HaGrant,
   HarnessRequest,
   HaScopeRequest,
+  NotesRequest,
   RadioRequest,
 } from "../../api/machineChat";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
@@ -768,6 +769,20 @@ function radioRequest(changes: Partial<RadioRequest> = {}): RadioRequest {
   };
 }
 
+function notesRequest(changes: Partial<NotesRequest> = {}): NotesRequest {
+  return {
+    ...COMMON,
+    undos: [],
+    kind: "notes",
+    title: "Notes access request: change the notes of entities and devices",
+    reason: "I want to write down which valve is which.",
+    notes: true,
+    entities: [],
+    grant: { base_version: 3, add: ["notes"], changes: ["Notes: on"] },
+    ...changes,
+  };
+}
+
 const items = (view: Awaited<ReturnType<typeof card>>, name: string) =>
   within(view.getByRole("list", { name }))
     .getAllByRole("listitem")
@@ -958,9 +973,23 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     expect(sent?.body).toEqual({ base_version: 3 });
   });
 
+  it("shows the right to change notes as one part (TASK-291)", async () => {
+    const { calls } = app(notesRequest());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(items(view, "Requested access")).toEqual([
+      "Change the notes of all entities and devices (also delete them)",
+    ]);
+    expect(view.queryByRole("button", { name: "Customise" })).toBeNull();
+    await userEvent.click(view.getByRole("button", { name: "Approve" }));
+    const sent = calls.find((c) => c.path.endsWith("/approve"));
+    expect(sent?.body).toEqual({ base_version: 3 });
+  });
+
   it.each([
     ["hosts", hostRequest],
     ["the radio data", radioRequest],
+    ["the notes", notesRequest],
   ])("shows the refused budget of a request for %s", async (_, make) => {
     app(make({ grant: null, grant_problem: APPROVAL_PROBLEM }));
     renderApp(`/agents/${AGENT_ID}/chat`);

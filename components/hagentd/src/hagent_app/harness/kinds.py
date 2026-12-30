@@ -51,6 +51,8 @@ MACHINE_SHOWN_FIELDS = (
     "inputs.devices",
     # The ``/radio`` routes and the radio triggers (TASK-254.3).
     "tools.radio",
+    # The ``/notes`` routes (TASK-291).
+    "tools.notes",
     # The ``/outputs`` routes enforce these bounds (TASK-241.5).
     "guardrails.max_outputs",
     "guardrails.max_output_changes",

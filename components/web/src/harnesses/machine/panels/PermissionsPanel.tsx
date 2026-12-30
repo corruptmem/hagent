@@ -100,6 +100,7 @@ function Permissions({ agent }: { agent: Agent }) {
       <Models agent={agent} />
       <Peers agent={agent} saving={saving} />
       <Radio agent={agent} saving={saving} />
+      <Notes agent={agent} saving={saving} />
       <Network agent={agent} saving={saving} />
     </div>
   );
@@ -1080,6 +1081,41 @@ function Radio({ agent, saving }: { agent: Agent; saving: Saving }) {
                 void saving.save("radio", (d) => ({
                   ...d,
                   tools: { ...d.tools, radio: !on },
+                }));
+              }}
+            />
+          </label>
+        </li>
+      </ul>
+    </Section>
+  );
+}
+
+/** The right to change the notes of entities and devices (TASK-291). */
+function Notes({ agent, saving }: { agent: Agent; saving: Saving }) {
+  const on = agent.definition.tools.notes ?? false;
+  return (
+    <Section title="Notes">
+      <ul className="machine-permission-rows" aria-label="Notes">
+        <li
+          className="machine-permission-row"
+          aria-busy={saving.busy === "notes"}
+        >
+          <span className="machine-permission-name">
+            Notes of entities and devices
+          </span>
+          <span className="meta">{on ? "Read and change" : "Read"}</span>
+          <label className="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="Change notes"
+              checked={on}
+              disabled={saving.busy !== null}
+              onChange={() => {
+                void saving.save("notes", (d) => ({
+                  ...d,
+                  tools: { ...d.tools, notes: !on },
                 }));
               }}
             />

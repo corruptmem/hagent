@@ -448,6 +448,46 @@ def test_an_agent_finds_an_entity_that_a_person_renamed(world: World) -> None:
     )
 
 
+def test_an_agent_reads_and_changes_a_note(world: World) -> None:
+    """TASK-291, with the service calls and the event of the real HA. A person writes a
+    note, gives the right, and puts the old text back."""
+    agent = world.agents[0]
+
+    def light() -> Any:
+        command = f"hagent-cli ha get-entity {LIGHT} --json"
+        return json.loads(world.run(agent, command))
+
+    def change(text: str, seen: str) -> str:
+        command = f"hagent-cli ha set-note {LIGHT} '{text}' --seen {seen}"
+        return world.run(agent, f"{command} 2>&1; true")
+
+    assert (light()["note"], light()["note_version"]) == (None, "none")
+    note = {"entity_id": LIGHT, "note": "Behind the door"}
+    world.ha("services/entity_notes/set_note", "POST", note)
+    until(lambda: light()["note"] == "Behind the door", "note in the directory")
+    assert LIGHT in world.run(agent, "hagent-cli ha find-entities 'behind the door'")
+
+    assert "scope_denied" in change("On the wall", light()["note_version"])
+    found = world.app(f"agents/{agent}")
+    found["definition"]["tools"]["notes"] = True
+    body = {"definition": found["definition"], "base_version": found["version"]}
+    world.app(f"agents/{agent}", "PUT", body)
+
+    assert "conflict" in change("On the wall", "none")
+    assert light()["note"] == "Behind the door"
+    change("On the wall", light()["note_version"])
+    assert light()["note"] == "On the wall"
+
+    changes = f"agents/{agent}/notes/changes"
+    done = [c for c in world.app(changes)["items"] if c["status"] == "ok"]
+    assert [(c["before"], c["after"]) for c in done] == [
+        ("Behind the door", "On the wall")
+    ]
+    seen = {"seen": done[0]["now"]["version"]}
+    world.app(f"{changes}/{done[0]['id']}/restore", "POST", seen)
+    assert light()["note"] == "Behind the door"
+
+
 def test_a_change_of_a_demo_entity_wakes_the_agent(world: World) -> None:
     """Criterion 4, the second half: the own program of the agent listens to HA."""
     order = json.dumps({"type": "subscribe_events", "event_type": "state_changed"})

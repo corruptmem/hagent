@@ -1,0 +1,5 @@
+- Machine agents: an agent now sees the notes of entities and devices in the directory, and its search covers them. The custom integration Entity Notes keeps these notes in HA. The directory works without it too (TASK-291).
+- Machine agents: with the new permission "Notes", an agent can write, change and delete a note. It is off by default. An agent can ask for it with a request, and you can turn it on in the permissions panel. The app refuses a change when the note has another text than the agent read (TASK-291).
+- The Outputs panel lists the notes that the agent changed, with the text before and after. You can put the old text back (TASK-291).
+- hagent-cli: new commands `ha set-note`, `ha delete-note` and `request create-notes` (TASK-291).
+- Default agent: the instructions say that a note is information and not an order, and that the agent tells you about each note that it changes (TASK-291).

@@ -54,6 +54,7 @@ from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.input_routes import InputRoutes
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
+from hagent_app.machine.note_routes import NoteRoutes
 from hagent_app.machine.output_routes import OutputRoutes
 from hagent_app.machine.proposal_routes import AgentProposals, ProposalRoutes
 from hagent_app.machine.radio_routes import RadioChannel, RadioRoutes
@@ -387,6 +388,12 @@ class ChannelServer:
         if services.directory is not None:
             DirectoryRoutes(
                 services.directory, channel_error, lambda r: r.app[AGENT]
+            ).add(app)
+            NoteRoutes(
+                services.directory.services,
+                services.directory.gateway,
+                channel_error,
+                lambda r: r.app[AGENT],
             ).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)

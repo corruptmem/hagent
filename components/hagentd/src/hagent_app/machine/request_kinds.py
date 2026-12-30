@@ -283,8 +283,30 @@ class RadioRequest(PartRequest):
         return bool(access)
 
 
+class NotesRequest(PartRequest):
+    """The kind ``notes``: ``true`` (TASK-291). It has one part, so the body can
+    leave the field out."""
+
+    name = field = "notes"
+    label = "Notes access request"
+    card_text = (
+        "The agent asks to change the notes of entities and devices. "
+        "Approve or deny the request in the chat of the agent."
+    )
+    held_text = "the agent already has the right to change notes"
+    optional_field = True
+    rules = part_grants.NOTES_RULES
+
+    def load(self, stored: Any) -> Parts:
+        return (part_grants.NOTES,) if stored else ()
+
+    def dump(self, access: Parts) -> Any:
+        return bool(access)
+
+
 KINDS: Mapping[str, RequestKind[Any]] = {
-    kind.name: kind for kind in (HAScope(), EgressRequest(), RadioRequest())
+    kind.name: kind
+    for kind in (HAScope(), EgressRequest(), RadioRequest(), NotesRequest())
 }
 _COMMON_FIELDS = frozenset({"kind", "reason", "inbox"})
 

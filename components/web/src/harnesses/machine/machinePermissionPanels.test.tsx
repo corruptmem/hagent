@@ -731,6 +731,21 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[1]?.definition.tools.radio).toBe(false);
   });
 
+  it("turns the right to change notes on (TASK-291)", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    const notes = await panel.findByRole("switch", { name: "Change notes" });
+    expect(notes).not.toBeChecked();
+    expect(
+      within(panel.getByRole("list", { name: "Notes" })).getByText("Read"),
+    ).toBeVisible();
+    await userEvent.click(notes);
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.notes).toBe(true);
+  });
+
   it("shows the allowed models of the type with no edit, and edits peers", async () => {
     const { saves } = app(machine());
     const panel = await open("permissions", "Permissions");
@@ -1311,6 +1326,7 @@ describe("/outputs (TASK-210.28)", () => {
       "Presence",
       "Entities without a device",
       "Entities the agent changed",
+      "Notes the agent changed",
       null,
     ]);
     expect(regions.at(-1)).toBe(panel.getByRole("region", { name: "Limits" }));

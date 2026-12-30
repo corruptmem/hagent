@@ -420,6 +420,7 @@ every default value.
 | `tools.self` | true or false | `false` | |
 | `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). A machine agent does not need it: its channel has the peer routes. A sub-agent never has it. |
 | `tools.radio` | true or false | `false` | TASK-254.3. The `radio` tools and the `/radio` paths of the machine channel: the scanners, the devices and the RSSI history of the radio store, and the event triggers with `radio_events` (design section 8 and section 12). A machine agent reads it (`docs/design-machine.md` section 5.12). |
+| `tools.notes` | true or false | `false` | TASK-291. The right to write, change and delete the notes of all entities and devices in HA (`docs/design-machine.md` section 5.17). Each machine agent can read the notes without it. |
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
@@ -1551,6 +1552,7 @@ permission:
 - `egress`: hosts of the network that the machine can reach. The field
   `egress` is a list of 1 to 20 hosts (`host:port` or `*.domain:port`).
 - `radio`: the radio data (`tools.radio`). The field `radio` is `true`.
+- `notes`: the right to change notes (`tools.notes`). The field `notes` is `true`.
 
 `GET api/agents/{id}/machine/requests?state=<open or all>`
 
@@ -1626,10 +1628,10 @@ of `state` is `open`.
   `details` of that error. The app runs the checks of a definition edit
   for it. So it also shows a problem of another field, for example a chat
   model that is not allowed.
-- For `egress` and `radio`, `entities` is empty and `grant` is
+- For `egress`, `radio` and `notes`, `entities` is empty and `grant` is
   `{"base_version", "add", "changes"}`. `add` lists the hosts that an approval
-  adds to `machine.egress`, or it is `["radio"]`. `changes` starts with
-  `Network: adds <n> hosts: <host>, ...` or `Radio: on ...`. A host of the
+  adds to `machine.egress`, or it is `["radio"]` or `["notes"]`. `changes` starts
+  with `Network: adds <n> hosts: <host>, ...`, `Radio: on ...` or `Notes: on ...`. A host of the
   request that is not in `add` is on the allowlist already. A line `Wildcard <host>: ...` says
   what each wildcard opens. A line `Local address <host>: ...` names each IP
   address that is not on the internet. The entry opens the address, but not the
@@ -1639,9 +1641,9 @@ of `state` is `open`.
   `user_id` and `user_name` name the person (see "The person of a record").
   `version` is the new definition version, or null.
   `granted` and `not_granted` have the shape of the field of the kind (`ha`,
-  `egress` or `radio`). Both are null for a denied or expired request. For a
+  `egress`, `radio` or `notes`). Both are null for a denied or expired request. For a
   full approval, `not_granted` names nothing: empty lists and `services.any`
-  false for `ha`, `[]` for `egress`, and `false` for `radio`. An old decision comes back in the
+  false for `ha`, `[]` for `egress`, and `false` for `radio` and `notes`. An old decision comes back in the
   current shape, as `ha` does.
 - `undos` lists the undos of the decisions on the request, oldest first
   (TASK-210.42). Each entry is `{"by", "user_id", "user_name", "at",
@@ -3444,6 +3446,44 @@ Errors: `bad_request` (400) for a bad parameter or a missing `target`,
 
 The index `tool_audit_ha_change` holds the change rows of each agent, so
 the list does not read the read rows of the agent.
+
+### Notes that an agent changed
+
+TASK-291. A **note** is a text of a person about an entity or a device. The custom
+integration Entity Notes keeps it in HA (`docs/design-machine.md` section 5.17). These
+routes list the changes of one machine agent and put an old text back.
+
+`GET api/agents/{id}/notes/changes?before=&limit=` returns the changes, newest first:
+
+```json
+{"items": [{"id": 41, "at": "...", "target": "light.<room>", "kind": "entity",
+            "before": "Behind the door", "after": "On the wall",
+            "by": "agent", "user_name": null, "status": "ok", "error": null,
+            "now": {"text": "On the wall", "version": "0123456789ab"}}],
+ "next_before": null}
+```
+
+- `kind` is `entity` or `device`. `target` is the entity ID or the device ID.
+- `before` and `after` are the texts. An empty text is no note.
+- `by` is `agent`, or `person` for a restore. `user_name` names the person.
+- `status` is `ok`, `error` or `pending`. `error` is the text of the error, or `null`.
+- `now` is the text that HA has now and its version. It is `null` when the app cannot
+  read the notes.
+- `limit` is 1 or more (default 20; a value above 100 counts as 100). `next_before` is
+  the `before` of the next page, or `null`.
+- The list comes from the audit log and goes as far back as this log.
+
+`POST api/agents/{id}/notes/changes/{change}/restore` writes `before` of the change
+again. When `before` is empty, it deletes the note. `{change}` is the `id` of the change.
+
+Body: `{"seen": <version>}`, the `version` of `now` that the person saw. The app writes
+nothing when HA has another text. It returns `{"text", "version"}`. The restore is a new
+item of the list, so a person can take it back.
+
+Errors: `bad_request` (400), also for a bad `seen`; `invalid_note` (400) when the
+integration refuses the text; `not_found` (404) for the agent or the change; `conflict`
+(409) when the note has another text now; `notes_unavailable` (409) when HA has no such
+integration; `ha_error` (502); `harness_unavailable` and `not_ready` (503).
 
 ## HA state reads
 

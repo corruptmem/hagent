@@ -229,6 +229,8 @@ export interface AgentDefinition {
     peer: boolean;
     /** The reads of the radio store and the radio triggers (TASK-254.3). */
     radio?: boolean;
+    /** The right to change the notes of entities and devices (TASK-291). */
+    notes?: boolean;
     ha: HaTools;
   };
   assist: { enabled: boolean };

@@ -23,6 +23,7 @@ from hagent_app.tools import AuditLog, HARegistry, ToolContext, ToolExecutor, To
 from hagent_app.tools.base import ToolEnv
 from hagent_app.tools.basis import Definitions, Grounds
 from hagent_app.tools.executor import tools_with
+from hagent_app.tools.notes import EntityNotes, NoteBook
 from hagent_app.tools.stores import StateKind
 
 if TYPE_CHECKING:
@@ -362,6 +363,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 peers=peers,
                 outputs=outputs,
                 pins=pins,
+                notes=NoteBook(EntityNotes(client, lambda: registry), client),
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)

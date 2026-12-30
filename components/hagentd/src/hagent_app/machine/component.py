@@ -85,6 +85,7 @@ from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.mirror import Mirror
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.new_agent_api import NewAgentApi, NewAgentParts
+from hagent_app.machine.note_api import NoteApi
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import OriginError, SandboxOrigins, admission
 from hagent_app.machine.pool import (
@@ -318,6 +319,7 @@ class MachineComponent:
         # The definition version that each machine agent had at its last
         # converge: a higher one is a definition change (TASK-210.7).
         self._reader: AgentReader | None = None
+        self._ha_services: HAServices | None = None
         self._db: Database | None = None
         self._config: MachineConfig | None = None
         self._tasks: list[asyncio.Task[None]] = []
@@ -373,7 +375,7 @@ class MachineComponent:
             return None if self._tools is None else self._tools.registry
 
         definitions = Definitions(self._reader, self._events)
-        services = HAServices(
+        services = self._ha_services = HAServices(
             reader=self._reader,
             ha=ctx.ha,
             states=ctx.states,
@@ -674,11 +676,17 @@ class MachineComponent:
             *StatusApi(self._status_parts).routes(),
             *self.terminals.routes(),
             *RepoApi(self._repo_parts).routes(),
+            *NoteApi(self._note_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
             # The webhook ports (TASK-210.6): on the main HTTP port, outside
             # /api/.
             *self.hooks.routes(),
         ]
+
+    def _note_parts(self) -> tuple[HAServices, Database] | None:
+        if self._ha_services is None or self._db is None:
+            return None
+        return self._ha_services, self._db
 
     def _repo_parts(self) -> tuple[AgentReader, MachineRepos] | None:
         if self._reader is None or self.repos is None:

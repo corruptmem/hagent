@@ -1,7 +1,8 @@
 /**
  * The /outputs panel (TASK-210.28, TASK-245): one section for each HA
  * device of the agent, then the section "Entities without a device", then
- * the section "Entities the agent changed". Each section is collapsed at
+ * the sections "Entities the agent changed" and "Notes the agent changed"
+ * (TASK-291). Each section is collapsed at
  * first: its header shows the name and the count of entities. Each row has
  * the name, the entity ID, the state and its time.
  *
@@ -43,6 +44,7 @@ import { MACHINE_OUTPUTS_TEXT } from "../../../help";
 import { formatCount } from "../../../screens/inspect/format";
 import { validTime } from "../../../screens/outputs/changedFormat";
 import { ChangedEntities } from "../../../screens/outputs/ChangedEntities";
+import { ChangedNotes } from "../../../screens/outputs/ChangedNotes";
 import {
   groupByDevice,
   inputsOn,
@@ -185,6 +187,7 @@ export default function OutputsPanel({ agentId }: PanelProps) {
         selected={selected}
         onSelect={setSelected}
       />
+      <ChangedNotes agentId={agentId} />
       {agent.data ? (
         <OutputLimits
           agent={agent.data}

@@ -184,8 +184,32 @@ async def test_an_approval_adds_exactly_the_hosts(env: Env) -> None:
     assert await _hosts(env, agent) == ("own.example:443", A, B)
 
 
+async def test_an_approval_gives_the_right_to_change_notes(env: Env) -> None:
+    """TASK-291: an approval turns ``tools.notes`` on and nothing else. The undo
+    turns it off."""
+
+    async def notes() -> bool:
+        return (await env.current(agent)).definition.tools.notes
+
+    agent = await env.agent()
+    before = json.loads((await env.current(agent)).definition.to_json())
+    found = await _ask(env, agent, "notes")
+    assert (found["kind"], found["notes"], found["state"]) == ("notes", True, "open")
+    assert await notes() is False
+    status, done = await env.decide(agent, found, "approve")
+    assert (status, done["state"]) == (200, "approved")
+    after = json.loads((await env.current(agent)).definition.to_json())
+    before["tools"]["notes"] = True
+    assert after == before
+    assert (await _post(env, agent, "notes"))[0] == 409
+    status, back = await _undo(env, agent, found)
+    assert (status, back["state"]) == (200, "open")
+    assert await notes() is False
+
+
 KIND_FIELDS: list[tuple[str, dict[str, Any]]] = [
     ("radio", {}),
+    ("notes", {}),
     ("egress", {"egress": [A, WILD]}),
 ]
 
@@ -200,7 +224,7 @@ async def test_a_request_without_an_approval_changes_nothing(
     before = await env.current(agent)
     found = await _ask(env, agent, kind, **field)
     assert await env.current(agent) == before
-    label = "Radio" if kind == "radio" else "Network"
+    label = {"radio": "Radio", "notes": "Notes", "egress": "Network"}[kind]
     if end == "deny":
         status, done = await env.decide(agent, found, "deny", note="No.")
         assert (status, done["state"]) == (200, "denied")
@@ -290,6 +314,7 @@ class _PausedDb:
 HALL = {"read": {"entities": ["light.hall"]}}
 ALL_KINDS: list[tuple[str, dict[str, Any]]] = [
     ("radio", {}),
+    ("notes", {}),
     ("egress", {"egress": [A]}),
     ("ha_scope", {"ha": HALL}),
 ]
@@ -330,6 +355,8 @@ async def test_a_repeat_during_the_approval_makes_no_second_card(
         ({"kind": "radio", "radio": False}, "bad_request"),
         ({"kind": "radio", "radio": 1}, "bad_request"),
         ({"kind": "radio", "egress": [A]}, "bad_request"),
+        ({"kind": "notes", "notes": False}, "bad_request"),
+        ({"kind": "notes", "radio": True}, "bad_request"),
         ({"kind": "radio", "reason": " "}, "bad_request"),
         ({"kind": "egress"}, "bad_request"),
         ({"kind": "egress", "egress": []}, "bad_request"),
@@ -493,7 +520,12 @@ def test_no_notice_cuts_its_title() -> None:
     }
     hosts = [f"*.h{n}.example.com:65535" for n in range(20)]
     titles = []
-    for name, value in (("ha_scope", ha), ("egress", hosts), ("radio", True)):
+    for name, value in (
+        ("ha_scope", ha),
+        ("egress", hosts),
+        ("radio", True),
+        ("notes", True),
+    ):
         kind = KINDS[name]
         title = kind.notice_title(kind.parse(value))
         assert notice_text(PinNotice("a", "Box", "p", title))[1] == title
@@ -502,6 +534,7 @@ def test_no_notice_cuts_its_title() -> None:
         "HA access request: 271 parts (read, control, call any service)",
         "Network access request: 20 hosts, 20 with a wildcard",
         RADIO_TITLE,
+        "Notes access request: change the notes of entities and devices",
     ]
 
 

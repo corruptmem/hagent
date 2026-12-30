@@ -14,7 +14,11 @@ no right: each other route keeps its scope check.
   versions of HA. So the app takes the result and does not make it again.
 - **No load.** The entities, the devices and the areas come from the state cache and
   the registry snapshot, which follow the events of HA. Only the integrations need a
-  command, because HA sends no event for them (``Integrations``).
+  command, because HA sends no event for them (``Integrations``), and the notes
+  (``tools/notes.py``), which have a cache too.
+- **A note** is text of a person or an agent (TASK-291). A list has its start, and the
+  answer for one thing has all of it with its ``note_version``. A writer gives the
+  version back, so it must read the whole text first.
 - **Doubt.** For some seconds after a change, the snapshot can hold the old values
   (``tools/registry.py``). During an outage, all can be old. The answer then has a
   ``warning``.
@@ -30,12 +34,13 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.ha.client import HAError
 from hagent_app.machine.ha_api import HAFailure
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
+from hagent_app.tools.notes import Notes, note_version
 from hagent_app.tools.registry import RegistrySnapshot
 
 if TYPE_CHECKING:
@@ -58,6 +63,9 @@ MAX_QUERY = 200
 LIST_ENTITIES = 10
 DEVICE_ENTITIES = 200
 
+# The characters of a note in a list.
+SHORT_NOTE = 160
+
 # The integrations stay this long. A failed read gets no new try for a shorter time.
 ENTRIES_TTL = 30.0
 ENTRIES_RETRY = 5.0
@@ -72,6 +80,7 @@ CHANGING = (
     " can be old; ask again in some seconds"
 )
 NO_ENTRIES = "the app cannot read the integrations now, so they can be old or missing"
+OLD_NOTES = "the app cannot read the notes now, so they can be old or missing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +177,7 @@ class View:
     registry: RegistrySnapshot
     # The entries whose values are not known at the moment.
     doubt: Collection[str]
+    notes: Notes = field(default_factory=Notes)
 
     def entity_ids(self) -> list[str]:
         """Each entity that is not disabled. During a change, an entity counts only
@@ -232,6 +242,22 @@ class View:
         return found
 
 
+def short_note(text: str | None) -> dict[str, Any]:
+    """The note of a list: its start, marked when the app cut it."""
+    if not text or len(text) <= SHORT_NOTE:
+        return {"note": text or None, "note_cut": False}
+    return {"note": text[:SHORT_NOTE].rstrip() + "…", "note_cut": True}
+
+
+def whole_note(text: str | None) -> dict[str, Any]:
+    """The note of one thing, with the version that a change must name."""
+    return {
+        "note": text or None,
+        "note_cut": False,
+        "note_version": note_version(text or ""),
+    }
+
+
 def _readable(scoped: Scoped | None, entity_id: str) -> bool | None:
     """True if the HA routes give the state of the entity to the agent now. ``None``
     while the app cannot know it."""
@@ -258,6 +284,7 @@ def entity_row(view: View, scoped: Scoped | None, entity_id: str) -> dict[str, A
         "area": view.area_name(view.registry.area_of(entity_id)),
         "hidden": entry is not None and entry.hidden,
         "readable": _readable(scoped, entity_id),
+        **short_note(view.notes.entities.get(entity_id)),
     }
 
 
@@ -283,6 +310,7 @@ def device_row(
         "integration": _domain_of(device, entries),
         "entity_count": len(entity_ids),
         "entities": list(entity_ids[:most]),
+        **short_note(view.notes.devices.get(device.id)),
     }
 
 
@@ -336,28 +364,37 @@ class Directory:
     HTTP form. Each method raises ``HAFailure``."""
 
     def __init__(self, services: HAServices, gateway: HAGateway) -> None:
-        self._s = services
-        self._gateway = gateway
+        self.services = services
+        self.gateway = gateway
         self._entries = Integrations(services.ha)
 
     # ----------------------------------------------------------- the data
 
     def _snapshot(self) -> RegistrySnapshot:
-        registry = self._s.registry()
+        registry = self.services.registry()
         found = None if registry is None else registry.last()
         return found or RegistrySnapshot()
 
-    def _view(self) -> View:
-        if not self._s.states.ready:
+    def _view(self, notes: Notes | None = None) -> View:
+        if not self.services.states.ready:
             raise HAFailure("ha_unavailable", "the HA states are not loaded yet")
         registry = self._snapshot()
-        states = {s.entity_id: s for s in self._s.states}
-        return View(states, registry, registry.doubt.entities)
+        states = {s.entity_id: s for s in self.services.states}
+        return View(states, registry, registry.doubt.entities, notes or Notes())
+
+    async def _notes(self) -> tuple[Notes, str | None]:
+        """The notes, and why they can be old."""
+        executor = self.services.executor()
+        book = None if executor is None else executor.env.notes
+        if book is None:
+            return Notes(), None
+        notes, good = await book.read()
+        return notes, None if good else OLD_NOTES
 
     def warning(self) -> str | None:
         """Why the names can be old now, or ``None``."""
-        registry = self._s.registry()
-        if registry is None or registry.stale or self._s.states.stale:
+        registry = self.services.registry()
+        if registry is None or registry.stale or self.services.states.stale:
             return OUTAGE
         doubt = registry.current().doubt
         return CHANGING if doubt.entities or doubt.devices or doubt.areas else None
@@ -366,7 +403,7 @@ class Directory:
         """The entity ID and the friendly name of a managed output or input."""
         registry = self._snapshot()
         entity_id = registry.own_entities.get(unique_id)
-        state = None if entity_id is None else self._s.states.get(entity_id)
+        state = None if entity_id is None else self.services.states.get(entity_id)
         if entity_id is None or (
             state is None and entity_id in registry.doubt.entities
         ):
@@ -379,7 +416,7 @@ class Directory:
     async def _scoped(self, agent_id: str) -> Scoped | None:
         """The scope of the agent, or ``None`` while the app cannot resolve it."""
         try:
-            return await self._gateway.scoped(agent_id)
+            return await self.gateway.scoped(agent_id)
         except HAFailure as err:
             if err.code == "not_found":
                 raise
@@ -389,12 +426,14 @@ class Directory:
         self, agent_id: str, what: str, request: Mapping[str, Any]
     ) -> None:
         """Count the call and write its audit row."""
-        self._gateway.count(agent_id)
-        audit = self._s.audit()
+        self.gateway.count(agent_id)
+        audit = self.services.audit()
         if audit is None:
             raise HAFailure("ha_unavailable", "the audit log does not run yet")
         scoped = await self._scoped(agent_id)
-        agent = await self._s.reader.get(agent_id) if scoped is None else scoped.agent
+        agent = (
+            await self.services.reader.get(agent_id) if scoped is None else scoped.agent
+        )
         if agent is None:
             raise HAFailure("not_found", "the agent does not exist")
         level = agent.definition.tools.ha.access_level
@@ -414,7 +453,8 @@ class Directory:
 
     async def entities(self, agent_id: str, search: Search) -> dict[str, Any]:
         await self._begin(agent_id, "entities", _asked(search))
-        view = self._view()
+        notes, old = await self._notes()
+        view = self._view(notes)
         registry = view.registry
         areas = view.areas(search.area) if search.area else None
 
@@ -432,6 +472,7 @@ class Directory:
                 view.name(entity_id),
                 None if device is None else device.name,
                 view.area_name(area),
+                notes.entities.get(entity_id),
             )
 
         found = await _kept(view.entity_ids(), keep)
@@ -442,16 +483,19 @@ class Directory:
             found,
             search,
             lambda e: entity_row(view, scoped, e),
-            self.warning(),
+            self.warning() or old,
         )
 
     async def entity(self, agent_id: str, entity_id: str) -> dict[str, Any]:
         await self._begin(agent_id, "entity", {"entity_id": entity_id})
-        view = self._view()
+        notes, old = await self._notes()
+        view = self._view(notes)
         if entity_id not in view.entity_ids():
             raise HAFailure("not_found", "HA has no entity with this ID")
         scoped = await self._scoped(agent_id)
-        return entity_row(view, scoped, entity_id) | {"warning": self.warning()}
+        note = whole_note(notes.entities.get(entity_id))
+        row = entity_row(view, scoped, entity_id) | note
+        return row | {"warning": self.warning() or old}
 
     async def _integrations(self) -> tuple[Mapping[str, Integration], str | None]:
         """The integrations, and why the answer can be old."""
@@ -461,7 +505,8 @@ class Directory:
     async def devices(self, agent_id: str, search: Search) -> dict[str, Any]:
         await self._begin(agent_id, "devices", _asked(search))
         entries, warning = await self._integrations()
-        view = self._view()
+        notes, old = await self._notes()
+        view = self._view(notes)
         areas = view.areas(search.area) if search.area else None
 
         def keep(device: DeviceEntry) -> bool:
@@ -476,6 +521,7 @@ class Directory:
                 device.manufacturer,
                 device.model,
                 view.area_name(device.area_id),
+                notes.devices.get(device.id),
                 *domains,
             )
 
@@ -487,19 +533,21 @@ class Directory:
             found,
             search,
             lambda d: device_row(view, entries, d, ids.get(d.id, ()), LIST_ENTITIES),
-            warning,
+            warning or old,
         )
 
     async def device(self, agent_id: str, device_id: str) -> dict[str, Any]:
         await self._begin(agent_id, "device", {"device_id": device_id})
         entries, warning = await self._integrations()
-        view = self._view()
+        notes, old = await self._notes()
+        view = self._view(notes)
         device = view.registry.devices.get(device_id)
         if device is None or device.disabled:
             raise HAFailure("not_found", "HA has no device with this ID")
         ids = view.by_device().get(device_id, ())
         row = device_row(view, entries, device, ids, DEVICE_ENTITIES)
-        return row | {"warning": warning}
+        note = whole_note(notes.devices.get(device_id))
+        return row | note | {"warning": warning or old}
 
     async def integrations(self, agent_id: str, search: Search) -> dict[str, Any]:
         await self._begin(agent_id, "integrations", _asked(search))

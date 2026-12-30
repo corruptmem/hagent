@@ -75,7 +75,8 @@ services:
       - ./ha.py:/playground/ha.py:ro
       - ./net.py:/playground/net.py:ro
       - ha:/config
-      - ../integration/custom_components:/config/custom_components:ro
+      - ../integration/custom_components/hagent:/config/custom_components/hagent:ro
+      - ./entity_notes:/config/custom_components/entity_notes:ro
     stop_grace_period: 1s
 
   # Only this container starts with the keys of the model providers. The recorder sees

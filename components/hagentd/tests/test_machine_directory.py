@@ -25,11 +25,11 @@ LAMP = {"friendly_name": "Reading lamp", "brightness": 40, "note": SECRET}
 ROWS = {
     "entities": {
         *("entity_id", "name", "domain", "device", "device_id", "area"),
-        *("hidden", "readable"),
+        *("hidden", "readable", "note", "note_cut"),
     },
     "devices": {
         *("device_id", "name", "manufacturer", "model", "area", "integration"),
-        *("entity_count", "entities"),
+        *("entity_count", "entities", "note", "note_cut"),
     },
     "integrations": {"domain", "title", "state", "devices", "entities"},
 }
@@ -150,6 +150,9 @@ async def test_an_entity_outside_the_scope_has_names_only(env: Env) -> None:
         "area": "Lounge",
         "hidden": False,
         "readable": False,
+        "note": None,
+        "note_cut": False,
+        "note_version": "none",
         "warning": None,
     }
     assert (await _get(env, "entities/lock.front"))["hidden"] is True
@@ -257,8 +260,11 @@ async def test_a_device_has_no_secret(env: Env) -> None:
         "integration": "hue",
         "entity_count": 3,
         "entities": ["light.kitchen", "light.kitchen_spot", "number.kitchen_level"],
+        "note": None,
+        "note_cut": False,
     }
-    assert await _get(env, f"devices/{DEV_KITCHEN}") == found | {"warning": None}
+    whole = found | {"note_version": "none", "warning": None}
+    assert await _get(env, f"devices/{DEV_KITCHEN}") == whole
     assert (await _get(env, "devices?integration=hue&area=kitchen"))["total"] == 1
     assert (await _get(env, "devices?integration=zha"))["total"] == 0
 

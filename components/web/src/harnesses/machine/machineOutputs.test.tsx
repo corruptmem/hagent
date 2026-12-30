@@ -586,8 +586,61 @@ describe("/outputs sections (TASK-245)", () => {
     expect(await changed.findByText("3 entities in 7 days")).toBeVisible();
     expect(changed.getByText("light.hall")).toBeVisible();
     const details = document.querySelectorAll(".machine-outputs details");
-    expect(details).toHaveLength(2);
+    expect(details).toHaveLength(3);
     expect(details[0]).not.toHaveAttribute("open");
+  });
+
+  it("puts the old text of a note back (TASK-291)", async () => {
+    const change = (id: number, more: object) => ({
+      id,
+      at: "2026-12-13T10:00:00+00:00",
+      target: "light.hall",
+      kind: "entity",
+      before: "Behind the door",
+      after: "Wrong",
+      by: "agent",
+      user_name: null,
+      status: "ok",
+      error: null,
+      now: { text: "Newer", version: "0123456789ab" },
+      ...more,
+    });
+    const list = `${BASE}/notes/changes`;
+    const { calls } = app((path) => {
+      if (path !== list) return undefined;
+      const items = [
+        change(3, {}),
+        change(2, { now: null }),
+        change(1, { now: { text: "Behind the door", version: "a" } }),
+      ];
+      return { status: 200, body: { items, next_before: null } };
+    });
+    await openPanel();
+    expect(calls.some((c) => c.path === list)).toBe(false);
+    await expand("Notes the agent changed");
+    const rows = within(
+      await screen.findByRole("list", { name: "Notes the agent changed" }),
+    ).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    // The person sees the text that a restore replaces.
+    expect(within(rows[0] as HTMLElement).getByText("Newer")).toBeVisible();
+    expect(
+      within(rows[1] as HTMLElement).getByText(/cannot read the notes/),
+    ).toBeVisible();
+    expect(
+      within(rows[2] as HTMLElement).getByText(/has the old text now/),
+    ).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Put the old note of light.hall back",
+      }),
+    );
+    // The list loads again.
+    await waitFor(() => {
+      expect(calls.filter((c) => c.path === list)).toHaveLength(2);
+    });
+    const sent = calls.find((c) => c.path === `${list}/3/restore`);
+    expect(sent?.body).toEqual({ seen: "0123456789ab" });
   });
 
   it("shows no value with a unit that it did not have (TASK-282)", async () => {

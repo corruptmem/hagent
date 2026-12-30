@@ -6272,6 +6272,23 @@ button.machine-output-open {
   border-radius: var(--hg-radius-m);
 }
 
+/* A change of a note (TASK-291): the texts are below each other, also on a phone. */
+.machine-note-change dl {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.machine-note-change dt {
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+}
+
+.machine-note-change dd {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .machine-output-section .entity-todo {
   display: grid;
   gap: 4px;

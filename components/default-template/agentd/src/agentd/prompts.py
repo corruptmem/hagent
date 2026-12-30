@@ -51,10 +51,11 @@ NEW_SCOPE = (
     " gives the whole scope.]"
 )
 
-# The kinds of a request with no Home Assistant scope: hosts, or the radio data.
+# The kinds of a request with no Home Assistant scope: hosts, or one permission.
 NEW_ACCESS = (
     "[The access that `granted` names applies now: the hosts through the egress"
-    " proxy, or `true` for the radio data (`hagent-cli help radio`).]"
+    " proxy, or `true` for the permission that `cause_text` names: the radio data"
+    " (`hagent-cli help radio`) or the notes (`hagent-cli help ha set-note`).]"
 )
 
 # The bare event reads as news for the operator, but the operator made the
@@ -378,7 +379,7 @@ def _decision(item: Item) -> list[str]:
     elif data.get("version") is None:
         parts += [HELD, APPROVED]
     else:
-        # The scope is an object, the hosts are a list, and the radio data is true.
+        # The scope is an object, the hosts are a list, and one permission is true.
         scope = isinstance(data.get("granted"), Mapping)
         parts += [NEW_SCOPE if scope else NEW_ACCESS, APPROVED]
     if note:

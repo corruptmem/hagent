@@ -724,6 +724,7 @@ machine path reads these parts (`design-machine.md` section 5.9):
 | HA access | `tools.ha`: what the agent can read and control (section 8). |
 | Inputs | Entities or devices that the agent can read too. |
 | Radio | `tools.radio`: read access to the radio store (section 8). |
+| Notes | `tools.notes`: the right to change the notes of entities and devices (section 8). |
 | Guardrails | The number of managed outputs and inputs, their changes in 60 s, and the permitted keys and platforms (section 11). |
 | Budget | A daily cost limit. An empty value uses the default agent budget of the settings (section 17). |
 | Concurrency | How the router handles an invocation that arrives while another runs (section 9.6). |
@@ -1172,6 +1173,13 @@ JSON. A longer result loses items from the end of its longest list and
 gets `truncated: true`. A machine agent reads the same data through the
 `/radio` paths of the channel (`docs/design-machine.md` section 5.12).
 The radio triggers of section 12 need the group too.
+
+**`notes`** — changes of the notes of entities and devices (TASK-291). It is off by
+default and has no narrower form. The tool `notes.set` writes or deletes one note
+through the custom integration Entity Notes. A call names the text that the agent read,
+and the app refuses it when HA has another text. The audit log keeps the old text. The
+group is only for the change: each machine agent reads the notes in the directory of its
+channel (`docs/design-machine.md` sections 5.16 and 5.17).
 
 **`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has four
 fields:

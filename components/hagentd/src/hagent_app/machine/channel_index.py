@@ -66,6 +66,11 @@ TEXTS: Mapping[str, str] = {
     "GET /directory/integrations": (
         "The integrations of HA with their state. Query: q (words), limit, offset."
     ),
+    "PUT /notes/<target>": (
+        "Write the note of an entity or a device: {text, seen}. seen is the"
+        " note_version that you read in the directory, or none."
+    ),
+    "DELETE /notes/<target>": "Delete a note. Query: seen, its note_version.",
     "GET /outputs": "Your managed outputs (HA entities) and devices.",
     "PUT /outputs/<key>": (
         "Make or change an output: {name, platform, unit, device_class,"
