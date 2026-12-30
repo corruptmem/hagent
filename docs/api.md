@@ -1597,7 +1597,8 @@ decision D3). The System health page shows them.
 - `code` is `pool_unknown`, `quota_off`, `quota_inconsistent` (no disk limit
   holds), `override_off` (a machine with a full disk cannot always start) or
   `service` (the quota service of the host does not run, or could not repair
-  the pool).
+  the pool). A host that holds the disk limits with other means than btrfs quotas
+  can say so in its status file. Then a quota that the app cannot see is no fault.
 - `message` is text for a person. It names the effect and the next step.
 
 ##### Harness requests
@@ -2576,7 +2577,8 @@ good for 1.5 seconds.
   of a machine that stops, the state is `stopping`.
 - `cpu` is in CPUs: 0.5 is half of one CPU. It is a rate from two reads, so the
   first read gives `used: null`. `memory` and `disk` are in bytes. The use of the
-  disk counts the base system too. `limit` is
+  disk counts the base system too. It comes from the btrfs quota, or from the state
+  in Incus when the app cannot see the quota. `limit` is
   `null` when the machine has no limit. `cpu`, `memory`, `disk` and `image` are
   `null` when the agent has no machine.
 - `processes` has the 50 processes with the most use, from at most 400. `count`

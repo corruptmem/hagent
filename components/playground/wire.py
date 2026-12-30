@@ -1,5 +1,6 @@
 """The connection of a machine container to the stand-in for Incus: the orders, the
-streams of the ports and of the terminal, and the log. ``runner.py`` uses it.
+streams of the ports, of the terminal and of the files, and the log. ``runner.py`` uses
+it.
 
 Only the standard library: it runs with the Python of the machine.
 """
@@ -19,6 +20,9 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
+from files import Files
+from use import Use
+
 CONTROL = "/playground/ctl/ctl.sock"
 UNIT = "agentd.service"
 JOURNAL_LINES = 20_000
@@ -32,6 +36,7 @@ class Host(Protocol):
     """What the orders change: ``runner.Machine``."""
 
     journal: Journal
+    use: Use
     # The process sessions of the open terminals.
     terminals: set[int]
 
@@ -147,6 +152,8 @@ class Commands:
             "exec": self._exec,
             "signal": self._signal,
             "resize": self._resize,
+            "use": self._use,
+            "files": self._files,
         }
         try:
             answer = {"ok": True, **await kinds[order["op"]](order)}
@@ -178,6 +185,14 @@ class Commands:
         """Connect the stand-in to a port of the agent."""
         port = await asyncio.open_connection("127.0.0.1", int(order["port"]))
         await join(port, await self._stream(order))
+        return {}
+
+    async def _use(self, _order: Json) -> Json:
+        return self._machine.use.now()
+
+    async def _files(self, order: Json) -> Json:
+        """Give the stand-in the files of this machine, to read."""
+        await Files().serve(*await self._stream(order))
         return {}
 
     async def _exec(self, order: Json) -> Json:

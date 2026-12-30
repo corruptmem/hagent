@@ -257,6 +257,26 @@ async def test_the_disk_use_counts_the_base_system(
     assert body["disk"] == {"used": shown * MIB, "limit": 10 * 1024 * MIB}
 
 
+@pytest.mark.parametrize(
+    ("root", "used", "limit"),
+    [
+        ({"usage": 170 * MIB, "total": 2048 * MIB}, 170 * MIB, 2048 * MIB),
+        ({"usage": 170 * MIB, "total": 0}, 170 * MIB, 10 * 1024 * MIB),
+        # Incus gives 0 for a use that it does not know.
+        ({"usage": 0, "total": 2048 * MIB}, None, 10 * 1024 * MIB),
+        ({"usage": "1"}, None, 10 * 1024 * MIB),
+        (None, None, 10 * 1024 * MIB),
+    ],
+)
+async def test_the_disk_use_of_incus_counts_when_the_kernel_shows_none(
+    env: Env, root: Any, used: int | None, limit: int
+) -> None:
+    env.set_live(0, 0)
+    env.fake.live[env.name]["disk"] = {"root": root}
+    _, found = await env.get("state")
+    assert found["disk"] == {"used": used, "limit": limit}
+
+
 async def test_no_limit_is_null_and_not_zero(env: Env) -> None:
     config = env.fake.instances[env.name]["config"]
     del config["limits.memory"], config["limits.cpu.allowance"]

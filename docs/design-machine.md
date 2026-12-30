@@ -5105,6 +5105,12 @@ Decided on 2026-12-09:
     (`machine/pool.py`). The System health page shows each fault and its
     next step: inconsistent qgroups, the switch off, quotas off, and a
     service that does not run or could not repair the pool.
+  - A host can hold the disk limits with other means than btrfs quotas, for
+    example with the size of a file system. Such a host writes the state
+    `other_limit` into the status file. The app then shows no fault for quotas
+    that it cannot see. The file must be fresh, as for each other state. Quotas
+    that the app can see still count. `hagent-qgroup-check.sh` never writes this
+    state. The playground uses it.
 - (b) LVM-thin on a second virtual disk. Hard size limit for each
   machine. `/mnt/broken` needs a host-side activation and mount outside
   the Incus API. Version disk use comes from the thin volume data. The
@@ -6438,6 +6444,9 @@ sends nothing for them.
 - **The state, the CPU, the memory and the disk** come from Incus and the kernel
   of the host. The machine cannot change them. CPU is a rate from two reads. A
   gauge shows its limit, or "no limit".
+- **The disk use** comes from the btrfs quota. When the app cannot see the quota,
+  it takes the use and the total of the root disk from the state in Incus. Without
+  both, the use is not known.
 - **Invalid PID.** Incus gives this error for a moment while a machine stops.
   The panel then shows the state "Stopping".
 - **Processes and ports** come from `/proc` of the machine, through the SFTP

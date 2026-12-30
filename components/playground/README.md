@@ -22,7 +22,9 @@ These parts are not:
 ## Start
 
 You need mise, and Docker 28 or newer with a user that can use it. The computer needs an
-x86-64 processor. Podman is not supported: a test with it did not start.
+x86-64 processor. Its Linux needs version 2 of the control groups (cgroups), which each
+current distribution has. Without it, the page shows no numbers of a machine. Podman is
+not supported: a test with it did not start.
 
 ```sh
 mise run playground
@@ -300,10 +302,16 @@ part of `mise run check`.
 - **No versions.** The list of the versions is empty. A save or a revert fails with
   an error. The log of the app says that it saved a version before a change of the
   definition. This is not true here: the stand-in keeps nothing.
-- **No file view.** The page of the files shows an error. Use the terminal.
-- **No numbers** for the CPU, the memory and the disk, and no list of the processes.
-  The page also cannot tell if a program listens on a port. A change of a limit has
-  no effect.
+- **Fixed limits.** Each machine has 1 CPU, and 2 GiB for its files and its programs
+  together, with no swap. A change of a limit has no effect. The page shows the limits
+  that the kernel holds, not the ones that you set.
+- **The numbers** come from the kernel, but from inside the container. So a hostile agent
+  can make its own numbers and its own list of files wrong. The app of a real machine
+  reads the numbers from outside. The use of the memory includes the files. The use of the
+  disk counts the folders that the agent can write to, not the system of the image.
+- **The processes** include two of the playground: `docker-init` and `runner.py`.
+- **A short log.** It has the output of the agent and of the programs that the agent
+  started with it. There is no log of the system. The log says so below "system".
 - **The files are in memory.** An agent can write to `/srv`, `/root`, `/home`, `/opt`,
   `/var`, `/run` and `/tmp`. The rest of its system is read-only. Its files and its
   programs together have 2 GiB of memory. A machine with an agent uses about 170 MB for
@@ -314,8 +322,6 @@ part of `mise run check`.
   agent with bad intent here.
 - **The image** on the page is a small file. Its files never start: the containers
   have the real image already. So an address of another image has no effect.
-- **System health** shows that the app cannot read the state of the disk. This is
-  true here.
 
 ## How it works
 
@@ -344,8 +350,14 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
   next agent finds no file, no process and no log of the one before. It also copies the
   source of the agent for the machines: only the `.py` and `.md` files of
   `agentd/src/`. No machine sees another file of your folder, for example a `.env`.
+  For the page System health, it writes the file that the quota service of a real host
+  writes. The file says that something else than a btrfs quota holds the disk limits. It
+  says this only while the kernel holds the limit of each container.
 - `runner.py` is the first program of a machine. It starts the agent and connects it
   to the sockets of the app. `wire.py` is its connection to the stand-in.
+- `files.py` gives the stand-in the files of the machine, with the file protocol that
+  Incus has (SFTP). It can only read. `use.py` reads the numbers and the limits that the
+  kernel has for the container. Both run in the machine, as a part of `runner.py`.
 - `recorder.py` sends each model call on. `call_record.py` keeps the copies in memory.
   `conversation.py` makes the chats and the forks from them. The
   folder `page/` has the page. `withhold.py` looks for the key in each answer. It is in
@@ -356,8 +368,8 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 The app has no code for the playground. It uses these options, which each install can
 use: `ingress.allowed_addresses`, `ingress.ui_dir`, `ingress.ui_origins`, `link.host`,
 `providers.base_urls`, `machine.incus_socket`, `machine.root_dir`,
-`machine.image_origins` and the range of
-the page ports.
+`machine.image_origins`, `machine.memory_mib`, `machine.disk_gib` and the range of the
+page ports.
 
 ## Security
 
@@ -411,4 +423,8 @@ More rules:
 - A machine mounts only the folders of its own slot, and it cannot write to them. The
   app follows links in its machine folder, but only the stand-in can make a link
   there: no machine mounts that folder.
+- The view of the files, the processes and the numbers of a machine uses the connection
+  that `runner.py` makes for the terminal too. It needs no other mount, socket or right.
+  The stand-in cannot look into a container. It asks the container and takes only whole
+  numbers. The app checks each path and each file as for a real machine.
 - No container has the socket of Docker or more rights than normal.

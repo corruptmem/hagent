@@ -45,6 +45,10 @@ QGROUP_STATUS = "qgroup-status.json"
 # The service writes the file each hour. A much older file means that it
 # stopped.
 QGROUP_STALE_SECONDS = 3 * 3600.0
+# The state in this file for a host that holds the disk limits with no btrfs quota, for
+# example with the size of a file system. The host checked the limits. Only root of the
+# host can write the file, and ``hagent-qgroup-check.sh`` never writes this state.
+OTHER_LIMIT = "other_limit"
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,10 +150,15 @@ class Pool:
         return DiskUse(used, limit) if limit else None
 
 
-def pool_problems(state: PoolState | None, status: str | None) -> list[PoolProblem]:
+def pool_problems(
+    state: PoolState | None, status: str | None, *, other_limit: bool = False
+) -> list[PoolProblem]:
     """The faults of the pool. ``status`` is the fault in the status file of
-    the host service (``status_problem``)."""
-    if state is None:
+    the host service (``status_problem``). With ``other_limit``, the host holds the
+    limits with no btrfs quota. A quota state that the app can read still counts."""
+    if state is None and other_limit:
+        found = []
+    elif state is None:
         text = (
             "The app cannot read the quota state of the machine pool, so it does"
             " not know if the disk limits hold. Next step: make sure that Incus"
@@ -185,6 +194,7 @@ def pool_problems(state: PoolState | None, status: str | None) -> list[PoolProbl
 # The fault of each state that the host service writes.
 _STATES = {
     "consistent": None,
+    OTHER_LIMIT: None,
     # The service repaired the pool.
     "rescanned": None,
     "rescan_failed": "The quota service could not repair the quota data",
@@ -192,6 +202,15 @@ _STATES = {
     "check_failed": "The check of the quota service failed. Its journal has the"
     " cause, for example a wrong POOL_PATH",
 }
+
+
+def has_other_limit(path: Path, now: float) -> bool:
+    """True when a fresh status file has the state ``OTHER_LIMIT``."""
+    try:
+        state = json.loads(path.read_text())["state"]
+    except OSError, ValueError, TypeError, KeyError:
+        return False
+    return bool(state == OTHER_LIMIT) and status_problem(path, now) is None
 
 
 def status_problem(path: Path, now: float) -> str | None:

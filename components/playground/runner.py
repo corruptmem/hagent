@@ -10,7 +10,9 @@ agent needs:
   so, and starts it again after a crash;
 - it copies a changed source of the agent into the machine and starts the agent
   again;
-- it opens the ports and the terminal, and it answers the log command of the app.
+- it opens the ports and the terminal, and it answers the log command of the app;
+- it gives the files of the machine to read (``files.py``), and the numbers of the
+  kernel for this container (``use.py``).
 
 It connects to the stand-in, never the other way round, and its folder of the
 control socket is read-only. So a program of the agent cannot put a file or a link
@@ -38,6 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from use import Use
 from wire import CONTROL, Commands, Journal, join
 
 # The source of the agent of the person: only the files that ``incus.Mirror`` takes.
@@ -65,6 +68,12 @@ STOP_SECONDS = 10.0
 SCAN_SECONDS = 0.5
 CONNECT_SECONDS = 0.3
 MAX_LINE = 1024 * 1024
+# The log shows it below "system". So a person knows why nothing else is there.
+NO_SYSTEMD = (
+    "this machine has no systemd. So its log has only the output of the agent and of"
+    " the programs that the agent started with it. There is no log of another service"
+    " and no log of the system"
+)
 
 
 async def forward(port: int, name: str) -> asyncio.Server:
@@ -185,6 +194,7 @@ class Machine:
 
     def __init__(self) -> None:
         self.journal = Journal()
+        self.use = Use()
         self.source = Source()
         self.terminals: set[int] = set()
         self.left = asyncio.Event()
@@ -202,6 +212,8 @@ class Machine:
                     await asyncio.to_thread(fill)
                     self.source.begin()
                     self._filled = True
+                self.use.begin()
+                self.journal.note(NO_SYSTEMD)
                 self._on = True
                 await asyncio.to_thread(self.source.copy)
                 self._keeper = asyncio.create_task(self._keep())
@@ -318,7 +330,12 @@ async def serve(machine: Machine) -> None:
         try:
             reader, writer = await asyncio.open_unix_connection(CONTROL)
             slot = os.environ["PLAYGROUND_SLOT"]
-            hello = {"hello": slot, "image": contract, "start": start}
+            hello = {
+                "hello": slot,
+                "image": contract,
+                "start": start,
+                "limits": machine.use.limits(),
+            }
             writer.write(json.dumps(hello).encode() + b"\n")
             commands = Commands(machine, writer)
             while line := await reader.readline():

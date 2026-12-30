@@ -14,8 +14,14 @@ The app follows only links that this program made: they are in ``ROOT``, and no
 machine mounts ``ROOT``. A machine mounts only the folders of its own slot, and all
 of them read-only.
 
-The parts of Incus that the playground does not have (versions, files) answer with
-an error that says so. README.md has the list.
+The numbers and the files of a machine come from its container (``use.py`` and
+``files.py``), on the control socket of its slot. This program has no way to look into a
+container itself. The agent is root next to ``runner.py``, so it can make its own values
+wrong, but only its own. This program takes only whole numbers, and the app checks the
+files as those of a real machine.
+
+The parts of Incus that the playground does not have (versions) answer with an error
+that says so. README.md has the list.
 """
 
 from __future__ import annotations
@@ -29,13 +35,15 @@ import json
 import logging
 import lzma
 import os
+import re
 import secrets
 import shutil
 import socket
 import struct
 import sys
 import tarfile
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,8 +67,17 @@ IMAGE_FILE = "machine.tar.xz"
 # The app waits 30 s for a stop, and a new disk needs a moment.
 ORDER_SECONDS = 60.0
 CONNECT_SECONDS = 10.0
+# The app waits 5 s for all the numbers of a machine.
+USE_SECONDS = 2.0
 MIRROR_SECONDS = 0.5
 RUNNING, STOPPED = 103, 102
+MIB = 1024 * 1024
+LARGEST = 2**53 - 1
+FILES = re.compile(rb"GET /1\.0/instances/([a-zA-Z0-9-]{1,63})/sftp[? ]")
+# The file in which the service of a real host tells the app if the disk limits hold
+# (deploy/machine/hagent-qgroup-check.sh). The app takes a result for three hours.
+LIMITS_FILE = "qgroup-status.json"
+LIMITS_SECONDS = 600.0
 NOT_THERE = 501
 # The names of the versions that the app saves by itself (machine/versions.py).
 AUTOMATIC = ("definition-", "schedule-")
@@ -88,6 +105,34 @@ class Stream:
     writer: asyncio.StreamWriter
 
 
+def whole(value: Any) -> int | None:
+    """A whole number from a container, or ``None`` for each other value."""
+    return value if type(value) is int and 0 <= value <= LARGEST else None
+
+
+class Limits:
+    """The limits that the kernel holds for a container (``use.Use.limits``)."""
+
+    def __init__(self, found: Any) -> None:
+        given = found if isinstance(found, dict) else {}
+        self.memory = whole(given.get("memory"))
+        self.disk = whole(given.get("disk"))
+        cpu = given.get("cpu")
+        pair = cpu if isinstance(cpu, list) and len(cpu) == 2 else (0, 0)  # noqa: PLR2004
+        # The time in each period, in microseconds.
+        self.cpu = [whole(n) or 0 for n in pair]
+
+    def config(self) -> Json:
+        """The limits as Incus names them. One with no value is no limit."""
+        found = {}
+        if self.memory:
+            found["limits.memory"] = f"{self.memory // MIB}MiB"
+        if all(self.cpu):
+            spent, period = (n // 1000 for n in self.cpu)
+            found["limits.cpu.allowance"] = f"{spent}ms/{period}ms"
+        return found
+
+
 class Slot:
     """One container and its control socket."""
 
@@ -106,7 +151,10 @@ class Slot:
         self._runner = ""
         self._came = asyncio.Event()
         # The state that the machine of this slot must have, set by ``Server``.
-        self.connected: Callable[[], Awaitable[None]] | None = None
+        # It gets true for another container than before.
+        self.connected: Callable[[bool], Awaitable[None]] | None = None
+        # ``None`` until the first container is there.
+        self.limits: Limits | None = None
 
     @property
     def ready(self) -> bool:
@@ -138,14 +186,16 @@ class Slot:
         self, hello: Json, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         self._writer = writer
-        self._runner = str(hello.get("start", ""))
+        before, self._runner = self._runner, str(hello.get("start", ""))
+        self.limits = Limits(hello.get("limits"))
         self._came.set()
         self._came = asyncio.Event()
         self._contract(str(hello.get("image", "")))
         LOG.info("slot %s: the container is there", self.name)
         again = None
         if self.connected is not None:
-            again = asyncio.create_task(self._again(self.connected))
+            other = before not in {"", self._runner}
+            again = asyncio.create_task(self._again(self.connected(other)))
         try:
             while line := await reader.readline():
                 answer = json.loads(line)
@@ -164,9 +214,9 @@ class Slot:
             if again is not None:
                 again.cancel()
 
-    async def _again(self, call: Callable[[], Awaitable[None]]) -> None:
+    async def _again(self, call: Awaitable[None]) -> None:
         try:
-            await call()
+            await call
         except IncusError as err:
             LOG.warning("slot %s: %s", self.name, err)
 
@@ -183,8 +233,24 @@ class Slot:
 
     async def order(self, op: str, **values: Any) -> Json:
         """Send an order and wait for its end."""
-        _, answer = self.send(op, **values)
-        return checked(await asyncio.wait_for(answer, ORDER_SECONDS))
+        return await self._order(ORDER_SECONDS, op, **values)
+
+    async def _order(self, seconds: float, op: str, **values: Any) -> Json:
+        number, answer = self.send(op, **values)
+        try:
+            return checked(await asyncio.wait_for(answer, seconds))
+        finally:
+            self._answers.pop(number, None)
+
+    async def use(self) -> dict[str, int]:
+        """What the machine uses now (``use.Use.now``). A value that the container does
+        not give is not there."""
+        try:
+            found = await self._order(USE_SECONDS, "use")
+        except IncusError, TimeoutError:
+            return {}
+        names = ("cpu", "memory", "disk", "oom_kills")
+        return {n: v for n in names if (v := whole(found.get(n))) is not None}
 
     async def renew(self) -> None:
         """End the container and wait for the new one, which Docker starts. The
@@ -370,7 +436,7 @@ class Server:
         self.slots: dict[str, Slot] = {}
         for folder in sorted((root / "slots").iterdir()):
             slot = Slot(folder, self._contract)
-            slot.connected = lambda name=folder.name: self._again(name)
+            slot.connected = lambda other, name=folder.name: self._again(name, other)
             self.slots[folder.name] = slot
         self._events: set[web.WebSocketResponse] = set()
         self._execs: dict[str, Exec] = {}
@@ -409,9 +475,17 @@ class Server:
     def _slot(self, instance: Json) -> Slot:
         return self.slots[instance["slot"]]
 
-    @staticmethod
-    def _shown(instance: Json) -> Json:
-        return {k: v for k, v in instance.items() if k != "slot"}
+    def _shown(self, instance: Json) -> Json:
+        """The machine for the app, with the limits that the kernel holds. No program
+        here can change the limits of a container, so another limit of the app has no
+        effect, and the app must see that."""
+        shown = {k: v for k, v in instance.items() if k != "slot"}
+        limits = self._slot(instance).limits
+        if limits is not None:
+            names = {"limits.memory", "limits.cpu.allowance"}
+            kept = {k: v for k, v in shown["config"].items() if k not in names}
+            shown["config"] = kept | limits.config()
+        return shown
 
     def _places(self, name: str) -> tuple[Path, Path]:
         """The two folders that the app uses for the machine ``name``."""
@@ -440,12 +514,35 @@ class Server:
                 folder.mkdir(mode=0o700)
             empty(place)
 
-    async def _again(self, name: str) -> None:
-        """A container connected: it can be a new one, so tell it the state."""
+    async def _again(self, name: str, other: bool) -> None:
+        """A container connected. Tell it the state. With ``other``, it is a new one:
+        the machine starts again."""
+        self.tell_limits()
         for instance in self.instances.values():
             if instance["slot"] == name and instance["status"] == "Running":
                 await self._slot(instance).order("start")
+                if other:
+                    instance["last_used_at"] = now()
+                    self._save()
                 await self._sync_ports(instance)
+
+    def tell_limits(self) -> None:
+        """Write the result of the service of a real host. Here, no quota of btrfs holds
+        the disk limit of a machine. The kernel does it, with the memory of the
+        container."""
+        limits = [s.limits for s in self.slots.values() if s.limits is not None]
+        if not limits:
+            return
+        holds = all(found.disk for found in limits)
+        state = "other_limit" if holds else "check_failed"
+        part = self._root / f"{LIMITS_FILE}.part"
+        part.write_text(json.dumps({"checked_at": int(time.time()), "state": state}))
+        part.replace(self._root / LIMITS_FILE)
+
+    async def keep_telling(self) -> None:
+        while True:
+            await asyncio.sleep(LIMITS_SECONDS)
+            self.tell_limits()
 
     async def _event(self, action: str, name: str) -> None:
         message = {
@@ -524,8 +621,8 @@ class Server:
     async def pool(self, request: web.Request) -> Any:
         if request.match_info["name"] != POOL:
             raise IncusError(404, "Storage pool not found")
-        # The app takes only btrfs. It reads the disk use from the pool folder,
-        # which is not there: the health page says that it cannot read it.
+        # The app takes only btrfs. Its pool folder is not there, so the app takes the
+        # disk use from the state of a machine, and ``LIMITS_FILE`` for the limits.
         return {"name": POOL, "driver": "btrfs", "config": {}}
 
     async def networks(self, _request: web.Request) -> Any:
@@ -537,7 +634,19 @@ class Server:
         return {"addresses": own_networks()}
 
     async def metrics(self, _request: web.Request) -> web.Response:
-        return web.Response(text="")
+        """The processes that the kernel killed because the memory was full. The app
+        reads no other metric."""
+        names = [n for n, i in self.instances.items() if i["status"] == "Running"]
+        uses = await asyncio.gather(
+            *(self._slot(self.instances[name]).use() for name in names)
+        )
+        lines = [
+            f'incus_memory_OOM_kills_total{{name="{name}",project="default"}}'
+            f" {use['oom_kills']}\n"
+            for name, use in zip(names, uses, strict=True)
+            if "oom_kills" in use
+        ]
+        return web.Response(text="".join(lines))
 
     async def events(self, request: web.Request) -> web.WebSocketResponse:
         one = web.WebSocketResponse(heartbeat=30)
@@ -640,7 +749,16 @@ class Server:
 
     async def get_state(self, request: web.Request) -> Any:
         instance = self._instance(request)
-        return {"status": instance["status"], "status_code": instance["status_code"]}
+        state: Json = {k: instance[k] for k in ("status", "status_code")}
+        if instance["status"] != "Running":
+            return state
+        slot = self._slot(instance)
+        use = await slot.use()
+        state |= {k: {"usage": use[k]} for k in ("cpu", "memory") if k in use}
+        if "disk" in use and slot.limits is not None:
+            root = {"usage": use["disk"], "total": slot.limits.disk or 0}
+            state["disk"] = {"root": root}
+        return state
 
     async def put_state(self, request: web.Request) -> Any:
         instance, body = self._instance(request), await request.json()
@@ -685,8 +803,50 @@ class Server:
     async def no_version(self, _request: web.Request) -> Any:
         raise missing("versions")
 
-    async def no_files(self, _request: web.Request) -> Any:
-        raise missing("file view")  # noqa: TRY003 - the name of a part
+    # --------------------------------------------------------------- files
+
+    async def open_files(self, name: str) -> Stream:
+        """A connection to the file server of a machine (``files.py``)."""
+        instance = self.instances.get(name)
+        if instance is None:
+            raise IncusError(404, "Instance not found")
+        if instance["status"] != "Running":
+            raise IncusError(400, "The instance is not running")
+        _, stream, _ = await self._slot(instance).stream("files")
+        return stream
+
+    async def front(self, path: str, behind: str) -> asyncio.Server:
+        """Listen at ``path`` for the app. aiohttp has no upgrade of a connection to
+        SFTP, so this function takes the connections for the files. Each other one goes
+        to the API at ``behind``. The app never uses one connection for both."""
+
+        async def connected(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            other: asyncio.StreamWriter | None = None
+            try:
+                head = await reader.readuntil(b"\r\n\r\n")
+                found = FILES.match(head)
+                if found is None:
+                    back, other = await asyncio.open_unix_connection(behind)
+                    other.write(head)
+                else:
+                    stream = await self.open_files(found[1].decode())
+                    back, other = stream.reader, stream.writer
+                    writer.write(SWITCHED)
+                await first_end(pump(reader, other), pump(back, writer))
+            except IncusError as err:
+                writer.write(refusal(err.status, str(err)))
+            except TimeoutError:
+                writer.write(refusal(500, "the container did not answer in time"))
+            except (EOFError, OSError, asyncio.LimitOverrunError) as err:
+                LOG.debug("a connection of the app ended: %s", err)
+            finally:
+                writer.close()
+                if other is not None:
+                    other.close()
+
+        return await asyncio.start_unix_server(connected, path)
 
     # ------------------------------------------------------------ commands
 
@@ -818,7 +978,6 @@ class Server:
         add("GET", f"{one}/snapshots", self.list_snapshots)
         add("POST", f"{one}/snapshots", self.take_snapshot)
         add("DELETE", f"{one}/snapshots/{{snapshot}}", self.no_version)
-        add("GET", f"{one}/sftp", self.no_files)
         add("POST", f"{one}/exec", self.start_exec)
         add("GET", "/1.0/operations/{id}/websocket", self.exec_socket)
         add("GET", "/1.0/operations/{id}/wait", self.wait_operation)
@@ -890,6 +1049,19 @@ def failed(status: int, message: str) -> web.Response:
     )
 
 
+SWITCHED = (
+    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: sftp\r\nConnection: Upgrade\r\n\r\n"
+)
+
+
+def refusal(status: int, message: str) -> bytes:
+    """``failed`` for a connection with no aiohttp."""
+    body = failed(status, message).body
+    assert isinstance(body, bytes)  # noqa: S101 - a JSON text
+    head = f"HTTP/1.1 {status} Refused\r\nContent-Length: {len(body)}\r\n"
+    return f"{head}Content-Type: application/json\r\n\r\n".encode() + body
+
+
 def etag(instance: Json) -> str:
     kept = {k: instance[k] for k in ("config", "devices")}
     return hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
@@ -916,6 +1088,17 @@ async def pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> No
             await writer.drain()
         if writer.can_write_eof():
             writer.write_eof()
+
+
+async def first_end(*ways: Coroutine[Any, Any, None]) -> None:
+    """Run the two directions of a connection until one of them ends."""
+    tasks = [asyncio.create_task(way) for way in ways]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def own_networks() -> list[Json]:
@@ -959,7 +1142,8 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
     root = Path(os.environ["PLAYGROUND_ROOT"])
     api = Path(os.environ["PLAYGROUND_INCUS_SOCKET"])
-    server = Server(root, Path(os.environ["PLAYGROUND_STATE"]))
+    state = Path(os.environ["PLAYGROUND_STATE"])
+    server = Server(root, state)
     mirror = Mirror(
         Path(os.environ["PLAYGROUND_SOURCE"]), Path(os.environ["PLAYGROUND_MIRROR"])
     )
@@ -971,8 +1155,12 @@ async def main() -> None:
     ]
     for runner in runners:
         await runner.setup()
+    behind = state / "api.sock"
+    behind.unlink(missing_ok=True)
+    await web.UnixSite(runners[0], str(behind)).start()
     api.unlink(missing_ok=True)
-    await web.UnixSite(runners[0], str(api)).start()
+    front = await server.front(str(api), str(behind))
+    telling = asyncio.create_task(server.keep_telling())
     # Only the network of the playground reaches this port.
     await web.TCPSite(runners[1], "0.0.0.0", 8080).start()  # noqa: S104
     LOG.info("%d machines, %d with an agent", len(listeners), len(server.instances))
@@ -980,6 +1168,8 @@ async def main() -> None:
         await asyncio.Event().wait()
     finally:
         copying.cancel()
+        telling.cancel()
+        front.close()
         for runner in runners:
             await runner.cleanup()
 
