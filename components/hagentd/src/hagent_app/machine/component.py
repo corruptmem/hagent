@@ -80,6 +80,7 @@ from hagent_app.machine.images import WORK_DIR, Images
 from hagent_app.machine.inbox import (
     Inbox,
     InboxError,
+    Item,
     Load,
     insert_item,
     leased,
@@ -959,6 +960,16 @@ class MachineComponent:
             return await running_machines(client, config)
         finally:
             await client.close()
+
+    async def resend(self, agent_id: str, item_id: str) -> Item:
+        """Send a failed inbox item again, and start the machine for it: the new
+        item has no invocation that does it (TASK-293.7)."""
+        if self.inbox is None or self._harness is None:
+            msg = "the machine harness does not run"
+            raise MachineError(msg)
+        item = await self.inbox.resend(agent_id, item_id)
+        self._harness.wake(agent_id)
+        return item
 
     def item_added(self, agent_id: str) -> None:
         """An item went into the inbox in the transaction of another area."""

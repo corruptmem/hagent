@@ -136,6 +136,12 @@ DROPPABLE = frozenset({"trigger", "peer", ROOM})
 REMOVABLE = frozenset(
     {"message", "trigger", "peer", ROOM, ROOM_NEWS, "invocation", EVENT}
 )
+# The kinds that the operator cannot send again (TASK-293.7). The caller of an
+# invocation has its fallback result, and the times of a planned stop are over.
+NOT_RESENDABLE = {
+    "invocation": "the caller has its fallback result already",
+    SHUTDOWN: "the plan of the stop is old",
+}
 # The value of ``data.ended_by`` of a removed item.
 REMOVED = "operator"
 # The SQL test of ``Item.seen`` for a row of ``machine_inbox``.
@@ -208,6 +214,10 @@ class Item:
     updated_at: str
     ended_at: str | None
     inbox: str = DEFAULT_INBOX
+    # The row IDs of the failed item that this one repeats, and of the item that
+    # repeats this one.
+    resent_from: int | None = None
+    resent_as: int | None = None
 
     @property
     def id(self) -> str:
@@ -248,6 +258,19 @@ class Item:
         """True when the operator can remove the item now."""
         return self.keep_reason is None
 
+    @property
+    def no_resend(self) -> tuple[str, str] | None:
+        """Why the operator cannot send the item again: an error code and a
+        text, or ``None``."""
+        why = NOT_RESENDABLE.get(self.kind)
+        if why is not None:
+            return "not_resendable", why
+        if self.state != "failed":
+            return "conflict", f"the item is {self.state}, not failed"
+        if self.resent_as is not None:
+            return "conflict", f"{item_id(self.resent_as)} repeats this item already"
+        return None
+
     def to_json(self) -> dict[str, Any]:
         """The item object of section 5.7.6."""
         return {
@@ -273,6 +296,9 @@ class Item:
             "ended_at": self.ended_at,
             "removable": self.removable,
             "removed": self.removed,
+            "resendable": self.no_resend is None,
+            "resent_from": self.resent_from and item_id(self.resent_from),
+            "resent_as": self.resent_as and item_id(self.resent_as),
         }
 
     @classmethod
@@ -298,6 +324,8 @@ class Item:
             updated_at=row["updated_at"],
             ended_at=row["ended_at"],
             inbox=row["inbox"],
+            resent_from=row["resent_from"],
+            resent_as=row["resent_as"],
         )
 
 
@@ -1652,6 +1680,62 @@ class Inbox:
         _LOG.info("the operator removed inbox item %s of agent %s", item.id, agent_id)
         self._ended([item])
         self._changed(agent_id, "removed", (item.inbox,))
+        return item
+
+    async def resend(self, agent_id: str, ident: str) -> Item:
+        """Send a failed item again (TASK-293.7): add a copy with the same data to
+        the same inbox. The failed item stays as the record, and each of the two
+        names the other. The files of a message go with the copy.
+
+        The copy has no invocation, because the one of the failed item ended. It
+        has no merge key, so its data stays the same. Raise ``InboxError``:
+        ``not_found``, ``not_resendable`` for a kind that cannot go again,
+        ``conflict`` for an item that did not fail or that went again already,
+        ``inbox_full``, or the refusal of a room."""
+        now = self.now()
+
+        def run(conn: sqlite3.Connection) -> Item:
+            with transaction(conn):
+                old = get_item(conn, agent_id, ident)
+                if old is None:
+                    raise InboxError("not_found", f"no inbox item {ident!r}")
+                if old.no_resend is not None:
+                    raise InboxError(*old.no_resend)
+                if old.kind == EVENT and waiting_events(conn, agent_id) >= (
+                    MAX_WAITING_EVENTS
+                ):
+                    raise InboxError("inbox_full", "too many events wait")
+                new = insert_item(
+                    conn,
+                    agent_id,
+                    old.kind,
+                    old.cause,
+                    old.cause_text,
+                    old.data,
+                    now=now,
+                    inbox=old.inbox,
+                ).item
+                if new is None:
+                    # The error also undoes the count of the dropped item.
+                    raise InboxError("inbox_full", "too many items wait")
+                conn.executemany(
+                    "UPDATE machine_inbox SET resent_from = COALESCE(?, resent_from),"
+                    " resent_as = COALESCE(?, resent_as) WHERE id = ?",
+                    [(old.row_id, None, new.row_id), (None, new.row_id, old.row_id)],
+                )
+                conn.execute(
+                    "UPDATE machine_files SET message_id = ? WHERE agent_id = ?"
+                    " AND message_id = ?",
+                    (new.id, agent_id, old.id),
+                )
+                after = _get(conn, agent_id, new.row_id)
+                assert after is not None  # noqa: S101 - written above
+                return after
+
+        item = await self._db.run(run)
+        _LOG.info("the operator sent item %s of agent %s again", ident, agent_id)
+        self._room_item(item)
+        self._changed(agent_id, "added", (item.inbox,))
         return item
 
     async def get(self, agent_id: str, ident: str) -> Item | None:

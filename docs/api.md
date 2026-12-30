@@ -1539,7 +1539,8 @@ page before. An operator cancel of an invocation ends its queued item as
  "data": {"text": "Check the hall.", "options": {}, "options_version": 0,
           "attachments": [], "in_reply_to": null,
           "user_id": null, "user_name": null},
- "ended_at": null, "removable": false, "removed": false}
+ "ended_at": null, "removable": false, "removed": false,
+ "resendable": false, "resent_from": null, "resent_as": null}
 ```
 
 - The list has the items of all inboxes. `inbox` is the name of the inbox of
@@ -1550,8 +1551,11 @@ page before. An operator cancel of an invocation ends its queued item as
 - `ended_at` is the time of the end, else null.
 - `removable` is true when the operator can remove the item now.
 - `removed` is true when the operator removed the item.
+- `resendable` is true when the operator can send the failed item again now.
+  `resent_from` is the ID of the failed item that this item repeats, and `resent_as`
+  is the ID of the item that repeats this one. Else they are null (TASK-293.7).
 
-The channel of the agent does not send these three fields.
+The channel of the agent does not send these six fields.
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `room`, `room_news`, `invocation`,
 `question_expired`, `request_decision`, `wake`, `shutdown` or `event`. An `event` has the
@@ -1583,6 +1587,20 @@ Only the management API has this route. The channel of the agent has none.
 
 Errors: 404 `not_found`; 409 `not_removable` (the agent needs this item); 409
 `conflict` (the agent has the item already, or the item ended).
+
+`POST api/agents/{id}/machine/inbox/{item_id}/resend`
+
+The operator sends a `failed` item again (TASK-293.7). The request has no body. The
+app adds a new `queued` item with the same kind, cause and data to the same inbox and
+starts the machine. The answer is the new item, with `resent_from`. The old item stays
+`failed`, and gets `resent_as`. `design-machine.md` section 18.9 gives the rules.
+
+Errors: 404 `not_found`; 409 `not_resendable` (an `invocation` or a `shutdown` item);
+409 `conflict` (the item did not fail, or it went again already); 409 `agent_off`;
+409 `inbox_full`; 409 with the code of the room for a `room` item that the room does
+not permit now, for example `room_paused`.
+
+In the chat, an operator message has `resendable` too.
 
 ##### Problems of a machine agent
 
