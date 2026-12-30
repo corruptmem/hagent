@@ -963,8 +963,9 @@ async def test_the_maintenance_mode_stops_the_agents_and_not_the_person(
     home.h.ha.config_calls.clear()
     checks = len(home.h.ha.commands_of("validate_config"))
     async with automations.writer.lock:
-        # The direct change waits for its turn when the mode begins.
-        waiting = asyncio.create_task(_edit(home, agent))
+        # A new automation waits for its turn when the mode begins. The client of
+        # the test does not send a POST again after the cancel.
+        waiting = asyncio.create_task(_add(home, agent))
         await wait_until(lambda: len(home.h.ha.commands_of("validate_config")) > checks)
         await asyncio.sleep(0.05)
         assert gate.inside("channel") == 1
