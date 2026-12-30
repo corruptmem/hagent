@@ -620,6 +620,7 @@ class Messages:
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
         # The last change event of each draft: at most one each second.
         self._draft_events: dict[str, float] = {}
+        self._draft_timers: dict[str, asyncio.TimerHandle] = {}
 
     def _changed(self, agent_id: str, action: str) -> None:
         if self._publish is not None:
@@ -902,13 +903,27 @@ class Messages:
         5.7.2). The final change always goes out."""
         moment = self.now().timestamp()
         last = self._draft_events.get(ident)
-        if final:
-            self._draft_events.pop(ident, None)
-        elif last is not None and moment - last < 1.0:
+        if not final and last is not None and moment - last < 1.0:
+            if ident not in self._draft_timers:
+                delay = min(1.0, 1.0 - (moment - last))
+                self._draft_timers[ident] = asyncio.get_running_loop().call_later(
+                    delay, self._flush_draft, agent_id, ident
+                )
             return
-        else:
+        self._forget_draft(ident)
+        if not final:
             self._draft_events[ident] = moment
         self._changed(agent_id, "draft")
+
+    def _flush_draft(self, agent_id: str, ident: str) -> None:
+        self._draft_timers.pop(ident, None)
+        self._draft_events[ident] = self.now().timestamp()
+        self._changed(agent_id, "draft")
+
+    def _forget_draft(self, ident: str) -> None:
+        self._draft_events.pop(ident, None)
+        if timer := self._draft_timers.pop(ident, None):
+            timer.cancel()
 
     # ------------------------------------------------------------ reads
 
@@ -1314,7 +1329,7 @@ class Messages:
         rows = await self._db.run(run)
         for row in rows:
             # A cut draft takes no more PATCH: its rate entry goes.
-            self._draft_events.pop(post_id(row["id"]), None)
+            self._forget_draft(post_id(row["id"]))
         for found in {r["agent_id"] for r in rows}:
             self._changed(found, "cut")
         return len(rows)

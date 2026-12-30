@@ -595,7 +595,9 @@ class MachineChatApi:
         inbox = self._parts().inbox
         assert inbox is not None  # noqa: S101 - _parts checks it
         try:
-            item = await inbox.remove(agent_id, request.match_info["item_id"])
+            item = await inbox.remove(
+                agent_id, request.match_info["item_id"], person=person_of(request)
+            )
         except InboxError as err:
             raise _error(err) from None
         return self._json(item.for_operator())

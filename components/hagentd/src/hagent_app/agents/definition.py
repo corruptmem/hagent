@@ -630,7 +630,7 @@ class SkillRef(_Model):
     """
 
     name: SkillName
-    version: int | None = Field(default=None, ge=1)
+    version: int | None = Field(default=None, ge=1, le=1_000_000)
     enabled: bool = True
 
     @model_serializer(mode="wrap")

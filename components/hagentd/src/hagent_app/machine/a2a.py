@@ -343,18 +343,22 @@ def _task_of(data: bytes) -> dict[str, str] | None:
     ``None``. The machine is not trusted: only two short strings stay."""
     try:
         found = json.loads(data)
-    except ValueError:
+    except ValueError, RecursionError:
         return None
     task = found.get("task") if isinstance(found, dict) else None
     if not isinstance(task, dict):
         return None
     out: dict[str, str] = {}
-    if isinstance(task.get("id"), str):
-        out["id"] = task["id"][:200]
     status = task.get("status")
     state = status.get("state") if isinstance(status, dict) else None
-    if isinstance(state, str):
-        out["state"] = state[:64]
+    for key, value, limit in (("id", task.get("id"), 200), ("state", state, 64)):
+        if isinstance(value, str):
+            short = value[:limit]
+            try:
+                short.encode()
+            except UnicodeEncodeError:
+                continue
+            out[key] = short
     return out or None
 
 
@@ -780,7 +784,7 @@ class A2a:
             sender, _ = await self.link(peer.sender_id, receiver.id)
             status, data = await self._post_send(socket, port.port, sender, body, tap)
             _check_status(status)
-            return Delivered(status, _task_of(data))
+            return Delivered(status, await asyncio.to_thread(_task_of, data))
         except A2aError as err:
             code = err.code
             raise

@@ -483,7 +483,7 @@ every default value.
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
-| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 50. |
+| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 500. |
 | `tools.ha.admin` | true or false | `false` | TASK-248. Each entity and service, and the admin tools. Then `read`, `control` and `services` must be empty. |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
@@ -1509,8 +1509,8 @@ machine agent (`GET api/inspect/invocations/{id}`) has the field
 
 The operator removes an item that waits (TASK-210.26). The request has no
 body. The agent never gets the item. The answer is the item, with the state
-`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
-user, or null). The row stays as the record.
+`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user`. This object
+holds `user_id` and `user_name` of the HA user. With the login off, it is null. The row stays as the record.
 
 - Only a `queued` item of the kind `message`, `trigger`, `peer`, `room`, `room_news`, `event` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.

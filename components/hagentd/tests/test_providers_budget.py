@@ -988,3 +988,33 @@ async def test_a_refusal_says_if_open_reservations_cause_it(
     with pytest.raises(BudgetExceededError) as info:
         await meter.reserve(_spec("a1"), 150_000_000_000, priced=True)
     assert not info.value.reserved
+
+
+async def test_cancel_during_cost_commit(
+    providers_env: StartEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = await providers_env()
+    meter = env.component.meter
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    original = env.db.run
+
+    async def pause(fn: Any) -> Any:
+        started.set()
+        await resume.wait()
+        return await original(fn)
+
+    async def success() -> None:
+        async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+            call.complete(MILLION_INPUT)
+            monkeypatch.setattr(env.db, "run", pause)
+
+    task = asyncio.create_task(success())
+    await started.wait()
+    task.cancel()
+    resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await env.reservations() == 0
+    (row,) = await env.calls()
+    assert row["status"] == "ok" and row["cost_pusd"] > 0

@@ -335,7 +335,7 @@ def answer(raw: memoryview) -> tuple[Any, ...]:
     """Extract only the fields of a non-streaming answer that the meter reads."""
     try:
         value, _count = json_text.loads_counted(raw)
-        fields = {}
+        fields: dict[str, Any] = {}
         if isinstance(value, dict):
             usage = value.get("usage")
             if isinstance(usage, dict):

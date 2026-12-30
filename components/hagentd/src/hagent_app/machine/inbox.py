@@ -54,6 +54,7 @@ from typing import Any
 
 from hagent_app import json_text
 from hagent_app.common.inboxes import ANSWERS, DEFAULT_INBOX, checked_inbox
+from hagent_app.common.people import Person, person_fields
 from hagent_app.common.traces import touch
 from hagent_app.rooms.hearing import news_refusal
 from hagent_app.rooms.store import wake_refusal
@@ -1577,11 +1578,14 @@ class Inbox:
             self._changed(agent_id, "ended", (item.inbox,))
         return item
 
-    async def remove(self, agent_id: str, ident: str) -> Item:
+    async def remove(
+        self, agent_id: str, ident: str, *, person: Person | None = None
+    ) -> Item:
         """Remove an item that waits for the agent (TASK-210.26): end it as
         ``expired`` with ``data.ended_by`` ``operator``. The row stays as the
         record: ``ended_at`` holds the time, and ``data.ended_by_user`` is
-        null (the UI has no login). Raise ``InboxError``: ``not_found``,
+        the person of the session or null when the login is off.
+        Raise ``InboxError``: ``not_found``,
         ``not_removable`` for an item that the agent needs, or ``conflict``
         for an item that the agent has already or that ended.
 
@@ -1600,8 +1604,14 @@ class Inbox:
                 conn.execute(
                     "UPDATE machine_inbox SET state = 'expired', updated_at = ?,"
                     " ended_at = ?, data = json_set(data, '$.ended_by', ?,"
-                    " '$.ended_by_user', NULL) WHERE id = ?",
-                    (now, now, REMOVED, item.row_id),
+                    " '$.ended_by_user', json(?)) WHERE id = ?",
+                    (
+                        now,
+                        now,
+                        REMOVED,
+                        None if person is None else json.dumps(person_fields(person)),
+                        item.row_id,
+                    ),
                 )
                 after = _get(conn, agent_id, item.row_id)
                 assert after is not None  # noqa: S101 - updated above

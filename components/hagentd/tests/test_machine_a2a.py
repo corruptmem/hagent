@@ -21,7 +21,8 @@ import pytest
 from aiohttp import web
 from hagent_app import json_text
 from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.machine import a2a, bodies
+from hagent_app.machine import a2a, bodies, port_proxy
+from hagent_app.machine.traffic import Tap
 from hagent_app.peers.rules import sender_refusal
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -664,10 +665,10 @@ async def test_card_reads_share_the_encoded_bytes(
         calls += 1
         return 200, {}, data
 
-    monkeypatch.setattr(a2a.port_proxy, "fetch", fetch)
+    monkeypatch.setattr(port_proxy, "fetch", fetch)
     start = time.thread_time()
     for _ in range(100):
-        response = await service._card(receiver, "sock", 8000, sender, a2a.Tap())
+        response = await service._card(receiver, "sock", 8000, sender, Tap())
         assert response.status == 200
     assert time.thread_time() - start < 0.050
     assert calls == 1
@@ -681,6 +682,6 @@ async def test_card_parse_error_status(
     async def fetch(*args: Any, **kwargs: Any) -> tuple[int, dict[str, str], bytes]:
         return 200, {}, b"[" * 100000 + b"]" * 100000
 
-    monkeypatch.setattr(a2a.port_proxy, "fetch", fetch)
+    monkeypatch.setattr(port_proxy, "fetch", fetch)
     status, _ = await env.call(sender.id, "GET", f"/a2a/{receiver.id}/{a2a.CARD_PATH}")
     assert status == 502

@@ -687,18 +687,22 @@ def test_the_time_of_a_record_write() -> None:
     assert call.at == written
 
 
+@pytest.mark.parametrize(
+    "at", ["x", "0001-01-01T00:00:00+23:59", "9999-12-31T23:59:59-23:59"]
+)
 async def test_a_record_time_that_is_not_a_time_shows_the_write_time(
-    env: Env, api: TestClient[Any, Any]
+    at: str, env: Env, api: TestClient[Any, Any]
 ) -> None:
     agent = await env.agent()
     await _create_record(env, agent)
     state, attrs = _entry("light", "turn_on", ["light.a"], 1)
-    await _record(env, agent, (state, dict(attrs, at="x")))
+    stamp = datetime.now(UTC)
+    await _record(env, agent, (state, dict(attrs, at=at)), stamp)
     body = await _list(api, agent)
     [item] = body["items"]
-    assert datetime.fromisoformat(item["last_at"])
+    assert datetime.fromisoformat(item["last_at"]) == stamp
     page = await _history(api, agent, "light.a", source="testing")
-    assert datetime.fromisoformat(page["items"][0]["at"])
+    assert datetime.fromisoformat(page["items"][0]["at"]) == stamp
 
 
 def test_the_summary_leaves_out_secrets() -> None:

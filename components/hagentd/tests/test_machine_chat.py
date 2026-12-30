@@ -2016,3 +2016,27 @@ async def test_full_chat_page_time_and_cursor(env: Env) -> None:
         samples.append(cpu.database)
     assert [r["role"] for r in page["entries"]] == ["agent"] * 25 + ["operator"] * 25
     assert min(samples) < 0.010, samples
+
+
+async def test_trailing_draft_event(env: Env) -> None:
+    agent = await env.machine_agent()
+    draft = await env.post(agent.id, {"draft": True, "text": "test"})
+    messages = env.machine.messages
+    assert messages is not None
+    events = asyncio.Event()
+
+    def changed(_agent_id: str, action: str) -> None:
+        if action == "draft":
+            events.set()
+
+    messages._publish = changed
+    for part in ("a", "b"):
+        status, _ = await env.call(
+            agent.id, "PATCH", f"/messages/{draft['id']}", {"append": part}
+        )
+        assert status == 200
+        if part == "a":
+            assert events.is_set()
+            events.clear()
+    assert not events.is_set()
+    await asyncio.wait_for(events.wait(), 2)

@@ -27,6 +27,7 @@ def measure() -> Iterator[Cpu]:
     cpu = Cpu()
     last = time.thread_time()
     original = Database.run
+    timer: asyncio.TimerHandle
 
     async def run[R](db: Database, fn: Callable[[sqlite3.Connection], R]) -> R:
         def timed(conn: sqlite3.Connection) -> R:
