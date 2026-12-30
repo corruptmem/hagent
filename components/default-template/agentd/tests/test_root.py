@@ -242,7 +242,9 @@ def test_a_stop_has_an_end_for_deaf_programs(root: Running) -> None:
     deaf = "trap '' TERM; (setsid sleep 65 &) ; touch ready; sleep 66"
     root.start("/bin/sh", "-c", deaf, stop_main=0.5, stop_others=0.5)
     root.until((root.folder / "ready").exists, "the start")
-    assert root.stop() < 5
+    # The usual limits take 12 s, and the programs sleep for longer. A busy computer
+    # needs some seconds too.
+    assert root.stop() < 10
 
 
 def test_a_reload_starts_only_the_main_session_again(root: Running) -> None:

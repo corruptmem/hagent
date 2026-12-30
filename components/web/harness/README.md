@@ -78,6 +78,9 @@ Add `?fault=automations` for the requests about automations of HA
 Add `?fault=named-inboxes` for an agent with more than one inbox
 (TASK-266.3): the `/inbox` panel, and the two problems of an inbox.
 
+Add `?fault=start` for an agent that does not start (TASK-293.19): the
+notice in the chat has the last lines of its log.
+
 Add `?fault=unavailable` for an unavailable machine harness (TASK-210.10).
 The Settings pages of machine agents then show the reason and "Check
 again". The check answers `restart_needed`.
