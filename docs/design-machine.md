@@ -7833,6 +7833,11 @@ spend. Each field is a permission, except `name`, `kind`, `instructions`,
 `on_failure` (`components/web/src/history/definitionChanges.ts`). So a new
 field counts as a permission until a person decides that it is none.
 
+A host of `machine.egress` can have an end time (`machine.egress_ends`).
+The comparison judges each host by how long it stays open from now. So a
+restore that keeps a host open for longer, or that opens an ended host
+again, names it under the permissions that come back.
+
 General > History of the settings lists each settings change. "Go back to
 before this change" restores the state before it. That state also takes
 back each later change. API keys never change.

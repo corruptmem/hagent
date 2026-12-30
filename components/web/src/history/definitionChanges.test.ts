@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FieldChange } from "../api/types";
+import { formatDate } from "../components/dateTime";
 import { compareDefinitions } from "./definitionChanges";
 
 const NAMES = {
@@ -155,5 +156,94 @@ describe("the permissions of a change of a definition", () => {
     const found = compare(["machine.egress", [], ["a‮b:443"]]);
 
     expect(found.back).toEqual(["Connect to a⟨U+202E⟩b:443"]);
+  });
+});
+
+// The diff gives the end times as one map when a host holds a dot, and per
+// host when none does.
+describe("the end times of the allowed hosts", () => {
+  const NOW = Date.parse("2026-11-10T00:00:00Z");
+  const PAST = "2026-11-01T00:00:00Z";
+  const SOON = "2026-11-11T00:00:00Z";
+  const LATER = "2026-11-20T00:00:00Z";
+  const at = (...changes: [string, unknown, unknown][]) =>
+    compareDefinitions(
+      changes.map(([path, old, next]): FieldChange => ({
+        path,
+        old,
+        new: next,
+      })),
+      NAMES,
+      NOW,
+    );
+  const ends = (old: unknown, next: unknown) =>
+    at(["machine.egress_ends", old, next]);
+
+  it("names a host that stays open for ever or longer", () => {
+    const found = ends(
+      { "a.example:443": SOON, "b.example:443": PAST, "c.example:443": SOON },
+      { "c.example:443": LATER },
+    );
+
+    expect(found.back).toEqual([
+      "Connect to a.example:443 with no end time",
+      "Connect to b.example:443 with no end time",
+      `Connect to c.example:443 until ${formatDate(LATER)}`,
+    ]);
+    expect(found.gone).toEqual([]);
+    expect(found.fields[0]).toMatchObject({
+      label: "Host end times",
+      permission: true,
+    });
+  });
+
+  it("names an ended host that opens again, and one that closes sooner", () => {
+    const found = ends(
+      { "a.example:443": PAST, "c.example:443": LATER },
+      {
+        "a.example:443": SOON,
+        "b.example:443": SOON,
+        "c.example:443": PAST,
+        "d.example:443": LATER,
+      },
+    );
+
+    expect(found.back).toEqual([
+      `Connect to a.example:443 until ${formatDate(SOON)}`,
+    ]);
+    expect(found.gone).toEqual([
+      `Connect to b.example:443 after ${formatDate(SOON)}`,
+      "Connect to c.example:443",
+      `Connect to d.example:443 after ${formatDate(LATER)}`,
+    ]);
+  });
+
+  it("gives the end of a host that the restore adds to the list", () => {
+    const found = at(
+      [
+        "machine.egress",
+        [],
+        ["a.example:443", "b.example:443", "c.example:443"],
+      ],
+      [
+        "machine.egress_ends",
+        {},
+        { "a.example:443": SOON, "b.example:443": PAST },
+      ],
+    );
+
+    expect(found.back).toEqual([
+      `Connect to a.example:443 until ${formatDate(SOON)}`,
+      "Connect to c.example:443",
+    ]);
+    expect(found.changed).toEqual(["End time of b.example:443"]);
+    expect(found.gone).toEqual([]);
+  });
+
+  it("reads a host with no dot, which has its own path", () => {
+    const found = at(["machine.egress_ends.nas:443", SOON, null]);
+
+    expect(found.back).toEqual(["Connect to nas:443 with no end time"]);
+    expect(found.fields).toHaveLength(1);
   });
 });

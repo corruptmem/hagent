@@ -1488,6 +1488,7 @@ export const HISTORY_TEXT = {
 /** The labels of the definition fields that the definition view does not
  * show (TASK-293.6). */
 export const HISTORY_LABELS: Record<string, string> = {
+  "machine.egress_ends": "Host end times",
   "tools.ha.read.except.entities": "Read exceptions: entities",
   "tools.ha.read.except.devices": "Read exceptions: devices",
   "tools.ha.read.except.labels": "Read exceptions: labels",
@@ -1536,6 +1537,12 @@ export const PERMISSION_TEXT = {
   sendTo: (name: string) => `Send messages to ${name}`,
   acceptFrom: (name: string) => `Accept messages from ${name}`,
   host: (name: string) => `Connect to ${name}`,
+  hostUntil: (name: string, time: string) => `Connect to ${name} until ${time}`,
+  hostNoEnd: (name: string) => `Connect to ${name} with no end time`,
+  hostAfter: (name: string, time: string) => `Connect to ${name} after ${time}`,
+  hostEnd: (name: string) => `End time of ${name}`,
+  ends: (name: string, time: string) => `${name} until ${time}`,
+  noEnd: (name: string) => `${name} with no end time`,
   critical: "Send critical notices",
   providerTool: (name: string) => `Use the provider tool ${name}`,
   anyOutputKey: "Each output key",

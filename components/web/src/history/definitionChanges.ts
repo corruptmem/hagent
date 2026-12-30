@@ -6,6 +6,7 @@
  * counts as a permission until a person decides that it is none.
  */
 import type { FieldChange } from "../api/types";
+import { formatDate } from "../components/dateTime";
 import { nameText } from "../components/plainText";
 import {
   DEFINITION_FIELDS,
@@ -186,9 +187,6 @@ function effect(
     case "tools.ha.automations.run.entities":
       grants(out, old, next, P.run);
       return true;
-    case "machine.egress":
-      grants(out, old, next, P.host);
-      return true;
     case "machine.provider_tools":
       grants(out, old, next, P.providerTool);
       return true;
@@ -306,13 +304,107 @@ function view(change: FieldChange, names: Names): FieldView {
   return { ...base, added: added.map(text), removed: removed.map(text) };
 }
 
+// The hosts of the allowlist and their end times (TASK-293.16) give one right
+// together: a host stays open until its end, or for ever without one.
+const HOSTS = "machine.egress";
+const ENDS = "machine.egress_ends";
+
+const ofHosts = (path: string) =>
+  path === HOSTS || path === ENDS || path.startsWith(`${ENDS}.`);
+
+/** The end of each host on one side. The app gives the map as one value, or one
+ * path for each host. */
+function endMap(
+  changes: readonly FieldChange[],
+  side: "old" | "new",
+): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const change of changes) {
+    if (change.path === HOSTS) continue;
+    const value = change[side];
+    const entries: [string, unknown][] =
+      change.path === ENDS
+        ? Object.entries(isRecord(value) ? value : {})
+        : [[change.path.slice(ENDS.length + 1), value]];
+    for (const [host, end] of entries)
+      if (typeof end === "string") found.set(host, end);
+  }
+  return found;
+}
+
+const when = (time: string) =>
+  Number.isNaN(Date.parse(time)) ? nameText(time) : formatDate(time);
+
+function hostChanges(
+  out: Comparison,
+  changes: readonly FieldChange[],
+  names: Names,
+  now: number,
+): void {
+  const list = changes.find((c) => c.path === HOSTS);
+  const { added, removed } = listChange(list?.old, list?.new);
+  const came = new Set(added.map(String));
+  const went = new Set(removed.map(String));
+  const from = endMap(changes, "old");
+  const to = endMap(changes, "new");
+  // Until when a host is open, from now on.
+  const until = (on: boolean, end: string | undefined) => {
+    if (!on) return now;
+    return end === undefined ? Infinity : Math.max(Date.parse(end), now);
+  };
+
+  if (list && !same(list.old, list.new)) out.fields.push(view(list, names));
+  const lines = { added: [] as string[], removed: [] as string[] };
+  const count = () => out.back.length + out.gone.length + out.changed.length;
+  const start = count();
+  const ended = [...from.keys(), ...to.keys()].sort();
+  for (const host of new Set([...came, ...went, ...ended])) {
+    const wasOn = !came.has(host);
+    const isOn = !went.has(host);
+    const a = from.get(host);
+    const b = to.get(host);
+    if (wasOn && isOn && a === b) continue;
+    const name = nameText(host);
+    const line = (end: string | undefined) =>
+      end === undefined ? P.noEnd(name) : P.ends(name, when(end));
+    if (a !== b) {
+      if (wasOn) lines.removed.push(line(a));
+      if (isOn) lines.added.push(line(b));
+    }
+    const before = until(wasOn, a);
+    const after = until(isOn, b);
+    if (after > before) {
+      if (after !== Infinity) out.back.push(P.hostUntil(name, when(b ?? "")));
+      else out.back.push(wasOn ? P.hostNoEnd(name) : P.host(name));
+    } else if (after < before) {
+      out.gone.push(
+        after === now ? P.host(name) : P.hostAfter(name, when(b ?? "")),
+      );
+    } else out.changed.push(P.hostEnd(name));
+  }
+  if (lines.added.length || lines.removed.length)
+    out.fields.push({
+      path: ENDS,
+      label: fieldLabel(ENDS),
+      permission: true,
+      ...lines,
+    });
+  // A change of the order only still shows.
+  if (count() === start && list && !same(list.old, list.new))
+    out.changed.push(fieldLabel(HOSTS));
+}
+
 export function compareDefinitions(
   changes: readonly FieldChange[],
   names: Names,
+  now = Date.now(),
 ): Comparison {
   const out = emptyComparison();
+  const hosts = changes.filter((c) => ofHosts(c.path));
   for (const change of changes) {
-    if (same(change.old, change.new)) continue;
+    // All host changes count together, at the place of the first one.
+    if (change === hosts[0]) hostChanges(out, hosts, names, now);
+    if (ofHosts(change.path) || same(change.old, change.new)) continue;
     const field = view(change, names);
     out.fields.push(field);
     if (!field.permission) {
