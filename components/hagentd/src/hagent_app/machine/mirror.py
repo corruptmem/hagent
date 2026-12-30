@@ -31,7 +31,8 @@ Rules:
   quarantine does not hold. It writes each file under a temporary name and
   renames it when it is complete. It removes the files that the machine no
   longer holds. It copies only packs (``pack-<hex>.pack``): ``git
-  index-pack --strict`` makes each index again and checks each object.
+  index-pack --fsck-objects`` makes each index again and checks each
+  object. The fetch checks that no object of ``main`` is missing.
 - Each git step on hostile data runs with an address-space limit
   (``skills.fetch.limited``), small pack windows, a time limit, a byte limit
   of its output and a kill of its process group.
@@ -834,8 +835,11 @@ class Mirror:
     async def _index_packs(
         self, paths: MirrorPaths, listed: dict[str, tuple[bytes, int]]
     ) -> None:
-        """Make the index of each pack: ``index-pack --strict`` checks each
-        object of it."""
+        """Make the index of each pack. ``--fsck-objects`` checks each object
+        of the pack. It does not check the links between objects, as
+        ``--strict`` does: a pack can name an object of a later pack, and a
+        cruft pack can name an object that git removed. The fetch into the
+        mirror checks the links of each object of ``main``."""
         for name in sorted(listed):
             if not name.startswith("pack/"):
                 continue
@@ -846,7 +850,7 @@ class Mirror:
                 paths.home,
                 paths.quarantine,
                 "index-pack",
-                "--strict",
+                "--fsck-objects",
                 "--threads=1",
                 str(pack),
                 watch=True,

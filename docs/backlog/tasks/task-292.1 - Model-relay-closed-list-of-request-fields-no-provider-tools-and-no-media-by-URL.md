@@ -3,9 +3,11 @@ id: TASK-292.1
 title: >-
   Model relay: closed list of request fields, no provider tools and no media by
   URL
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:45'
+updated_date: '2026-12-30 16:19'
 labels:
   - review
   - security
@@ -33,3 +35,9 @@ Source: code review of 2026-12-30, findings F1, F3, D1. The private review repor
 - [ ] #5 The relay passes only the beta headers of a fixed list.
 - [ ] #6 `docs/design.md` section 19 and `docs/design-machine.md` section 5.1 state the rule.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "relay"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

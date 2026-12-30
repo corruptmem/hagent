@@ -1,0 +1,1 @@
+- The app checks the members that Home Assistant integrations list in `group_entities` as well as `entity_id`.

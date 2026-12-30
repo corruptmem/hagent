@@ -1134,6 +1134,10 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   seconds".
 - A read of one entity in doubt returns 503 `ha_unavailable` with "try again
   in a few seconds", not `not_found`. A list leaves the entity out.
+- The app shares one HA subscription for each event type. Each channel
+  connection has its own event queue and access checks. Each subscription
+  ID must be free on that connection. The channel returns `invalid_format`
+  if the ID is in use.
 - A machine whose reader is too slow loses its subscriptions when more
   than 2000 events wait on one connection. The channel ends each
   subscription of the connection with a result message with `success:
@@ -2404,7 +2408,10 @@ Rules:
   rule. If it still does not fit, the save fails with `too_large`.
 - At most 60 agent saves in one day (runaway limit, `rate_limited`).
 - `exclude` holds at most 100 absolute glob patterns in the machine.
-  The exclusions apply to the export only, not to versions.
+  The exclusions apply to the export only, not to versions. `*`, `?` and a
+  character class such as `[!0]` match within one path segment. `**` matches
+  any number of segments. A pattern with exactly two slashes at its start
+  matches no path.
 
 ### 5.9 The definition fields that the machine path reads (TASK-210.13)
 
@@ -2765,10 +2772,10 @@ The chat and the decision:
     breaks it, the app keeps these services and says why. When the result
     still breaks the rule, or the undo would take nothing back, the undo
     fails with `conflict` and the reason.
-  - When the last target of the read and the control scope goes, the
-    inputs become the read scope. With no input either, the agent has no
-    HA access and no services. This is the rule of /permissions (section
-    18.14).
+  - When the undo removes the last read or control target, the input
+    entities and devices become the read scope. With no input either,
+    the agent has no HA access and no services. If HA access was already
+    off, the inputs stay inputs and give no HA read access.
   - The version has a note and no `request_id`. So the agent sees the
     change as each other definition change: `/hagent/permissions.json`
     and a `definition_changed` wake. A call outside the new scope never
@@ -3919,6 +3926,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Processes | 2000 | `limits.processes` | A fork fails. |
 | Root disk | 10 GiB | root disk size | A write fails with "no space". |
 | Version disk | 10 GiB of exclusive snapshot data | outer shell | Retention removes old versions. |
+| Open channel connections | 300 per agent. An idle connection closes after 60 s, also before the first request. | channel server | The server closes additional connections at once. |
 | Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
 | Answer to one decision call | 16 MiB | channel server | `too_large`. The call has a cost. |
@@ -3927,10 +3935,11 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Held bodies of one agent (section 18.6) | Half of the limit for all agents, for all its requests and WebSockets together. Also half for the model calls, and a quarter for all other requests. With 512 MiB: 256, 256 and 128 MiB. One request alone always fits. | channel server, MCP client of the app | `rate_limited` |
 | Held bodies of all agents together (section 18.6) | 128 to 512 MiB, from the memory of the host (`machine.held_mib` sets another value). A request that holds at most 64 KiB always fits, and so does one that is alone in the app. | channel server, MCP client of the app | `rate_limited`; `agent_error` for an `mcp` answer; a trace request is dropped with a `200` |
 | One command to HA | less than 4 MiB of UTF-8 JSON, for each harness | HA client of the app | `too_large` |
+| Data and target of one HA service call | 262,144 text characters, 32,768 text parts and 6,144 JSON values. Each string counts as one part plus one per comma. The app counts keys as strings and containers as values. | tool executor | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
 | HA WebSocket connections | 16 | channel server | `rate_limited` |
-| HA WebSocket subscriptions | 200 for each connection | channel server | `rate_limited` |
+| HA WebSocket subscriptions | 200 for all connections of one agent together | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
 | Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |
@@ -4662,7 +4671,11 @@ The operator sees the records in the /report panel (`GET
   in it depend on decision D1.
 - **Export.** The app builds the export of a machine from a snapshot
   path, without the paths in `/backup`. `incus export` has no exclusions,
-  so the app does not use it.
+  so the app does not use it. The machine controls the files and the
+  patterns. So the export runs in a process of its own, with a memory
+  limit, a byte limit (256 GiB, a sparse file counts in full) and a time
+  limit (4 hours). The process ends when the browser goes away. It matches a
+  pattern one path segment at a time, so the time of a match has a bound.
 - **Delete.** Only the operator deletes a version.
 
 ### 11.1 As built in TASK-210.7
@@ -7487,14 +7500,19 @@ and no git process of the app reads a file of the machine.
    does not have yet. It writes each file to a temporary name and renames
    it at the end. A short read gives `changed`.
 4. **Index.** For each new pack, the app runs
-   `git index-pack --strict --threads=1`. The app writes the `.idx` itself:
-   it never takes the `.idx` of the machine.
+   `git index-pack --fsck-objects --threads=1`. The app writes the `.idx`
+   itself: it never takes the `.idx` of the machine. This step checks each
+   object of the pack, but not the links between objects. A repository can
+   have more than one pack, and an object of one pack can name an object of
+   another pack. A cruft pack (a pack of unreachable objects, from `git gc`)
+   can name an object that no longer exists.
 5. **Ref.** The app writes `refs/heads/main` and `HEAD` of the quarantine
    itself.
 6. **Fetch.** `git fetch` copies `main` of the quarantine into the
    staging ref `refs/hagent/incoming` of the mirror, with
-   `transfer.fsckObjects`. A corrupt object stops the fetch
-   (`git_failed`).
+   `transfer.fsckObjects`. A corrupt object, or an object of `main` that is
+   missing, stops the fetch (`git_failed`). Unreachable objects do not go
+   into the mirror.
 7. **Fast-forward only.** When `main` of the mirror is an ancestor of the
    new commit, `git update-ref` moves `main` with a compare-and-swap. Else
    the app sets `diverged` and keeps `main`. It never forces. The state
@@ -7600,8 +7618,8 @@ machine").
   fetches from its own quarantine. So no file of the machine reaches the
   config of a git process.
 - **The app writes the `.idx`.** An index of the machine could point at
-  other data. `index-pack --strict` builds it from the pack and checks
-  each object.
+  other data. `index-pack --fsck-objects` builds it from the pack and
+  checks each object.
 - **Refs in Python.** HEAD and the refs are short text. Python reads them
   with a size limit, so the app runs no git command on them.
 - **Staging ref and compare-and-swap.** The fetch never moves `main`. Only

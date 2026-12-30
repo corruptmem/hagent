@@ -3,9 +3,11 @@ id: TASK-292.41
 title: >-
   Web UI: small faults in the chat, the money views, the dialogs and the event
   reload
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:49'
+updated_date: '2026-12-30 16:21'
 labels:
   - review
   - ui
@@ -41,3 +43,9 @@ Source: code review of 2026-12-30, findings F76, F77, F78, F79, F80, F81, F82, F
 - [ ] #13 A test fails for a topic that calls `invalidateQueries` directly.
 - [ ] #14 A change that the app makes after the first read and before `ready` shows with no other event.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "webui"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->
