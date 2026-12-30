@@ -320,9 +320,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         ).routes()
     )
 
-    async def agent_cost(agent_id: str) -> tuple[Decimal, Decimal]:
+    async def agent_cost(agent_id: str) -> tuple[Decimal, Decimal, datetime]:
         state = await providers.meter.budget_state(agent_id)
-        return state.spent_usd, state.remaining_usd
+        # The start of the day of this spend, also at midnight.
+        start = providers.meter.day_start(state.day)
+        return state.spent_usd, state.remaining_usd, start
 
     async def spent_budgets(agent_id: str) -> list[dict[str, Any]]:
         return [b.to_data() for b in await providers.meter.spent_budgets(agent_id)]
