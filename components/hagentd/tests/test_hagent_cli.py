@@ -914,6 +914,17 @@ async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:
             await server.close_all()
 
 
+class SeenStreams(RadioStreams):
+    """The real streams. They tell when the program has the start of its answer."""
+
+    has_answer = False
+
+    async def _serve(self, *args: Any) -> str | None:
+        # The headers of the answer went out before this call.
+        self.has_answer = True
+        return await super()._serve(*args)
+
+
 @dataclass
 class RadioLine:
     """The channel of one agent. A test cuts it and opens it again."""
@@ -925,21 +936,19 @@ class RadioLine:
 
     @asynccontextmanager
     async def open(self, limits: StreamLimits | None = None) -> AsyncIterator[None]:
-        """Give control back when the stream of the program is open."""
+        """Give control back when the program has the start of its answer."""
 
         async def facts(_agent_id: str) -> dict[str, Any] | None:
             return {}
 
         audit = AuditLog(self.env.db)
-        streams = RadioStreams(
+        streams = SeenStreams(
             lambda: self.feed, self.env.agents.reader, lambda: audit, limits
         )
         server = ChannelServer(facts, ChannelServices(radio_streams=streams))
         await server.open(self.agent_id, self.sock, None)
         try:
-            await wait_until(lambda: streams.open_count(self.agent_id) > 0)
-            # The program also needs the first bytes of the answer.
-            await asyncio.sleep(0.3)
+            await wait_until(lambda: streams.has_answer)
             yield
         finally:
             await streams.stop()

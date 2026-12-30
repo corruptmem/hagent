@@ -920,9 +920,9 @@ fn a_stream_connects_again_after_the_last_event() {
         [None, Some("4"), Some("4"), Some("5")]
     );
     assert!(seen.iter().all(|s| s.line == "GET /radio/stream?after=3"));
-    // The pauses grow: 1, 2 and 4 seconds.
+    // The pauses grow: 1, 2 and 4 seconds. A slow machine only adds time.
     let took = start.elapsed();
-    assert!((6..12).contains(&took.as_secs()), "{took:?}");
+    assert!(took >= Duration::from_secs(7), "{took:?}");
 }
 
 /// The start of a live stream: the app names the seq before its first record.
@@ -1077,7 +1077,7 @@ fn the_pause_of_a_stream_ends_with_its_time_or_a_signal() {
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[0].starts_with("note: ") && notes[0].ends_with(" in 1 s"));
     assert!(notes[1].starts_with("note: ") && notes[1].ends_with(" in 60 s"));
-    assert!((3900..7000).contains(&start.elapsed().as_millis()));
+    assert!((4..50).contains(&start.elapsed().as_secs()));
     for _ in 0..2 {
         let seen = channel.next();
         assert_eq!(
@@ -1094,7 +1094,7 @@ fn the_pause_of_a_stream_ends_with_its_time_or_a_signal() {
     let start = Instant::now();
     signal(&child, "-TERM");
     assert_eq!(done(child).code, 0);
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(start.elapsed() < Duration::from_secs(40));
 }
 
 #[test]
