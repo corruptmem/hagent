@@ -51,7 +51,7 @@ HELP = (
     "- `run: <command>`, for example `run: hagent-cli self get`\n\n"
     "Set a model key to talk to a real model."
 )
-# The marks of a prompt that nobody waits for (agentd/prompts.py). The tests of the
+# The marks of a prompt that nobody waits for (agent_cli/prompts.py). The tests of the
 # agent use the same ones.
 QUIET = ("[Nobody waits", "[Another agent mentioned you", "[A room that you follow")
 APPROVED = "[The operator decided on your request and can wait for the result."

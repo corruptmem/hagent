@@ -12,11 +12,12 @@ import {
   type MachineMessageEntry,
   type MachineStepEntry,
   type MachineTurn,
+  type StopState,
 } from "../../api/machineChat";
 import { CommandText, Markdown } from "../../components/Markdown";
 import { visible } from "../../components/plainText";
 import { Icon, StatusChip } from "../../components/ui";
-import { PROGRAM_TEXT } from "../../help";
+import { NOTES, PROGRAM_TEXT } from "../../help";
 import { chatTime, formatUsd } from "../../screens/inspect/format";
 import { Addressees } from "./Addressees";
 import { AgentCard, PinnedLabel } from "./AgentCard";
@@ -349,9 +350,28 @@ function SentFacts({
       {entry.removed ? (
         <StatusChip tone="neutral">Removed before the agent read it</StatusChip>
       ) : null}
+      {entry.stopped ? <StopNote of={entry} /> : null}
       <time className="machine-meta row-detail" dateTime={entry.created_at}>
         {chatTime(entry.created_at)}
       </time>
+    </>
+  );
+}
+
+/** What the app knows about a stop. The agent confirms it, or it does not. */
+function StopNote({ of }: { of: StopState }) {
+  if (of.answered)
+    return (
+      <StatusChip tone="neutral" title={NOTES.stopLate}>
+        Stop came after the answer
+      </StatusChip>
+    );
+  if (of.stop_confirmed)
+    return <StatusChip tone="neutral">Stopped before the end</StatusChip>;
+  return (
+    <>
+      <StatusChip tone="neutral">Stop asked</StatusChip>
+      <span className="machine-meta">{NOTES.stopAsked}</span>
     </>
   );
 }

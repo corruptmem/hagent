@@ -17,12 +17,12 @@ from typing import Any
 import pytest
 from fake_channel import FakeChannel
 from fake_provider import CHAT, MESSAGES, RESPONSES, Provider
+from folders import main_folder, main_turns
 from test_models import ANTHROPIC, OPENAI, OPENROUTER, _models
 
-from agentd.prompts import NOBODY_WAITS
-from agentd.settings import Settings
-from agentd.trace import trace_context
-from agentd.turns import Turns
+from agent_cli.prompts import NOBODY_WAITS
+from agent_cli.settings import Settings
+from agent_cli.trace import trace_context
 
 MINUTE = 60
 KINDS = ("message", "message", "trigger", "peer", "wake", "message", "trigger")
@@ -66,7 +66,7 @@ class Chat:
             self.fake.put(kind, {"text": "How warm is it?"}, deadline=later)
         (item,) = channel.read()
         async with _models(self.settings, self.provider) as make:
-            turns = Turns(self.settings, channel, make)
+            turns = main_turns(self.settings, channel, make)
             with trace_context(item):
                 if kind == "invocation":
                     await turns.invocation(item)
@@ -221,6 +221,7 @@ async def test_a_change_of_the_instructions_waits_for_the_next_turn(
     original = chat.provider.handle
 
     def handle(request: Any) -> Any:
+        assert settings.instructions is not None
         settings.instructions.write_text("New text.")
         return original(request)
 
@@ -236,7 +237,7 @@ async def test_a_history_of_an_older_image_goes_on(settings: Settings) -> None:
     """Image 5 and older saved a prompt as a plain text."""
     chat = Chat(settings)
     await chat.turn()
-    path = settings.state / "threads" / "chat.json"
+    path = main_folder(settings) / "context.json"
     saved = json.loads(path.read_bytes())
     prompt = saved[0]["parts"][0]
     assert isinstance(prompt["content"], list)

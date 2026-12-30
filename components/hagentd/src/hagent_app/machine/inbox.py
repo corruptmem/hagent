@@ -21,7 +21,8 @@ Terms:
 - **Seen item**: an item that a read gave to the agent at least one time
   (``Item.seen``). Only a seen item exists for the agent, and only an item
   that is not seen can go away (TASK-210.26). Each path of the channel uses
-  this one fact.
+  this one fact. The operator can stop a seen item while the agent has it
+  (``Inbox.stop``): it then stays visible, and its data say who stopped it.
 - **Event**: an item that a program of the machine added
   (``Inbox.add_event``).
 - **End**: the change of an item into ``acked``, ``expired`` or
@@ -149,12 +150,14 @@ NOT_RESENDABLE = {
     ROOM_NEWS: "the next news of the room brings the same messages",
     SHUTDOWN: "the plan of the stop is old",
 }
-# The value of ``data.ended_by`` of a removed item.
+# The value of ``data.ended_by`` of an item that the operator removed or stopped.
 REMOVED = "operator"
 # The SQL test of ``Item.seen`` for a row of ``machine_inbox``.
 SEEN = "attempt > 0"
 
 type Publish = Callable[[str, str], None]
+# ``Item.stop_json`` of an entry with no item.
+NO_STOP = {"stopped": False, "stop_confirmed": False, "answered": False}
 
 
 class InboxError(Exception):
@@ -238,6 +241,25 @@ class Item:
     def removed(self) -> bool:
         """True when the operator removed the item before the agent got
         it."""
+        return self._by_operator and not self.seen
+
+    @property
+    def stopped(self) -> bool:
+        """True when the operator stopped the turn of the item (TASK-293.1)."""
+        return self._by_operator and self.seen
+
+    @property
+    def answered(self) -> bool:
+        """True when the chat had an answer to the item before the stop."""
+        return self.stopped and self.data.get("answered") is True
+
+    @property
+    def stop_confirmed(self) -> bool:
+        """True when the agent said that the stopped turn is over (``Inbox.ack``)."""
+        return self.stopped and self.data.get("stop_confirmed_at") is not None
+
+    @property
+    def _by_operator(self) -> bool:
         return self.state == "expired" and self.data.get("ended_by") == REMOVED
 
     @property
@@ -312,9 +334,19 @@ class Item:
             "ended_at": self.ended_at,
             "removable": self.removable,
             "removed": self.removed,
+            "stoppable": self.state == "leased",
             "resendable": agent_on and self.no_resend is None,
             "resent_from": self.resent_from and item_id(self.resent_from),
             "resent_as": self.resent_as and item_id(self.resent_as),
+            **self.stop_json(),
+        }
+
+    def stop_json(self) -> dict[str, bool]:
+        """The stop of the turn, for the operator."""
+        return {
+            "stopped": self.stopped,
+            "stop_confirmed": self.stop_confirmed,
+            "answered": self.answered,
         }
 
     @classmethod
@@ -353,6 +385,7 @@ class Ended:
     result: Any = None
     at: str | None = None
     removed: bool = False
+    stopped: bool = False
     # The code and the text when the app ended a mention that the agent did not
     # see (``_end_refused``).
     refused: tuple[str, str] | None = None
@@ -365,6 +398,7 @@ class Ended:
             item.result,
             item.ended_at or item.updated_at,
             item.removed,
+            item.stopped,
             None if found is None else (found["code"], found["message"]),
         )
 
@@ -718,6 +752,46 @@ def item_for_agent(conn: sqlite3.Connection, agent_id: str, ident: str) -> Item 
     """``get_item`` for a call of the agent: only a seen item exists."""
     item = get_item(conn, agent_id, ident)
     return item if item is not None and item.seen else None
+
+
+def stop_item(  # noqa: PLR0913, PLR0917 - the facts of the stop
+    conn: sqlite3.Connection,
+    agent_id: str,
+    ident: str,
+    person: Person | None,
+    now: str,
+    answered: Callable[[str], bool],
+) -> Item:
+    """End an item that the agent has (TASK-293.1), as ``expired`` with
+    ``data.ended_by`` ``operator`` and the person in ``data.ended_by_user``. No read
+    gives it again. The agent sees the end on the item route (section 5.7.6) and ends
+    its turn. ``answered`` tells if the chat has an answer to the item already. Raise
+    ``InboxError``: ``not_found``, or ``conflict`` for an item that the agent does not
+    hold.
+
+    Each kind can stop: the agent got the item, so nothing is lost that the app cannot
+    send again."""
+    item = get_item(conn, agent_id, ident)
+    if item is None:
+        raise InboxError("not_found", f"no inbox item {ident!r}")
+    if item.state != "leased":
+        msg = f"the item is {item.state}: the agent does not work on it"
+        raise InboxError("conflict", msg)
+    user = None if person is None else {"id": person.id, "name": person.name}
+    facts = {
+        **item.data,
+        "ended_by": REMOVED,
+        "ended_by_user": user,
+        "answered": answered(item.id),
+    }
+    conn.execute(
+        "UPDATE machine_inbox SET state = 'expired', updated_at = ?, ended_at = ?,"
+        " data = ? WHERE id = ?",
+        (now, now, json_text.dumps(facts), item.row_id),
+    )
+    after = _get(conn, agent_id, item.row_id)
+    assert after is not None  # noqa: S101 - updated above
+    return after
 
 
 def list_items(
@@ -1518,6 +1592,8 @@ class Inbox:
           item that the agent never got is in ``not_found``.
         - An expired ``shutdown`` item is in ``acked``, and the ack changes nothing:
           the app ends such a notice while the agent works on it.
+        - An item that the operator stopped is in ``acked`` too. The ack says that its
+          turn is over: ``data.stop_confirmed_at`` gets the time.
         - An open ``invocation`` item is refused with ``bad_request``: the
           agent posts its result (``POST /inbox/<id>/result``).
 
@@ -1534,6 +1610,16 @@ class Inbox:
                     item = item_for_agent(conn, agent_id, raw)
                     if item is None:
                         missing.append(str(raw))
+                        continue
+                    if item.stopped:
+                        acked.append(item.id)
+                        if not item.stop_confirmed:
+                            conn.execute(
+                                "UPDATE machine_inbox SET data = json_set(data,"
+                                " '$.stop_confirmed_at', ?) WHERE id = ?",
+                                (now, item.row_id),
+                            )
+                            changed.append(item)
                         continue
                     if item.kind == SHUTDOWN and item.state == "expired":
                         acked.append(item.id)
@@ -1745,6 +1831,14 @@ class Inbox:
         self._ended([item])
         self._changed(agent_id, "removed", (item.inbox,))
         return item
+
+    def item_stopped(self, item: Item) -> None:
+        """Tell the waiters about the stop of a turn (``Messages.stop_turn``)."""
+        _LOG.info(
+            "the operator stopped inbox item %s of agent %s", item.id, item.agent_id
+        )
+        self._ended([item])
+        self._changed(item.agent_id, "stopped", (item.inbox,))
 
     async def resend(self, agent_id: str, ident: str) -> Item:
         """Send a failed item again (TASK-293.7): add a copy with the same data to

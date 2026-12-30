@@ -18,9 +18,9 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from agentd.files import FORGOTTEN, MAX_FILE, attach_file, media_type
-from agentd.history import History
-from agentd.tools import step_text
+from agent_cli.files import FORGOTTEN, MAX_FILE, attach_file, media_type
+from agent_cli.history import History
+from agent_cli.tools import step_text
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 100
 

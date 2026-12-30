@@ -346,6 +346,7 @@ _NO_SECRET = {
     "machine_inbox.item_key",
     "machine_inbox.merge_key",
     "machine_legacy_models.model_key",
+    "machine_messages.message_key",
     "managed_devices.key",
     "managed_inputs.key",
     "managed_outputs.key",

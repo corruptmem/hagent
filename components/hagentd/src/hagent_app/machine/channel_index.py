@@ -193,7 +193,8 @@ TEXTS: Mapping[str, str] = {
     "GET /messages": "The chat. Query: after, limit.",
     "POST /messages": (
         "Post a message: {text, title, pin, notify, to, choices, expires_at,"
-        ' inbox, in_reply_to, draft, kind: "step"}.'
+        ' inbox, in_reply_to, draft, kind: "step", key}.'
+        " A second post with the same key gives the first message."
         " The answer of a question comes in its inbox. to: the IDs of the people"
         " who get the notice; all people can read the message."
     ),

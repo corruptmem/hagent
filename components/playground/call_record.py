@@ -55,9 +55,9 @@ ENTRY_BYTES = 512
 # The files that the page shows. A type of another kind stays text.
 FILE = re.compile(r"data:(image/(?:png|jpeg|gif|webp)|application/pdf);base64,")
 
-# The start of each prompt that an inbox item causes (``agentd/prompts.py``).
+# The start of each prompt that an inbox item causes (``agent_cli/prompts.py``).
 ITEM = re.compile(r"\[inbox item inbox-([0-9]{1,18});")
-# The start of the quick check of a room (``agentd/check.py``).
+# The start of the quick check of a room (``agent_cli/check.py``).
 CHECK = re.compile(r"The agent has the ID ([0-9a-f]{32})\.")
 # The app adds it to each call of OpenRouter (``providers/service.py``).
 SESSION = re.compile(r"hagent-([0-9a-f]{32})-")

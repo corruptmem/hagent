@@ -15,14 +15,15 @@ import httpx2
 import pytest
 from fake_channel import TRACE, FakeChannel
 from fake_provider import CHAT, MESSAGES, RESPONSES, SECRET, SIGNATURE, Provider
+from folders import main_turns
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from agentd.history import NO_REASONING
-from agentd.models import (
+from agent_cli.history import NO_REASONING
+from agent_cli.models import (
     KEY_REFUSED,
     BlockedError,
     build_model,
@@ -32,9 +33,8 @@ from agentd.models import (
     model_client,
     run_settings,
 )
-from agentd.settings import Settings
-from agentd.trace import trace_context
-from agentd.turns import Turns
+from agent_cli.settings import Settings
+from agent_cli.trace import trace_context
 
 OPENAI = "openai/gpt-5.6-luna"
 OPENROUTER = "openrouter/deepseek/deepseek-v4"
@@ -83,7 +83,7 @@ async def _turn(
     (item,) = channel.read()
     before = len(fake.posted())
     with trace_context(item):
-        await Turns(settings, channel, make).chat(item, reply=True)
+        await main_turns(settings, channel, make).chat(item, reply=True)
     (answer,) = fake.posted()[before:]
     return str(answer["text"])
 
@@ -155,7 +155,7 @@ async def test_an_effort_forces_no_tool_call_of_an_openrouter_model(
     provider.handle = handle  # type: ignore[method-assign]
     async with _models(settings, provider) as make:
         with pytest.raises(BlockedError):
-            await Turns(settings, channel, make).invocation(item)
+            await main_turns(settings, channel, make).invocation(item)
     (body,) = seen
     assert "final_result" in {tool["function"]["name"] for tool in body["tools"]}
     assert body["tool_choice"] == "auto"
@@ -232,7 +232,7 @@ async def test_an_open_result_schema_goes_into_the_prompt(
     (item,) = channel.read()
     async with _models(settings, provider) as make:
         with pytest.raises(BlockedError):
-            await Turns(settings, channel, make).invocation(item)
+            await main_turns(settings, channel, make).invocation(item)
     (body,) = seen
     assert ("format" in body.get("output_config", {})) != is_open
     asked = body["messages"][-1]["content"][-1]["text"]
@@ -556,8 +556,10 @@ async def test_only_a_cap_of_the_model_changes_the_request_of_a_turn(
         provider, fake = Provider(), FakeChannel()
         if rows is not None:
             fake.facts["allowed_models"] = rows
-        async with _models(own, provider) as make:
-            await _turn(own, fake, make, key)
+        # Each app starts with the same item ID.
+        home = replace(own, state=settings.state / str(rows is None) / str(sent))
+        async with _models(home, provider) as make:
+            await _turn(home, fake, make, key)
         assert provider.seen
         for _, _, body in provider.seen:
             fields = ("thinking", "output_config", "reasoning")

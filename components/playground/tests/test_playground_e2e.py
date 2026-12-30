@@ -350,7 +350,7 @@ def world(tmp_path_factory: pytest.TempPathFactory, first_port: int) -> Iterator
     copy = tmp_path_factory.mktemp("copy") / "agent"
     skip = shutil.ignore_patterns(".git", ".venv", "__pycache__", ".*_cache", ".env*")
     shutil.copytree(source, copy, ignore=skip, symlinks=True)
-    program = copy / "agentd/src/agentd"
+    program = copy / "agentd/src/agent_cli"
     for name in ("../../.env", "../.env", ".env", ".env.py", "keys.json"):
         (program / name).write_text(SOURCE_CANARY)
     (program / "link.py").symlink_to("../../.env")
@@ -1427,13 +1427,13 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     slot = world.slot(agent)
     # The brackets: the command must not find itself.
     find = "pgrep -o -f '[p]ython -m agentd'"
-    old = "/srv/agent/src/agentd/removed.py"
+    old = "/srv/agent/src/agent_cli/removed.py"
     assert "REMOVED" in world.inside(slot, f"cat {old}")
     # The start of the first process: the container itself must not start again.
     born = "cut -d' ' -f22 /proc/1/stat"
     container = world.inside(slot, born)
     before = world.inside(slot, find)
-    file = world.playground.agent_dir / "agentd/src/agentd/__init__.py"
+    file = world.playground.agent_dir / "agentd/src/agent_cli/__init__.py"
     # A shell of a person in the container (``docker exec``) lives on.
     wait = (
         f"for i in $(seq 100); do now=$({find});"
@@ -1446,7 +1446,7 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
         file.with_name("removed.py").unlink()
         file.write_text(file.read_text() + "\nCHANGED = True\n")
         assert seen.result() == "new\n"
-    assert "CHANGED" in world.inside(slot, "cat /srv/agent/src/agentd/__init__.py")
+    assert "CHANGED" in world.inside(slot, "cat /srv/agent/src/agent_cli/__init__.py")
     assert world.inside(slot, f"ls {old} 2>/dev/null || true") == ""
     assert "back" in world.run(agent, "echo back")
     assert world.inside(slot, born) == container
@@ -1473,6 +1473,56 @@ def test_a_dead_agent_starts_again_when_a_child_holds_its_output(world: World) -
     assert "alive" in world.run(agent, "echo alive")
     lines = world.app(f"agents/{agent}/machine/logs")["lines"]
     assert "playground: the agent ended with -9" in {line["text"] for line in lines}
+
+
+def test_a_person_stops_a_turn_and_the_agent_goes_on(world: World, page: Page) -> None:
+    """TASK-293.1: the machine and the process of the agent go on."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    find = "pgrep -f '[s]leep 7531' || true"
+    born = "pgrep -o -f '[p]ython -m agentd'"
+    before = world.inside(slot, born)
+    send = {"text": "run: sleep 7531; echo never"}
+    world.app(f"agents/{agent}/chat/messages", "POST", send)
+    until(lambda: world.inside(slot, find).strip(), "command of the turn")
+    page.goto(f"{world.playground.url}/agents/{agent}/chat")
+    stop = page.get_by_role("button", name="Stop", exact=True)
+    stop.wait_for(timeout=30_000)
+    shot(page, "stop")
+    stop.click()
+    until(lambda: not world.inside(slot, find).strip(), "end of the command", 10)
+    page.get_by_text("Stopped before the end").last.wait_for(timeout=30_000)
+    ended = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=1")["items"][0]
+    assert ended["stopped"]
+    assert ended["data"]["ended_by"] == "operator"
+    # The next item starts, and no answer of the stopped one comes.
+    assert "next" in world.run(agent, "echo next")
+    assert not any("never" in text for text in world.texts(agent))
+    assert world.inside(slot, born) == before
+
+
+def test_the_agent_runs_a_session_of_its_own(world: World) -> None:
+    """TASK-295.2: a turn in another process, started in the shell of the agent."""
+    agent = world.agents[0]
+    # One line: the scripted model reads the command up to the end of the line.
+    one = "agent-cli --one --new e2e-job --prompt 'run: echo $((6*7))'; echo code $?"
+    out = world.run(agent, one)
+    assert "42" in out
+    assert "code 0" in out
+    more = "agent-cli --one --continue e2e-job --json --prompt hello | tail -n 1"
+    end = json.loads(world.run(agent, more))
+    assert end["type"] == "turn_finished"
+    assert end["destination"] == "stdout"
+    assert end["cost_usd"] is not None
+    assert "code 2" in world.run(
+        agent, "agent-cli --one --continue none --prompt x; echo code $?"
+    )
+    # The turns of both sessions stay, and only root can open them.
+    root = "/var/lib/agentd/sessions"
+    assert "e2e-job\nmain" in world.run(agent, f"ls {root}")
+    assert "700" in world.run(agent, f"stat -c %a {root}/main")
+    log = world.run(agent, f"cat {root}/e2e-job/turns/*/0001-*/turn.jsonl | tail -n 1")
+    assert json.loads(log)["type"] == "turn_finished"
 
 
 def _shutdown_items(world: World, agent: str) -> dict[str, Any]:
@@ -1548,7 +1598,8 @@ def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> N
         assert world.app(f"agents/{agent}/machine/state")["state"] == "stopped"
     for slot in slots:
         assert world.inside(slot, "pgrep -f '[p]ython -m agentd' || true") == ""
-    assert world.answers(first) == answers
+    # Not the page: the new message pushes the oldest entry out of a full one.
+    assert world.answers(first)[0] == answers[0]
     until(lambda: world.output_state("Kitchen Mood") == mood, "last value in HA")
 
     # The operator ends the mode in the UI.
@@ -1633,7 +1684,7 @@ def test_a_new_agent_finds_nothing_of_a_deleted_one(world: World) -> None:
     shown = world.run(second, "cd /srv/agent && git log --oneline | wc -l; id -un")
     assert shown.split() == ["1", "root"]
     # The image still has the file that the person removed.
-    assert "removed.py" not in world.run(second, "ls /srv/agent/src/agentd")
+    assert "removed.py" not in world.run(second, "ls /srv/agent/src/agent_cli")
     refused = world.run(second, "touch /etc/x /usr/x 2>&1; true")
     assert refused.count("Read-only") == 2
 
@@ -1652,7 +1703,7 @@ def test_no_machine_sees_the_other_files_of_a_person(world: World) -> None:
     folders = "/playground /srv /hagent /root"
     look = f"grep -D skip -Rl {SOURCE_CANARY} {folders} 2>/dev/null; true"
     assert set(world.each(play.MACHINES, look).values()) == {""}
-    names = "ls -A /playground/agentd/src/agentd"
+    names = "ls -A /playground/agentd/src/agent_cli"
     for name, seen in world.each(play.MACHINES, names).items():
         assert "link.py" not in seen
         assert "__main__.py" in seen, name

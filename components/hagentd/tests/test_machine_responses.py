@@ -327,6 +327,7 @@ async def test_permissions_show_the_same_models_as_the_channel(
         "problem": None,
         "problem_code": None,
         "callable": True,
+        "price": relay.price(MODEL),
     }
     allowed.append("openai/*")
     assert relay.allowed_keys("machine")[0] == OTHER
@@ -909,6 +910,24 @@ async def _save_choice(env: ChatEnv, agent_id: str, key: str) -> None:
             )
 
     await env.ctx.db.run(run)
+
+
+async def test_a_row_has_the_price_of_its_model(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program with a cost limit of its own needs it. A wrong 0 would be worse than
+    no price."""
+    env, _, _ = calls
+    relay = env.machine._model_relay()
+    assert relay is not None
+    allowed = (MODEL, "openai/no-such-model")
+    monkeypatch.setattr(relay, "_allowed", lambda _kind: allowed)
+    agent = await env.machine_agent()
+    rows = (await env.machine.model_facts(agent, spent=False))["allowed_models"]
+    price = {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}
+    prices = {row["key"]: row["price"] for row in rows}
+    assert prices[MODEL] == price
+    assert prices["openai/no-such-model"] is None
 
 
 @pytest.mark.parametrize("saved", [True, False])

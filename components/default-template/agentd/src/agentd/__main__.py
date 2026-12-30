@@ -1,73 +1,27 @@
-"""The process of the agent. The unit ``agentd.service`` starts it."""
+"""Start the main session of the agent, in this process."""
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import logging
 import os
-import signal
-import sys
+from pathlib import Path
 
-from agentd import telemetry
-from agentd.channel import Channel
-from agentd.models import build_model, model_client
-from agentd.settings import Settings
-from agentd.turns import Turns
-from agentd.worker import Worker
+import agent_cli.__main__ as agent_cli
 
 
-class JournalFormatter(logging.Formatter):
-    """Puts the level of the journal before each line (``<3>`` is an error).
-    Without it, systemd gives each line of the output the level "info", and
-    the log panel of hagent cannot find the errors. systemd
-    takes the prefix out of the text."""
-
-    def format(self, record: logging.LogRecord) -> str:
-        if record.levelno >= logging.ERROR:
-            level = 3
-        elif record.levelno >= logging.WARNING:
-            level = 4
-        else:
-            level = 6 if record.levelno >= logging.INFO else 7
-        # A traceback has more than one line. Each line is an entry.
-        lines = super().format(record).split("\n")
-        return "\n".join(f"<{level}>{line}" for line in lines)
-
-
-async def _serve() -> None:
-    settings = Settings.from_env(os.environ)
-    channel = Channel()
-    async with model_client() as http:
-        turns = Turns(settings, channel, lambda key: build_model(key, settings, http))
-        task = asyncio.create_task(Worker(settings, channel, turns).run())
-        loop = asyncio.get_running_loop()
-        for name in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(name, task.cancel)
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+def arguments() -> list[str]:
+    """The options of the main session. A file of instructions that is not there must
+    not stop the agent: then it uses the one of its package."""
+    own = Path(__file__).parents[1] / "agent_cli" / "instructions.md"
+    named = os.environ.get("AGENTD_INSTRUCTIONS")
+    chosen = Path(named) if named and Path(named).is_file() else own
+    text = ["--instructions", str(chosen)] if chosen.is_file() else []
+    # stdout is the journal, and that is no place for the text of a turn.
+    quiet = ["--default-reply", "none"]
+    return ["--session", "main", "--inbox", "default", *quiet, *text]
 
 
 def main() -> None:
-    handler = logging.StreamHandler()
-    handler.setFormatter(JournalFormatter("%(levelname)s %(name)s: %(message)s"))
-    logging.basicConfig(level=logging.INFO, handlers=[handler])
-    # httpx2 logs one line for each call, also for each long poll.
-    logging.getLogger("httpx2").setLevel(logging.WARNING)
-    provider = telemetry.start()
-    code = 1
-    loop = asyncio.new_event_loop()
-    try:
-        loop.run_until_complete(_serve())
-        code = 0
-    except Exception:
-        logging.getLogger("agentd").exception("the agent stopped")
-    provider.shutdown()
-    sys.stdout.flush()
-    sys.stderr.flush()
-    # A thread can still wait up to 60 s in the long poll. A normal exit joins
-    # it, and the stop of the machine would wait too.
-    os._exit(code)
+    agent_cli.main(arguments())
 
 
 if __name__ == "__main__":
