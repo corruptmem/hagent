@@ -129,6 +129,11 @@ async def env(
         return {}
 
     async def upstream(request: httpx2.Request) -> httpx2.Response:
+        # Only model calls take part in the gate and the memory count.
+        if request.method != "POST":
+            return httpx2.Response(
+                200, json={"data": {"total_credits": 100, "total_usage": 0}}
+            )
         found.sent.append(request)
         await found.go.wait()
         return httpx2.Response(200, json={"usage": {"prompt_tokens": 1}})
@@ -792,7 +797,13 @@ async def test_a_fault_of_the_worker_fails_only_its_own_call(
 
 
 async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
-    raw = many_values(json.dumps([[]] * 50_000))
+    # Keep the parse in the worker. Start it before measuring the requests.
+    raw = many_values(json.dumps([[]] * 18_000))
+    assert len(raw) > bodies_module.SMALL_BYTES
+    assert (await env.call("POST", CHAT, raw))[0] == 200
+    await wait_until(lambda: env.models.held == 0)
+    env.sent.clear()
+    count = 16
     tracemalloc.start()
     try:
         parsed = json.loads(raw)
@@ -801,12 +812,12 @@ async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
         env.go.clear()
         before = tracemalloc.get_traced_memory()[0]
         tracemalloc.reset_peak()
-        calls = [asyncio.create_task(env.call("POST", CHAT, raw)) for _ in range(16)]
-        await wait_until(lambda: len(env.sent) == 16, 60)
+        calls = [asyncio.create_task(env.call("POST", CHAT, raw)) for _ in range(count)]
+        await wait_until(lambda: len(env.sent) == count, HANG_SECONDS)
         now, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    # The provider bytes of 16 calls, and one parsed body at a time.
+    # The provider bytes of the open calls, and one parsed body at a time.
     held = sum(len(r.content) for r in env.sent)
     assert env.models.held == held
     assert one > 10 * len(raw)

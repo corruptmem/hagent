@@ -13,6 +13,8 @@ from typing import Any, cast
 
 import httpx2
 import pytest
+from hagent_app.machine.bodies import MAX_ANSWER_BYTES
+from helpers.cpu import measure
 
 # These names are fixtures.
 from test_machine_models import (  # noqa: F401
@@ -231,3 +233,37 @@ async def test_the_time_limits_come_from_the_settings(
     await env.call("POST", path, {**body, "stream": stream})
     limits = env.upstream.seen[0].extensions["timeout"]
     assert (limits["read"], limits["connect"]) == (read, 10)
+
+
+@pytest.mark.parametrize("size", [MAX_ANSWER_BYTES, MAX_ANSWER_BYTES + 1])
+async def test_chat_reply_budget(make_env: MakeEnv, size: int) -> None:
+    env = await make_env()
+    data = json.dumps(_chat_reply()).encode().ljust(size)
+    env.upstream.reply = lambda _: httpx2.Response(200, content=data)
+    path, body = CALLS["chat"]
+    samples = []
+    for _ in range(3):
+        with measure() as cpu:
+            status, raw, _ = await env.call("POST", path, body)
+        samples.append(cpu.loop)
+        if size == MAX_ANSWER_BYTES:
+            assert status == 200 and raw == data
+        else:
+            assert status == 413 and json.loads(raw)["error"]["code"] == "too_large"
+            assert all(
+                row["cost_source"] == "estimated" and row["cost_pusd"] > 0
+                for row in await env.rows()
+            )
+            assert await env.providers.reservations() == 0
+    assert min(samples) < 0.050, samples
+
+
+async def test_dense_reply_reaches_the_machine(make_env: MakeEnv) -> None:
+    env = await make_env()
+    data = b'{"choices":[' + b"0," * 1_000_001 + b"0]}"
+    env.upstream.reply = lambda _: httpx2.Response(200, content=data)
+    path, body = CALLS["chat"]
+    status, raw, _ = await env.call("POST", path, body)
+    assert status == 200 and raw == data
+    (row,) = await env.rows()
+    assert row["cost_source"] == "estimated"

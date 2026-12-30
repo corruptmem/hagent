@@ -18,6 +18,7 @@ import json
 import logging
 import sqlite3
 import stat
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -481,29 +482,52 @@ async def test_a_new_secret_also_ends_a_link_that_still_starts(
     msg = await ws.receive(timeout=WAIT_SECONDS)
     assert msg.type in {WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED}
     go.set()
-    await wait_until(lambda: not env.link._starting)
+    await wait_until(lambda: not env.link._opening)
     assert env.link.integration_revision() is None
 
 
-async def test_a_closed_link_runs_no_command(env: Env) -> None:
-    """A client can send on after the new secret, until its socket closes."""
+@pytest.mark.parametrize("large", [False, True], ids=["small", "large"])
+async def test_a_closed_link_runs_no_command(
+    env: Env, monkeypatch: pytest.MonkeyPatch, large: bool
+) -> None:
+    """A client can send on after the new secret, until its socket closes. The app
+    reads a large message in a thread: the link can close in this time."""
     agent = await env.agent()
     ws = await env.connect()
     assert (await receive(ws))["type"] == "hello"
     [conn] = env.link._connections
     # The sender does not come to the end of the queue.
-    sent = asyncio.Event()
+    sent, parses, go = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def stuck(_text: str) -> None:
         await sent.wait()
 
-    conn.ws.send_str = stuck  # type: ignore[assignment, method-assign]
+    to_thread = asyncio.to_thread
+
+    async def slow(func: Any, *args: Any) -> Any:
+        if func is json.loads:
+            parses.set()
+            await go.wait()
+        return await to_thread(func, *args)
+
+    monkeypatch.setattr(asyncio, "to_thread", slow)
+    monkeypatch.setattr(conn.ws, "send_str", stuck)
     conn.send({"type": "ping"})
     await asyncio.sleep(0)
-    await env.link.renew_secret()
     fields = {"agent_id": agent.id, "source": "invoke", "data": {}, "wait": False}
-    await ws.send_json({"id": 1, "type": "invoke", **fields})
-    await wait_until(lambda: not env.link._connections)
+    command = {"id": 1, "type": "invoke", **fields}
+    if large:
+        await ws.send_json(command | {"more": "x" * 70_000})
+        await asyncio.wait_for(parses.wait(), WAIT_SECONDS)
+    await env.link.renew_secret()
+    ended = asyncio.Event()
+    monkeypatch.setattr(conn, "close", ended.set)
+    go.set()
+    # Time for the app to start the first command, if it would.
+    await asyncio.sleep(0.1)
+    await ws.send_json(command)
+    # The app reads no more from this link.
+    await asyncio.wait_for(ended.wait(), WAIT_SECONDS)
     assert env.turns.calls == []
     sent.set()
     await ws.close()
@@ -1972,6 +1996,110 @@ async def test_set_radio_sends_the_settings(env: Env) -> None:
     )
     assert message["radio"]["bluetooth"]["enabled"] is True
     assert message["radio"]["bluetooth"]["interval_seconds"] == 2.0
+
+
+async def test_link_orders_hello_before_changes(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = env.link._hello
+
+    async def hello(revision: int) -> dict[str, Any]:
+        result = await original(revision)
+        env.link._broadcast({"type": "result", "result": {"status": "ok"}})
+        return result
+
+    monkeypatch.setattr(env.link, "_hello", hello)
+    ws = await env.connect()
+    assert (await receive(ws))["type"] == "hello"
+    await ws.send_json({"type": "unknown", "id": 1})
+    assert (await receive(ws))["type"] == "result"
+    await ws.close()
+
+
+async def test_waiting_caller_gets_one_refusal(env: Env) -> None:
+    agent = await env.agent(assist={"enabled": False})
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    resp = await command(
+        ws,
+        1,
+        "invoke",
+        agent_id=agent.id,
+        source="assist",
+        conversation_id="c1",
+        text="test",
+        wait=True,
+    )
+    assert resp["data"]["error"]["code"] == "assist_off"
+    assert (await receive_type(ws, "result"))["delivered"] is True
+    await ws.close()
+
+
+async def test_link_decodes_large_commands_in_a_worker(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.agent()
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    seen = []
+    from hagent_app.link.protocol import parse_invoke  # noqa: PLC0415
+
+    def parse(msg: Any) -> Any:
+        seen.append(threading.get_ident())
+        return parse_invoke(msg)
+
+    monkeypatch.setattr(link_component, "parse_invoke", parse)
+    resp = await command(
+        ws,
+        1,
+        "invoke",
+        agent_id=agent.id,
+        source="ai_task",
+        text="describe",
+        attachments=[
+            {
+                "name": "test.png",
+                "mime_type": "image/png",
+                "data": base64.b64encode(bytes(1024 * 1024)).decode(),
+            }
+        ],
+    )
+    assert resp["success"], resp
+    assert seen and seen[0] != threading.get_ident()
+    await ws.close()
+
+
+async def test_new_connection_gets_status_during_refresh(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.agent(name="Box")
+    status = "idle"
+
+    async def source(_agent: Agent) -> str:
+        return status
+
+    env.link.status = source
+    first = await env.connect()
+    await receive_type(first, "hello")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = env.link._own_changed
+
+    async def pause(ids: set[str]) -> list[str]:
+        if agent.id in ids:
+            started.set()
+            await release.wait()
+        return await original(ids)
+
+    monkeypatch.setattr(env.link, "_own_changed", pause)
+    env.events.publish("machine_chat", "state", agent.id, {"agent_id": agent.id})
+    await started.wait()
+    second = await env.connect()
+    await receive_type(second, "hello")
+    status = "running"
+    release.set()
+    for ws in (first, second):
+        assert (await receive_type(ws, "agent"))["agent"]["status"] == "running"
 
 
 async def test_a_cancelled_part_sends_no_result(env: Env) -> None:
