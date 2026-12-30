@@ -6,6 +6,7 @@ The first argument is the model: ``echo`` answers with the last line of the prom
 from __future__ import annotations
 
 import sys
+import warnings
 
 from fake_channel import FakeChannel
 from pydantic_ai import ModelHTTPError
@@ -17,6 +18,8 @@ from agent_cli import __main__ as program
 
 
 def _echo(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+    warnings.warn("a library warns", DeprecationWarning, stacklevel=1)
+    warnings.warn("a library warns", UserWarning, stacklevel=1)
     return f"You said: {_prompts(messages)[-1].splitlines()[-1]}"
 
 

@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import sys
+import warnings
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -82,7 +83,9 @@ def _log(options: Options) -> None:
         handler.setFormatter(JournalFormatter("%(levelname)s %(name)s: %(message)s"))
         logging.basicConfig(level=logging.INFO, handlers=[handler])
     else:
-        # stderr belongs to the person or the program that started this session.
+        # stderr belongs to the person or the program that started this session. They
+        # can do nothing about the warning of a library, for example about an old model.
+        warnings.simplefilter("ignore")
         handler.setFormatter(logging.Formatter("agent-cli: %(message)s"))
         logging.basicConfig(level=logging.WARNING, handlers=[handler])
     # httpx2 logs one line for each call, also for each long poll.

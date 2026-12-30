@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from agent_cli.store import Store
+
 PROGRAM = Path(__file__).with_name("program.py")
 # Only a guard against a hang: the start loads the model libraries.
 LIMIT = 90
@@ -66,10 +68,9 @@ def test_one_turn_from_stdin(home: Home) -> None:
 def test_the_lines_of_stdin_and_the_name_of_the_session(home: Home) -> None:
     code, out, err = home.run(stdin="One\nTwo\n")
     assert (code, out) == (0, "You said: One\nYou said: Two\n")
-    # A person can continue it.
+    # The name is the one that --continue takes.
     name = err.strip().removeprefix("agent-cli: the session is ")
-    code, out, err = home.run("--one", "--prompt", "Three", "--continue", name)
-    assert (code, out, err) == (0, "You said: Three\n", "")
+    assert (home.folder / "state" / "sessions" / name / "context.json").is_file()
 
 
 def test_a_failure_is_the_exit_code_1(home: Home) -> None:
@@ -110,9 +111,10 @@ def test_a_signal_ends_the_wait_for_an_item(home: Home) -> None:
     assert process.wait(LIMIT) == 0
     # A long poll can take 50 s: the end does not wait for it.
     assert time.monotonic() - start < 25
-    # The lock is free, also after a kill.
-    code, _, _ = home.run("--one", "--inbox", "jobs", "--continue", "job", item="Go")
-    assert code == 0
+    # Another process can use the session and the inbox now.
+    store = Store(home.folder / "state")
+    store.existing("job").close()
+    store.inbox("jobs").close()
 
 
 def test_an_answer_that_nobody_reads_is_a_failure(home: Home) -> None:

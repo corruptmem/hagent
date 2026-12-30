@@ -1363,7 +1363,8 @@ def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> N
         assert world.app(f"agents/{agent}/machine/state")["state"] == "stopped"
     for slot in slots:
         assert world.inside(slot, "pgrep -f '[p]ython -m agentd' || true") == ""
-    assert world.answers(first) == answers
+    # Not the page: the new message pushes the oldest entry out of a full one.
+    assert world.answers(first)[0] == answers[0]
     until(lambda: world.output_state("Kitchen Mood") == mood, "last value in HA")
 
     # The operator ends the mode in the UI.
