@@ -354,7 +354,7 @@ async def _limits(play: Setup) -> list[Any]:
 async def test_a_limit_with_no_effect_does_not_show(play: Setup) -> None:
     """Only Docker can change the limits of a container, and nothing here has it."""
     container = await _run(play)
-    play.machines.limits_of = lambda _agent: Limits(512, 50, 1)
+    play.machines.limits_of = lambda _agent: Limits(512, 50, 1, 2000)
     assert await play.machines.apply_limits("one")
     real = [1.0, 2 * GIB, 2 * GIB]
     assert await _limits(play) == real
