@@ -83,7 +83,14 @@ from agent_cli.replies import (
 from agent_cli.rooms import RoomView, look
 from agent_cli.settings import Settings
 from agent_cli.spending import MeteredModel, Spending, Used, price_of
-from agent_cli.store import DEFAULT_INBOX, InboxFiles, Session, TurnFolder
+from agent_cli.store import (
+    DEFAULT_INBOX,
+    FINISHED,
+    TURN_FAILED,
+    InboxFiles,
+    Session,
+    TurnFolder,
+)
 from agent_cli.terminal import Front
 from agent_cli.tools import (
     QUIET_OUTPUT,
@@ -496,7 +503,8 @@ class Turns:
             raise
         finally:
             self.failure = record.reason
-            await asyncio.to_thread(self._session.end, folder, record.context)
+            state = TURN_FAILED if record.reason else FINISHED
+            await asyncio.to_thread(self._session.end, folder, state, record.context)
 
     async def _chat(self, turn: Turn, answer: Answer, basis: Basis) -> None:
         """The part of ``chat`` that needs the folder of the turn."""

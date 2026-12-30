@@ -131,7 +131,10 @@ def _bring(
 ) -> dict[str, Any]:
     path = None
     try:
-        path = folder.place("inputs", str(ref.get("name") or ""))
+        size = ref.get("size")
+        path = folder.place(
+            "inputs", str(ref.get("name") or ""), size if isinstance(size, int) else 0
+        )
         place = f"/inbox/{item.id}/files/{ref.get('id')}"
         channel.download(place, path, limit=store.MAX_INPUT, end=end)
     except (ChannelError, OSError) as err:

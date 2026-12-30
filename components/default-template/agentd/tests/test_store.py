@@ -49,9 +49,14 @@ def _turn(session: Session, text: str, output: bytes = b"") -> TurnFolder:
     if output:
         turn.keep_output("shell.txt", output)
     session.history.save([*session.history.load(), *_said(text)])
-    turn.close(session.history.path)
+    turn.close("finished", session.history.path)
     session.save()
     return turn
+
+
+def _state(turn: Path | None) -> str:
+    assert turn is not None
+    return str(json.loads((turn / "end.json").read_text())["state"])
 
 
 def _age(path: Path, days: float) -> None:
@@ -147,7 +152,7 @@ def test_one_process_uses_a_session_and_an_inbox(store: Store) -> None:
     store.inbox("jobs").close()
 
 
-def test_a_crash_leaves_the_lock_free_and_one_open_turn(store: Store) -> None:
+def test_a_crash_leaves_the_lock_free_and_a_cut_turn(store: Store) -> None:
     code = f"""
 import os, time
 from pathlib import Path
@@ -155,6 +160,8 @@ from agent_cli.store import Store
 session = Store(Path({str(store.sessions.parent)!r})).new("work")
 turn = session.begin({{"text": "one"}})
 turn.write({{"type": "turn_started"}})
+turn._steps.write(b'{{"type": "mess')
+turn._steps.flush()
 # A command of the agent must not keep the lock.
 import subprocess
 child = subprocess.Popen(["sleep", "30"], start_new_session=True)
@@ -174,8 +181,11 @@ time.sleep(30)
     finally:
         os.kill(child, signal.SIGKILL)
     (turn,) = turn_folders(session.folder)
-    assert json.loads((turn / "turn.jsonl").read_text()) == {"type": "turn_started"}
-    assert not (turn / "open").exists()
+    # The valid steps stay, and the turn never counts as finished.
+    lines = [json.loads(x) for x in (turn / "turn.jsonl").read_text().splitlines()]
+    assert [x["type"] for x in lines] == ["turn_started", "turn_failed"]
+    assert lines[1]["reason"] == "the process ended before the turn"
+    assert _state(turn) == "interrupted"
     # The next turn has a number of its own.
     assert session.begin({}).name.startswith("0002-")
 
@@ -196,12 +206,12 @@ def test_a_turn_has_its_input_its_steps_and_its_outputs(store: Store) -> None:
     turn = session.begin({"kind": "message", "data": {"text": "Grüße"}})
     assert turn.path is not None
     assert turn.path.parent.parent == session.folder / "turns"
-    assert (turn.path / "open").exists()
+    assert not (turn.path / "end.json").exists()
     turn.write({"type": "tool_call", "text": "x" * 100_000})
     first = turn.keep_output("../shell", b"one")
     second = turn.keep_output("shell", b"two")
-    turn.close()
-    assert not (turn.path / "open").exists()
+    turn.close("finished")
+    assert _state(turn.path) == "finished"
     data = json.loads((turn.path / "input.json").read_text())
     assert data["data"]["text"] == "Grüße"
     (line,) = (turn.path / "turn.jsonl").read_text().splitlines()
@@ -251,13 +261,14 @@ def test_a_full_disk_never_stops_a_turn(
     turn.write({"text": "private"})
     assert turn.keep_output("out", b"private") is None
     assert turn.keep_text("in", "private") is None
-    turn.close()
+    turn.close("finished")
+    assert _state(turn.path) == "incomplete"
     monkeypatch.setattr(stores, "_make", full)
     none = session.begin({"text": "private"})
     assert none.path is None
     none.write({"text": "private"})
     assert none.keep_output("out", b"private") is None
-    none.close(session.history.path)
+    none.close("finished", session.history.path)
     assert "No space left" in caplog.text
     assert "private" not in caplog.text
 
@@ -396,6 +407,8 @@ def test_a_fork_lives_without_the_old_session(store: Store) -> None:
     assert turn.path is not None
     output = turn.path / "outputs" / "1-shell.txt"
     session.history.save(_said(f"The result is in {output}."))
+    second = session.begin({})
+    second.close("finished", session.history.path)
     fork = store.new("fork", Fork("work"))
     session.close()
     shutil.rmtree(session.folder)
@@ -414,10 +427,63 @@ def test_a_fork_keeps_the_signed_reasoning(store: Store) -> None:
         {"part_kind": "text", "content": old},
     ]
     session.history.path.write_text(json.dumps([{"parts": parts}]))
+    session.begin({}).close("finished", session.history.path)
     fork = store.new("fork", Fork("work"))
     data = json.loads(fork.history.path.read_text())
     assert data[0]["parts"][0]["content"] == old
     assert data[0]["parts"][1]["content"].startswith(f"{fork.folder}/turns/")
+
+
+def test_a_fork_never_starts_in_a_turn_that_runs(store: Store) -> None:
+    """The turn saves its history before its answer arrives."""
+    session = store.new("work")
+    first = _turn(session, "one")
+    session.begin({"text": "two"})
+    session.history.save(_said("one", "two"))
+    fork = store.new("live", Fork("work"))
+    assert _texts(fork.history) == ["one"]
+    assert fork.facts["forked_from"]["turn"] == first.name
+
+    # The same after a crash, also with a broken last line.
+    session.close()
+    session = store.existing("work")
+    fork = store.new("cut", Fork("work"))
+    assert _texts(fork.history) == ["one"]
+    assert [t.name for t in turn_folders(fork.folder)] == [first.name]
+    with pytest.raises(StoreError, match="no finished turn 2"):
+        store.new("bad", Fork("work", "2"))
+
+
+def test_a_fork_skips_a_turn_with_no_history(store: Store) -> None:
+    """The turn of an invocation has none, and it runs beside the chat."""
+    session = store.new("work")
+    first = _turn(session, "one")
+    session.begin({"text": "invocation"}).close("finished")
+    fork = store.new("fork", Fork("work"))
+    assert fork.facts["forked_from"]["turn"] == first.name
+
+
+def test_a_fork_of_a_moved_chat_before_its_first_turn(store: Store) -> None:
+    root = store.sessions.parent
+    _older(root)
+    session = store.session("main")
+    fork = store.new("first", Fork("main"))
+    assert _texts(fork.history) == ["old talk"]
+    session.begin({"text": "one"})
+    session.history.save(_said("old talk", "one"))
+    assert _texts(store.new("second", Fork("main")).history) == ["old talk"]
+    # A fork has a start of its own.
+    fork.close()
+    assert _texts(store.new("third", Fork("first")).history) == ["old talk"]
+
+
+def test_a_new_session_has_an_empty_start(store: Store) -> None:
+    session = store.new("work")
+    assert _texts(store.new("empty", Fork("work")).history) == []
+    session.begin({})
+    session.history.save(_said("one"))
+    with pytest.raises(StoreError, match="no finished turn with a saved history"):
+        store.new("fork", Fork("work"))
 
 
 # -------------------------------------------------------------------- clean-up
@@ -465,14 +531,15 @@ def test_outputs_go_before_inputs_and_the_oldest_first(
     with pytest.raises(StoreError, match=r"the turn 0001-\w+ has no saved history"):
         store.new("fork", Fork("work", "1"))
 
-    monkeypatch.setattr(stores, "MAX_STORE", 320_000)
+    monkeypatch.setattr(stores, "MAX_STORE", 220_000)
     store.tidy()
     assert _files(session, "inputs") == ["0003", "0004"]
     assert _files(session, "input.json") == ["0003", "0004", "0005", "0006"]
-    # The running turn and the newest one stay, also above the limit.
+    # Only the running turn stays above the limit.
     monkeypatch.setattr(stores, "MAX_STORE", 1)
     store.tidy()
-    assert _files(session, "outputs") == [running.name[:4], newest.name[:4]]
+    assert _files(session, "input.json") == [running.name[:4]]
+    assert newest.name[:4] not in _files(session, "outputs")
 
 
 def test_the_limit_counts_a_shared_file_once(
@@ -494,3 +561,59 @@ def test_the_saved_history_of_a_turn_is_small(store: Store) -> None:
     data = (turn.path / "context.json.gz").read_bytes()
     assert len(data) < 5000
     assert "word word" in gzip.decompress(data).decode()
+
+
+def test_the_limit_holds_with_only_closed_sessions(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each one-shot sub-agent leaves a session with one turn."""
+    for number in range(4):
+        session = store.session("main" if number == 0 else f"job-{number}")
+        turn = _turn(session, "one", b"x" * 7000)
+        turn_folder = turn.path
+        assert turn_folder is not None
+        _age(turn_folder / "input.json", 10 - number)
+        session.close()
+    monkeypatch.setattr(stores, "MAX_STORE", 16_000)
+    store.tidy()
+    kept = [
+        name
+        for name in ("main", "job-1", "job-2", "job-3")
+        if any((store.sessions / name).rglob("outputs/*"))
+    ]
+    assert kept == ["main", "job-3"]
+    # The results go first, over all sessions.
+    assert all(turn_folders(store.sessions / f"job-{n}") for n in (1, 2, 3))
+    monkeypatch.setattr(stores, "MAX_STORE", 1)
+    store.tidy()
+    assert [p.name for p in store.sessions.iterdir() if turn_folders(p)] == ["main"]
+
+
+def test_a_cut_turn_of_a_closed_session_can_go(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = store.new("work")
+    session.begin({}).keep_output("a", b"x" * 7000)
+    monkeypatch.setattr(stores, "MAX_STORE", 1)
+    store.tidy()
+    assert turn_folders(session.folder)
+    session.close()
+    store.tidy()
+    assert not turn_folders(session.folder)
+
+
+def test_running_turns_alone_never_pass_the_limit(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = store.new("work")
+    old = _turn(session, "one", b"x" * 7000)
+    monkeypatch.setattr(stores, "MAX_STORE", 15_000)
+    turn = session.begin({})
+    # The old results make room, and then there is no more.
+    assert turn.keep_output("a", b"x" * 7000) is not None
+    assert turn.keep_output("b", b"x" * 7000) is not None
+    assert old.path is not None
+    assert not (old.path / "outputs").exists()
+    assert turn.keep_output("c", b"x" * 7000) is None
+    assert turn.keep_text("d", "x" * 7000) is None
+    assert "no room" in caplog.text

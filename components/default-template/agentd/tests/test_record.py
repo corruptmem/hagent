@@ -76,7 +76,7 @@ async def test_a_turn_keeps_its_input_and_each_step(settings: Settings) -> None:
     assert steps[3]["id"] == steps[2]["id"]
     assert steps[3]["text"].startswith("found\n")
     assert steps[5]["answer"] == "I look.\n\nAll good."
-    assert not (turn / "open").exists()
+    assert json.loads((turn / "end.json").read_text())["state"] == "finished"
     assert (turn / "context.json.gz").exists()
 
 

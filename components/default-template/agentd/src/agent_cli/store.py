@@ -5,6 +5,8 @@ A **session** is one history with its turns::
     sessions/NAME/           only root can open it
       session.json           the facts: the times, the tokens, the cost, the origin
       context.json           the history that the next model call gets
+      context.base.json.gz   the start of a fork before the next finished turn: the
+                             chat of an older program
       lock                   the lock of the process that uses the session
       turns/2026-12/0001-1f2e3d4c/
         input.json           the inbox item or the prompt, as it came
@@ -12,7 +14,8 @@ A **session** is one history with its turns::
         turn.jsonl           the steps, never shortened
         outputs/             the large results of the tools
         context.json.gz      the history after the turn, for a fork
-        open                 only while the turn runs
+        end.json             the last file of the turn: its state. A turn without it
+                             runs, or its process died
 
     inboxes/NAME/            what the agent knows about the items of an inbox, and
                              the lock of its one reader
@@ -30,6 +33,7 @@ import fcntl
 import gzip
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -67,6 +71,8 @@ MAX_OUTPUT = 10 * MIB
 # The results of one turn, and the files of all turns of all sessions.
 MAX_TURN_OUTPUTS = 200 * MIB
 MAX_STORE = 1024 * MIB
+# The time between two looks at the size of the store. Other processes write there too.
+SIZE_SECONDS = 60.0
 # A session that nobody used for this time goes, but never ``main``.
 UNUSED_SECONDS = 30 * 86400.0
 # A process makes such a folder and locks it at once. After this time, a free one is
@@ -84,6 +90,15 @@ OLD_SESSION = {
     "room-reads.json": "room-reads.json",
 }
 OLD_INBOX = ("ended-items.json", "ready-answers.json")
+
+
+SNAPSHOT = "context.json.gz"
+BASE = "context.base.json.gz"
+# The states of ``end.json``. A turn with one of ``WHOLE`` can be the start of a fork.
+FINISHED, TURN_FAILED = "finished", "failed"
+INTERRUPTED, INCOMPLETE = "interrupted", "incomplete"
+WHOLE = frozenset({FINISHED, TURN_FAILED})
+CUT_REASON = "the process ended before the turn"
 
 
 class StoreError(Exception):
@@ -178,8 +193,12 @@ class TurnFolder:
     """The folder of one turn. A failure of the disk never stops the turn: the folder
     then holds less. ``path`` is ``None`` when it could not be made at all."""
 
-    def __init__(self, path: Path | None) -> None:
+    def __init__(
+        self, path: Path | None, room: Callable[[int], bool] | None = None
+    ) -> None:
         self.path = path
+        # Tells if the store has room for some more bytes.
+        self._room = room or (lambda _size: True)
         self.name = path.name if path else ""
         self._steps: IO[bytes] | None = None
         self._failed = path is None
@@ -187,21 +206,26 @@ class TurnFolder:
         self._numbers: dict[str, int] = {}
 
     @classmethod
-    def make(cls, turns: Path, number: int, data: Mapping[str, Any]) -> Self:
+    def make(
+        cls,
+        turns: Path,
+        number: int,
+        data: Mapping[str, Any],
+        room: Callable[[int], bool] | None = None,
+    ) -> Self:
         """The folder of a new turn with its input ``data``."""
         month = f"{datetime.now(UTC):%Y-%m}"
         path = turns / month / f"{number:04d}-{secrets.token_hex(4)}"
         try:
             _make(path.parent)
             path.mkdir(mode=_PRIVATE)
-            (path / "open").touch(mode=0o600)
             text = json.dumps(data, ensure_ascii=False, indent=1, default=str)
-            write_file(path / "input.json", text.encode())
+            write_file(path / "input.json", text.encode(errors="replace"))
         except OSError as err:
             log.warning("no complete folder for the turn %s: %s", path.name, err)
             if not path.is_dir():
                 return cls(None)
-        return cls(path)
+        return cls(path, room)
 
     def write(self, step: Mapping[str, Any]) -> None:
         """Add one step to ``turn.jsonl``."""
@@ -217,20 +241,24 @@ class TurnFolder:
             self._failed = True
             log.warning("the steps of the turn %s are not complete: %s", self.name, err)
 
-    def place(self, kind: str, name: str) -> Path:
-        """A free path for the file ``name`` in ``inputs`` or ``outputs``."""
+    def place(self, kind: str, name: str, size: int = 0) -> Path:
+        """A free path for the file ``name`` of ``size`` bytes in ``inputs`` or
+        ``outputs``."""
         if self.path is None:
             raise OSError(errno.ENOSPC, "the turn has no folder")
+        if not self._room(size):
+            raise OSError(errno.ENOSPC, "no room in the store of the sessions")
         folder = _make(self.path / kind)
         number = self._numbers[kind] = self._numbers.get(kind, 0) + 1
         return folder / f"{number}-{safe_name(name)}"
 
     def keep_text(self, name: str, text: str) -> Path | None:
         """Save a long text of the prompt."""
+        data = text.encode(errors="replace")
         try:
-            path = self.place("inputs", name)
+            path = self.place("inputs", name, len(data))
             with _create(path) as file:
-                file.write(text.encode(errors="replace"))
+                file.write(data)
         except OSError as err:
             log.warning("cannot keep a text of the turn %s: %s", self.name, err)
             return None
@@ -244,7 +272,7 @@ class TurnFolder:
             if self._kept + min(size, MAX_OUTPUT) > MAX_TURN_OUTPUTS:
                 log.warning("the turn %s has too many large results", self.name)
                 return None
-            path = self.place("outputs", name)
+            path = self.place("outputs", name, min(size, MAX_OUTPUT))
             with _create(path) as file:
                 if isinstance(data, Path):
                     with data.open("rb") as source:
@@ -260,8 +288,9 @@ class TurnFolder:
             return None
         return path
 
-    def close(self, context: Path | None = None) -> None:
-        """The turn ended. ``context`` is the history after it."""
+    def close(self, state: str, context: Path | None = None) -> None:
+        """The turn ended with ``state``. ``context`` is the history after it. The
+        mark of the end comes last: with it, the other files are complete."""
         if self.path is None:
             return
         try:
@@ -269,13 +298,55 @@ class TurnFolder:
                 with self._steps as file:
                     os.fsync(file.fileno())
             if context is not None and context.exists():
-                data = gzip.compress(context.read_bytes(), 5, mtime=0)
-                write_file(self.path / "context.json.gz", data)
+                write_file(self.path / SNAPSHOT, _packed(context.read_bytes()))
         except OSError as err:
+            self._failed = True
             log.warning("the turn %s is not complete: %s", self.name, err)
+        _mark(self.path, INCOMPLETE if self._failed else state)
         self._steps, self._failed = None, True
-        with contextlib.suppress(OSError):
-            (self.path / "open").unlink(missing_ok=True)
+
+    def delete(self) -> None:
+        """Nothing of the turn stays."""
+        if self.path is not None:
+            self._steps, self._failed = None, True
+            shutil.rmtree(self.path, ignore_errors=True)
+
+
+def _packed(data: bytes) -> bytes:
+    return gzip.compress(data, 5, mtime=0)
+
+
+def _mark(turn: Path, state: str) -> None:
+    try_write(turn / "end.json", {"state": state, "at": _now()})
+
+
+def _state(turn: Path) -> str | None:
+    """How the turn ended. ``None``: it did not end."""
+    path = turn / "end.json"
+    found = read_json(path) if path.exists() else None
+    return str(found.get("state")) if isinstance(found, dict) else None
+
+
+def _interrupted(turn: Path) -> None:
+    """End a turn whose process died. Its valid steps stay."""
+    steps = turn / "turn.jsonl"
+    kept: list[bytes] = []
+    try:
+        for line in steps.read_bytes().splitlines(keepends=True):
+            json.loads(line)
+            if not line.endswith(b"\n"):
+                break
+            kept.append(line)
+    except FileNotFoundError:
+        pass
+    except ValueError:
+        log.info("the last step of the turn %s is not complete", turn.name)
+    end = {"type": "turn_failed", "turn": turn.name, "at": _now(), "reason": CUT_REASON}
+    try:
+        write_file(steps, b"".join([*kept, json.dumps(end).encode() + b"\n"]))
+    except OSError as err:
+        log.warning("cannot end the turn %s: %s", turn.name, err)
+    _mark(turn, INTERRUPTED)
 
 
 def _create(path: Path) -> IO[bytes]:
@@ -349,13 +420,14 @@ class Session:
         turns = turn_folders(folder)
         last = int(turns[-1].name.partition("-")[0]) if turns else 0
         known = self.facts.get("turns")
-        self._last = max(last, known if isinstance(known, int) else 0)
+        self.last = max(last, known if isinstance(known, int) else 0)
 
     def begin(self, data: Mapping[str, Any]) -> TurnFolder:
         """The folder of a new turn. Turns can run at the same time."""
-        self._last += 1
-        self.facts["turns"] = self._last
-        return TurnFolder.make(self.folder / "turns", self._last, data)
+        self.last += 1
+        self.facts["turns"] = self.last
+        room = self._store.room if self._store else None
+        return TurnFolder.make(self.folder / "turns", self.last, data, room)
 
     def save(self) -> None:
         """Write the facts. Its time is the last use of the session. Turns that run
@@ -364,9 +436,9 @@ class Session:
             self.facts["used_at"] = _now()
             try_write(self._path, self.facts)
 
-    def end(self, turn: TurnFolder, context: Path | None) -> None:
+    def end(self, turn: TurnFolder, state: str, context: Path | None) -> None:
         """Close the folder of a turn, and hold the limits of the store."""
-        turn.close(context)
+        turn.close(state, context)
         self.save()
         if self._store is not None:
             self._store.tidy()
@@ -412,6 +484,10 @@ class Store:
         self._root = root.absolute()
         self.sessions = self._root / "sessions"
         self.inboxes = self._root / "inboxes"
+        # The size of the store at the last look, with the files of this process since
+        # then, and the time of the look.
+        self._size: tuple[int, float] | None = None
+        self._looks = threading.Lock()
 
     def _prepare(self) -> None:
         """Make the folders. Only root can open them, also after a change of the
@@ -456,7 +532,7 @@ class Store:
         try:
             facts: dict[str, Any] = {"version": 1, "created_at": _now()}
             if fork is not None:
-                facts["forked_from"] = self._fork(fork, folder, name or hidden)
+                facts |= self._fork(fork, folder, name or hidden)
             facts["used_at"] = facts["created_at"]
             write_file(folder / "session.json", json.dumps(facts).encode())
             if name is not None:
@@ -482,13 +558,25 @@ class Store:
             msg = f"there is no session {name}"
             raise StoreError(msg)
         lock = Lock.take(folder, f"the session {name}")
+        # This process is the only one that uses the session.
+        for turn in turn_folders(folder):
+            if _state(turn) is None:
+                _interrupted(turn)
         if name == MAIN:
-            self._adopt({self._root / k: folder / v for k, v in OLD_SESSION.items()})
-        # Marks of a crash: this process is the only one that uses the session.
-        for mark in folder.glob("turns/*/*/open"):
-            with contextlib.suppress(OSError):
-                mark.unlink()
+            self._adopt_chat(folder)
         return Session(folder, lock, self)
+
+    def _adopt_chat(self, folder: Path) -> None:
+        """Take the files of the older program. Its chat is no turn of this session, so
+        a fork needs it in a file of its own. That comes first: after a stop at any
+        place, the next start does the same again."""
+        old = self._root / "threads/chat.json"
+        if old.exists() and _newer(old, folder / "context.json"):
+            session = Session(folder)
+            write_file(folder / BASE, _packed(old.read_bytes()))
+            session.facts["base"] = session.last
+            session.save()
+        self._adopt({self._root / k: folder / v for k, v in OLD_SESSION.items()})
 
     def session(self, name: str) -> Session:
         """The session ``name``. Make it when it is not there."""
@@ -524,7 +612,7 @@ class Store:
                 continue
             aside = new.with_name(f"{new.name}.old")
             if new.exists():
-                if old.stat().st_mtime <= new.stat().st_mtime:
+                if not _newer(old, new):
                     old.replace(aside)
                     continue
                 new.replace(aside)
@@ -541,29 +629,22 @@ class Store:
         if not old.is_dir():
             msg = f"there is no session {fork.old}"
             raise StoreError(msg)
-        last: Path | None = None
-        # Before the history: a turn that ends now belongs to a later state.
-        turns = [t for t in turn_folders(old) if not (t / "open").exists()]
-        if fork.turn is not None:
-            last = _named(turns, fork.turn, fork.old)
-            turns = turns[: turns.index(last) + 1]
-            try:
-                data = gzip.decompress((last / "context.json.gz").read_bytes())
-            except FileNotFoundError:
-                msg = f"the turn {last.name} has no saved history"
-                raise StoreError(msg) from None
-        else:
-            try:
-                data = (old / "context.json").read_bytes()
-            except FileNotFoundError:
-                data = b"[]"
-            last = turns[-1] if turns else None
+        turns = [t for t in turn_folders(old) if _state(t) in WHOLE]
+        last, data = _start(old, turns, fork)
+        turns = turns[: turns.index(last) + 1] if last else []
         for turn in turns:
             _link(turn, folder / "turns" / turn.parent.name / turn.name)
         linked = {f"{turn.parent.name}/{turn.name}" for turn in turns}
         moved = _moved(data, self.sessions, name, linked)
         write_file(folder / "context.json", moved)
-        return {"session": fork.old, "turn": last.name if last else None}
+        facts: dict[str, Any] = {
+            "forked_from": {"session": fork.old, "turn": last.name if last else None}
+        }
+        if last is None or not (folder / "turns" / _place(last) / SNAPSHOT).exists():
+            # The start of a fork of this fork.
+            write_file(folder / BASE, _packed(moved))
+            facts["base"] = _number(last) if last else 0
+        return facts
 
     # --------------------------------------------------------------- clean-up
 
@@ -597,34 +678,62 @@ class Store:
                     lock.free()
                     log.info("deleted the unused session %s", folder.name)
 
-    def _shrink(self) -> None:
-        """Delete the oldest files of the turns until the store is small enough: first
-        the results and the saved histories, then whole turns with their inputs. The
-        running turns and the newest turn of each session stay."""
+    def room(self, size: int) -> bool:
+        """True when the store has room for ``size`` more bytes. Old turns make it."""
+        with self._looks:
+            used, at = self._size or (0, -math.inf)
+            if used + size > MAX_STORE or time.monotonic() - at > SIZE_SECONDS:
+                try:
+                    used, at = self._shrink(size), time.monotonic()
+                except OSError as err:
+                    log.warning("cannot measure the store of the sessions: %s", err)
+            fits = used + size <= MAX_STORE
+            self._size = used + size if fits else used, at
+            return fits
+
+    def _shrink(self, more: int = 0) -> int:
+        """Delete the oldest files of the turns until the store has room for ``more``
+        bytes: first the results and the saved histories of all sessions, then whole
+        turns with their inputs. The running turns stay, and the newest turn of
+        ``main``. Return the size after it."""
         links = _Links()
         old: list[tuple[float, Path]] = []
         for folder in self._folders():
             turns = turn_folders(folder)
             for turn in turns:
                 links.add(turn)
-                if turn != turns[-1] and not (turn / "open").exists():
-                    # The time of the folder changes with each file in it.
-                    with contextlib.suppress(FileNotFoundError):
-                        old.append(((turn / "input.json").stat().st_mtime, turn))
-        if links.size <= MAX_STORE:
-            return
+            for turn in _closed(folder, turns):
+                if folder.name == MAIN and turn == turns[-1]:
+                    continue
+                # The time of the folder changes with each file in it.
+                with contextlib.suppress(FileNotFoundError):
+                    old.append(((turn / "input.json").stat().st_mtime, turn))
+        if links.size + more <= MAX_STORE:
+            return links.size
         old.sort()
         steps: tuple[Callable[[Path], list[Path]], ...] = (
-            lambda turn: [turn / "outputs", turn / "context.json.gz"],
+            lambda turn: [turn / "outputs", turn / SNAPSHOT],
             lambda turn: [turn],
         )
         for step in steps:
             for _, turn in old:
                 for path in step(turn):
                     links.delete(path)
-                if links.size <= MAX_STORE:
+                if links.size + more <= MAX_STORE:
                     log.info("deleted old files of the turns, up to %s", turn.name)
-                    return
+                    return links.size
+        return links.size
+
+
+def _closed(session: Path, turns: list[Path]) -> list[Path]:
+    """The turns that do not run. Without its process, no turn runs."""
+    if all(_state(turn) for turn in turns):
+        return turns
+    try:
+        Lock.take(session, session.name).free()
+    except StoreError:
+        return [turn for turn in turns if _state(turn)]
+    return turns
 
 
 class _Links:
@@ -660,6 +769,46 @@ class _Links:
             shutil.rmtree(path, ignore_errors=True)
         else:
             path.unlink(missing_ok=True)
+
+
+def _newer(one: Path, other: Path) -> bool:
+    return not other.exists() or one.stat().st_mtime > other.stat().st_mtime
+
+
+def _number(turn: Path) -> int:
+    return int(turn.name.partition("-")[0])
+
+
+def _place(turn: Path) -> Path:
+    """The folder of ``turn`` below ``turns``."""
+    return Path(turn.parent.name) / turn.name
+
+
+def _start(old: Path, turns: list[Path], fork: Fork) -> tuple[Path | None, bytes]:
+    """The last turn of a fork, with the history after it. ``turns`` are the finished
+    ones. The file ``context.json`` can have a part of a turn that still runs."""
+    if fork.turn is not None:
+        last = _named(turns, fork.turn, fork.old)
+        try:
+            return last, gzip.decompress((last / SNAPSHOT).read_bytes())
+        except FileNotFoundError:
+            msg = f"the turn {last.name} has no saved history"
+            raise StoreError(msg) from None
+    facts = read_json(old / "session.json")
+    base = facts.get("base") if isinstance(facts, dict) else None
+    first = base if isinstance(base, int) else 0
+    for turn in reversed([t for t in turns if _number(t) > first]):
+        # The turn of an invocation has no history of the chat.
+        with contextlib.suppress(FileNotFoundError):
+            return turn, gzip.decompress((turn / SNAPSHOT).read_bytes())
+    before = [t for t in turns if _number(t) <= first]
+    with contextlib.suppress(FileNotFoundError):
+        data = gzip.decompress((old / BASE).read_bytes())
+        return before[-1] if before else None, data
+    if not (old / "context.json").exists():
+        return None, b"[]"
+    msg = f"the session {fork.old} has no finished turn with a saved history"
+    raise StoreError(msg)
 
 
 def _named(turns: list[Path], wanted: str, session: str) -> Path:
