@@ -5510,7 +5510,7 @@ by local day of HA, with today included:
 ## Diagnostics
 
 The diagnostics routes help the operator to find a stall of the app or the
-cause of memory growth (TASK-180). They are for the operator only: no agent
+cause of memory or database growth. They are for the operator only. No agent
 tool reaches them. Terms:
 
 - **Event loop**: the asyncio loop of the app process. It runs every
@@ -5863,6 +5863,46 @@ gives 400 `invalid_body`.
 tracemalloc costs memory (about 30 to 60 bytes for each live Python
 object) and CPU time (each allocation is slower). Turn it on for the time
 of an analysis only.
+
+### Read the storage report
+
+`GET api/diagnostics/storage` reads the main app database on request.
+A worker opens a read-only SQLite snapshot. Concurrent requests share
+one scan. The response has these fields.
+
+- `now` gives the snapshot time in UTC.
+- `tables` gives one entry per table, including the SQLite schema. Each
+  entry has a `name` and `used_bytes`. This size includes all pages of the
+  table and its indexes. It excludes free pages and the write-ahead log.
+  Measured sizes come first, largest first. A null size means the scan
+  could not count all the pages of this table.
+- `by_agent` is true for tables with an `agent_id` column and for
+  `room_messages`. The `agents` array gives up to five agents in order of
+  decreasing `bytes`, then by `agent_id`. Each entry gives the agent
+  `name` or null if unknown. `agent_source` gives the method.
+  - `counter` uses the chat and room allowances. These counters charge at
+    least 1 KiB per post. Room messages count toward the agent that created
+    the room. Rooms a person created do not count. Until the counters
+    include old messages after an upgrade, the affected list is null.
+  - `sample` gives an estimate. The worker probes up to 48 row IDs across
+    the table and scales the bytes of the sampled values to the ID range.
+    Gaps count as zero. The estimate excludes indexes and page overhead.
+    It can miss agents or large records. The page labels it “about”.
+  - For other tables, `agent_source` and `agents` are null.
+- `partial` is true if a size or an applicable agent list is unavailable.
+  Missing lists are null. An empty list means no agent data. One page
+  count can take up to 200 ms. The scan allows 1.7 seconds in all.
+  The route returns the available figures within two seconds or gives
+  503 `unavailable` if the worker cannot return a result in time.
+- `retention` gives the last completed run of each scheduled cleanup
+  of the main database. The radio store has its own cleanup.
+  The keys are `agent_retention`, `record_retention`, `files`, `traces`,
+  `scheduler`, `proposals` and `versions`. Each value is null until the
+  first run after the update. Then it holds `finished_at` in UTC and
+  `deleted`, a map of counts by table or kind of item. The counts cover
+  direct deletions, including orphan files and snapshots. A missing count
+  means zero. Each new run replaces the previous result, even if it
+  deleted nothing. The results survive a restart.
 
 ## Change events
 

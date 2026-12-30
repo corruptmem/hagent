@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { MemoryReport } from "../../api/types";
+import { formatDate } from "../../components/dateTime";
 import { DIAGNOSTICS, fakeApi } from "../../test/fakeApi";
 import { Diagnostics } from "./Diagnostics";
 
@@ -141,5 +142,74 @@ describe("Diagnostics", () => {
     expect(
       within(box).getByRole("list", { name: "Allocation growth" }).textContent,
     ).toContain("hagent_app/ha/state_cache.py:120");
+  });
+});
+
+it("requests table sizes, agents and the last cleanup only on demand", async () => {
+  const path = "/api/diagnostics/storage";
+  const api = fakeApi((call) =>
+    call.path === path
+      ? ok({
+          now: MEMORY.now,
+          partial: true,
+          tables: [
+            {
+              name: "tool_audit",
+              used_bytes: 5000000,
+              by_agent: true,
+              agent_source: "sample",
+              agents: [{ agent_id: "a", name: "Garden", bytes: 2000 }],
+            },
+            {
+              name: "agents",
+              used_bytes: null,
+              by_agent: false,
+              agent_source: null,
+              agents: null,
+            },
+            {
+              name: "room_messages",
+              used_bytes: null,
+              by_agent: true,
+              agent_source: "counter",
+              agents: [{ agent_id: "b", name: "Kitchen", bytes: 4000 }],
+            },
+          ],
+          retention: {
+            agent_retention: null,
+            record_retention: {
+              finished_at: MEMORY.now,
+              deleted: { tool_audit: 42 },
+            },
+          },
+        })
+      : undefined,
+  );
+  const box = await section();
+  const user = userEvent.setup();
+  const show = await within(box).findByRole("button", {
+    name: "Show storage report",
+  });
+  expect(api.calls.some((c) => c.path === path)).toBe(false);
+  await user.click(show);
+  const sizes = await within(box).findByRole("table", {
+    name: "Database tables",
+  });
+  expect(sizes.textContent).toContain("5.0 MB");
+  expect(sizes.textContent).toContain("Garden");
+  expect(sizes.textContent).toContain("about 2.0 kB");
+  expect(sizes.textContent).toContain("Kitchen 4.0 kB");
+  expect(sizes.textContent).toContain("Not measured");
+  const runs = within(box).getByRole("table", { name: "Retention jobs" });
+  expect(runs.textContent).toContain("No run recorded");
+  expect(runs.textContent).toContain(formatDate(MEMORY.now));
+  expect(runs.textContent).toContain("tool_audit");
+  expect(runs.textContent).toContain("42");
+  expect(box.textContent).toContain("time limit");
+  await user.click(
+    within(box).getByRole("button", { name: "Refresh storage report" }),
+  );
+  await waitFor(() => {
+    expect(api.calls.filter((c) => c.path === path)).toHaveLength(2);
   });
 });

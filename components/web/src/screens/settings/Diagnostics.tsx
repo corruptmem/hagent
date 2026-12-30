@@ -1,3 +1,4 @@
+import { StorageReport } from "../StorageReport";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { api } from "../../api/client";
@@ -191,6 +192,7 @@ export function Diagnostics({ children }: { children?: ReactNode }) {
       </button>
       <ErrorMessage error={memory.error} />
       {memory.data ? <MemoryView report={memory.data} /> : null}
+      <StorageReport />
     </SettingCard>
   );
 }

@@ -325,8 +325,14 @@ def list_events(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any]]
     return [dict(row) for row in rows]
 
 
-def prune(conn: sqlite3.Connection, before: datetime) -> None:
+def prune(conn: sqlite3.Connection, before: datetime) -> dict[str, int]:
     """Delete runs and events older than ``before``."""
     cutoff = before.isoformat()
-    conn.execute("DELETE FROM scheduler_runs WHERE at < ?", (cutoff,))
-    conn.execute("DELETE FROM scheduler_events WHERE received_at < ?", (cutoff,))
+    return {
+        "scheduler_runs": conn.execute(
+            "DELETE FROM scheduler_runs WHERE at < ?", (cutoff,)
+        ).rowcount,
+        "scheduler_events": conn.execute(
+            "DELETE FROM scheduler_events WHERE received_at < ?", (cutoff,)
+        ).rowcount,
+    }
