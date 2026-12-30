@@ -3811,9 +3811,16 @@ does not report the unpacked image size). `GET /self` shows
 `machine.limits` can set a lower memory, CPU or disk limit for one machine.
 The settings are the ceilings: a save above a setting fails, and the outer
 shell also clamps each value to the setting when it applies it. So a later
-lower setting applies at once. The outer shell patches the Incus config and
-the root disk at the next converge, with no restart. Section 19 has the
-rules.
+lower setting applies at the next start of the app. The outer shell patches the
+Incus config and the root disk at the next converge, with no restart of the
+machine. Section 19 has the rules.
+
+The config key `user.hagent.limits` holds the limits that the app wrote last
+(TASK-292.22). The app writes the limits when this key is not the wanted value,
+in one patch with the key. So a patch that failed runs again. A limit that a
+person changed with Incus stays until the limits of the agent or the settings
+change. `GET /self` reads the limits from the Incus config, so it shows what the
+machine has. A limit that Incus does not have is `null`.
 
 **A full disk (TASK-210.38).** Incus writes its own files, for example
 `backup.yaml`, into the volume of the machine at each start and each
@@ -4989,10 +4996,33 @@ Implementation (TASK-210.3):
 - Each change of one agent runs under one lock of that agent. The step
   reads the agent again under the lock, so the end state follows the
   last change. A delete during a slow create leaves no machine.
+- A step that fails runs again with no restart of the app (see "The repair").
 - The check runs at each app start, on the event loop. The Settings
   action "Check again" (`POST api/harnesses/machine/check`, TASK-210.10)
   runs it again in a thread. Only a start binds the runtime: a check that
   passes after a start without the runtime gives `restart_needed`.
+
+### The repair (TASK-292.22)
+
+Each 60 s the app compares the agents with the instances in Incus. This check is
+the **repair**. It does these steps:
+
+| What it finds | What it does |
+|---|---|
+| The agent is off, and its machine runs | Stop the machine. |
+| A person deleted the agent, and its machine exists | Delete the machine. |
+| The last converge of the agent failed | Converge again. |
+| A stop failed | Stop the machine again. |
+| Incus did not take the limits | Set the limits again. |
+
+- The repair starts a machine only after a start of the app that failed. It starts
+  no machine in the maintenance mode, and it plans no start for the end of the mode.
+- A machine that crashed stays off. So does a machine that the operator stopped.
+- After each failed repair of one agent, the next one waits longer: 1, 2, 4, 8 and
+  then 15 minutes.
+- The repair skips an agent while another step of its machine runs.
+- The status of the agent names the failed step and its error until the step
+  works. A deleted agent has no status, so System health shows its machine.
 
 ### Unknown machines (TASK-292.8)
 

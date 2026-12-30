@@ -36,6 +36,10 @@ def _fake(env: Env) -> FakeIncus:
     return env.fake
 
 
+async def _reaches(env: Env, agent_id: str, status: str) -> None:
+    await wait_until(lambda: _status(env, agent_id) == status)
+
+
 def _name(agent_id: str) -> str:
     return f"hagent-{agent_id}"
 
@@ -44,7 +48,7 @@ async def _machines(env: Env, count: int) -> list[str]:
     """Running machines with one version each."""
     found = [(await env.h.agent(kind="machine")).id for _ in range(count)]
     for agent_id in found:
-        await wait_until(lambda a=agent_id: _status(env, a) == "Running")
+        await _reaches(env, agent_id, "Running")
     await wait_until(lambda: not env.router._changes)
     assert env.machine.versions is not None
     for agent_id in found:

@@ -51,7 +51,9 @@ _LOG = logging.getLogger(__name__)
 # ``other_name``: an agent has the ID of the machine, but its machine has
 # another name, for example after a change of ``name_prefix`` or a copy that a
 # person made with Incus.
-type Reason = Literal["no_agent", "other_installation", "other_name"]
+# ``delete_failed``: a person deleted the agent, and Incus did not delete the
+# machine yet. The app tries again (TASK-292.22).
+type Reason = Literal["no_agent", "other_installation", "other_name", "delete_failed"]
 
 BASE = "/api/machine/unknown"
 ONE = BASE + "/{name:[A-Za-z0-9-]{1,63}}"
@@ -112,6 +114,8 @@ class UnknownMachines:
         # The machines that the start found and that still run. ``None``: the
         # app did not look yet.
         self._left: set[str] | None = None
+        # The error of each delete that failed, by the ID of the deleted agent.
+        self.faults: dict[str, str] = {}
 
     async def listing(self) -> list[Unknown]:
         """The unknown machines now. It reads Incus first: a new agent has its
@@ -129,6 +133,8 @@ class UnknownMachines:
             reason = "no_agent"
         elif not m.named:
             reason = "other_name"
+        elif row.deleted and m.agent_id in self.faults:
+            reason = "delete_failed"
         else:
             # The machine of an agent, or of an agent that a person deleted.
             return None
@@ -194,6 +200,7 @@ class UnknownMachines:
             if not u.writable:
                 raise _not_writable()
             await self._machines.delete_unknown(u.found)
+            self.faults.pop(u.found.agent_id, None)
 
     async def adopt(
         self, name: str, make: Callable[[str], Awaitable[Any]]
@@ -297,6 +304,9 @@ class UnknownApi:
                     "deletable": u.writable
                     and not (u.found.named and u.agent is not None),
                     "adoptable": u.adoptable,
+                    "error": parts.faults.get(u.found.agent_id)
+                    if u.reason == "delete_failed"
+                    else None,
                 }
                 for u in found
             ]

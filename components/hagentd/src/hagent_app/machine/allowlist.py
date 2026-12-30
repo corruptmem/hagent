@@ -47,6 +47,10 @@ AGENT_KEY = "user.hagent.agent_id"
 # The install that made or adopted the machine (TASK-292.8). A machine from
 # before this key has none.
 INSTALLATION_KEY = "user.hagent.installation_id"
+# The limits that the app wrote last (TASK-292.22). It tells a new limit of the
+# app from a limit that a person changed with Incus.
+LIMITS_KEY = "user.hagent.limits"
+_LIMITS = re.compile(r"^\d+MiB \d+% \d+GiB$")
 # A place in the journal of a machine (TASK-210.24).
 CURSOR = re.compile(r"s=[0-9a-f]{1,32}(;[a-z]=[0-9a-f]{1,32}){1,8}", re.ASCII)
 # The only command that the app runs in a machine: the read of its journal
@@ -238,6 +242,7 @@ CONFIG_KEYS: Mapping[str, Check] = {
     MANAGED_KEY: lambda v, _p, _c: v == "true",
     AGENT_KEY: lambda v, _p, _c: _AGENT_ID.match(v) is not None,
     INSTALLATION_KEY: lambda v, _p, c: v == c.installation_id,
+    LIMITS_KEY: lambda v, _p, _c: _LIMITS.match(v) is not None,
 }
 
 

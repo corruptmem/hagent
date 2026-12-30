@@ -119,6 +119,7 @@ class StatusApi:
             "fault": status.value == "error" and found["state"] != "running",
             "held": status.held,
             "failed": status.failed,
+            "failed_error": status.error,
             "ports": ports,
             "sub_agents": await parts.machine.sub_agents(agent.id),
         }

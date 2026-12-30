@@ -485,6 +485,8 @@ async def test_the_converge_patch_leaves_the_filter_to_the_start(
     config = shell.fake.instances[machine.name]["config"]
     config.pop("raw.seccomp")
     config["limits.memory"] = "1MiB"
+    # The limits that the app wrote last were others (TASK-292.22).
+    config["user.hagent.limits"] = "1MiB 1% 1GiB"
     assert await shell.machines.apply_limits("a1")
     assert "raw.seccomp" not in config
     shell.fake.requests.clear()

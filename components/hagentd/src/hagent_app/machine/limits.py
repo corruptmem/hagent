@@ -11,13 +11,14 @@ definition cannot pass it. Each save of a definition runs ``limit_errors``
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.harness.kinds import MACHINE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from hagent_app.agents.definition import AgentDefinition, MachineLimits
     from hagent_app.machine.config import MachineConfig
@@ -34,6 +35,55 @@ class Limits:
     memory_mib: int
     cpu_percent: int
     disk_gib: int
+
+    def mark(self) -> str:
+        """The value of the config key ``user.hagent.limits``."""
+        return f"{self.memory_mib}MiB {self.cpu_percent}% {self.disk_gib}GiB"
+
+
+_SIZE = re.compile(r"^(\d+)\s*([kKMGT]?i?B?)$")
+_UNITS = {
+    "": 1, "B": 1,
+    "kB": 10**3, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12,
+    "KiB": 2**10, "MiB": 2**20, "GiB": 2**30, "TiB": 2**40,
+}  # fmt: skip
+_ALLOWANCE = re.compile(r"^(\d+)ms/(\d+)ms$")
+_PERCENT = re.compile(r"^(\d+)%$")
+
+
+def size_bytes(text: Any) -> int | None:
+    """A size of the Incus config in bytes, or ``None``: no limit, or a form
+    that the app does not know."""
+    match = _SIZE.match(str(text or ""))
+    unit = None if match is None else _UNITS.get(match[2])
+    return None if match is None or unit is None else int(match[1]) * unit
+
+
+def in_incus(data: Mapping[str, Any], image_bytes: int) -> dict[str, float | None]:
+    """The limits that the instance ``data`` has now, as ``GET /self`` shows
+    them. ``None``: Incus has no such limit. ``image_bytes`` is the part of the
+    root disk that the image gets."""
+    config = data.get("config") or {}
+    memory = size_bytes(config.get("limits.memory"))
+    disk = size_bytes(((data.get("devices") or {}).get("root") or {}).get("size"))
+    allowance = str(config.get("limits.cpu.allowance") or "")
+    cpu: int | None = None
+    if match := _ALLOWANCE.match(allowance):
+        cpu = round(int(match[1]) * 100 / max(int(match[2]), 1))
+    elif match := _PERCENT.match(allowance):
+        cpu = int(match[1])
+    processes = str(config.get("limits.processes") or "")
+    return {
+        "memory_mib": None if memory is None else memory // 2**20,
+        "cpu_percent": cpu,
+        "processes": int(processes) if processes.isdecimal() else None,
+        "disk_gib": None if disk is None else _gib(disk - image_bytes),
+    }
+
+
+def _gib(size: int) -> float:
+    value = round(max(size, 0) / 2**30, 2)
+    return int(value) if value == int(value) else value
 
 
 def effective(config: MachineConfig, limits: MachineLimits | None) -> Limits:

@@ -1612,13 +1612,16 @@ it by itself.
 {"available": true,
  "machines": [{"name": "hagent-3f2a…", "reason": "no_agent", "agent": null,
                "state": "stopped", "created_at": "2026-12-09T00:00:00Z",
-               "versions": 3, "deletable": true, "adoptable": true}]}
+               "versions": 3, "deletable": true, "adoptable": true,
+               "error": null}]}
 ```
 
 - `available` is false while the machine harness does not run.
 - `reason` is `no_agent`, `other_installation` (the machine has the ID of another
-  install, and the app does not change it) or `other_name` (an agent has the ID of
-  the machine, but its machine has another name).
+  install, and the app does not change it), `other_name` (an agent has the ID of
+  the machine, but its machine has another name) or `delete_failed` (a person
+  deleted the agent, but Incus did not delete the machine: the app tries again, and
+  `error` says why it failed).
 - `agent` is the name of the agent of the database with the ID of the machine, else
   `null`. `versions` is the number of its saved versions.
 
@@ -2598,7 +2601,7 @@ good for 1.5 seconds.
  "processes": {"items": [{"pid": 212, "command": "python -m hagent_agent",
                           "cpu": 0.08, "memory": 148897792}],
                "count": 1, "more": false},
- "enabled": true, "fault": false, "held": false, "failed": null,
+ "enabled": true, "fault": false, "held": false, "failed": null, "failed_error": null,
  "ports": [{"name": "graph", "mode": "ui", "port": 8080, "title": "Heating graph",
             "path": "/", "state": "active", "methods": null,
             "url": "http://hagent.local:18000/graph/", "listening": true}],
@@ -2631,9 +2634,13 @@ good for 1.5 seconds.
 - `held` is true when the operator stopped the machine. It stays true when the
   stop failed or when a program on the host starts the machine, so `state` can be
   `running`.
-- `failed` is the last step that failed: `stop`, `start`, `restart` or `null`. A
-  start of the app counts too. It is `null` again when the machine reaches the
-  state of that step.
+- `failed` is the last step that failed: `stop`, `start`, `restart`, `limits` (Incus
+  did not take the limits of the agent) or `null`. A step of the app counts too. It
+  is `null` again when the machine reaches the state of that step. The app runs a
+  failed step of its own again each minute, and then less often (design-machine
+  section 14).
+- `failed_error` is the error of that step in one line of at most 300 characters,
+  else `null`.
 - `fault` is true when the machine is off after a crash or after a start that
   failed. The status sensor then shows `error`.
 

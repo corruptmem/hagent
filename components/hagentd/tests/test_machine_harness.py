@@ -240,7 +240,7 @@ async def test_an_old_machine_fails_before_mounts_or_start(
     machines._meta_checked.discard(name)
     with pytest.raises(MachineError, match="machine layout"):
         await env.machine.ensure(agent.id)
-    assert env.machine._failed[agent.id] == "start"
+    assert env.machine._failed[agent.id].step == "start"
     with pytest.raises(MachineError, match="machine layout"):
         await machines.start(agent.id)
     assert _status(env, agent.id) == ("Running" if running else "Stopped")

@@ -40,6 +40,8 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
 
+import aiohttp
+
 from hagent_app.machine.allowlist import (
     AGENT_KEY,
     BIN_DEVICE,
@@ -48,6 +50,7 @@ from hagent_app.machine.allowlist import (
     CHANNEL_TCP,
     EGRESS_DEVICE,
     INSTALLATION_KEY,
+    LIMITS_KEY,
     MANAGED_KEY,
     PORT_DEVICE_PREFIX,
     RAW_SECCOMP,
@@ -74,7 +77,7 @@ from hagent_app.machine.client_dir import write_env
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.images import Image, ImageError
 from hagent_app.machine.incus import IncusClient, IncusError
-from hagent_app.machine.limits import Limits, effective
+from hagent_app.machine.limits import Limits, effective, in_incus
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.states import Change, StateRecords, caused
 from hagent_app.maintenance.gate import RunGate
@@ -307,6 +310,7 @@ class Machines:
         self._create_lock = asyncio.Lock()
         # The machines with the disk reserve in use, by agent ID.
         self.reserve_used: set[str] = set()
+        self._limits_read: dict[str, dict[str, float | None]] = {}
         # The machines whose last start failed for a full disk, by agent ID.
         self.start_disk_full: set[str] = set()
         # The maintenance mode closes it: then no machine starts (TASK-288).
@@ -896,6 +900,7 @@ class Machines:
             MANAGED_KEY: "true",
             AGENT_KEY: agent_id,
             INSTALLATION_KEY: config.installation_id,
+            LIMITS_KEY: limits.mark(),
         }
 
     def _devices(
@@ -1206,31 +1211,55 @@ class Machines:
 
     async def apply_limits(self, agent_id: str) -> bool:
         """Set the memory, the CPU time and the root disk of the machine to the
-        limits of the agent when they differ (TASK-210.30). Incus applies them
-        to a machine that runs. The reserve of a full disk stays. Return true
-        when the machine changed."""
+        limits of the agent (TASK-210.30). Incus applies them to a machine that
+        runs. The reserve of a full disk stays. Return true when the machine
+        changed.
+
+        The machine keeps the limits that the app wrote last
+        (``user.hagent.limits``). While they are the wanted ones, the app writes
+        nothing: a person can change a limit with Incus. A write that failed did
+        not change the key, so the next call writes again (TASK-292.22)."""
         paths = self.paths(agent_id)
         limits = self.limits_of(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             config = data.get("config") or {}
+            if config.get(LIMITS_KEY) == limits.mark():
+                return False
             want = {
                 "limits.memory": f"{limits.memory_mib}MiB",
                 "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
+                LIMITS_KEY: limits.mark(),
             }
-            body: dict[str, Any] = {}
-            changed = {k: v for k, v in want.items() if config.get(k) != v}
-            if changed:
-                body["config"] = changed
+            body: dict[str, Any] = {
+                "config": {k: v for k, v in want.items() if config.get(k) != v}
+            }
             reserve = agent_id in self.reserve_used
             root = self._root(paths, reserve=reserve, agent_id=agent_id)
             if ((data.get("devices") or {}).get(ROOT_DEVICE) or {}) != root:
                 body["devices"] = {ROOT_DEVICE: root}
-            if not body:
-                return False
             await self._incus.patch(paths.machine, body, paths)
         _LOG.info("machine %s has new limits: %s", paths.machine, limits)
         return True
+
+    async def limits_now(self, agent_id: str) -> dict[str, float | None]:
+        """The limits in the Incus config of the machine, for ``GET /self``
+        (TASK-292.22). While Incus does not answer, the last values that it
+        gave."""
+        paths = self.paths(agent_id)
+        try:
+            data = await self._incus.instance(paths.machine)
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("cannot read the limits of %s: %s", paths.machine, err)
+            return self._limits_read.get(agent_id) or in_incus({}, 0)
+        size = self._config.root_size_bytes(
+            reserve=agent_id in self.reserve_used,
+            disk_gib=1,
+            image_mib=self.image_mib_of(agent_id),
+        )
+        found = in_incus(data, size - 2**30)
+        self._limits_read[agent_id] = found
+        return found
 
     async def _free_idmap_base(self) -> int:
         """The lowest free pinned idmap base. Each isolated instance of the

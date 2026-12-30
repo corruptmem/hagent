@@ -33,6 +33,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -132,17 +133,19 @@ from hagent_app.machine.shutdown_routes import ShutdownPort
 from hagent_app.machine.states import (
     OPERATOR,
     Action,
+    Failure,
     MachineStatus,
     Record,
     StateRecords,
     caused,
+    error_text,
 )
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from hagent_app.machine.terminal_api import TerminalApi, TerminalParts
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.traffic import Traffic
 from hagent_app.machine.ui import MachineUi
-from hagent_app.machine.unknown import UnknownApi, UnknownMachines, deleted
+from hagent_app.machine.unknown import UnknownApi, UnknownMachines, agent_rows, deleted
 from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
@@ -187,6 +190,12 @@ UPKEEP_SECONDS = 5.0
 # The check of the sources of ``/hagent/run`` that change with no new definition
 # version, for example a skill (design-machine section 3.6).
 METADATA_SECONDS = 60.0
+# How often the app compares the machines with the agents (TASK-292.22), the
+# longest time between two repairs of one agent, and the repairs at one time.
+REPAIR_SECONDS = 60.0
+REPAIR_MAX_SECONDS = 900.0
+REPAIR_MACHINES = 4
+_monotonic = time.monotonic
 # The prune of unused and orphaned attachments.
 FILE_PRUNE_SECONDS = 3600.0
 FILES_DIR = "machine-files"
@@ -263,7 +272,14 @@ class MachineComponent:
         self._asked: set[str] = set()
         # The last step that failed, by agent ID: a step of the operator, or a
         # start of the app. It ends when the machine reaches the state.
-        self._failed: dict[str, Action] = {}
+        self._failed: dict[str, Failure] = {}
+        # The limits that Incus did not take (TASK-292.22).
+        self._limit_faults: dict[str, Failure] = {}
+        # The agents whose last converge failed, and whether it was for a saved
+        # change. ``repair`` runs it again.
+        self._unsettled: dict[str, bool] = {}
+        # The failed repairs of an agent, and the time of the next one.
+        self._repairs: dict[str, tuple[int, float]] = {}
         # The last time that the app saw a spent budget of an agent. Such an
         # agent can stop its reads on purpose (TASK-210.33).
         # The agents whose last known budget was spent, with the start of the
@@ -618,6 +634,7 @@ class MachineComponent:
         self._bind_rooms(ctx.db)
         self._tasks = [
             asyncio.create_task(self._reconcile(managed), name="machine-reconcile"),
+            asyncio.create_task(self._repair_watch(), name="machine-repair"),
             asyncio.create_task(self._pool_watch(), name="machine-pool"),
             asyncio.create_task(self._trace_upkeep(), name="machine-traces"),
             asyncio.create_task(self._version_upkeep(), name="machine-versions"),
@@ -1153,9 +1170,9 @@ class MachineComponent:
                     await self._cut_drafts(agent_id)
                 if action != "stop":
                     await self._run_machine(agent_id)
-        except Exception:
+        except Exception as err:
             _LOG.exception("%s of the machine of agent %s failed", action, agent_id)
-            self._failed[agent_id] = action
+            self._failed[agent_id] = Failure.of(action, err)
             if self.records is not None:
                 # The status comes from the last look.
                 self.records.poke()
@@ -1209,7 +1226,7 @@ class MachineComponent:
     def _ended(self, agent_id: str, *, running: bool) -> None:
         """The machine reached a state: the failure that is about it ends."""
         failed = self._failed.get(agent_id)
-        if failed is not None and (failed != "stop") == running:
+        if failed is not None and (failed.step != "stop") == running:
             del self._failed[agent_id]
 
     async def _started_outside(self, agent_id: str) -> None:
@@ -1222,8 +1239,13 @@ class MachineComponent:
             await self._after_start(agent_id)
 
     async def _stop_machine(self, agent_id: str) -> None:
-        with self._moving(agent_id, "stopping"):
-            await self._machines().stop(agent_id)
+        try:
+            with self._moving(agent_id, "stopping"):
+                await self._machines().stop(agent_id)
+        except Exception as err:
+            self._failed[agent_id] = Failure.of("stop", err)
+            self._moved(agent_id)
+            raise
         self._ended(agent_id, running=False)
 
     async def status(self, agent_id: str, live: str | None = None) -> MachineStatus:
@@ -1244,7 +1266,14 @@ class MachineComponent:
             and self.records is not None
         ):
             self.records.poke()
-        return states.status_of(mark, self._failed.get(agent_id), held=held)
+        failure = self._failed.get(agent_id)
+        step = None if failure is None else failure.step
+        status = states.status_of(mark, step, held=held)
+        if status.failed is None:
+            failure = self._limit_faults.get(agent_id)
+        if failure is None:
+            return status
+        return replace(status, failed=failure.step, error=failure.error)
 
     async def state_records(
         self, agent_id: str, limit: int, before: int | None
@@ -1439,30 +1468,144 @@ class MachineComponent:
             await self.egress.apply(agent_id)
         async with self._agent_lock(agent_id):
             agent = None if self._reader is None else await self._reader.get(agent_id)
-            if agent is None:
-                if self._db is not None and await self._db.run(
-                    lambda c: deleted(c, agent_id)
-                ):
-                    await self._remove(agent_id)
-                return
-            if not MACHINE.owns(agent.definition):
-                return
-            await self._machines().claim(agent_id)
-            if self.repos is not None:
-                self.repos.set_remotes(agent_id, agent.definition.machine.repos)
-            if self._config is not None:
-                limits = effective(self._config, agent.definition.machine.limits)
-                before = self._limits.get(agent_id)
-                self._limits[agent_id] = limits
-                if before is not None and before != limits:
-                    await self._apply_limits(agent_id)
-            await self._version_before_change(agent_id, agent.version, updated)
-            held = await self.held(agent_id)
-            if held and not agent.enabled and self._db is not None:
-                await self._db.run(lambda c: states.end_hold(c, agent_id))
-            await self._match(agent, held=held, at_start=at_start, resting=resting)
+            try:
+                await self._settle_agent(
+                    agent_id, agent, updated=updated, at_start=at_start, resting=resting
+                )
+            except Exception as err:
+                self._note_unsettled(agent_id, agent, err, updated=updated)
+                raise
+            # In the maintenance mode, an agent that is on still waits for its
+            # machine: a start that failed before the mode is not done.
+            if agent is None or not agent.enabled or not self.gate.closed:
+                self._unsettled.pop(agent_id, None)
+                self._failed.pop(agent_id, None)
         # Also at the app start: a change just before a stop has no wake yet.
-        await self._wake_changed(agent_id, agent.version)
+        if agent is not None and MACHINE.owns(agent.definition):
+            await self._wake_changed(agent_id, agent.version)
+
+    async def _settle_agent(
+        self,
+        agent_id: str,
+        agent: Agent | None,
+        *,
+        updated: bool,
+        at_start: bool,
+        resting: bool,
+    ) -> None:
+        """The part of ``converge`` under the lock of the agent."""
+        if agent is None:
+            if self._db is not None and await self._db.run(
+                lambda c: deleted(c, agent_id)
+            ):
+                await self._remove(agent_id)
+            return
+        if not MACHINE.owns(agent.definition):
+            return
+        await self._machines().claim(agent_id)
+        if self.repos is not None:
+            self.repos.set_remotes(agent_id, agent.definition.machine.repos)
+        if self._config is not None:
+            self._limits[agent_id] = effective(
+                self._config, agent.definition.machine.limits
+            )
+            await self._apply_limits(agent_id)
+        await self._version_before_change(agent_id, agent.version, updated)
+        held = await self.held(agent_id)
+        if held and not agent.enabled and self._db is not None:
+            await self._db.run(lambda c: states.end_hold(c, agent_id))
+        await self._match(agent, held=held, at_start=at_start, resting=resting)
+
+    # ----------------------------------------------------------- repair
+
+    def _note_unsettled(
+        self, agent_id: str, agent: Agent | None, err: Exception, *, updated: bool
+    ) -> None:
+        """Keep a failed converge for ``repair`` and for the status."""
+        self._unsettled[agent_id] = updated or self._unsettled.get(agent_id, False)
+        if agent is None:
+            # A deleted agent has no page: System health shows its machine.
+            if self.unknown is not None:
+                self.unknown.faults[agent_id] = error_text(err)
+            return
+        if agent_id not in self._failed:
+            step: Action = "start" if agent.enabled else "stop"
+            self._failed[agent_id] = Failure.of(step, err)
+        self._moved(agent_id)
+
+    async def _repair_watch(self) -> None:
+        while True:
+            await asyncio.sleep(REPAIR_SECONDS)
+            try:
+                await self.repair()
+            except Exception:
+                _LOG.exception("the repair of the machines failed")
+
+    async def repair(self) -> None:
+        """Compare the agents with the machines in Incus, and run each step that
+        failed again (TASK-292.22). It runs each ``REPAIR_SECONDS``. After each
+        failure of one agent, the next repair of this agent waits longer.
+
+        It stops the machine of an agent that is off, deletes the machine of a
+        deleted agent, and sets the limits. It starts a machine only when a
+        start of the app failed, and never in the maintenance mode. A machine
+        that crashed stays off. It skips an agent whose lock is held."""
+        if self.machines is None or self._reader is None or self._db is None:
+            return
+        await self._rest_unknown()
+        found = [
+            m for m in await self.machines.everything() if m.named and not m.foreign
+        ]
+        rows = await self._db.run(agent_rows)
+        off = {a.id for a in await self._reader.list_agents() if not a.enabled}
+        due = {
+            *self._unsettled,
+            *(a for a, failure in self._failed.items() if failure.step == "stop"),
+            *(m.agent_id for m in found if m.running and m.agent_id in off),
+            *(
+                m.agent_id
+                for m in found
+                if (row := rows.get(m.agent_id)) is not None and row.deleted
+            ),
+        }
+        limits = set(self._limit_faults) - due
+        for agent_id in set(self._repairs) - due - limits:
+            del self._repairs[agent_id]
+        room = asyncio.Semaphore(REPAIR_MACHINES)
+
+        async def one(agent_id: str) -> None:
+            async with room:
+                await self._repair_agent(agent_id, limits_only=agent_id in limits)
+
+        await asyncio.gather(*(one(a) for a in sorted(due | limits)))
+
+    async def _repair_agent(self, agent_id: str, *, limits_only: bool) -> None:
+        failures, after = self._repairs.get(agent_id, (0, 0.0))
+        lock = self._agent_lock(agent_id)
+        if lock.locked() or _monotonic() < after:
+            return
+        try:
+            if limits_only:
+                async with lock:
+                    await self._apply_limits(agent_id)
+            else:
+                await self.converge(
+                    agent_id,
+                    updated=self._unsettled.get(agent_id, False),
+                    at_start=True,
+                )
+        except Exception as err:
+            _LOG.warning(
+                "the repair of the machine of agent %s failed: %s",
+                agent_id,
+                error_text(err),
+            )
+        else:
+            if agent_id not in self._limit_faults:
+                self._repairs.pop(agent_id, None)
+                return
+        wait = min(REPAIR_SECONDS * 2**failures, REPAIR_MAX_SECONDS)
+        self._repairs[agent_id] = (failures + 1, _monotonic() + wait)
 
     # ---------------------------------------------------------- helpers
 
@@ -1759,8 +1902,14 @@ class MachineComponent:
             # The mode began after the caller asked: the start waits for its end.
             if await self._want(agent_id):
                 await self._run_machine(agent_id)
-        except OSError, aiohttp.ClientError, IncusError, MachineError, TimeoutError:
-            self._failed[agent_id] = "start"
+        except (
+            OSError,
+            aiohttp.ClientError,
+            IncusError,
+            MachineError,
+            TimeoutError,
+        ) as err:
+            self._failed[agent_id] = Failure.of("start", err)
             # A start that fails gives no record, so nothing else tells the
             # sensor and the panel.
             self._moved(agent_id)
@@ -1768,13 +1917,26 @@ class MachineComponent:
 
     async def _apply_limits(self, agent_id: str) -> None:
         """Give an existing machine the new limits of its agent. A fault here
-        does not stop the converge: the next change tries again."""
+        does not stop the converge: the status shows it, and ``repair`` tries
+        again."""
         machines = self._machines()
         try:
-            if await machines.find(agent_id) is not None:
+            # ``get`` also reads whether the reserve of a full disk is in use.
+            if await machines.get(agent_id) is not None:
                 await machines.apply_limits(agent_id)
-        except OSError, aiohttp.ClientError, IncusError, MachineError:
+        except (
+            OSError,
+            aiohttp.ClientError,
+            IncusError,
+            MachineError,
+            TimeoutError,
+        ) as err:
             _LOG.exception("cannot set the limits of the machine of %s", agent_id)
+            self._limit_faults[agent_id] = Failure.of("limits", err)
+            self._moved(agent_id)
+        else:
+            if self._limit_faults.pop(agent_id, None) is not None:
+                self._moved(agent_id)
 
     async def _make_run(self, agent_id: str) -> None:
         machines = self._machines()
@@ -1804,6 +1966,7 @@ class MachineComponent:
         machines = self._machines()
         await machines.remove(agent_id)
         self._failed.pop(agent_id, None)
+        self._limit_faults.pop(agent_id, None)
         self._limits.pop(agent_id, None)
         if self.repos is not None:
             await self.repos.forget(agent_id)
@@ -1812,6 +1975,8 @@ class MachineComponent:
             await self._clean_images()
         if self._metadata is not None:
             self._metadata.forget(Path(machines.paths(agent_id).meta_dir))
+        if self.unknown is not None:
+            self.unknown.faults.pop(agent_id, None)
 
     async def _reconcile(self, managed: dict[str, str]) -> None:
         """At start, converge each machine agent and each machine of the
@@ -2185,9 +2350,7 @@ class MachineComponent:
             return None
         definition = agent.definition
         daily = self._daily_usd(definition)
-        config = self._config
         machines = self._machines()
-        limits = effective(config, definition.machine.limits)
         budget = await self._budget(agent_id, daily)
         use = await machines.disk_use(agent_id)
         return {
@@ -2198,10 +2361,9 @@ class MachineComponent:
             "budget": budget,
             **await self.model_facts(agent, spent=bool(budget.get("spent"))),
             "limits": {
-                "memory_mib": limits.memory_mib,
-                "cpu_percent": limits.cpu_percent,
-                "processes": config.processes,
-                "disk_gib": limits.disk_gib,
+                # The values of Incus, not of the definition: a change can still
+                # wait for its repair (TASK-292.22).
+                **await machines.limits_now(agent_id),
                 "disk_full": agent_id in machines.reserve_used
                 or (use is not None and use.full),
             },
