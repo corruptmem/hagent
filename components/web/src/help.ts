@@ -1185,6 +1185,10 @@ export const CHATS_TEXT = {
 
 /** The rooms (TASK-268.3): conversations of agents and people. */
 export const ROOMS_TEXT = {
+  more: "More rooms",
+  delete: "Delete room",
+  permanent: "Delete permanently",
+  deleteWarning: "This deletes the room and its messages for everyone.",
   list: "Rooms",
   create: "New room",
   nameLabel: "Name",

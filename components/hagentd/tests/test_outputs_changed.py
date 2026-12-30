@@ -747,3 +747,23 @@ async def test_a_long_target_is_skipped(env: Env, api: TestClient[Any, Any]) -> 
     body = await _list(api, agent)
     assert [i["target"] for i in body["items"]] == ["light.short"]
     assert body["skipped"] == 1
+
+
+async def test_change_summary_keeps_target_count(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.agent()
+    ids = [f"light.ceiling_panel_{i:05}" for i in range(12000)]
+    await _row(
+        env, agent, _service("light", "turn_on", {"entity_id": ids}, area_id="office")
+    )
+    [row] = await AuditLog(env.h.db).entries(agent.id)
+    assert row.request["area_id"] == "office"
+    assert row.request["target_count"] == len(ids)
+    assert row.request["target"]["entity_id"][:2] == ids[:2]
+    assert row.request["request_bytes"] > 256 * 1024
+    assert len(row.request["sha256"]) == 64
+    page = await _list(api, agent)
+    assert page["items"][0]["last_target_count"] == len(ids)
+    assert page["skipped"] + page["total"] == len(ids)
+    assert (await _history(api, agent, ids[0]))["items"][0]["truncated"]

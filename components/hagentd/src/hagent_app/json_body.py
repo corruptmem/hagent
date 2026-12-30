@@ -25,6 +25,7 @@ from typing import Any, Literal, NamedTuple, Protocol
 
 from hagent_app import json_text
 from hagent_app.json_effort import Effort, effort
+from hagent_app.json_fields import Finding, findings
 from hagent_app.json_media import Family, Media, media
 
 # The lifetimes of a cache mark (``cache_control``).
@@ -42,6 +43,8 @@ _LIMITS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 _OPENAI_LIFETIMES = frozenset({"in_memory", "30m", "12h", "24h"})
 # The fields that hold a JSON schema.
 _SCHEMAS = frozenset({"input_schema", "parameters", "schema"})
+# More than the bytes of ``Changes.usage``.
+_USAGE_BYTES = 100
 # The characters that the writer encodes at a time.
 _PART = 256 * 1024
 
@@ -54,8 +57,14 @@ class Fields(NamedTuple):
     # ``None`` when the body has no usable model name.
     model: str | None
     stream: bool
-    # The highest output limit of the body, or 0.
-    output_limit: int
+    # The highest output limit of the body, or ``None``.
+    output_limit: int | None
+    # The count of the answers (``n``).
+    choices: int
+    # The token budget for the thinking, or 0.
+    thinking: int
+    # The program asks for the usage of a chat stream.
+    wants_usage: bool
     # The names of ``FALLBACKS`` that the body has.
     fallbacks: tuple[str, ...]
     # The longest lifetime of the cache marks (``cache_mark``), or ``None``.
@@ -63,6 +72,8 @@ class Fields(NamedTuple):
     # The cache lifetime that an OpenAI field names, or ``None``.
     cache_lifetime: str | None
     effort: Effort
+    # What the relay refuses (``json_fields``).
+    findings: tuple[Finding, ...]
 
 
 class Content(NamedTuple):
@@ -86,6 +97,8 @@ class Changes(NamedTuple):
     # shorter one for a small rest of the budget, or ``None`` for no marks.
     marks: CacheMark | Literal["as_sent"] | None = "as_sent"
     family: Family | None = None
+    # Ask for the usage of a chat stream (``stream_options.include_usage``).
+    usage: bool = False
 
 
 class ModelBody(Protocol):
@@ -155,17 +168,32 @@ def lower_marks(body: Any, lifetime: CacheMark | None) -> None:
             value["cache_control"].pop("ttl", None)
 
 
+def _inner(body: Mapping[str, Any], name: str, key: str) -> Any:
+    value = body.get(name)
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def _thinking(body: Mapping[str, Any]) -> int:
+    """The token budget for the thinking: ``reasoning`` of OpenRouter or
+    ``thinking`` of Anthropic."""
+    return max(
+        0,
+        whole(_inner(body, "reasoning", "max_tokens")),
+        whole(_inner(body, "thinking", "budget_tokens")),
+    )
+
+
 def _openai_lifetime(body: Mapping[str, Any]) -> str | None:
-    options = body.get("prompt_cache_options")
-    named = options.get("ttl") if isinstance(options, dict) else None
+    named = _inner(body, "prompt_cache_options", "ttl")
     for value in (named, body.get("prompt_cache_retention")):
         if isinstance(value, str) and value in _OPENAI_LIFETIMES:
             return value
     return None
 
 
-def parse(raw: json_text.Raw) -> tuple[dict[str, Any], Fields]:
-    """The value and the fields of a body. Raise ``BodyRefusedError``."""
+def parse(raw: json_text.Raw, family: Family) -> tuple[dict[str, Any], Fields]:
+    """The value and the fields of a body of ``family``. Raise
+    ``BodyRefusedError``."""
     try:
         body, count = json_text.loads_counted(raw)
     except json_text.JsonLimitError as err:
@@ -186,11 +214,18 @@ def parse(raw: json_text.Raw) -> tuple[dict[str, Any], Fields]:
         values=count,
         model=model,
         stream=bool(body.get("stream")),
-        output_limit=max(0, *(whole(body.get(name)) for name in _LIMITS)),
+        output_limit=max(
+            (whole(value) for name in _LIMITS if (value := body.get(name)) is not None),
+            default=None,
+        ),
+        choices=max(1, whole(body.get("n"))),
+        thinking=_thinking(body),
+        wants_usage=_inner(body, "stream_options", "include_usage") is True,
         fallbacks=tuple(name for name in FALLBACKS if name in body),
         cache_mark=cache_mark(body),
         cache_lifetime=_openai_lifetime(body),
         effort=effort(body),
+        findings=findings(family, body),
     )
 
 
@@ -200,6 +235,9 @@ def change(body: dict[str, Any], changes: Changes) -> None:
     body.update(changes.force)
     for name, value in changes.default.items():
         body.setdefault(name, value)
+    if changes.usage:
+        options = body.get("stream_options") or {}
+        body["stream_options"] = {**options, "include_usage": True}
     if changes.marks != "as_sent":
         lower_marks(body, changes.marks)
 
@@ -208,14 +246,14 @@ def max_size(size: int, count: int, changes: Changes) -> int:
     """The most bytes that the writer makes from a body of ``size`` bytes with
     ``count`` values."""
     extra = json_text.dumps([changes.model, changes.force, changes.default])
-    return json_text.dump_size(size, count) + len(extra)
+    return json_text.dump_size(size, count) + len(extra) + _USAGE_BYTES
 
 
 class InlineBody:
     """A small body. Its steps run in the app."""
 
-    def __init__(self, raw: json_text.Raw) -> None:
-        self._body, self.fields = parse(raw)
+    def __init__(self, raw: json_text.Raw, family: Family) -> None:
+        self._body, self.fields = parse(raw, family)
 
     async def write(self, changes: Changes, *, keep: bool = False) -> Content:
         change(self._body, changes)
@@ -237,10 +275,10 @@ class InlineBody:
 _bodies: list[dict[str, Any]] = []
 
 
-def _read(raw: memoryview) -> tuple[Any, ...]:
+def _read(raw: memoryview, family: Family) -> tuple[Any, ...]:
     _bodies.clear()
     try:
-        body, fields = parse(raw)
+        body, fields = parse(raw, family)
     except BodyRefusedError as err:
         return REFUSED, str(err)
     except BaseException as err:
@@ -249,9 +287,9 @@ def _read(raw: memoryview) -> tuple[Any, ...]:
     return OK, *fields
 
 
-def read(raw: memoryview) -> tuple[Any, ...]:
+def read(raw: memoryview, family: Family) -> tuple[Any, ...]:
     """``parse`` of ``raw``. The values are those of ``Fields``."""
-    found = _read(raw)
+    found = _read(raw, family)
     # The frames of ``_read`` are gone, so nothing else uses the view.
     raw.release()
     return found
@@ -284,10 +322,11 @@ def write(  # noqa: PLR0913, PLR0917 - plain values for a sub-interpreter
     marks: CacheMark | Literal["as_sent"] | None,
     keep: bool,
     family: Family | None,
+    usage: bool = False,
 ) -> tuple[Any, ...]:
     """Change the body of the last ``read`` and write it to ``out``. The
     values are the size, the ASCII size and the media counts."""
-    found = _write(out, Changes(model, force, default, marks, family), keep=keep)
+    found = _write(out, Changes(model, force, default, marks, family, usage), keep=keep)
     out.release()
     return found
 

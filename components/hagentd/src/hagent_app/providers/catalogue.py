@@ -306,6 +306,16 @@ class ModelCatalogue:
             and not model.startswith("openrouter/")
         )
 
+    def max_output(self, model: str) -> int | None:
+        """The highest output limit of an OpenRouter model, when its list has one."""
+        facts = self._facts.get(model)
+        return None if facts is None else facts.max_output
+
+    @property
+    def knows_max_output(self) -> bool:
+        """False for a list that an older release stored."""
+        return any(facts.max_output for facts in self._facts.values())
+
     def context_window(self, provider: str, model: str) -> int | None:
         """The context window of a model, from its entry or its twin."""
         entry = self.get(provider, model)

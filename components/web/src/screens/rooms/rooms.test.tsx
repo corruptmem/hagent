@@ -160,8 +160,17 @@ function app({
           ],
         },
       };
-    if (key === "GET /api/rooms")
-      return { status: 200, body: { items: shown() } };
+    if (key === "GET /api/rooms") {
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const items = shown().slice(offset, offset + 50);
+      return {
+        status: 200,
+        body: {
+          items,
+          next_offset: state.rooms.length > offset + 50 ? offset + 50 : null,
+        },
+      };
+    }
     if (key === "POST /api/rooms") {
       const { name, agents } = call.body as { name: string; agents: string[] };
       const room = makeRoom({
@@ -201,6 +210,19 @@ function app({
     );
     if (!parts) return undefined;
     const [, id = "", part, agent = ""] = parts;
+    if (!part && call.method === "GET") {
+      const room = shown().find((r) => r.id === id);
+      return room
+        ? { status: 200, body: room }
+        : {
+            status: 404,
+            body: { error: { code: "not_found", message: "Missing" } },
+          };
+    }
+    if (!part && call.method === "DELETE") {
+      state.rooms = state.rooms.filter((r) => r.id !== id);
+      return { status: 200, body: { deleted: true } };
+    }
     if (part === "members" && call.method === "PATCH")
       return change(id, (r) => ({
         ...r,
@@ -313,6 +335,40 @@ describe("the list of rooms", () => {
       name: "Heat \u202e plan",
     });
   const said = [message(4, { text: "**The** pump runs." })];
+
+  it("loads a later page and confirms deletion in the room", async () => {
+    width(1440);
+    const others = Array.from({ length: 50 }, (_, i) =>
+      makeRoom({
+        id: "room-" + String(i).padStart(32, "0"),
+        name: "Other " + String(i),
+      }),
+    );
+    const { state } = app({ rooms: [...others, makeRoom()] });
+    renderApp("/agents");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More rooms" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("link", { name: /Heating plan/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Agents in this room/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Delete room" }),
+    );
+    expect(state.rooms).toHaveLength(51);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Delete permanently" }),
+    );
+    await waitFor(() => {
+      expect(state.rooms).toHaveLength(50);
+    });
+    expect(
+      await screen.findByRole("heading", { name: /Agents/ }),
+    ).toBeVisible();
+  });
 
   it("shows the agents, the newest message and the count on a phone", async () => {
     width(390);
