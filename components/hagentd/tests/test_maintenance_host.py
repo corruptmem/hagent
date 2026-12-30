@@ -54,7 +54,11 @@ def _config(fake_ha: FakeHA, data: Path) -> Config:
         ha_token=fake_ha.token,
         data_dir=data,
         port=0,
-        options={"ingress": {"allowed_addresses": ["127.0.0.1"]}},
+        options={
+            "ingress": {"allowed_addresses": ["127.0.0.1"]},
+            # Never the Incus of the computer that runs the test.
+            "machine": {"incus_socket": str(data / "no-incus.socket")},
+        },
     )
 
 
@@ -133,6 +137,29 @@ async def test_a_wait_ends_after_a_cancel(host: Host) -> None:
         await backup.stop()
 
 
+async def test_a_wait_never_ends_with_two_answers(host: Host) -> None:
+    """The state changes between the small answer and the whole one: the output and the
+    exit status come from the whole one."""
+    backup = BackupComponent(host.socket)
+    statuses: list[str] = []
+
+    async def answer(line: str) -> dict[str, Any]:
+        if json.loads(line)["do"] == "state":
+            return {"ok": True, "state": "maintenance", "fault": None}
+        return {"ok": True, "status": {"state": statuses.pop(0)}}
+
+    backup.handlers["maintenance"] = answer
+    await backup.start(None)  # type: ignore[arg-type]
+    try:
+        statuses[:] = ["off"]
+        assert await host.run("wait") == (3, {"state": "off"})
+        statuses[:] = ["planned", "stopping", "maintenance"]
+        assert await host.run("wait") == (0, {"state": "maintenance"})
+        assert statuses == []
+    finally:
+        await backup.stop()
+
+
 async def test_a_wait_tells_why_the_stop_does_not_go_on(host: Host) -> None:
     """The wait does not end while the app cannot check the machines."""
     backup = BackupComponent(host.socket)
@@ -172,7 +199,9 @@ async def test_the_status_with_many_long_notes(
         code, error = await host.run("status")
         assert code == 6
         assert "the app runs, but" in error
-        assert (await host.run("wait", "--timeout", "5"))[0] == 0
+        # The wait has the small answer for the output too.
+        found = await host.run("wait", "--timeout", "5")
+        assert found == (0, {"state": "maintenance"})
     finally:
         await backup.stop()
 

@@ -76,6 +76,19 @@ async def once(path: Path, body: dict[str, Any]) -> int:
     return DONE
 
 
+async def _details(path: Path, state: str) -> dict[str, Any] | None:
+    """The whole state for the end of a wait. It can differ from ``state``, which is
+    some moments older. ``None``: the app does not answer now."""
+    try:
+        answer = await call(path, {"do": "status"})
+    except AnswerTooLargeError as err:
+        print(f"only the state, because {err}", file=sys.stderr)
+        return {"state": state}
+    if answer is None or not answer["ok"]:
+        return None
+    return dict(answer["status"])
+
+
 async def wait(path: Path, timeout: float | None) -> int:  # noqa: ASYNC109 - the time of the caller
     end = None if timeout is None else time.monotonic() + timeout
     fault = None
@@ -87,11 +100,12 @@ async def wait(path: Path, timeout: float | None) -> int:  # noqa: ASYNC109 - th
                 fault = answer["fault"]
                 print(fault or "the fault is over", file=sys.stderr)
             if state in {"maintenance", "off"}:
-                code = await once(path, {"do": "status"})
-                if code != DONE:
-                    # The state is sure. Only the details are missing.
-                    print(json.dumps({"state": state}, indent=2))
-                return DONE if state == "maintenance" else NO_SHUTDOWN
+                status = await _details(path, state)
+                # The output and the exit status come from one answer.
+                if status is not None and status["state"] in {"maintenance", "off"}:
+                    print(json.dumps(status, indent=2))
+                    on = status["state"] == "maintenance"
+                    return DONE if on else NO_SHUTDOWN
         if end is not None and time.monotonic() >= end:
             print("the time is over: the maintenance mode is not on", file=sys.stderr)
             return TIMEOUT
