@@ -16,6 +16,7 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -513,3 +514,39 @@ async def test_chat_upgrade_in_small_batches(
     assert await db.run(lambda c: keys(c, "code_chat_posts")) == set(posts)
     await prune(db, POLICY, NOW, pause=0)
     assert await db.run(lambda c: keys(c, "code_chat_posts")) == set(posts[:2])
+
+
+async def test_closed_and_deleted_pin_history(db: Database) -> None:
+    agent = await make_agent(db, "A")
+
+    def fill(c: sqlite3.Connection) -> str:
+        for state in ("closed", "open"):
+            post = add_post(c, agent, at(600))
+            c.execute(
+                "INSERT INTO"
+                " code_pins(id,agent_id,message_id,title,pinned_at,unpinned_at)"
+                " VALUES(?,?,?,'Note',?,?)",
+                (
+                    state,
+                    agent,
+                    "post-" + post,
+                    at(600),
+                    at(500) if state == "closed" else None,
+                ),
+            )
+            c.execute(
+                "INSERT INTO code_pin_replies(pin_id,invocation_id,text,created_at)"
+                " VALUES(?,'i','answer',?)",
+                (state, at(550)),
+            )
+        return post
+
+    keep = await db.run(fill)
+    await prune(db, POLICY, NOW, pause=0)
+    assert await db.run(lambda c: keys(c, "code_pins")) == {"open"}
+    assert await db.run(lambda c: keys(c, "code_chat_posts")) == {keep}
+    assert await db.run(lambda c: keys(c, "code_pin_replies")) == {2}
+    await db.run(lambda c: store.delete_agent(c, agent))
+    await prune(db, POLICY, NOW, pause=0)
+    for table in ("code_pins", "code_chat_posts", "code_pin_replies"):
+        assert not await db.run(partial(keys, table=table))

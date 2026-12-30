@@ -21,6 +21,7 @@ import pytest
 from hagent_app.agents.models import Agent
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.outputs import OutputsComponent
+from hagent_app.outputs import component as output_component
 from helpers.fake_incus import short_dir
 from helpers.tools import Harness, harness
 
@@ -684,3 +685,29 @@ async def test_a_value_read_with_the_old_unit_is_a_conflict(
         agent, "POST", "/outputs/power/value", {"value": 2000}
     )
     assert status == 200
+
+
+async def test_spec_window_stops_before_publish(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(output_component, "SPEC_CHANGES", 4, raising=False)
+    agent = await env.agent()
+    path = "/outputs/power"
+    for method, spec in (
+        ("PUT", POWER),
+        ("PUT", POWER),
+        ("PUT", {**POWER, "name": "New"}),
+        ("DELETE", None),
+        ("PUT", POWER),
+    ):
+        assert (await env.call(agent, method, path, spec))[0] < 300
+    env.published.clear()
+    for method, url, body in (
+        ("PUT", path, {**POWER, "name": "Next"}),
+        ("DELETE", path, None),
+        ("PUT", "/outputs/second", POWER),
+    ):
+        status, found, _ = await env.call(agent, method, url, body)
+        assert (status, _error(found)) == (429, "rate_limited")
+    assert env.published == []
+    assert set(await env.outputs.specs(agent.id)) == {"power"}

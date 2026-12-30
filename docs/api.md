@@ -2900,7 +2900,8 @@ the sender are `null`, and all people share one read mark.
 
 | Request | Body | Answer |
 |---|---|---|
-| `GET api/rooms` | none | `{"items": [<room>]}`, the last changed first |
+| `GET api/rooms?limit=&offset=` | none | `{"items": [<room>], "next_offset": 50}`, newest change first. The limit is 1 to 200, default 50. Start at offset 0. The last page gives `null` for the next offset. |
+| `DELETE api/rooms/{room_id}` | none | `{"deleted": true}`. A person deletes the room for everyone. Its messages, members, read marks, reactions and news go with it. |
 | `POST api/rooms` | `name` (1 to 120 characters), `agents` (a list of agent IDs, optional) | `201` with the room |
 | `GET api/rooms/{room_id}` | none | the room |
 | `PATCH api/rooms/{room_id}` | `name`, `paused` (true or false), each optional | the room |
@@ -4628,7 +4629,7 @@ Terms:
 - **Reply**: a chat message of the operator that answers a pin.
 
 A machine agent pins a message through its channel ("Chat of a machine
-agent"). An agent has at most 20 open pins. Each new pin sends one notice
+agent"). An agent has at most 20 open pins and can add 120 in one hour. Each new pin sends one notice
 (see "Pin notice settings") and a `pins` change event. A runaway guard
 limits the notices: at most 10 for each agent in one hour. Above the limit,
 the app logs the pin and sends no notice. The pin itself works.
@@ -5075,6 +5076,7 @@ tool call or an audit write waits for at most one batch. The setting
 | Permitted reads in the audit log | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows of the agent |
 | Invocations that ended | older than `chat_days`, or past the newest `chats_per_agent` rows of the agent |
 | Messages of the agent, and the ended operator messages and answers of its inbox | older than `chat_days`, or past the newest `chats_per_agent` rows of each of the two kinds |
+| Closed pins and their replies | closed for more than `chat_days`. An open pin protects its post. All pins go with a deleted agent. |
 | Decided harness requests | the message of the card is deleted |
 | Each row above | the agent is deleted. An invocation that a provider call names stays until `chat_days` |
 
@@ -5765,7 +5767,7 @@ Each later message has this form:
 | `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
 | `inputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed input: its spec, or its value (`value`). `id` is the agent ID. |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
-| `rooms` | `created`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
+| `rooms` | `created`, `deleted`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
 | `chats` | `read` | none. The app sends it when a reader read more of a chat (TASK-267.3). It does not name the reader. `id` is the agent ID. |

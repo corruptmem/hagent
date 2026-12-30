@@ -81,6 +81,7 @@ from hagent_app.common.pace import (
     ROW_BATCH,
     Pace,
 )
+from hagent_app.storage import message_limits
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -499,6 +500,8 @@ async def prune(
         ),
         run.row_pace,
     )
+    while await db.run(partial(message_limits.backfill, kind="room")):  # noqa: ASYNC110
+        await asyncio.sleep(pause)
     # The rooms (TASK-268.2): 90 days of messages.
     await run.until_empty(partial(prune_rooms, now=now), run.row_pace)
     run.report.total_ms = (time.perf_counter() - started) * 1000

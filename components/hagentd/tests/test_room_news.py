@@ -1199,3 +1199,16 @@ def test_the_migration_starts_each_member_at_the_newest_message(
     assert tuple(row) == ("all", 7)
     assert conn.execute("SELECT quiet_after FROM rooms").fetchone()[0] is None
     assert conn.execute("SELECT COUNT(*) FROM room_hearing").fetchone()[0] == 0
+
+
+async def test_person_deletes_room_and_news(talk: Talk) -> None:
+    a, b = await _linked(talk.env, "A", "B")
+    room = await talk.rooms.room(a, b)
+    await talk.hear(b)
+    await talk.rooms.post(a, room)
+    await talk.later()
+    assert await talk.env.db(NEWS)
+    await talk.rooms.person("DELETE", f"/{room}")
+    assert not await talk.env.db(NEWS)
+    for table in ("rooms", "room_members", "room_messages", "room_wakes"):
+        assert not await talk.env.db(f"SELECT * FROM {table}")  # noqa: S608

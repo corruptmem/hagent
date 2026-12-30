@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from hagent_app.agents.definition import MACHINE_REPO_NAME, MAX_MACHINE_REPOS
 from hagent_app.machine.browse import BrowseError, Reader
@@ -289,7 +290,7 @@ class MachineRepos:
         self._clock = clock
         self._remotes: dict[str, dict[str, RemoteConfig]] = {}
         self._ref_locks: dict[str, asyncio.Lock] = {}
-        self._sync_locks: dict[str, asyncio.Lock] = {}
+        self._sync_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
         self._agent_slots: dict[str, asyncio.Semaphore] = {}
@@ -406,10 +407,11 @@ class MachineRepos:
         path = check_path(body["path"])
         await self._check(agent_id, path)
         now = self._clock().isoformat()
-        found, new = await self._db.run(
-            lambda c: put_repo(c, agent_id, name, path, now)
-        )
-        self.nudge(agent_id, name)
+        async with self._sync_lock(key_of(agent_id, name)):
+            found, new = await self._db.run(
+                lambda c: put_repo(c, agent_id, name, path, now)
+            )
+            self.nudge(agent_id, name)
         return self._channel_view(agent_id, found), new
 
     async def _check(self, agent_id: str, path: str) -> None:
@@ -432,11 +434,21 @@ class MachineRepos:
         go. The push state goes with the mirror."""
         name = check_name(name)
         key = key_of(agent_id, name)
+        if await self._db.run(lambda c: get_repo(c, agent_id, name)) is None:
+            raise RepoError("not_found", "no repository with this name")
         async with self._sync_lock(key):
             removed = await self._db.run(lambda c: delete_repo(c, agent_id, name))
             if not removed:
                 raise RepoError("not_found", "no repository with this name")
-            await asyncio.to_thread(self.mirror.remove, agent_id, name)
+            task = self._tasks.pop(key, None)
+            if task is not None:
+                task.cancel()
+                await asyncio.wait([task])
+            self._again.discard(key)
+            await self.pusher.forget(key)
+            async with self._ref_lock(key):
+                await asyncio.to_thread(self.mirror.remove, agent_id, name)
+            self._ref_locks.pop(key, None)
         self._moved(agent_id, name)
 
     async def channel_list(self, agent_id: str) -> list[dict[str, Any]]:

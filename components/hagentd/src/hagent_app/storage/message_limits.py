@@ -23,30 +23,40 @@ AND NOT EXISTS (SELECT 1 FROM machine_messages m
 """
 
 
-def backfill(conn: sqlite3.Connection) -> int:
+def backfill(conn: sqlite3.Connection, kind: str = "chat") -> int:
     """Resume the upgrade at the next page. Writes already have their size."""
     with transaction(conn):
         row = conn.execute(
-            "SELECT cursor FROM message_backfill WHERE kind='chat'"
+            "SELECT cursor FROM message_backfill WHERE kind=?", (kind,)
         ).fetchone()
         if row is None:
             return 0
-        rows = conn.execute(
-            "SELECT rowid, agent_id,id,created_at,MAX(1024,octet_length(text))"
-            " FROM code_chat_posts WHERE rowid<=? ORDER BY rowid DESC LIMIT ?",
-            (row[0], BATCH),
-        ).fetchall()
+        if kind == "chat":
+            rows = conn.execute(
+                "SELECT rowid,agent_id,id,0,created_at,MAX(1024,octet_length(text))"
+                " FROM code_chat_posts WHERE rowid<=? ORDER BY rowid DESC LIMIT ?",
+                (row[0], BATCH),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT m.rowid,r.creator_id,m.room_id,m.id,m.at,"
+                "MAX(1024,octet_length(m.text))"
+                " FROM room_messages m LEFT JOIN rooms r ON r.id=m.room_id"
+                " AND r.creator_kind='agent'"
+                " WHERE m.rowid<=? ORDER BY m.rowid DESC LIMIT ?",
+                (row[0], BATCH),
+            ).fetchall()
         conn.executemany(
-            "INSERT OR IGNORE INTO message_sizes(kind,agent_id,item,at,bytes)"
-            " VALUES('chat',?,?,?,?)",
-            [r[1:] for r in rows],
+            "INSERT OR IGNORE INTO message_sizes(kind,agent_id,item,number,at,bytes)"
+            " VALUES(?,?,?,?,?,?)",
+            [(kind, *r[1:]) for r in rows if r[1] is not None],
         )
         if len(rows) < BATCH:
-            conn.execute("DELETE FROM message_backfill WHERE kind='chat'")
+            conn.execute("DELETE FROM message_backfill WHERE kind=?", (kind,))
         else:
             conn.execute(
-                "UPDATE message_backfill SET cursor=? WHERE kind='chat'",
-                (rows[-1][0] - 1,),
+                "UPDATE message_backfill SET cursor=? WHERE kind=?",
+                (rows[-1][0] - 1, kind),
             )
         return len(rows)
 

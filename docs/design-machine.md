@@ -3933,11 +3933,12 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | HA WebSocket subscriptions | 200 for each connection | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
+| Changes to output and device definitions | 300 in 60 s, enough to replace the default 100 outputs and 50 devices | output service | `rate_limited` |
 | Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |
 | Input changes | `guardrails.max_output_changes` in 60 s for the changes from HA, and the same number for the values that the agent sets | input service | `rate_limited`; HA shows an error for a change from HA |
 | Outputs and inputs | `guardrails.max_outputs` together (default 100) | output and input service | `bad_request` |
 | Ports | 16 | channel server | `rate_limited` |
-| Pins | 20 open | pin service | `rate_limited` |
+| Pins | 20 open, 120 new in one hour (six sets of 20) | pin service | `rate_limited` |
 | Drafts | 20 at the same time | message service | `rate_limited` |
 | Named people | 50 on one message | message service | `bad_request` |
 | Radio queries and stream starts | 600 in 60 s per channel, as for HA reads | channel server | `rate_limited` |
@@ -3957,7 +3958,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | A2A sends and mentions in rooms | `peers.max_per_hour` for each pair, together | peer service | `peer_rate_limit` |
 | API calls (section 5.15) | 600 in 60 s for each caller and receiver; 8 open for each caller and port; 4 MiB for one request body; 300 s to the start of the answer and between two parts of it | channel server | `rate_limited`, `too_large`, `port_timeout` |
 | Stored bodies of the calls to one agent (section 18.20) | 64 MiB for the A2A and API calls together, queries included; 250,000 API calls | traffic record | the app removes the oldest API bodies, then the oldest queries, then the oldest message bodies |
-| Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
+| Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 500 rooms for each creator (ten days at this rate), 256 MiB of messages for each agent creator, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
 | Reactions | 5 emojis of one sender and 20 different emojis on a message | room service | `conflict` |
 | Changes of rooms | 600 changes of reactions, and 600 of `PUT /rooms/hearing`, of one agent in one hour. A call that changes nothing does not count | room service | `rate_limited` |
 | Talk of agents only | 30 messages in one hour with no message of a person (design section 7.8) | room service | no news, and `room_quiet` for a mention |

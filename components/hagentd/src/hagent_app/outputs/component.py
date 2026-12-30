@@ -279,6 +279,10 @@ def _own_row(
     return row
 
 
+# Enough to set up several complete devices in a minute.
+SPEC_CHANGES = 300
+
+
 class OutputsComponent:
     """The store of managed outputs. List it before ``tools`` users start."""
 
@@ -297,6 +301,7 @@ class OutputsComponent:
         self._clock = clock
         # The times of the recent value changes of each agent. Only the
         # database worker thread reads and writes it.
+        self._spec_changes: dict[str, deque[float]] = {}
         self._changes: dict[str, deque[float]] = {}
         # Why HA cannot show the outputs of an agent now (the link
         # component sets it), for the freshness of the Outputs tab.
@@ -412,6 +417,7 @@ class OutputsComponent:
                         "key_in_use", f"you already have an output {spec['key']!r}"
                     ) from None
                 _check_link_size(conn, agent_id)
+                self._spec_change(agent_id)
                 return row
 
         row = await self._db().run(insert)
@@ -518,6 +524,7 @@ class OutputsComponent:
                         shadow=False,
                     )
                 _check_link_size(conn, agent_id)
+                self._spec_change(agent_id)
                 got = store.get(conn, item_id)
             assert got is not None  # noqa: S101 - written above
             return got, True
@@ -567,6 +574,7 @@ class OutputsComponent:
                     )
                 store.delete(conn, item_id)
                 history.delete(conn, agent_id, current.key)
+                self._spec_change(agent_id)
                 return current.key
 
         key = await self._db().run(delete)
@@ -592,11 +600,14 @@ class OutputsComponent:
                         f"the agent can have at most {MAX_DEVICES} managed devices",
                     )
                 try:
-                    return store.insert_device(conn, agent_id, spec, now)
+                    created = store.insert_device(conn, agent_id, spec, now)
                 except sqlite3.IntegrityError:
                     raise StoreError(
                         "key_in_use", f"you already have a device {spec['key']!r}"
                     ) from None
+
+                self._spec_change(agent_id)
+                return created
 
         row = await self._db().run(insert)
         self._publish("device_created", agent_id, row.key)
@@ -631,6 +642,7 @@ class OutputsComponent:
                         "move the outputs and delete the old one",
                     )
                 store.replace_device_spec(conn, item_id, spec, now)
+                self._spec_change(agent_id)
                 got = store.get_device(conn, item_id)
             assert got is not None  # noqa: S101 - written above
             return got, True
@@ -669,6 +681,7 @@ class OutputsComponent:
                         f"{current.key!r}; move or delete them first",
                     )
                 store.delete_device(conn, item_id)
+                self._spec_change(agent_id)
                 return current.key
 
         key = await self._db().run(delete)
@@ -820,6 +833,23 @@ class OutputsComponent:
         for key in changed:
             self._publish("value", agent_id, key)
         return {"changed": changed, "confirmed": confirmed, "at": now}
+
+    def _spec_change(self, agent: str) -> None:
+        """Last check in the transaction. A refusal rolls back the spec."""
+        now = self._clock()
+        for key, calls in list(self._spec_changes.items()):
+            if calls[-1] <= now - self._window:
+                del self._spec_changes[key]
+        times = self._spec_changes.setdefault(agent, deque())
+        while times and times[0] <= now - self._window:
+            times.popleft()
+        if len(times) >= SPEC_CHANGES:
+            raise StoreError(
+                "rate_limited",
+                "too many output spec changes",
+                retry_after=times[0] + self._window - now,
+            )
+        times.append(now)
 
     def _check_rate(self, agent_id: str, limit: int, count: int, now: float) -> None:
         """Raise ``rate_limited`` if ``count`` more changes pass ``limit``,

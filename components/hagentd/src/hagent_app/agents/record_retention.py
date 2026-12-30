@@ -300,6 +300,7 @@ def chat_agents(conn: sqlite3.Connection) -> list[str]:
     still find the agent."""
     found = set(_agents_of(conn, "code_chat_posts"))
     found.update(_agents_of(conn, "machine_inbox"))
+    found.update(_agents_of(conn, "code_pins"))
     found.update(
         r[0]
         for r in conn.execute(
@@ -336,6 +337,37 @@ def chat_cutoff(  # noqa: PLR0913 - one value for each cutoff
     return cut if cut > before else ""
 
 
+def _pins(
+    conn: sqlite3.Connection, agent: str, before: str, report: PruneReport
+) -> int:
+    """Delete replies first. A pin with many replies takes several batches."""
+    with transaction(conn):
+        if before == _ALL:
+            rows = conn.execute(
+                "SELECT id FROM code_pins WHERE agent_id=? LIMIT ?", (agent, BATCH_ROWS)
+            )
+        else:
+            rows = conn.execute(
+                "SELECT id FROM code_pins WHERE agent_id=? AND unpinned_at<? LIMIT ?",
+                (agent, before, BATCH_ROWS),
+            )
+        ids = json.dumps([r[0] for r in rows])
+        replies = conn.execute(
+            "DELETE FROM code_pin_replies WHERE id IN (SELECT id FROM code_pin_replies"
+            " WHERE pin_id IN (SELECT value FROM json_each(?)) LIMIT ?)",
+            (ids, BATCH_ROWS),
+        ).rowcount
+        pins = conn.execute(
+            "DELETE FROM code_pins WHERE id IN (SELECT value FROM json_each(?) LIMIT ?)"
+            " AND NOT EXISTS (SELECT 1 FROM code_pin_replies WHERE"
+            " pin_id=code_pins.id)",
+            (ids, BATCH_ROWS - replies),
+        ).rowcount
+    report.add("code_pin_replies", replies)
+    report.add("code_pins", pins)
+    return replies + pins
+
+
 def prune_chat_batch(
     conn: sqlite3.Connection, kind: _Kind, agent_id: str, age: str, cap: str
 ) -> int:
@@ -351,9 +383,15 @@ def prune_chat_batch(
                 f" OR ({kind.time} <= :cap{kind.cap}))"
                 # The top rowid stays: SQLite gives the next row MAX(rowid)
                 # + 1, and the chat pages read the rowid (review N7).
-                f" AND rowid < (SELECT MAX(rowid) FROM {kind.table})"
+                f" AND (:uuid OR rowid < (SELECT MAX(rowid) FROM {kind.table}))"
                 f" ORDER BY {kind.time} LIMIT :rows",
-                {"agent": agent_id, "age": age, "cap": cap, "rows": BATCH_ROWS},
+                {
+                    "agent": agent_id,
+                    "age": age,
+                    "cap": cap,
+                    "rows": BATCH_ROWS,
+                    "uuid": kind.table == "code_chat_posts",
+                },
             )
         ]
         if not keys:
@@ -388,9 +426,18 @@ async def _prune_chat(  # noqa: PLR0913 - the parts of the run
     while await batch(message_limits.backfill):
         pass
     for agent_id in await db.run(chat_agents):
+        pins = partial(
+            _pins,
+            agent=agent_id,
+            before=chat_before if agent_id in live else _ALL,
+            report=report,
+        )
+        while await batch(pins):
+            pass
         while count := await batch(partial(message_limits.prune_chat, agent=agent_id)):
             report.add("code_chat_posts", count)
-        for rule in _KINDS:
+        for kind in _KINDS:
+            rule = kind
             if agent_id in live:
                 age = chat_before
                 cap = await db.run(
@@ -408,6 +455,8 @@ async def _prune_chat(  # noqa: PLR0913 - the parts of the run
                 # report keeps the invocations of its provider calls up to
                 # chat_days.
                 age, cap = chat_before, _ALL
+            if agent_id not in live and rule.table == "code_chat_posts":
+                rule = _Kind(rule.table, rule.key, rule.time, "1")
             step = partial(
                 prune_chat_batch, kind=rule, agent_id=agent_id, age=age, cap=cap
             )

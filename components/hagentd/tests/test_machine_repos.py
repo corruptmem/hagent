@@ -596,3 +596,29 @@ async def test_the_machine_sees_a_fixed_error_text(env: Env) -> None:
     assert management["mirror"]["error"] == stderr
     assert channel_error("odd text /data/x") == "failed: the sync failed"
     assert channel_error(None) is None
+
+
+async def test_unregister_releases_state(env: Env) -> None:
+    repos = env.repos
+    for number in range(100):
+        with pytest.raises(RepoError):
+            await repos.unregister(env.agent_id, f"r{number}")
+    assert not repos._sync_locks
+
+
+async def test_unregister_ends_sync_and_push(env: Env) -> None:
+    commit(env.repo)
+    env.push_to_local()
+    await register(env)
+    await env.repos.idle()
+    key = key_of(env.agent_id, "climate-agent")
+    await env.repos.unregister(env.agent_id, "climate-agent")
+    for mapping in (
+        env.repos._sync_locks,
+        env.repos._ref_locks,
+        env.repos._tasks,
+        env.repos.pusher._tasks,
+        env.repos.pusher._timers,
+        env.repos.pusher._busy,
+    ):
+        assert key not in mapping
