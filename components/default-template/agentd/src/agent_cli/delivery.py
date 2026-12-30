@@ -16,10 +16,12 @@ longer, because its reader is another session (``Store.tidy``).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -123,7 +125,16 @@ class Deliveries:
             if found is not None and not found.item and found.session == session:
                 yield found
 
+    def tidy(self, seconds: float) -> None:
+        """Delete the files that are older than ``seconds``. A record of this age
+        belongs to an item or to a session that is gone."""
+        for path in self._folder.glob("*"):
+            with contextlib.suppress(FileNotFoundError):
+                if time.time() - path.stat().st_mtime > seconds:
+                    path.unlink()
+
     def all(self) -> Iterator[Delivery]:
+        """The records on the disk."""
         for path in sorted(self._folder.glob("*.json")):
             if (found := _read(path)) is not None:
                 yield found

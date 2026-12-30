@@ -46,7 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Self
 
-from agent_cli.delivery import Deliveries, Delivery
+from agent_cli.delivery import DELIVERED, Deliveries, Delivery
 from agent_cli.history import (
     EndedItems,
     History,
@@ -92,6 +92,8 @@ OLD_SESSION = {
 }
 
 
+# The places of an answer that the older program knows.
+OLD_PLACES = frozenset({"operator", "room"})
 SNAPSHOT = "context.json.gz"
 BASE = "context.base.json.gz"
 # The states of ``end.json``. A turn with one of ``WHOLE`` can be the start of a fork.
@@ -582,7 +584,8 @@ class Store:
         a fork needs it in a file of its own. That comes first: after a stop at any
         place, the next start does the same again."""
         old = self._root / "threads/chat.json"
-        if old.exists() and _newer(old, folder / "context.json"):
+        new = folder / "context.json"
+        if old.exists() and _newer(old, new) and not _same(old, new):
             session = Session(folder)
             write_file(folder / BASE, _packed(old.read_bytes()))
             session.facts["base"] = session.last
@@ -627,8 +630,48 @@ class Store:
         for ident, text in found.items() if isinstance(found, dict) else ():
             if ident not in ended and ready.get(ident) is None:
                 ready.save(Delivery(ident, None, str(text), item=ident))
+        # The older program finished what this one left.
+        for ident in [d.id for d in ready.all() if d.item and d.item in ended]:
+            ready.remove(ident)
         if old.exists() and ready.safe:
             _aside(old, folder / old.name)
+
+    def give_back(self) -> list[Path]:
+        """Write the files of the older program from the present state, and return
+        them. Raise ``StoreError`` while a process uses the session ``main`` or the
+        inbox ``default``."""
+        session = self.existing(MAIN)
+        try:
+            inbox = self.inbox(DEFAULT_INBOX)
+            try:
+                return self._give_back(session.folder, inbox)
+            finally:
+                inbox.close()
+        finally:
+            session.close()
+
+    def _give_back(self, folder: Path, inbox: InboxFiles) -> list[Path]:
+        ready, arrived = {}, []
+        for result in Deliveries(self._root / "deliveries").all():
+            if not result.item:
+                continue
+            if result.state == DELIVERED:
+                arrived.append(result.item)
+            elif (result.place or "operator").partition(":")[0] in OLD_PLACES:
+                ready[result.item] = result.text
+        # The end of an item comes first: its answer must not go out again.
+        inbox.ended.add(*(i for i in arrived if i not in inbox.ended))
+        files = {
+            "ended-items.json": json.dumps(inbox.ended.all()).encode(),
+            "ready-answers.json": json.dumps(ready).encode(),
+        }
+        for old, new in OLD_SESSION.items():
+            with contextlib.suppress(FileNotFoundError):
+                files[old] = (folder / new).read_bytes()
+        _make(self._root / "threads")
+        for name, data in files.items():
+            write_file(self._root / name, data)
+        return [self._root / name for name in files]
 
     @staticmethod
     def _adopt(moves: Mapping[Path, Path]) -> None:
@@ -640,6 +683,10 @@ class Store:
             if not old.exists():
                 continue
             if new.exists():
+                if _same(old, new):
+                    # The way back wrote it, and the older program did no work.
+                    old.unlink()
+                    continue
                 if not _newer(old, new):
                     _aside(old, new)
                     continue
@@ -681,6 +728,7 @@ class Store:
         the whole store. A failure is no reason to stop the agent."""
         try:
             self._delete_unused()
+            Deliveries(self._root / "deliveries").tidy(UNUSED_SECONDS)
             self._shrink()
         except OSError as err:
             log.warning("the clean-up of the sessions stopped: %s", log_cause(err))
@@ -727,6 +775,7 @@ class Store:
         turns with their inputs. The running turns stay, and the newest turn of
         ``main``. Return the size after it."""
         links = _Links()
+        links.add(self._root / "deliveries")
         old: list[tuple[float, Path]] = []
         for folder in self._folders():
             turns = turn_folders(folder)
@@ -805,6 +854,10 @@ def _aside(path: Path, name: Path) -> None:
     """Keep ``path`` as a copy beside ``name``, with the time in its name."""
     now = f"{datetime.now(UTC):%Y%m%dT%H%M%S%f}Z"
     path.replace(name.with_name(f"{name.name}.{now}.old"))
+
+
+def _same(one: Path, other: Path) -> bool:
+    return other.exists() and one.read_bytes() == other.read_bytes()
 
 
 def _newer(one: Path, other: Path) -> bool:

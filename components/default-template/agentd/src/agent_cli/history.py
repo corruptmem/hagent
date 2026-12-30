@@ -310,6 +310,9 @@ class EndedItems:
     def __contains__(self, item_id: str) -> bool:
         return item_id in self._ids
 
+    def all(self) -> list[str]:
+        return list(self._ids)
+
     def add(self, *item_ids: str) -> bool:
         """Remember the IDs. True when they are on the disk."""
         self._ids = [*self._ids, *item_ids][-MAX_ENDED:]
