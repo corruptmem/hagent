@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from agentd.channel import Channel, ChannelError, ChannelUnavailableError, Item
+from agent_cli.channel import Channel, ChannelError, ChannelUnavailableError, Item
 
 log = logging.getLogger(__name__)
 

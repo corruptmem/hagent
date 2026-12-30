@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx2
 
-from agentd.channel import Channel
+from agent_cli.channel import Channel
 
 TRACE = "ab" * 16
 SPAN = "cd" * 8

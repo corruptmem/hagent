@@ -16,8 +16,8 @@ from datetime import UTC, datetime
 from difflib import unified_diff
 from typing import Any
 
-from agentd.channel import Item
-from agentd.rooms import TALK_MESSAGES, RoomView, is_agent
+from agent_cli.channel import Item
+from agent_cli.rooms import TALK_MESSAGES, RoomView, is_agent
 
 # The model must know the two ends of such a turn. They stand in the prompt,
 # because the agent can change its file of instructions.

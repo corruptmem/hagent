@@ -45,10 +45,10 @@ from pydantic_ai.usage import RequestUsage
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.compaction import pin
 
-from agentd import __main__ as program
-from agentd import answer, metadata, telemetry, worker
-from agentd.channel import ChannelError, Item
-from agentd.history import (
+from agent_cli import __main__ as program
+from agent_cli import answer, metadata, telemetry, worker
+from agent_cli.channel import ChannelError, Item
+from agent_cli.history import (
     NO_HISTORY,
     NO_REASONING,
     ONLY_NEWEST,
@@ -57,7 +57,7 @@ from agentd.history import (
     after_failure,
     smaller,
 )
-from agentd.models import (
+from agent_cli.models import (
     BlockedError,
     CallState,
     NoModelError,
@@ -66,7 +66,7 @@ from agentd.models import (
     model_key,
     reasoning_effort,
 )
-from agentd.prompts import (
+from agent_cli.prompts import (
     APPROVED,
     HELD,
     MAX_BRIEFS,
@@ -82,11 +82,11 @@ from agentd.prompts import (
     brief_change,
     prompt,
 )
-from agentd.rooms import look
-from agentd.settings import INSTRUCTIONS, Settings
-from agentd.tools import JOBS, forget_jobs
-from agentd.turns import Turns, starter_instructions
-from agentd.worker import Worker
+from agent_cli.rooms import look
+from agent_cli.settings import INSTRUCTIONS, Settings
+from agent_cli.tools import JOBS, forget_jobs
+from agent_cli.turns import Turns, starter_instructions
+from agent_cli.worker import Worker
 
 type Reply = str | list[str] | dict[str, Any] | Exception
 type Script = Callable[[list[ModelMessage], AgentInfo], Reply]

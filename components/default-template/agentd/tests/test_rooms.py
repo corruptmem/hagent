@@ -38,13 +38,13 @@ from test_agent import (
 from test_models import _models
 from test_prompt_cache import Chat, _prompt
 
-from agentd import check
-from agentd.channel import Item
-from agentd.history import HOLD_SECONDS, History, RoomReads
-from agentd.models import BlockedError, small_model
-from agentd.prompts import room_post
-from agentd.settings import Settings
-from agentd.turns import Turns
+from agent_cli import check
+from agent_cli.channel import Item
+from agent_cli.history import HOLD_SECONDS, History, RoomReads
+from agent_cli.models import BlockedError, small_model
+from agent_cli.prompts import room_post
+from agent_cli.settings import Settings
+from agent_cli.turns import Turns
 
 LUNA = "openai/gpt-6-luna"
 MINE = {"kind": "agent", "id": ME, "name": "Me"}

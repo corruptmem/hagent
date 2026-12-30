@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-import agentd
-from agentd import channel
-from agentd.settings import INSTRUCTIONS, METADATA, Settings
+import agent_cli
+from agent_cli import channel
+from agent_cli.settings import INSTRUCTIONS, METADATA, Settings
 
 
 def test_the_defaults_are_the_paths_below_hagent() -> None:
@@ -28,7 +28,7 @@ def test_the_env_file_can_name_another_socket(monkeypatch: pytest.MonkeyPatch) -
 def test_the_instructions_are_a_file_of_this_repository() -> None:
     """A machine can hold ``/etc/hagent-agent/instructions.md`` of an older
     image. The agent must not read it."""
-    package = Path(agentd.__file__).parent
+    package = Path(agent_cli.__file__).parent
     assert package / "instructions.md" == INSTRUCTIONS
     assert Settings.from_env({}).instructions == INSTRUCTIONS
     assert INSTRUCTIONS.is_file()

@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
     TextPartDelta,
 )
 
-from agentd.channel import (
+from agent_cli.channel import (
     Channel,
     ChannelError,
     ChannelUnavailableError,

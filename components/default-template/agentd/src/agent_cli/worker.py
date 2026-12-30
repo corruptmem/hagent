@@ -48,18 +48,18 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import Any
 
-from agentd.answer import must_arrive
-from agentd.channel import (
+from agent_cli.answer import must_arrive
+from agent_cli.channel import (
     Channel,
     ChannelError,
     ChannelUnavailableError,
     Item,
 )
-from agentd.history import EndedItems
-from agentd.models import BlockedError, CallState
-from agentd.settings import Settings
-from agentd.trace import trace_context
-from agentd.turns import Turns, cause_of
+from agent_cli.history import EndedItems
+from agent_cli.models import BlockedError, CallState
+from agent_cli.settings import Settings
+from agent_cli.trace import trace_context
+from agent_cli.turns import Turns, cause_of
 
 log = logging.getLogger(__name__)
 

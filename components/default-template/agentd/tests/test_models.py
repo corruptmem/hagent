@@ -21,8 +21,8 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from agentd.history import NO_REASONING
-from agentd.models import (
+from agent_cli.history import NO_REASONING
+from agent_cli.models import (
     KEY_REFUSED,
     BlockedError,
     build_model,
@@ -32,9 +32,9 @@ from agentd.models import (
     model_client,
     run_settings,
 )
-from agentd.settings import Settings
-from agentd.trace import trace_context
-from agentd.turns import Turns
+from agent_cli.settings import Settings
+from agent_cli.trace import trace_context
+from agent_cli.turns import Turns
 
 OPENAI = "openai/gpt-5.6-luna"
 OPENROUTER = "openrouter/deepseek/deepseek-v4"

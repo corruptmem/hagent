@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from agentd.__main__ import JournalFormatter
+from agent_cli.__main__ import JournalFormatter
 
 
 @pytest.mark.parametrize(

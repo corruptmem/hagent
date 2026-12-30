@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx2
 
-from agentd.trace import traceparent
+from agent_cli.trace import traceparent
 
 SOCKET = "/hagent/ipc/hagent.sock"
 # The limits of the channel for a message.

@@ -20,9 +20,11 @@ AGENT = {
     "pyproject.toml",
     "settings.env",
     "uv.lock",
-    "src/agentd/instructions.md",
+    "src/agent_cli/instructions.md",
+    "src/agentd/__init__.py",
+    "src/agentd/__main__.py",
     *(
-        f"src/agentd/{name}.py"
+        f"src/agent_cli/{name}.py"
         for name in (
             "__init__",
             "__main__",
@@ -55,6 +57,7 @@ PROGRAMS = ("tmux", "git", "curl", "jq")
 EMPTY = ("hagent/ipc", "hagent/bin", "hagent/run")
 LINKS = {
     "usr/local/bin/hagent-cli": "/hagent/bin/hagent-cli",
+    "usr/local/bin/agent-cli": "/srv/agent/.venv/bin/agent-cli",
     "root/AGENTS.md": "/hagent/run/AGENTS.md",
     "etc/systemd/system/systemd-modules-load.service": "/dev/null",
     "etc/systemd/system/tmp.mount": "/dev/null",

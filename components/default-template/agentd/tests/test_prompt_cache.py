@@ -19,10 +19,10 @@ from fake_channel import FakeChannel
 from fake_provider import CHAT, MESSAGES, RESPONSES, Provider
 from test_models import ANTHROPIC, OPENAI, OPENROUTER, _models
 
-from agentd.prompts import NOBODY_WAITS
-from agentd.settings import Settings
-from agentd.trace import trace_context
-from agentd.turns import Turns
+from agent_cli.prompts import NOBODY_WAITS
+from agent_cli.settings import Settings
+from agent_cli.trace import trace_context
+from agent_cli.turns import Turns
 
 MINUTE = 60
 KINDS = ("message", "message", "trigger", "peer", "wake", "message", "trigger")

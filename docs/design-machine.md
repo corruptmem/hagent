@@ -2438,7 +2438,7 @@ read.
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
 machine agent gets its job from `operator_instructions` (the brief), and
-its way of work from `/srv/agent/src/agentd/instructions.md` in the machine.
+its way of work from `/srv/agent/src/agent_cli/instructions.md` in the machine.
 The definition needs a value, so the field stays in it with its default.
 The definition view and the creation screen do not show it. No route of
 the channel gives it. A change of it wakes nobody (section 11.1).

@@ -45,6 +45,7 @@ COPY --from=files /files/rootfs/ /
 # The parts that hagent needs (README.md, "The contract with hagent").
 RUN mkdir -p /hagent/ipc /hagent/bin /hagent/run; \
     ln -s /hagent/bin/hagent-cli /usr/local/bin/hagent-cli; \
+    ln -s /srv/agent/.venv/bin/agent-cli /usr/local/bin/agent-cli; \
     ln -s /hagent/run/AGENTS.md /root/AGENTS.md; \
     # A container cannot load kernel modules. \
     systemctl mask systemd-modules-load.service; \
@@ -66,7 +67,7 @@ RUN uv sync --frozen --no-dev --no-build --no-install-project
 COPY --from=files /files/agent/ ./
 ARG VERSION COMMIT SOURCE_DATE_EPOCH
 RUN uv sync --frozen --no-dev; \
-    .venv/bin/python -c 'import agentd.__main__'; \
+    .venv/bin/python -c 'import agentd, agent_cli.__main__'; \
     export GIT_AUTHOR_DATE="@$SOURCE_DATE_EPOCH +0000"; \
     export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"; \
     git init --quiet --initial-branch=main; \

@@ -32,7 +32,11 @@ def _imports(path: Path, forbidden: str) -> list[int]:
 
 @pytest.mark.parametrize(
     ("component", "forbidden"),
-    [("hagentd", "agentd"), ("default-template", "hagent_app")],
+    [
+        ("hagentd", "agentd"),
+        ("hagentd", "agent_cli"),
+        ("default-template", "hagent_app"),
+    ],
 )
 def test_channel_boundary(component: str, forbidden: str) -> None:
     root = COMPONENTS / component

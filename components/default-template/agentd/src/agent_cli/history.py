@@ -25,8 +25,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from agentd.files import without_files
-from agentd.rooms import Mark
+from agent_cli.files import without_files
+from agent_cli.rooms import Mark
 
 log = logging.getLogger(__name__)
 # The ended items that the agent remembers.

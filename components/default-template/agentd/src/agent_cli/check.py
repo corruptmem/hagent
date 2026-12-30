@@ -17,7 +17,7 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import Model
 
-from agentd.models import (
+from agent_cli.models import (
     BlockedError,
     all_blocked,
     budget_spent,
@@ -27,9 +27,9 @@ from agentd.models import (
     has_cap,
     small_model,
 )
-from agentd.prompts import frame, room_data
-from agentd.rooms import RoomView
-from agentd.settings import Settings
+from agent_cli.prompts import frame, room_data
+from agent_cli.rooms import RoomView
+from agent_cli.settings import Settings
 
 log = logging.getLogger(__name__)
 

@@ -22,7 +22,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings, ThinkingLevel, merge_model_settings
 
-from agentd.settings import Settings
+from agent_cli.settings import Settings
 
 # The prefixes of the model keys. They decide the API of a model.
 OPENAI = "openai/"

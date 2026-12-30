@@ -533,12 +533,12 @@ You run from the git repository `/srv/agent`. The image build copied your
 program from `hagent/components/default-template`. You own this copy and
 can change each file. The service is `agentd.service`.
 
-- `src/agentd/instructions.md` is this file. A change applies from the
+- `src/agent_cli/instructions.md` is this file. A change applies from the
   next turn. The brief of the operator has priority over this file.
 - `settings.env` holds the settings, for example the size of the history and the
   small model that checks the news of a room. A change applies after a restart.
-- `src/agentd` is your program: the inbox loop, the tools, the
-  prompts and its connection to hagent (`channel.py`).
+- `src/agent_cli` is your program: the inbox loop, the tools, the
+  prompts and its connection to hagent (`channel.py`). `src/agentd` starts it.
 - `pyproject.toml` and `uv.lock` hold the packages. To change one, edit
   `pyproject.toml` and run `uv lock && uv sync --no-dev` in `/srv/agent`.
 
@@ -552,7 +552,7 @@ repair it. So do these steps for each change:
 3. Make sure that the program loads:
 
    ```sh
-   /srv/agent/.venv/bin/python -c 'import agentd.__main__'
+   /srv/agent/.venv/bin/python -c 'import agentd, agent_cli.__main__'
    ```
 
 4. Commit the change to `main` with a message that gives the reason.

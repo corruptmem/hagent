@@ -49,11 +49,11 @@ from pydantic_ai_harness._workspace import metadata_dir
 from pydantic_ai_harness.shell._jobs import Job
 from pydantic_ai_harness.shell._toolset import _job_id
 
-from agentd.answer import Answer
-from agentd.channel import Channel, ChannelError, Item
-from agentd.prompts import room_late, room_post, room_react
-from agentd.rooms import TALK_MESSAGES, RoomView
-from agentd.trace import traceparent
+from agent_cli.answer import Answer
+from agent_cli.channel import Channel, ChannelError, Item
+from agent_cli.prompts import room_late, room_post, room_react
+from agent_cli.rooms import TALK_MESSAGES, RoomView
+from agent_cli.trace import traceparent
 
 log = logging.getLogger(__name__)
 

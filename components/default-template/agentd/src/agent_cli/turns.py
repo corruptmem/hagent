@@ -29,18 +29,18 @@ from pydantic_ai_harness.compaction import (
     pin,
 )
 
-from agentd import metadata
-from agentd.answer import Answer, RoomAnswer, must_arrive
-from agentd.channel import (
+from agent_cli import metadata
+from agent_cli.answer import Answer, RoomAnswer, must_arrive
+from agent_cli.channel import (
     ROOM_KINDS,
     Channel,
     ChannelError,
     ChannelUnavailableError,
     Item,
 )
-from agentd.check import must_read
-from agentd.files import attach_file
-from agentd.history import (
+from agent_cli.check import must_read
+from agent_cli.files import attach_file
+from agent_cli.history import (
     Briefs,
     History,
     ReadyAnswers,
@@ -48,7 +48,7 @@ from agentd.history import (
     after_failure,
     smaller,
 )
-from agentd.models import (
+from agent_cli.models import (
     BlockedError,
     CallState,
     NoModelError,
@@ -61,10 +61,10 @@ from agentd.models import (
     reasoning_effort,
     run_settings,
 )
-from agentd.prompts import prompt
-from agentd.rooms import RoomView, look
-from agentd.settings import Settings
-from agentd.tools import (
+from agent_cli.prompts import prompt
+from agent_cli.rooms import RoomView, look
+from agent_cli.settings import Settings
+from agent_cli.tools import (
     QUIET_OUTPUT,
     REPLY_OUTPUT,
     SHELL,
@@ -101,7 +101,7 @@ def starter_instructions(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return resources.files("agentd").joinpath("instructions.md").read_text()
+        return resources.files("agent_cli").joinpath("instructions.md").read_text()
 
 
 def cause_of(err: BaseException) -> str:

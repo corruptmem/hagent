@@ -6,8 +6,8 @@ import pytest
 from fake_channel import SPAN, TRACE, TRACEPARENT, FakeChannel
 from opentelemetry.sdk.trace import TracerProvider
 
-from agentd.channel import ChannelError, ChannelUnavailableError, Item
-from agentd.trace import trace_context, traceparent
+from agent_cli.channel import ChannelError, ChannelUnavailableError, Item
+from agent_cli.trace import trace_context, traceparent
 
 
 @pytest.fixture

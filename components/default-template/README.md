@@ -114,7 +114,7 @@ also has a link `/usr/local/bin/hagent-cli`, and runs the agent as
 The machine owns its copy of the agent. `/srv/agent` is a git repository with one
 commit, which names the release. The agent can change each file, and hagent never
 changes them. So a new release changes only new machines.
-`agentd/src/agentd/instructions.md` tells the agent how to change its program.
+`agentd/src/agent_cli/instructions.md` tells the agent how to change its program.
 
 This repository is public. Do not commit secrets, names, addresses or entity IDs
 of a real home.
