@@ -1,0 +1,2 @@
+- App: the off switch of an agent works at once, also while its machine still stops. The channel refuses each new request with the code `agent_off`, and ends the open ones: the Home Assistant WebSockets, the radio streams and the model calls. Traces still arrive (TASK-292.12).
+- hagent-cli: the new error code `agent_off` says that the operator turned the agent off (TASK-292.12).

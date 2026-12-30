@@ -7,6 +7,7 @@ each input. The input ``exit\\r`` ends the shell.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -407,6 +408,35 @@ async def test_the_slot_is_free_after_a_cancelled_open(env: Env) -> None:
         await ws.close()
     gate.set()
     await wait_until(lambda: env.terminals.places() == 0)
+
+
+async def test_an_input_that_waits_ends_the_terminal(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-292.34: a program that reads no input holds no slot."""
+    assert terminal_api.INPUT_SECONDS == 10
+    monkeypatch.setattr(terminal_api, "INPUT_SECONDS", 0.5)
+    env.fake.terminal_stuck = asyncio.Event()
+
+    async def fill(ws: aiohttp.ClientWebSocketResponse) -> None:
+        with contextlib.suppress(aiohttp.ClientError):
+            while not ws.closed:
+                await ws.send_bytes(b"x" * 32 * 1024)
+
+    async with env.open() as ws:
+        await _bytes(ws)
+        assert env.terminals.places() == 1
+        sender = asyncio.create_task(fill(ws))
+        try:
+            async with asyncio.timeout(WAIT_SECONDS):
+                error = await _text(ws)
+            assert (error["type"], error["code"]) == ("error", "timeout")
+            await wait_until(lambda: env.terminals.places() == 0)
+        finally:
+            sender.cancel()
+            env.fake.terminal_stuck.set()
+    await wait_until(lambda: len(env.audit.ends) == 1)
+    assert env.audit.ends[0][1] == "error"
 
 
 async def test_a_stop_of_the_app_ends_an_open_terminal() -> None:

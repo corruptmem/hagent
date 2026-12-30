@@ -1,8 +1,9 @@
 """The client side of the integration link (see docs/link.md).
 
 ``LinkClient`` keeps one WebSocket connection to the hagent app. It
-connects again with back-off after each failure. When the connection drops,
-every command that waits for a response fails at once with
+connects again with back-off after each failure. The back-off starts again
+only after a connection that stayed open for ``const.STABLE_SECONDS``. When the
+connection drops, every command that waits for a response fails at once with
 ``LinkUnavailableError``.
 
 The client does not import HA. The integration gives it callbacks, so that
@@ -15,7 +16,9 @@ import asyncio
 import contextlib
 import json
 import logging
+from asyncio import sleep
 from collections.abc import Callable, Mapping
+from time import monotonic
 from typing import Any
 
 import aiohttp
@@ -137,7 +140,8 @@ class LinkClient:
     - ``on_hello(hello)``: after each connect, with the full agent list.
     - ``on_message(message)``: each ``agent``, ``agent_removed``,
       ``result`` and ``approval_delivery`` message.
-    - ``on_connection(connected)``: when the link state changes.
+    - ``on_connection(connected)``: when the link state changes. For a new
+      connection, it comes after ``on_hello``.
     """
 
     def __init__(  # noqa: PLR0913
@@ -192,19 +196,23 @@ class LinkClient:
                     self._on_connection(False)
             else:
                 self.last_error = None
-                delay = self._backoff_initial
+                opened = monotonic()
                 await self._serve(ws, hello)
+                if monotonic() - opened >= const.STABLE_SECONDS:
+                    delay = self._backoff_initial
             if self.stopped:
                 break
-            await asyncio.sleep(delay)
+            await sleep(delay)
             delay = min(delay * 2, self._backoff_max)
 
     async def _serve(self, ws: aiohttp.ClientWebSocketResponse, hello: Message) -> None:
         self._ws = ws
         _LOGGER.info("hagent link connected")
         try:
-            self._on_connection(True)
+            # The hello first: it replaces the values from before the drop, so no
+            # entity shows an old value as a live state.
             self._on_hello(hello)
+            self._on_connection(True)
             async for msg in ws:
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     self._handle(msg.data)

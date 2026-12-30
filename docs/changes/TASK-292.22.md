@@ -1,0 +1,6 @@
+- App: a stop, a start, a delete or a change of the limits of a machine that failed runs again within 2 minutes, with no restart of the app. After more failures, the app waits longer, at most 15 minutes. In the maintenance mode, the repair starts no machine (TASK-292.22).
+- App: the machine of an agent that is off does not stay on. The app stops it within 2 minutes, also when a program on the host started it (TASK-292.22).
+- App: a lower machine setting applies to each existing machine at the next start of the app. The first start after this update writes the memory, CPU, process and disk limits of each machine once. If you lowered the memory of a machine by hand with Incus, this start raises it again to the value of the agent, or of the settings. Set the limit in the agent before the update to keep it. A change by hand after this start stays (TASK-292.22).
+- App: a new disk size keeps the other settings of the root disk that you made with Incus, for example `limits.read` (TASK-292.22).
+- App: `GET /self` of the channel shows the limits that the machine has in Incus. A limit that Incus does not have is `null`, and so is each limit while Incus does not answer (TASK-292.22).
+- UI: the Status panel shows the error of a failed step. System health shows a machine whose delete failed (TASK-292.22).

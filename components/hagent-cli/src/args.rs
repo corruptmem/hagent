@@ -2,7 +2,7 @@
 //! nothing.
 
 use std::io::{self, IsTerminal, Read};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
@@ -66,6 +66,17 @@ impl Args {
             .map(|n| {
                 Duration::try_from_secs_f64(n)
                     .map_err(|_| Failure::usage(format!("--{name} is not a time in seconds")))
+            })
+            .transpose()
+    }
+
+    /// The time when `--for` ends.
+    pub fn end(&self) -> Result<Option<Instant>> {
+        self.seconds("for")?
+            .map(|d| {
+                Instant::now()
+                    .checked_add(d)
+                    .ok_or_else(|| Failure::usage("--for is too long"))
             })
             .transpose()
     }
@@ -437,6 +448,9 @@ fn convert(arg: &Arg, raw: &str, stdin: &mut Stdin) -> Result<Value> {
             json_or_text(&text)
         }
         Ty::Past => Value::from(time(raw, false).ok_or_else(|| bad("a time"))?),
+        Ty::Future if span(raw).is_some_and(|s| s < MIN_DELAY) => {
+            return Err(bad("1 minute or more from now"));
+        }
         Ty::Future => Value::from(time(raw, true).ok_or_else(|| bad("a time"))?),
     })
 }
@@ -446,6 +460,25 @@ pub fn json_or_text(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| Value::from(text))
 }
 
+/// The shortest delay that the app takes for the end of a question.
+const MIN_DELAY: u64 = 60;
+
+/// The seconds of an age or a delay (`90s`, `30m`, `2h`, `7d`).
+fn span(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let unit = match text.chars().last()? {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86400,
+        _ => return None,
+    };
+    text[..text.len() - 1]
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(unit)
+}
+
 /// A time for the channel: `text` itself, or the time of an age or a delay
 /// (`90s`, `30m`, `2h`, `7d`).
 fn time(text: &str, future: bool) -> Option<String> {
@@ -453,15 +486,10 @@ fn time(text: &str, future: bool) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-    let unit = match text.chars().last()? {
-        's' => 1,
-        'm' => 60,
-        'h' => 3600,
-        'd' => 86400,
-        _ => return Some(text.to_owned()),
-    };
-    let count = text[..text.len() - 1].parse::<u64>().ok()?;
-    let delta = count.checked_mul(unit)?;
+    if !text.ends_with(['s', 'm', 'h', 'd']) {
+        return Some(text.to_owned());
+    }
+    let delta = span(text)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     let at = if future {
         now.checked_add(delta)?

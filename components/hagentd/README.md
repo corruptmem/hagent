@@ -833,8 +833,14 @@ The app runs the migrations on each start, in `Database.open`.
 
 ## How to revert a migration
 
-The runner has no down migrations. A release can install an older release
-only when the older code can read the database. A migration that writes a
+The runner has no down migrations. The app does not start on a database that has
+a migration that its version does not have (TASK-292.19): it raises
+`NewerDatabaseError`, which names the migration, and changes nothing. The normal
+way back is the copy of the data folder from before the update. To keep the
+database, the rows of all newer migrations must go from `schema_migrations`, and
+the older code must be able to read the database.
+
+A migration that writes a
 value outside the bounds of the release before it needs a revert file in
 `src/hagent_app/storage/revert/`, with the name of the migration.
 

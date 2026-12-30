@@ -349,3 +349,29 @@ def test_the_errors_of_a_room_have_the_exit_codes_of_hagent(machine: Machine) ->
         done = machine.cli("room", *words)
         assert (done.returncode, done.stdout) == (code, ""), words
     assert shown(machine) == []
+
+
+def test_a_question_needs_the_same_parts_as_in_hagent(machine: Machine) -> None:
+    def ask(text: str, title: str, *labels: str) -> subprocess.CompletedProcess[str]:
+        choices = [word for label in labels for word in ("--choice", label)]
+        return machine.cli("message", "ask", text, "--title", title, *choices)
+
+    for refused in (
+        ask("Go?", "T", "Yes"),
+        ask("Go?", "T", *"abcdefg"),
+        ask("Go?", "T", "yes=Yes", "yes=No"),
+        ask("Go?", "T", "Yes", "x" * 81),
+        ask("Go?", " ", "Yes", "No"),
+        ask("Go?", "x" * 121, "Yes", "No"),
+        ask("", "T", "Yes", "No"),
+    ):
+        assert refused.returncode == 4, refused.stdout
+        assert "bad_request" in refused.stderr
+    assert machine.hub.messages == {}
+    assert ask("Go?", "T", "yes=Yes", "No").returncode == 0
+    (message,) = machine.hub.messages.values()
+    assert message["kind"] == "question"
+    assert message["choices"] == [
+        {"id": "yes", "label": "Yes"},
+        {"id": "choice-2", "label": "No"},
+    ]

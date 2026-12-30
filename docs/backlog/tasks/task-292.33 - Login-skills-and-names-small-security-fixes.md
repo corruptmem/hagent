@@ -1,9 +1,11 @@
 ---
 id: TASK-292.33
 title: 'Login, skills and names: small security fixes'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:49'
+updated_date: '2026-12-30 18:15'
 labels:
   - review
   - security
@@ -32,3 +34,9 @@ Source: code review of 2026-12-30, findings F46, F48, F50, F51, F52, F53, F57. T
 - [ ] #6 A room message of an agent has a mark beside the name.
 - [ ] #7 Each connected program has its own call limit.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "edge"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

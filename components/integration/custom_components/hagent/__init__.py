@@ -47,7 +47,7 @@ from .const import (
     SERVICE_INVOKE,
 )
 from .entity import HagentConfigEntry
-from .invoke import link_error, result_data
+from .invoke import invoke_data, link_error, result_data
 from .link import LinkClient, LinkError, link_url
 from .radio import RadioTap
 from .runtime import HagentRuntime, issue_prefixes
@@ -204,7 +204,7 @@ async def _async_invoke(hass: HomeAssistant, call: ServiceCall) -> ServiceRespon
     fields: dict[str, Any] = {
         "agent_id": agent_id,
         "source": "invoke",
-        "data": dict(call.data.get(ATTR_DATA) or {}),
+        "data": invoke_data(call.data.get(ATTR_DATA) or {}),
         "wait": call.data[ATTR_WAIT],
         "timeout": call.data[ATTR_TIMEOUT],
         "caller": {
