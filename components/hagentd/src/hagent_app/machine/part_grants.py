@@ -23,8 +23,10 @@ the operator refused (``Egress.check_refused``).
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from types import MappingProxyType
 from typing import Any, ClassVar
 
 from pydantic import ValidationError
@@ -181,11 +183,13 @@ class PartKind(ABC):
         history: Sequence[Version],
         granted: Parts,
         later: Sequence[tuple[str, Parts]],
+        known: Mapping[str, str] = MappingProxyType({}),
     ) -> Plan:
         """The undo of the grant of version ``history[1]``. ``history`` holds
         the versions from the one before the grant to the current one, in
         order. ``later`` holds the grants of other requests of the kind that
-        still hold: the request ID and the parts.
+        still hold: the request ID and the parts. ``known`` gives the reason to keep a
+        part that this version of the rules cannot see.
 
         The undo removes a part only when the grant version added it, each
         version since then lists it, and no later grant names it. Raise
@@ -207,7 +211,9 @@ class PartKind(ABC):
                 None,
             )
             other = next((ident for ident, parts in later if part in parts), None)
-            if part not in current:
+            if part in known:
+                reason = known[part]
+            elif part not in current:
                 reason = "it is no longer in the definition"
             elif part not in added:
                 reason = "the agent had it before this approval"
@@ -250,6 +256,95 @@ def _covers(entry: Entry, other: Entry) -> bool:
     if not entry.below or entry.port != other.port:
         return False
     return other.host == entry.host or str(other.host).endswith(f".{entry.host}")
+
+
+def _without(
+    definition: AgentDefinition, drop: Callable[[datetime], bool]
+) -> AgentDefinition:
+    """The definition without each host whose end ``drop`` selects."""
+    fields = definition.machine
+    gone = {host for host, end in fields.egress_ends.items() if drop(end)}
+    if not gone:
+        return definition
+    return _with_hosts(definition, [h for h in fields.egress if h not in gone], {})
+
+
+def _with_hosts(
+    definition: AgentDefinition,
+    hosts: Sequence[str],
+    ends: Mapping[str, datetime | None],
+) -> AgentDefinition:
+    """The definition with exactly ``hosts``. ``ends`` gives a new end to a host, or
+    ``None`` for no end."""
+    data = definition.to_data()
+    merged = {**definition.machine.egress_ends, **ends}
+    data["machine"]["egress"] = list(hosts)
+    data["machine"]["egress_ends"] = {
+        h: e.isoformat() for h, e in merged.items() if e is not None and h in hosts
+    }
+    return _validated(data)
+
+
+def live(definition: AgentDefinition, now: datetime) -> AgentDefinition:
+    """The definition without the ended hosts. An ended host does not count as listed
+    (TASK-293.16): the agent can ask for it again."""
+    return _without(definition, lambda end: end <= now)
+
+
+def undo_hosts(
+    history: Sequence[Version],
+    granted: Parts,
+    later: Sequence[tuple[str, Parts]],
+    *,
+    at: datetime,
+    now: datetime,
+) -> Plan:
+    """``PartKind.plan`` for hosts with an end. ``at`` is the time of the approval. A
+    host that ended, or that got a longer time from the approval, counts as added: the
+    undo gives it back the end from before."""
+    before, after = (v.definition.machine for v in history[:2])
+    current = history[-1].definition
+    given, fields = after.egress_ends, current.machine
+    longer = {h for h, e in before.egress_ends.items() if given.get(h) != e}
+    old = live(history[0].definition, at)
+    old = _with_hosts(old, [h for h in old.machine.egress if h not in longer], {})
+    # A host that ended before the approval is not a part of it.
+    new = live(history[1].definition, at)
+    seen = [Version(history[0].number, old), Version(history[1].number, new)]
+    # With no version after the approval, the current one is the one of the approval.
+    rest = history[2:] or history[-1:]
+    seen += [Version(v.number, live(v.definition, now)) for v in rest]
+    open_now = fields.open_egress(now)
+    known = {h: "its time ended" for h in fields.egress if h not in open_now}
+    for host in open_now:
+        if fields.egress_ends.get(host) != given.get(host):
+            known[host] = "its end changed after this approval"
+    plan = EGRESS_RULES.plan(seen, granted, later, known)
+    taken = {*open_now} - {*plan.definition.machine.egress}
+    if not taken:
+        return replace(plan, definition=current)
+    back = {h: e for h, e in before.egress_ends.items() if h in taken}
+    hosts = [h for h in fields.egress if h not in taken or h in back]
+    return replace(plan, definition=_with_hosts(current, hosts, back))
+
+
+def merge_hosts(
+    asked: Parts,
+    granted: Parts,
+    definition: AgentDefinition,
+    version: int,
+    until: datetime | None,
+) -> tuple[PartGrant, AgentDefinition]:
+    """The merge of a request for hosts with the end ``until``. ``None``: the hosts stay
+    open. A host that would end before ``until`` gets the new end. An approval never
+    makes the time of a host shorter."""
+    now = _without(definition, lambda end: until is None or end < until)
+    grant, merged = EGRESS_RULES.merge(asked, granted, now, version)
+    if not grant.add:
+        return grant, definition
+    hosts = dict.fromkeys((*definition.machine.egress, *merged.machine.egress))
+    ends = dict.fromkeys(grant.add, until)
+    return grant, _with_hosts(definition, list(hosts), ends)
 
 
 class Egress(PartKind):

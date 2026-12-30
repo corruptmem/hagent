@@ -44,6 +44,7 @@ from hagent_app.machine import chat_reads, grants
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import messages as message_rows
 from hagent_app.machine import requests as request_rows
+from hagent_app.machine.decisions import ALWAYS, DURATIONS
 from hagent_app.machine.files import FileError
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.inbox import InboxError
@@ -349,7 +350,8 @@ class MachineChatApi:
         agent = await self._machine_agent(request)
         decisions = self._decider()
         body = await self._decision_body(
-            request, {"note", "subset", "dry_run", "base_version", "digest"}
+            request,
+            {"note", "subset", "dry_run", "base_version", "digest", "duration"},
         )
         if "digest" in body:
             return await self._approve_automation(request, agent, body)
@@ -358,13 +360,20 @@ class MachineChatApi:
             raise ApiError(400, "bad_request", "dry_run must be true or false")
         if base is not None and (not isinstance(base, int) or isinstance(base, bool)):
             raise ApiError(400, "bad_request", "base_version must be an integer")
+        name = body.get("duration", ALWAYS)
+        if not isinstance(name, str) or name not in DURATIONS:
+            names = ", ".join(repr(n) for n in DURATIONS)
+            raise ApiError(400, "bad_request", f"duration is one of {names}")
+        duration = DURATIONS[name]
         ident = request.match_info["request_id"]
         # Only a missing subset is the whole request. A null is a wrong one.
         part = {k: body[k] for k in ("subset",) if k in body}
         try:
             note = grants.parse_note(body.get("note"))
             if dry_run:
-                return self._json(await decisions.preview(agent.id, ident, **part))
+                return self._json(
+                    await decisions.preview(agent.id, ident, **part, duration=duration)
+                )
             if base is None:
                 raise ApiError(
                     400,
@@ -378,6 +387,7 @@ class MachineChatApi:
                 person=person_of(request),
                 note=note,
                 base_version=base,
+                duration=duration,
                 **part,
             )
         except (RequestError, AgentError) as err:

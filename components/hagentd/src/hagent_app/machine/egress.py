@@ -14,6 +14,9 @@ Safety. The program in the machine is hostile:
   name one time, checks each address, and connects to a checked address, never
   to the name. So a later change of the DNS answer has no effect.
 - One address that is not permitted refuses the whole name.
+- An entry can have an end (TASK-293.16). The proxy compares the end with the clock at
+  each request, and ``end_entries`` closes the open connections after it. The end is a
+  time and not a wait, so it also holds after a restart.
 - The operator can refuse more networks (the setting ``egress_refused_networks``,
   TASK-210.40). Each check reads the setting, and ``refuse_again`` closes the
   open connections after a change.
@@ -34,6 +37,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import socket
 import sqlite3
 import threading
@@ -41,6 +45,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Container, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -282,6 +287,8 @@ class _Site:
     # The allowlist in memory, and the time of its read. One read runs at a time.
     entries: tuple[Entry, ...] | None = None
     entries_at: float = 0.0
+    # The first end of an entry in ``entries``, in seconds since 1970.
+    next_end: float = math.inf
     entries_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # The bytes that the database does not have yet: (sent, received) by day.
     pending: dict[str, tuple[int, int]] = field(default_factory=dict)
@@ -313,23 +320,32 @@ async def connect(address: IPAddress, port: int, head_bytes: int) -> Stream:
         raise
 
 
-def read_entries(conn: sqlite3.Connection, agent_id: str) -> tuple[Entry, ...]:
-    """The allowlist of the saved definition. An agent that is off or deleted
-    has none."""
+def read_entries(
+    conn: sqlite3.Connection, agent_id: str, now: float
+) -> tuple[tuple[Entry, ...], float]:
+    """The allowlist of the saved definition with no ended entry, and the time of the
+    next end. An agent that is off or deleted has no entry."""
     row = conn.execute(
-        "SELECT json_extract(v.definition, '$.machine.egress') FROM agents AS a"
+        "SELECT json_extract(v.definition, '$.machine.egress'),"
+        " json_extract(v.definition, '$.machine.egress_ends') FROM agents AS a"
         " JOIN agent_versions AS v"
         " ON v.agent_id = a.id AND v.version = a.current_version"
         " WHERE a.id = ? AND a.deleted_at IS NULL AND a.enabled = 1",
         (agent_id,),
     ).fetchone()
     if row is None or row[0] is None:
-        return ()
+        return (), math.inf
+    # The definition wrote both in one form, so a name in ``ends`` is the entry.
+    ends = {
+        str(text): datetime.fromisoformat(end).timestamp()
+        for text, end in json.loads(row[1] or "{}").items()
+    }
     found = []
     for text in json.loads(row[0]):
-        with contextlib.suppress(HostError):
-            found.append(parse_entry(str(text)))
-    return tuple(found)
+        if ends.get(str(text), math.inf) > now:
+            with contextlib.suppress(HostError):
+                found.append(parse_entry(str(text)))
+    return tuple(found), min((e for e in ends.values() if e > now), default=math.inf)
 
 
 class HostNetworks:
@@ -390,6 +406,7 @@ class Egress:
         refused: Refused,
         lookup: Lookup = lookup,
         connect: Connect = connect,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self._db = db
         self.protected = protected
@@ -399,6 +416,7 @@ class Egress:
         self.limits = limits or EgressLimits()
         self._lookup = lookup
         self._connect = connect
+        self._clock = clock
         self._sites: dict[str, _Site] = {}
         self._open_lock = asyncio.Lock()
 
@@ -493,6 +511,12 @@ class Egress:
             if not flow.permitted(entries, refused):
                 flow.close()
 
+    async def end_entries(self) -> None:
+        """Close each connection to a host whose entry ended."""
+        for agent_id, site in list(self._sites.items()):
+            if site.next_end <= self._clock():
+                await self.apply(agent_id)
+
     async def refuse_again(self) -> None:
         """The refused networks of the setting changed: close each connection
         of each agent to an address that they refuse now (TASK-210.40).
@@ -513,12 +537,18 @@ class Egress:
         the next request reads again."""
         async with site.entries_lock:
             while True:
-                fresh = time.monotonic() - site.entries_at < self.limits.entries_seconds
+                now = self._clock()
+                fresh = (
+                    time.monotonic() - site.entries_at < self.limits.entries_seconds
+                    and now < site.next_end
+                )
                 if site.entries is not None and fresh:
                     return site.entries
                 generation = site.generation
                 try:
-                    found = await self._db.run(lambda c: read_entries(c, site.agent_id))
+                    found, end = await self._db.run(
+                        partial(read_entries, agent_id=site.agent_id, now=now)
+                    )
                 except Exception:
                     _LOG.exception(
                         "cannot read the egress list of %s: it is empty", site.agent_id
@@ -527,15 +557,23 @@ class Egress:
                 # A change during the read: the result can be the old list.
                 if generation == site.generation:
                     site.entries, site.entries_at = found, time.monotonic()
+                    site.next_end = end
                     return found
 
     # ------------------------------------------------------------ records
 
     async def run(self) -> None:
-        """Write the records to the database, every ``flush_seconds``."""
+        """Write the records to the database, every ``flush_seconds``. Close the
+        connections to the hosts whose entry ended."""
         while True:
-            await asyncio.sleep(self.limits.flush_seconds)
+            await asyncio.sleep(self._pause())
+            await self.end_entries()
             await self.flush()
+
+    def _pause(self) -> float:
+        """The time to the next write, or to the next end of an entry before it."""
+        end = min((s.next_end for s in self._sites.values()), default=math.inf)
+        return max(0.05, min(self.limits.flush_seconds, end - self._clock()))
 
     async def flush(self) -> None:
         for site in list(self._sites.values()):

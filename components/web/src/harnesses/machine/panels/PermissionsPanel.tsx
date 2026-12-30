@@ -27,7 +27,10 @@ import type { Agent, AgentDefinition, ProviderTool } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { Dialog, Icon, Loading } from "../../../components/ui";
+import { chatTime } from "../../../screens/inspect/format";
 import { changeDefinition } from "../changeDefinition";
+import { HOST_TIMES, withHost, withoutHost, type HostTime } from "../hostTime";
+import { useNow } from "../useNow";
 import {
   AccessError,
   addAll,
@@ -1314,22 +1317,44 @@ function ProviderTools({ agent, saving }: { agent: Agent; saving: Saving }) {
   );
 }
 
+/** The end of a host that ends by itself (TASK-293.16). */
+function HostEnd({ end, now }: { end: string | undefined; now: number }) {
+  if (!end) return null;
+  const ended = Date.parse(end) <= now;
+  return (
+    <span className="machine-permission-limit">
+      {ended ? "Ended" : "Ends"} {chatTime(end, now)}
+      {ended ? ". The machine cannot reach it." : ""}
+    </span>
+  );
+}
+
+function HostTimes() {
+  return HOST_TIMES.map(({ value, label }) => (
+    <option key={value} value={value}>
+      {label}
+    </option>
+  ));
+}
+
 function Network({ agent, saving }: { agent: Agent; saving: Saving }) {
   const hosts = agent.definition.machine.egress ?? [];
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
+  const [time, setTime] = useState<HostTime>("always");
+  const ends = agent.definition.machine.egress_ends ?? {};
+  // A host can end while the panel is open.
+  const now = useNow(hosts.some((h) => ends[h]));
   const submit = async (e: SyntheticEvent) => {
     e.preventDefault();
     const host = text.trim();
     if (!host) return;
-    const done = await saving.save("egress add", (d) => {
-      const now = d.machine.egress ?? [];
-      return now.includes(host)
-        ? d
-        : { ...d, machine: { ...d.machine, egress: [...now, host] } };
-    });
+    const done = await saving.save("egress add", (d) =>
+      withHost(d, host, time),
+    );
     if (done) {
       setText("");
+      setTime("always");
       setOpen(false);
     }
   };
@@ -1346,7 +1371,28 @@ function Network({ agent, saving }: { agent: Agent; saving: Saving }) {
               className="machine-permission-row"
               aria-busy={saving.busy === `egress ${host}`}
             >
-              <code className="machine-permission-name">{host}</code>
+              <span className="machine-permission-name">
+                <code>{host}</code>
+                <HostEnd end={ends[host]} now={now} />
+              </span>
+              {ends[host] ? (
+                <select
+                  aria-label={`Renew ${host}`}
+                  value=""
+                  disabled={saving.busy !== null}
+                  onChange={(e) => {
+                    const next = e.target.value as HostTime;
+                    void saving.save(`egress ${host}`, (d) =>
+                      withHost(d, host, next),
+                    );
+                  }}
+                >
+                  <option value="" disabled>
+                    Renew
+                  </option>
+                  <HostTimes />
+                </select>
+              ) : null}
               <button
                 type="button"
                 className="ghost icon-only machine-skill-bin"
@@ -1354,15 +1400,9 @@ function Network({ agent, saving }: { agent: Agent; saving: Saving }) {
                 title="Remove"
                 disabled={saving.busy !== null}
                 onClick={() => {
-                  void saving.save(`egress ${host}`, (d) => ({
-                    ...d,
-                    machine: {
-                      ...d.machine,
-                      egress: (d.machine.egress ?? []).filter(
-                        (h) => h !== host,
-                      ),
-                    },
-                  }));
+                  void saving.save(`egress ${host}`, (d) =>
+                    withoutHost(d, host),
+                  );
                 }}
               >
                 <Icon name="trash" size={15} />
@@ -1387,6 +1427,15 @@ function Network({ agent, saving }: { agent: Agent; saving: Saving }) {
               setText(e.target.value);
             }}
           />
+          <select
+            aria-label="Time"
+            value={time}
+            onChange={(e) => {
+              setTime(e.target.value as HostTime);
+            }}
+          >
+            <HostTimes />
+          </select>
           <button type="submit" disabled={!text.trim() || saving.busy !== null}>
             Allow
           </button>

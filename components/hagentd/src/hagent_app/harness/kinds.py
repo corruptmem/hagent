@@ -112,6 +112,7 @@ MACHINE = HarnessDescriptor(
         {
             "operator_instructions",
             "machine.egress",
+            "machine.egress_ends",
             "machine.notify_critical",
             "machine.limits",
             "machine.effort_caps",

@@ -20,6 +20,8 @@ import { Loading } from "../../components/ui";
 import { HOST_TEXT } from "../../help";
 import { AllowHost } from "./AllowHost";
 import { entryOf, listed, refusedHost } from "./allowlist";
+import { openHosts } from "./hostTime";
+import { useNow } from "./useNow";
 
 /** The words and the tone of each result. */
 const RESULT: Record<MachineWebRequest["result"], [string, string]> = {
@@ -58,7 +60,10 @@ export function WebRequests({ agentId }: { agentId: string }) {
   const found = useQuery(machineEgressQuery(agentId, show));
   const data = found.data;
   // Without the list of the agent, no record has an action.
-  const egress = useQuery(agentQuery(agentId)).data?.definition.machine.egress;
+  const machine = useQuery(agentQuery(agentId)).data?.definition.machine;
+  // A host whose time ended is not open: the operator can allow it again.
+  const now = useNow(Object.keys(machine?.egress_ends ?? {}).length > 0);
+  const egress = machine?.egress && openHosts(machine, now);
   const [adding, setAdding] = useState<{ host: string; port: number }>();
   const [added, setAdded] = useState<string>();
   return (

@@ -29,23 +29,33 @@ const record = (
 
 const ok = (body: unknown) => ({ status: 200, body });
 
-function app(items: MachineWebRequest[], egress: string[] = []) {
+function app(
+  items: MachineWebRequest[],
+  egress: string[] = [],
+  ends: Record<string, string> = {},
+) {
   const made = makeAgent();
-  const state = { version: 2, egress };
+  const state = { version: 2, egress, ends };
   const agent = () => ({
     ...made,
     version: state.version,
     definition: {
       ...made.definition,
       kind: "machine",
-      machine: { notify_critical: false, egress: state.egress },
+      machine: {
+        notify_critical: false,
+        egress: state.egress,
+        egress_ends: state.ends,
+      },
     },
   });
   const found = fakeApi((call) => {
     const [path = ""] = call.path.split("?");
     if (call.method === "PUT" && path === BASE) {
       const body = call.body as {
-        definition: { machine: { egress: string[] } };
+        definition: {
+          machine: { egress: string[]; egress_ends?: Record<string, string> };
+        };
         base_version: number;
       };
       if (body.base_version !== state.version)
@@ -55,6 +65,7 @@ function app(items: MachineWebRequest[], egress: string[] = []) {
         };
       state.version += 1;
       state.egress = body.definition.machine.egress;
+      state.ends = body.definition.machine.egress_ends ?? {};
       return ok(agent());
     }
     if (call.method !== "GET") return ok({});
@@ -149,6 +160,38 @@ describe("a refused host of the web requests", () => {
         "other.example:443",
         "api.example:443",
       ]);
+    });
+  });
+
+  it("opens a host whose time ended (TASK-293.16)", async () => {
+    const at = (hours: number) =>
+      new Date(Date.now() + hours * 3_600_000).toISOString();
+    const [gone, open] = ["gone.example:443", "open.example:443"];
+    const later = at(1);
+    const found = app(
+      [
+        record("not_listed", "gone.example"),
+        record("not_listed", "open.example"),
+      ],
+      [gone, open],
+      { [gone]: at(-1), [open]: later },
+    );
+    const list = await rows();
+    await waitFor(() => {
+      expect(allows(list)).toEqual([`Allow ${gone}`]);
+    });
+
+    await userEvent.click(list.getByRole("button", { name: `Allow ${gone}` }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Add to the list" }),
+    );
+
+    await waitFor(() => {
+      expect(found.state.ends).toEqual({ [open]: later });
+    });
+    expect(found.state.egress).toEqual([gone, open]);
+    await waitFor(() => {
+      expect(allows(list)).toEqual([]);
     });
   });
 

@@ -37,6 +37,7 @@ import { formatCpus, formatPercent, formatSince, formatSize } from "../amounts";
 import { MachineProblems } from "../MachineProblems";
 import { StateRecords } from "../StateRecords";
 import type { PanelProps } from "./registry";
+import { WebhookSecret } from "./WebhookSecret";
 
 const STATE: Record<MachineRunState, { text: string; tone: string }> = {
   running: { text: "Running", tone: "ok" },
@@ -479,6 +480,7 @@ function Ports({ agentId, data }: { agentId: string; data: MachineState }) {
                       }}
                     />
                   </label>
+                  <WebhookSecret agentId={agentId} port={p} />
                 </>
               ) : null}
             </li>

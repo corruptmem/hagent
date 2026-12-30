@@ -49,6 +49,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import quote, unquote, urlsplit
 
@@ -56,9 +57,11 @@ from aiohttp import web
 from aiohttp.typedefs import Handler
 
 from hagent_app.build_info import BuildInfo, read_build_info
+from hagent_app.common.device_name import device_name
 from hagent_app.common.people import PERSON, Person, person_of
 from hagent_app.ha.client import HAError
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.ingress.client import client_of
 from hagent_app.ingress.origin import from_origins
 from hagent_app.login import pages
 from hagent_app.login.config import LoginOptions, login_options
@@ -84,6 +87,7 @@ LOGIN_PATH: Final = "/api/login"
 CALLBACK_PATH: Final = "/api/login/callback"
 LOGOUT_PATH: Final = "/api/logout"
 SESSION_PATH: Final = "/api/session"
+SESSIONS_PATH: Final = "/api/sessions"
 SESSION_COOKIE: Final = "__Host-Http-hagent_session"
 ATTEMPT_COOKIE: Final = "__Host-Http-hagent_login"
 ATTEMPT_SECONDS: Final = 1800
@@ -327,6 +331,8 @@ class LoginComponent:
             web.get(CALLBACK_PATH, self._callback),
             web.post(LOGOUT_PATH, self._logout),
             web.get(SESSION_PATH, self._show),
+            web.get(SESSIONS_PATH, self._list),
+            web.delete(SESSIONS_PATH + "/{session_id}", self._end),
         ]
 
     # ------------------------------------------------------------ the check
@@ -440,7 +446,7 @@ class LoginComponent:
         try:
             person = await auth.person(code, ui_origin, attempt.verifier)
         except HaLoginError as err:
-            _LOG.warning("a login failed: %s", err)
+            _LOG.warning("a login from %s failed: %s", client_of(request), err)
             refused = isinstance(err, HaRefusedError)
             response = pages.login_page(
                 attempt.next_path,
@@ -455,10 +461,11 @@ class LoginComponent:
             _drop_cookie(response, ATTEMPT_COOKIE)
             return response
         old = self._session(request)
-        value = await sessions.create(person)
+        device = device_name(request.headers.get("User-Agent", ""))
+        value = await sessions.create(person, device)
         if old is not None:
             await sessions.end([old], keep=request)
-        _LOG.info("the HA user %s signed in", person.id)
+        _LOG.info("the HA user %s signed in from %s", person.id, client_of(request))
         response = _redirect(attempt.next_path)
         _set_cookie(response, SESSION_COOKIE, value, int(MAX_SECONDS))
         _drop_cookie(response, ATTEMPT_COOKIE)
@@ -472,6 +479,49 @@ class LoginComponent:
             _LOG.info("the HA user %s signed out", session.person.id)
         response = json_response({})
         _drop_cookie(response, SESSION_COOKIE)
+        return response
+
+    async def _list(self, request: web.Request) -> web.Response:
+        """``GET api/sessions``: the sessions of each person (TASK-293.14). Each
+        person has the rights of the operator, so the list is not of one person."""
+        found = [] if self.sessions is None else self.sessions.live()
+        key = session_of(request)
+        return json_response(
+            {
+                "sessions": [
+                    {
+                        "id": s.id,
+                        "person": {"id": s.person.id, "name": s.person.name},
+                        "device": s.device,
+                        "created_at": _time(s.created_at),
+                        "used_at": _time(s.seen_at),
+                        "current": s.key == key,
+                    }
+                    for s in found
+                ]
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _end(self, request: web.Request) -> web.Response:
+        """``DELETE api/sessions/{session_id}``: end a session and its open
+        requests, but not this request."""
+        sessions, ident = self.sessions, request.match_info["session_id"]
+        live = [] if sessions is None else sessions.live()
+        found = next((s for s in live if s.id == ident), None)
+        if sessions is None or found is None:
+            raise ApiError(404, "not_found", "no session with this ID")
+        own = found.key == session_of(request)
+        by = person_of(request)
+        await sessions.end([found], keep=request)
+        _LOG.info(
+            "the HA user %s ended a session of the HA user %s",
+            None if by is None else by.id,
+            found.person.id,
+        )
+        response = json_response({})
+        if own:
+            _drop_cookie(response, SESSION_COOKIE)
         return response
 
     async def _show(self, request: web.Request) -> web.Response:
@@ -544,6 +594,10 @@ class LoginComponent:
                 "ended the access of %d programs whose person is no HA user now",
                 ended,
             )
+
+
+def _time(value: float) -> str:
+    return datetime.fromtimestamp(value, UTC).isoformat(timespec="seconds")
 
 
 def _from_other_origin(request: web.Request) -> bool:

@@ -13,9 +13,11 @@ import logging
 import socket
 import sqlite3
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 from typing import Any
@@ -137,6 +139,8 @@ class Rig:
     day: list[str]
     # The refused networks of the setting (TASK-210.40).
     refused: list[IPNetwork] = field(default_factory=list)
+    # The clock of the proxy is this much later than the real one.
+    later: list[float] = field(default_factory=lambda: [0.0])
 
     def path(self, agent: Agent) -> Path:
         return self.folder / f"{agent.id}.sock"
@@ -146,11 +150,14 @@ class Rig:
         await self.egress.open(agent.id, self.path(agent), None)
         return agent
 
-    async def allow(self, agent: Agent, *hosts: str) -> None:
+    async def allow(
+        self, agent: Agent, *hosts: str, ends: dict[str, str] | None = None
+    ) -> None:
         """Change the list as the operator does."""
         now = await self.h.agents.get(agent.id)
         data = now.definition.to_data()
         data["machine"]["egress"] = list(hosts)
+        data["machine"]["egress_ends"] = ends or {}
         await self.h.agents.update(
             agent.id, AgentDefinition.from_json(json.dumps(data))
         )
@@ -202,6 +209,7 @@ async def _rig(tmp_path: Path, **limits: Any) -> AsyncIterator[Rig]:
         web.port = server.sockets[0].getsockname()[1]
         day = ["2026-12-11"]
         refused: list[IPNetwork] = []
+        later = [0.0]
         proxy = Egress(
             h.db,
             _networks,
@@ -211,9 +219,10 @@ async def _rig(tmp_path: Path, **limits: Any) -> AsyncIterator[Rig]:
             refused=lambda: tuple(refused),
             lookup=web.lookup,
             connect=web.connect,
+            clock=lambda: time.time() + later[0],
         )
         try:
-            yield Rig(h, web, proxy, folder, day, refused)
+            yield Rig(h, web, proxy, folder, day, refused, later)
         finally:
             for event in web.slow.values():
                 event.set()
@@ -842,6 +851,68 @@ async def test_a_change_closes_the_connections_to_a_removed_host(rig: Rig) -> No
     assert closed == {"a.example", "y.b.example"}
 
 
+def _in(seconds: float) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
+
+
+async def test_an_entry_ends_by_itself(tmp_path: Path) -> None:
+    """TASK-293.16 #1."""
+    async with _rig(tmp_path, flush_seconds=0.05) as rig:
+        agent = await rig.agent()
+        ends = {"a.example:443": _in(3600), "a.example:80": _in(3600)}
+        hosts = ("a.example:443", "a.example:80", "b.example:443")
+        await rig.allow(agent, *hosts, ends=ends)
+        rig.web.answer(OK)
+        # ``ask`` reads to the end of the connection.
+        plain = _get("a.example", "/", "Connection: close")
+        assert b" 200 " in await rig.ask(agent, plain)
+        rig.web.serve = None
+        gone = await rig.tunnel(agent, "a.example:443")
+        stays = await rig.tunnel(agent, "b.example:443")
+        run = asyncio.create_task(rig.egress.run())
+        try:
+            # Also with the list in memory.
+            rig.later[0] = 3601
+            assert await asyncio.wait_for(_ended(gone), WAIT_SECONDS)
+            for data in (_connect("a.example:443"), _get("a.example")):
+                assert b" 403 " in await rig.ask(agent, data)
+            stays[1].write(b"more")
+            assert await stays[0].readexactly(4) == b"more"
+            # The operator renews the entry.
+            await rig.allow(agent, *hosts, ends={"a.example:443": _in(7200)})
+            again = await rig.tunnel(agent, "a.example:443")
+        finally:
+            run.cancel()
+        for stream in (gone, stays, again):
+            stream[1].close()
+        assert ("closed", "a.example", 443) in await rig.results(agent)
+
+
+async def test_the_proxy_refuses_an_ended_host_with_no_sweep(rig: Rig) -> None:
+    """The list in memory is still fresh, and nothing closed a connection yet."""
+    agent = await rig.agent()
+    await rig.allow(agent, "a.example:443", ends={"a.example:443": _in(60)})
+    (_, writer) = await rig.tunnel(agent, "a.example:443")
+    rig.later[0] = 61
+    assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
+    writer.close()
+
+
+async def test_an_end_during_the_stop_of_the_app_holds(rig: Rig) -> None:
+    """The app was off at the end of the entry."""
+    agent = await rig.h.agent(
+        kind="machine",
+        machine={
+            "egress": ["a.example:443", "b.example:443"],
+            "egress_ends": {"a.example:443": _in(-60)},
+        },
+    )
+    await rig.egress.open(agent.id, rig.path(agent), None)
+    assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
+    (_, writer) = await rig.tunnel(agent, "b.example:443")
+    writer.close()
+
+
 async def test_a_list_change_removes_the_literal_of_a_refused_address(
     rig: Rig,
 ) -> None:
@@ -941,9 +1012,9 @@ async def test_the_list_is_read_one_time(rig: Rig, monkeypatch: Any) -> None:
     reads: list[str] = []
     real = egress.read_entries
 
-    def read(conn: sqlite3.Connection, agent_id: str) -> Any:
+    def read(conn: sqlite3.Connection, agent_id: str, now: float) -> Any:
         reads.append(agent_id)
-        return real(conn, agent_id)
+        return real(conn, agent_id, now)
 
     monkeypatch.setattr(egress, "read_entries", read)
     agent = await rig.agent("a.example:443")

@@ -7323,6 +7323,14 @@ button.machine-again {
   gap: 10px;
 }
 
+.machine-line li:has(> .machine-webhook-secret) {
+  flex-wrap: wrap;
+}
+
+.machine-webhook-secret {
+  flex: 1 0 100%;
+}
+
 .machine-line li > .meta:last-child,
 .machine-states li > time,
 .machine-port {

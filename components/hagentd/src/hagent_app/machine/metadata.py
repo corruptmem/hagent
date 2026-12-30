@@ -26,6 +26,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +46,7 @@ from hagent_app.storage import Database
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentDefinition
+    from hagent_app.agents.definition import MachineFields
     from hagent_app.skills.service import SkillLibrary, VisibleSkill
     from hagent_app.skills.store import SkillVersion
 
@@ -167,6 +169,15 @@ def json_file(version: int, data: Mapping[str, Any]) -> str:
     return text
 
 
+def egress_facts(fields: MachineFields, now: datetime) -> dict[str, Any]:
+    """The hosts that the machine can reach now, and the end of each one that ends by
+    itself (TASK-293.16)."""
+    allow = fields.open_egress(now)
+    ends = fields.egress_ends
+    found = {e: ends[e].isoformat() for e in allow if e in ends}
+    return {"allow": list(allow), **({"ends": found} if found else {})}
+
+
 def permissions(
     definition: AgentDefinition, names: Mapping[str, str]
 ) -> dict[str, Any]:
@@ -195,7 +206,7 @@ def permissions(
             "send_to": peers(definition.peers.send_to),
             "accept_from": peers(definition.peers.accept_from),
         },
-        "egress": {"allow": list(definition.machine.egress)},
+        "egress": egress_facts(definition.machine, datetime.now(UTC)),
         "provider_tools": list(definition.machine.provider_tools),
     }
 

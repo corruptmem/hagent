@@ -171,7 +171,8 @@ def webhooks(
 ) -> list[dict[str, Any]]:
     """The ``webhook`` ports of the agent with their opt-in state and their
     calls in the window. A call that the opt-in, the method, the path or the
-    rate refused has no record, so it does not count. One grouped query,
+    rate refused has no record, so it does not count. A call without the secret of
+    the port has one, and it does not count either. One grouped query,
     bound to the window."""
     since = (now - WINDOW).isoformat()
     decided = port_rows.opt_ins(conn, agent_id)
@@ -179,7 +180,10 @@ def webhooks(
         str(row[0]): (row[1], int(row[2]))
         for row in conn.execute(
             "SELECT port, MAX(at), COUNT(*) FROM machine_port_calls"
-            " WHERE agent_id = ? AND at >= ? AND kind = 'webhook' GROUP BY port",
+            " WHERE agent_id = ? AND at >= ? AND kind = 'webhook'"
+            # The app refused a call with no right secret (TASK-293.17). The 404 of
+            # the program itself has no code.
+            " AND (status != 404 OR code IS NULL) GROUP BY port",
             (agent_id, since),
         )
     }

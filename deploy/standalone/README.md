@@ -215,6 +215,7 @@ an error. The app ignores the sections of removed parts, for example
 |---|---|
 | `log_level` | The level of the app log. |
 | `ingress.allowed_addresses` | The addresses and networks that may open the UI and the API. The default is the empty list, which refuses each request. |
+| `ingress.trusted_proxies` | The addresses of an HTTPS proxy in front of the app that gives the address of the browser (section 12). The default is the empty list. |
 | `ingress.ui_origins` | More origins at which you open the UI. |
 | `login.ha_url` | The address of HA in your browser. It turns the login on (section 12). |
 | `link.host` | The host name or address of the host, as HA reaches it. |
@@ -551,6 +552,7 @@ The export leaves out:
 | The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
 | The login sessions | Each person signs in again on the new host. |
+| The decisions on the webhook ports with a secret | The export holds no secret of a port. Each such port is off after a restore, and has no secret. In the /status panel of the agent, first make a new secret and give it to the service. Then turn the port on. |
 | Access of connected programs and their tokens | Give each program access again on the new host. |
 | `machine-proposals/` and the proposals of connected programs | Each program must send its proposed changes again. |
 | `web-push-key`, and the devices with Web Push | The key is private, and a device belongs to a login session. Each person turns the notices on again on the new host. |
@@ -923,6 +925,9 @@ it, and raise `worker_connections` with it.
    nginx now checks the address of the browser (`allow` and `deny`). Remove the
    other addresses from the list, so that nobody goes around the proxy.
 
+   The app can also check the address of the browser itself. See "Let the app see the
+   address of the browser".
+
    **Do this step together with the next part, in one restart.** With the login
    off and the address of the proxy in the list, each computer that nginx allows
    has all rights of the operator.
@@ -945,12 +950,48 @@ it, and raise `worker_connections` with it.
 2. Restart the app. The log shows `the login is on`.
 3. Open `https://hagent.example.lan` and select "Sign in with Home Assistant".
 
-A person signs out on the page Settings > Account. The app also ends the
+A person signs out on the page Settings > Account. The same page lists the sessions of
+all people and ends the session of a lost device. The app also ends the
 sessions of a user in about one minute after you delete the user or turn the
 user off in HA. The HA user of the app must be an administrator for this check.
 
 A script that calls the API without a browser gets 401 when the login is on.
 Webhooks and the integration link need no login.
+
+### Let the app see the address of the browser
+
+This part is optional. The app then checks the address of the browser, and its log names
+this address for a sign-in and for a refused request.
+
+1. Add this line to the other `proxy_set_header` lines of nginx. It replaces a value that
+   the browser sent:
+
+   ```nginx
+   proxy_set_header X-Forwarded-For $remote_addr;
+   ```
+
+   Tailscale Serve and most other HTTPS proxies send this header with no setting.
+2. Name the proxy in `ingress.trusted_proxies`, and the browsers in
+   `ingress.allowed_addresses`. The proxy and the app are on the same host here:
+
+   ```json
+   {
+     "ingress": {
+       "trusted_proxies": ["127.0.0.1"],
+       "allowed_addresses": ["192.0.2.0/24"],
+       "ui_origins": ["https://hagent.example.lan"]
+     }
+   }
+   ```
+
+   With Tailscale Serve, the browsers have addresses of `100.64.0.0/10` and
+   `fd7a:115c:a1e0::/48`.
+3. Restart the app. Its log shows `X-Forwarded-For names the client of a request from
+   127.0.0.1/32`.
+
+Name only the proxy. Each program that connects from an address in `trusted_proxies` can
+give itself the address of any client. Leave out the option when the proxy sends the bytes
+on with no change, for example `tailscale serve --tcp`.
 
 ### Turn the login off
 

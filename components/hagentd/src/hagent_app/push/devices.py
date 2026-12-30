@@ -9,30 +9,11 @@ from __future__ import annotations
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Final
 
 from hagent_app.storage.database import transaction
 
-_BROWSERS: Final = (
-    # The first match wins: most browsers also name Chrome and Safari.
-    (r"Edg(e|A|iOS)?/", "Edge"),
-    (r"(OPR|OPiOS)/", "Opera"),
-    (r"SamsungBrowser/", "Samsung Internet"),
-    (r"(Firefox|FxiOS)/", "Firefox"),
-    (r"(Chrome|CriOS|Chromium)/", "Chrome"),
-    (r"Safari/|AppleWebKit/", "Safari"),
-)
-_SYSTEMS: Final = (
-    (r"iPhone", "iPhone"),
-    (r"iPad", "iPad"),
-    (r"Android", "Android"),
-    (r"Windows", "Windows"),
-    (r"CrOS", "ChromeOS"),
-    (r"Macintosh|Mac OS X", "Mac"),
-    (r"Linux", "Linux"),
-)
 _HANDHELD: Final = re.compile(r"iPhone|iPad|Android")
 
 
@@ -49,16 +30,6 @@ class Device:
     # A phone or tablet: see ``is_handheld``.
     handheld: bool
     created_at: str
-
-
-def device_name(user_agent: str) -> str:
-    """For example ``Chrome on Android``. Only fixed words: the header is a
-    text of the browser."""
-
-    def first(names: Iterable[tuple[str, str]], other: str) -> str:
-        return next((n for p, n in names if re.search(p, user_agent)), other)
-
-    return f"{first(_BROWSERS, 'Browser')} on {first(_SYSTEMS, 'another device')}"
 
 
 def is_handheld(user_agent: str) -> bool:

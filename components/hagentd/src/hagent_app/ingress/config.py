@@ -19,6 +19,11 @@ class IngressConfig:
     connect. The default is the empty list: the app then refuses each UI
     and API request. For local development, use ``["127.0.0.1"]``.
 
+    ``trusted_proxies`` lists the addresses and networks of the HTTP proxies in
+    front of the app. Only a connection from one of them can give the address of the
+    client, in ``X-Forwarded-For`` (``client.py``). ``allowed_addresses`` then lists
+    the clients and not the proxy. With an empty list, the app reads no such header.
+
     ``ui_dir`` is the directory of the built UI. An empty value selects
     ``components/web/dist`` in the source checkout.
 
@@ -29,6 +34,7 @@ class IngressConfig:
     """
 
     allowed_addresses: list[str] = field(default_factory=list)
+    trusted_proxies: list[str] = field(default_factory=list)
     ui_origins: list[str] = field(default_factory=list)
     ui_dir: str = ""
 

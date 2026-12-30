@@ -53,8 +53,8 @@ from hagent_app.ha.config_api import HAConfigApi
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.ingress.client import Clients, parse_networks
 from hagent_app.ingress.config import IngressConfig
-from hagent_app.ingress.guard import parse_networks
 from hagent_app.ingress.origin import origin_ports, ui_hosts
 from hagent_app.login import SessionCheck, check_without_login
 from hagent_app.machine import chat_sends, egress_log, ports, states
@@ -103,7 +103,7 @@ from hagent_app.machine.lifecycle import (
 from hagent_app.machine.limits import LimitCheck, effective
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
-from hagent_app.machine.metadata import Metadata
+from hagent_app.machine.metadata import Metadata, egress_facts
 from hagent_app.machine.mirror import Mirror
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.new_agent_api import NewAgentApi, NewAgentParts
@@ -549,7 +549,11 @@ class MachineComponent:
         self.origins = SandboxOrigins(
             ctx.db,
             config,
-            admit=admission(parse_networks(ingress.allowed_addresses), ui_hosts(ctx)),
+            admit=admission(
+                Clients.of(ingress),
+                parse_networks(ingress.allowed_addresses),
+                ui_hosts(ctx),
+            ),
             session=self.login or check_without_login(ctx.config),
             port_of=self._origin_target,
         )
@@ -1442,6 +1446,10 @@ class MachineComponent:
     async def open_ports(self, agent_id: str) -> list[dict[str, Any]]:
         return [] if self.ui is None else await self.ui.ports(agent_id)
 
+    async def hook_secrets(self, agent_id: str) -> dict[str, dict[str, str]]:
+        """How a call shows the secret of each webhook port that has one."""
+        return {} if self.ui is None else await self.ui.hook_secrets(agent_id)
+
     async def origin_port(self, agent_id: str) -> int | None:
         """The port of the sandbox origin of the agent, or ``None`` before the
         app gave one."""
@@ -2318,7 +2326,8 @@ class MachineComponent:
     async def _provider_access(self, agent_id: str) -> ProviderAccess:
         fields = await self._machine_fields(agent_id)
         return ProviderAccess(
-            frozenset(fields.provider_tools), tuple(map(parse_entry, fields.egress))
+            frozenset(fields.provider_tools),
+            tuple(map(parse_entry, fields.open_egress(datetime.now(UTC)))),
         )
 
     def _effort_checked(self, agent_id: str, key: str, cause: str | None) -> None:
@@ -2622,7 +2631,7 @@ class MachineComponent:
                 or (use is not None and use.full),
             },
             "ha": await self._ha_facts(agent_id, definition.tools.ha.access_level),
-            "egress": {"allow": list(definition.machine.egress)},
+            "egress": egress_facts(definition.machine, datetime.now(UTC)),
             "provider_tools": list(definition.machine.provider_tools),
             "ports": [],
             "peers": {

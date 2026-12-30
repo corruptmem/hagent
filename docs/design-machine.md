@@ -2650,6 +2650,7 @@ read.
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
+| `machine.egress_ends` | The same readers. The ends of the entries (section 10.1, TASK-293.16). |
 | `machine.provider_tools` | The model relay (section 5.1), `GET /self` and `permissions.json`. The definition view does not show it: the permissions panel edits it (TASK-293.5). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 | `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
@@ -3055,6 +3056,11 @@ the app refuses it with `request_not_allowed`.
   access. This rule applies to `ha_scope` too.
 - `conflict` for hosts means that the allowlist covers each of them. It does not
   say that the proxy can connect: the protected ports stay closed.
+- The operator can give the hosts an end (section 10.1). A host that ended does not count
+  as given: the agent can ask for it again, and an approval renews it. An approval never
+  makes the time of a host shorter. The undo of a longer time gives the old end back. The
+  decision and its inbox item have the end in `ends_at`. When the approval changes no
+  host, they have no `ends_at`.
 - These kinds use no HA data. The operator can decide them and undo them while
   HA is not connected.
 
@@ -4301,7 +4307,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_origins` | Port | One from the configured range | Delete | `machine/origins.py` |
 | `machine_origin_freed` | Port and time | One per freed port across agents | Keep for port reuse order | `machine/origins.py` |
 | `machine_ports` | Title 120 and path 256 characters | 16 | Remove on unregister. Delete | `machine/ports.py` |
-| `machine_port_optins` | One webhook decision | One per port name | Remove on port removal or relevant change. Delete | `machine/ports.py` |
+| `machine_port_optins` | One webhook decision, with the secret of the port | One per port name | Remove on port removal or relevant change. Delete | `machine/ports.py` |
 | `machine_port_calls` | Call metadata | Peer limit for counted sends, no total row cap | 30 days. Delete for the receiving agent | `machine/a2a.py`, `agents/retention.py` |
 | `machine_api_calls` | Path 512 and query 4,096 characters | 250,000 calls, query shares the body allowance | 30 days or size limit. Delete for the receiving agent | `machine/traffic.py` |
 | `machine_call_bodies` | Stored text 65,536 characters | 64 MiB with queries per receiver | 30 days or size limit. Delete for the receiving agent | `machine/traffic_text.py`, `machine/traffic.py` |
@@ -4490,6 +4496,8 @@ Rules:
   port back to `waiting_opt_in`.
 - A port name has 1 to 32 characters `[a-z0-9-]`. A port number is 1024
   to 65535, and not 3128 or 3180.
+- The operator can give a `webhook` port a secret (TASK-293.17). It is off by default.
+  See "The secret of a webhook port" below.
 
 **Who can reach a `ui` or `api` port** (decisions of TASK-210.6 and
 TASK-268.4): the operator, through the sandbox origin of the agent. A linked
@@ -4502,7 +4510,8 @@ agent can also call an `api` port with `peers: true`, through its own channel.
   the host directory of its own machine, and a machine sees only its own
   directory.
 - The sandbox origin checks the address of each request with
-  `ingress.allowed_addresses`, as the Ingress guard does. It also checks that
+  `ingress.allowed_addresses`, as the Ingress guard does. Both use the address that a
+  proxy of `ingress.trusted_proxies` gives. It also checks that
   the host name in `Host` is a host of the UI or a loopback name. So a page on
   a rebound host name cannot read the port.
 - A page of a `ui` port can call the `api` ports of its agent: they are on the
@@ -4612,6 +4621,26 @@ The cost and the limits:
 - The app accepts these limits (decision of the third review of
   TASK-210.6). The operator opens a `ui` page only of a machine that the
   operator trusts.
+
+**The secret of a webhook port** (TASK-293.17). A caller of the internet can find the
+address of a webhook. With a secret, the app forwards only the calls of a service that
+knows it. `machine/hook_secrets.py` has the check.
+
+- The app makes the secret (64 hex digits) and shows it one time, in the answer to the
+  operator. The operator picks the way and the name of the header: the header holds the
+  secret, or the HMAC-SHA256 of the body.
+- For the first way, the database holds only the SHA-256 of the secret. For the second
+  way it holds the secret, because the check needs it.
+- The check is the first one after the opt-in. A call without the secret gets the answer
+  of an unknown port, so it learns nothing. It does not count for the rate of the port, so
+  it cannot take the calls of the service. The signature check has its own 16 places.
+- Such a call makes a record, at most 60 in 60 s for each port.
+- The machine never gets the secret, and the channel does not tell that there is one. The
+  secret is not in the declaration of the agent, so a changed declaration keeps it. An
+  agent that removes the port, or that declares it with another mode, ends the opt-in and
+  the secret. The port then waits for the operator, and /status shows that it has none.
+- The older release does not check the secret. The revert file of the migration closes
+  each port that has one.
 
 ## 9. Agent content in the operator browser
 
@@ -4783,6 +4812,23 @@ An entry is `host:port` or `*.domain:port`. A save writes each entry in one form
 | IPv6 literal | In brackets: `[2001:db8::1]:443`. No zone, and no IPv6 form of an IPv4 address (the list is in section 10.2), also in a request. |
 | Impossible addresses | Unspecified, multicast, reserved and IPv6 link-local addresses are an error. |
 | Number of entries | 200. |
+
+**The end of an entry** (TASK-293.16). An entry can end by itself. The field
+`machine.egress_ends` holds the end of such an entry as a time in UTC. An entry with no
+end stays open.
+
+- The operator gives the end: in the Permissions panel, or with the approval of a request
+  (1 hour, 1 day or always).
+- After the end, the proxy refuses the host and closes its open connections. The app
+  compares the end with its clock, so the end also holds after a restart and for the time
+  when the app was off.
+- An ended entry stays in the list. The panel shows it as ended, and the operator can
+  renew it or remove it. It does not count for the model provider (section 5.1), and
+  `GET /self` and `permissions.json` do not show it. The agent can ask for the host again.
+- `GET /self` and `permissions.json` give the end of each open entry in `egress.ends`. The
+  key is there only when an entry has an end. The file changes at the next change of the
+  definition or at the next start, not at the end of an entry.
+- The end of an entry gives no wake and no inbox item. The agent sees the refusal.
 
 ### 10.2 The check of a request
 
@@ -7467,9 +7513,9 @@ one of four rules and cannot give headers of its own choice.
 - *The request.* A service names its own headers, for example the one of its
   signature. So the app cannot list them. Each header passes, except the ones that
   the paragraph above names, `Expect`, and each one that only a proxy may set: who the
-  client is, how it came and who signed in. The app trusts no proxy for that. A rule
-  for the names finds them (`_FROM_PROXY`), for example `X-Forwarded-*` and each name
-  that ends with `-IP`.
+  client is, how it came and who signed in. A port never gets them, also not from a
+  trusted proxy. A rule for the names finds them (`_FROM_PROXY`), for example
+  `X-Forwarded-*` and each name that ends with `-IP`.
 - *The encoding of the body.* The app unpacks an encoding that aiohttp knows, and then
   this encoding does not pass. A body with another one goes on as it came, with its
   `Content-Encoding`. An A2A message has none, because the app writes its body again.
@@ -7558,7 +7604,8 @@ declaration that changed (`conflict`). So the agent cannot change the port
 between the read of the operator and the switch. The rate of 60 calls in 60 s
 is in memory: a restart of the app starts it again. A call that the opt-in,
 the method, the path or the rate refuses has no record, so that a caller on
-the network cannot fill the table. The agent retention deletes old records.
+the network cannot fill the table. A call without the secret of the port has a record,
+with a limit (section 8). The agent retention deletes old records.
 
 After the review of TASK-210.6:
 
@@ -7570,7 +7617,9 @@ After the review of TASK-210.6:
   as a path of the same origin (`/x`, not `//host` or a full address).
 - A port has at most 16 open calls (429), and a call ends after 60 s (502
   with `port_down` when no answer came). The 60 s cover the read of the body
-  too: a body that does not end in time gets 408 (`timeout`).
+  too: a body that does not end in time gets 408 (`timeout`). After the body, the
+  app reads the port, the decision and the agent again. When the port is off or its
+  secret changed, the call gets 404 and does not reach the machine.
 - The webhook route refuses (403) a request whose `Origin` has a port of the
   sandbox origin range: a page of a `ui` port must not call a webhook from the
   browser of the operator (section 8).
