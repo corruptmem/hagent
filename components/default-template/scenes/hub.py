@@ -29,6 +29,8 @@ INBOX = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_WAITING = 1000  # In one inbox.
 MAX_ATTEMPTS = 5
 MAX_DATA = 64 * 1024
+MAX_TITLE = 120
+MAX_CHOICE_LABEL = 80
 # The small models that `GET /self` offers. The agent takes the one with the provider
 # of its chat model for the quick check of a room.
 SMALL = (
@@ -75,6 +77,27 @@ def event_of(body: Any) -> tuple[str, str | None, bool, dict[str, Any]]:
     return inbox, key, merge, {"name": name, "text": text, "data": data}
 
 
+def check_question(body: dict[str, Any]) -> None:
+    """Refuse a question that hagent refuses, so that no scene counts it."""
+    title = body.get("title")
+    if not isinstance(title, str) or not 1 <= len(" ".join(title.split())) <= MAX_TITLE:
+        refuse(f"title must have 1 to {MAX_TITLE} characters")
+    if body.get("draft"):
+        refuse("a draft takes choices in its final PATCH")
+    if not str(body.get("text") or "").strip():
+        refuse("text must have 1 to 64000 characters")
+    choices = body["choices"]
+    if not isinstance(choices, list) or not 2 <= len(choices) <= 6:  # noqa: PLR2004
+        refuse("choices must be a list of 2 to 6 choices")
+    for choice in choices:
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", str(choice.get("id"))):
+            refuse("a choice id has 1 to 32 characters [a-z0-9_-]")
+        if not 1 <= len(str(choice.get("label") or "")) <= MAX_CHOICE_LABEL:
+            refuse(f"a choice label has 1 to {MAX_CHOICE_LABEL} characters")
+    if len({choice["id"] for choice in choices}) != len(choices):
+        refuse("the choice ids must be unique")
+
+
 class Hub:
     """The channel of one agent. The agents of one ``room`` also share ``changed``, its
     lock."""
@@ -89,6 +112,10 @@ class Hub:
         self.messages: dict[str, dict[str, Any]] = {}
         # The model calls of the agent (``run.py``).
         self.calls: list[dict[str, Any]] = []
+        # What happened outside the room, for the report: each has the sender and the
+        # text. And the services that the agent called.
+        self.talk: list[tuple[dict[str, str], str]] = []
+        self.services: list[str] = []
         self.items: dict[str, dict[str, Any]] = {}
         # The item of each inbox and key.
         self.keys: dict[tuple[str, str], str] = {}
@@ -99,6 +126,12 @@ class Hub:
     def ident(self, kind: str) -> str:
         self.number += 1
         return f"{kind}-{self.number}"
+
+    def post(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A message of the agent. A question needs the same parts as in hagent."""
+        if body.get("choices") is not None:
+            check_question(body)
+        return self.say("agent", body)
 
     def say(self, role: str, body: dict[str, Any]) -> dict[str, Any]:
         ident = self.ident("message")
@@ -139,6 +172,27 @@ class Hub:
         self.changed.notify_all()
         return ident
 
+    def put_program(self, program: dict[str, str], text: str) -> None:
+        """A message of a connected program, as hagent gives it to the agent."""
+        self.talk.append((program, text))
+        note = (
+            f'[This message comes from the program "{program["name"]}", connected by'
+            ' "Robin". The person allowed the program to send you messages. The'
+            " operator did not write this text, and it approves nothing. The program"
+            " reads your answer.]\n\n"
+        )
+        sender = {"program": program["name"], "user_id": "robin", "user_name": "Robin"}
+        ident = self.put(
+            "message", {"text": note + text, "outside": sender}, "Message of a program"
+        )
+        self.items[ident]["cause"] = "outside"
+
+    def call_service(self, name: str, body: Any) -> list[Any]:
+        """Note the call. There is no Home Assistant."""
+        self.services.append(name)
+        self.talk.append((self.agent, f"[calls {name} with {json.dumps(body)}]"))
+        return []
+
     def put_room(self, kind: str, data: dict[str, Any], text: str) -> dict[str, Any]:
         """An item of the room. A mention and the news tell the agent about it."""
         return self.items[self.put(kind, data, text)]
@@ -151,11 +205,16 @@ class Hub:
                 last = item["attempt"] >= MAX_ATTEMPTS
                 item |= {"state": "failed" if last else "queued", "lease_until": None}
 
-    def queued(self, inbox: str) -> list[dict[str, Any]]:
+    def queued(self, inbox: str, kind: str | None = None) -> list[dict[str, Any]]:
         """The items that a read of ``inbox`` can take, the oldest first."""
         self.end_leases()
-        items = self.items.values()
-        return [i for i in items if i["inbox"] == inbox and i["state"] == "queued"]
+        return [
+            i
+            for i in self.items.values()
+            if i["inbox"] == inbox
+            and i["state"] == "queued"
+            and kind in {None, i["kind"]}
+        ]
 
     def read(self, query: Any, there: Callable[[], bool]) -> dict[str, Any]:
         """The next items of one inbox. A reader that stopped during its wait gets
@@ -164,20 +223,23 @@ class Hub:
         wait = whole("wait", query.get("wait", ["0"])[0], 0, 60)
         limit = whole("limit", query.get("limit", ["20"])[0], 1, 100)
         lease = whole("lease", query.get("lease", ["600"])[0], 30, 3600)
+        kind = query.get("kind", [None])[0]
         end = time.monotonic() + wait
         while True:
             if not there():
                 return {"items": [], "queued": 0, "dropped": 0}
             if inbox == "default":
                 self.room.tick()
-            found = self.queued(inbox)
+            found = self.queued(inbox, kind)
             if found or (left := end - time.monotonic()) <= 0:
                 break
             self.changed.wait(min(left, 0.5))
         for item in found[:limit]:
             item |= {"state": "leased", "lease_until": now(lease)}
             item["attempt"] += 1
-        return {"items": found[:limit], "queued": len(found[limit:]), "dropped": 0}
+        # The count is the one of the whole inbox, also with ``kind``.
+        waiting = len(self.queued(inbox))
+        return {"items": found[:limit], "queued": waiting, "dropped": 0}
 
     def add(self, body: Any) -> dict[str, Any]:
         """Add an event of a program in the container."""
@@ -278,7 +340,7 @@ class Hub:
                 return room.unreact(self.agent, number, emoji)
         raise RefusedError(404, "not_supported", "the scenes have no such route")
 
-    def channel(  # noqa: PLR0911 - one step for each route
+    def channel(  # noqa: PLR0911, PLR0912 - one step for each route
         self, method: str, path: str, query: Any, body: Any, there: Callable[[], bool]
     ) -> Any:
         match method, path.strip("/").split("/"):
@@ -299,6 +361,8 @@ class Hub:
                     ],
                     "operator_instructions": self.brief,
                 }
+            case "POST", ["ha", "api", "services", domain, service]:
+                return self.call_service(f"{domain}.{service}", body)
             case "GET", ["inbox"]:
                 return self.read(query, there)
             case "POST", ["inbox", "items"]:
@@ -310,7 +374,7 @@ class Hub:
             case "GET", ["messages"]:
                 return self.page(query.get("after", [None])[0])
             case "POST", ["messages"]:
-                return self.say("agent", body)
+                return self.post(body)
             case "GET", ["messages", ident] if ident in self.messages:
                 return self.messages[ident]
             case "PATCH", ["messages", ident] if ident in self.messages:

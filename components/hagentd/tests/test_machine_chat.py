@@ -748,9 +748,9 @@ async def test_a_remove_holds_against_an_open_long_poll(
     reads = 0
     lease = inbox._lease
 
-    def counted(*args: Any) -> Any:
+    def counted(*args: Any, **more: Any) -> Any:
         nonlocal reads
-        found = lease(*args)
+        found = lease(*args, **more)
         reads += 1
         return found
 

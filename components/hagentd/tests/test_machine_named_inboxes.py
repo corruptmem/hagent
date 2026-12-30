@@ -90,6 +90,21 @@ async def test_a_read_gives_only_the_items_of_its_inbox(chat_env: Env) -> None:
     assert await env.read(agent.id, inbox="default") == []
 
 
+async def test_a_read_can_lease_only_items_of_one_kind(chat_env: Env) -> None:
+    env = chat_env
+    agent = await env.machine_agent()
+    older = await _added(env, agent.id, "queued event")
+    result = await _inbox(env).put(agent.id, "invocation", "invocation", "Invoke", {})
+    assert result.item is not None
+    status, body = await env.call(agent.id, "GET", "/inbox?kind=invocation&limit=1")
+    assert (status, _ids(body["items"]), body["queued"]) == (200, [result.item.id], 1)
+    (event,) = await env.read(agent.id)
+    assert (event["id"], event["attempt"]) == (older, 1)
+    for bad in ("", "No%20kind"):
+        status, body = await env.call(agent.id, "GET", f"/inbox?kind={bad}")
+        assert (status, body["error"]["code"]) == (400, "bad_request")
+
+
 async def test_an_item_has_the_fields_of_the_add(chat_env: Env) -> None:
     env = chat_env
     agent = await env.machine_agent()

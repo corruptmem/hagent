@@ -1825,7 +1825,7 @@ Fields of `POST /messages`:
 | `title` | text | 1 to 120 characters, one line after the app joins the lines. Needed with `pin`, `choices` or `notify`. |
 | `pin` | boolean | Default false. True pins the message. |
 | `choices` | list or `null` | See section 5.7.1. A question is always pinned. |
-| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. |
+| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. The call itself takes time, so the app takes a time from 50 seconds after its own clock. |
 | `inbox` | name or `null` | Only with `choices`. The inbox that gets the answer or the expiry (section 5.7.6). The default is `default`. |
 | `notify` | `null`, `normal` or `critical` | Section 5.7.5. |
 | `to` | list of person IDs or `null` | 1 to 50 IDs of `GET /people`, each once. Only with `notify`, `pin` or `choices`: with none of them no notice goes out. |
@@ -2105,7 +2105,7 @@ Kinds:
 | Kind | Cause | `data` | Made by |
 |---|---|---|---|
 | `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` and `user_name` (below, "The person"), and `answers_question` (the ID of the question, only when the message closed one) | an operator message in the chat (section 18) |
-| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message | a message of a connected program (`design.md` section 6.1) |
+| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message. The default agent shows the text to its model as data, with the name of the program | a message of a connected program (`design.md` section 6.1) |
 | `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` and `user_name` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
@@ -2159,7 +2159,7 @@ Routes:
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
+| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>&kind=<kind>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
 | `POST /inbox/items` | `{"name": "tank-low", "inbox"?, "text"?, "data"?, "key"?, "merge"?}` | `201` with `{"id", "inbox", "created": true, "merged": false}`; `200` for a repeated key or a merge |
 | `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
 | `POST /inbox/<id>/lease` | `{"seconds": 600}` | `200` with `<item>`: the lease starts again |
@@ -2196,6 +2196,9 @@ inboxes of the agent. One ack can hold items of more than one inbox.
 - `queued` counts the items of this inbox that wait after this read.
   `dropped` counts the items of this inbox that the limits dropped in the last
   24 hours. A refused add is no drop.
+- If `kind` is set, the read waits for and leases only items of that kind.
+  The counts still cover the whole inbox. The default agent uses
+  `kind=invocation` for a few more items when it holds its limit of items.
 
 `POST /inbox/items` adds one event to an inbox of the agent:
 
@@ -2531,12 +2534,13 @@ read.
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 | `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
+| `guardrails.max_ha_changes` | The HA path (section 5.2). The executor limits service calls that can change HA and admin changes. |
 | `guardrails.max_outputs`, `guardrails.max_output_changes`, `guardrails.output_keys`, `guardrails.output_platforms` | The `/outputs` routes and the managed inputs (section 5.3). |
 
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
 machine agent gets its job from `operator_instructions` (the brief), and
-its way of work from `/etc/hagent-agent/instructions.md` in the machine.
+its way of work from `/srv/agent/src/agentd/instructions.md` in the machine.
 The definition needs a value, so the field stays in it with its default.
 The definition view and the creation screen do not show it. No route of
 the channel gives it. A change of it wakes nobody (section 11.1).
@@ -4049,6 +4053,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Data and target of one HA service call | 262,144 text characters, 32,768 text parts and 6,144 JSON values. Each string counts as one part plus one per comma. The app counts keys as strings and containers as values. | tool executor | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
+| HA service changes and admin changes | `guardrails.max_ha_changes` in 60 s per agent, off by default. Reads do not count. | tool executor | `rate_limited` |
 | HA WebSocket connections | 16 | channel server | `rate_limited` |
 | HA WebSocket subscriptions | 200 for all connections of one agent together | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
@@ -5446,6 +5451,12 @@ Decided on 2026-12-09:
     (`machine/pool.py`). The System health page shows each fault and its
     next step: inconsistent qgroups, the switch off, quotas off, and a
     service that does not run or could not repair the pool.
+  - A host can hold the disk limits with other means than btrfs quotas, for
+    example with the size of a file system. Such a host writes the state
+    `other_limit` into the status file. The app then shows no fault for quotas
+    that it cannot see. The file must be fresh, as for each other state. Quotas
+    that the app can see still count. `hagent-qgroup-check.sh` never writes this
+    state. The playground uses it.
 - (b) LVM-thin on a second virtual disk. Hard size limit for each
   machine. `/mnt/broken` needs a host-side activation and mount outside
   the Incus API. Version disk use comes from the thin volume data. The
@@ -6762,6 +6773,9 @@ sends nothing for them.
 - **The state, the CPU, the memory and the disk** come from Incus and the kernel
   of the host. The machine cannot change them. CPU is a rate from two reads. A
   gauge shows its limit, or "no limit".
+- **The disk use** comes from the btrfs quota. When the app cannot see the quota,
+  it takes the use and the total of the root disk from the state in Incus. Without
+  both, the use is not known.
 - **Invalid PID.** Incus gives this error for a moment while a machine stops.
   The panel then shows the state "Stopping".
 - **Processes and ports** come from `/proc` of the machine, through the SFTP

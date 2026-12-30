@@ -17,6 +17,7 @@ from hagent_app.machine.pool import (
     DiskUse,
     Pool,
     PoolState,
+    has_other_limit,
     pool_problems,
     status_problem,
 )
@@ -132,6 +133,30 @@ def test_the_status_file_of_the_host_service(tmp_path: Path) -> None:
     assert status_problem(path, 1100.0) is not None
     path.write_text("{")
     assert "cannot read" in (status_problem(path, 1100.0) or "")
+
+
+def test_a_host_can_hold_the_limits_with_no_btrfs_quota(tmp_path: Path) -> None:
+    path = tmp_path / "qgroup-status.json"
+
+    def codes(state: PoolState | None, now: float) -> list[str]:
+        other = has_other_limit(path, now)
+        status = status_problem(path, now)
+        return [p.code for p in pool_problems(state, status, other_limit=other)]
+
+    path.write_text('{"checked_at": 1000, "state": "other_limit"}')
+    assert codes(None, 1100.0) == []
+    # The state of a real pool counts more than the file.
+    broken = PoolState(quota=True, consistent=False, override=True)
+    assert codes(broken, 1100.0) == ["quota_inconsistent"]
+    # An old file, another state and a bad file are no proof.
+    assert codes(None, 1000.0 + 4 * 3600) == ["pool_unknown", "service"]
+    path.write_text('{"checked_at": 1000, "state": "consistent"}')
+    assert codes(None, 1100.0) == ["pool_unknown"]
+    for text in ("[]", "{", '"other_limit"', '{"state": "other_limit"}'):
+        path.write_text(text)
+        assert codes(None, 1100.0) == ["pool_unknown", "service"]
+    path.unlink()
+    assert codes(None, 1100.0) == ["pool_unknown", "service"]
 
 
 def test_a_full_machine_has_a_cause_and_a_next_step() -> None:
