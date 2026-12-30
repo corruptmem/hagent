@@ -394,6 +394,13 @@ class MachineHarness(BaseHarness):
         database row, so the run finds it again."""
         return request.source in {"chat", "room", "outside"}
 
+    def merge_key(self, agent: Agent, request: InvocationRequest) -> str | None:
+        """The inbox and the merge key of the item of a trigger."""
+        spec = item_spec(request, agent.definition.result.type)
+        if spec is None or spec.merge_key is None:
+            return None
+        return f"{request.inbox}/{spec.merge_key}"
+
     async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
         """True for a trigger whose last item still waits in the inbox: the new
         fire merges into it."""
@@ -438,6 +445,16 @@ class MachineHarness(BaseHarness):
             sent = await self._to_port(run, delivery.peer_port)
             if sent is not None:
                 return sent
+        if item is None and run.joins and spec.merge_key is not None:
+            # The item that it joins has the place. The agent can read that item
+            # before the merge: then this one needs a place of its own.
+            if await delivery.inbox.merge(
+                agent.id, spec.kind, spec.data, spec.merge_key, request.inbox
+            ):
+                return await run.finish("ok", path=PATH, result=None)
+            refusal = await run.take_place()
+            if refusal is not None:
+                return await run.refuse(*refusal)
         if item is None:
             deadline = None
             if spec.deadline:

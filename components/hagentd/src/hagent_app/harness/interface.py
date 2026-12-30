@@ -82,6 +82,18 @@ class HarnessRun(Protocol):
         """Free the lane while the harness holds the invocation (TASK-151)."""
         ...
 
+    @property
+    def joins(self) -> bool:
+        """True if the invocation has no place of its own, because it joins
+        work that waits (``Harness.merges``). When that work is gone, call
+        ``take_place`` before you add work of its own."""
+        ...
+
+    async def take_place(self) -> tuple[str, str] | None:
+        """Give the invocation a place of its own. Return the refusal (code,
+        message) when the limit of the agent has no place."""
+        ...
+
 
 class Harness(Protocol):
     """The runtime side of one harness: what the router calls.
@@ -142,6 +154,11 @@ class Harness(Protocol):
         of a deleted agent is not known."""
         ...
 
+    def merge_key(self, agent: Agent, request: InvocationRequest) -> str | None:
+        """The key of the work that ``request`` can join, or ``None``. Two
+        requests with the same key join."""
+        ...
+
     async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
         """True if ``request`` joins work that already waits for ``agent``, so
         that it needs no place of its own."""
@@ -181,6 +198,10 @@ class BaseHarness:
 
     async def changed(self, change: AgentChange) -> None:
         del change
+
+    def merge_key(self, agent: Agent, request: InvocationRequest) -> str | None:
+        del agent, request
+        return None
 
     async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
         del agent, request

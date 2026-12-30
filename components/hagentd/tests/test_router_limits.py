@@ -128,6 +128,98 @@ async def test_the_chat_does_not_follow_the_limit(chat_env: Env) -> None:
     assert not any(h.done() for h in (*chats, call))
 
 
+@pytest.mark.parametrize("size", [4, 10])
+async def test_a_place_that_is_free_replaces_nothing(chat_env: Env, size: int) -> None:
+    env = chat_env
+    agent = await env.machine_agent(
+        concurrency={"max_unanswered": size, "when_full": "replace_oldest"}
+    )
+    handles = []
+    for n in range(size):
+        handles.append(await env.submit(_invoke(agent, f"m{n}")))
+        await _waits(env, agent.id, "default", n + 1)
+    assert not any(h.done() for h in handles)
+    for n in range(2):
+        await env.submit(_invoke(agent, "more"))
+        assert (await _end(handles[n])).status == "cancelled"
+        await _waits(env, agent.id, "default", size)
+    assert not any(h.done() for h in handles[2:])
+
+
+# ---------------------------------------- a fire that goes into the inbox
+
+
+class _Gate:
+    """Hold each ``Inbox`` call of ``name`` until ``go`` is set."""
+
+    def __init__(self, env: Env, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+        self.at, self.go = asyncio.Event(), asyncio.Event()
+        real = getattr(env.machine.inbox, name)
+
+        async def held(*args: Any, **kwargs: Any) -> Any:
+            self.at.set()
+            await self.go.wait()
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(env.machine.inbox, name, held)
+
+
+async def test_a_fire_that_merges_later_holds_no_place(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two items fill the inbox, and a second fire of the trigger is on its way
+    into the item of the first one. One more call replaces only the oldest."""
+    env = chat_env
+    agent = await env.machine_agent(
+        concurrency={"max_unanswered": 2, "when_full": "replace_oldest"}
+    )
+    call = await env.submit(_invoke(agent, "a"))
+    await call.taken()
+    fire = await env.submit(_event(agent.id))
+    await fire.taken()
+    gate = _Gate(env, monkeypatch, "merge")
+    again = await env.submit(_event(agent.id))
+    await asyncio.wait_for(gate.at.wait(), 30)
+    newer = await env.submit(_invoke(agent, "b"))
+    gate.go.set()
+    assert (await _end(call)).status == "cancelled"
+    assert (await _end(again)).status == "ok"
+    await newer.taken()
+    await _waits(env, agent.id, "default", 2)
+    assert not fire.done()
+    assert not newer.done()
+    items = await env.read(agent.id, limit=100)
+    assert [i["data"].get("count") for i in items] == [2, None]
+
+
+@pytest.mark.parametrize("rule", ["refuse", "replace_oldest"])
+async def test_a_fire_whose_target_is_gone_needs_a_place(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch, rule: str
+) -> None:
+    """The agent gets the first fire while the second one is on its way."""
+    env = chat_env
+    agent = await env.machine_agent(
+        concurrency={"max_unanswered": 1, "when_full": rule}
+    )
+    first = await env.submit(_event(agent.id))
+    await first.taken()
+    gate = _Gate(env, monkeypatch, "merge")
+    second = await env.submit(_event(agent.id))
+    await asyncio.wait_for(gate.at.wait(), 30)
+    assert len(await env.read(agent.id)) == 1
+    gate.go.set()
+    if rule == "refuse":
+        result = await _end(second)
+        assert (result.status, result.error_code) == ("error", "queue_full")
+        assert not first.done()
+        await _waits(env, agent.id, "default", 0)
+    else:
+        assert (await _end(first)).status == "cancelled"
+        await second.taken()
+        await _waits(env, agent.id, "default", 1)
+        assert not second.done()
+
+
 # ------------------------------------------ the end of a replaced item
 
 
@@ -172,6 +264,34 @@ async def test_a_stop_during_a_cancel_records_the_cancel(
     assert (await _end(handle)).status == "cancelled"
     rows = await env.db("SELECT status FROM invocations")
     assert [r["status"] for r in rows] == ["cancelled"]
+
+
+async def test_a_stop_after_a_replacement_ends_the_merged_fires(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A merged fire whose head was replaced never runs, also when the app stops
+    at once. Each invocation gives its result one time."""
+    env = chat_env
+    agent = await env.machine_agent(concurrency={"mode": "restart"})
+    ends: list[InvocationResult] = []
+    env.router.add_result_listener(ends.append)
+    gate = _Gate(env, monkeypatch, "put")
+    message = await env.submit(InvocationRequest(agent.id, "outside", text="m"))
+    await asyncio.wait_for(gate.at.wait(), 30)
+    fires = [await env.submit(_event(agent.id)) for _ in range(2)]
+    await env.submit(_invoke(agent))
+    await env.router.stop()
+    del message
+    for fire in fires:
+        assert (await _end(fire)).status == "cancelled"
+    rows = await env.db("SELECT id, status FROM invocations WHERE source = 'event'")
+    assert {r["id"]: r["status"] for r in rows} == {
+        f.invocation_id: "cancelled" for f in fires
+    }
+    told = [e.invocation_id for e in ends if e.source == "event"]
+    assert sorted(told) == sorted(f.invocation_id for f in fires)
+    part = next(e for e in ends if e.invocation_id == fires[1].invocation_id)
+    assert part.coalesced_into == fires[0].invocation_id
 
 
 async def test_a_cancel_of_an_invocation_that_ends_keeps_its_result(

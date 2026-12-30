@@ -460,7 +460,9 @@ its reason. The operator can export its definition and delete it
 that an earlier release saved. An agent with such a current definition is
 also an unsupported agent (TASK-292.20). It does not stop the app start or the
 other agents. The app keeps its triggers and its machine, and the machine is
-off. The operator restores an earlier version, or deletes the agent. A save
+off. A time trigger that is due meanwhile records a skipped run, as for an agent
+that is off (section 12). This uses up a one-off trigger. The operator restores an
+earlier version, or deletes the agent. A save
 reads its stored text again before the commit. A text that does not load rolls
 the save back.
 
@@ -1643,10 +1645,16 @@ follows, with no change of the stored text:
 | `mode: restart` | `max_unanswered` is 1, `when_full` is `replace_oldest`. |
 | `coalesce*` | No field. The merge below is always on. The management API refuses a value that is not the old default. |
 
+**Rollback** (deploy note of TASK-292.24). Each save stores the new fields. The app
+from before TASK-292.24 cannot load such a definition, because its model forbids
+them. So a rollback after the first save needs a restore of the database backup from
+before the upgrade.
+
 **Merged triggers.** An agent that subscribes to noisy entities can get more events
 than it can answer. So a new fire of a trigger merges into the item of the same
 trigger that still waits in the inbox (`design-machine.md` section 7.1). It needs no
-place, so the limit never refuses it.
+place, so the limit never refuses it. The agent can read the waiting item before the
+merge. Then the new fire is an item of its own, and the limit applies to it.
 
 A fire can also arrive while the router puts an item into the inbox. It then waits in
 the queue of the router for some milliseconds. Such invocations with the same **merge
@@ -1989,7 +1997,8 @@ turn costs less than a lost wake-up: a deploy over the due time of a daily
 wake does not lose that day's turn.
 
 **Turned-off agents.** When a time trigger of a turned-off agent is due,
-the runtime does not invoke the agent. It records one run with the status
+the runtime does not invoke the agent. The same applies to an agent whose
+definition does not load (section 6). It records one run with the status
 `skipped_agent_off` (migration 1500). The skip uses up a one-run trigger.
 A run that waits for the minimum interval is also skipped when the agent is
 off at its time. When the agent is on again, the next due run fires

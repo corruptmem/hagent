@@ -17,7 +17,7 @@ import json
 import logging
 import stat
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -46,7 +46,7 @@ from hagent_app.link import component as link_component
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
-from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.jump_clock import jump_clock
@@ -1728,3 +1728,18 @@ async def test_set_radio_sends_the_settings(env: Env) -> None:
     )
     assert message["radio"]["bluetooth"]["enabled"] is True
     assert message["radio"]["bluetooth"]["interval_seconds"] == 2.0
+
+
+async def test_a_cancelled_part_sends_no_result(env: Env) -> None:
+    """The integration gets one result for a merge: the one of the head
+    (docs/api.md, "Coalesced invocations")."""
+    agent = await env.agent()
+    sent: list[dict[str, Any]] = []
+    env.link._broadcast = sent.append  # type: ignore[method-assign,assignment]
+    head = InvocationResult("h", agent.id, "cancelled", source="event")
+    env.link._on_result(replace(head, invocation_id="p", coalesced_into="h"))
+    assert [m for m in sent if m["type"] == "result"] == []
+    env.link._on_result(head)
+    assert [m["result"]["invocation_id"] for m in sent if m["type"] == "result"] == [
+        "h"
+    ]

@@ -217,6 +217,9 @@ class _Job:
     # for example a message in the inbox of a machine agent. It stays
     # running, but it does not hold its lane.
     released: bool = False
+    # The invocation joins an item that already has a place, so it has none of
+    # its own. When that item is gone, ``_take_place`` gives it one.
+    joins: bool = False
     # Set when the harness holds the invocation (``InvocationHandle.taken``).
     taken: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -261,6 +264,13 @@ class _JobRun:
 
     def release(self) -> None:
         self.router._release(self.job)
+
+    @property
+    def joins(self) -> bool:
+        return self.job.joins
+
+    async def take_place(self) -> tuple[str, str] | None:
+        return await self.router._take_place(self.job)
 
 
 @dataclass(eq=False, slots=True)
@@ -310,19 +320,12 @@ class _Lane:
             for j in (*self.running, *self.waiting)
             if j.cancel_reason is None
             and not j.ended
+            and not j.joins
             and not _is_input(j)
             and (j.request.operator or not request.operator)
             and not (limit.replace and j.request.source in KEPT_SOURCES)
             and not (limit.kept_only and j.request.source not in KEPT_SOURCES)
         ]
-
-    def fire_goes_in(self, request: InvocationRequest) -> bool:
-        """True if an active job puts an earlier fire of the trigger of
-        ``request`` into the inbox now. The new fire merges into that item."""
-        key = coalesce.merge_key(request)
-        return key is not None and any(
-            coalesce.merge_key(j.request) == key for j in self.active
-        )
 
     @property
     def busy(self) -> bool:
@@ -611,12 +614,11 @@ class RouterComponent:
             limit = self._limit(agent, request)
             # An invocation that merges into one that waits takes no place, so
             # the limit does not refuse it (task-57).
-            merges = lane.merge_target(job) is not None or (
+            job.joins = lane.merge_target(job) is not None or (
                 request.source != INPUT_SOURCE
-                and len(lane.unanswered(request, limit)) >= limit.size
-                and await self._merges(agent, lane, request)
+                and await self._joins(agent, lane, request)
             )
-            refusal = None if merges else _limit_refusal(limit, lane, request)
+            refusal = None if job.joins else _limit_refusal(limit, lane, request)
             if refusal is not None:
                 await self._refuse(job, *refusal)
                 return handle
@@ -630,10 +632,8 @@ class RouterComponent:
             if target is not None:
                 self._add_part(target, job)
                 return handle
-            if limit.replace and not merges:
-                replaced = lane.unanswered(request, limit)
-                for other in replaced[: len(replaced) - limit.size + 1]:
-                    self._cancel_job(lane, other, "cancelled")
+            if not job.joins:
+                self._make_room(lane, limit, request)
             lane.waiting.append(job)
             self._pump(lane)
         return handle
@@ -669,7 +669,8 @@ class RouterComponent:
 
         - The head stopped with the app: the rows stay ``queued`` and run
           again on the next start. The callers get ``not_running``.
-        - The head was cancelled: the parts end ``cancelled`` too.
+        - The head was cancelled: the parts end ``cancelled`` too, also when the
+          app stops now. The result listeners get each one.
         - Else the parts end ``coalesced``, with no cost.
 
         Each part keeps the link to the head in ``coalesced_into``.
@@ -677,12 +678,12 @@ class RouterComponent:
         parts, job.parts = job.parts, []
         if not parts:
             return
-        stopped = (
+        status = "cancelled" if result.status == "cancelled" else "coalesced"
+        stopped = status != "cancelled" and (
             job.cancel_reason == "app_stopped"
             or result.fallback_reason == "app_stopped"
             or self._stopping
         )
-        status = "cancelled" if result.status == "cancelled" else "coalesced"
         ids = [p.id for p in parts]
         if not stopped:
             try:
@@ -707,6 +708,8 @@ class RouterComponent:
                     error="the invocation that it merged into was cancelled",
                     coalesced_into=job.id,
                 )
+                self._deliver(part, outcome)
+                continue
             else:
                 outcome = self._result(part, "coalesced", coalesced_into=job.id)
             part.future.set_result(outcome)
@@ -798,15 +801,43 @@ class RouterComponent:
             return _Limit(MAX_KEPT_MESSAGES, kept_only=True)
         return _Limit(concurrency.max_unanswered, replace=True)
 
-    async def _merges(
+    async def _joins(
         self, agent: Agent, lane: _Lane, request: InvocationRequest
     ) -> bool:
         """True if the item of ``request`` merges into one that waits in the
-        inbox of the agent, or that goes in now."""
+        inbox of the agent, or that an active job puts there now. The harness
+        looks again when it adds the item (``HarnessRun.joins``)."""
         harness = self.harnesses.find(agent)
-        return lane.fire_goes_in(request) or (
-            harness is not None and await harness.merges(agent, request)
-        )
+        key = None if harness is None else harness.merge_key(agent, request)
+        if harness is None or key is None:
+            return False
+        return any(
+            harness.merge_key(agent, j.request) == key for j in lane.active
+        ) or await harness.merges(agent, request)
+
+    def _make_room(
+        self, lane: _Lane, limit: _Limit, request: InvocationRequest
+    ) -> None:
+        """Cancel the oldest invocations, so that one more has a place."""
+        if limit.replace:
+            replaced = lane.unanswered(request, limit)
+            for other in replaced[: max(0, len(replaced) + 1 - limit.size)]:
+                self._cancel_job(lane, other, "cancelled")
+
+    async def _take_place(self, job: _Job) -> tuple[str, str] | None:
+        """Give a job that found no item to join a place of its own, or return
+        the refusal of the limit. The lock keeps a new invocation out between
+        the count and the change."""
+        async with self._lock:
+            lane, agent = self._lanes.get(job.request.queue_key), job.agent
+            if job.joins and lane is not None and agent is not None:
+                limit = self._limit(agent, job.request)
+                refusal = _limit_refusal(limit, lane, job.request)
+                if refusal is not None:
+                    return refusal
+                self._make_room(lane, limit, job.request)
+            job.joins = False
+        return None
 
     def _pump(self, lane: _Lane) -> None:
         """Start the next waiting job when no job is active."""
@@ -823,6 +854,7 @@ class RouterComponent:
         it in the same order. The job stays in ``running``, so a stop or a
         cancel still finds it."""
         job.taken.set()
+        job.joins = False
         if job.released or self._stopping:
             return
         job.released = True

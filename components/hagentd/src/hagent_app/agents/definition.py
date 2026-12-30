@@ -698,6 +698,8 @@ def convert_legacy_concurrency(data: Any) -> Any:
         and 1 <= size <= 100  # noqa: PLR2004 - the old range
     ):
         new = {
+            # A field that the app does not know stays, so the validation names it.
+            **{k: v for k, v in new.items() if k not in {"mode", "queue_size"}},
             "max_unanswered": size if mode == "queued" else 1,
             "when_full": "replace_oldest" if mode == "restart" else "refuse",
         }
@@ -711,7 +713,12 @@ def refused_merge_fields(data: Mapping[str, Any]) -> list[str]:
     old = data.get("concurrency")
     if not isinstance(old, Mapping):
         return []
-    return [k for k, v in _OLD_MERGE_FIELDS.items() if k in old and old[k] != v]
+    # In Python, 1 is equal to True and to 1.0.
+    return [
+        k
+        for k, v in _OLD_MERGE_FIELDS.items()
+        if k in old and (type(old[k]) is not type(v) or old[k] != v)
+    ]
 
 
 class OnFailure(_Model):

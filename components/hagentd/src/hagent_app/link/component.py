@@ -1072,6 +1072,10 @@ class LinkComponent:
         self._mark_run(agent_id)
 
     def _on_result(self, result: InvocationResult) -> None:
+        if result.coalesced_into is not None:
+            # The integration gets one result for a merge: the one of the head.
+            self._suppressed.discard(result.invocation_id)
+            return
         if result.parent_agent_id is not None:
             self._sub_agents.add(result.agent_id)
         if (
