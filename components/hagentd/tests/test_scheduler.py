@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -19,8 +20,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
+from apscheduler.job import Job
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.agents.service import AgentService
 from hagent_app.app import App, AppContext
@@ -239,6 +242,7 @@ async def scheduler_env(
     *,
     clock: Clock | None = None,
     router: FakeRouter | None = None,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> AsyncIterator[Env]:
     config = Config(
         ha_url=ha.url,
@@ -254,6 +258,8 @@ async def scheduler_env(
     router = router or FakeRouter()
     clock = clock or Clock()
     scheduler = SchedulerComponent(router, tools, events, clock=clock)
+    if sleep is not None:
+        scheduler.sleep = sleep
     tools.calls = scheduler.calls
     client = HAClient(ha.url, ha.token, backoff_initial=0.05, backoff_max=0.1)
     app = App(config, [tools, scheduler], client=client)
@@ -1242,6 +1248,69 @@ async def test_missed_timer_runs_once_if_less_than_ten_minutes_late(
     # Both ways, the timer is gone.
     async with scheduler_env(home, tmp_path, clock=clock) as env:
         assert await env.scheduler.get_item(timer) is None
+
+
+async def test_two_due_timers_at_start(home: FakeHA, tmp_path: Path) -> None:
+    clock = Clock()
+    start = datetime.now(UTC)
+    clock.fixed = start
+    async with scheduler_env(home, tmp_path, clock=clock) as env:
+        agent = await env.agent(**READ_HALL)
+        timers = [
+            await env.create(
+                agent, "schedule", {"type": "timer", "delay_seconds": delay}
+            )
+            for delay in (120, 121)
+        ]
+
+    release = asyncio.Event()
+
+    async def sleep(_seconds: float) -> None:
+        await release.wait()
+
+    clock.fixed = start + timedelta(minutes=3)
+    async with scheduler_env(home, tmp_path, clock=clock, sleep=sleep) as env:
+        runs = await env.runs(agent)
+        assert [r["status"] for r in runs] == ["submitted", "deferred"]
+        assert await env.scheduler.get_item(timers[1]) is not None
+        assert env.job(f"item:{timers[1]}") is None
+        clock.fixed += timedelta(seconds=61)
+        release.set()
+
+        async def finished() -> bool:
+            return await env.scheduler.get_item(timers[1]) is None
+
+        await eventually(finished)
+        assert [r.data["schedule"]["id"] for r in env.router.requests] == timers
+        assert [r["status"] for r in await env.runs(agent)] == [
+            "submitted",
+            "deferred",
+            "submitted",
+        ]
+
+
+@pytest.mark.parametrize(("elapsed", "expected"), [(150, 31), (210, 43), (240, 49)])
+def test_missed_cron_counts_both_hours(
+    monkeypatch: pytest.MonkeyPatch, elapsed: int, expected: int
+) -> None:
+    zone = ZoneInfo("Europe/Berlin")
+    job = Job(None, trigger=cron_trigger("*/5 * * * *", zone))
+    due = datetime(2026, 10, 25, tzinfo=zone)
+    # Both occurrences of 02:30, then 03:00. Count both ends of the window.
+    end = due.astimezone(UTC) + timedelta(minutes=elapsed)
+    now = end.astimezone(zone)
+    # Bound the work even on a regression.
+    monkeypatch.setattr(scheduler_component, "_CATCH_UP_LIMIT", 100)
+    samples = []
+    for _ in range(3):
+        before = time.thread_time()
+        latest, upcoming, count = SchedulerComponent._missed(job, due, now)
+        samples.append(time.thread_time() - before)
+        assert count == expected
+        assert latest.astimezone(UTC) == end
+        assert upcoming is not None
+        assert upcoming.astimezone(UTC) == end + timedelta(minutes=5)
+    assert min(samples) < 0.050, samples
 
 
 async def test_missed_cron_runs_coalesce_into_one_run(
