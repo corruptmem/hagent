@@ -79,12 +79,9 @@ MACHINE_SHOWN_FIELDS = (
     # off (``AgentDefinition._machine_assist``).
     # The meter reads the daily budget for each model call of the channel.
     "budget.daily_usd",
-    # The router reads the queue settings and the on-failure result.
-    "concurrency.mode",
-    "concurrency.queue_size",
-    "concurrency.coalesce",
-    "concurrency.coalesce_sources",
-    "concurrency.coalesce_max_changes",
+    # The router reads the limit of the items and the on-failure result.
+    "concurrency.max_unanswered",
+    "concurrency.when_full",
     "on_failure.mode",
     "on_failure.value",
     # ``machine.egress`` stays hidden until the permissions panel edits it

@@ -42,8 +42,6 @@ class Feature(StrEnum):
     INBOX = "inbox"
     # The agent can be a sub-agent (task-51.5).
     SUB_AGENT = "sub_agent"
-    # The definition takes the concurrency mode ``parallel``.
-    PARALLEL = "parallel"
 
 
 @dataclass(frozen=True, slots=True)

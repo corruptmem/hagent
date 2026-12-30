@@ -341,6 +341,12 @@ async def test_retention_keeps_the_newest_and_drops_old_versions(
             assert await b.versions.unmount(AGENT)
             await b.versions.tick([AGENT])
             assert mounted not in b.snaps()
+            row = await db.run(
+                lambda c: c.execute(
+                    "SELECT deleted FROM retention_runs WHERE job='versions'"
+                ).fetchone()
+            )
+            assert json.loads(row[0])["snapshots"] == 1
         finally:
             await b.machines._incus.close()
             await db.close()
@@ -1724,7 +1730,7 @@ async def test_a_full_inbox_delays_the_wake(
 @pytest.mark.parametrize(
     "change",
     [
-        {"concurrency": {"mode": "queued", "queue_size": 7}},
+        {"concurrency": {"max_unanswered": 7}},
         {"on_failure": {"mode": "fixed", "value": "off"}},
         {"machine": {"notify_critical": True}},
     ],

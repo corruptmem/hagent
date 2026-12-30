@@ -223,6 +223,7 @@ STEP_WAIT_SECONDS = 5.0
 
 # The cause of a stop for the maintenance mode, in the state records.
 MAINTENANCE = "The maintenance mode began"
+UNREADABLE = "The app cannot read the definition of the agent"
 
 
 class OutsideProposals(AgentProposals, Protocol):
@@ -489,6 +490,7 @@ class MachineComponent:
         )
         self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
+        await self.inbox.end_lost_calls()
         self.messages = Messages(
             ctx.db,
             self.inbox,
@@ -1525,6 +1527,10 @@ class MachineComponent:
                 lambda c: deleted(c, agent_id)
             ):
                 await self._remove(agent_id)
+            elif self._reader is not None and await self._reader.exists(agent_id):
+                # The app cannot read its definition (TASK-292.20): the machine
+                # must not run, and only a delete removes it.
+                await self._keep_off(agent_id, caused("app", UNREADABLE))
             return
         if not MACHINE.owns(agent.definition):
             return
@@ -1696,20 +1702,21 @@ class MachineComponent:
             with caused("app", "The agent is on"):
                 await self._run_machine(agent.id)
         elif not on or self.gate.closed:
-            await self._keep_off(agent, held=held)
+            if not agent.enabled:
+                cause = caused("app", "The agent is off")
+            elif held:
+                cause = caused("operator", OPERATOR["stop"])
+            else:
+                cause = caused("app", MAINTENANCE)
+            await self._keep_off(agent.id, cause)
 
-    async def _keep_off(self, agent: Agent, *, held: bool) -> None:
+    async def _keep_off(
+        self, agent_id: str, cause: contextlib.AbstractContextManager[None]
+    ) -> None:
         """Stop the machine of an agent that must not run now."""
-        agent_id = agent.id
         if await self._machines().get(agent_id) is None:
             return
         await self._open_channel(agent_id)
-        if not agent.enabled:
-            cause = caused("app", "The agent is off")
-        elif held:
-            cause = caused("operator", OPERATOR["stop"])
-        else:
-            cause = caused("app", MAINTENANCE)
         with cause:
             await self._stop_machine(agent_id)
         await self._cut_drafts(agent_id)

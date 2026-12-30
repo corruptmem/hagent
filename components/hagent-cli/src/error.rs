@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use serde_json::Value;
+use serde_json::{Number, Value, json};
 
 use crate::table::{self, Command};
 
@@ -15,6 +15,8 @@ pub struct Failure {
     pub reason: String,
     pub next: String,
     pub exit: u8,
+    /// The seconds to wait before the next try, when the channel gives them.
+    pub retry_after: Option<Number>,
 }
 
 impl Failure {
@@ -26,6 +28,7 @@ impl Failure {
             reason: reason.into(),
             next: known.map_or("", |c| c.next).to_owned(),
             exit: known.map_or(10, |c| c.exit),
+            retry_after: None,
         }
     }
 
@@ -69,15 +72,30 @@ impl Failure {
             "only the operator can turn on this group of tools; tell them what you need"
                 .clone_into(&mut found.next);
         }
-        let seconds = json
-            .pointer("/error/retry_after")
-            .filter(|v| v.is_number())
-            .map(ToString::to_string)
-            .or_else(|| retry_after.map(str::to_owned));
-        if let Some(seconds) = seconds {
-            found.next = format!("wait {seconds} s; {}", found.next);
+        match json.pointer("/error/retry_after") {
+            Some(Value::Number(seconds)) => found.wait(Some(seconds.clone())),
+            _ => found.wait(retry_after.and_then(seconds)),
         }
-        found
+    }
+
+    /// Tell the seconds to wait, when the channel gives them.
+    pub fn wait(mut self, seconds: Option<Number>) -> Self {
+        if let Some(seconds) = &seconds {
+            self.next = format!("wait {seconds} s; {}", self.next);
+        }
+        self.retry_after = seconds;
+        self
+    }
+
+    /// The JSON object for stderr with `--json`, on one line.
+    pub fn json(&self) -> String {
+        let body = json!({
+            "code": self.code,
+            "message": self.reason,
+            "retry_after": self.retry_after,
+            "next": self.next,
+        });
+        printable_json(&body.to_string())
     }
 
     /// The text for stderr.
@@ -94,6 +112,11 @@ impl Failure {
         }
         out
     }
+}
+
+/// The seconds of a `Retry-After` header. Its other form is a date.
+pub fn seconds(header: &str) -> Option<Number> {
+    header.trim().parse::<u32>().ok().map(Number::from)
 }
 
 /// The hagent code and the reason of an error body.
