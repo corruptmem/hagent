@@ -289,10 +289,10 @@ class PeerApis:
             body = bytes(
                 await bodies.read_body(request, request[bodies.HOLD], MAX_BODY)
             )
-            if body:
-                # The read can take long: the link and the port must hold now.
-                target = await self.target(call.sender_id, call.agent_id, call.port)
-                path = _raw_path(request, target.port)
+            # The read can take long, also of an empty body: the link and the port
+            # must hold now.
+            target = await self.target(call.sender_id, call.agent_id, call.port)
+            path = _raw_path(request, target.port)
             status, ended, response = await self._forward(
                 request, target, path, body, tap
             )

@@ -3547,8 +3547,8 @@ that fails by itself ends the call too.
   headers for one connection only, and each header that `Connection` names.
 - `Authorization` passes. The caller wrote it for this port, and hagent has no
   credential there. The record keeps no header.
-- The app drops `Content-Encoding` and `Expect`, because it read and unpacked the
-  body. It always asks for an answer with no compression.
+- The app drops `Expect`, because it read the body. When it unpacked the body, it also
+  drops this `Content-Encoding`. It always asks for an answer with no compression.
 
 **Headers of the answer.**
 
@@ -7243,8 +7243,13 @@ one of four rules and cannot give headers of its own choice.
 
 - *The request.* A service names its own headers, for example the one of its
   signature. So the app cannot list them. Each header passes, except the ones that
-  the paragraph above names, `Expect` and `Content-Encoding`. The app read and
-  unpacked the body.
+  the paragraph above names, `Expect`, and each one that only a proxy may set: who the
+  client is, how it came and who signed in. The app trusts no proxy for that. A rule
+  for the names finds them (`_FROM_PROXY`), for example `X-Forwarded-*` and each name
+  that ends with `-IP`.
+- *The encoding of the body.* The app unpacks an encoding that aiohttp knows, and then
+  this encoding does not pass. A body with another one goes on as it came, with its
+  `Content-Encoding`. An A2A message has none, because the app writes its body again.
 - *The answer.* Only the headers of an allow list pass. The list holds the headers
   that describe an answer, for example `Content-Type`, `ETag`, `Vary` and
   `Retry-After`. It also holds each name that starts with `X-`, `HX-`, `A2A-`,

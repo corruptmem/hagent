@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import gzip
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -261,12 +262,113 @@ def test_only_the_forward_builds_headers() -> None:
     assert users == {"port_proxy.py"}
 
 
+# Only a proxy may say who the client is, how it came and who signed in. The app
+# trusts no proxy for that, so a caller could name anybody.
+FROM_PROXY = (
+    "Forwarded",
+    "X-Forwarded-For",
+    "X-Forwarded-Host",
+    "X-Forwarded-Port",
+    "X-Forwarded-Prefix",
+    "X-Forwarded-Proto",
+    "X-Forwarded-User",
+    "X-Forwarded",
+    "X-Original-Forwarded-For",
+    "X-Real-IP",
+    "X-Client-IP",
+    "True-Client-IP",
+    "CF-Connecting-IP",
+    "X-Original-URL",
+    "X-Rewrite-URL",
+    "X-Remote-User",
+    "Remote-User",
+    "Tailscale-User-Login",
+    "X-Auth-Request-Email",
+    "X-Client-Cert",
+    "X-Scheme",
+    "Via",
+)
+FROM_PARTNER = {
+    "Example-Review-Header": "1",
+    "CF-Webhook-Auth": "own",
+    "X-Client-Version": "3",
+    "X-Request-Id": "r1",
+    "X-Amz-Sns-Message-Type": "Notification",
+    "X-Goog-Resource-State": "exists",
+    "X-Shipment-Zip": "0",
+    "X-Original-Filename": "a.pdf",
+    "Traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_no_request_brings_a_header_of_a_proxy(
+    env: Env, main: TestClient[Any, Any], machine: Machine, kind: str
+) -> None:
+    sent = {**dict.fromkeys(FROM_PROXY, "1.2.3.4"), **FROM_PARTNER}
+    async with _through(env, main, machine, kind, sent) as response:
+        assert response.status == 200
+    got = machine.headers()
+    assert [n for n in FROM_PROXY if n.lower() in got] == []
+    assert {n: got.get(n.lower()) for n in FROM_PARTNER} == FROM_PARTNER
+
+
+@pytest.mark.parametrize(
+    ("encodings", "left"),
+    [
+        (["snappy"], ["snappy"]),
+        (["gzip, snappy"], ["gzip, snappy"]),
+        # The last one is the outer one, and only that one is gone.
+        (["snappy", "gzip"], ["snappy"]),
+    ],
+)
+async def test_a_body_that_stays_packed_keeps_its_encoding(
+    env: Env,
+    main: TestClient[Any, Any],
+    machine: Machine,
+    encodings: list[str],
+    left: list[str],
+) -> None:
+    receiver = await env.machine_agent(name="Receiver")
+    body = {"port": machine.port, "mode": "webhook", "methods": ["POST"], "path": "/"}
+    _, seen = await env.call(receiver.id, "PUT", "/ports/hook", body)
+    assert (await _opt_in(main, receiver, seen))[0] == 200
+    inner = b"\x05\x10packed"
+    response = await main.post(
+        f"/hooks/{receiver.id}/hook/x",
+        data=gzip.compress(inner) if encodings[-1] == "gzip" else inner,
+        headers=CIMultiDict([("Content-Encoding", e) for e in encodings]),
+    )
+    assert (response.status, machine.bodies) == (200, [inner])
+    lines = [line.partition(": ") for line in machine.heads[-1].split("\r\n")]
+    assert [v for n, _, v in lines if n.lower() == "content-encoding"] == left
+
+
+async def test_the_app_names_no_encoding_for_its_own_body(
+    env: Env, main: TestClient[Any, Any], machine: Machine
+) -> None:
+    """The app writes the A2A message again, so no encoding of the sender is true."""
+    receiver = await env.machine_agent(name="Receiver")
+    sender = await _sender(env, receiver)
+    port = {"port": machine.port, "mode": "a2a"}
+    await env.call(receiver.id, "PUT", "/ports/data", port)
+    machine.answer = _answer(b"{}")
+    status, _ = await env.call(
+        sender.id,
+        "POST",
+        f"/a2a/{receiver.id}/message:send",
+        _send(),
+        headers={"Content-Encoding": "snappy"},
+    )
+    assert status == 200
+    assert b'"hello"' in machine.bodies[-1]
+    assert "content-encoding" not in machine.headers()
+
+
 async def test_an_unpacked_request_body_loses_its_encoding(
     env: Env, main: TestClient[Any, Any], machine: Machine
 ) -> None:
     """The app unpacks the body on each forward."""
-    import gzip  # noqa: PLC0415 - one use
-
     receiver = await env.machine_agent(name="Receiver")
     body = {"port": machine.port, "mode": "webhook", "methods": ["POST"], "path": "/"}
     _, seen = await env.call(receiver.id, "PUT", "/ports/hook", body)

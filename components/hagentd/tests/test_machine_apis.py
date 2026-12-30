@@ -462,19 +462,27 @@ async def test_no_websocket_and_no_other_method(env: Env, machine: Machine) -> N
     assert machine.quiet
 
 
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("Content-Length: 2\r\n\r\na", b"b"),
+        # A body that comes slowly can also be empty.
+        ("Transfer-Encoding: chunked\r\n\r\n", b"0\r\n\r\n"),
+    ],
+)
 async def test_a_link_that_ends_while_the_body_comes(
-    env: Env, machine: Machine
+    env: Env, machine: Machine, start: str, end: bytes
 ) -> None:
     sender, receiver = await _open(env, machine)
     text = (
         f"POST /apis/{receiver.id}/data/x HTTP/1.1\r\nHost: x\r\n"
-        "Connection: close\r\nContent-Length: 2\r\n\r\na"
+        f"Connection: close\r\n{start}"
     )
     async with _raw(env, sender, text) as (reader, writer):
         await writer.drain()
         await wait_until(lambda: bool(_apis(env).gate._open))
         await _peers(env, receiver, accept_from=[])
-        writer.write(b"b")
+        writer.write(end)
         found = await asyncio.wait_for(reader.read(), 20)
     assert found.startswith(b"HTTP/1.1 403 ")
     assert b"peer_not_allowed" in found

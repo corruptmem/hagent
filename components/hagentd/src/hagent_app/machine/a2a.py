@@ -653,6 +653,7 @@ class A2a:
                     body,
                     rule=port_proxy.A2A,
                     sent=own,
+                    new_body=True,
                     tap=tap,
                 )
             except port_proxy.PortDownError as err:

@@ -13,13 +13,16 @@ The rules for each forward:
 - ``forward`` builds the headers of both directions. A caller gives a ``Rule``
   and the headers that the app sets, and never a header of its own choice.
 - The request loses the hop-by-hop headers (also each header that
-  ``Connection`` names), ``Host``, ``Cookie``, the
-  ``Forwarded`` headers, each ``Hagent-*`` or ``X-Hagent-*`` header and each
-  header whose name has a ``_``. The app read and unpacked the body, so
-  ``Expect`` and ``Content-Encoding`` do not pass. Each other header passes: a
+  ``Connection`` names), ``Host``, ``Cookie``, each header that only a proxy may
+  set (``_FROM_PROXY``), each ``Hagent-*`` or ``X-Hagent-*`` header and each
+  header whose name has a ``_``. The app read the body, so ``Expect`` does not
+  pass. Each other header passes: a
   service names its own headers, for example the one of its signature. The
   port gets ``Host: 127.0.0.1:<port>`` and ``Accept-Encoding: identity``, so
   that a limit counts the bytes that the caller reads.
+- aiohttp unpacks a body with an encoding that it knows. Then this encoding does
+  not pass. A body with another encoding goes on as it came, with its
+  ``Content-Encoding``. The app names no encoding for a body that it made itself.
 - The answer keeps only the headers of the allow list of the ``Rule``. A browser
   keeps cookies and ``Strict-Transport-Security`` for a host name, for all ports.
   So such a header of one agent would act on the UI and on the pages of each other
@@ -38,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -74,17 +78,26 @@ _REQUEST_DROP = frozenset(
     {
         "host",
         "cookie",
-        "forwarded",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-        "x-real-ip",
         "origin-agent-cluster",
-        # The app read and unpacked the whole body already.
+        # The app read the whole body already.
         "expect",
-        "content-encoding",
         "accept-encoding",
     }
+)
+# The headers that only a proxy may set: who the client is, how it came, what it
+# asked for, and who signed in. A partner on the internet sends none of them. This
+# is a rule for the names, so it also finds the ones of the next proxy.
+_FROM_PROXY = re.compile(
+    r""".*forwarded.*
+    | (.+-)?ip
+    | via
+    | (x-)?(real|original|rewrite|remote)-
+      (addr|port|url|uri|host|path|method|proto|scheme|user|name|email|groups?)
+    | (x-)?ssl-.+
+    | x-(client-(cert|verify|dn)|(url-)?scheme|envoy|auth-request|authentik|webauth).*
+    | x-(amzn-oidc|ms-client-principal|goog-(iap|authenticated)).*
+    | (tailscale|cf-(connecting|access|visitor|ipcountry)|front-end-https).*""",
+    re.VERBOSE,
 )
 
 
@@ -268,10 +281,28 @@ def _named_hop(headers: CIMultiDictProxy[str] | CIMultiDict[str]) -> set[str]:
     }
 
 
+def _encodings(request: web.Request, *, new_body: bool) -> list[str]:
+    """The values of ``Content-Encoding`` that are still true for the body."""
+    if new_body:
+        return []
+    found = request.headers.getall("Content-Encoding", [])
+    # What aiohttp unpacked: the last value, because the last encoding is outside.
+    if (gone := request.message.compression) is not None:
+        for index in reversed(range(len(found))):
+            if found[index].lower() == gone:
+                return [*found[:index], *found[index + 1 :]]
+    return list(found)
+
+
 def request_headers(
-    request: web.Request, port: int, own: Mapping[str, str] | None = None
+    request: web.Request,
+    port: int,
+    own: Mapping[str, str] | None = None,
+    *,
+    new_body: bool = False,
 ) -> CIMultiDict[str]:
-    """The headers that go to the port. The app sets the ones of ``own``."""
+    """The headers that go to the port. The app sets the ones of ``own``.
+    ``new_body``: the app made the body itself."""
     out: CIMultiDict[str] = CIMultiDict()
     named = _named_hop(request.headers)
     for name, value in request.headers.items():
@@ -283,10 +314,14 @@ def request_headers(
             or lower in _HOP
             or lower in named
             or lower in _REQUEST_DROP
+            or lower == "content-encoding"
             or lower.startswith(_OWN)
+            or _FROM_PROXY.fullmatch(lower)
         ):
             continue
         out.add(name, value)
+    for value in _encodings(request, new_body=new_body):
+        out.add("Content-Encoding", value)
     out["Host"] = f"127.0.0.1:{port}"
     out["Accept-Encoding"] = "identity"
     for name, value in (own or {}).items():
@@ -376,6 +411,7 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     *,
     rule: Rule,
     sent: Mapping[str, str] | None = None,
+    new_body: bool = False,
     extra: Mapping[str, str] | None = None,
     total: float | None = None,
     tap: Tap | None = None,
@@ -385,7 +421,8 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     ``path_qs`` is the encoded path and query for the port. ``rule`` names the
     answer headers that pass, and ``location`` changes the ``Location`` header
     (``answer_headers``). ``sent`` and ``extra`` are the headers that the app sets
-    on the request and on the answer. ``total`` limits the whole call, in
+    on the request and on the answer. ``new_body``: the app made ``body``
+    itself. ``total`` limits the whole call, in
     seconds. ``tap`` sees each part of the
     answer after the caller got it, and the end only of a whole answer.
     Raise ``PortDownError`` when the port does not answer before the answer
@@ -403,7 +440,7 @@ async def forward(  # noqa: PLR0913 - one request and its parts
             upstream = await session.request(
                 request.method,
                 URL(f"http://127.0.0.1:{port}{path_qs}", encoded=True),
-                headers=request_headers(request, port, sent),
+                headers=request_headers(request, port, sent, new_body=new_body),
                 data=body if body or request.method not in {"GET", "HEAD"} else None,
                 allow_redirects=False,
             )
