@@ -16,11 +16,12 @@ import re
 import shlex
 import shutil
 import time
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import anyio
 from pydantic_ai import (
     ModelRetry,
     RunContext,
@@ -28,7 +29,11 @@ from pydantic_ai import (
     TextOutput,
     ToolOutput,
 )
-from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
+from pydantic_ai.capabilities import (
+    AbstractCapability,
+    LocalWorkspace,
+    WrapToolExecuteHandler,
+)
 from pydantic_ai.messages import (
     Authority,
     ModelResponse,
@@ -38,7 +43,10 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.workspaces import WorkspaceError
 from pydantic_ai_harness import Shell
+from pydantic_ai_harness.shell._jobs import Job
+from pydantic_ai_harness.shell._toolset import _job_id
 
 from agentd.answer import Answer
 from agentd.channel import Channel, ChannelError, Item
@@ -152,6 +160,26 @@ class PlainShell(Shell[Turn]):
         del ctx
         return self
 
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[Turn],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        handler: WrapToolExecuteHandler,
+    ) -> Any:
+        """End the command of a call that fails or that a cancel ends: the model
+        never gets its PID. The harness does this only for a command whose start it
+        saw to the end."""
+        del tool_def
+        try:
+            return await handler(args)
+        except BaseException:
+            if call.tool_name == "shell":
+                await _to_the_end(_stop_lost(ctx))
+            raise
+
 
 # The machine belongs to the agent, so no command is blocked and nothing is
 # hidden in the output.
@@ -165,6 +193,49 @@ SHELL = PlainShell(
 # The harness keeps a folder with the log of each command, and never deletes one.
 JOBS = Path(".pydantic-ai-harness/shell")
 JOB_DAYS = 1
+
+
+async def _stop_lost(ctx: RunContext[Turn]) -> None:
+    """End the command of the call ``ctx``, when it still runs.
+
+    The command waits until its starter saw ``status.json``. The starter is dead
+    now. So a command without this file never runs, and the file has the PID of each
+    other one."""
+    job_id = _job_id(ctx)
+    if job_id is None:
+        return
+    place = ctx.workspace
+    try:
+        folder = place.paths.join(await place.working_dir(), str(JOBS), job_id)
+        status = await place.read_bytes(place.paths.join(folder, "status.json"))
+        # ``setsid`` started it, so its PID is also the number of its group.
+        pid = int(json.loads(status)["pid"])
+        job = Job(workspace=place, directory=folder, pid=pid, pgid=pid, combined=True)
+        await job.kill()
+        await job.cleanup()
+    except FileNotFoundError:
+        return
+    except (OSError, WorkspaceError, ValueError, KeyError, TypeError) as err:
+        log.warning("cannot stop the command of the call %s: %r", job_id, err)
+
+
+async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
+    """Wait for ``work``, also through a cancel, and raise the cancel after it. The
+    stop of the agent can come while a deadline already ends a command. In a turn of
+    the chat, such a second cancel goes through a shield of anyio, so ``work`` has a
+    task of its own."""
+    task = asyncio.create_task(work)
+    cancel: asyncio.CancelledError | None = None
+    while not task.done():
+        # Without the shield, a cancelled scope of anyio cancels each wait again.
+        with anyio.CancelScope(shield=True):
+            try:
+                await asyncio.wait((task,))
+            except asyncio.CancelledError as err:
+                cancel = err
+    if cancel is not None:
+        raise cancel
+    task.result()
 
 
 def workspace(
