@@ -40,7 +40,7 @@ from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun, M
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
-from hagent_app.machine.inbox import Inbox, InboxError, Item
+from hagent_app.machine.inbox import Ended, Inbox, InboxError, Item
 from hagent_app.router.models import (
     INPUT_MADE_KEY,
     INPUT_SOURCE,
@@ -358,6 +358,15 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
     return None
 
 
+def _end_of_operator(ended: Ended) -> tuple[str, str] | None:
+    """The error code and the text of an item that the operator ended."""
+    if ended.stopped:
+        return INBOX_STOPPED, "the operator stopped the turn"
+    if ended.removed:
+        return INBOX_REMOVED, "the operator removed the item before the agent got it"
+    return None
+
+
 class MachineHarness(BaseHarness):
     """The machine harness."""
 
@@ -548,15 +557,10 @@ class MachineHarness(BaseHarness):
             raise
         if ended.refused is not None:
             return await run.refuse(*ended.refused)
-        if ended.removed or ended.stopped:
+        if (by_operator := _end_of_operator(ended)) is not None:
             # Nobody waits for ever: the caller of an invocation gets the
             # fallback result, and each other invocation is cancelled.
-            code = INBOX_STOPPED if ended.stopped else INBOX_REMOVED
-            error = (
-                "the operator stopped the turn"
-                if ended.stopped
-                else "the operator removed the item before the agent got it"
-            )
+            code, error = by_operator
             if spec.kind == "invocation":
                 return await run.fallback(
                     "runtime_unavailable", error=f"{code}: {error}"
