@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from typing import Any, ClassVar, cast
 
@@ -13,7 +14,10 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.entity_platform import (
+    AddConfigEntryEntitiesCallback,
+    async_get_current_platform,
+)
 from homeassistant.helpers.json import json_bytes
 
 from .const import (
@@ -38,6 +42,8 @@ from .runtime import (
     output_unique_id,
 )
 from .values import number, text
+
+_LOGGER = logging.getLogger(__name__)
 
 type HagentConfigEntry = ConfigEntry[HagentRuntime]
 
@@ -154,6 +160,29 @@ class HagentAgentEntity(Entity):
         self.async_write_ha_state()
 
 
+def add_own_entities(
+    runtime: HagentRuntime,
+    domain: str,
+    new: list[Entity],
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Add the entities, except each one that belongs to another config entry.
+    Two installs can have the same agent IDs (``HagentRuntime.own_entity``)."""
+    own: list[Entity] = []
+    for entity in new:
+        unique_id = str(entity.unique_id)
+        if runtime.is_foreign(domain, unique_id):
+            _LOGGER.warning(
+                "hagent: did not add the %s %s: it belongs to another hagent entry",
+                domain,
+                unique_id,
+            )
+        else:
+            own.append(entity)
+    if own:
+        async_add_entities(own)
+
+
 def setup_agent_platform(  # noqa: PLR0913, PLR0917
     hass: HomeAssistant,
     entry: HagentConfigEntry,
@@ -164,6 +193,7 @@ def setup_agent_platform(  # noqa: PLR0913, PLR0917
 ) -> None:
     """Add the entities of ``platform`` for each new agent, now and later."""
     runtime = entry.runtime_data
+    domain = async_get_current_platform().domain
 
     @callback
     def add_new() -> None:
@@ -173,8 +203,7 @@ def setup_agent_platform(  # noqa: PLR0913, PLR0917
             if agent_id not in tracked and wanted(agent):
                 tracked.add(agent_id)
                 new.extend(factory(runtime, agent_id))
-        if new:
-            async_add_entities(new)
+        add_own_entities(runtime, domain, new, async_add_entities)
 
     entry.async_on_unload(
         async_dispatcher_connect(hass, signal_agents(entry.entry_id), add_new)
@@ -194,6 +223,8 @@ class HagentItemEntity(HagentAgentEntity):
     # platform is not the item of this entity: the runtime removes the entity
     # and another platform adds the new one.
     item_platform: ClassVar[str]
+    # The list of the snapshot that holds the item.
+    item_list: ClassVar[str]
     # The categories that HA accepts for this kind of item.
     categories: ClassVar[frozenset[EntityCategory]] = frozenset(EntityCategory)
 
@@ -239,8 +270,14 @@ class HagentItemEntity(HagentAgentEntity):
 
     @property
     def available(self) -> bool:
-        """Available while the link is open and the agent has the item."""
-        return super().available and self.item is not None
+        """Available while the link is open and the agent has the item. After a
+        connect, the app must first send the list of the item: an older value
+        must not show as a live state."""
+        return (
+            super().available
+            and self.item is not None
+            and self.runtime.current(self.agent_id, self.item_list)
+        )
 
     @property
     def name(self) -> str | None:
@@ -323,6 +360,7 @@ class HagentOutputEntity(HagentItemEntity):
     app knows the change as a write of the agent (design section 12).
     """
 
+    item_list = "outputs"
     # HA refuses a sensor with the category ``config``: an output is no
     # setting.
     categories = frozenset({EntityCategory.DIAGNOSTIC})
@@ -417,6 +455,7 @@ def setup_output_platform(
 ) -> None:
     """Add an entity for each new managed output of ``platform``."""
     runtime = entry.runtime_data
+    domain = async_get_current_platform().domain
 
     @callback
     def add_new() -> None:
@@ -430,8 +469,7 @@ def setup_output_platform(
                 if unique_id not in tracked:
                     tracked.add(unique_id)
                     new.append(factory(runtime, agent_id, key))
-        if new:
-            async_add_entities(new)
+        add_own_entities(runtime, domain, new, async_add_entities)
 
     entry.async_on_unload(
         async_dispatcher_connect(hass, signal_agents(entry.entry_id), add_new)
@@ -451,6 +489,8 @@ class HagentInputEntity(HagentItemEntity):
     Each value change of the snapshot carries the HA context of the change,
     so the logbook names the user who acted.
     """
+
+    item_list = "inputs"
 
     def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
         super().__init__(runtime, agent_id, f"input_{key}")
@@ -535,6 +575,7 @@ def setup_input_platform(
 ) -> None:
     """Add an entity for each new managed input of ``platform``."""
     runtime = entry.runtime_data
+    domain = async_get_current_platform().domain
 
     @callback
     def add_new() -> None:
@@ -548,8 +589,7 @@ def setup_input_platform(
                 if unique_id not in tracked:
                     tracked.add(unique_id)
                     new.append(factory(runtime, agent_id, key))
-        if new:
-            async_add_entities(new)
+        add_own_entities(runtime, domain, new, async_add_entities)
 
     entry.async_on_unload(
         async_dispatcher_connect(hass, signal_agents(entry.entry_id), add_new)

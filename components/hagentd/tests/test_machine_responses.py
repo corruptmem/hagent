@@ -158,6 +158,13 @@ def _cached_anthropic(request: httpx2.Request) -> httpx2.Response:
     )
 
 
+def _content(path: str) -> dict[str, Any]:
+    """The content of a stream request that shows each event of the provider."""
+    if path.endswith("/responses"):
+        return {"input": "Hi"}
+    return {"messages": [], "stream_options": {"include_usage": True}}
+
+
 async def _reserved(env: Env, **fields: Any) -> int:
     body = {"model": "gpt-5.2", "input": "Hi", **fields}
     status, raw, _ = await env.call("POST", PATH, body)
@@ -168,8 +175,8 @@ async def _reserved(env: Env, **fields: Any) -> int:
 async def test_the_output_limit_of_a_responses_call_sets_its_reservation(
     make_env: Callable[..., Awaitable[Env]],
 ) -> None:
-    """With no limit, the app reserves ``chat_max_output_tokens``."""
-    env = await make_env(chat_max_output_tokens=3000)
+    """With no limit, the app reserves the limit that it adds."""
+    env = await make_env(chat_max_output_tokens=40_000, agent_daily_budget_usd=5.0)
     env.upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
     prices = env.providers.component.meter.prices
 
@@ -179,7 +186,7 @@ async def test_the_output_limit_of_a_responses_call_sets_its_reservation(
 
     small, none = await _reserved(env, max_output_tokens=100), await _reserved(env)
     # The input of the two requests differs by some characters.
-    assert none - small == pytest.approx(output(3000) - output(100), rel=0.01)
+    assert none - small == pytest.approx(output(40_000) - output(100), rel=0.01)
 
 
 async def test_a_responses_stream_that_hits_its_output_limit_has_its_real_cost(
@@ -779,7 +786,7 @@ async def test_each_form_of_a_stream_error_is_in_the_records(
     env.upstream.reply = lambda _r: httpx2.Response(
         200, content=text.encode(), headers=headers
     )
-    body = {"model": MODEL, "input": "Hi", "messages": [], "stream": True}
+    body = {"model": MODEL, "stream": True, **_content(path)}
     status, raw, _ = await env.call("POST", path, body)
     assert (status, raw.decode()) == (200, text)
     [row] = await env.rows()
@@ -807,7 +814,7 @@ async def test_an_error_inside_a_stream_is_in_the_records(
     upstream.reply = lambda _r: httpx2.Response(
         200, content=text.encode(), headers=headers
     )
-    body = {"model": OTHER, "input": "Hi", "messages": [], "stream": True}
+    body = {"model": OTHER, "stream": True, **_content(path)}
     assert (await env.call(agent.id, "POST", path, body))[0] == 200
     rows = await env.ctx.db.run(
         lambda c: c.execute("SELECT * FROM provider_calls").fetchall()
@@ -946,6 +953,37 @@ async def test_a_blocked_first_choice_is_a_problem_next_to_a_callable_model(
     assert "with its own setting can still work" in problem["message"]
     monkeypatch.setattr(relay, "_key", keyed)
     assert (await _problems(env, agent.id))["problems"] == []
+
+
+async def test_a_saved_model_that_searches_the_web_says_why_it_is_blocked(
+    calls: Calls,
+) -> None:
+    """The list of the agent and a call give the same answer."""
+    env, upstream, providers = calls
+    key = "openrouter/perplexity/sonar"
+    price = {"prompt": "0.000001", "completion": "0.000001"}
+    providers.meter.prices.set_openrouter({"perplexity/sonar": price}, "v")
+    providers.catalogue.set_openrouter({"perplexity/sonar": ListFacts(128_000)})
+    agent = await env.machine_agent()
+    await _save_choice(env, agent.id, key)
+    _, facts = await env.call(agent.id, "GET", "/self")
+    row = next(r for r in facts["allowed_models"] if r["key"] == key)
+    assert (row["callable"], row["problem_code"]) == (False, "model_not_callable")
+    assert "searches the web" in row["problem"]
+    assert facts["chat_model"]["key"] == key
+    assert facts["chat_model"]["problem"] == row["problem"]
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    assert row["problem"] in problem["message"]
+    relay = env.machine._model_relay()
+    assert relay is not None
+    assert key not in relay.models("machine")
+    path = "/llm/openai/v1/chat/completions"
+    status, reply = await env.call(
+        agent.id, "POST", path, {"model": key, "messages": []}
+    )
+    assert status == 403
+    assert reply["error"]["message"] == row["problem"]
+    assert upstream.seen == []
 
 
 async def test_a_refusal_by_the_effort_cap_is_a_problem(calls: Calls) -> None:

@@ -3,9 +3,11 @@ id: TASK-292.35
 title: >-
   App: small faults in the meter, A2A, link, outputs, radio, drafts, inbox and
   stored triggers
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:49'
+updated_date: '2026-12-30 17:58'
 labels:
   - review
 dependencies: []
@@ -40,3 +42,9 @@ Source: code review of 2026-12-30, findings F58, F60, F61, F62, F63, F64, F65, F
 - [ ] #13 A pinned skill version above 1,000,000 is refused.
 - [ ] #14 `docs/api.md` gives the true limit of `tools.ha.services.allow`.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "perf"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

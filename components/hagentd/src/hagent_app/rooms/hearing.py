@@ -43,6 +43,7 @@ class Heard:
 
     id: int
     at: datetime
+    sender: str | None
 
 
 def heard(
@@ -75,7 +76,11 @@ def heard(
         if (sender_refusal(other.agent) or pair_refusal(other, me)) is None
     }
     return [
-        Heard(int(r["id"]), datetime.fromisoformat(r["at"]))
+        Heard(
+            int(r["id"]),
+            datetime.fromisoformat(r["at"]),
+            r["sender_id"] if r["sender_kind"] == "agent" else None,
+        )
         for r in rows
         if r["sender_kind"] == "person" or r["sender_id"] in talking
     ]

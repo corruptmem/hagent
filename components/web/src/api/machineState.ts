@@ -45,8 +45,11 @@ export interface MachineState {
   /** The operator stopped the machine: it stays off. It can still run, when the
    * stop failed or when a program on the host started it. */
   held: boolean;
-  /** The last step that failed, until the machine reaches its state. */
-  failed: MachineAction | null;
+  /** The last step that failed, until the machine reaches its state. `limits`:
+   * Incus did not take the limits of the agent. */
+  failed: MachineAction | "limits" | null;
+  /** The error of this step. An older app does not send it. */
+  failed_error?: string | null;
   ports: MachinePort[];
   sub_agents: {
     id: string;

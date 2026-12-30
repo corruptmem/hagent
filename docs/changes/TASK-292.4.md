@@ -1,0 +1,1 @@
+- Agent chat now limits new text messages and keeps up to 256 MiB of posts per agent. Open pins, requests and drafts stay.

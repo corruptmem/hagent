@@ -1508,3 +1508,41 @@ async def test_state_cache_resync_permits_calls_again(h: Harness) -> None:
 
 
 # ------------------------------------------------------------ task-36
+
+
+async def test_dashboard_save_keeps_the_path_and_configuration(h: Harness) -> None:
+    h.ha.handlers["lovelace/config"] = lambda *_: {"views": []}
+    h.ha.handlers["lovelace/config/save"] = lambda *_: None
+    agent = await h.agent(tools__ha={"level": "admin"})
+    command = {
+        "type": "lovelace/config/save",
+        "url_path": "work-room",
+        "config": {"views": [{"title": "View", "cards": [{"content": "a" * 5000}]}]},
+    }
+    result = await h.call(agent, "ha.admin_change", {"command": command})
+    assert result.ok, result.error
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.request == command
+
+
+async def test_area_service_keeps_all_resolved_lights(h: Harness) -> None:
+    ids = [f"light.kitchen_ceiling_panel_{i}" for i in range(150)]
+    for entity in ids:
+        h.ha.registry["entity"].append(
+            {"entity_id": entity, "area_id": "kitchen", "labels": []}
+        )
+        await h.ha.set_state(entity, "off", {})
+    count = h.registry.reload_count
+    await h.ha.registry_updated("entity")
+    await wait_until(
+        lambda: h.registry.reload_count > count and h.states.get(ids[-1]) is not None
+    )
+    agent = await h.agent(**CONTROL_KITCHEN)
+    result = await h.call(
+        agent,
+        "ha.call_service",
+        {"domain": "light", "service": "turn_off", "target": {"area_id": "kitchen"}},
+    )
+    assert result.ok, result.error
+    [entry] = await h.audit.entries(agent.id)
+    assert set(entry.request["target"]["entity_id"]) == {"light.kitchen", *ids}

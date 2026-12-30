@@ -1,0 +1,2 @@
+- Costs: a model call of a machine that breaks or times out after the app sent it now costs an estimate, because the provider can have done the work. This is also true when the program closes its connection before the answer starts. A connect error still costs nothing (TASK-292.2).
+- Machine agents: an unstreamed model call can now take up to 900 s, and a stream can be silent for `chat_read_timeout_seconds` (default 120 s). Before, each call ended after 60 s with no data (TASK-292.2).

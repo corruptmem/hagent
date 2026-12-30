@@ -202,12 +202,22 @@ class World:
         return command["value"]
 
 
-def ha_state_update_timing_warning(record: logging.LogRecord) -> bool:
-    """Match HA's wall-time warning, which can also come from host load."""
+# The warnings about wall time: the state write of HA, and one step of the event
+# loop of ``asyncio`` in debug mode, which the HA test plugin turns on.
+TIMING_WARNINGS = {
+    (
+        "homeassistant.helpers.entity",
+        "Updating state for %s (%s) took %.3f seconds. Please %s",
+    ),
+    ("asyncio", "Executing %s took %.3f seconds"),
+}
+
+
+def timing_warning(record: logging.LogRecord) -> bool:
+    """Match a warning about wall time only, which can come from host load."""
     return (
         record.levelno == logging.WARNING
-        and record.name == "homeassistant.helpers.entity"
-        and record.msg == "Updating state for %s (%s) took %.3f seconds. Please %s"
+        and (record.name, record.msg) in TIMING_WARNINGS
     )
 
 
@@ -221,7 +231,7 @@ def problems(caplog: pytest.LogCaptureFixture) -> list[str]:
         or (
             record.levelno >= logging.WARNING
             and "hagent" in f"{record.name} {record.getMessage()}"
-            and not ha_state_update_timing_warning(record)
+            and not timing_warning(record)
             # The warning of HA about each custom integration.
             and "has not been tested by Home Assistant" not in record.getMessage()
             and "hagent link" not in record.getMessage()

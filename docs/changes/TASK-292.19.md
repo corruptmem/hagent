@@ -1,0 +1,1 @@
+- App: the app does not start on a database that a newer version changed. It changes nothing, and the log names the unknown migrations and the way back: start the newer version again, or put back the copy of the data folder from before the update (TASK-292.19).

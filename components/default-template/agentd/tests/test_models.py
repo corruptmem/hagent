@@ -463,6 +463,39 @@ async def _bodies(settings: Settings, key: str, found: Any) -> list[dict[str, An
     return [body for _, _, body in provider.seen]
 
 
+# The relay of the app refuses each field that its own list does not have
+# (design-machine section 5.1). The app has the shapes of these requests in
+# ``tests/fixtures/relay_requests.json``. A new field here also needs a place there.
+_SENT = {
+    "/llm/openai/v1/responses": """
+        model stream include input instructions prompt_cache_options reasoning store
+        tool_choice tools
+    """,
+    "/llm/openai/v1/chat/completions": """
+        model stream messages stream_options tool_choice tools reasoning
+    """,
+    "/llm/anthropic/v1/messages": """
+        max_tokens messages model cache_control stream system tool_choice tools
+        output_config thinking
+    """,
+}
+
+
+@pytest.mark.parametrize("key", FORMS)
+async def test_each_request_has_only_the_fields_that_the_relay_passes(
+    settings: Settings, key: str
+) -> None:
+    provider = Provider()
+    async with _models(settings, provider) as make:
+        await _turn(settings, FakeChannel(), make, key)
+    assert provider.seen
+    for path, headers, body in provider.seen:
+        assert set(body) <= set(_SENT[path].split())
+        assert "anthropic-beta" not in headers
+        # The program runs each tool.
+        assert {tool.get("type", "function") for tool in body["tools"]} == {"function"}
+
+
 @pytest.mark.parametrize("limit", [1024, 20_000])
 @pytest.mark.parametrize("effort", [None, "minimal", "low", "medium", "high"])
 @pytest.mark.parametrize("key", FORMS)

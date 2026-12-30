@@ -90,9 +90,10 @@ class ModelListRefresher:
             await asyncio.sleep(CHECK_INTERVAL)
 
     def stale(self) -> bool:
-        """True when the stored copy is missing or older than one day."""
+        """True when the stored copy is missing, older than one day, or from a
+        release that did not store the output limits."""
         version = self._prices.openrouter_version
-        if version is None:
+        if version is None or not self._catalogue.knows_max_output:
             return True
         return self._clock() - datetime.fromisoformat(version) >= MAX_AGE
 

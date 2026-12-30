@@ -29,6 +29,7 @@ from hagent_app.maintenance import MaintenanceError, service
 from hagent_app.maintenance.api import MaintenanceApi
 from hagent_app.router import InvocationRequest
 from hagent_app.storage import connect, migrate
+from hagent_app.storage.migrate import NewerDatabaseError
 from helpers.migrations import before
 from helpers.wait import polls, wait_until
 from test_machine_a2a import _pair
@@ -682,7 +683,7 @@ async def test_a_restart_while_the_machines_stop(mode: Mode) -> None:
     assert (await mode.row(agent))["starts_again"]
 
 
-async def test_an_older_release_opens_the_database(tmp_path: Path) -> None:
+async def test_the_mode_stays_after_a_try_with_an_older_release(tmp_path: Path) -> None:
     file = tmp_path / "hagent.db"
     conn = connect(file)
     assert MIGRATION in migrate(conn)
@@ -691,12 +692,15 @@ async def test_an_older_release_opens_the_database(tmp_path: Path) -> None:
         " created_at, stops_at) VALUES ('s', 'maintenance', 'host', 0, 0, 'x', 'x')"
     )
     conn.close()
-    older = connect(file)
-    assert migrate(older, before(tmp_path, MIGRATION)) == []
+    database = connect(file)
+    # The older release does not open it and changes nothing (TASK-292.19).
+    with pytest.raises(NewerDatabaseError):
+        migrate(database, before(tmp_path, MIGRATION))
     # The newer release is in the mode again.
-    assert migrate(older) == []
-    assert older.execute("SELECT state FROM shutdowns").fetchone()[0] == "maintenance"
-    older.close()
+    assert migrate(database) == []
+    state = database.execute("SELECT state FROM shutdowns").fetchone()[0]
+    assert state == "maintenance"
+    database.close()
 
 
 # ------------------------------------------------------------------- the end
