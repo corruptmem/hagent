@@ -409,6 +409,8 @@ class SandboxOrigins:
                     return web.Response(
                         status=413, text="too large", headers=_NOT_FOUND
                     )
+                except port_proxy.BodyUnpackError:
+                    return _closed(400, "the request body does not unpack")
                 except port_proxy.BodyTimeoutError:
                     return _closed(408, "the request body stopped")
                 return await port_proxy.forward(

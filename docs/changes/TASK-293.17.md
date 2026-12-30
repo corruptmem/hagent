@@ -1,2 +1,5 @@
 - Machine agents: a webhook port can have a secret. The /status panel makes it and shows it one time. A call then needs the secret in a header, or an HMAC-SHA256 signature of its body in a header. The app answers a call without it with 404 and makes a record. The machine never gets the secret. A webhook port has no secret by default (TASK-293.17).
+- Machine agents: a webhook call reaches the machine only if its port is still on, with the same secret, after the body arrived (TASK-293.17).
+- Export: the file leaves out each webhook port with a secret. Such a port is off after a restore. First make a new secret, then turn the port on (TASK-293.17).
+- Machine agents: a request to a port with a body that does not unpack gets the status 400 (TASK-293.17).
 - API: `PUT api/agents/{id}/machine/ports/{name}/opt-in` takes `secret` (TASK-293.17).

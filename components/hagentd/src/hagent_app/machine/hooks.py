@@ -18,6 +18,8 @@ the agent, with these rules:
   or ``\\`` answers 404.
 - The body has at most 1 MiB (413). A port takes at most 60 calls in 60 s
   (429), and has at most 16 open calls (429). A call ends after 60 s.
+- The body can take long. So the app reads the agent, the port and the decision
+  again after it: a port that is off then, or that has a new secret, gets no call.
 - Each call that passes the opt-in and the rate is a record
   (``machine_port_calls``).
 - Each answer gets ``Content-Security-Policy: sandbox`` and
@@ -123,6 +125,36 @@ def _from_sandbox(request: web.Request, ports: range) -> bool:
     return port is not None and port in ports
 
 
+@dataclass(frozen=True, slots=True)
+class _Open:
+    """An active port, as the operator and the agent left it."""
+
+    port: port_rows.Port
+    secret: HookSecret | None
+    # The agent is on.
+    enabled: bool
+
+
+async def _open_port(parts: HookParts, agent_id: str, name: str) -> _Open | None:
+    """The port, or ``None`` when a caller must learn nothing about it."""
+    agent = await parts.reader.get(agent_id)
+    if agent is None or not MACHINE.owns(agent.definition):
+        return None
+    port, opt_in = await parts.db.run(
+        lambda c: (
+            port_rows.named(c, agent_id, name),
+            port_rows.opt_ins(c, agent_id).get(name),
+        )
+    )
+    if (
+        port is None
+        or port.mode != "webhook"
+        or port_rows.state_of(port, opt_in) != port_rows.ACTIVE
+    ):
+        return None
+    return _Open(port, None if opt_in is None else opt_in.secret, agent.enabled)
+
+
 class _Call:
     """One call of an active port. The time of the call covers the read of the body and
     the forward."""
@@ -131,15 +163,16 @@ class _Call:
         self,
         request: web.Request,
         parts: HookParts,
-        port: port_rows.Port,
+        opened: _Open,
         path: str,
         start: float,
     ) -> None:
         self.request = request
         self.parts = parts
-        self.port = port
+        self.opened = opened
+        self.port = opened.port
         self.path = path
-        self.key = (request.match_info["agent"], port.name)
+        self.key = (request.match_info["agent"], opened.port.name)
         self.deadline = start + CALL_SECONDS
         self._body: bytes | None = None
 
@@ -220,24 +253,12 @@ class Hooks:
         raw_tail = raw.split("/", 4)[4] if raw.count("/") >= 4 else ""  # noqa: PLR2004
         if not port_rows.NAME.fullmatch(name) or not clean_tail(raw_tail, tail):
             return _text(404, "not found")
-        agent = await parts.reader.get(agent_id)
-        if agent is None or not MACHINE.owns(agent.definition):
+        opened = await _open_port(parts, agent_id, name)
+        if opened is None:
             return _text(404, "not found")
-        port, opt_in = await parts.db.run(
-            lambda c: (
-                port_rows.named(c, agent_id, name),
-                port_rows.opt_ins(c, agent_id).get(name),
-            )
-        )
-        if (
-            port is None
-            or port.mode != "webhook"
-            or port_rows.state_of(port, opt_in) != port_rows.ACTIVE
-        ):
-            return _text(404, "not found")
+        port, secret = opened.port, opened.secret
         path = "/" + tail
-        call = _Call(request, parts, port, path, asyncio.get_running_loop().time())
-        secret = None if opt_in is None else opt_in.secret
+        call = _Call(request, parts, opened, path, asyncio.get_running_loop().time())
         if secret is not None and not await self._has_secret(call, secret):
             return _text(404, "not found")
         if not under(path, port.path):
@@ -258,9 +279,7 @@ class Hooks:
             return response
         try:
             with self.gate.hold((agent_id, name)):
-                return await self._forward(
-                    call, agent.enabled, "/" + raw_tail, _hidden(secret)
-                )
+                return await self._forward(call, "/" + raw_tail)
         except port_proxy.PortBusyError:
             response = _text(429, "too many open calls")
             response.headers["Retry-After"] = "1"
@@ -281,6 +300,8 @@ class Hooks:
                     return True
             except port_proxy.BodyTooLargeError:
                 code = "too_large"
+            except port_proxy.BodyUnpackError:
+                code = "bad_body"
             except port_proxy.BodyTimeoutError:
                 code = "timeout"
             except port_proxy.PortBusyError:
@@ -289,23 +310,50 @@ class Hooks:
             await call.record(404, code)
         return False
 
-    async def _forward(
-        self, call: _Call, enabled: bool, raw_path: str, hidden: str | None
-    ) -> web.StreamResponse:
-        request, record = call.request, call.record
-        if not enabled:
-            await record(503, "agent_off")
+    @staticmethod
+    async def _closed(call: _Call) -> web.Response | None:
+        """The refusal of a call whose port changed during the body."""
+        now = await _open_port(call.parts, *call.key)
+        if now is None or now.port != call.port:
+            await call.record(404, "port_closed")
+            return _text(404, "not found")
+        if now.secret != call.opened.secret:
+            await call.record(404, "bad_secret")
+            return _text(404, "not found")
+        if not now.enabled:
+            await call.record(503, "agent_off")
             return _text(503, "the agent is off")
+        return None
+
+    async def _body(self, call: _Call) -> bytes | web.Response:
+        """The body for the machine, or the refusal."""
+        record = call.record
         try:
             body = await call.read()
         except port_proxy.BodyTooLargeError:
             await record(413, "too_large")
             return _text(413, "the body is larger than 1 MiB")
+        except port_proxy.BodyUnpackError:
+            await record(400, "bad_body")
+            wrong = _text(400, "the request body does not unpack")
+            wrong.force_close()
+            return wrong
         except port_proxy.BodyTimeoutError:
             await record(408, "timeout")
             stopped = _text(408, "the request body stopped")
             stopped.force_close()
             return stopped
+        refused = await self._closed(call)
+        return body if refused is None else refused
+
+    async def _forward(self, call: _Call, raw_path: str) -> web.StreamResponse:
+        request, record = call.request, call.record
+        if not call.opened.enabled:
+            await record(503, "agent_off")
+            return _text(503, "the agent is off")
+        body = await self._body(call)
+        if isinstance(body, web.Response):
+            return body
         query = request.rel_url.raw_query_string
         try:
             response = await port_proxy.forward(
@@ -315,7 +363,7 @@ class Hooks:
                 f"{raw_path}?{query}" if query else raw_path,
                 body,
                 rule=port_proxy.WEBHOOK,
-                drop=hidden,
+                drop=_hidden(call.opened.secret),
                 extra=HEADERS,
                 location=lambda v: v if port_proxy.same_origin_path(v) else None,
                 total=max(call.deadline - asyncio.get_running_loop().time(), 0.001),

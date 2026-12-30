@@ -5,12 +5,15 @@ nothing and never reaches the machine, and the secret shows one time."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
 import logging
 import sqlite3
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,10 +21,12 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient
 from hagent_app.agents import Agent
+from hagent_app.backup.export import _drop_keys
 from hagent_app.machine import hooks as hooks_module
 from hagent_app.machine.subscriptions_api import webhooks
 from hagent_app.storage import connect, migrate
 from helpers.migrations import before
+from helpers.wait import wait_until
 from test_machine_chat import Env
 
 # These names are fixtures.
@@ -187,6 +192,90 @@ async def test_a_long_body_with_no_right_signature_stays_out(
     assert upstream.requests == []
 
 
+# The app closes the connection after such a body, so each call has its own.
+PACKED = {"Content-Encoding": "gzip", "Connection": "close"}
+
+
+async def test_a_body_that_does_not_unpack(
+    env: Env, upstream: Upstream, main: Main
+) -> None:
+    """A call with no right signature gets the answer of an unknown port. A call that
+    may use the port gets a 400."""
+    agent, seen, _ = await _port(env, upstream, main, HMAC)
+
+    async def send(name: str, headers: dict[str, str]) -> tuple[int, str]:
+        url = f"/hooks/{agent.id}/{name}/in"
+        response = await main.post(url, data=b"no gzip", headers=PACKED | headers)
+        return response.status, await response.text()
+
+    signed = {HMAC["header"]: "0" * 64}
+    unknown = await send("other", signed)
+    assert unknown[0] == 404
+    assert await send("hook", signed) == unknown
+    status, found = await _decide(main, agent, seen, secret=HEADER)
+    assert status == 200
+    good = {HEADER["header"]: found["secret"]["value"]}
+    assert (await send("hook", good))[0] == 400
+    rows = await _records(env, 2)
+    assert {(r["status"], r["code"]) for r in rows} == {
+        (404, "bad_body"),
+        (400, "bad_body"),
+    }
+    assert upstream.requests == []
+
+
+@pytest.mark.parametrize("secret", [HEADER, HMAC, None])
+@pytest.mark.parametrize("change", ["off", "new secret", "other path", "agent off"])
+async def test_a_decision_during_the_body_counts(
+    env: Env, upstream: Upstream, main: Main, secret: Any, change: str
+) -> None:
+    """The body can take 60 s. The port must be open, with the same secret, after it."""
+    agent = await env.machine_agent()
+    seen = await _hook(env, agent, upstream)
+    _, found = await _decide(main, agent, seen, secret=secret)
+    headers = {}
+    if secret is not None:
+        value = found["secret"]["value"]
+        shown = _sign(value).hex() if secret is HMAC else value
+        headers = {secret["header"]: shown}
+    started, go = asyncio.Event(), asyncio.Event()
+
+    async def body() -> AsyncIterator[bytes]:
+        yield BODY[:5]
+        started.set()
+        await go.wait()
+        yield BODY[5:]
+
+    call = asyncio.create_task(
+        main.post(f"/hooks/{agent.id}/hook/in", data=body(), headers=headers)
+    )
+    await started.wait()
+    # The app waits for the rest of the body.
+    await _until_open(env, agent.id)
+    wanted = (404, "port_closed")
+    if change == "off":
+        assert (await _decide(main, agent, seen, on=False))[0] == 200
+    elif change == "new secret":
+        assert (await _decide(main, agent, seen, secret=HEADER))[0] == 200
+        wanted = (404, "bad_secret")
+    elif change == "other path":
+        await _hook(env, agent, upstream, path="/")
+    else:
+        await env.h.agents.set_enabled(agent.id, enabled=False)
+        wanted = (503, "agent_off")
+    go.set()
+    response = await call
+    assert response.status == wanted[0]
+    assert upstream.requests == []
+    (row,) = await _records(env, 1)
+    assert (row["status"], row["code"]) == wanted
+
+
+async def _until_open(env: Env, agent_id: str) -> None:
+    gates = (env.machine.hooks.gate, env.machine.hooks.checks)
+    await wait_until(lambda: any((agent_id, "hook") in g._open for g in gates))
+
+
 async def test_a_port_has_no_secret_by_default(
     env: Env, upstream: Upstream, main: Main
 ) -> None:
@@ -305,6 +394,33 @@ async def test_a_wrong_way_or_header_changes_nothing(
 
 MIGRATION = "webhook_secrets"
 STORAGE = Path(__file__).resolve().parents[1] / "src/hagent_app/storage"
+
+
+def test_the_export_leaves_out_each_port_with_a_secret(tmp_path: Path) -> None:
+    """The port waits for the operator after a restore. It does not open without its
+    secret."""
+    path = tmp_path / "x.db"
+    conn = connect(path)
+    migrate(conn)
+    insert = (
+        "INSERT INTO machine_port_optins"
+        " VALUES ('a', ?, 80, '[]', '/', 1, 'now', ?, ?, ?)"
+    )
+    with conn:
+        conn.executemany(
+            insert,
+            [
+                ("open", None, None, None),
+                ("signed", "hmac", "X-A", "k" * 64),
+                ("shown", "header", "X-A", "h" * 64),
+            ],
+        )
+    conn.close()
+    _drop_keys(path)
+    with contextlib.closing(sqlite3.connect(path)) as copy:
+        names = copy.execute("SELECT name FROM machine_port_optins").fetchall()
+    assert names == [("open",)]
+    assert b"k" * 64 not in path.read_bytes()
 
 
 def _rows(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:

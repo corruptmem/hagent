@@ -552,6 +552,7 @@ The export leaves out:
 | The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
 | The login sessions | Each person signs in again on the new host. |
+| The decisions on the webhook ports with a secret | The export holds no secret of a port. Each such port is off after a restore, and has no secret. In the /status panel of the agent, first make a new secret and give it to the service. Then turn the port on. |
 | Access of connected programs and their tokens | Give each program access again on the new host. |
 | `machine-proposals/` and the proposals of connected programs | Each program must send its proposed changes again. |
 | `web-push-key`, and the devices with Web Push | The key is private, and a device belongs to a login session. Each person turns the notices on again on the new host. |

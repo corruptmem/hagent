@@ -3016,7 +3016,8 @@ the app refuses it with `request_not_allowed`.
 - The operator can give the hosts an end (section 10.1). A host that ended does not count
   as given: the agent can ask for it again, and an approval renews it. An approval never
   makes the time of a host shorter. The undo of a longer time gives the old end back. The
-  decision and its inbox item have the end in `ends_at`.
+  decision and its inbox item have the end in `ends_at`. When the approval changes no
+  host, they have no `ends_at`.
 - These kinds use no HA data. The operator can decide them and undo them while
   HA is not connected.
 
@@ -7533,7 +7534,9 @@ After the review of TASK-210.6:
   as a path of the same origin (`/x`, not `//host` or a full address).
 - A port has at most 16 open calls (429), and a call ends after 60 s (502
   with `port_down` when no answer came). The 60 s cover the read of the body
-  too: a body that does not end in time gets 408 (`timeout`).
+  too: a body that does not end in time gets 408 (`timeout`). After the body, the
+  app reads the port, the decision and the agent again. When the port is off or its
+  secret changed, the call gets 404 and does not reach the machine.
 - The webhook route refuses (403) a request whose `Origin` has a port of the
   sandbox origin range: a page of a `ui` port must not call a webhook from the
   browser of the operator (section 8).

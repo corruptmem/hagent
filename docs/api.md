@@ -1900,7 +1900,8 @@ of `state` is `open`.
   ports of hagent itself.
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
-  An approval with a `duration` also has `ends_at`, the end of the hosts.
+  An approval with a `duration` also has `ends_at`, the end of the hosts. The key is
+  absent when each host is open for longer already.
   `user_id` and `user_name` name the person (see "The person of a record").
   `version` is the new definition version, or null.
   `granted` and `not_granted` have the shape of the field of the kind (`ha`,
@@ -2985,8 +2986,13 @@ newest first. A2A is the Agent2Agent protocol (design-machine section 5.5).
 - A webhook call that the opt-in, the method, the path or the rate refuses has
   no record. So a caller on the network cannot fill the table.
 - A webhook call without the secret of its port has the status 404 and the code
-  `bad_secret` (TASK-293.17). `too_large`, `timeout` and `busy` with the status 404 mean
-  that the app could not check the signature. A port gets at most 60 such records in 60 s.
+  `bad_secret` (TASK-293.17). `too_large`, `timeout`, `busy` and `bad_body` with the
+  status 404 mean that the app could not check the signature. A port gets at most 60 such
+  records in 60 s.
+- The app reads the decision again after the body of a webhook call. `port_closed` with
+  the status 404 means that the port was off then, or that the agent changed it.
+  `bad_secret` can also mean that the secret changed. `bad_body` with the status 400
+  means that the body does not unpack.
 - An A2A read (the card, a task, a cancel) has no record here. The thread of
   the two agents counts it. A refused A2A call has no record at all: it reached
   no agent.

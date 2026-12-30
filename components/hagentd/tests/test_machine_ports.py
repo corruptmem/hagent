@@ -1062,6 +1062,22 @@ async def test_a_body_that_stops_ends_with_408(
     assert env.machine.origins.gate._open == {}
 
 
+async def test_a_body_that_does_not_unpack_is_a_400(
+    env: Env, upstream: Upstream
+) -> None:
+    agent = await env.machine_agent()
+    await env.call(
+        agent.id, "PUT", "/ports/data", {"port": upstream.port, "mode": "api"}
+    )
+    url = f"{await _origin(env, agent)}/data/"
+    async with (
+        aiohttp.ClientSession() as session,
+        session.post(url, data=b"no gzip", headers={"Content-Encoding": "gzip"}) as r,
+    ):
+        assert r.status == 400
+    assert upstream.requests == []
+
+
 async def test_the_webhook_time_covers_the_body(
     env: Env,
     upstream: Upstream,

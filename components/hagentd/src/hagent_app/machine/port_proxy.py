@@ -49,6 +49,7 @@ from typing import Final, Protocol
 
 import aiohttp
 from aiohttp import web
+from aiohttp.http_exceptions import HttpProcessingError
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
@@ -219,6 +220,10 @@ class BodyTooLargeError(ValueError):
     """The request body is larger than the limit."""
 
 
+class BodyUnpackError(ValueError):
+    """The request body does not unpack, or its framing is wrong. Answer 400."""
+
+
 class BodyTimeoutError(TimeoutError):
     """No new part of the request body came for ``IDLE_SECONDS``, or the
     body did not end before the deadline of the caller. Answer 408."""
@@ -384,8 +389,8 @@ async def read_body(
 ) -> bytes:
     """The request body, at most ``limit`` bytes. A body that sends no new
     part for ``IDLE_SECONDS``, or that does not end before ``deadline`` (a
-    time of the event loop), ends. Raise ``BodyTooLargeError`` or
-    ``BodyTimeoutError``."""
+    time of the event loop), ends. Raise ``BodyTooLargeError``,
+    ``BodyUnpackError`` or ``BodyTimeoutError``."""
     if request.content_length is not None and request.content_length > limit:
         msg = f"the body is larger than {limit} bytes"
         raise BodyTooLargeError(msg)
@@ -401,6 +406,13 @@ async def read_body(
         except TimeoutError:
             msg = "the request body stopped"
             raise BodyTimeoutError(msg) from None
+        except (
+            aiohttp.ClientPayloadError,
+            web.RequestPayloadError,
+            HttpProcessingError,
+        ) as err:
+            msg = f"the request body does not unpack: {type(err).__name__}"
+            raise BodyUnpackError(msg) from None
         if not chunk:
             return bytes(data)
         data += chunk

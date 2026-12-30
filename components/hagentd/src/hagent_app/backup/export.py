@@ -26,7 +26,8 @@ The export is consistent while the app runs
    When no app runs, no pause is necessary.
 2. It copies each database file with the SQLite online backup API. The
    copy of ``hagent.db`` loses the provider API keys (``api_key.*`` rows of
-   ``app_settings``), the login sessions and the Web Push devices.
+   ``app_settings``), the login sessions, the Web Push devices and the
+   decisions on the webhook ports with a secret.
    ``secure_delete`` and ``VACUUM`` remove their bytes.
 3. It adds the copies and the other entries of the data folder to the
    export file. The git directories do not change during the pause.
@@ -101,6 +102,8 @@ TEMPLATE_KEYS = "machine_template_keys"
 SESSIONS = "login_sessions"
 # The devices that get Web Push notices (TASK-267.4). Each belongs to a session.
 PUSH_DEVICES = "push_devices"
+# The decisions on the webhook ports, with their secrets (TASK-293.17).
+HOOK_DECISIONS = "machine_port_optins"
 # The connected programs and their secrets (TASK-274).
 OUTSIDE_TOKENS = "outside_tokens"
 OUTSIDE_ACCESS = "outside_access"
@@ -442,8 +445,9 @@ class _Draft:
 def _drop_keys(database: Path) -> None:
     """Remove the provider API keys, the deploy keys of the machine templates
     (TASK-210.30), the login sessions (TASK-267.1), the devices of Web Push
-    (TASK-267.4) and the connected programs with their proposals (TASK-274) from
-    the copy, and their bytes."""
+    (TASK-267.4), the connected programs with their proposals (TASK-274) and the
+    decisions on the webhook ports with a secret (TASK-293.17) from the copy, and their
+    bytes. Such a port waits for the operator after a restore."""
     conn = sqlite3.connect(database, autocommit=True)
     try:
         conn.execute("PRAGMA secure_delete = ON")
@@ -465,6 +469,12 @@ def _drop_keys(database: Path) -> None:
             ).fetchone()
             if found is not None:
                 conn.execute(f"DELETE FROM {table}")  # noqa: S608 - a constant
+        columns = conn.execute(f"PRAGMA table_info({HOOK_DECISIONS})").fetchall()
+        if any(c[1] == "secret_way" for c in columns):
+            conn.execute(
+                f"DELETE FROM {HOOK_DECISIONS}"  # noqa: S608 - a constant
+                " WHERE secret_way IS NOT NULL OR secret_key IS NOT NULL"
+            )
         conn.execute("VACUUM")
     finally:
         conn.close()
