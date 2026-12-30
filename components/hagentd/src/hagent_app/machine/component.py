@@ -600,6 +600,7 @@ class MachineComponent:
                 radio_streams=self.radio_streams,
                 rooms=self.rooms,
                 shutdown=self.shutdown,
+                agent_on=self._reader.enabled,
                 gate=self.gate,
             ),
             total,
@@ -1454,6 +1455,10 @@ class MachineComponent:
         starts it after the mode, but the start of the app (``at_start``) does
         not. ``resting``: the app started in this mode. When the mode ends
         meanwhile, its end alone starts the machines."""
+        if self.channel is not None and not await self._agent_on(agent_id):
+            # First, and before the lock: the machine can still run for a minute,
+            # and the agent must do nothing more (TASK-292.12).
+            await self.channel.cut(agent_id)
         if self.ha is not None:
             # A definition change can change the HA scope at once.
             self.ha.invalidate(agent_id)
@@ -1656,8 +1661,7 @@ class MachineComponent:
             )
 
     async def _agent_on(self, agent_id: str) -> bool:
-        agent = None if self._reader is None else await self._reader.get(agent_id)
-        return agent is not None and agent.enabled
+        return self._reader is not None and await self._reader.enabled(agent_id)
 
     async def _may_run(self, agent_id: str) -> bool:
         """The agent is on, the operator did not stop its machine, and the app is

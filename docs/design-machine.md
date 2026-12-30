@@ -614,6 +614,7 @@ of its own error shape that best fits it.
 | `person_not_found` | A message names a person who is not in the list of the people (section 5.7.2). | 404 | n/a | n/a | n/a | n/a |
 | `not_supported` | The path or command is outside the subset. | 404 | `invalid_request_error`, `not_supported` | `not_found_error` | 404 | `unknown_command` |
 | `scope_denied` | The scope check refused the call. | 403 | `permission_error`, `scope_denied` | `permission_error` | 403 | `unauthorized` |
+| `agent_off` | The operator turned the agent off or deleted it, and its machine still stops (section 5). | 403 | `permission_error`, `agent_off` | `permission_error` | 403 | n/a |
 | `model_not_allowed` | The model is unknown or `allowed_models` does not allow it. | 403 | `permission_error`, `model_not_allowed` | `permission_error` | n/a | n/a |
 | `budget_spent` | A budget refused the reservation. | 402 | `insufficient_quota`, `budget_spent` | `billing_error` | n/a | n/a |
 | `rate_limited` | A runaway limit refused the call. | 429 | `rate_limit_error`, `rate_limited` | `rate_limit_error` | 429 | `home_assistant_error` |
@@ -717,6 +718,16 @@ of a path is done, the path answers HTTP 501 with the code
 SDKs retry such a status. This also covers faults that can pass, such as
 `ha_unavailable` (503). That is intended: the SDKs retry at once in a
 short loop, and the agent code decides when to try again.
+
+**An agent that is off (TASK-292.12).** The machine needs time to stop: up to 30 s, or
+longer when the stop fails. The channel does not wait for this. When the operator turns
+the agent off or deletes it:
+
+- Each new request gets the code `agent_off`. HA and the provider get nothing. The app
+  reads the switch in the database for each request.
+- The app ends the open requests of the agent at once: the HA WebSockets, the radio
+  streams, the model calls and the long polls.
+- `/otel/...` still takes the traces. They only record what the agent did.
 
 ### 5.1 Model APIs: `/llm/openai/v1/...` and `/llm/anthropic/v1/...`
 

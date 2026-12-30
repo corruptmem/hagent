@@ -135,6 +135,17 @@ def list_agents(conn: sqlite3.Connection) -> list[Agent]:
     return [_agent(r) for r in rows]
 
 
+def enabled(conn: sqlite3.Connection, agent_id: str) -> bool:
+    """Whether the agent is live and on."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM agents WHERE id = ? AND enabled = 1 AND deleted_at IS NULL",
+            (agent_id,),
+        ).fetchone()
+        is not None
+    )
+
+
 def find_agent(conn: sqlite3.Connection, agent_id: str) -> Agent | None:
     """The live agent with this ID, or ``None``. An agent of a removed
     kind reads as ``None``."""

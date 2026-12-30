@@ -247,6 +247,7 @@ _SHAPES: Mapping[str, tuple[str, str]] = {
     "not_found": ("invalid_request_error", "not_found_error"),
     "not_supported": ("invalid_request_error", "not_found_error"),
     "scope_denied": ("permission_error", "permission_error"),
+    "agent_off": ("permission_error", "permission_error"),
     "model_not_allowed": ("permission_error", "permission_error"),
     "budget_spent": ("insufficient_quota", "billing_error"),
     "rate_limited": ("rate_limit_error", "rate_limit_error"),

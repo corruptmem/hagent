@@ -59,6 +59,10 @@ class AgentReader:
         """The live agent and its current version, or ``None``."""
         return await self._db.run(lambda c: store.find_agent(c, agent_id))
 
+    async def enabled(self, agent_id: str) -> bool:
+        """The agent is live and on. It reads no definition."""
+        return await self._db.run(lambda c: store.enabled(c, agent_id))
+
     @staticmethod
     def find(conn: sqlite3.Connection, agent_id: str) -> Agent | None:
         """``get`` in the transaction of the caller. Use it when a write
