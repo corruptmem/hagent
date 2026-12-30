@@ -1488,6 +1488,47 @@ async def test_message_options_go_with_each_operator_message(env: Env) -> None:
     assert item["data"]["options_version"] == 1
 
 
+async def test_the_chips_of_a_message_keep_the_labels_of_its_send(env: Env) -> None:
+    """TASK-292.13: the chips of a message keep the labels that the options had
+    when the operator sent it."""
+    agent = await env.machine_agent()
+    mode = {
+        "key": "mode",
+        "type": "choice",
+        "label": "Mode",
+        "default": "a",
+        "choices": [{"value": "a", "label": "Ask"}, {"value": "b", "label": "Plan"}],
+    }
+    dry = {"key": "dry", "type": "toggle", "label": "Dry run"}
+    await env.call(agent.id, "PUT", "/messages/options", {"options": [mode, dry]})
+    sent = await env.chat.send(
+        agent.id, "go", person=None, machine={"options": {"mode": "b", "dry": True}}
+    )
+    chips = [
+        {"key": "mode", "label": "Mode", "value_label": "Plan"},
+        {"key": "dry", "label": "Dry run", "value_label": "On"},
+    ]
+
+    async def shown() -> list[Any]:
+        response = await env.api.get(f"/api/agents/{agent.id}/machine/chat")
+        entries = (await response.json())["entries"]
+        return [e["chips"] for e in entries if e.get("id") == sent["item_id"]]
+
+    assert await shown() == [chips]
+    changed = {
+        **mode,
+        "label": "Other",
+        "default": "b",
+        "choices": [{"value": "a", "label": "Else"}, {"value": "b", "label": "Do"}],
+    }
+    await env.call(agent.id, "PUT", "/messages/options", {"options": [changed]})
+    assert await shown() == [chips]
+    # The chips are for the operator: the item of the agent has its values only.
+    (item,) = await env.read(agent.id, wait=25)
+    assert item["data"]["options"] == {"mode": "b", "dry": True}
+    assert "chips" not in item["data"]
+
+
 async def test_a_machine_agent_takes_no_model_choice(env: Env) -> None:
     agent = await env.machine_agent()
     response = await env.api.post(

@@ -977,6 +977,8 @@ class MachineComponent:
         caller: dict[str, Any] = {
             "options": values,
             "options_version": declaration.version,
+            # With the labels of now: a later declaration must not change them.
+            "chips": declaration.chips(values),
         }
         if attachments is not None:
             try:

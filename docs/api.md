@@ -1360,6 +1360,8 @@ messages").
  "next_cursor": null, "read_to": 57}
 ```
 
+- The `chips` of an operator message have the labels of the time of the send
+  (TASK-292.13).
 - An agent message has `role` `agent`. `state` is `draft`, `final` or
   `cut` (the draft stopped: the machine stopped, or the agent did not
   extend it for 10 minutes).

@@ -263,7 +263,8 @@ class Item:
             "deadline": self.deadline,
             "invocation_id": self.invocation_id,
             "traceparent": self.traceparent,
-            "data": self.data,
+            # The chips are for the chat of the operator, not for the agent.
+            "data": {k: v for k, v in self.data.items() if k != "chips"},
         }
 
     def for_operator(self) -> dict[str, Any]:
