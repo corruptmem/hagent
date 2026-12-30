@@ -60,6 +60,7 @@ const FAILURES: Record<string, string> = {
   upstream_error: "The agent gave an error",
   inbox_full: "The inbox was full",
   inbox_removed: "Removed before the agent read it",
+  inbox_stopped: "Stopped before the end",
   inbox_failed: "The agent did not take it",
   queue_full: "Too many messages waited",
 };

@@ -60,6 +60,10 @@ export interface MachineInboxItem {
   removable?: boolean;
   /** The operator removed the item before the agent got it. */
   removed?: boolean;
+  /** The agent has the item, so the operator can stop its turn (TASK-293.1). */
+  stoppable?: boolean;
+  /** The operator stopped the turn of the item. */
+  stopped?: boolean;
 }
 
 /** The waiting items of one inbox. */
@@ -92,6 +96,8 @@ export interface MachineTurnRow {
   text: string | null;
   state?: MachineInboxItem["state"] | null;
   removed?: boolean;
+  /** The operator stopped the turn (TASK-293.1). */
+  stopped?: boolean;
   /** The spans that the agent sent, and those with an error. */
   spans?: number;
   reported_errors?: number;
@@ -213,6 +219,8 @@ export interface MachineMessageEntry extends EntryNotice {
   failed?: boolean;
   /** The operator removed the message from the inbox (TASK-210.26). */
   removed?: boolean;
+  /** The operator stopped the turn of the message (TASK-293.1). */
+  stopped?: boolean;
   /** The inbox of the item: `default`, or the one of the question that the
    * message answers (TASK-266.2). */
   inbox?: string;
@@ -597,6 +605,12 @@ export const machineChatApi = {
     request<MachineInboxItem>(
       "POST",
       `${base(agentId)}/machine/inbox/${encodeURIComponent(itemId)}/remove`,
+    ),
+  /** Stop the turn of an item that the agent has. */
+  stopItem: (agentId: string, itemId: string) =>
+    request<MachineInboxItem>(
+      "POST",
+      `${base(agentId)}/machine/inbox/${encodeURIComponent(itemId)}/stop`,
     ),
   turns: (
     agentId: string,

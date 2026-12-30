@@ -7,6 +7,8 @@ TASK-210.16).
 - ``GET api/agents/{id}/machine/inbox``: the inbox items.
 - ``POST api/agents/{id}/machine/inbox/{item_id}/remove``: the operator
   removes a waiting item, and the agent never gets it (TASK-210.26).
+- ``POST api/agents/{id}/machine/inbox/{item_id}/stop``: the operator stops
+  the turn of an item that the agent has (TASK-293.1).
 - ``GET api/agents/{id}/machine/problems``: what stops the model calls of
   the agent, and the number of the waiting items (section 18.8).
 - ``GET api/agents/{id}/machine/options``: the message options.
@@ -171,6 +173,7 @@ def chat_entries(
             row["failed"] = row.get("item_state") == "failed"
             item = item_of(row["id"])
             row["removed"] = item is not None and item.removed
+            row["stopped"] = item is not None and item.stopped
             entries.append({"type": "message", "cursor": cursor, **row})
             last_at = row["created_at"]
             continue
@@ -281,6 +284,10 @@ class MachineChatApi:
             web.post(
                 f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/remove",
                 self.remove_item,
+            ),
+            web.post(
+                f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/stop",
+                self.stop_item,
             ),
             web.get(f"{_BASE}/models", self.models),
             web.get(f"{_BASE}/problems", self.problems),
@@ -598,6 +605,21 @@ class MachineChatApi:
             item = await inbox.remove(agent_id, request.match_info["item_id"])
         except InboxError as err:
             raise _error(err) from None
+        return self._json(item.for_operator())
+
+    async def stop_item(self, request: web.Request) -> web.Response:
+        """POST: stop the turn of an item that the agent has."""
+        agent_id = await self._agent(request)
+        machine = self._parts()
+        assert machine.inbox is not None  # noqa: S101 - _parts checks it
+        assert machine.messages is not None  # noqa: S101 - _parts checks it
+        try:
+            item = await machine.inbox.stop(
+                agent_id, request.match_info["item_id"], person_of(request)
+            )
+        except InboxError as err:
+            raise _error(err) from None
+        await machine.messages.cut_drafts_of(agent_id, item.id)
         return self._json(item.for_operator())
 
     async def models(self, request: web.Request) -> web.Response:

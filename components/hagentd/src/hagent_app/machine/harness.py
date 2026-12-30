@@ -65,6 +65,8 @@ INBOX_FULL = "inbox_full"
 INBOX_FAILED = "inbox_failed"
 NO_RESULT = "no_result"
 INBOX_REMOVED = "inbox_removed"
+# The operator stopped the turn of the item.
+INBOX_STOPPED = "inbox_stopped"
 # The machine harness does not take Assist requests yet: Assist is not
 # designed for machines (no thread for each conversation).
 MACHINE_ASSIST_UNSUPPORTED = "machine_assist_unsupported"
@@ -501,16 +503,21 @@ class MachineHarness(BaseHarness):
             raise
         if ended.refused is not None:
             return await run.refuse(*ended.refused)
-        if ended.removed:
+        if ended.removed or ended.stopped:
             # Nobody waits for ever: the caller of an invocation gets the
             # fallback result, and each other invocation is cancelled.
-            error = "the operator removed the item before the agent got it"
+            code = INBOX_STOPPED if ended.stopped else INBOX_REMOVED
+            error = (
+                "the operator stopped the turn"
+                if ended.stopped
+                else "the operator removed the item before the agent got it"
+            )
             if spec.kind == "invocation":
                 return await run.fallback(
-                    "runtime_unavailable", error=f"{INBOX_REMOVED}: {error}"
+                    "runtime_unavailable", error=f"{code}: {error}"
                 )
             return await run.finish(
-                "cancelled", path=PATH, error_code=INBOX_REMOVED, error=error
+                "cancelled", path=PATH, error_code=code, error=error
             )
         if ended.state == "failed":
             return await run.finish(

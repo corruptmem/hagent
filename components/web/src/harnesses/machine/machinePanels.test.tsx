@@ -423,6 +423,73 @@ describe("/inbox (TASK-210.26)", () => {
   });
 });
 
+describe("the stop of a turn (TASK-293.1)", () => {
+  it("stops an item that the agent has", async () => {
+    let state = "leased";
+    const { calls } = app({
+      [`${BASE}/machine/inbox`]: (q: URLSearchParams) => {
+        const waits = q.get("state") === "waiting";
+        const mine = item(1, {
+          state,
+          removable: false,
+          stoppable: state === "leased",
+          stopped: state !== "leased",
+          ended_at: state === "leased" ? null : ago(1),
+        });
+        return {
+          items: waits === (state === "leased") ? [mine] : [],
+          next_cursor: null,
+        };
+      },
+    });
+    const { panel } = await open("inbox", "Inbox");
+    const button = await panel.findByRole("button", { name: "Stop: Text 1" });
+    state = "expired";
+    await userEvent.click(button);
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(
+      [`${BASE}/machine/inbox/inbox-1/stop`],
+    );
+    expect(await panel.findByText(/Message · stopped/)).toBeVisible();
+    expect(panel.getByRole("status")).toHaveTextContent("Stopped: Text 1");
+  });
+
+  it("stops the turn that runs from the chat", async () => {
+    let stopped = false;
+    const said = (n: number) => ({
+      type: "message",
+      cursor: `c${String(n)}`,
+      id: `inbox-${String(n)}`,
+      role: "operator",
+      kind: "message",
+      text: `Text ${String(n)}`,
+      created_at: ago(5),
+      item_state: stopped ? "expired" : "leased",
+      failed: false,
+      removed: false,
+      stopped,
+    });
+    const { calls } = app({
+      [`${BASE}/machine/chat`]: () => ({
+        agent_id: AGENT_ID,
+        next_cursor: null,
+        entries: [said(2), said(1)],
+      }),
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const button = await screen.findByRole("button", { name: "Stop" });
+    stopped = true;
+    await userEvent.click(button);
+    // The agent has both messages. It works on the first one.
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(
+      [`${BASE}/machine/inbox/inbox-1/stop`],
+    );
+    expect(await screen.findAllByText("Stopped before the end")).toHaveLength(
+      2,
+    );
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+});
+
 describe("/pins (TASK-210.26)", () => {
   const pin = (n: number, more: Record<string, unknown> = {}) => ({
     id: `pin-${String(n)}`,

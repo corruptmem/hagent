@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachineEntry, MachineTurn } from "../../api/machineChat";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import { activityOf, blocksOf, partsOf } from "./entries";
+import { activityOf, blocksOf, partsOf, runningItem } from "./entries";
 import { expiresIn } from "./expiry";
 import { MACHINE_COMMANDS, PANELS } from "./panels/registry";
 
@@ -544,6 +544,17 @@ describe("a turn (TASK-210.22)", () => {
     expect(
       activityOf([agentMessage(1, "a", { turn: { ...WAKE, ended_at: null } })]),
     ).toBe("working");
+
+    // The stop goes to the turn that runs, not to the newest message.
+    const held = { ...said("leased"), id: "inbox-13" } as MachineEntry;
+    const open = agentMessage(3, "c", { turn: { ...other, ended_at: null } });
+    expect(runningItem([said("leased"), held])).toBe("inbox-11");
+    expect(runningItem([said("leased"), open, held])).toBe("inbox-10");
+    expect(runningItem([said("acked"), held])).toBe("inbox-13");
+    expect(runningItem([said("queued"), agentMessage(1, "a")])).toBeNull();
+    expect(
+      runningItem([service, { ...answer, item_state: "leased" }]),
+    ).toBeNull();
   });
 
   it("names the time that a card has left", () => {

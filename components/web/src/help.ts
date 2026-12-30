@@ -984,6 +984,8 @@ export const NOTES = {
     "The agent answers with its own tools and scopes. Enter sends. Shift+Enter or Alt+Enter starts a new line.",
   chatComposerTouch:
     "The agent answers with its own tools and scopes. Enter starts a new line. The Send button sends.",
+  stopTurn:
+    "Ends the work on this message. The agent posts no answer, and its machine goes on.",
   chatJump:
     "Scroll to the newest entry. The chat then stays at the bottom when new entries arrive.",
   chatShowMore:
@@ -1277,6 +1279,7 @@ export const MENTION_REASONS: Readonly<Record<string, string>> = {
   inbox_full: "the inbox of the agent was full",
   queue_full: "too many messages waited for the agent",
   inbox_removed: "a person removed it from the inbox",
+  inbox_stopped: "a person stopped the turn",
   inbox_failed: "the agent did not take it",
   app_restart: "the app stopped before the end",
   app_stopped: "the app stopped before the end",

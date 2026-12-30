@@ -384,6 +384,7 @@ function TurnRow({ turn }: { turn: MachineTurnRow }) {
   const errors = turn.errors + (turn.reported_errors ?? 0);
   const facts = [
     turn.removed ? "removed" : null,
+    turn.stopped ? "stopped" : null,
     turn.ended_at ? formatDuration(turn.started_at, turn.ended_at) : null,
     turn.cost_usd === null ? null : formatUsd(turn.cost_usd),
   ].filter(Boolean);

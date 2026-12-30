@@ -666,7 +666,11 @@ describe("a room", () => {
     expect(await screen.findByText("Ben: done")).toBeVisible();
   });
 
-  it("asks one time for many mentions that wait", async () => {
+  it.each([
+    ["acked"],
+    // The operator stopped the turn of the mention (TASK-293.1).
+    ["stopped"],
+  ])("asks one time for many mentions that wait: %s", async (action) => {
     const { state, api, emit } = app({
       messages: many(100).map((m) =>
         m.id > 50 ? { ...m, mentions: [mention()] } : m,
@@ -684,7 +688,7 @@ describe("a room", () => {
     state.messages = state.messages.map((m) =>
       m.id === 100 ? { ...m, mentions: [mention({ state: "done" })] } : m,
     );
-    emit("machine_chat", "acked", BEN);
+    emit("machine_chat", action, BEN);
     expect(await screen.findByText("Ben: done")).toBeVisible();
     expect(asks()).toHaveLength(2);
   });

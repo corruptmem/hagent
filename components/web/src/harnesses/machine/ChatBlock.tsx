@@ -341,6 +341,9 @@ function SentFacts({
       {entry.removed ? (
         <StatusChip tone="neutral">Removed before the agent read it</StatusChip>
       ) : null}
+      {entry.stopped ? (
+        <StatusChip tone="neutral">Stopped before the end</StatusChip>
+      ) : null}
       <time className="machine-meta row-detail" dateTime={entry.created_at}>
         {chatTime(entry.created_at)}
       </time>

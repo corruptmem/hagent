@@ -1306,6 +1306,28 @@ class Messages:
             self._changed(found, "cut")
         return len(rows)
 
+    async def cut_drafts_of(self, agent_id: str, item_id: str) -> None:
+        """Close the open drafts of a turn that the operator stopped."""
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> list[str]:
+            with transaction(conn):
+                rows = conn.execute(
+                    "UPDATE machine_messages SET state = 'cut', updated_at = ?"
+                    " WHERE state = 'draft' AND agent_id = ?"
+                    " AND (in_reply_to = ? OR started_by = ?) RETURNING id",
+                    (now, agent_id, item_id, item_id),
+                ).fetchall()
+                for row in rows:
+                    chat_reads.message_ended(conn, agent_id, row["id"], now)
+                return [str(row["id"]) for row in rows]
+
+        found = await self._db.run(run)
+        for row_id in found:
+            self._draft_events.pop(post_id(row_id), None)
+        if found:
+            self._changed(agent_id, "cut")
+
     async def expire_questions(self) -> int:
         """Expire the open questions past ``expires_at``: unpin by the app
         and put a ``question_expired`` item into its inbox. The item goes

@@ -2259,6 +2259,26 @@ Delivery contract (each point is a test of TASK-210.16):
    already acked returns it in `acked` again.
 6. An ack after the lease ended is valid while no other read leased the
    item again. After a new lease, either ack wins.
+7. An item that the operator stopped never comes back.
+
+**The stop of the operator (TASK-293.1).** The operator can stop the turn of an
+item that the agent has (section 18.9). The app cannot reach into the program of
+an agent, so the inbox item is the signal:
+
+- The item becomes `expired`. Its `data` gets `"ended_by": "operator"` and
+  `ended_by_user`: `{"id", "name"}` of the person, or `null` with no login.
+- `GET /inbox/<id>` shows this state at once. An agent with its own program looks at
+  this route while it works on an item. A look each 3 s is sufficient: the operator
+  expects the end within 10 s. This route has no other cost for the agent.
+- `POST /inbox/<id>/lease` answers `conflict`. An agent that only renews its leases
+  sees the stop there, but later. A `conflict` alone does not mean a stop: the item
+  can also have ended in another way. So read the item and look for `ended_by`.
+- The agent then ends its work on the item: its model call and its commands. It posts
+  no answer and no result, sends no ack, and takes the next item. An ack
+  answers `conflict` in `refused`, and a result fails with `expired`.
+- The app closes each open draft of the item (`cut`).
+- An agent that ignores the signal goes on with its turn. The item does not come
+  back in any case. The operator can still stop the machine.
 
 So the agent gets each item at least once, and each acked item exactly
 once. "Delivery once" means this contract: the HTTP transport cannot give
@@ -6486,6 +6506,34 @@ and nobody can remove it.
   item again and finds the end.
 - **Merge.** A trigger that comes after the remove makes a new item.
 - **Trace.** A removed item is no error of the turn.
+
+#### Stop a running turn
+
+The operator can stop the turn of an item that the agent has (TASK-293.1). The
+machine goes on, and the agent takes the next item.
+
+- **Control.** The chat shows "Stop" next to "Working…". It goes to the turn that
+  runs, not to the newest message: an agent can hold more items than it works on.
+  The turn that runs is the one of the newest step or draft with no end. Before the
+  first step, it is the oldest message that the agent has. The inbox panel shows
+  "Stop" on each item that the agent has.
+- **State.** The item ends as `expired` with `data.ended_by` `operator`, as a removed
+  item. The difference is `Item.seen`: the agent got a stopped item. So the agent can
+  still read it, and this is how it sees the stop (section 5.7.6).
+- **Kinds.** Each kind can stop, also one that nobody can remove. The agent got the
+  item, so it knows the answer or the change that the item tells.
+- **Item with no lease.** The app refuses the stop of an item that waits or that ended
+  (`conflict`). The operator removes an item that waits.
+- **Caller.** An `invocation` gives its caller the fallback result of the definition
+  with the reason `runtime_unavailable`. Each other invocation ends as `cancelled` with
+  the code `inbox_stopped`.
+- **Default agent.** It looks at the item each 3 s, before the turn and before the
+  answer. It ends the model call and the command that the turn waits for. Its history
+  keeps the finished steps and the line "The operator stopped this turn." The next
+  turn can go on from there.
+- **Chat.** The message shows "Stopped before the end". A draft of the turn shows as
+  cut.
+- **Trace.** A stopped turn is no error.
 
 #### Pins
 

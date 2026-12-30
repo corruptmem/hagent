@@ -1484,7 +1484,8 @@ page before. An operator cancel of an invocation ends its queued item as
  "data": {"text": "Check the hall.", "options": {}, "options_version": 0,
           "attachments": [], "in_reply_to": null,
           "user_id": null, "user_name": null},
- "ended_at": null, "removable": false, "removed": false}
+ "ended_at": null, "removable": false, "removed": false,
+ "stoppable": true, "stopped": false}
 ```
 
 - The list has the items of all inboxes. `inbox` is the name of the inbox of
@@ -1495,8 +1496,10 @@ page before. An operator cancel of an invocation ends its queued item as
 - `ended_at` is the time of the end, else null.
 - `removable` is true when the operator can remove the item now.
 - `removed` is true when the operator removed the item.
+- `stoppable` is true when the operator can stop the turn of the item now.
+- `stopped` is true when the operator stopped the turn of the item.
 
-The channel of the agent does not send these three fields.
+The channel of the agent does not send these five fields.
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `room`, `room_news`, `invocation`,
 `question_expired`, `request_decision`, `wake`, `shutdown` or `event`. An `event` has the
@@ -1528,6 +1531,24 @@ Only the management API has this route. The channel of the agent has none.
 
 Errors: 404 `not_found`; 409 `not_removable` (the agent needs this item); 409
 `conflict` (the agent has the item already, or the item ended).
+
+`POST api/agents/{id}/machine/inbox/{item_id}/stop`
+
+The operator stops the turn of an item that the agent has (TASK-293.1). The
+request has no body. The answer is the item, with the state `expired`. `data` then
+has `"ended_by": "operator"` and `ended_by_user` (`{"id", "name"}` of the HA user, or
+null).
+
+- Only a `leased` item can stop, of each kind. The agent never gets it again.
+- The app closes the open drafts of the item. The agent sees the end of the item and
+  ends its work (`design-machine.md` section 5.7.6). The machine goes on.
+- The invocation of the item ends as `cancelled` with the error code `inbox_stopped`.
+  An `invocation` ends with the fallback result of its definition.
+- The message stays in the chat of the operator with `"stopped": true`.
+
+Only the management API has this route. The channel of the agent has none.
+
+Errors: 404 `not_found`; 409 `conflict` (the agent does not have the item).
 
 ##### Problems of a machine agent
 
@@ -1984,7 +2005,7 @@ Returns one page of the turns, newest first.
     "started_at": "...", "ended_at": "...",
     "cost_usd": 0.0123, "model_calls": 3,
     "kind": "message", "state": "acked", "text": "Check the hall.",
-    "removed": false, "ha_calls": 2, "errors": 0,
+    "removed": false, "stopped": false, "ha_calls": 2, "errors": 0,
     "spans": 14, "reported_errors": 1, "dropped": 0}],
  "next_cursor": null, "older": 0, "searched_to": null,
  "dropped_spans": [
@@ -2001,6 +2022,7 @@ Returns one page of the turns, newest first.
 - An item of an inbox other than `default` is a turn when a record or a span
   has its trace.
 - `removed` is true when the operator removed the item of the turn.
+- `stopped` is true when the operator stopped the turn.
 - `older` is the number of turns after this page in the time window. It is
   null for a page with `type` or `q` that has a next page.
 - `searched_to` is null, or the time of the last turn that the app read. One
@@ -5835,7 +5857,7 @@ Each later message has this form:
 | `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
 | `inputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed input: its spec, or its value (`value`). `id` is the agent ID. |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
-| `rooms` | `created`, `deleted`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
+| `rooms` | `created`, `deleted`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed`, `removed` and `stopped`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
 | `chats` | `read` | none. The app sends it when a reader read more of a chat (TASK-267.3). It does not name the reader. `id` is the agent ID. |
