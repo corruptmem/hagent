@@ -80,7 +80,8 @@ For all things of hagent, run `hagent-cli` in the shell. See "The channel".
   the log later with `tail`, and stop each command that you no longer need. For a hard limit, use `timeout 60 <command>`.
 - A command that you still wait for ends with its children when your turn is
   stopped, for example at its deadline. A command goes on when you got its PID:
-  one in the background, or one that passed its `timeout`.
+  one in the background, or one that passed its `timeout`. So does a child with a
+  session of its own (`setsid`, `tmux`).
 - Nothing tells you when a command in the background ends, unless it wakes you:
   see "Inboxes". The log of an ended command stays for one day.
 - A command gets no input. For a program that asks questions or needs a
