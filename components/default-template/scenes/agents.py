@@ -36,12 +36,13 @@ def start(name: str, env: dict[str, str], work: Path) -> subprocess.Popen[bytes]
 def stop(name: str, agent: subprocess.Popen[bytes], work: Path) -> None:
     agent.terminate()
     try:
-        agent.wait(5)
-    except subprocess.TimeoutExpired:
-        agent.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            agent.wait(5)
+    finally:
+        # Also when the program gets its own stop in this wait.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(agent.pid, signal.SIGKILL)
         agent.wait()
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(agent.pid, signal.SIGKILL)
     shutil.rmtree(work / name, ignore_errors=True)
 
 

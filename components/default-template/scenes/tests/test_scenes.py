@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import agents
 import pytest
 from cast import AGENTS, ROBIN, SCENES
 from hub import Hub
@@ -124,6 +126,34 @@ def test_two_agents_reach_the_quiet_state(folder: Path) -> None:
     assert "The room is quiet." in text
     assert text.count("> **Heating** (agent)") >= 2
     assert text.count("> **Garden** (agent)") >= 2
+
+
+def test_a_stop_in_the_stop_of_an_agent_leaves_no_agent(tmp_path: Path) -> None:
+    """The agent does not end by itself, and the program gets its own stop while it
+    waits for this agent."""
+    deaf = "import signal, time; signal.signal(15, signal.SIG_IGN); print(flush=True)"
+    agent = subprocess.Popen(  # noqa: S603 - our own program
+        [sys.executable, "-c", f"{deaf}; time.sleep(60)"],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert agent.stdout is not None
+    agent.stdout.readline()
+
+    def end(*_: object) -> None:
+        raise SystemExit(0)
+
+    before = signal.signal(signal.SIGALRM, end)
+    signal.setitimer(signal.ITIMER_REAL, 0.3)
+    try:
+        with pytest.raises(SystemExit):
+            agents.stop("one", agent, tmp_path)
+        assert agent.wait(5) == -signal.SIGKILL
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+        agent.kill()
+        agent.wait()
 
 
 def test_the_limit_stops_the_scenes(folder: Path) -> None:
