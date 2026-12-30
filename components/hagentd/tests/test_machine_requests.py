@@ -508,6 +508,7 @@ async def test_approve_makes_a_version_and_the_agent_gets_the_scope(
     assert item["cause"] == "request"
     assert item["data"] == {
         "request_id": found["id"],
+        "kind": "ha_scope",
         "decision": "approved",
         "user_id": None,
         "user_name": None,
@@ -597,6 +598,7 @@ async def test_deny_changes_nothing(env: Env) -> None:
     (item,) = await env.items(agent)
     assert item["data"] == {
         "request_id": found["id"],
+        "kind": "ha_scope",
         "decision": "denied",
         "user_id": None,
         "user_name": None,

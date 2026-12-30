@@ -51,11 +51,25 @@ NEW_SCOPE = (
     " gives the whole scope.]"
 )
 
-# The kinds of a request with no Home Assistant scope: hosts, or one permission.
+# The kinds of a request with no Home Assistant scope: hosts, one permission, or the
+# rights on the automations.
 NEW_ACCESS = (
     "[The access that `granted` names applies now: the hosts through the egress"
-    " proxy, or `true` for the permission that `cause_text` names: the radio data"
-    " (`hagent-cli help radio`) or the notes (`hagent-cli help ha set-note`).]"
+    " proxy, `true` for the permission that `cause_text` names: the radio data"
+    " (`hagent-cli help radio`) or the notes (`hagent-cli help ha set-note`), or the"
+    " rights on the automations (`hagent-cli help automation`).]"
+)
+
+# A new or changed automation. It gives no access.
+WRITTEN = (
+    "[A person approved your change, and Home Assistant has the automation now."
+    " The operator can wait for the result. Your text is the answer: say in short"
+    " what the automation does now, and do the work that is left.]"
+)
+NOT_WRITTEN = (
+    "[Home Assistant did not get your change of the automation. Your text goes to"
+    " the operator: answer in short. Do not send the same change again, unless the"
+    " operator asks for it.]"
 )
 
 # The bare event reads as news for the operator, but the operator made the
@@ -73,6 +87,28 @@ SAME_BRIEF = (
     "[The brief is the same as at your last check, so an earlier turn can have"
     " done the work of this change. Your instructions hold the brief.]"
 )
+# The events of a planned stop of all agents. The file of instructions of an agent
+# can be older, so each note has the main steps.
+SHUTDOWN = {
+    "planned": (
+        "[The operator stops all agents at `stops_at`. Until the end of the stop, no"
+        " turn, no service and no timer of yours runs. Prepare now: bring the things"
+        " that you control to a safe state that holds without you, also when the stop"
+        " takes longer. Save your work, and write down what you changed for the stop."
+        " As your last command, run `hagent-cli shutdown ready --shutdown ID 'NOTE'`"
+        " with the `shutdown_id` of this item and one sentence for the operator. Then"
+        " end the turn.]"
+    ),
+    "cancelled": (
+        "[The stop does not come. Undo what you did for it, and go on as before.]"
+    ),
+    "ended": (
+        "[You run again after a stop of `seconds`. The states that you know are old."
+        " Look at the things that you control, check your services and timers, and undo"
+        " what you did for the stop. Then do the work that you missed and that still"
+        " matters.]"
+    ),
+}
 # A room has more than one reader. Only the app says who is a person, so the note
 # stands outside the frame. The program posts with no mention.
 ROOM_PERSON = (
@@ -374,13 +410,19 @@ def _decision(item: Item) -> list[str]:
     # The operator writes the note of a decision, so it is not only data.
     note = data.pop("note", None)
     parts = [frame(item.kind, {"cause_text": item.cause_text, **data})]
-    if data.get("decision") not in {"approved", "partially_approved"}:
+    approved = data.get("decision") in {"approved", "partially_approved"}
+    if data.get("kind") == "automation_change":
+        parts.append(WRITTEN if approved else NOT_WRITTEN)
+    elif not approved:
         parts.append(REFUSED)
     elif data.get("version") is None:
         parts += [HELD, APPROVED]
     else:
         # The scope is an object, the hosts are a list, and one permission is true.
-        scope = isinstance(data.get("granted"), Mapping)
+        # An older app gives no kind.
+        scope = isinstance(data.get("granted"), Mapping) and (
+            data.get("kind") != "automations"
+        )
         parts += [NEW_SCOPE if scope else NEW_ACCESS, APPROVED]
     if note:
         parts.append(f"The operator writes about this decision:\n{note}")
@@ -392,6 +434,8 @@ def _other(item: Item, before: str | None, brief: str | None) -> list[str]:
     parts = [NOBODY_WAITS, frame(item.kind, {"cause_text": item.cause_text, **data})]
     if item.kind == "peer" and (sender := (data.get("sender") or {}).get("agent_id")):
         parts.insert(1, PEER_ANSWER.format(sender=sender))
+    if item.kind == "shutdown" and (note := SHUTDOWN.get(str(data.get("event")))):
+        parts.append(note)
     changed = item.kind == "wake" and data.get("event") == "definition_changed"
     named = changed and "operator_instructions" in (data.get("fields") or ())
     if item.kind == "wake" and brief is not None:

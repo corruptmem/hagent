@@ -330,6 +330,65 @@ A request of the HA integration can name an HA user in its `caller` data (the
 `invoke` message of `docs/link.md`). HA gives this value, not a session. The app keeps it in the
 stored request, and never copies it to the two fields.
 
+## Maintenance mode
+
+The operator plans a stop of all agents, and ends it (TASK-288). `design-machine.md`
+section 22 describes the states. Each route gives the same answer:
+
+| Route | Content |
+|---|---|
+| `GET api/maintenance` | The state |
+| `POST api/maintenance` | Plan a stop. The answer has the status 201. |
+| `POST api/maintenance/cancel` | Cancel a stop in the state `planned` |
+| `POST api/maintenance/end` | End the mode, also in the state `stopping` |
+
+The body of `POST api/maintenance` has three optional fields: `prepare_seconds` (0 to
+86,400), `expected_seconds` (0 to 604,800) and `reason` (at most 500 characters, one line).
+The two other `POST` routes take no body.
+
+```json
+{"state": "planned", "now": "2026-12-30T10:00:20+00:00",
+ "current": {
+   "id": "<32 hex>", "state": "planned", "origin": "ui", "by": "<name or null>",
+   "reason": "An update of hagent", "prepare_seconds": 300, "expected_seconds": 300,
+   "created_at": "...", "stops_at": "...", "closed_at": null, "reached_at": null,
+   "ended_at": null, "seconds": null, "fault": null,
+   "agents": [{"agent_id": "<32 hex>", "name": "Heating", "status": "ready",
+               "ready_at": "...", "note": "The pump is off.", "starts_again": true}]},
+ "last": null,
+ "defaults": {"prepare_seconds": 300, "expected_seconds": 300},
+ "limits": {"prepare_seconds": 86400, "expected_seconds": 604800, "reason": 500}}
+```
+
+- `state` is `off`, `planned`, `stopping` or `maintenance`. With `off`, `current` is null.
+  `maintenance` says that Incus showed no running machine. The state goes back to `stopping`
+  until a new check after a restart of the app, when a machine runs again, and when Incus
+  gives no list. `closed_at` and `reached_at` stay.
+- `last` is the newest stop that ended or that somebody cancelled, or null. It has no
+  `agents`. `seconds` is its real length, from `closed_at` to `ended_at`.
+- `origin` is `ui`, or `host` for a program on the host. `by` is the name of the person of
+  the session.
+- `now` is the time of the app. Count down with it, because the clock of the browser can
+  be wrong.
+- `fault` says why `stopping` does not go on: the app cannot check the machines, or a call
+  or a machine does not end. A machine can still run then. Else it is null.
+- `status` of an agent is `preparing`, `ready`, `stopping` or `off` (its machine does not
+  run). `starts_again` says if the end starts it.
+- `note` is text of the agent. Show it as text.
+
+| Status | Code | Reason |
+|---|---|---|
+| 400 | `invalid_request` | An unknown field, or a value outside its limits |
+| 409 | `maintenance_open` | A stop is planned already, or the mode is on |
+| 409 | `no_shutdown` | No stop is open |
+| 409 | `already_stopping` | It is too late for a cancel. Use the end. |
+| 409 | `not_in_maintenance` | The stop did not begin yet. Use the cancel. |
+| 503 | `starting` | The app starts now |
+
+Each change sends the event topic `maintenance`, also when another set of agents
+`starts_again`. A start or a restart of a machine in the
+mode gives 409 `maintenance`.
+
 ## Web Push
 
 A **device** is one browser that gets the notices of the agents through its push
@@ -1429,7 +1488,7 @@ page before. An operator cancel of an invocation ends its queued item as
 The channel of the agent does not send these three fields.
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `room`, `room_news`, `invocation`,
-`question_expired`, `request_decision`, `wake` or `event`. An `event` has the
+`question_expired`, `request_decision`, `wake`, `shutdown` or `event`. An `event` has the
 cause `machine`: a program in the machine added it. Its `data` has `name`,
 `text`, `data`, `count`, `first_at` and `last_at`. The Inspect trace of an invocation of a
 machine agent (`GET api/inspect/invocations/{id}`) has the field
@@ -1553,6 +1612,18 @@ permission:
   `egress` is a list of 1 to 20 hosts (`host:port` or `*.domain:port`).
 - `radio`: the radio data (`tools.radio`). The field `radio` is `true`.
 - `notes`: the right to change notes (`tools.notes`). The field `notes` is `true`.
+- `automations`: rights on the automations of HA (TASK-290). The field
+  `automations` has at least one of `view: true`, `run` (`true`, or a list of entity
+  IDs) and `propose: true`.
+- `automation_change`: a new or changed automation (TASK-290). The field `change` is
+  `{"action", "automation_id", "entity_id", "name", "base", "digest", "direct",
+  "writing", "operation", "undoing"}`. `action` is `add` or `edit`. `base` and `digest` name the content
+  before and after. `direct` is true for a change with no question. `writing` is true
+  while the app does not know if HA did the write or the undo: nobody can then
+  decide or undo the request. `name` shows each hidden character as its number.
+  `operation` is the ID of the write or the undo that waits, else `null`. `undoing` is
+  true for an undo. `target` is the entity that has the ID in HA now, or `null`. `right_off` is true when
+  the agent could not send this change now: an approval still works. `grant` is `null`.
 
 `GET api/agents/{id}/machine/requests?state=<open or all>`
 
@@ -1628,6 +1699,8 @@ of `state` is `open`.
   `details` of that error. The app runs the checks of a definition edit
   for it. So it also shows a problem of another field, for example a chat
   model that is not allowed.
+- For `automations`, `entities` names the automations of `run`. `grant` has the
+  form below. `add` holds `view`, `run`, `run:<entity ID>` or `propose`.
 - For `egress`, `radio` and `notes`, `entities` is empty and `grant` is
   `{"base_version", "add", "changes"}`. `add` lists the hosts that an approval
   adds to `machine.egress`, or it is `["radio"]` or `["notes"]`. `changes` starts
@@ -1702,11 +1775,50 @@ definition changed after `base_version`); 422 `definition_invalid` (the
 definition has no place for a part); 503 `ha_unavailable` (the app has no
 current list of the HA entities). After an error, the request stays open.
 
+For `automation_change`, the body is `{"digest": "<digest>", "note": "..."}` with
+no other field. `digest` is the digest of the content that the operator saw. The app
+writes this content into HA, or nothing. The definition does not change. Errors: 400
+`bad_request` (HA refuses the content); 409 `conflict` (another digest, the request is
+not open, the automation or its entity ID changed in HA after the proposal, or
+another change of it waits for HA); 503 `ha_unavailable`.
+
+`GET api/agents/{id}/machine/requests/{request_id}/content`
+
+Only for `automation_change`. What the operator must see before an approval:
+
+```json
+{"digest": "<digest>", "name": "Night light",
+ "diff": [{"mark": "@", "text": "6 equal lines"},
+          {"mark": "-", "text": "    brightness_pct: 100"},
+          {"mark": "+", "text": "    brightness_pct: 20"}],
+ "names": {"entities": ["light.<room>"], "services": ["light.turn_on"],
+           "devices": [], "areas": [], "floors": [], "labels": [],
+           "blueprint": null, "templates": false}}
+```
+
+- `diff` is the difference in YAML. `mark` is a space, `-`, `+` or `@`. `@` stands
+  for equal lines that the difference leaves out. Nothing else is left out. A hidden
+  character shows as its number, for example `[U+202E]`.
+- `names` is what the new content and its filled blueprint name. A later change of
+  the blueprint is not in it. The list can be incomplete. `templates` is
+  true when a template can name more.
+
+Errors: 404 `not_found` (also for a request of another kind).
+
 `POST api/agents/{id}/machine/requests/{request_id}/deny`
 
 The body is empty or `{"note": "Not now."}`. The definition does not
 change. Returns the request (200). Errors: 400 `bad_request`; 404
 `not_found`; 409 `conflict`.
+
+`POST api/agents/{id}/machine/requests/{request_id}/release`
+
+Only for `automation_change` with `writing: true`. The body is `{"operation": "<ID>"}`
+with the `operation` that the card showed. A person ends the wait for HA. When HA shows the result, the app records it. Else the request goes back
+to its state before the write or the undo. A change with no question ends as
+`withdrawn`. HA can still make the change later. Returns the request. Errors: 404
+`not_found`; 409 `conflict` (nothing waits, another operation
+waits, or the write started less than 60 s ago).
 
 `POST api/agents/{id}/machine/requests/{request_id}/undo`
 
@@ -1733,6 +1845,14 @@ undoes a decision. The channel of the agent has no such route.
   above, and it needs no HA data. When the undo would remove nothing and the agent
   still has a part of the grant, it fails with 409 `conflict`. The next rules
   are for `ha_scope`.
+- For `automation_change`, the undo of an approval or of a change with no question
+  puts the content before the change back into HA, or deletes a new automation. The
+  state is then `revoked`. It fails with 409 `conflict` when HA has another content
+  than the change wrote, and with 503 `ha_unavailable` when HA does not answer.
+  The body can have `entity_id`: the `target` that the card showed. Without it, the
+  app uses the entity ID of the change. The undo fails with 409 `conflict` when
+  another entity has the ID in HA. HA has no write with a condition: an edit in HA in
+  the milliseconds before the undo can be lost.
 - Each entity that a later grant names keeps its current read and control
   access. The app keeps the part (an entity, a domain or `any`) that
   the entity needs, and gives the reason in `kept`.
@@ -3450,7 +3570,7 @@ the list does not read the read rows of the agent.
 ### Notes that an agent changed
 
 TASK-291. A **note** is a text of a person about an entity or a device. The custom
-integration Entity Notes keeps it in HA (`docs/design-machine.md` section 5.17). These
+integration Entity Notes keeps it in HA (`docs/design-machine.md` section 5.19). These
 routes list the changes of one machine agent and put an old text back.
 
 `GET api/agents/{id}/notes/changes?before=&limit=` returns the changes, newest first:
@@ -5627,6 +5747,7 @@ Each later message has this form:
 | `agents` | `updated` | `version`, `enabled`. The app sends it for an edit, a restore and a change to `enabled`. |
 | `agents` | `deleted` | none |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
+| `maintenance` | `updated` | none. `id` is `maintenance`. The app sends it after each change of a planned stop or of the maintenance mode, also when an agent is ready (TASK-288). |
 | `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |

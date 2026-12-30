@@ -1179,10 +1179,10 @@ default and has no narrower form. The tool `notes.set` writes or deletes one not
 through the custom integration Entity Notes. A call names the text that the agent read,
 and the app refuses it when HA has another text. The audit log keeps the old text. So
 `ha.call_service` refuses each service of this integration that can change something, also
-with `admin`. The group is only for the change: each machine agent reads the notes in the directory of its
-channel (`docs/design-machine.md` sections 5.16 and 5.17).
+with `admin`. The group is only for the change: each machine agent reads the notes in the
+directory of its channel (`docs/design-machine.md` sections 5.18 and 5.19).
 
-**`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has four
+**`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has five
 fields:
 
 | Field | Permitted |
@@ -1191,6 +1191,7 @@ fields:
 | `control` | A scope. Service calls on these entities. Control implies read. |
 | `services` | `{any, allow}`. `any: true` permits each service that is not indirect. `allow` names more services: exact names or domain wildcards. Each indirect service must be in `allow` by its exact name. |
 | `admin` | Full access to HA: all entities, all services, and changes to HA configuration, including automations, scripts, helpers, scenes and dashboards. `admin` has no narrower form. With `admin`, the other fields are empty. |
+| `automations` | `{view, run, propose, change}`: the rights on the automations of HA (TASK-290, below). Each one is off by default. |
 
 A **scope** lists entities, devices, areas, floors, labels or domains, or
 sets `all`. So one agent can read the whole home and control 4 entities.
@@ -1201,6 +1202,32 @@ its inputs.
 `admin` is a blanket scope on purpose. An agent that can write automations
 or scripts can make HA do anything, because HA runs them with full rights.
 A narrowed `admin` would therefore be a false limit.
+
+**Rights on automations** (TASK-290). HA runs an automation with full rights.
+So an agent that runs or writes one can reach entities outside its scope. The
+operator gives each right apart:
+
+| Right | The agent can |
+|---|---|
+| `view` | Read the list of the automations, the content and the last runs of each one. The content can hold private data. |
+| `run` | `{all, entities}`. Start, switch on and switch off the named automations, or each one. |
+| `propose` | Send a new or changed automation. A person sees the difference in the chat, and approves or denies it. |
+| `change` | Write a new or changed automation with no question. |
+
+- The app does not check the content of an automation against the scope of the
+  agent. A template, a device, a script or a blueprint can reach any entity.
+  Such a check would be a false limit. The panel and the card say so.
+- `read`, `control` and `services` give no right on the content of an
+  automation. The rights here give no access to other entities. An exact
+  name such as `automation.trigger` in `services.allow` still permits this
+  service, as before.
+- `admin` includes each right. A definition with `admin` names none of them.
+- An agent can ask for `view`, `run` and `propose` with a harness request. Only
+  the operator gives `change`.
+- The rights of a sub-agent stay inside the rights of its parent.
+- No agent can delete an automation.
+
+`docs/design-machine.md` section 5.17 gives the routes and the write.
 
 **Rules for `read` and `control`.** The runtime applies these checks:
 
@@ -2052,6 +2079,11 @@ of its config entry. So the entry, its entities and their history go on;
 the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
 new ones at the first start, and the operator adds the integration again.
+
+**Planned stop.** The operator can plan a stop of all agents before an update. The
+agents get time to prepare. Then no agent runs until the operator ends the maintenance
+mode, also after a restart of the app. `design-machine.md` section 22 describes it. The
+control socket takes this command too, for a deployment on the host.
 
 **Stop.** After SIGTERM, the app stops each component in reverse start
 order. Each component stop has 5 seconds at most, and the whole stop has

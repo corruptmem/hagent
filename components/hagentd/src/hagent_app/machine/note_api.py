@@ -1,5 +1,5 @@
 """The management API of the notes that an agent changed (design-machine section
-5.17, TASK-291).
+5.19, TASK-291).
 
 - ``GET /api/agents/<id>/notes/changes?before=&limit=``: the changes, the newest first,
   with the text before and after, and the text that HA has now.

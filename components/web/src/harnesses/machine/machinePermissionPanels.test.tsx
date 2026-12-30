@@ -7,7 +7,12 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachineSubscription } from "../../api/machinePermissions";
 import type { ManagedDevice, OutputState } from "../../api/outputs";
-import type { Agent, AgentDefinition, HaTools } from "../../api/types";
+import type {
+  Agent,
+  AgentDefinition,
+  AutomationRights,
+  HaTools,
+} from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { cronText } from "./subscriptionText";
@@ -708,6 +713,139 @@ describe("/permissions (TASK-210.28)", () => {
       expect(saves()).toHaveLength(2);
     });
     expect(saves()[1]?.definition.machine.egress).toEqual(["pypi.org:443"]);
+  });
+
+  describe("the rights on the automations (TASK-290)", () => {
+    const RIGHTS = {
+      view: false,
+      run: { all: false, entities: [] },
+      propose: false,
+      change: false,
+    };
+    const having = (automations: Partial<AutomationRights>) =>
+      machine({
+        tools: {
+          ...makeAgent().definition.tools,
+          ha: ha({ automations: { ...RIGHTS, ...automations } }),
+        },
+      });
+    const toggle = (name: string) => ({ name: `Automations: ${name}` });
+
+    it("gives no right by default and saves each one apart", async () => {
+      const { saves } = app(machine());
+      const panel = await open("permissions", "Permissions");
+      const list = await panel.findByRole("list", { name: "Automations" });
+      const switches = within(list).getAllByRole("switch");
+      expect(switches).toHaveLength(4);
+      for (const one of switches) expect(one).not.toBeChecked();
+      expect(
+        panel.getByText(/runs an automation with full rights/),
+      ).toBeVisible();
+      expect(panel.getByText(/can hold private data/)).toBeVisible();
+      await userEvent.click(panel.getByRole("switch", toggle("View")));
+      await waitFor(() => {
+        expect(saves()).toHaveLength(1);
+      });
+      const saved = () => saves().at(-1)?.definition.tools.ha.automations;
+      expect(saved()).toEqual({ ...RIGHTS, view: true });
+      await waitFor(() => {
+        expect(panel.getByRole("switch", toggle("Propose"))).toBeEnabled();
+      });
+      await userEvent.click(panel.getByRole("switch", toggle("Propose")));
+      await waitFor(() => {
+        expect(saves()).toHaveLength(2);
+      });
+      expect(saved()).toEqual({ ...RIGHTS, view: true, propose: true });
+    });
+
+    it("asks before it gives the right to change with no question", async () => {
+      const { saves } = app(machine());
+      const panel = await open("permissions", "Permissions");
+      const change = await panel.findByRole(
+        "switch",
+        toggle("Change with no question"),
+      );
+      await userEvent.click(change);
+      const dialog = () =>
+        within(
+          screen.getByRole("dialog", {
+            name: "Let the agent write automations with no question?",
+          }),
+        );
+      expect(
+        dialog().getByText(/control each entity and call each service/),
+      ).toBeVisible();
+      await userEvent.click(dialog().getByRole("button", { name: "Cancel" }));
+      expect(saves()).toEqual([]);
+      await userEvent.click(change);
+      await userEvent.click(
+        dialog().getByRole("button", {
+          name: "Give full access through automations",
+        }),
+      );
+      await waitFor(() => {
+        expect(saves()).toHaveLength(1);
+      });
+      expect(saves()[0]?.definition.tools.ha.automations).toEqual({
+        ...RIGHTS,
+        change: true,
+      });
+      expect(
+        await panel.findByText(/can write automations with no question/),
+      ).toBeVisible();
+      // Without View it can only add.
+      expect(panel.getByText(/can only add automations/)).toBeVisible();
+      // To take it away needs no question.
+      await userEvent.click(
+        panel.getByRole("switch", toggle("Change with no question")),
+      );
+      await waitFor(() => {
+        expect(saves()).toHaveLength(2);
+      });
+    });
+
+    it("names the automations that the agent can run", async () => {
+      const { saves } = app(
+        having({ run: { all: false, entities: ["automation.night"] } }),
+      );
+      const panel = await open("permissions", "Permissions");
+      await userEvent.click(
+        await panel.findByRole("button", { name: /Let it run an automation/ }),
+      );
+      await userEvent.type(
+        panel.getByRole("combobox", { name: "Automation" }),
+        "automation.day",
+      );
+      await userEvent.click(panel.getByRole("button", { name: "Add" }));
+      await waitFor(() => {
+        expect(saves()).toHaveLength(1);
+      });
+      const saved = () => saves().at(-1)?.definition.tools.ha.automations?.run;
+      expect(saved()?.entities).toEqual(["automation.night", "automation.day"]);
+      await userEvent.click(
+        await panel.findByRole("button", { name: "Remove automation.night" }),
+      );
+      await waitFor(() => {
+        expect(saves()).toHaveLength(2);
+      });
+      expect(saved()?.entities).toEqual(["automation.day"]);
+    });
+
+    it("shows an admin with no switch", async () => {
+      app(
+        machine({
+          tools: {
+            ...makeAgent().definition.tools,
+            ha: ha({ admin: true }),
+          },
+        }),
+      );
+      const panel = await open("permissions", "Permissions");
+      expect(
+        await panel.findByText(/change each automation with no question/),
+      ).toBeVisible();
+      expect(panel.queryByRole("switch", toggle("View"))).toBeNull();
+    });
   });
 
   it("turns the radio scope on and off (TASK-254.3)", async () => {

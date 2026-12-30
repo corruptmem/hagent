@@ -18,6 +18,7 @@ from helpers.migrations import before
 
 VERSION = 20261210051033
 KINDS_VERSION = 20261229040241
+AUTOMATIONS_VERSION = 20261230024137
 NOTES_VERSION = 20261230025253
 NOW = "2026-12-10T00:00:00+00:00"
 DEFINITION = {
@@ -98,34 +99,72 @@ def test_the_new_kinds_keep_each_old_request(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_the_notes_kind_keeps_each_old_request(tmp_path: Path) -> None:
-    """TASK-291: the table is built again, with one column list for both."""
+def test_the_automations_keep_each_old_request(tmp_path: Path) -> None:
+    """TASK-290: the table is built again for two new kinds. Each row and its
+    order stay the same."""
     conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, before(tmp_path, NOTES_VERSION))
+    migrate(conn, before(tmp_path, AUTOMATIONS_VERSION))
     agent = old_agent(conn, DEFINITION)
     insert = (
         "INSERT INTO machine_requests (rowid, id, agent_id, kind, state, reason,"
         " access, message_id, decision, created_at, expires_at, updated_at, undos,"
-        " inbox, seen_version) VALUES (?, ?, ?, ?, 'open', 'x', 'true', 'm', '{}',"
-        " ?, ?, ?, '[1]', 'sensors', 4)"
+        " inbox, seen_version) VALUES"
+        " (?, ?, ?, ?, 'revoked', 'x', '[]', 'm', '{}', ?, ?, ?, '[1]', 'sensors', 4)"
     )
-    conn.execute(insert, (7, "a", agent.id, "radio", NOW, NOW, NOW))
+    for number, kind in ((3, "ha_scope"), (9, "egress"), (5, "radio")):
+        conn.execute(insert, (number, kind, agent.id, kind, NOW, NOW, NOW))
     conn.commit()
-    select = "SELECT rowid AS n, * FROM machine_requests"
-    old = dict(conn.execute(select).fetchone())
-    assert NOTES_VERSION in migrate(conn, default_source())
-    assert dict(conn.execute(select).fetchone()) == old
-    for n, kind in enumerate(("notes", "automations", "automation_change"), start=8):
-        conn.execute(insert, (n, kind, agent.id, kind, NOW, NOW, NOW))
+    read = "SELECT rowid AS n, * FROM machine_requests ORDER BY rowid"
+    old = [dict(r) for r in conn.execute(read)]
+    indexes = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'machine_requests'"
+    names = {r["name"] for r in conn.execute(indexes)}
+    assert AUTOMATIONS_VERSION in migrate(conn, default_source())
+    assert [dict(r) for r in conn.execute(read)] == old
+    found = {r["name"] for r in conn.execute(indexes)}
+    assert found == names | {"machine_requests_operation"}
+    for number, kind in ((20, "automations"), (21, "automation_change")):
+        conn.execute(insert, (number, kind, agent.id, kind, NOW, NOW, NOW))
     with pytest.raises(sqlite3.IntegrityError):
-        conn.execute(insert, (20, "b", agent.id, "budget", NOW, NOW, NOW))
-    sql = "SELECT name FROM pragma_index_list('machine_requests')"
-    names = {r["name"] for r in conn.execute(sql)}
-    assert {"machine_requests_agent", "machine_requests_open"} <= names
+        conn.execute(insert, (22, "b", agent.id, "budget", NOW, NOW, NOW))
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    conn.close()
+
+
+def test_the_notes_change_no_request(tmp_path: Path) -> None:
+    """TASK-291: this migration can run after all of TASK-290, on a database that had
+    its release first. The requests and each index of their table stay."""
+    folder = before(tmp_path, 10**14)
+    (own,) = folder.glob(f"{NOTES_VERSION}_*.sql")
+    own.unlink()
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, folder)
+    agent = old_agent(conn, DEFINITION)
+    insert = (
+        "INSERT INTO machine_requests (rowid, id, agent_id, kind, state, reason,"
+        " access, message_id, decision, created_at, expires_at, updated_at, undos,"
+        " inbox, seen_version) VALUES"
+        " (?, ?, ?, ?, 'open', 'x', ?, 'm', '{}', ?, ?, ?, '[1]', 'sensors', 4)"
+    )
+    pending = '{"automation_id": "7", "started": {"id": "o"}}'
+    for number, kind, access in (
+        (9, "automations", '{"view": true}'),
+        (4, "automation_change", pending),
+        (6, "notes", "true"),
+    ):
+        conn.execute(insert, (number, kind, agent.id, kind, access, NOW, NOW, NOW))
+    conn.commit()
+    read = "SELECT rowid AS n, * FROM machine_requests ORDER BY rowid"
+    table = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'machine_requests'"
+    old = [[tuple(r) for r in conn.execute(sql)] for sql in (read, table)]
+    assert migrate(conn, default_source()) == [NOTES_VERSION]
+    assert [[tuple(r) for r in conn.execute(sql)] for sql in (read, table)] == old
+    with pytest.raises(sqlite3.IntegrityError):  # one pending operation
+        row = (10, "b", agent.id, "automation_change", pending, NOW, NOW, NOW)
+        conn.execute(insert, row)
     plan = conn.execute(
         "EXPLAIN QUERY PLAN SELECT id FROM tool_audit WHERE agent_id = 'a' AND tool"
         " IN ('notes.set', 'notes.restore') ORDER BY id DESC"
     ).fetchall()
     assert "tool_audit_notes" in str([tuple(r) for r in plan])
-    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()

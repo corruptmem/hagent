@@ -73,8 +73,11 @@ from agentd.prompts import (
     NEW_DEFINITION,
     NEW_SCOPE,
     NOBODY_WAITS,
+    NOT_WRITTEN,
     REFUSED,
     SAME_BRIEF,
+    SHUTDOWN,
+    WRITTEN,
     brief_change,
     prompt,
 )
@@ -1502,6 +1505,34 @@ async def test_a_decision_on_hosts_or_radio_names_no_scope(
     assert (NEW_ACCESS in text, APPROVED in text, NEW_SCOPE in text) == (1, 1, 0)
 
 
+async def test_a_decision_on_the_rights_on_automations_names_no_scope(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    data = {"kind": "automations", "decision": "approved", "version": 2}
+    item = fake.put("request_decision", {**data, "granted": {"view": True}})
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    assert (NEW_ACCESS in text, APPROVED in text, NEW_SCOPE in text) == (1, 1, 0)
+
+
+@pytest.mark.parametrize(
+    ("decision", "wanted"),
+    [("approved", WRITTEN), ("denied", NOT_WRITTEN), ("expired", NOT_WRITTEN)],
+)
+async def test_a_decision_on_an_automation_is_no_access(
+    settings: Settings, decision: str, wanted: str
+) -> None:
+    fake = FakeChannel()
+    data = {"kind": "automation_change", "decision": decision, "version": None}
+    item = fake.put("request_decision", {**data, "granted": None}, cause="request")
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    others = {WRITTEN, NOT_WRITTEN, HELD, REFUSED, APPROVED, NEW_ACCESS} - {wanted}
+    assert wanted in text
+    assert not [t for t in others if t in text]
+
+
 @pytest.mark.parametrize("decision", ["approved", "partially_approved"])
 @pytest.mark.parametrize("granted", [["api.example.com:443"], True, {"read": {}}])
 async def test_an_approval_of_held_access_is_no_refusal(
@@ -1620,6 +1651,86 @@ def _changed(fake: FakeChannel, brief: str, *fields: str) -> str:
     names = list(fields) or ["operator_instructions"]
     event = {"event": "definition_changed", "version": 2, "fields": names}
     return fake.put("wake", event, cause="app", cause_text="The definition changed")
+
+
+@pytest.mark.parametrize("event", ["planned", "cancelled", "ended", "later"])
+async def test_each_event_of_a_planned_stop_has_its_steps(
+    settings: Settings, event: str
+) -> None:
+    fake = FakeChannel()
+    data = {"event": event, "stops_at": "2026-12-30T10:00:00Z", "text": "The text"}
+    item = fake.put("shutdown", data, cause="operator")
+    model = await _do(settings, fake, lambda *_: SILENT, item)
+    text = _prompts(model.seen[0])[-1]
+    assert NOBODY_WAITS in text
+    # An event of a newer app still has the sentence of the app.
+    assert "The text" in text
+    assert [k for k, note in SHUTDOWN.items() if note in text] == (
+        [event] if event in SHUTDOWN else []
+    )
+    assert fake.posted() == []
+
+
+@pytest.mark.parametrize("count", [3, worker.MAX_HELD, worker.MAX_HELD + 3])
+async def test_a_planned_stop_goes_before_the_waiting_items(
+    settings: Settings, tmp_path: Path, count: int
+) -> None:
+    """Also when the agent holds as many items as it can."""
+    gate = tmp_path / "gate"
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if "peer 0" in _prompts(messages)[-1] and _returned(messages) is None:
+            wait = f"while [ ! -e {gate} ]; do sleep 0.02; done"
+            return {"shell": {"command": f"# Wait\n{wait}"}}
+        return SILENT
+
+    fake = FakeChannel()
+    model = FakeModel(script)
+    items = [fake.put("peer", {"text": f"peer {n}"}) for n in range(count)]
+    held = items[: worker.MAX_HELD]
+    async with _running(settings, fake, model) as holds:
+        await _until(lambda: bool(model.seen) and all(holds(i) for i in held))
+        stop = fake.put("shutdown", {"event": "planned"}, cause="operator")
+        if count < worker.MAX_HELD:
+            await _until(lambda: holds(stop))
+        gate.touch()
+        await _until(lambda: all(fake.state(i) == "acked" for i in (*items, stop)))
+        await _until(lambda: not any(holds(i) for i in (*items, stop)))
+    order = list(dict.fromkeys(_prompts(m)[-1].split(";")[0] for m in model.seen))
+    assert order == [f"[inbox item {i}" for i in (items[0], stop, *items[1:])]
+
+
+async def test_a_notice_of_a_round_that_is_over_needs_no_turn(
+    settings: Settings, tmp_path: Path
+) -> None:
+    gate = tmp_path / "gate"
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if "Hello" in _prompts(messages)[-1] and _returned(messages) is None:
+            wait = f"while [ ! -e {gate} ]; do sleep 0.02; done"
+            return {"shell": {"command": f"# Wait\n{wait}"}}
+        return SILENT
+
+    fake = FakeChannel()
+    model = FakeModel(script)
+    first = fake.put("peer", {"text": "Hello"})
+    async with _running(settings, fake, model) as holds:
+        await _until(lambda: bool(model.seen))
+        rounds = [
+            ("planned", "a"),
+            ("cancelled", "a"),
+            ("planned", "b"),
+        ]
+        items = [
+            fake.put("shutdown", {"event": e, "shutdown_id": i}) for e, i in rounds
+        ]
+        await _until(lambda: all(holds(i) for i in items))
+        gate.touch()
+        every = [first, *items]
+        await _until(lambda: all(fake.state(i) == "acked" for i in every))
+        await _until(lambda: not any(holds(i) for i in every))
+    order = list(dict.fromkeys(_prompts(m)[-1].split(";")[0] for m in model.seen))
+    assert order == [f"[inbox item {i}" for i in (first, items[1], items[2])]
 
 
 async def test_a_wake_shows_the_old_and_the_new_brief(

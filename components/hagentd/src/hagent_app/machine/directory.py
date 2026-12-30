@@ -1,4 +1,4 @@
-"""The directory: the names of everything in HA (TASK-289, design-machine 5.16).
+"""The directory: the names of everything in HA (TASK-289, design-machine 5.18).
 
 A person speaks about a thing by the name that HA shows. The directory gives each
 agent these names, also outside its read scope and also with no HA access: the

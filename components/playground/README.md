@@ -332,6 +332,7 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `play.py` builds, starts and deletes the containers of `compose.yaml`.
 - `service.py` makes, updates and removes the permanent service.
 - `ha.py` and `app.py` write the options of HA and of the app, and then start them.
+  HA has one automation in a package. Its editor cannot change that one.
 - `entity_notes/` is a small integration of the playground. HA loads it. It has the
   services of the custom integration Entity Notes that the app uses, but no page and no
   storage. So an agent can read and change notes, and the notes end with HA.

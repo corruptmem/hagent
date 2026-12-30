@@ -44,6 +44,8 @@ from test_machine_models import make_env as model_env  # noqa: F401 - the fixtur
 from test_machine_notes import start_notes
 from test_machine_outputs import Env as OutputEnv
 from test_machine_outputs import env as output_env  # noqa: F401 - the fixture
+from test_machine_requests import Env as RequestEnv
+from test_machine_requests import env as request_env  # noqa: F401 - the fixture
 from test_outside_git import Git, commit, git
 from test_outside_git import out as out  # noqa: PLC0414 - the fixture
 from test_radio_stream import FakeFeed
@@ -55,9 +57,9 @@ DOC = Path(__file__).resolve().parents[3] / "docs" / "hagent-cli.md"
 # The nouns whose services run in the channel of ``chat_env``, and the others.
 CHAT = (
     *("self", "inbox", "room", "message", "pin", "file", "request", "model", "agent"),
-    *("person", "port", "repo", "version", "backup", "api", "input"),
+    *("person", "port", "repo", "version", "backup", "api", "input", "shutdown"),
 )
-ELSEWHERE = ("proposal", "ha", "output", "radio")
+ELSEWHERE = ("proposal", "ha", "output", "radio", "automation")
 MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
 
 
@@ -396,6 +398,35 @@ async def test_a_question_and_a_request_name_the_inbox(
     assert (made["inbox"], made["notes"]) == ("sensors", True)
 
 
+async def test_an_agent_is_ready_for_a_planned_stop(
+    chat_env: ChatEnv,  # noqa: F811
+) -> None:
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    await chat_env.maintenance.plan({"reason": "A new version"})
+    (item,) = (await cli(sock, "inbox", "read", "--json")).json["items"]
+    assert (item["kind"], item["data"]["event"]) == ("shutdown", "planned")
+    found = (await cli(sock, "shutdown", "get", "--json")).json
+    assert (found["state"], found["reason"]) == ("planned", "A new version")
+    named = ("shutdown", "ready", "--shutdown", item["data"]["shutdown_id"])
+    # The note is optional.
+    assert (await cli(sock, *named, "--json")).json["note"] is None
+    done = (await cli(sock, *named, "All is safe", "--json")).json
+    assert done["note"] == "All is safe"
+    assert done["ready_at"]
+    # An answer never counts for the next round: not with the ID of the last one, and
+    # not with no ID.
+    await chat_env.maintenance.cancel()
+    late = await cli(sock, *named, "Safe")
+    assert (late.code, "conflict" in late.err) == (9, True)
+    await chat_env.maintenance.plan({})
+    late = await cli(sock, *named, "Safe")
+    assert (late.code, "conflict" in late.err) == (9, True)
+    bare = await cli(sock, "shutdown", "ready", "Safe")
+    assert (bare.code, "--shutdown" in bare.err) == (2, True)
+    assert (await cli(sock, "shutdown", "get", "--json")).json["ready_at"] is None
+
+
 async def test_an_agent_hears_a_room_and_reacts(chat_env: ChatEnv) -> None:  # noqa: F811
     agent = await chat_env.machine_agent()
     sock = chat_env.sock(agent.id)
@@ -517,6 +548,19 @@ async def test_the_channel_accepts_the_ha_examples(
 ) -> None:
     done = await _run_examples(ha_env.sock, tmp_path, "ha")
     assert done["ha list-states"].code == 0
+
+
+async def test_the_channel_accepts_the_automation_examples(
+    request_env: RequestEnv,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """With no such automation, and with the rights of an administrator."""
+    agent = await request_env.agent({"admin": True})
+    sock = request_env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    done = await _run_examples(sock, tmp_path, "automation")
+    assert len(done) == 7
+    assert done["automation list"].code == 0
+    refused(done["automation turn-on automation.night"], "not_found", 5)
 
 
 async def test_the_channel_accepts_the_output_examples(

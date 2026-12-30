@@ -22,6 +22,13 @@ CONFIG = Path("/config")
 TEXT = """\
 homeassistant:
   name: Playground
+  packages:
+    playground:
+      automation:
+        - id: playground_package
+          alias: Playground package
+          triggers: []
+          actions: []
   time_zone: "{zone}"
   auth_providers:
     - type: trusted_networks
@@ -29,7 +36,9 @@ homeassistant:
       allow_bypass_login: true
     - type: homeassistant
 api:
-automation:
+# HA writes the automations of its editor into this file. The one of the package
+# above is not in it, so HA cannot edit that one.
+automation: !include automations.yaml
 config:
 demo:
 entity_notes:
@@ -45,6 +54,9 @@ def main() -> None:
     zone = os.environ.get("TZ") or "Etc/UTC"
     text = TEXT.format(zone=zone, door=address_of(DOOR))
     (CONFIG / "configuration.yaml").write_text(text)
+    automations = CONFIG / "automations.yaml"
+    if not automations.exists():
+        automations.write_text("[]\n")
     # The proof that this is the HA of the playground (``net.prove_ha``).
     (CONFIG / "www").mkdir(exist_ok=True)
     (CONFIG / "www" / PROOF_FILE).write_text(proof())

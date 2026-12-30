@@ -1,4 +1,4 @@
-"""TASK-291: the notes of entities and devices (design-machine section 5.17).
+"""TASK-291: the notes of entities and devices (design-machine section 5.19).
 
 Each agent reads the notes in the directory. The right ``tools.notes`` permits a
 change. The tests prove that a change without the right, and a change of a text that

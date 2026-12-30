@@ -481,7 +481,8 @@ class HAGateway:
     async def scope_lists(self, agent_id: str) -> dict[str, Any]:
         """The resolved scope as lists of known entity IDs (``GET
         /self/scope``, design-machine 5.4)."""
-        scope = (await self.scoped(agent_id)).scope
+        scoped = await self.scoped(agent_id)
+        scope, tools = scoped.scope, scoped.agent.definition.tools
         known = sorted(s.entity_id for s in self._s.states)
         return {
             "level": scope.access_level,
@@ -491,6 +492,7 @@ class HAGateway:
                 "any": scope.services.any_,
                 "allow": list(scope.services.allow),
             },
+            "automations": tools.ha.automation_rights.model_dump(mode="json"),
         }
 
     # ------------------------------------------------------------ audit

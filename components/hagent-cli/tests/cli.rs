@@ -667,6 +667,27 @@ fn a_decision_sends_the_native_body() {
 }
 
 #[test]
+fn an_automation_from_stdin_keeps_the_order_of_its_keys() {
+    let channel = fixed(201, "{}");
+    let config = r#"{"variables":{"z":2,"a":"{{ z + 1 }}"},"alias":"A"}"#;
+    let line = [
+        "automation",
+        "update",
+        "automation.a",
+        "--base",
+        "12",
+        "--reason",
+        "r",
+        "--config",
+        "-",
+    ];
+    let found = channel.run(&line, config.as_bytes());
+    assert_eq!(found.code, 0);
+    let sent = String::from_utf8(channel.next().body).unwrap();
+    assert!(sent.contains(config), "{sent}");
+}
+
+#[test]
 fn api_sends_the_bytes_of_the_user() {
     let channel = fixed(200, "[1, 2]");
     let line = [

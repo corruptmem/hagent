@@ -57,6 +57,10 @@ The skills of the machine agent change on the page until a reload
 The System health page shows the Machine disks card with no problem. Add
 `?fault=pool` for one problem of the machine pool (TASK-231.9).
 
+Add `?fault=planned`, `stopping`, `maintenance` or `maintenance-last` for a planned
+stop of all agents, for the maintenance mode and for the record of the last stop
+(TASK-288).
+
 Add `?fault=push-on`, `push-off`, `push-blocked`, `push-install` or
 `push-login-off` for the states of the card "This device" on Settings >
 Notifications (TASK-267.4). `push.ts` fakes the browser.
@@ -67,6 +71,9 @@ Add `?fault=programs-off` for Settings > Connected programs with the login off
 Add `?fault=offline` for a page that lost the app (TASK-267.3).
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
+
+Add `?fault=automations` for the requests about automations of HA
+(TASK-290): the rights, a change, a change that waits for HA, and a change with no question.
 
 Add `?fault=named-inboxes` for an agent with more than one inbox
 (TASK-266.3): the `/inbox` panel, and the two problems of an inbox.

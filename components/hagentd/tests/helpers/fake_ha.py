@@ -33,7 +33,11 @@ WebSocket API that the app uses:
   ``GET /auth/authorize``, ``POST /auth/token`` and ``POST /auth/revoke``. The
   fake checks the client ID, the redirect URI and the PKCE verifier. The page
   signs in ``FakeHA.person`` at once. ``FakeHA.tokens`` holds the live refresh
-  tokens. An access token opens a WebSocket connection of its user.
+  tokens. An access token opens a WebSocket connection of its user;
+- the automations (TASK-290): ``/api/config/automation/config/<id>`` from
+  ``FakeHA.automations``, ``validate_config`` (a part with the text ``bad`` is
+  not valid), ``automation/config`` and ``trace/list``. ``FakeHA.config_calls``
+  records each REST call.
 
 ``FakeHA.commands`` records every command that a client sends after
 authentication. A scope test can assert that an out-of-scope call never
@@ -56,6 +60,8 @@ import contextlib
 import hashlib
 import inspect
 import itertools
+import json
+import re
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -114,6 +120,16 @@ class FakeHA:
         # The user of each live refresh token, and of its access token.
         self.tokens: dict[str, Message] = {}
         self.token_requests: list[Message] = []
+        # The items of ``automations.yaml`` by ID, and each REST call:
+        # (method, ID, body). ``config_answer`` can answer in place of the
+        # fake, before or after the change.
+        self.automations: dict[str, Message] = {}
+        self.config_calls: list[tuple[str, str, Any]] = []
+        self.config_answer: Callable[[str, str], web.Response | None] | None = None
+        self.config_lost = False
+        # The content of each loaded automation by entity ID, and its traces.
+        self.loaded: dict[str, Message] = {}
+        self.traces: dict[str, list[Message]] = {}
         self.connections_accepted = 0
         self._conns: list[_Conn] = []
         self._down = False
@@ -123,6 +139,7 @@ class FakeHA:
         app.router.add_get("/auth/authorize", self._authorize)
         app.router.add_post("/auth/token", self._token)
         app.router.add_post("/auth/revoke", self._revoke)
+        app.router.add_route("*", "/api/config/automation/config/{id}", self._config)
         self._server = TestServer(app)
 
     @property
@@ -387,6 +404,82 @@ class FakeHA:
         self.tokens.pop(str((await request.post()).get("token")), None)
         return web.Response()
 
+    # The automations
+
+    def add_automation(
+        self, entity_id: str, ident: str | None, config: Message, *, file: bool = True
+    ) -> asyncio.Task[None]:
+        """An automation that HA loaded. Without ``file``, it is not in
+        ``automations.yaml``, as an automation of a package."""
+        item = config if ident is None else {"id": ident, **config}
+        if file and ident is not None:
+            self.automations[ident] = item
+        self.loaded[entity_id] = item
+        attributes = {"friendly_name": config.get("alias"), "last_triggered": None}
+        if ident is not None:
+            attributes["id"] = ident
+        return self.set_state(entity_id, "on", attributes)
+
+    async def _config(self, request: web.Request) -> web.StreamResponse:
+        if self._down:
+            raise web.HTTPServiceUnavailable
+        if request.headers.get("Authorization") != f"Bearer {self.token}":
+            raise web.HTTPUnauthorized
+        method, ident = request.method, request.match_info["id"]
+        body = await request.json() if method == "POST" else None
+        self.config_calls.append((method, ident, body))
+        if self.config_answer is not None:
+            found = self.config_answer(method, ident)
+            if found is not None:
+                return found
+        if method == "GET":
+            if ident not in self.automations:
+                return web.json_response({"message": "Resource not found"}, status=404)
+            return web.json_response(self.automations[ident])
+        await self._write_config(method, ident, body)
+        if self.config_lost:
+            # HA made the change, but its answer does not come.
+            return web.json_response({"message": "lost"}, status=502)
+        return web.json_response({"result": "ok"})
+
+    async def _write_config(self, method: str, ident: str, body: Any) -> None:
+        entity_id = next(
+            (e for e, s in self.states.items() if s["attributes"].get("id") == ident),
+            None,
+        )
+        if method == "DELETE":
+            if self.automations.pop(ident, None) is None:
+                raise web.HTTPBadRequest(text='{"message": "Resource not found"}')
+            if entity_id is not None:
+                self.loaded.pop(entity_id, None)
+                await self.remove_state(entity_id)
+            return
+        if body.get("mode") not in (None, "single", "restart", "queued", "parallel"):
+            raise web.HTTPBadRequest(
+                text='{"message": "Message malformed: value must be one of the modes"}'
+            )
+        # As HA does: an ID in the body wins over the ID of the URL.
+        self.automations[ident] = {"id": ident, **body}
+        if entity_id is None:
+            entity_id = "automation." + re.sub(
+                r"[^a-z0-9]+", "_", body["alias"].lower()
+            )
+        await self.add_automation(entity_id, ident, body)
+
+    def _validate(self, msg: Message) -> Message:
+        found: Message = {}
+        for part in ("triggers", "conditions", "actions"):
+            if part in msg:
+                bad = "bad" in json.dumps(msg[part])
+                error = f"not valid: {json.dumps(msg[part])}" if bad else None
+                found[part] = {"valid": not bad, "error": error}
+        return found
+
+    def _loaded(self, msg: Message) -> Message:
+        if msg["entity_id"] not in self.loaded:
+            raise FakeCommandError("not_found", "Entity not found")
+        return {"config": self.loaded[msg["entity_id"]]}
+
     async def _command(self, conn: _Conn, msg: Message) -> None:
         self.commands.append(msg)
         msg_id = msg.get("id")
@@ -433,6 +526,9 @@ class FakeHA:
             )
         commands["config/entity_registry/get"] = self._entity_entry
         commands["get_services"] = lambda _m: self.services
+        commands["validate_config"] = self._validate
+        commands["automation/config"] = self._loaded
+        commands["trace/list"] = lambda m: self.traces.get(m["item_id"], [])
         commands["get_config"] = lambda _m: {
             "time_zone": self.time_zone,
             "version": self.ha_version,

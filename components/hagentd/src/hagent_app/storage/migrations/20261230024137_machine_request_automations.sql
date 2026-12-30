@@ -1,18 +1,23 @@
--- TASK-291: requests for the right to change notes (design-machine section 5.10).
+-- TASK-290: harness requests for automations (design-machine section 5.10).
 --
--- The new kind is 'notes'. Its access is true. The kinds 'automations' and
--- 'automation_change' are for TASK-290: that branch builds the table again with the
--- same list, so the two migrations can run in each order.
+-- The new kinds:
+--   automations        rights on the automations, a list of parts.
+--   automation_change  one new or changed automation, with its content before
+--                      and after. It can hold private data of HA.
+--   notes              the kind of TASK-291. Both migrations have the same
+--                      list, so their order does not matter.
 --
--- SQLite cannot change a CHECK constraint, so the table is built again with the same
--- columns, rows and rowids, and the same indexes. No trigger and no other table
--- refers to machine_requests.
+-- SQLite cannot change a CHECK constraint, so the table is built again with
+-- the same columns, rows and rowids, and the same indexes. No trigger and no
+-- other table refers to machine_requests. A release before this one can read
+-- the table, but not a row of a new kind.
 
 CREATE TABLE machine_requests_new (
     id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN (
-        'ha_scope', 'egress', 'radio', 'notes', 'automations', 'automation_change'
+        'ha_scope', 'egress', 'radio', 'notes', 'automations',
+        'automation_change'
     )),
     state TEXT NOT NULL CHECK (state IN (
         'open', 'approved', 'partially_approved', 'denied', 'expired',
@@ -44,8 +49,3 @@ ALTER TABLE machine_requests_new RENAME TO machine_requests;
 CREATE INDEX machine_requests_agent ON machine_requests (agent_id, created_at);
 CREATE INDEX machine_requests_open ON machine_requests (expires_at)
     WHERE state = 'open';
-
--- The list of the changes of notes (machine/note_api.py) reads few rows of a large
--- table. A query must name the tools literally so that SQLite can use the index.
-CREATE INDEX tool_audit_notes ON tool_audit (agent_id, id)
-    WHERE tool IN ('notes.set', 'notes.restore');

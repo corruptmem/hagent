@@ -161,6 +161,9 @@ fn parts(
     if has("any-service") {
         scope(args, body);
     }
+    if has("run-all") {
+        rights(args, body);
+    }
     if path.contains("/message:") {
         message(args, body)?;
     }
@@ -225,6 +228,25 @@ fn scope(args: &Args, body: &mut Map<String, Value>) {
         "services": {"any": args.is_on("any-service"), "allow": args.texts("service")},
     });
     body.insert("ha".to_owned(), ha);
+}
+
+/// The field `automations` of a request for rights on the automations.
+fn rights(args: &Args, body: &mut Map<String, Value>) {
+    let mut found = Map::new();
+    for name in ["view", "propose"] {
+        if args.is_on(name) {
+            found.insert(name.to_owned(), Value::Bool(true));
+        }
+    }
+    let run = args.texts("run");
+    if args.is_on("run-all") {
+        found.insert("run".to_owned(), Value::Bool(true));
+    } else if !run.is_empty() {
+        found.insert("run".to_owned(), json!(run));
+    }
+    if !(found.is_empty() && body.contains_key("automations")) {
+        body.insert("automations".to_owned(), Value::Object(found));
+    }
 }
 
 /// The `SendMessageRequest` of A2A 1.0.
@@ -303,6 +325,57 @@ mod tests {
             "POST /a2a/b4/tasks/t%2F1:cancel"
         );
         assert!(build(&parse_line(&["pin", "remove", ".."]).unwrap()).is_err());
+    }
+
+    #[test]
+    fn bodies_of_the_automations() {
+        let line = ["request", "create-automations", "--reason", "r", "--view"];
+        let one = [&line[..], &["--run", "automation.a"]].concat();
+        assert_eq!(
+            built(&one).1,
+            json!({"kind": "automations", "reason": "r",
+                "automations": {"view": true, "run": ["automation.a"]}})
+        );
+        let all = [&line[..], &["--run-all", "--propose"]].concat();
+        assert_eq!(
+            built(&all).1["automations"],
+            json!({"view": true, "run": true, "propose": true})
+        );
+        assert_eq!(
+            built(&["automation", "turn-off", "automation.a"]),
+            (
+                "POST /automations/automation.a/run".to_owned(),
+                json!({"action": "turn_off"})
+            )
+        );
+        let line = ["automation", "trigger", "automation.a"];
+        let line = [&line[..], &["--skip-conditions", "off"]].concat();
+        assert_eq!(
+            built(&line).1,
+            json!({"action": "trigger", "skip_condition": false})
+        );
+        let line = ["automation", "update", "automation.a", "--base", "12"];
+        let line = [&line[..], &["--reason", "r", "--config", "{\"alias\":1}"]].concat();
+        assert_eq!(
+            built(&line),
+            (
+                "PUT /automations/automation.a".to_owned(),
+                json!({"base": "12", "reason": "r", "config": {"alias": 1}})
+            )
+        );
+    }
+
+    /// HA renders `variables` in their order. A comparison of two objects does
+    /// not see the order, so the test compares the text.
+    #[test]
+    fn the_keys_of_a_body_keep_their_order() {
+        let config = r#"{"variables":{"z":2,"a":"{{ z + 1 }}"},"alias":"A"}"#;
+        let line = ["automation", "create", "--reason", "r", "--config", config];
+        assert!(built(&line).1.to_string().contains(config));
+        let whole = format!(r#"{{"reason":"r","config":{config}}}"#);
+        let line = ["api", "POST", "/automations", "--body", &whole];
+        let body = parse_line(&line).unwrap().body_object().unwrap();
+        assert_eq!(serde_json::Value::Object(body).to_string(), whole);
     }
 
     #[test]

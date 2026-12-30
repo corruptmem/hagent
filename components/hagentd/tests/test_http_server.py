@@ -210,6 +210,8 @@ async def test_default_components_serve_the_api(
     assert [c.name for c in components] == [
         "diagnostics",
         "backup",
+        # TASK-288: the gate is ready before the first machine and the first model call.
+        "maintenance",
         "settings",
         "github",
         "providers",
@@ -238,6 +240,7 @@ async def test_default_components_serve_the_api(
         "link",
         "ha_catalog",
         "ui",
+        "maintenance-runner",
         "http",
     ]
     # The default allows no address. The test client

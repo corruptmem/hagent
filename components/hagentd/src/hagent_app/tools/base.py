@@ -25,6 +25,7 @@ from hagent_app.agents.models import Agent
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.ha import HAClient, State
+    from hagent_app.ha.config_api import HAConfigApi
     from hagent_app.tools.basis import Grounds
     from hagent_app.tools.notes import NoteBook
     from hagent_app.tools.registry import HARegistry
@@ -138,6 +139,9 @@ class ToolEnv:
     # have changed. It raises ``ScopeDeniedError``. A tool that waits before it changes
     # something calls it directly before the change.
     check: Callable[[], Awaitable[object]] | None = None
+    # The automations in the files of HA (TASK-290): only the automation tools
+    # use it, and only to read.
+    config: HAConfigApi | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +226,9 @@ class Tool(ABC):
     # True if ``run`` reads HA in pages. Each page is a new read, so the
     # executor gives the tool a client that checks before each command.
     paged: ClassVar[bool] = False
+    # True if the answer is private content that ``run`` waited for. The
+    # executor then checks the permission again before it gives the answer.
+    checks_answer: ClassVar[bool] = False
 
     def audit_request(self, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         """The audit form of the raw arguments of a call, before the scope

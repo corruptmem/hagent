@@ -1,0 +1,29 @@
+---
+id: TASK-292.19
+title: 'App start: refuse a database from a newer version'
+status: To Do
+assignee: []
+created_date: '2026-12-30 04:47'
+labels:
+  - review
+dependencies: []
+parent_task_id: TASK-292
+priority: medium
+type: bug
+ordinal: 491000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+An older app version opens a migrated database with no error and then works on a schema that it does not know.
+
+Source: code review of 2026-12-30, finding F20. The private review report holds the places in the code and the proof.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The start on a database with an unknown migration version ends with an error that names the version and the way back.
+- [ ] #2 A migration that a parallel branch added (a known file, a lower version) still applies.
+- [ ] #3 The update section of the install guide states the behaviour.
+<!-- AC:END -->

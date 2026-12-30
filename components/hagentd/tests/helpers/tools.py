@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha import HAClient, StateCache
+from hagent_app.ha.config_api import HAConfigApi
 from hagent_app.http import ChangeEvents
 from hagent_app.outputs import OutputsComponent
 from hagent_app.peers.service import PeerService
@@ -364,6 +365,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 outputs=outputs,
                 pins=pins,
                 notes=NoteBook(EntityNotes(client, lambda: registry), client),
+                config=HAConfigApi(ha.url, ha.token),
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)

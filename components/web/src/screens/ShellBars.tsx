@@ -1,4 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { maintenanceQuery } from "../api/maintenance";
+import { MaintenanceBar } from "./MaintenanceBar";
 import { clockTime } from "./inspect/format";
 import { useLostContact } from "../connection";
 import { SHELL_TEXT } from "../help";
@@ -8,7 +11,8 @@ import { page, useNewVersion } from "../version";
 const BAR_DELAY_MS = 1500;
 
 /**
- * The bars below the top bar (TASK-267.3): no connection, and a new version.
+ * The bars below the top bar (TASK-267.3): no connection, a new version, and the
+ * maintenance mode (TASK-288).
  * A panel that covers the page on a phone shows them too.
  */
 export function ShellBars() {
@@ -28,8 +32,10 @@ export function ShellBars() {
   }, [lost]);
   const offline = lost && late;
   // The chat fills the window below its top (`useFillHeight`). A bar moves it.
-  const bar = offline ? "offline" : newVersion ? "version" : "";
-  const shown = useRef("");
+  const maintenance = useQuery(maintenanceQuery());
+  const mode = maintenance.data?.state ?? "off";
+  const bar = `${offline ? "offline" : newVersion ? "version" : ""} ${mode}`;
+  const shown = useRef(" off");
   useLayoutEffect(() => {
     if (shown.current === bar) return;
     shown.current = bar;
@@ -58,6 +64,12 @@ export function ShellBars() {
           </p>
         ) : null}
       </div>
+      {maintenance.data ? (
+        <MaintenanceBar
+          data={maintenance.data}
+          loadedAt={maintenance.dataUpdatedAt}
+        />
+      ) : null}
     </>
   );
 }

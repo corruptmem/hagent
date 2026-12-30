@@ -1,4 +1,4 @@
-"""The title of an integration without its addresses (design-machine 5.16).
+"""The title of an integration without its addresses (design-machine 5.18).
 
 A person or the integration itself gives a config entry its title. Some integrations
 use the address of the thing: Ping has its IP address as the title. Each agent sees the

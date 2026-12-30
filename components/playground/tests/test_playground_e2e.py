@@ -562,6 +562,174 @@ def _quoted(text: str) -> str:
     return "'" + text.replace("'", "'\\''") + "'"
 
 
+def test_an_agent_and_a_person_change_automations(  # noqa: PLR0915 - one round
+    world: World, page: Page
+) -> None:
+    """TASK-290: the whole round with a real HA: the rights, a new automation, a run, a
+    change, its undo, an edit in HA that comes between, a package, and a change with no
+    question."""
+    agent = world.agents[0]
+    name = "automation.playground_light"
+    config = {
+        "alias": "Playground light",
+        "triggers": [{"trigger": "event", "event_type": "playground_never"}],
+        "actions": [
+            {"action": "light.turn_on", "target": {"entity_id": "light.bed_light"}}
+        ],
+    }
+
+    def cli(command: str) -> str:
+        return world.run(agent, f"hagent-cli {command}")
+
+    def newest() -> Any:
+        return next((entry["id"] for entry in world.answers(agent)), None)
+
+    def press(button: str) -> None:
+        """Decide in the chat. The agent answers each decision, so wait for that."""
+        before = newest()
+        found = page.get_by_role("button", name=button, exact=True)
+        found.wait_for(timeout=30_000)
+        found.click()
+        until(lambda: newest() != before, f"answer to {button!r}")
+
+    def state(entity: str) -> str | None:
+        """The state in HA. ``None`` when HA has no such entity."""
+        states = world.ha("states")
+        return next((s["state"] for s in states if s["entity_id"] == entity), None)
+
+    def stored(ident: str) -> Any:
+        found = world.ha(f"config/automation/config/{ident}")
+        found.pop("id")
+        return found
+
+    def read(entity: str = name) -> Any:
+        return json.loads(cli(f"automation get {entity} --json"))
+
+    def change(new: object, base: str) -> str:
+        text = _quoted(json.dumps(new))
+        return cli(
+            f"automation update {name} --base {base} --reason 'You asked for it'"
+            f" --config {text}"
+        )
+
+    # No right: nothing reaches HA.
+    text = _quoted(json.dumps(config))
+    create = f"automation create --reason 'You asked for it' --config {text}"
+    for refused in ("automation list", f"automation trigger {name}", create):
+        assert "scope_denied" in cli(refused)
+
+    page.goto(f"{world.playground.url}/agents/{agent}/chat")
+    cli(
+        "request create-automations --reason 'To make a light' --view --run-all"
+        " --propose"
+    )
+    press("Approve all")
+    rights = world.app(f"agents/{agent}")["definition"]["tools"]["ha"]["automations"]
+    assert rights == {
+        "view": True,
+        "run": {"all": True, "entities": []},
+        "propose": True,
+        "change": False,
+    }
+
+    # HA refuses a wrong content before a person sees it.
+    wrong = _quoted(json.dumps({**config, "actions": [{"no": "action"}]}))
+    assert "bad_request" in cli(f"automation create --reason x --config {wrong}")
+
+    # The card lists what a blueprint of HA does.
+    use = {
+        "path": "homeassistant/motion_light.yaml",
+        "input": {
+            "motion_entity": "binary_sensor.movement_backyard",
+            "light_target": {"entity_id": "light.bed_light"},
+        },
+    }
+    motion = _quoted(json.dumps({"alias": "Motion", "use_blueprint": use}))
+    assert "open" in cli(f"automation create --reason x --config {motion}")
+    (card,) = world.app(f"agents/{agent}/machine/requests")["requests"]
+    names = world.app(f"agents/{agent}/machine/requests/{card['id']}/content")["names"]
+    assert "light.turn_on" in names["services"]
+    assert "light.bed_light" in names["entities"]
+    press("Deny")
+
+    # A new automation. HA has nothing before the approval.
+    assert "open" in cli(create)
+    assert state(name) is None
+    page.get_by_text("light.bed_light").first.wait_for(timeout=30_000)
+    wide = page.evaluate("document.documentElement.scrollWidth")
+    assert wide <= PHONE["width"]
+    shot(page, "automation-new")
+    press("Approve and add")
+    until(lambda: state(name) == "on", "new automation in HA")
+    found = read()
+    assert (found["config"], found["editable"], found["runs"]) == (config, True, [])
+    ident = found["id"]
+
+    # Run it, and switch it.
+    world.ha("services/light/turn_off", "POST", {"entity_id": "light.bed_light"})
+    until(lambda: state("light.bed_light") == "off", "light off")
+    cli(f"automation trigger {name}")
+    until(lambda: state("light.bed_light") == "on", "run of the automation")
+    assert len(until(lambda: read()["runs"], "run in the traces")) == 1
+    cli(f"automation turn-off {name}")
+    until(lambda: state(name) == "off", "automation off")
+    cli(f"automation turn-on {name}")
+    until(lambda: state(name) == "on", "automation on")
+
+    # A change and its undo.
+    second = {**config, "description": "The second one", "mode": "restart"}
+    assert "open" in change(second, found["digest"])
+    assert stored(ident) == config
+    press("Approve and change")
+    assert stored(ident) == second
+    shot(page, "automation-changed")
+    page.get_by_role("button", name="Undo", exact=True).last.click()
+    until(lambda: stored(ident) == config, "undo in HA")
+    page.get_by_text("Undone", exact=True).wait_for(timeout=30_000)
+
+    # A person edits it in HA after the proposal: the approval writes nothing.
+    assert "open" in change(second, read()["digest"])
+    by_hand = {**config, "description": "By hand"}
+    world.ha(f"config/automation/config/{ident}", "POST", by_hand)
+    approve = page.get_by_role("button", name="Approve and change", exact=True)
+    approve.wait_for(timeout=30_000)
+    approve.click()
+    page.get_by_text("changed in Home Assistant since").wait_for(timeout=30_000)
+    shot(page, "automation-conflict")
+    assert stored(ident) == by_hand
+    press("Deny")
+    assert "conflict" in change(second, found["digest"])
+
+    # HA cannot edit an automation of a package.
+    package = "automation.playground_package"
+    shown = read(package)
+    assert (shown["editable"], shown["digest"]) == (False, None)
+    assert shown["config"]["alias"] == "Playground package"
+    assert "not_editable" in cli(
+        f"automation update {package} --base x --reason x --config {text}"
+    )
+
+    # The operator gives the right to change with no question.
+    current = world.app(f"agents/{agent}")
+    definition = current["definition"]
+    definition["tools"]["ha"]["automations"]["change"] = True
+    body = {"definition": definition, "base_version": current["version"]}
+    world.app(f"agents/{agent}", "PUT", body)
+    direct = _quoted(json.dumps({**config, "alias": "Playground direct"}))
+    assert "approved" in cli(
+        f"automation create --reason 'You asked for it' --config {direct}"
+    )
+    until(lambda: state("automation.playground_direct") == "on", "direct change")
+    page.get_by_text("Changed by the agent, with no question").wait_for(timeout=30_000)
+    shot(page, "automation-direct")
+    page.get_by_role("button", name="Undo", exact=True).last.click()
+    until(lambda: state("automation.playground_direct") is None, "undo of an add")
+    # The content is in no log.
+    logs = world.playground.output("logs", "hagentd")
+    assert "Traceback" not in logs
+    assert "The second one" not in logs
+
+
 def test_the_page_the_log_and_the_terminal_of_a_machine(world: World) -> None:
     agent = world.agents[0]
     world.run(
@@ -900,6 +1068,102 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     assert world.inside(slot, f"ls {old} 2>/dev/null || true") == ""
     assert "back" in world.run(agent, "echo back")
     assert world.inside(slot, born) == container
+
+
+def _shutdown_items(world: World, agent: str) -> dict[str, Any]:
+    """The data of the items about a planned stop that the agent took, by event."""
+    page = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=50")
+    items = [i for i in page["items"] if i["kind"] == "shutdown"]
+    assert all(i["inbox"] == "default" for i in items)
+    return {i["data"]["event"]: i["data"] for i in items if i["state"] == "acked"}
+
+
+def _returned(world: World, agent: str, last: dict[str, Any]) -> None:
+    """The agent runs again, and it got the item with the real length."""
+
+    def item() -> dict[str, Any]:
+        return _shutdown_items(world, agent).get("ended") or {}
+
+    ended = until(item, "item after the end")
+    assert ended["seconds"] == last["seconds"] >= 5
+    assert ended["expected_seconds"] == 60
+    look = "ls /srv/returned 2>/dev/null || true"
+    until(lambda: world.inside(world.slot(agent), look), "work after the return")
+
+
+def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> None:
+    """TASK-288, the whole round: notice, ready, maintenance, restart of the app, end,
+    and an item with the length."""
+    host = "python -m hagent_app.maintenance"
+    first, second = world.agents
+    slots = [world.slot(agent) for agent in world.agents]
+    mood = world.output_state("Kitchen Mood")
+    assert mood
+    # The scripted agent runs the command of the reason, for each item, with the ID of
+    # this item. Only a planned stop takes a "ready", so the second command runs after
+    # the end.
+    ready = "hagent-cli shutdown ready --shutdown {shutdown_id} 'All is safe'"
+    order = f"run: {ready} || touch /srv/returned"
+    prepare = 300
+    began = time.monotonic()
+    planned = json.loads(
+        world.inside(
+            "hagentd",
+            f"{host} start --prepare {prepare} --expected 60 --reason {_quoted(order)}",
+        )
+    )
+    assert planned["state"] == "planned"
+    page.goto(f"{world.playground.url}/agents")
+    page.get_by_text("All agents stop at").wait_for(timeout=30_000)
+    shot(page, "maintenance-planned")
+
+    # Each agent says "ready", so the mode comes long before the time is over.
+    reached = json.loads(world.inside("hagentd", f"{host} wait --timeout 120"))
+    assert reached["state"] == "maintenance"
+    assert time.monotonic() - began < prepare / 2
+    notes = {a["agent_id"]: a["note"] for a in reached["current"]["agents"]}
+    assert notes == {first: "All is safe", second: "All is safe"}
+    for agent in world.agents:
+        assert _shutdown_items(world, agent)["planned"]["expected_seconds"] == 60
+        assert world.app(f"agents/{agent}/machine/state")["state"] == "stopped"
+    page.get_by_text("Maintenance mode since").wait_for(timeout=30_000)
+    shot(page, "maintenance-on")
+
+    # A message waits: no machine starts, and no model answers it.
+    answers = world.answers(first)
+    text = {"text": "run: echo after the stop"}
+    world.app(f"agents/{first}/chat/messages", "POST", text)
+    world.playground.compose("restart", "hagentd", quiet=True)
+    until(lambda: _answers(world), "app after its restart")
+    again = json.loads(world.inside("hagentd", f"{host} wait --timeout 60"))
+    assert again["state"] == "maintenance"
+    assert again["current"]["id"] == planned["current"]["id"]
+    time.sleep(5)
+    for agent in world.agents:
+        assert world.app(f"agents/{agent}/machine/state")["state"] == "stopped"
+    for slot in slots:
+        assert world.inside(slot, "pgrep -f '[p]ython -m agentd' || true") == ""
+    assert world.answers(first) == answers
+    until(lambda: world.output_state("Kitchen Mood") == mood, "last value in HA")
+
+    # The operator ends the mode in the UI.
+    page.goto(f"{world.playground.url}/settings/general/maintenance")
+    page.get_by_role("list", name="Agents").wait_for(timeout=30_000)
+    shot(page, "maintenance-page")
+    page.get_by_role("button", name="End maintenance").first.click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_text("2 agents start again.").wait_for()
+    shot(page, "maintenance-end")
+    dialog.get_by_role("button", name="End maintenance").click()
+    page.get_by_text("Last stop").wait_for(timeout=30_000)
+    last = world.app("maintenance")["last"]
+    for agent in world.agents:
+        _returned(world, agent, last)
+    until(
+        lambda: any("after the stop" in t for t in world.texts(first)),
+        "answer to the message that waited",
+    )
+    shot(page, "maintenance-last")
 
 
 def test_stop_start_and_delete(world: World) -> None:

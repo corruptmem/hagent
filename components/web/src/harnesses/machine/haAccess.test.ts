@@ -504,6 +504,23 @@ describe("haAccess", () => {
     expect(() => addService(d, "light.turn_on")).toThrow(AccessError);
   });
 
+  it("keeps the rights on the automations", () => {
+    const d = def("control", { entities: ["light.hall"] }, [], []);
+    const automations = {
+      view: true,
+      run: { all: false, entities: ["automation.night"] },
+      propose: true,
+      change: false,
+    };
+    d.tools.ha.automations = automations;
+    const service = setAnyService(d, !d.tools.ha.services.any);
+    const target = addTarget(d, "sun.sun", "read", REG);
+    for (const after of [service, target]) {
+      expect(after).not.toBe(d);
+      expect(after.tools.ha.automations).toEqual(automations);
+    }
+  });
+
   it("edits the services: any, add and remove", () => {
     const d = def(
       "control",

@@ -29,6 +29,7 @@ from hagent_app.machine import ha_api, ha_routes
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.directory import Directory
 from hagent_app.machine.ha_api import HAGateway, HAServices, event_fate
+from hagent_app.maintenance import RunGate
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.scope import agent_scope
 from helpers.agents import definition
@@ -54,6 +55,7 @@ class Env:
     gateway: HAGateway
     agent: Agent
     sock: Path
+    gate: RunGate
 
     async def call(
         self, method: str, path: str, body: Any = None
@@ -109,20 +111,18 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         async def facts(_agent_id: str) -> dict[str, Any] | None:
             return {}
 
-        server = ChannelServer(
-            facts,
-            ChannelServices(
-                ha=gateway,
-                ha_client=h.client,
-                directory=Directory(services, gateway),
-                outputs=None if h.outputs is None else h.outputs.component,
-            ),
+        channel = ChannelServices(
+            ha=gateway,
+            ha_client=h.client,
+            directory=Directory(services, gateway),
+            outputs=None if h.outputs is None else h.outputs.component,
         )
+        server = ChannelServer(facts, channel)
         sock = folder / "hagent.sock"
         await server.open(agent.id, sock, None)
         try:
             h.reset()
-            yield Env(h, gateway, agent, sock)
+            yield Env(h, gateway, agent, sock, channel.gate)
         finally:
             await server.close_all()
 
@@ -791,6 +791,7 @@ async def _session(env: Env, sink: _Sink, agent_id: str = "") -> ha_routes._Sess
         agent_id or env.agent.id,
         sink,  # type: ignore[arg-type]
         None,  # type: ignore[arg-type]
+        env.gate,
     )
     await session._subscribe(1, None, entities=True)
     return session
@@ -1457,6 +1458,7 @@ async def test_the_streams_of_two_machines_take_turns_in_a_burst() -> None:
             name,
             cast("Any", Socket(name)),
             cast("Any", None),
+            RunGate(),
         )
         stream = session._streams[1] = ha_routes._Stream(1, entities=False)
         for _ in range(20):

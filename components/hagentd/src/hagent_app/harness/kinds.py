@@ -47,6 +47,12 @@ MACHINE_SHOWN_FIELDS = (
     "tools.ha.services.any",
     "tools.ha.services.allow",
     "tools.ha.admin",
+    # The ``/automations`` routes (TASK-290).
+    "tools.ha.automations.view",
+    "tools.ha.automations.run.all",
+    "tools.ha.automations.run.entities",
+    "tools.ha.automations.propose",
+    "tools.ha.automations.change",
     "inputs.entities",
     "inputs.devices",
     # The ``/radio`` routes and the radio triggers (TASK-254.3).

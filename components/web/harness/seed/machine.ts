@@ -38,6 +38,7 @@ import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
 import { LIGHTING, MACHINE } from "./agents";
+import { automationContent, automationRequests } from "./automations";
 import { trafficAnswer } from "./traffic";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
@@ -382,7 +383,24 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
   }),
 ];
 
+/** `?fault=automations`: the requests about automations (TASK-290). */
+const automations = () =>
+  new URLSearchParams(location.search).get("fault") === "automations";
+
 function chat(): MachineChatPage {
+  if (automations())
+    return {
+      agent_id: MACHINE,
+      entries: automationRequests
+        .map((r, i): MachineEntry => ({
+          type: "request",
+          ...r,
+          cursor: `a${String(i)}`,
+          turn: ASKED,
+        }))
+        .reverse(),
+      next_cursor: null,
+    };
   return {
     agent_id: MACHINE,
     entries: ENTRIES.map(
@@ -1169,10 +1187,16 @@ export function machineAnswer(
 ): unknown {
   const traffic = /^traffic(?:\/(.+))?$/.exec(route);
   if (traffic) return trafficAnswer(traffic[1]);
+  const content = /^requests\/(req-\w+)\/content$/.exec(route);
+  if (content) return automationContent(content[1] ?? "");
   switch (route) {
     case "chat":
       return chat();
     case "requests":
+      if (automations())
+        return {
+          requests: automationRequests.filter((r) => r.state === "open"),
+        };
       return {
         requests: approved.state === "open" ? [approved, REQUEST] : [REQUEST],
       };

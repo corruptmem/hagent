@@ -1,4 +1,4 @@
-"""TASK-289: the directory of the machine channel (design-machine section 5.16).
+"""TASK-289: the directory of the machine channel (design-machine section 5.18).
 
 The directory gives the names of everything in HA to each agent, also outside its
 scope. So the tests prove what it never gives: a state, another attribute, or a

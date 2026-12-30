@@ -6,11 +6,16 @@ typed field in the body, in the stored row and in a decision:
 - ``ha_scope``: ``ha``, more HA scope (``grants.py``).
 - ``egress``: ``egress``, hosts of the egress allowlist (``part_grants.py``).
 - ``radio``: ``radio``, the radio permission (``part_grants.py``).
+- ``automations``: ``automations``, rights on the automations of HA
+  (``automation_grants.py``, TASK-290).
+- ``automation_change``: one new or changed automation (TASK-290). It asks for
+  no permission. ``POST /requests`` does not make it: ``automations.py`` does.
 
-``RequestKind`` is what the rest of the request code needs from a kind. So
-the limits, the card, the decision, the expiry and the undo are one path for
-each kind. A new kind needs an entry in ``KINDS``, and a migration for the
-check of the column ``kind``.
+``CardKind`` is what the row and the card need from a kind. ``RequestKind``
+adds what an approval needs when it changes the definition. So the limits, the
+card, the decision, the expiry and the undo are one path for each kind. A new
+kind needs an entry in ``KINDS``, and a migration for the check of the column
+``kind``.
 
 This module is pure. It reaches no writer of definitions.
 """
@@ -22,7 +27,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.machine import grants, part_grants, undo
+from hagent_app.machine import automation_grants, grants, part_grants, undo
+from hagent_app.machine.automation_change import Change
+from hagent_app.machine.automation_grants import AUTOMATION_RULES
 from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.machine.part_grants import PartKind, Parts
 
@@ -34,9 +41,9 @@ class GrantJson(Protocol):
     def to_json(self) -> dict[str, Any]: ...
 
 
-class RequestKind[A](ABC):
-    """One kind. ``A`` is its access: what the agent asks for. An empty
-    access is false."""
+class CardKind[A](ABC):
+    """One kind of a stored request. ``A`` is its access: what the agent asks
+    for. An empty access is false."""
 
     # ``name`` is the value of ``kind``, and ``field`` the field of the body.
     name: str
@@ -44,13 +51,6 @@ class RequestKind[A](ABC):
     # ``label`` starts the app texts, for example "HA access request".
     label: str
     card_text: str
-    held_text: str
-    # True when ``field`` can be absent from a request body.
-    optional_field = False
-
-    @abstractmethod
-    def parse(self, value: Any) -> A:
-        """Check the field of a request body. Raise ``RequestError``."""
 
     @abstractmethod
     def load(self, stored: Any) -> A:
@@ -59,12 +59,6 @@ class RequestKind[A](ABC):
     @abstractmethod
     def dump(self, access: A) -> Any:
         """The field in the current form."""
-
-    @abstractmethod
-    def to_ask(self, access: A, definition: AgentDefinition, view: HAView) -> A | None:
-        """The access without the parts that the agent has, or ``None`` when
-        nothing is left. Raise ``RequestError`` when no approval of the rest
-        can work."""
 
     @abstractmethod
     def title(self, access: A) -> str:
@@ -76,6 +70,36 @@ class RequestKind[A](ABC):
         characters (``pins/notify.py``). A kind with a longer title gives a
         short one here."""
         return self.title(access)
+
+    def entities(self, access: A) -> list[str]:
+        """The HA entities that the card names."""
+        return []
+
+    def normal(self, stored: Any) -> Any:
+        """A stored field in the current form, for the request object."""
+        return None if stored is None else self.dump(self.load(stored))
+
+    def same(self, one: A, two: A) -> bool:
+        """True if both ask for the same."""
+        return one == two
+
+
+class RequestKind[A](CardKind[A]):
+    """A kind whose approval changes the definition."""
+
+    held_text: str
+    # True when ``field`` can be absent from a request body.
+    optional_field = False
+
+    @abstractmethod
+    def parse(self, value: Any) -> A:
+        """Check the field of a request body. Raise ``RequestError``."""
+
+    @abstractmethod
+    def to_ask(self, access: A, definition: AgentDefinition, view: HAView) -> A | None:
+        """The access without the parts that the agent has, or ``None`` when
+        nothing is left. Raise ``RequestError`` when no approval of the rest
+        can work."""
 
     @abstractmethod
     def subset(self, value: Any, asked: A) -> A:
@@ -113,14 +137,6 @@ class RequestKind[A](ABC):
         """The undo of the grant of ``history[1]``. ``granted`` is the stored
         ``decision.granted``. ``later`` holds the stored grants of the other
         requests of the kind that still hold, with the request ID."""
-
-    def entities(self, access: A) -> list[str]:
-        """The HA entities that the card names."""
-        return []
-
-    def normal(self, stored: Any) -> Any:
-        """A stored field in the current form."""
-        return None if stored is None else self.dump(self.load(stored))
 
 
 class HAScope(RequestKind[Access]):
@@ -243,6 +259,40 @@ class PartRequest(RequestKind[Parts]):
         return self.rules.plan(history, self.load(granted), others)
 
 
+class AutomationChangeKind(CardKind[Change]):
+    """The kind ``automation_change`` (``automation_change.py``). Its approval
+    writes the automation into HA and changes no definition."""
+
+    name = "automation_change"
+    field = "change"
+    label = "Automation change"
+    card_text = (
+        "The agent asks to write an automation into Home Assistant. "
+        "Approve or deny the change in the chat of the agent."
+    )
+    direct_text = "The agent wrote an automation into Home Assistant."
+
+    def load(self, stored: Any) -> Change:
+        return Change.from_json(stored)
+
+    def dump(self, access: Change) -> Any:
+        return access.to_json()
+
+    def title(self, access: Change) -> str:
+        return access.title
+
+    def entities(self, access: Change) -> list[str]:
+        return [] if access.entity_id is None else [access.entity_id]
+
+    def normal(self, stored: Any) -> Any:
+        """The facts of the change, with no content: the request object goes to
+        the agent, which can have lost the right to view."""
+        return None if stored is None else self.load(stored).facts()
+
+    def same(self, one: Change, two: Change) -> bool:
+        return one.same(two)
+
+
 class EgressRequest(PartRequest):
     """The kind ``egress``: ``["api.example.com:443"]``."""
 
@@ -304,9 +354,46 @@ class NotesRequest(PartRequest):
         return bool(access)
 
 
+class AutomationsRequest(PartRequest):
+    """The kind ``automations``: rights on the automations of HA, for example
+    ``{"view": true, "run": ["automation.night"], "propose": true}``."""
+
+    name = field = "automations"
+    label = "Automations access request"
+    card_text = (
+        "The agent asks for rights on the automations of Home Assistant. "
+        "Approve or deny the request in the chat of the agent."
+    )
+    held_text = "the agent already has each of these rights"
+    rules = AUTOMATION_RULES
+
+    def load(self, stored: Any) -> Parts:
+        return automation_grants.load(stored)
+
+    def dump(self, access: Parts) -> Any:
+        return automation_grants.dump(access)
+
+    def entities(self, access: Parts) -> list[str]:
+        return automation_grants.entities(access)
+
+
+# The kinds of ``POST /requests``.
 KINDS: Mapping[str, RequestKind[Any]] = {
     kind.name: kind
-    for kind in (HAScope(), EgressRequest(), RadioRequest(), NotesRequest())
+    for kind in (
+        HAScope(),
+        EgressRequest(),
+        RadioRequest(),
+        NotesRequest(),
+        AutomationsRequest(),
+    )
+}
+CHANGE_KIND = AutomationChangeKind()
+# Each kind of a stored request.
+CARD_KINDS: Mapping[str, CardKind[Any]] = {**KINDS, CHANGE_KIND.name: CHANGE_KIND}
+_NO_KIND = {
+    CHANGE_KIND.name: "send an automation with POST /automations or PUT "
+    "/automations/<entity_id>, not as a request"
 }
 _COMMON_FIELDS = frozenset({"kind", "reason", "inbox"})
 
@@ -322,7 +409,9 @@ def parse_request(body: Any) -> tuple[RequestKind[Any], str, Any]:
         raise RequestError("bad_request", f"kind must be one of {names}")
     kind = KINDS.get(name)
     if kind is None:
-        msg = f"the kind of a request is one of {names}, not {name[:80]!r}"
+        msg = _NO_KIND.get(
+            name, f"the kind of a request is one of {names}, not {name[:80]!r}"
+        )
         raise RequestError("request_not_allowed", msg)
     unknown = sorted(set(body) - _COMMON_FIELDS - {kind.field})
     if unknown:

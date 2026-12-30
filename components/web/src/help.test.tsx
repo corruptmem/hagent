@@ -22,6 +22,7 @@ import {
   TERMS,
   type FieldText,
 } from "./help";
+import harnesses from "./test/fixtures/harnesses.json";
 import settingNames from "./test/fixtures/settings-names.json";
 import { SCOPES, SETTINGS_WITHOUT_UI, settingsBody } from "./test/settings";
 import { DEFAULTS, MACHINE_NEW, fakeApi } from "./test/fakeApi";
@@ -74,7 +75,14 @@ function definitionHelp(path: string): FieldText | undefined {
 }
 
 describe("help text of the agent definition view", () => {
-  const paths = leafPaths(DEFAULTS);
+  // The app leaves a field out of the defaults when it has no right to show, for
+  // example `tools.ha.automations`. The harness names it.
+  const paths = [
+    ...new Set([
+      ...leafPaths(DEFAULTS),
+      ...harnesses.harnesses.flatMap((h) => h.shown_fields),
+    ]),
+  ];
 
   it("has an entry for every definition field and no other", () => {
     const missing = paths.filter((p) => !definitionHelp(p)?.help.trim());

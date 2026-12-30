@@ -1,4 +1,4 @@
-"""The channel routes that change a note (design-machine section 5.17, TASK-291).
+"""The channel routes that change a note (design-machine section 5.19, TASK-291).
 
 - ``PUT /notes/<target>`` with ``{"text", "seen"}`` writes the note of an entity or a
   device. The target is the entity ID or the device ID.

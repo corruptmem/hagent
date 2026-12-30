@@ -1,4 +1,4 @@
-"""The channel routes of the directory (design-machine section 5.16, TASK-289).
+"""The channel routes of the directory (design-machine section 5.18, TASK-289).
 
 ``directory.Directory`` holds the rules. Each agent has these routes, also one with
 no HA access. The routes only read.

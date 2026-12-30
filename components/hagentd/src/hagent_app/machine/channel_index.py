@@ -28,6 +28,13 @@ TEXTS: Mapping[str, str] = {
     ),
     "DELETE /self/repos/<name>": "Remove a registration and its mirror.",
     "POST /self/repos/<name>/sync": "Ask the app to read main now, after a commit.",
+    "GET /shutdown": (
+        "The planned stop of all agents, if one is planned, and what you said about it."
+    ),
+    "POST /shutdown/ready": (
+        "You are ready for the planned stop: {shutdown_id, note}. Optional, and your"
+        " last step."
+    ),
     "GET /proposals": "The changes that programs propose to your repositories. ?state=",
     "GET /proposals/<id>": "One proposal.",
     "GET /proposals/<id>/bundle": "The commits of an open proposal as a git bundle.",
@@ -231,11 +238,27 @@ TEXTS: Mapping[str, str] = {
         "Ask the operator for a permission: {kind, reason, inbox}, and the"
         " field of the kind. ha_scope: ha, more HA scope. egress: a list of"
         " hosts, for example api.example.com:443. radio: no field, the radio"
-        " data. The decision comes in that inbox."
+        " data. automations: {view, run, propose}. The decision comes in that inbox."
     ),
     "GET /requests": "Your requests.",
     "GET /requests/<id>": "One request.",
     "DELETE /requests/<id>": "Withdraw an open request.",
+    "GET /automations": "The automations of HA that you may view or run.",
+    "POST /automations": (
+        "A new automation: {config, reason, inbox}. The operator approves it,"
+        " unless you have the right to change automations."
+    ),
+    "GET /automations/<entity_id>": (
+        "The content of an automation (config), its digest and its last runs."
+    ),
+    "PUT /automations/<entity_id>": (
+        "Change an automation: {config, base, reason, inbox}. config is the"
+        " whole new content. base is the digest that you read."
+    ),
+    "POST /automations/<entity_id>/run": (
+        "Start an automation, or switch it on or off: {action, skip_condition}."
+        " action: trigger, turn_on, turn_off."
+    ),
     "GET /versions": "The saved versions of this machine.",
     "POST /versions": "Save a version: {label}.",
     "GET /backup": "The paths that the backup of this machine skips.",

@@ -255,6 +255,27 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "More services that the agent can call: an exact name (light.turn_on) or a domain wildcard (light.*). A call with no target, or on an entity of another domain, needs the exact name. A wildcard such as script.* never permits an indirect service. For an agent with only read targets: name each response-only service beyond the built-in data-only services here, exactly. A change starts a new history epoch.",
     example: "light.turn_on, climate.set_temperature, script.<name>",
   },
+  "tools.ha.automations.view": {
+    label: "Automations: view",
+    help: "The agent can read each automation of HA with its content and its last runs. The content can hold private data, for example a phone number or a code.",
+  },
+  "tools.ha.automations.run.all": {
+    label: "Automations: run each one",
+    help: "The agent can start each automation, and switch it on and off. HA runs an automation with full rights, so it can control entities outside the HA access of the agent.",
+  },
+  "tools.ha.automations.run.entities": {
+    label: "Automations: run",
+    help: "The agent can start these automations, and switch them on and off. HA runs an automation with full rights, so it can control entities outside the HA access of the agent.",
+    example: "automation.<name>",
+  },
+  "tools.ha.automations.propose": {
+    label: "Automations: propose",
+    help: "The agent can send a new or changed automation. A person sees the difference in the chat, and approves or denies it. HA gets nothing before the approval.",
+  },
+  "tools.ha.automations.change": {
+    label: "Automations: change with no question",
+    help: "The agent can add and change automations with no question. HA runs an automation with full rights, so the agent can then control each entity and call each service of HA. An agent cannot ask for this right.",
+  },
   "tools.ha.admin": {
     label: "Home Assistant admin",
     help: "Full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. Admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",
@@ -1075,6 +1096,64 @@ export const SHELL_TEXT = {
     `No connection to hagent. This page can be old: the last contact was at ${time}.`,
   newVersion: "hagent has a new version.",
   reload: "Reload",
+} as const;
+
+/** The planned stop of all agents and the maintenance mode (TASK-288). */
+export const MAINTENANCE = {
+  help: "Before an update of hagent, plan a stop. Each running agent gets a notice and has time to bring its work to a safe state. Then hagent goes into the maintenance mode: no agent runs, and no model call. The entities in Home Assistant keep their last value, and messages wait. A restart does not end the mode. Only you end it, and the agents that ran before start again.",
+  planTitle: "Stop all agents",
+  plan: "Plan the stop",
+  prepare: "Time to prepare",
+  prepareHelp:
+    "The stop comes earlier when each agent says that it is ready. With 0, it comes at once.",
+  expected: "Expected length",
+  expectedHelp: "The agents read it. The mode does not end by itself.",
+  reason: "Reason",
+  reasonHelp: "Optional. The agents read it.",
+  reasonExample: "An update of hagent",
+  minutes: "minutes",
+  badMinutes: (name: string, max: number) =>
+    `${name}: whole minutes from 0 to ${String(max)}.`,
+  cancel: "Cancel the stop",
+  end: "End maintenance",
+  endTitle: "End the maintenance mode?",
+  endText: (n: number) =>
+    n === 0
+      ? "No agent starts now."
+      : `${String(n)} ${n === 1 ? "agent starts" : "agents start"} again.`,
+  counting: "Looking which agents start…",
+  keep: "Keep it on",
+  details: "Details",
+  barPlanned: (time: string) => `All agents stop at ${time}.`,
+  barStopping: "The agents stop now. No agent can start.",
+  barFault: "The stop waits: a machine can still run. No agent can start.",
+  barOn: (time: string) => `Maintenance mode since ${time}. No agent runs.`,
+  left: (time: string) => `${time} left`,
+  ready: (n: number, all: number) => `${String(n)} of ${String(all)} ready`,
+  plannedTitle: "A stop is planned",
+  plannedText: "The agents work as normal until then.",
+  stoppingTitle: "The agents stop",
+  stoppingText: "The maintenance mode is on when no machine runs.",
+  onTitle: "Maintenance mode",
+  onText: "No agent runs. Messages wait until the end of the mode.",
+  stops: "Stops",
+  stopped: "Stopped",
+  cancelled: "Cancelled",
+  length: "Length",
+  lengths: (real: string, expected: string) => `${real} (expected ${expected})`,
+  by: "Planned by",
+  host: "A program on the host",
+  agents: "Agents",
+  noAgents: "There is no agent.",
+  status: {
+    preparing: "Prepares",
+    ready: "Ready",
+    stopping: "Stops",
+    off: "Off",
+  },
+  startsAgain: "Starts again",
+  staysOff: "Stays off",
+  lastTitle: "Last stop",
 } as const;
 
 /** The list of chats on a phone, and the unread counts (TASK-267.3). */

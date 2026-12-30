@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from hagent_app.agents import AgentReader
+from hagent_app.ha.config_api import HAConfigApi
 from hagent_app.http.events import ChangeEvents
 from hagent_app.tools.audit import AuditLog
 from hagent_app.tools.base import (
@@ -106,6 +107,7 @@ class ToolsComponent:
             outputs=self.outputs,
             radio=self.radio,
             notes=self.notes,
+            config=HAConfigApi(ctx.config.ha_url, ctx.config.ha_token),
         )
         self._executor = ToolExecutor(
             env, self.audit, tools=tools_with(self.harness_tools)

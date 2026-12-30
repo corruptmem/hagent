@@ -1,0 +1,32 @@
+---
+id: TASK-292.43
+title: >-
+  Test: event-loop and database-thread time of the largest request of each
+  channel route
+status: To Do
+assignee: []
+created_date: '2026-12-30 04:50'
+labels:
+  - review
+  - performance
+dependencies: []
+parent_task_id: TASK-292
+priority: medium
+type: task
+ordinal: 515000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The app has one event loop and one database thread for all agents. No test measures the work of one request.
+
+Source: code review of 2026-12-30, finding D3. The private review report holds the places in the code and the proof.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 A parametrised test sends the largest accepted body to each channel route and fails above 50 ms of event-loop stop.
+- [ ] #2 The same test fails above a bound of database-thread time for one call.
+- [ ] #3 A new channel route with no entry in the test fails the check.
+<!-- AC:END -->

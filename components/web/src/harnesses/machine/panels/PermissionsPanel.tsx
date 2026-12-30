@@ -1,6 +1,7 @@
 /**
  * The /permissions panel (TASK-210.28): the HA entities and domains with
- * Read or Control, the HA services (TASK-248.3), the allowed models, the
+ * Read or Control, the HA services (TASK-248.3), the rights on the automations
+ * (TASK-290, `AutomationRights.tsx`), the allowed models, the
  * peer agents, the radio scope and the hosts of the egress allowlist.
  *
  * Each edit is one save of the definition (`changeDefinition.ts`): it makes
@@ -49,6 +50,7 @@ import {
   type Registry,
 } from "../haAccess";
 import { machineChatApi, machineChatKeys } from "../../../api/machineChat";
+import { Automations } from "./AutomationRights";
 import type { PanelProps } from "./registry";
 
 export default function PermissionsPanel({ agentId }: PanelProps) {
@@ -97,6 +99,7 @@ function Permissions({ agent }: { agent: Agent }) {
       )}
       <HomeAssistant agent={agent} saving={saving} />
       <Services agent={agent} saving={saving} />
+      <Automations agent={agent} saving={saving} />
       <Models agent={agent} />
       <Peers agent={agent} saving={saving} />
       <Radio agent={agent} saving={saving} />
@@ -106,9 +109,9 @@ function Permissions({ agent }: { agent: Agent }) {
   );
 }
 
-type Saving = ReturnType<typeof useSave>;
+export type Saving = ReturnType<typeof useSave>;
 
-function Section({
+export function Section({
   title,
   aside,
   children,

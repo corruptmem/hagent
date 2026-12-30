@@ -342,6 +342,20 @@ def _ha_probes() -> dict[str, Probe]:
         {"tools__ha__services": {"any": True, "allow": ["script.turn_on"]}},
         _scope("services"),
     )
+    rights = {
+        "view": True,
+        "run.all": {"all": True},
+        "run.entities": {"entities": ["automation.night"]},
+        "propose": True,
+        "change": True,
+    }
+    for name, value in rights.items():
+        key = name.split(".")[0]
+        probes[f"tools.ha.automations.{name}"] = _pair(
+            control,
+            {"tools__ha__automations": {key: value}},
+            _scope("automations"),
+        )
     probes["tools.ha.admin"] = _pair(
         {}, {"tools__ha__admin": True}, _facts("ha", "level")
     )
