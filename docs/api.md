@@ -2367,7 +2367,8 @@ does not run. A refused Incus request gives 502 `incus_error`.
  "disk_kept_bytes": 16384, "cap_full": false, "broken_mounted": null}
 ```
 
-Newest first. `reason` is `agent`, `schedule`, `definition_change`,
+Newest first, in the order of the saves: the clock of the host can go back.
+`reason` is `agent`, `schedule`, `definition_change`,
 `before_revert` or `operator`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
@@ -2394,7 +2395,7 @@ agent, so a save never runs beside a start, a stop or a revert. 201 with the
 version, as in the list. 400 `bad_request`: a bad body. 404 `not_found`: the
 agent has no machine yet. 413 `too_large`: no room below the cap; the save
 removed no version. Past `versions_operator`, the save removes the oldest operator
-version after the new one is there. A save that fails removes no operator version.
+version after the new one is there. A save that fails removes no version.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`
 
@@ -2434,7 +2435,8 @@ gives 502 `incus_error`.
 `DELETE api/agents/{id}/machine/versions/{version}`
 
 Removes a version. When the version is at `/mnt/broken`, the app takes
-`/mnt/broken` away first. 204, or 404 `not_found`.
+`/mnt/broken` away first. 204, or 404 `not_found`. 409 `in_use`: a revert that
+did not end or an export uses the version.
 
 `DELETE api/agents/{id}/machine/broken`
 

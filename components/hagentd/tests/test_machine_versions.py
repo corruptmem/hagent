@@ -18,12 +18,13 @@ import json
 import os
 import random
 import secrets
+import sqlite3
 import stat
 import subprocess
 import sys
 import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
@@ -40,6 +41,7 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import export_process, inbox, version_api
+from hagent_app.machine import versions as rules
 from hagent_app.machine.allowlist import (
     BROKEN_DEVICE,
     RAW_SECCOMP,
@@ -68,6 +70,7 @@ from hagent_app.machine.versions import (
     reason_of,
     retention_victims,
     snapshot_name,
+    time_of,
 )
 from hagent_app.storage import Database
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
@@ -122,6 +125,19 @@ class Box:
             }
         )
         return name
+
+    async def record(self) -> None:
+        """Give each version a confirmed record, as a good save does."""
+
+        def write(conn: Any) -> None:
+            for name in sorted(filter(reason_of, self.snaps()), key=time_of):
+                conn.execute(
+                    "INSERT OR IGNORE INTO machine_versions (agent_id, snapshot,"
+                    " reason, created_at) VALUES (?, ?, ?, ?)",
+                    (AGENT, name, reason_of(name), START.isoformat()),
+                )
+
+        await self.db.run(write)
 
 
 def _agent_row(conn: Any) -> None:
@@ -328,6 +344,7 @@ async def test_retention_keeps_the_newest_and_drops_old_versions(
             # removes the source of /mnt/broken (review S2).
             mounted = b.add_snap("before_revert", START - 32 * day)
             await b.machines.mount_broken(AGENT, mounted)
+            await b.record()
             await b.versions.tick([AGENT])
             left = set(b.snaps())
             assert left >= {
@@ -1480,7 +1497,7 @@ async def test_the_order_of_two_saves_in_one_second(
     """The random end of the name says nothing about the order. A save that fails
     removes no version of the operator, also not the oldest one."""
     box = await two(2)
-    tail = iter([*tails[0] * 6, *tails[1] * 6, *"m" * 12])
+    tail = iter([*tails[0] * 6, *tails[1] * 6, *"m" * 6, *"n" * 6])
     monkeypatch.setattr(secrets, "choice", lambda _: next(tail))
     made = []
     for n in range(2):
@@ -1519,8 +1536,211 @@ async def test_a_count_of_one_keeps_one_operator_version(
         assert box.snaps() == [saved.id]
 
 
+async def _fails_after_the_snapshot(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The database is full from the moment that the snapshot is there."""
+    snapshot, run = box.machines.snapshot, box.db.run
+    full = False
+
+    async def take(agent_id: str, name: str) -> bool:
+        nonlocal full
+        grew = await snapshot(agent_id, name)
+        full = True
+        return grew
+
+    async def write(work: Callable[[Any], Any]) -> Any:
+        if full:
+            msg = "database or disk is full"
+            raise sqlite3.OperationalError(msg)
+        return await run(work)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box.machines, "snapshot", take)
+        patch.setattr(box.db, "run", write)
+        with pytest.raises(sqlite3.OperationalError):
+            await box.versions.save(AGENT, "operator", "no record")
+
+
+async def test_a_snapshot_with_no_confirmed_record_replaces_no_version(
+    two: Callable[[int], Awaitable[Box]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box = await two(1)
+    first = await box.versions.save(AGENT, "operator", "mine")
+    box.clock.now = START + timedelta(seconds=1)
+    await _fails_after_the_snapshot(box, monkeypatch)
+    box.clock.now = START + timedelta(hours=1)
+    await box.versions.save(AGENT, "agent")
+    await box.versions.tick([AGENT])
+    assert first.id in box.snaps()
+    labels = [v.label for v in (await box.versions.listing(AGENT)).versions]
+    assert "mine" in labels
+    # The next good save replaces both.
+    last = await box.versions.save(AGENT, "operator", "next")
+    assert [n for n in box.snaps() if reason_of(n) == "operator"] == [last.id]
+
+
+async def test_a_clock_step_does_not_change_the_order_of_the_saves(
+    two: Callable[[int], Awaitable[Box]],
+) -> None:
+    box = await two(2)
+    made = []
+    for seconds in (0, -60, 10):
+        box.clock.now = START + timedelta(seconds=seconds)
+        made.append((await box.versions.save(AGENT, "operator", "x")).id)
+    assert set(box.snaps()) == set(made[1:])
+    listed = (await box.versions.listing(AGENT)).versions
+    assert [v.id for v in reversed(listed)] == made[1:]
+
+
+async def test_a_late_clean_up_after_a_clock_step_keeps_the_last_save(
+    two: Callable[[int], Awaitable[Box]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box = await two(1)
+    await box.versions.save(AGENT, "operator", "old")
+    box.clock.now = START - timedelta(minutes=1)
+
+    async def fails(*_: Any) -> None:
+        raise IncusError(500, "busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box.machines, "delete_snapshot", fails)
+        last = await box.versions.save(AGENT, "operator", "last")
+    assert len(box.snaps()) == 2
+    await box.versions.tick([AGENT])
+    assert [n for n in box.snaps() if reason_of(n) == "operator"] == [last.id]
+
+
+@pytest.mark.parametrize("reason", ["agent", "schedule", "definition_change"])
+async def test_a_failed_save_removes_no_version_of_its_reason(
+    box: Box, reason: Reason
+) -> None:
+    box.versions._config = replace(
+        box.config, versions_agent=1, versions_scheduled=1, versions_definition=1
+    )
+    only = await box.versions.save(AGENT, reason)
+    box.clock.now = START + timedelta(hours=30)
+    box.fake.full_disk_snapshots = 2
+    with pytest.raises(IncusError):
+        await box.versions.save(AGENT, reason)
+    assert box.snaps() == [only.id]
+    good = await box.versions.save(AGENT, reason)
+    assert box.snaps() == [good.id]
+
+
+async def test_failed_saves_leave_no_pile_of_records(box: Box) -> None:
+    box.fake.full_disk_snapshots = 1000
+    for _ in range(5):
+        with pytest.raises(IncusError):
+            await box.versions.save(AGENT, "agent")
+    count = "SELECT COUNT(*) FROM machine_versions"
+    assert await box.db.run(lambda c: c.execute(count).fetchone()[0]) == 1
+    box.fake.full_disk_snapshots = 0
+    saved = await box.versions.save(AGENT, "agent")
+    assert box.snaps() == [saved.id]
+    assert await box.db.run(lambda c: c.execute(count).fetchone()[0]) == 1
+
+
+async def test_the_daily_save_does_not_wait_for_a_failed_one_or_the_clock(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def daily() -> int:
+        return sum(reason_of(n) == "schedule" for n in box.snaps())
+
+    def full(*_: Any) -> None:
+        msg = "database or disk is full"
+        raise sqlite3.OperationalError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rules, "_confirm", full)
+        await box.versions.tick([AGENT])
+    assert daily() == 1
+    for expected in (2, 2):
+        await box.versions.tick([AGENT])
+        assert daily() == expected
+    # The clock was a year ahead, and now it is right.
+    box.clock.now = START - timedelta(days=365)
+    for expected in (3, 3):
+        await box.versions.tick([AGENT])
+        assert daily() == expected
+
+
+async def _cut_revert(box: Box, version: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app stops just before Incus restores the version."""
+
+    async def cut(*_: Any) -> None:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box.machines, "restore", cut)
+        with pytest.raises(asyncio.CancelledError):
+            await box.versions.revert(AGENT, version, mount_broken=False)
+
+
+async def test_nothing_removes_the_versions_of_a_revert_that_did_not_end(
+    two: Callable[[int], Awaitable[Box]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box = await two(1)
+    target = (await box.versions.save(AGENT, "operator", "A")).id
+    box.clock.now = START + timedelta(seconds=5)
+    box.fake.instances[box.name]["last_used_at"] = "2026-12-09T00:00:00Z"
+    await _cut_revert(box, target, monkeypatch)
+    (broken,) = [n for n in box.snaps() if n != target]
+    box.clock.now = START + timedelta(days=60)
+    later = (await box.versions.save(AGENT, "operator", "B")).id
+    await box.versions.save(AGENT, "agent")
+    await box.versions.tick([AGENT])
+    for name in (target, broken):
+        with pytest.raises(VersionError) as err:
+            await box.versions.delete(AGENT, name)
+        assert err.value.code == "in_use"
+    assert {target, broken, later} <= set(box.snaps())
+    restored = []
+    restore = box.machines.restore
+
+    async def note(agent_id: str, name: str) -> None:
+        restored.append(name)
+        await restore(agent_id, name)
+
+    monkeypatch.setattr(box.machines, "restore", note)
+    assert await box.versions.finish_revert(AGENT)
+    assert restored == [target]
+    # The rules apply again.
+    await box.versions.tick([AGENT])
+    assert [n for n in box.snaps() if reason_of(n) == "operator"] == [later]
+
+
+async def test_nothing_removes_a_version_that_an_export_reads(
+    env: Env, exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    versions = env.machine.versions
+    assert versions is not None
+    monkeypatch.setattr(
+        versions, "_config", replace(versions._config, versions_agent=1)
+    )
+    agent_id, version = exported.url.split("/")[3], exported.url.split("/")[-2]
+    entered, go = asyncio.Event(), asyncio.Event()
+
+    async def chunks(*_: Any) -> AsyncIterator[bytes]:
+        entered.set()
+        await go.wait()
+        yield b"x"
+
+    monkeypatch.setattr(version_api, "export_chunks", chunks)
+    download = asyncio.create_task(env.api.get(exported.url))
+    await entered.wait()
+    await versions.save(agent_id, "agent")
+    await versions.tick([agent_id])
+    response = await env.api.delete(exported.url.removesuffix("/export"))
+    assert response.status == 409
+    assert (await response.json())["error"]["code"] == "in_use"
+    assert version in _snaps(env, agent_id)
+    go.set()
+    assert await (await download).read() == b"x"
+    await versions.tick([agent_id])
+    assert version not in _snaps(env, agent_id)
+
+
 def test_retention_never_removes_the_newest_operator_version() -> None:
-    """Also not to make room for a save that can still fail."""
+    """Also when the cap is full. ``adding`` shows the result after a good save."""
     config = MachineConfig(versions_operator=1)
     old, new = (
         _Snap(
@@ -1528,24 +1748,25 @@ def test_retention_never_removes_the_newest_operator_version() -> None:
             "operator",
             START - timedelta(hours=h),
             20 * GIB,
+            seq=-h,
+            confirmed=True,
         )
         for h in (2, 1)
     )
-    agent = _Snap(snapshot_name("agent", START), "agent", START, 20 * GIB)
-    for adding in (None, "operator", "agent"):
+    agent = _Snap(
+        snapshot_name("agent", START), "agent", START, 20 * GIB, seq=1, confirmed=True
+    )
+    for adding, kept in ((None, 40), ("agent", 40), ("operator", 20)):
         plan = retention_victims(
-            [old, new, agent],
+            [new, agent, old],
             now=START,
             config=config,
-            adding=adding,
+            adding=cast("Reason | None", adding),
         )
-        if adding == "operator":
-            # Both places are free only after the save.
-            assert plan.victims == []
-            assert plan.later == [old.name, new.name]
-        else:
-            assert plan.victims == [old.name]
-            assert plan.kept == 40 * GIB
+        assert set(plan.victims) == {old.name, new.name} - (
+            set() if adding == "operator" else {new.name}
+        )
+        assert plan.kept == kept * GIB
 
 
 async def test_the_cap_never_removes_an_operator_version(box: Box) -> None:
@@ -1632,6 +1853,8 @@ def test_cap_full_is_about_the_saves_of_the_agent() -> None:
             "definition_change",
             START - timedelta(hours=50 - i),
             206 * 1024**2,
+            seq=i,
+            confirmed=True,
         )
         for i in range(50)
     ]

@@ -12,13 +12,17 @@ definition-change version and the time of each agent save.
   change that the operator saves (not for the budget alone), on a schedule
   (an app task, not ``snapshots.schedule``: the cap rule of section 5.8
   applies before each save) and as the broken version before a revert.
-- Retention: the newest scheduled, agent, operator and definition-change
-  versions stay; a definition-change version and a broken version stay for a number
-  of days. Past the disk cap, the oldest scheduled version goes first, then
+- A save writes its record first, then takes the snapshot, then confirms the record.
+  Only a confirmed version takes the place of another one, and the other one goes
+  after that (``_prune``). The order of the versions is the order of the records.
+- Retention (``retention_victims``): the newest scheduled, agent, operator and
+  definition-change versions stay; a definition-change version and a broken
+  version stay for a number of days. Past the disk cap, the oldest scheduled
+  version goes first, then
   the oldest agent version; the newest of each stays, and the cap removes
   nothing when the other versions fill it alone. The outer shell removes
-  each version itself; Incus never expires one, and retention never
-  removes the version at ``/mnt/broken``.
+  each version itself; Incus never expires one. Nothing removes a version that a
+  revert or an export uses, and retention keeps the one at ``/mnt/broken``.
 - The snapshot of an export (``EXPORT_PREFIX``, TASK-293.20) is no version. No
   list shows it, and retention does not count it. The export removes it, and the
   hourly task removes the one of an export that somebody killed.
@@ -35,13 +39,23 @@ definition-change version and the time of each agent save.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import secrets
 import string
-from collections.abc import Awaitable, Callable, Mapping
+import time
+from collections import Counter
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+)
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -81,6 +95,7 @@ REASON: Mapping[str, Reason] = {v: k for k, v in PREFIX.items()}
 EXPORT_PREFIX = "export"
 # An export reads one snapshot for 4 hours at most (``backup/machines.py``).
 EXPORT_HOURS = 6
+_monotonic = time.monotonic
 MAX_LABEL = 200
 # Records of removed versions stay this long for the save count.
 RECORD_DAYS = 2
@@ -216,27 +231,28 @@ class _Snap:
     revert_error: str | None = None
     # The ID in the config of the version.
     installation_id: str = ""
-    # The order in the second of ``time``: the microsecond and the row.
-    order: tuple[int, int] = (0, 0)
+    # The number of its record, or ``None`` with no record.
+    seq: int | None = None
+    # Incus and the database both have the whole version.
+    confirmed: bool = False
+    # The time that Incus gives.
+    created: datetime | None = None
 
 
-def _by_age(snap: _Snap) -> tuple[datetime, tuple[int, int], str]:
-    return snap.time, snap.order, snap.name
+def _age(snap: _Snap) -> tuple[bool, int, datetime, str]:
+    """The order of the versions, oldest first: the order of their records. The clock
+    can go back, and the end of a name is random. A version with no record is newer
+    than the records: it comes from after an older copy of the database. Incus knows
+    its time."""
+    return snap.seq is None, snap.seq or 0, snap.created or snap.time, snap.name
 
 
-def _order(
-    at: datetime, item: Mapping[str, Any], record: sqlite3.Row | None
-) -> tuple[int, int]:
-    """The place of a version in its second ``at``. The end of its name is random.
-    A version with no record has the time of Incus, some moments later."""
-    if record is not None:
-        return datetime.fromisoformat(record["created_at"]).microsecond, record["row"]
+def _created(item: Mapping[str, Any]) -> datetime | None:
     try:
-        late = datetime.fromisoformat(str(item.get("created_at"))) - at
-    except ValueError, TypeError:
-        return 0, 0
-    micros = late // timedelta(microseconds=1)
-    return min(max(micros, 0), 999_999), 0
+        found = datetime.fromisoformat(str(item.get("created_at")))
+    except ValueError:
+        return None
+    return found if found.tzinfo is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,11 +261,9 @@ class Retention:
     and the disk use after their removal."""
 
     victims: list[str]
-    # Versions of the operator that go only after the new one is there.
-    later: list[str]
     used: int
     # The disk use that the cap cannot remove: definition-change, operator and
-    # broken versions, the mounted version and the newest scheduled and agent
+    # broken versions, the versions in use and the newest scheduled and agent
     # versions.
     kept: int
 
@@ -260,26 +274,22 @@ def retention_victims(
     now: datetime,
     config: MachineConfig,
     adding: Reason | None = None,
-    mounted: str | None = None,
+    in_use: Collection[str] = (),
 ) -> Retention:
-    """Apply the retention rules. ``adding`` is the reason of a version
-    that a save adds next: retention keeps room for it. ``mounted`` is the
-    version at ``/mnt/broken``: retention never removes it.
+    """Decide which versions may go. No other function decides it. ``in_use`` holds
+    the versions that never go now (``MachineVersions._in_use``). ``adding``: the
+    result as it is after a good save with this reason, to see if the save fits.
 
-    The count rule keeps the newest scheduled, agent, definition-change and
-    operator versions, and removes the oldest ones first. A save of the operator
-    can fail, so the version that it replaces is in ``later``. The age rule
-    removes old definition-change and broken versions.
-
-    The cap removes the oldest scheduled versions first, then the oldest
-    agent versions. It never removes the newest scheduled version or the
-    newest agent version. When the versions that the cap cannot remove
-    fill the cap alone, the cap removes nothing (review B1)."""
-    ordered = sorted(snaps, key=_by_age)
-    days = timedelta(days=config.version_days)
-    victims: list[str] = []
-    later: list[str] = []
-    keep = {
+    - Count: a scheduled, agent, definition-change or operator version goes when
+      enough confirmed versions of its reason are newer. A version with no confirmed
+      record takes the place of no other one, because its save can be a failed one.
+    - Age: an old definition-change or broken version goes.
+    - Cap: the oldest scheduled versions go first, then the oldest agent versions.
+      The newest one of each reason stays, and the newest confirmed one. When the
+      versions that the cap cannot remove fill it alone, the cap removes nothing
+      (review B1)."""
+    ordered = sorted(snaps, key=_age)
+    counts = {
         "schedule": config.versions_scheduled,
         "agent": config.versions_agent,
         # The cap never removes a definition-change version: without this
@@ -289,35 +299,31 @@ def retention_victims(
         # must not push out a version of the operator (TASK-293.9).
         "operator": config.versions_operator,
     }
+    days = timedelta(days=config.version_days)
+    gone: set[str] = set()
     newest: set[str] = set()
-    for reason, count in keep.items():
-        if reason == adding:
-            count -= 1  # noqa: PLW2901 - room for the new version
+    for reason, count in counts.items():
+        newer = 1 if reason == adding else 0
         of_reason = [s for s in ordered if s.reason == reason]
-        after = reason == adding == "operator"
-        (later if after else victims).extend(
-            s.name
-            for s in of_reason[: max(0, len(of_reason) - count)]
-            if s.name != mounted
-        )
-        if of_reason:
-            newest.add(of_reason[-1].name)
-    counted = set(victims)
-    victims.extend(
+        newest |= {s.name for s in of_reason[-1:]}
+        newest |= {s.name for s in [s for s in of_reason if s.confirmed][-1:]}
+        for snap in reversed(of_reason):
+            if newer >= max(1, count):
+                gone.add(snap.name)
+            newer += snap.confirmed
+    gone |= {
         s.name
         for s in ordered
-        if s.reason in {"definition_change", "before_revert"}
-        and now - s.time > days
-        and s.name != mounted
-        and s.name not in counted
-    )
-    left = [s for s in ordered if s.name not in {*victims, *later}]
+        if s.reason in {"definition_change", "before_revert"} and now - s.time > days
+    }
+    gone -= set(in_use)
+    left = [s for s in ordered if s.name not in gone]
     used = sum(s.bytes for s in left)
     candidates = [
         s
         for reason in ("schedule", "agent")
         for s in left
-        if s.reason == reason and s.name not in newest and s.name != mounted
+        if s.reason == reason and s.name not in newest and s.name not in in_use
     ]
     kept = used - sum(s.bytes for s in candidates)
     cap = config.version_cap_bytes
@@ -331,9 +337,9 @@ def retention_victims(
         for snap in candidates:
             if fits(used):
                 break
-            victims.append(snap.name)
+            gone.add(snap.name)
             used -= snap.bytes
-    return Retention(victims, later, used, kept)
+    return Retention([s.name for s in ordered if s.name in gone], used, kept)
 
 
 # --------------------------------------------------------------- store
@@ -345,8 +351,8 @@ def _now_text(now: datetime) -> str:
 
 def _records(conn: sqlite3.Connection, agent_id: str) -> dict[str, sqlite3.Row]:
     rows = conn.execute(
-        "SELECT snapshot, reason, label, definition_version, created_at,"
-        " rowid AS row"
+        "SELECT seq, snapshot, reason, label, definition_version, created_at,"
+        " confirmed"
         " FROM machine_versions WHERE agent_id = ? AND deleted_at IS NULL",
         (agent_id,),
     ).fetchall()
@@ -356,7 +362,7 @@ def _records(conn: sqlite3.Connection, agent_id: str) -> dict[str, sqlite3.Row]:
 def _agent_saves(conn: sqlite3.Connection, agent_id: str, since: datetime) -> int:
     row = conn.execute(
         "SELECT COUNT(*) FROM machine_versions WHERE agent_id = ?"
-        " AND reason = 'agent' AND created_at >= ?",
+        " AND reason = 'agent' AND confirmed = 1 AND created_at >= ?",
         (agent_id, _now_text(since)),
     ).fetchone()
     return int(row[0])
@@ -371,11 +377,53 @@ def _insert(  # noqa: PLR0913, PLR0917 - one row
     definition_version: int | None,
     now: datetime,
 ) -> None:
+    """The record of a save that begins."""
     with transaction(conn):
         conn.execute(
             "INSERT INTO machine_versions (agent_id, snapshot, reason, label,"
-            " definition_version, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            " definition_version, created_at, confirmed) VALUES (?, ?, ?, ?, ?, ?, 0)",
             (agent_id, snapshot, reason, label, definition_version, _now_text(now)),
+        )
+
+
+def _confirm(conn: sqlite3.Connection, agent_id: str, snapshot: str) -> None:
+    """Incus has the whole snapshot."""
+    with transaction(conn):
+        changed = conn.execute(
+            "UPDATE machine_versions SET confirmed = 1"
+            " WHERE agent_id = ? AND snapshot = ?",
+            (agent_id, snapshot),
+        ).rowcount
+    if changed != 1:
+        raise VersionError("not_found", "a person deleted the agent")
+
+
+def _match_records(conn: sqlite3.Connection, agent_id: str, snaps: list[_Snap]) -> None:
+    """Give each snapshot with no record a record that is not confirmed: an older copy
+    of the database does not know it. Its place in the order stays from now on. Then
+    forget the saves that failed with no snapshot. The caller holds the lock of the
+    agent, so no save runs now. When Incus still makes such a snapshot, the next call
+    gives it a record."""
+    with transaction(conn):
+        conn.executemany(
+            "INSERT INTO machine_versions (agent_id, snapshot, reason, created_at,"
+            " confirmed) VALUES (?, ?, ?, ?, 0) ON CONFLICT (agent_id, snapshot)"
+            " DO UPDATE SET deleted_at = NULL, confirmed = 0",
+            [
+                (agent_id, s.name, s.reason, _now_text(s.time))
+                for s in sorted(snaps, key=_age)
+                if s.seq is None
+            ],
+        )
+        there = {s.name for s in snaps}
+        failed = conn.execute(
+            "SELECT snapshot FROM machine_versions WHERE agent_id = ?"
+            " AND confirmed = 0 AND deleted_at IS NULL",
+            (agent_id,),
+        ).fetchall()
+        conn.executemany(
+            "DELETE FROM machine_versions WHERE agent_id = ? AND snapshot = ?",
+            [(agent_id, r["snapshot"]) for r in failed if r["snapshot"] not in there],
         )
 
 
@@ -454,7 +502,8 @@ def _mark_deleted(
 
 def _last_definition(conn: sqlite3.Connection, agent_id: str) -> int | None:
     row = conn.execute(
-        "SELECT MAX(definition_version) FROM machine_versions WHERE agent_id = ?",
+        "SELECT MAX(definition_version) FROM machine_versions"
+        " WHERE agent_id = ? AND confirmed = 1",
         (agent_id,),
     ).fetchone()
     return None if row[0] is None else int(row[0])
@@ -526,6 +575,10 @@ class MachineVersions:
         self._woken = woken
         self._start_machine = start or machines.start
         self._clock = clock
+        # The exports of the browser that read a version now.
+        self._readers: Counter[tuple[str, str]] = Counter()
+        # The snapshot of each export with machines, and when the app saw it first.
+        self._exports: dict[str, float] = {}
 
     # ------------------------------------------------------------ reads
 
@@ -538,19 +591,21 @@ class MachineVersions:
             reason = reason_of(name)
             if reason is None:
                 continue
-            size, at = item.get("size"), time_of(name)
+            size, record = item.get("size"), records.get(name)
             found.append(
                 _Snap(
                     name,
                     reason,
-                    at,
+                    time_of(name),
                     int(size) if isinstance(size, int) and size > 0 else 0,
                     "old_layout" if old_mount(item) else None,
                     str((item.get("config") or {}).get(INSTALLATION_KEY) or ""),
-                    order=_order(at, item, records.get(name)),
+                    seq=None if record is None else record["seq"],
+                    confirmed=record is not None and bool(record["confirmed"]),
+                    created=_created(item),
                 )
             )
-        return sorted(found, key=_by_age)
+        return sorted(found, key=_age)
 
     async def listing(self, agent_id: str) -> VersionList:
         """The versions of the machine, newest first."""
@@ -560,13 +615,7 @@ class MachineVersions:
         # ``cap_full`` is about the saves of the agent and the schedule: a
         # definition-change save can remove one more definition-change
         # version, so it can fit when they do not (review N1).
-        plan = retention_victims(
-            snaps,
-            now=self._clock(),
-            config=self._config,
-            adding="agent",
-            mounted=mounted,
-        )
+        plan = await self._plan(agent_id, self._clock(), adding="agent")
         versions = [
             Version(
                 id=s.name,
@@ -641,7 +690,9 @@ class MachineVersions:
 
         Raise ``VersionError``: ``rate_limited`` past the agent saves of a
         day, ``too_large`` when retention cannot bring the disk use below
-        the cap. A broken version skips the cap: a revert must keep it."""
+        the cap. A broken version skips the cap: a revert must keep it. A save that
+        fails removes no version. A good save removes the old ones at its end, but
+        not the save of a broken version: its revert needs the other version."""
         if len(label) > MAX_LABEL:
             msg = f"the label has more than {MAX_LABEL} characters"
             raise VersionError("bad_request", msg)
@@ -650,7 +701,6 @@ class MachineVersions:
         except UnicodeEncodeError as err:
             raise VersionError("bad_request", "the label is no valid text") from err
         now = self._clock()
-        later: list[str] = []
         if reason == "agent":
             day = now - timedelta(days=1)
             saves = await self._db.run(lambda c: _agent_saves(c, agent_id, day))
@@ -660,9 +710,10 @@ class MachineVersions:
                     " in one day"
                 )
                 raise VersionError("rate_limited", msg)
+        # First: a snapshot with no record is older than the new version.
+        await self._match(agent_id)
         if reason != "before_revert":
-            # Check the fit first: a save that fails removes nothing.
-            plan = await self._retention(agent_id, now, adding=reason)
+            plan = await self._plan(agent_id, now, adding=reason)
             if plan.used >= self._config.version_cap_bytes:
                 gib = 1024**3
                 msg = (
@@ -675,20 +726,19 @@ class MachineVersions:
                     " versions_definition."
                 )
                 raise VersionError("too_large", msg)
-            await self._apply(agent_id, plan, now)
-            later = plan.later
         name = snapshot_name(reason, now)
-        await self._machines.snapshot(agent_id, name)
         await self._db.run(
             lambda c: _insert(c, agent_id, name, reason, label, definition_version, now)
         )
+        await self._machines.snapshot(agent_id, name)
+        await self._db.run(lambda c: _confirm(c, agent_id, name))
         _LOG.info("machine version %s saved for agent %s", name, agent_id)
-        try:
-            if later:
-                await self._remove(agent_id, later, now)
-        except Exception:
-            # The new version is there. The hourly task removes the old one.
-            _LOG.exception("an old version of agent %s stays", agent_id)
+        if reason != "before_revert":
+            try:
+                await self._prune(agent_id, now)
+            except Exception:
+                # The new version is there. The hourly task removes the old ones.
+                _LOG.exception("old versions of agent %s stay", agent_id)
         return Version(
             name, now.isoformat(), label, reason, 0, reason == "before_revert"
         )
@@ -697,6 +747,7 @@ class MachineVersions:
         """Take the snapshot of an export. The caller holds the lock of the agent.
         Return its name and its root file system (``folder``)."""
         name = _name(EXPORT_PREFIX, self._clock())
+        self._exports[name] = _monotonic()
         await self._machines.snapshot(agent_id, name)
         root = Path(self._machines.paths(agent_id).snapshots_dir) / name / "rootfs"
         return name, root if await asyncio.to_thread(root.is_dir) else None
@@ -707,11 +758,19 @@ class MachineVersions:
         if not _of_export(name):
             raise VersionError("not_found", "no snapshot of an export")
         await self._machines.delete_snapshot(agent_id, name)
+        self._exports.pop(name, None)
 
-    async def _drop_old_exports(self, agent_id: str, now: datetime) -> None:
+    async def _drop_old_exports(self, agent_id: str) -> None:
+        """Remove the snapshot of an export that somebody killed. The app cannot see
+        such an export, so it waits for longer than an export can take. The clock of
+        the host has no part in it. After a new start of the app, the time begins
+        again."""
         for item in await self._machines.snapshots(agent_id):
             name = str(item.get("name", ""))
-            if _of_export(name) and now - time_of(name) > timedelta(hours=EXPORT_HOURS):
+            if not _of_export(name):
+                continue
+            since = self._exports.setdefault(name, _monotonic())
+            if _monotonic() - since > EXPORT_HOURS * 3600:
                 _LOG.warning("removing the snapshot %s of an export that ended", name)
                 await self.delete_export(agent_id, name)
 
@@ -720,7 +779,26 @@ class MachineVersions:
         async with self._lock(agent_id):
             if version not in {s.name for s in await self._snaps(agent_id)}:
                 raise VersionError("not_found", "no version with this ID")
+            # The delete takes ``/mnt/broken`` away when it shows this version.
+            if version in await self._in_use(agent_id, mounted=False):
+                msg = "a revert or an export uses this version. Try again after it ends"
+                raise VersionError("in_use", msg)
             await self._remove(agent_id, [version], self._clock())
+
+    @contextlib.asynccontextmanager
+    async def reading(self, agent_id: str, version: str) -> AsyncIterator[Path | None]:
+        """The root file system of a version (``folder``). Nothing removes the version
+        before the end of the block."""
+        key = agent_id, version
+        async with self._lock(agent_id):
+            root = await self.folder(agent_id, version)
+            self._readers[key] += 1
+        try:
+            yield root
+        finally:
+            self._readers[key] -= 1
+            if not self._readers[key]:
+                del self._readers[key]
 
     async def unmount(self, agent_id: str) -> bool:
         """Take ``/mnt/broken`` away (the operator only)."""
@@ -963,12 +1041,11 @@ class MachineVersions:
         async with self._lock(agent_id):
             if await self._machines.get(agent_id) is None:
                 return
-            if await self._db.run(lambda c: _pending_revert(c, agent_id)):
-                return  # the retention could remove its version
+            await self._drop_old_exports(agent_id)
             now = self._clock()
-            await self._drop_old_exports(agent_id, now)
-            plan = await self._retention(agent_id, now)
-            await self._apply(agent_id, plan, now)
+            plan = await self._prune(agent_id, now)
+            if await self._db.run(lambda c: _pending_revert(c, agent_id)):
+                return  # the disk can be of the time before the revert or after it
             if plan.used > self._config.version_cap_bytes:
                 _LOG.warning(
                     "the versions of agent %s use %d bytes, above the cap of"
@@ -981,10 +1058,13 @@ class MachineVersions:
             if await self._machines.state(agent_id) != "running":
                 return
             scheduled = [
-                s for s in await self._snaps(agent_id) if s.reason == "schedule"
+                s
+                for s in await self._snaps(agent_id)
+                if s.reason == "schedule" and s.confirmed
             ]
             due = timedelta(hours=self._config.version_schedule_hours)
-            if scheduled and now - scheduled[-1].time < due:
+            # A time far in the future is of a clock that was wrong.
+            if scheduled and abs(now - scheduled[-1].time) < due:
                 return
             try:
                 await self.save_locked(agent_id, "schedule", "")
@@ -995,22 +1075,45 @@ class MachineVersions:
 
     # ---------------------------------------------------------- helpers
 
-    async def _retention(
+    async def _in_use(self, agent_id: str, *, mounted: bool = True) -> set[str]:
+        """The versions that must stay: the two of a revert that did not end, those
+        that an export reads, and the one at ``/mnt/broken``. The caller holds the
+        lock of the agent, so no new one comes before a delete."""
+        found = {v for (agent, v) in self._readers if agent == agent_id}
+        revert = await self._db.run(lambda c: _pending_revert(c, agent_id))
+        if revert is not None:
+            found |= {revert.version, revert.broken}
+        if mounted and (name := await self._machines.mounted(agent_id)) is not None:
+            found.add(name)
+        return found
+
+    async def _plan(
         self, agent_id: str, now: datetime, *, adding: Reason | None = None
     ) -> Retention:
-        """The retention plan of the machine. It removes nothing."""
-        snaps = await self._snaps(agent_id)
-        mounted = await self._machines.mounted(agent_id)
+        """What the rules remove (``retention_victims``). It removes nothing."""
         return retention_victims(
-            snaps, now=now, config=self._config, adding=adding, mounted=mounted
+            await self._snaps(agent_id),
+            now=now,
+            config=self._config,
+            adding=adding,
+            in_use=await self._in_use(agent_id),
         )
 
-    async def _apply(self, agent_id: str, plan: Retention, now: datetime) -> None:
-        if plan.victims:
-            await self._remove(agent_id, plan.victims, now)
+    async def _match(self, agent_id: str) -> None:
+        snaps = await self._snaps(agent_id)
+        await self._db.run(lambda c: _match_records(c, agent_id, snaps))
+
+    async def _prune(self, agent_id: str, now: datetime) -> Retention:
+        """Remove what the rules allow. The caller holds the lock of the agent."""
+        await self._match(agent_id)
+        plan = await self._plan(agent_id, now)
+        await self._remove(agent_id, plan.victims, now)
+        return plan
 
     async def _remove(self, agent_id: str, names: list[str], now: datetime) -> None:
         for name in names:
             await self._machines.delete_snapshot(agent_id, name)
             _LOG.info("machine version %s of agent %s removed", name, agent_id)
-        await self._db.run(lambda c: _mark_deleted(c, agent_id, names, now))
+            await self._db.run(
+                partial(_mark_deleted, agent_id=agent_id, names=[name], now=now)
+            )

@@ -1,7 +1,7 @@
 """TASK-293.9: the versions that the operator saves.
 
 The table of the versions is built again for the new reason. Each row, its
-order, the columns and the index stay the same.
+order, the old columns and the index stay the same. Two columns are new.
 """
 
 from __future__ import annotations
@@ -30,6 +30,19 @@ INDEXES = (
     " WHERE type = 'index' AND tbl_name = 'machine_versions' ORDER BY name"
 )
 KEYS = "SELECT * FROM pragma_foreign_key_list('machine_versions')"
+
+
+NEW = {"seq", "confirmed"}
+
+
+def _old(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The rows and the columns without the new ones."""
+    return [
+        # The primary key is now ``seq``, and ``cid`` is the place of the column.
+        {k: v for k, v in row.items() if k not in {*NEW, "pk", "cid"}}
+        for row in rows
+        if row.get("name") not in NEW
+    ]
 
 
 def _all(conn: sqlite3.Connection, sql: str) -> list[dict[str, object]]:
@@ -61,7 +74,10 @@ def test_the_new_reason_keeps_each_old_version(tmp_path: Path) -> None:
 
     assert VERSION in migrate(conn, default_source())
 
-    assert [_all(conn, sql) for sql in (READ, COLUMNS, INDEXES, KEYS)] == old
+    new = [_all(conn, sql) for sql in (READ, COLUMNS, INDEXES, KEYS)]
+    assert [_old(rows) for rows in new] == [_old(rows) for rows in old]
+    # The order is the old one. Each old row came after its snapshot.
+    assert [(r["seq"], r["confirmed"]) for r in new[0]] == [(r["n"], 1) for r in old[0]]
     conn.execute(insert, (10, agent.id, "s10", "operator", "x", None, NOW, None))
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(insert, (11, agent.id, "s11", "other", "x", None, NOW, None))

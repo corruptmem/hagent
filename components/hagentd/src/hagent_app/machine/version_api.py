@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +53,7 @@ STATUS = {
     "bad_request": 400,
     "not_found": 404,
     "old_layout": 409,
+    "in_use": 409,
     "too_large": 413,
     "rate_limited": 429,
     "export_failed": 502,
@@ -143,26 +144,30 @@ class VersionApi:
             raise ApiError(404, "not_found", "no version is at /mnt/broken")
         return web.Response(status=204)
 
+    @contextlib.asynccontextmanager
     async def _source(
         self, request: web.Request, version: str
-    ) -> tuple[Path, list[str]]:
+    ) -> AsyncIterator[tuple[Path, list[str]]]:
         """The root file system of a version on the host, and the backup
-        exclusions of the agent."""
+        exclusions of the agent. The version stays until the end of the block."""
         agent_id, versions = await self._agent(request)
-        with _errors():
-            try:
-                root = await versions.folder(agent_id, version)
-            except (aiohttp.ClientError, TimeoutError) as err:
-                raise ApiError(502, "incus_error", "Incus did not answer") from err
-            patterns = await versions.exclude(agent_id)
-        if root is None:
-            raise ApiError(
-                503,
-                "export_unavailable",
-                "the app cannot read the snapshots of the pool; "
-                "see deploy/machine/README.md",
-            )
-        return root, patterns
+        async with contextlib.AsyncExitStack() as stack:
+            with _errors():
+                try:
+                    root = await stack.enter_async_context(
+                        versions.reading(agent_id, version)
+                    )
+                except (aiohttp.ClientError, TimeoutError) as err:
+                    raise ApiError(502, "incus_error", "Incus did not answer") from err
+                patterns = await versions.exclude(agent_id)
+            if root is None:
+                raise ApiError(
+                    503,
+                    "export_unavailable",
+                    "the app cannot read the snapshots of the pool; "
+                    "see deploy/machine/README.md",
+                )
+            yield root, patterns
 
     async def _export(self, request: web.Request) -> web.StreamResponse:
         version = request.match_info["version"]
@@ -176,8 +181,11 @@ class VersionApi:
         try:
             # The time limit and the watch hold for the whole request, also for
             # the calls before the archive starts.
-            async with asyncio.timeout(EXPORT_SECONDS) as limit, watched(request):
-                root, patterns = await self._source(request, version)
+            async with (
+                asyncio.timeout(EXPORT_SECONDS) as limit,
+                watched(request),
+                self._source(request, version) as (root, patterns),
+            ):
                 async with contextlib.aclosing(export_chunks(root, patterns)) as chunks:
                     with _errors():
                         async for chunk in chunks:
