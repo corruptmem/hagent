@@ -72,16 +72,19 @@ impl Failure {
             "only the operator can turn on this group of tools; tell them what you need"
                 .clone_into(&mut found.next);
         }
-        let seconds = json
-            .pointer("/error/retry_after")
-            .filter(|v| v.is_number())
-            .map(ToString::to_string)
-            .or_else(|| retry_after.map(str::to_owned));
-        if let Some(seconds) = seconds {
-            found.next = format!("wait {seconds} s; {}", found.next);
-            found.retry_after = seconds.trim().parse().ok();
+        match json.pointer("/error/retry_after") {
+            Some(Value::Number(seconds)) => found.wait(Some(seconds.clone())),
+            _ => found.wait(retry_after.and_then(seconds)),
         }
-        found
+    }
+
+    /// Tell the seconds to wait, when the channel gives them.
+    pub fn wait(mut self, seconds: Option<Number>) -> Self {
+        if let Some(seconds) = &seconds {
+            self.next = format!("wait {seconds} s; {}", self.next);
+        }
+        self.retry_after = seconds;
+        self
     }
 
     /// The JSON object for stderr with `--json`, on one line.
@@ -109,6 +112,11 @@ impl Failure {
         }
         out
     }
+}
+
+/// The seconds of a `Retry-After` header. Its other form is a date.
+pub fn seconds(header: &str) -> Option<Number> {
+    header.trim().parse::<u32>().ok().map(Number::from)
 }
 
 /// The hagent code and the reason of an error body.

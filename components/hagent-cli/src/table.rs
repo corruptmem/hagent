@@ -2506,9 +2506,10 @@ stop is over, or none is planned. Then read your inbox.",
         example: "hagent-cli radio stream-records --address AA:BB:CC:DD:EE:FF --for 60",
         notes: "Each line is one event. SIGINT, SIGTERM, --for and --limit end the stream with exit \
 0. A cut connection gives exit 3. With --reconnect, the program connects again after a pause of 1 to \
-30 s, or of the seconds that the app asks for. It goes on after the last event, so it loses no record \
-that the app still has. A refusal still ends it, and so does a fault of the first connection. It \
-prints the live event again after each new connection.",
+30 s, or of the seconds that the app asks for. It goes on after the last record, so it loses no record \
+that the app still has. --for, --limit and --min-interval go on over the cut. The program also tries \
+again after rate_limited, radio_unavailable, unavailable and upstream_error. Each other refusal ends \
+it, for example scope_denied, agent_off and maintenance. So does each failure of the first connection.",
         check: "--after with the seq of the last record goes on with no gap.",
         run: Run::Events("record"),
         wait: 45,
@@ -2534,8 +2535,10 @@ prints the live event again after each new connection.",
         notes: "Each line is one event. The first event is present: what is there now. SIGINT, \
 SIGTERM, --for and --limit end the stream with exit 0. A cut connection gives exit 3. With \
 --reconnect, the program connects again after a pause of 1 to 30 s, or of the seconds that the app \
-asks for. Then present comes again. The app does not store the events, so the ones of the pause are \
-lost. A refusal still ends the program, and so does a fault of the first connection.",
+asks for. The app does not store the events, so the ones of the pause are lost. Then present comes \
+again: compare it with what you knew. The program also tries again after rate_limited, \
+radio_unavailable, unavailable and upstream_error. Each other refusal ends it, for example \
+scope_denied, agent_off and maintenance. So does each failure of the first connection.",
         run: Run::Events("radio"),
         wait: 45,
         ..DEFAULT

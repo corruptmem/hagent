@@ -16,17 +16,19 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.common.people import Person
+from hagent_app.machine import ha_routes
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.radio_routes import RadioChannel
 from hagent_app.machine.radio_stream import RadioStreams, StreamLimits
+from hagent_app.radio import RadioBatch, RadioConfig
+from hagent_app.radio.store import RadioStore
 from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
@@ -52,7 +54,7 @@ from test_machine_requests import Env as RequestEnv
 from test_machine_requests import env as request_env  # noqa: F401 - the fixture
 from test_outside_git import Git, commit, git
 from test_outside_git import out as out  # noqa: PLC0414 - the fixture
-from test_radio_stream import KITCHEN, PHONE, FakeFeed
+from test_radio_stream import KITCHEN, PHONE, FakeFeed, store_record
 from test_radio_stream import record as radio_record
 from test_radio_tools import FakeStore, radio_env
 
@@ -73,6 +75,7 @@ class Done:
     code: int
     out: str
     err: str
+    is_json: bool = False
 
     @property
     def json(self) -> Any:
@@ -95,15 +98,18 @@ async def cli(sock: Path, *args: str, stdin: str = "") -> Done:
     finally:
         if process.returncode is None:
             process.kill()
-    return Done(process.returncode or 0, out.decode(), err.decode())
+    return Done(process.returncode or 0, out.decode(), err.decode(), "--json" in args)
 
 
 def refused(done: Done, code: str, exit_status: int) -> None:
     """The refusal is on stderr only, with its code and a next step. With
     ``--json`` it is one JSON object."""
-    if done.err.startswith("{"):
+    if done.is_json:
         error = json.loads(done.err)
-        assert (error["code"], bool(error["next"])) == (code, True), done.err
+        assert set(error) == {"code", "message", "retry_after", "next"}
+        assert error["code"] == code
+        assert error["message"]
+        assert error["next"]
     else:
         assert done.err.startswith(f"error: {code}: "), (done.err, done.out)
         assert "\nnext: " in done.err
@@ -908,55 +914,139 @@ async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:
             await server.close_all()
 
 
-def _has_stream(streams: RadioStreams, agent_id: str) -> bool:
-    return streams.open_count(agent_id) > 0
+@dataclass
+class RadioLine:
+    """The channel of one agent. A test cuts it and opens it again."""
+
+    sock: Path
+    feed: Any
+    env: Any
+    agent_id: str
+
+    @asynccontextmanager
+    async def open(self, limits: StreamLimits | None = None) -> AsyncIterator[None]:
+        """Give control back when the stream of the program is open."""
+
+        async def facts(_agent_id: str) -> dict[str, Any] | None:
+            return {}
+
+        audit = AuditLog(self.env.db)
+        streams = RadioStreams(
+            lambda: self.feed, self.env.agents.reader, lambda: audit, limits
+        )
+        server = ChannelServer(facts, ChannelServices(radio_streams=streams))
+        await server.open(self.agent_id, self.sock, None)
+        try:
+            await wait_until(lambda: streams.open_count(self.agent_id) > 0)
+            # The program also needs the first bytes of the answer.
+            await asyncio.sleep(0.3)
+            yield
+        finally:
+            await streams.stop()
+            await server.close_all()
+
+
+@asynccontextmanager
+async def radio_line(tmp_path: Path, feed: Any) -> AsyncIterator[RadioLine]:
+    async with radio_env(tmp_path, FakeStore()) as env, short_dir() as folder:
+        data = json.dumps(definition(name="Radio", tools__radio=True))
+        agent = await env.agents.create(AgentDefinition.from_json(data))
+        yield RadioLine(folder / "a.sock", feed, env, agent.id)
+
+
+def follow(line: RadioLine, *more: str) -> asyncio.Task[Done]:
+    """Start the program. It needs the channel only at its first request, so
+    the caller opens the channel next, before the loop runs again."""
+
+    async def run() -> Done:
+        await wait_until(line.sock.exists)
+        words = ("radio", "stream-records", "--reconnect", "--json", *more)
+        return await cli(line.sock, *words)
+
+    return asyncio.create_task(run())
+
+
+async def record_ids(running: asyncio.Task[Done]) -> list[str]:
+    """The IDs that the program printed. It printed nothing else."""
+    done = await asyncio.wait_for(running, WAIT_SECONDS)
+    assert (done.code, done.err) == (0, "")
+    events = [json.loads(row) for row in done.out.splitlines()]
+    assert {e["event"] for e in events} == {"record"}
+    return [e["id"] for e in events]
 
 
 async def test_a_radio_stream_goes_on_after_a_restart_of_the_channel(
     tmp_path: Path,
 ) -> None:
     """No record gets lost, also when none came before the cut."""
-    async with radio_env(tmp_path, FakeStore()) as env, short_dir() as folder:
-        audit, feed = AuditLog(env.db), FakeFeed()
-        data = json.dumps(definition(name="Radio", tools__radio=True))
-        agent = await env.agents.create(AgentDefinition.from_json(data))
-        sock = folder / "a.sock"
+    feed = FakeFeed()
 
-        async def facts(_agent_id: str) -> dict[str, Any] | None:
-            return {}
+    def write() -> None:
+        feed.commit([(KITCHEN, radio_record(PHONE, -60, time.time()))])
 
-        @asynccontextmanager
-        async def channel() -> AsyncIterator[RadioStreams]:
-            streams = RadioStreams(
-                lambda: cast("Any", feed), env.agents.reader, lambda: audit
-            )
-            server = ChannelServer(facts, ChannelServices(radio_streams=streams))
-            await server.open(agent.id, sock, None)
-            try:
-                yield streams
-            finally:
-                await streams.stop()
-                await server.close_all()
+    async with radio_line(tmp_path, feed) as line:
+        running = follow(line, "--limit", "4")
+        async with line.open():
+            pass
+        write()
+        for _ in range(2):
+            async with line.open():
+                write()
+                await asyncio.sleep(0.3)
+            write()
+        assert await record_ids(running) == ["1", "2", "3", "4"]
 
-        line = ("radio", "stream-records", "--reconnect", "--limit", "4", "--json")
-        running: asyncio.Task[Done] | None = None
-        for number in range(3):
-            async with channel() as streams:
-                if running is None:
-                    running = asyncio.create_task(cli(sock, *line))
-                await wait_until(partial(_has_stream, streams, agent.id))
-                if number:
-                    # While the program listens, and in the next cut.
-                    feed.commit([(KITCHEN, radio_record(PHONE, -60, time.time()))])
-                    await asyncio.sleep(0.3)
-            feed.commit([(KITCHEN, radio_record(PHONE, -60, time.time()))])
-            assert not running.done() or number == 2
-        assert running is not None
-        done = await asyncio.wait_for(running, WAIT_SECONDS)
-        assert (done.code, done.err) == (0, "")
-        events = [json.loads(row) for row in done.out.splitlines()]
-        ids = [e["id"] for e in events if e["event"] == "record"]
-        assert ids == ["1", "2", "3", "4"]
+
+async def test_a_quiet_radio_stream_repeats_no_old_record(tmp_path: Path) -> None:
+    """The real store: an idle store has no mark near the start of the program."""
+    store = RadioStore(RadioConfig(flush_seconds=0.05), tmp_path / "radio.sqlite")
+    await store.open()
+
+    async def write(at: float) -> None:
+        flushed = asyncio.Event()
+        unsubscribe = store.subscribe(lambda _batch: flushed.set())
+        store.add(RadioBatch("bluetooth", [(KITCHEN, store_record(PHONE, at))]))
+        async with asyncio.timeout(WAIT_SECONDS):
+            await flushed.wait()
+        unsubscribe()
+
+    try:
+        async with radio_line(tmp_path, store) as line:
+            await write(time.time() - 1800)
+            running = follow(line, "--limit", "1")
+            async with line.open():
+                pass
+            # The advert is older than the program: the record is still new.
+            await write(time.time() - 60)
+            async with line.open():
+                assert await record_ids(running) == ["2"]
+    finally:
+        await store.stop()
+
+
+async def test_the_minimum_interval_holds_over_a_restart_of_the_channel(
+    tmp_path: Path,
+) -> None:
+    feed = FakeFeed()
+    async with radio_line(tmp_path, feed) as line:
+        running = follow(line, "--min-interval", "60", "--limit", "2")
+        async with line.open():
+            feed.commit([(KITCHEN, radio_record(PHONE, -60, 0.0))])
+            await asyncio.sleep(0.3)
+        feed.commit([(KITCHEN, radio_record(PHONE, -60, 1.0))])
+        async with line.open():
+            feed.commit([(KITCHEN, radio_record(PHONE, -60, 60.0))])
+            assert await record_ids(running) == ["1", "3"]
+
+
+async def test_a_refused_websocket_names_the_seconds_to_wait(
+    ha_env: HAEnv,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ha_routes, "MAX_WEBSOCKETS", 0)
+    done = await cli(ha_env.sock, "ha", "send-commands", '{"type":"ping"}', "--json")
+    refused(done, "rate_limited", 8)
+    assert json.loads(done.err)["retry_after"] == 1
 
 
 # ----------------------------------------------------------------- models

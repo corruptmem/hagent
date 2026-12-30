@@ -288,6 +288,9 @@ fn read_words(cmd: &'static Command, words: &[String]) -> Result<Args> {
             continue;
         }
         match name {
+            "--json" if inline.is_some() => {
+                return Err(Failure::usage("--json takes no value"));
+            }
             "--json" => args.json = true,
             "--timeout" => {
                 let seconds = value()?.parse::<f64>().ok();
@@ -500,7 +503,7 @@ fn time(text: &str, future: bool) -> Option<String> {
 }
 
 /// ISO 8601 text in UTC of seconds since the epoch.
-pub fn iso(at: u64) -> String {
+fn iso(at: u64) -> String {
     let (days, rest) = (at / 86400, at % 86400);
     // The civil calendar from a day count (Howard Hinnant, days_from_civil).
     let z = days + 719_468;

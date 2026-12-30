@@ -2695,7 +2695,7 @@ Route: `GET /radio/stream`
 
 Errors: `bad_request`, `scope_denied`, `rate_limited`, `radio_unavailable`.
 
-Each line is one event. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. A cut connection gives exit 3. With --reconnect, the program connects again after a pause of 1 to 30 s, or of the seconds that the app asks for. It goes on after the last event, so it loses no record that the app still has. A refusal still ends it, and so does a fault of the first connection. It prints the live event again after each new connection.
+Each line is one event. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. A cut connection gives exit 3. With --reconnect, the program connects again after a pause of 1 to 30 s, or of the seconds that the app asks for. It goes on after the last record, so it loses no record that the app still has. --for, --limit and --min-interval go on over the cut. The program also tries again after rate_limited, radio_unavailable, unavailable and upstream_error. Each other refusal ends it, for example scope_denied, agent_off and maintenance. So does each failure of the first connection.
 
 ```sh
 hagent-cli radio stream-records --address AA:BB:CC:DD:EE:FF --for 60
@@ -2722,7 +2722,7 @@ Route: `GET /radio/events`
 
 Errors: `bad_request`, `scope_denied`, `rate_limited`, `radio_unavailable`.
 
-Each line is one event. The first event is present: what is there now. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. A cut connection gives exit 3. With --reconnect, the program connects again after a pause of 1 to 30 s, or of the seconds that the app asks for. Then present comes again. The app does not store the events, so the ones of the pause are lost. A refusal still ends the program, and so does a fault of the first connection.
+Each line is one event. The first event is present: what is there now. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. A cut connection gives exit 3. With --reconnect, the program connects again after a pause of 1 to 30 s, or of the seconds that the app asks for. The app does not store the events, so the ones of the pause are lost. Then present comes again: compare it with what you knew. The program also tries again after rate_limited, radio_unavailable, unavailable and upstream_error. Each other refusal ends it, for example scope_denied, agent_off and maintenance. So does each failure of the first connection.
 
 ```sh
 hagent-cli radio stream-events --kind identity_seen --kind identity_gone --for 600
