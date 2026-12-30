@@ -140,6 +140,7 @@ def test_each_built_in_harness_has_the_budgets_and_known_settings() -> None:
 def test_only_provider_and_ux_settings_are_general() -> None:
     assert set(GENERAL_SETTINGS) == {
         "low_credit_threshold_usd",
+        "spend_difference_usd",
         "price_overrides",
         "genai_prices_auto_update",
         "openrouter_anthropic_first_party",

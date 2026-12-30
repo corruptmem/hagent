@@ -741,6 +741,14 @@ async def test_an_ended_access(out: Git) -> None:
     await out.proposals.tidy()
     assert not out.store(agent, program.access).exists()
     assert (await out.rows(agent))[0].state == "declined"
+    await out.env.h.db.run(
+        lambda c: c.execute("UPDATE outside_proposals SET ended_at = 0")
+    )
+    await out.proposals.tidy()
+    (run,) = await out.env.db(
+        "SELECT deleted FROM retention_runs WHERE job='proposals'"
+    )
+    assert json.loads(run[0]) == {"outside_proposals": 1}
 
 
 async def test_the_end_takes_back_the_message(out: Git) -> None:

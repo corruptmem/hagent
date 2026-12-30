@@ -351,11 +351,11 @@ async def test_exemption_covers_only_the_link_path(env: Env, path: str) -> None:
         assert (await resp.json())["error"]["code"] == "forbidden"
 
 
-def test_default_components_exempt_only_the_link_path() -> None:
+def test_default_components_exempt_only_the_link_and_the_health_path() -> None:
     components = default_components()
     guard = next(c for c in components if isinstance(c, IngressGuard))
     assert guard._exempt == ()
-    assert guard._exempt_exact == {LINK_PATH}
+    assert guard._exempt_exact == {"/api/link/ws", "/api/health"}
     assert guard._exempt_path(LINK_PATH)
     assert not guard._exempt_path(LINK_PATH + "/x")
     assert not guard._exempt_path(INFO_PATH)
@@ -1140,7 +1140,7 @@ async def test_hello_keeps_protocol_1_and_adds_the_revision(env: Env) -> None:
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 24)
+    assert (hello["protocol"], hello["revision"]) == (1, 25)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1451,6 +1451,27 @@ async def test_the_hello_and_a_message_send_the_installation_budgets(
     env.events.publish("settings", "updated", "settings")
     message = await receive_type(ws, "installation_budgets")
     assert message["installation_budgets"] == []
+    await ws.close()
+
+
+async def test_the_hello_and_a_message_send_the_spend_comparison(env: Env) -> None:
+    """TASK-293.12 (revision 25)."""
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    # No OpenRouter key: no difference.
+    none = dict.fromkeys(("day", "provider_usd", "recorded_usd", "threshold_usd"))
+    assert hello["spend"] == {"differs": False, **none}
+    state = {
+        "differs": True,
+        "day": "2026-12-07",
+        "provider_usd": 3.5,
+        "recorded_usd": 1.25,
+        "threshold_usd": 1.0,
+    }
+    env.link.spend = lambda: state
+    env.link.spend_changed()
+    message = await receive_type(ws, "spend")
+    assert message["spend"] == state
     await ws.close()
 
 

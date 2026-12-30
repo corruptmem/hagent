@@ -115,6 +115,7 @@ MACHINE = HarnessDescriptor(
             "machine.notify_critical",
             "machine.limits",
             "machine.effort_caps",
+            "machine.provider_tools",
             # TASK-241.7: the remote of each registered repository.
             "machine.repos",
         }

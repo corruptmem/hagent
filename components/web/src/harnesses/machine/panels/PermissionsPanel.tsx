@@ -2,7 +2,8 @@
  * The /permissions panel (TASK-210.28): the HA entities and domains with
  * Read or Control, the HA services (TASK-248.3), the rights on the automations
  * (TASK-290, `AutomationRights.tsx`), the allowed models, the
- * peer agents, the radio scope and the hosts of the egress allowlist.
+ * peer agents, the radio scope, the hosts of the egress allowlist and the tools of the model
+ * provider (TASK-293.5).
  *
  * Each edit is one save of the definition (`changeDefinition.ts`): it makes
  * one version, so /versions can revert it. The app checks each save. The
@@ -22,7 +23,7 @@ import {
   keys,
   settingsQuery,
 } from "../../../api/queries";
-import type { Agent, AgentDefinition } from "../../../api/types";
+import type { Agent, AgentDefinition, ProviderTool } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { Dialog, Icon, Loading } from "../../../components/ui";
@@ -106,6 +107,7 @@ function Permissions({ agent }: { agent: Agent }) {
       <Services agent={agent} saving={saving} />
       <Automations agent={agent} saving={saving} />
       <Models agent={agent} />
+      <ProviderTools agent={agent} saving={saving} />
       <Peers agent={agent} saving={saving} />
       <Radio agent={agent} saving={saving} />
       <Notes agent={agent} saving={saving} />
@@ -1234,6 +1236,79 @@ function Notes({ agent, saving }: { agent: Agent; saving: Saving }) {
             />
           </label>
         </li>
+      </ul>
+    </Section>
+  );
+}
+
+const PROVIDER_TOOLS: { kind: ProviderTool; label: string; note: string }[] = [
+  {
+    kind: "web_search",
+    label: "Web search",
+    note: "OpenAI and Anthropic: $0.01 for each search, at most 10 in one call",
+  },
+  {
+    kind: "mcp",
+    label: "Remote MCP servers",
+    note: "Only the hosts of the network list, on port 443",
+  },
+  {
+    kind: "media_url",
+    label: "Images and files from a URL",
+    note: "Only the hosts of the network list, on port 443",
+  },
+];
+
+/** The work that the model provider does in a model call (TASK-293.5). */
+function ProviderTools({ agent, saving }: { agent: Agent; saving: Saving }) {
+  const list = agent.definition.machine.provider_tools ?? [];
+  return (
+    <Section
+      title="Tools of the model provider"
+      aside={<span className="machine-rows-muted">Off by default</span>}
+    >
+      <ul
+        className="machine-permission-rows"
+        aria-label="Tools of the model provider"
+      >
+        {PROVIDER_TOOLS.map(({ kind, label, note }) => {
+          const on = list.includes(kind);
+          return (
+            <li
+              key={kind}
+              className="machine-permission-row"
+              aria-busy={saving.busy === `provider ${kind}`}
+            >
+              <span className="machine-permission-name">
+                {label}
+                <span className="machine-permission-limit">{note}</span>
+              </span>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={label}
+                  checked={on}
+                  disabled={saving.busy !== null}
+                  onChange={() => {
+                    void saving.save(`provider ${kind}`, (d) => {
+                      const rest = (d.machine.provider_tools ?? []).filter(
+                        (k) => k !== kind,
+                      );
+                      return {
+                        ...d,
+                        machine: {
+                          ...d.machine,
+                          provider_tools: on ? rest : [...rest, kind],
+                        },
+                      };
+                    });
+                  }}
+                />
+              </label>
+            </li>
+          );
+        })}
       </ul>
     </Section>
   );

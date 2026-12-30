@@ -58,6 +58,10 @@ async def test_chat_on_both_providers(  # noqa: PLR0913, PLR0917 - parametrized
     assert isinstance(metered.wrapped.wrapped, expected)
 
     output = await _run(metered, stream=stream)
+    # The price table has only the standard tier. The project at OpenAI can have
+    # another one. OpenRouter reports the cost.
+    tier = "default" if provider == "openai" else None
+    assert env.fake.seen[0].body.get("service_tier") == tier
     assert output.startswith("Blue")
     assert env.fake.seen[0].url.endswith(path)
 

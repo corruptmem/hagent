@@ -131,10 +131,14 @@ def default_components() -> list[Component]:
   a session with no further step. A route that checks its caller itself must be
   in `open_routes` in `app.py`, and in the list of `tests/test_login.py`.
 - The integration link connects from HA Core, not from that address.
-  `default_components()` gives its exact path, and only that path, to
-  `IngressGuard(exempt_paths=LinkComponent.exempt_paths)`. Subpaths of the
-  link path are not exempt. The link checks the shared secret itself. Do
-  not add other exempt paths.
+  The link checks the shared secret itself. So `default_components()` exempts
+  its exact path `/api/link/ws` from `IngressGuard`.
+- The health command of the image connects from 127.0.0.1, which is often not
+  an allowed address (`hagent_app/health.py`). So the exact path `/api/health`
+  is exempt too, and it is in `open_routes`: it needs no session. It
+  answers only `{"ok": true}`. `OriginGuard` still checks its `Host` header.
+- These two paths are the only ones that `IngressGuard` exempts. Their subpaths are
+  not exempt. Do not add other exempt paths.
 - `UiComponent` serves the UI on every path that does not start with
   `api/`. Its route pattern excludes `api/`, so it never hides a route
   that another component adds. Put new routes under `/api/<area>`.
@@ -1013,6 +1017,14 @@ Without it, a later upgrade ignores a model that the operator picked in the olde
 release. The effort caps are gone. A model that a program chose in its machine
 stays there, and no definition shows it.
 
+Migration `20261230182127_provider_call_searches` (TASK-293.5) has a revert file.
+The release before it has no definition field `machine.provider_tools`, and refuses a
+definition with it. The revert file
+`src/hagent_app/storage/revert/20261230182127_provider_call_searches.sql` removes
+the field from each definition version, the column `provider_calls.web_searches` and the
+row of the migration. The provider tools of each agent and the counts of the web
+searches are lost. Run it with `sqlite3 -bail` and the steps above.
+
 To go back over more than one migration, run the revert files from the newest
 to the oldest. Run each with `sqlite3 -bail` and the steps above. A copy of
 the data folder from before the update is the only way back with all rows.
@@ -1148,6 +1160,7 @@ necessary:
 | `HAGENT_HA_URL` | The HA WebSocket URL, for example `ws://192.0.2.5:8123/api/websocket`. | none: the app does not start |
 | `HAGENT_HA_TOKEN` | The access token. | none: the app does not start |
 | `HAGENT_PORT` | The HTTP port. | `8099` |
+| `HAGENT_PORT_FILE` | The file for the port that the app holds. The health command reads it. The image sets `/run/hagent.port`. | no file |
 | `HAGENT_LOG_LEVEL` | The log level. | `INFO` |
 | `HAGENT_OPENAI_API_KEY` | The OpenAI API key. | the `providers` option |
 | `HAGENT_OPENROUTER_API_KEY` | The OpenRouter API key. | the `providers` option |

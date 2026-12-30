@@ -38,6 +38,12 @@ PodmanArgs=--ulimit=nofile=65536:65536
 # the process 20 s after the signal. After this time, Podman kills the
 # container. components/hagentd/tests/test_image_files.py checks the order.
 StopTimeout=40
+# The health command of the image fails while the event loop of the app is blocked.
+# After 5 failures in a row, Podman kills the container, and Restart=always starts it
+# again. A slow start or a long migration is no failure. The image holds the command
+# and its times. An image from before this line fails the check during a long start:
+# use it with its own unit.
+HealthOnFailure=kill
 
 [Service]
 # Podman listens on each published port itself, for a moment, before it

@@ -68,6 +68,7 @@ from hagent_app.harness.kinds import LEGACY_KIND
 from hagent_app.settings.model import DEFAULT_RECORD_RETENTION
 from hagent_app.storage import message_limits
 from hagent_app.storage.database import transaction
+from hagent_app.storage.retention import record_run
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -508,7 +509,7 @@ async def prune(
             partial(_denials, before=_cutoff(now, DENIAL_DAYS), cursor=cursor)
         )
         report.add("tool_audit", deleted)
-    while await batch(
+    while removed := await batch(
         lambda c: (
             c.execute(
                 "DELETE FROM audit_denials WHERE rowid IN (SELECT rowid FROM"
@@ -520,7 +521,7 @@ async def prune(
             ).rowcount
         )
     ):
-        pass
+        report.add("audit_denials", removed)
 
     # The permitted reads in tool_audit.
     for agent_id in await db.run(audit_agents):
@@ -583,6 +584,7 @@ class RecordRetentionComponent:
         report = await prune(
             self._db, Policy.from_values(self._policy()), self._clock()
         )
+        await record_run(self._db, "record_retention", report.deleted)
         if report.total:
             _LOG.info(
                 "record retention: deleted %s in %d batches (longest %.1f ms)",

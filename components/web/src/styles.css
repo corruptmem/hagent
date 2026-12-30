@@ -3432,6 +3432,19 @@ main.main-chat .chat-thread {
   gap: var(--hg-space-4);
 }
 
+/* The save of a version by the operator (TASK-293.9). */
+.machine-version-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--hg-space-2);
+}
+
+.machine-version-save label {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
 /* The versions of the machine (TASK-231.10): one row for each version. On a
  * narrow panel the actions wrap below the text. */
 .machine-version-list {
@@ -7556,6 +7569,22 @@ table.machine-processes {
 
 .machine-fs > :is(.error-box, .loading, .empty-state) {
   margin: 12px 18px;
+}
+
+/* The version of the files (TASK-293.18), above the panel. */
+.machine-fs-version {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -16px -18px 16px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--hg-color-divider);
+  white-space: nowrap;
+}
+
+.machine-fs-version select {
+  flex: 1;
+  min-width: 0;
 }
 
 .machine-fs-again {

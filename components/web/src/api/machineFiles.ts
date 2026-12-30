@@ -61,9 +61,23 @@ export const machineEntryPath = (dir: string, entry: MachineDirEntry) =>
  * answer is no answer of the API. */
 const MAX_URL = 8000;
 
+/** The files of a version, or of the machine now (null). */
+export type FilesVersion = string | null;
+
+const queryOf = (path: string | null, version: FilesVersion) => {
+  const parts = [
+    ...(path === null ? [] : [`path=${encodeURIComponent(path)}`]),
+    ...(version === null ? [] : [`version=${encodeURIComponent(version)}`]),
+  ];
+  return parts.length ? `?${parts.join("&")}` : "";
+};
+
 /** The address of a download. */
-export const machineDownloadUrl = (agentId: string, path: string) =>
-  appUrl(`${fsPath(agentId)}/download?path=${encodeURIComponent(path)}`);
+export const machineDownloadUrl = (
+  agentId: string,
+  path: string,
+  version: FilesVersion = null,
+) => appUrl(`${fsPath(agentId)}/download${queryOf(path, version)}`);
 
 export type MachineOffState =
   "missing" | "stopped" | "starting" | "stopping" | "restarting" | "error";
@@ -85,34 +99,33 @@ export type MachineView = MachineDirectory | MachineFileView;
 export async function readMachinePath(
   agentId: string,
   path: string | null,
+  version: FilesVersion,
   signal?: AbortSignal,
 ): Promise<MachineView> {
   // The address of the download is the longer one.
-  const url = machineDownloadUrl(agentId, path ?? "");
+  const url = machineDownloadUrl(agentId, path ?? "", version);
   if (url.pathname.length + url.search.length > MAX_URL)
     throw new ApiError(414, "path_too_long", "the path is too long");
   return request<MachineView>(
     "GET",
-    path === null
-      ? fsPath(agentId)
-      : `${fsPath(agentId)}?path=${encodeURIComponent(path)}`,
+    `${fsPath(agentId)}${queryOf(path, version)}`,
     undefined,
     signal,
   );
 }
 
-export const machineStartKey = (agentId: string) =>
-  ["machine-fs", agentId] as const;
+export const machineStartKey = (agentId: string, version: FilesVersion) =>
+  ["machine-fs", agentId, version] as const;
 
 /**
  * The first directory. It asks again while the machine does not run, and
  * never after the first answer: only the operator reads a path again. The
  * key is not below the chat of the agent, so a chat event reloads nothing.
  */
-export const machineStartQuery = (agentId: string) =>
+export const machineStartQuery = (agentId: string, version: FilesVersion) =>
   queryOptions({
-    queryKey: machineStartKey(agentId),
-    queryFn: ({ signal }) => readMachinePath(agentId, null, signal),
+    queryKey: machineStartKey(agentId, version),
+    queryFn: ({ signal }) => readMachinePath(agentId, null, version, signal),
     enabled: (query) => query.state.data === undefined,
     gcTime: 0,
     retry: false,

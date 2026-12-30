@@ -17,12 +17,14 @@ import io
 import json
 import os
 import random
+import secrets
+import sqlite3
 import stat
 import subprocess
 import sys
 import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
@@ -34,11 +36,13 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import AppContext
+from hagent_app.common.egress_hosts import parse_entry
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.server import HttpServer
 from hagent_app.machine import export_process, inbox, version_api
+from hagent_app.machine import versions as rules
 from hagent_app.machine.allowlist import (
     BROKEN_DEVICE,
     RAW_SECCOMP,
@@ -67,7 +71,9 @@ from hagent_app.machine.versions import (
     reason_of,
     retention_victims,
     snapshot_name,
+    time_of,
 )
+from hagent_app.providers.provider_tools import ProviderAccess
 from hagent_app.storage import Database
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.no_machines import NO_MACHINES
@@ -121,6 +127,19 @@ class Box:
             }
         )
         return name
+
+    async def record(self) -> None:
+        """Give each version a confirmed record, as a good save does."""
+
+        def write(conn: Any) -> None:
+            for name in sorted(filter(reason_of, self.snaps()), key=time_of):
+                conn.execute(
+                    "INSERT OR IGNORE INTO machine_versions (agent_id, snapshot,"
+                    " reason, created_at) VALUES (?, ?, ?, ?)",
+                    (AGENT, name, reason_of(name), START.isoformat()),
+                )
+
+        await self.db.run(write)
 
 
 def _agent_row(conn: Any) -> None:
@@ -191,7 +210,13 @@ async def box(tmp_path: Path) -> AsyncIterator[Box]:
 
 
 def test_a_version_name_holds_its_reason_and_passes_the_allowlist_rule() -> None:
-    for reason in ("agent", "schedule", "definition_change", "before_revert"):
+    for reason in (
+        "agent",
+        "schedule",
+        "definition_change",
+        "before_revert",
+        "operator",
+    ):
         name = snapshot_name(reason, START)
         assert reason_of(name) == reason
     # A snapshot of another tool has no reason: retention leaves it.
@@ -321,6 +346,7 @@ async def test_retention_keeps_the_newest_and_drops_old_versions(
             # removes the source of /mnt/broken (review S2).
             mounted = b.add_snap("before_revert", START - 32 * day)
             await b.machines.mount_broken(AGENT, mounted)
+            await b.record()
             await b.versions.tick([AGENT])
             left = set(b.snaps())
             assert left >= {
@@ -339,6 +365,12 @@ async def test_retention_keeps_the_newest_and_drops_old_versions(
             assert await b.versions.unmount(AGENT)
             await b.versions.tick([AGENT])
             assert mounted not in b.snaps()
+            row = await db.run(
+                lambda c: c.execute(
+                    "SELECT deleted FROM retention_runs WHERE job='versions'"
+                ).fetchone()
+            )
+            assert json.loads(row[0])["snapshots"] == 1
         finally:
             await b.machines._incus.close()
             await db.close()
@@ -975,6 +1007,60 @@ async def test_a_revert_checks_the_snapshot_again_under_the_lock(box: Box) -> No
     assert box.wakes == []
 
 
+async def test_the_operator_saves_a_version_with_a_label(env: Env) -> None:
+    agent = await env.machine_agent()
+    url = f"/api/agents/{agent.id}/machine/versions"
+    # A save waits for the lock of the agent.
+    async with env.machine._agent_lock(agent.id):
+        waiting = asyncio.create_task(env.api.post(url, json={"label": "before X"}))
+        done, _ = await asyncio.wait({waiting}, timeout=0.3)
+        assert not done
+        assert _snaps(env, agent.id) == []
+    response = await waiting
+    assert response.status == 201, await response.text()
+    saved = await response.json()
+    assert (saved["reason"], saved["label"]) == ("operator", "before X")
+    assert reason_of(saved["id"]) == "operator"
+    # Text that is no UTF-8 changes nothing.
+    before = _snaps(env, agent.id)
+    response = await env.api.post(url, json={"label": "\ud800"})
+    assert response.status == 400
+    assert _snaps(env, agent.id) == before
+    # The label is an option, and so is the body.
+    bodies: list[dict[str, Any]] = [{"json": {}}, {}]
+    for more in bodies:
+        response = await env.api.post(url, **more)
+        assert response.status == 201, await response.text()
+        assert (await response.json())["label"] == ""
+    listing = await (await env.api.get(url)).json()
+    assert [v["label"] for v in listing["versions"]].count("before X") == 1
+    assert {v["reason"] for v in listing["versions"]} == {"operator"}
+    # The agent sees the version too.
+    status, body = await env.channel(agent.id, "GET", "/versions")
+    assert status == 200
+    assert {v["reason"] for v in body["versions"]} == {"operator"}
+
+
+@pytest.mark.parametrize(
+    "body", [[], {"label": 1}, {"label": "x" * 201}, {"reason": "agent"}]
+)
+async def test_a_bad_operator_save_is_refused(env: Env, body: Any) -> None:
+    agent = await env.machine_agent()
+    url = f"/api/agents/{agent.id}/machine/versions"
+    response = await env.api.post(url, json=body)
+    assert response.status == 400
+    assert _snaps(env, agent.id) == []
+
+
+async def test_an_operator_save_needs_a_machine(env: Env) -> None:
+    agent = await env.machine_agent()
+    name = machine_name(env.machine._machines().config, agent.id)
+    del env.fake.instances[name]
+    response = await env.api.post(f"/api/agents/{agent.id}/machine/versions")
+    assert response.status == 404
+    assert (await response.json())["error"]["code"] == "not_found"
+
+
 async def test_the_operator_reverts_from_the_management_api(env: Env) -> None:
     agent = await env.machine_agent()
     status, saved = await env.channel(agent.id, "POST", "/versions", {"label": "ok"})
@@ -1060,6 +1146,56 @@ async def exported(env: Env, tmp_path: Path) -> Exported:
     rootfs.mkdir(parents=True)
     base = f"/api/agents/{agent.id}/machine"
     return Exported(f"{base}/versions/{saved['id']}/export", rootfs, agent.id)
+
+
+async def test_the_file_browser_shows_a_version_of_a_stopped_machine(
+    env: Env, exported: Exported, tmp_path: Path
+) -> None:
+    (tmp_path / "secret").write_text("app token")
+    (exported.rootfs / "srv/agent").mkdir(parents=True)
+    (exported.rootfs / "srv/agent/main.py").write_text("print('old')\n")
+    (exported.rootfs / "leak").symlink_to(tmp_path / "secret")
+    await env.machine._machines().stop(exported.agent_id)
+    base = f"/api/agents/{exported.agent_id}/machine"
+    version = exported.url.split("/")[-2]
+
+    async def get(route: str, /, **query: str) -> tuple[int, bytes]:
+        response = await env.api.get(f"{base}/{route}", params=query)
+        assert response.status != 200 or (
+            response.headers["Cache-Control"] == "no-store"
+        )
+        return response.status, await response.read()
+
+    status, body = await get("fs", version=version)
+    assert (status, json.loads(body)["path"]) == (200, "/srv/agent")
+    assert [e["name"] for e in json.loads(body)["entries"]] == ["main.py"]
+    file = {"path": "/srv/agent/main.py", "version": version}
+    status, body = await get("fs", **file)
+    assert (status, json.loads(body)["text"]) == (200, "print('old')")
+    assert await get("fs/download", **file) == (200, b"print('old')\n")
+    # The machine itself does not run.
+    status, body = await get("fs", path="/")
+    assert (status, json.loads(body)["error"]["code"]) == (409, "machine_not_running")
+
+    unknown = version[:-6] + "zzzzzz"
+    for query, answer in (
+        ({"path": "/leak", "version": version}, (404, "not_found")),
+        ({"path": "/", "version": unknown}, (404, "not_found")),
+        ({"path": "/", "version": "../../secret"}, (404, "not_found")),
+        ({"path": "/", "version": ""}, (404, "not_found")),
+        ({"path": "/..", "version": version}, (400, "bad_request")),
+    ):
+        for route in ("fs", "fs/download"):
+            status, body = await get(route, **query)
+            assert (status, json.loads(body)["error"]["code"]) == answer
+    # The app has no mount of the pool.
+    exported.rootfs.rename(tmp_path / "gone")
+    for route in ("fs", "fs/download"):
+        status, body = await get(route, path="/", version=version)
+        assert (status, json.loads(body)["error"]["code"]) == (
+            503,
+            "version_unavailable",
+        )
 
 
 def _sparse(path: Path, size: int) -> None:
@@ -1330,6 +1466,328 @@ async def test_the_cap_never_removes_the_newest_scheduled_or_agent_version(
             await db.close()
 
 
+async def test_retention_keeps_a_fixed_number_of_operator_versions(box: Box) -> None:
+    keep = box.config.versions_operator
+    made = []
+    for n in range(keep + 3):
+        box.clock.now = START + timedelta(hours=n)
+        made.append((await box.versions.save(AGENT, "operator", str(n))).id)
+    assert box.snaps() == made[3:]
+    # No age rule: they stay until newer ones take their places.
+    box.clock.now = START + timedelta(days=400)
+    await box.versions.tick([AGENT])
+    assert [n for n in box.snaps() if reason_of(n) == "operator"] == made[3:]
+
+
+@pytest.fixture
+async def two(tmp_path: Path) -> AsyncIterator[Callable[[int], Awaitable[Box]]]:
+    """Make a box that keeps the given number of versions of the operator."""
+    db = await Database.open(tmp_path / "db.sqlite")
+    await db.run(_agent_row)
+    async with short_dir() as folder, fake_incus(folder) as fake:
+        made: list[Box] = []
+        (folder / "m").mkdir()
+
+        async def make(keep: int) -> Box:
+            made.append(await _box(fake, folder / "m", db, versions_operator=keep))
+            return made[-1]
+
+        yield make
+        for box in made:
+            await box.machines._incus.close()
+        await db.close()
+
+
+@pytest.mark.parametrize("tails", ["za", "az"])
+async def test_the_order_of_two_saves_in_one_second(
+    two: Callable[[int], Awaitable[Box]], monkeypatch: pytest.MonkeyPatch, tails: str
+) -> None:
+    """The random end of the name says nothing about the order. A save that fails
+    removes no version of the operator, also not the oldest one."""
+    box = await two(2)
+    tail = iter([*tails[0] * 6, *tails[1] * 6, *"m" * 6, *"n" * 6])
+    monkeypatch.setattr(secrets, "choice", lambda _: next(tail))
+    made = []
+    for n in range(2):
+        box.clock.now = START + timedelta(milliseconds=200 * n)
+        made.append((await box.versions.save(AGENT, "operator", str(n))).id)
+    listed = (await box.versions.listing(AGENT)).versions
+    assert [v.label for v in listed] == ["1", "0"]
+    box.clock.now = START + timedelta(milliseconds=400)
+    box.fake.full_disk_snapshots = 9
+    with pytest.raises(Exception, match="quota"):
+        await box.versions.save(AGENT, "operator", "2")
+    assert set(box.snaps()) == set(made)
+    box.fake.full_disk_snapshots = 0
+    third = await box.versions.save(AGENT, "operator", "2")
+    assert set(box.snaps()) == {made[1], third.id}
+
+
+async def test_the_order_of_versions_with_no_record(box: Box) -> None:
+    """Incus knows the time of such a version."""
+    made = []
+    for n, tail in enumerate("zma"):
+        name = box.add_snap("operator", START + timedelta(milliseconds=200 * n))
+        made.append(name[:-6] + tail * 6)
+        box.fake.snaps[box.name][-1]["name"] = made[-1]
+    listed = (await box.versions.listing(AGENT)).versions
+    assert [v.id for v in reversed(listed)] == made
+
+
+async def test_a_count_of_one_keeps_one_operator_version(
+    two: Callable[[int], Awaitable[Box]],
+) -> None:
+    box = await two(1)
+    for n in range(3):
+        box.clock.now = START + timedelta(seconds=n)
+        saved = await box.versions.save(AGENT, "operator", str(n))
+        assert box.snaps() == [saved.id]
+
+
+async def _fails_after_the_snapshot(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The database is full from the moment that the snapshot is there."""
+    snapshot, run = box.machines.snapshot, box.db.run
+    full = False
+
+    async def take(agent_id: str, name: str) -> bool:
+        nonlocal full
+        grew = await snapshot(agent_id, name)
+        full = True
+        return grew
+
+    async def write(work: Callable[[Any], Any]) -> Any:
+        if full:
+            msg = "database or disk is full"
+            raise sqlite3.OperationalError(msg)
+        return await run(work)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box.machines, "snapshot", take)
+        patch.setattr(box.db, "run", write)
+        with pytest.raises(sqlite3.OperationalError):
+            await box.versions.save(AGENT, "operator", "no record")
+
+
+async def test_a_snapshot_with_no_confirmed_record_replaces_no_version(
+    two: Callable[[int], Awaitable[Box]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box = await two(1)
+    first = await box.versions.save(AGENT, "operator", "mine")
+    box.clock.now = START + timedelta(seconds=1)
+    await _fails_after_the_snapshot(box, monkeypatch)
+    box.clock.now = START + timedelta(hours=1)
+    await box.versions.save(AGENT, "agent")
+    await box.versions.tick([AGENT])
+    assert first.id in box.snaps()
+    labels = [v.label for v in (await box.versions.listing(AGENT)).versions]
+    assert "mine" in labels
+    # The next good save replaces both.
+    last = await box.versions.save(AGENT, "operator", "next")
+    assert [n for n in box.snaps() if reason_of(n) == "operator"] == [last.id]
+
+
+async def test_a_clock_step_does_not_change_the_order_of_the_saves(
+    two: Callable[[int], Awaitable[Box]],
+) -> None:
+    box = await two(2)
+    made = []
+    for seconds in (0, -60, 10):
+        box.clock.now = START + timedelta(seconds=seconds)
+        made.append((await box.versions.save(AGENT, "operator", "x")).id)
+    assert set(box.snaps()) == set(made[1:])
+    listed = (await box.versions.listing(AGENT)).versions
+    assert [v.id for v in reversed(listed)] == made[1:]
+
+
+async def test_a_late_clean_up_after_a_clock_step_keeps_the_last_save(
+    two: Callable[[int], Awaitable[Box]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box = await two(1)
+    await box.versions.save(AGENT, "operator", "old")
+    box.clock.now = START - timedelta(minutes=1)
+
+    async def fails(*_: Any) -> None:
+        raise IncusError(500, "busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box.machines, "delete_snapshot", fails)
+        last = await box.versions.save(AGENT, "operator", "last")
+    assert len(box.snaps()) == 2
+    await box.versions.tick([AGENT])
+    assert [n for n in box.snaps() if reason_of(n) == "operator"] == [last.id]
+
+
+@pytest.mark.parametrize("reason", ["agent", "schedule", "definition_change"])
+async def test_a_failed_save_removes_no_version_of_its_reason(
+    box: Box, reason: Reason
+) -> None:
+    box.versions._config = replace(
+        box.config, versions_agent=1, versions_scheduled=1, versions_definition=1
+    )
+    only = await box.versions.save(AGENT, reason)
+    box.clock.now = START + timedelta(hours=30)
+    box.fake.full_disk_snapshots = 2
+    with pytest.raises(IncusError):
+        await box.versions.save(AGENT, reason)
+    assert box.snaps() == [only.id]
+    good = await box.versions.save(AGENT, reason)
+    assert box.snaps() == [good.id]
+
+
+async def test_failed_saves_leave_no_pile_of_records(box: Box) -> None:
+    box.fake.full_disk_snapshots = 1000
+    for _ in range(5):
+        with pytest.raises(IncusError):
+            await box.versions.save(AGENT, "agent")
+    count = "SELECT COUNT(*) FROM machine_versions"
+    assert await box.db.run(lambda c: c.execute(count).fetchone()[0]) == 1
+    box.fake.full_disk_snapshots = 0
+    saved = await box.versions.save(AGENT, "agent")
+    assert box.snaps() == [saved.id]
+    assert await box.db.run(lambda c: c.execute(count).fetchone()[0]) == 1
+
+
+async def test_the_daily_save_does_not_wait_for_a_failed_one_or_the_clock(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def daily() -> int:
+        return sum(reason_of(n) == "schedule" for n in box.snaps())
+
+    def full(*_: Any) -> None:
+        msg = "database or disk is full"
+        raise sqlite3.OperationalError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rules, "_confirm", full)
+        await box.versions.tick([AGENT])
+    assert daily() == 1
+    for expected in (2, 2):
+        await box.versions.tick([AGENT])
+        assert daily() == expected
+    # The clock was a year ahead, and now it is right.
+    box.clock.now = START - timedelta(days=365)
+    for expected in (3, 3):
+        await box.versions.tick([AGENT])
+        assert daily() == expected
+
+
+async def _cut_revert(box: Box, version: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app stops just before Incus restores the version."""
+
+    async def cut(*_: Any) -> None:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box.machines, "restore", cut)
+        with pytest.raises(asyncio.CancelledError):
+            await box.versions.revert(AGENT, version, mount_broken=False)
+
+
+async def test_nothing_removes_the_versions_of_a_revert_that_did_not_end(
+    two: Callable[[int], Awaitable[Box]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box = await two(1)
+    target = (await box.versions.save(AGENT, "operator", "A")).id
+    box.clock.now = START + timedelta(seconds=5)
+    box.fake.instances[box.name]["last_used_at"] = "2026-12-09T00:00:00Z"
+    await _cut_revert(box, target, monkeypatch)
+    (broken,) = [n for n in box.snaps() if n != target]
+    box.clock.now = START + timedelta(days=60)
+    later = (await box.versions.save(AGENT, "operator", "B")).id
+    await box.versions.save(AGENT, "agent")
+    await box.versions.tick([AGENT])
+    for name in (target, broken):
+        with pytest.raises(VersionError) as err:
+            await box.versions.delete(AGENT, name)
+        assert err.value.code == "in_use"
+    assert {target, broken, later} <= set(box.snaps())
+    restored = []
+    restore = box.machines.restore
+
+    async def note(agent_id: str, name: str) -> None:
+        restored.append(name)
+        await restore(agent_id, name)
+
+    monkeypatch.setattr(box.machines, "restore", note)
+    assert await box.versions.finish_revert(AGENT)
+    assert restored == [target]
+    # The rules apply again.
+    await box.versions.tick([AGENT])
+    assert [n for n in box.snaps() if reason_of(n) == "operator"] == [later]
+
+
+async def test_nothing_removes_a_version_that_an_export_reads(
+    env: Env, exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    versions = env.machine.versions
+    assert versions is not None
+    monkeypatch.setattr(
+        versions, "_config", replace(versions._config, versions_agent=1)
+    )
+    agent_id, version = exported.url.split("/")[3], exported.url.split("/")[-2]
+    entered, go = asyncio.Event(), asyncio.Event()
+
+    async def chunks(*_: Any) -> AsyncIterator[bytes]:
+        entered.set()
+        await go.wait()
+        yield b"x"
+
+    monkeypatch.setattr(version_api, "export_chunks", chunks)
+    download = asyncio.create_task(env.api.get(exported.url))
+    await entered.wait()
+    await versions.save(agent_id, "agent")
+    await versions.tick([agent_id])
+    response = await env.api.delete(exported.url.removesuffix("/export"))
+    assert response.status == 409
+    assert (await response.json())["error"]["code"] == "in_use"
+    assert version in _snaps(env, agent_id)
+    go.set()
+    assert await (await download).read() == b"x"
+    await versions.tick([agent_id])
+    assert version not in _snaps(env, agent_id)
+
+
+def test_retention_never_removes_the_newest_operator_version() -> None:
+    """Also when the cap is full. ``adding`` shows the result after a good save."""
+    config = MachineConfig(versions_operator=1)
+    old, new = (
+        _Snap(
+            snapshot_name("operator", START - timedelta(hours=h)),
+            "operator",
+            START - timedelta(hours=h),
+            20 * GIB,
+            seq=-h,
+            confirmed=True,
+        )
+        for h in (2, 1)
+    )
+    agent = _Snap(
+        snapshot_name("agent", START), "agent", START, 20 * GIB, seq=1, confirmed=True
+    )
+    for adding, kept in ((None, 40), ("agent", 40), ("operator", 20)):
+        plan = retention_victims(
+            [new, agent, old],
+            now=START,
+            config=config,
+            adding=cast("Reason | None", adding),
+        )
+        assert set(plan.victims) == {old.name, new.name} - (
+            set() if adding == "operator" else {new.name}
+        )
+        assert plan.kept == kept * GIB
+
+
+async def test_the_cap_never_removes_an_operator_version(box: Box) -> None:
+    """The saves of the agent cannot push out a version of the operator."""
+    hour = timedelta(hours=1)
+    own = [box.add_snap("operator", START - n * hour, 3 * GIB) for n in (9, 8)]
+    agent = [box.add_snap("agent", START - n * hour, 3 * GIB) for n in (7, 6)]
+    await box.versions.save(AGENT, "agent")
+    left = box.snaps()
+    assert set(own) <= set(left)
+    assert agent[0] not in left
+
+
 async def test_many_definition_changes_never_stop_a_new_version(box: Box) -> None:
     """TASK-237, the probe of review S7: with the default settings, 100
     definition-change versions of 120 MiB used 11.7 GiB of the 10 GiB cap,
@@ -1403,6 +1861,8 @@ def test_cap_full_is_about_the_saves_of_the_agent() -> None:
             "definition_change",
             START - timedelta(hours=50 - i),
             206 * 1024**2,
+            seq=i,
+            confirmed=True,
         )
         for i in range(50)
     ]
@@ -1755,6 +2215,25 @@ async def test_a_field_that_the_agent_cannot_see_wakes_nobody(
     assert (await env.h.agents.get(agent.id)).version == 2
     assert await seen() == before
     assert await _wakes(env, agent.id) == []
+
+
+async def test_the_agent_sees_its_provider_tools(env: Env) -> None:
+    """TASK-293.5: a change wakes the agent, and the relay reads the new list and the
+    egress list."""
+    agent = await env.machine_agent()
+    _, facts = await env.channel(agent.id, "GET", "/self")
+    assert facts["provider_tools"] == []
+    assert await env.machine._provider_access(agent.id) == ProviderAccess()
+    changed = {"provider_tools": ["web_search", "mcp"], "egress": ["a.example:443"]}
+    await env.h.agents.update(agent.id, _with(agent, machine=changed))
+    await _settled(env, agent, 2)
+    [(version, fields)] = await _wakes(env, agent.id)
+    assert (version, set(fields)) == (2, {"machine.egress", "machine.provider_tools"})
+    _, facts = await env.channel(agent.id, "GET", "/self")
+    assert facts["provider_tools"] == ["web_search", "mcp"]
+    assert await env.machine._provider_access(agent.id) == ProviderAccess(
+        frozenset({"web_search", "mcp"}), (parse_entry("a.example:443"),)
+    )
 
 
 async def test_a_change_of_the_egress_list_wakes_the_agent(env: Env) -> None:

@@ -1,12 +1,18 @@
 """The export and the restore of the agent state (TASK-209.3,
 ``hagent_app.backup.export``).
 
-- ``python -m hagent_app.backup export [--output FILE]``: write an export
-  file. The default is ``<data>/exports/hagent-export-<time>.tar.gz``. The
-  app can run.
+- ``python -m hagent_app.backup export [--output FILE] [--machines]``: write an
+  export file. The default is ``<data>/exports/hagent-export-<time>.tar.gz``. The
+  app can run. With ``--machines``, the export also holds the root file system of
+  each machine, and the app must run.
 - ``python -m hagent_app.backup restore FILE [--data-dir DIR]
   [--new-identity]``: write an export file into an empty data folder. The
-  app must not run on that folder.
+  app must not run on that folder. The app makes the machines of the export
+  before the first start of their agents.
+
+The exit status of ``export``: 0 done, 1 no export, 2 a wrong argument or
+configuration, 3 an export without one or more of the machines. ``restore`` has
+the same: 3 says that the export has no archive for one or more machines.
 """
 
 from __future__ import annotations
@@ -19,17 +25,48 @@ import sys
 from pathlib import Path
 
 from hagent_app.backup.export import ExportError, default_output, export, restore
+from hagent_app.backup.machines import Index
 from hagent_app.config import DEFAULT_DATA_DIR, ConfigError, load_config
 
 _LOG = logging.getLogger("hagent_app.backup")
 
 
-async def export_command(output: Path | None) -> int:
+# The export is valid, but a machine is not in it.
+MISSING_MACHINES = 3
+
+
+def _shown(text: str) -> str:
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _machines(index: Index | None) -> int:
+    """Name each machine agent, and say if its machine is in the export. Return the
+    exit status."""
+    if index is None:
+        _LOG.info("the export holds no machines; --machines adds them")
+        return 0
+    for held in index.machines:
+        _LOG.info(
+            "in the export: the machine of %s (%s)", _shown(held.name), held.agent
+        )
+    for new in index.none:
+        _LOG.info("no machine yet: %s (%s)", _shown(new.name), new.agent)
+    for failed in index.failed:
+        _LOG.error(
+            "NOT in the export: the machine of %s (%s): %s",
+            _shown(failed.name),
+            failed.agent,
+            _shown(failed.error),
+        )
+    return MISSING_MACHINES if index.failed else 0
+
+
+async def export_command(output: Path | None, machines: bool = False) -> int:
     """Write an export file. Return the exit status."""
     config = load_config(_env())
     target = output or default_output(config.data_dir)
     try:
-        result = await export(config, target)
+        result = await export(config, target, machines=machines)
     except ExportError as err:
         _LOG.error("%s", err)
         return 1
@@ -40,7 +77,7 @@ async def export_command(output: Path | None) -> int:
         result.files,
         result.size,
     )
-    return 0
+    return _machines(result.machines)
 
 
 def restore_command(archive: Path, data_dir: Path | None, new_identity: bool) -> int:
@@ -64,7 +101,7 @@ def restore_command(archive: Path, data_dir: Path | None, new_identity: bool) ->
     )
     for name in result.skipped:
         _LOG.warning("left out %s", name)
-    return 0
+    return _machines(result.machines)
 
 
 def _env() -> dict[str, str]:
@@ -85,6 +122,11 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     out = sub.add_parser("export", help="write an export file of the agent state")
     out.add_argument("--output", type=Path, help="the export file to write")
+    out.add_argument(
+        "--machines",
+        action="store_true",
+        help="add the root file system of each machine",
+    )
     back = sub.add_parser("restore", help="restore an export into an empty folder")
     back.add_argument("archive", type=Path, help="the export file")
     back.add_argument("--data-dir", type=Path, help="the empty data folder")
@@ -96,7 +138,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.command == "export":
         try:
-            return asyncio.run(export_command(args.output))
+            return asyncio.run(export_command(args.output, args.machines))
         except ConfigError as err:
             _LOG.error("configuration error: %s", err)
             return 2
