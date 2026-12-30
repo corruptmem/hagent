@@ -25,7 +25,7 @@ from hagent_app.harness.descriptor import (
 # (TASK-281.4): a tagged release of the default agent in this repository.
 DEFAULT_IMAGE_URL = (
     "https://github.com/corruptmem/hagent"
-    "/releases/download/default-template-v1.2.0/machine.tar.xz"
+    "/releases/download/default-template-v1.2.1/machine.tar.xz"
 )
 
 # The rows of the definition view of a machine agent (TASK-210.13): the

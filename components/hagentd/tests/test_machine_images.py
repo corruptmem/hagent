@@ -212,7 +212,7 @@ async def test_a_person_can_name_another_image(api: Api) -> None:
 
 async def test_a_tagged_address_keeps_its_release_after_a_new_release(api: Api) -> None:
     """The tagged checksum and image redirect straight to the asset server."""
-    tag = "default-template-v1.2.0"
+    tag = "default-template-v1.2.1"
     address = api.files.pinned(tag)
     async with file_server() as assets:
         assets.releases[tag] = image_file("tagged")
