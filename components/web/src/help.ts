@@ -1315,6 +1315,11 @@ export const AGENTS_TEXT = {
   emptyText:
     "Give an agent a brief and a scope, and it looks after that part of your home.",
   emptyAction: "Create your first agent",
+  subAgentsGo: (n: number) =>
+    n === 1
+      ? "Its sub-agent is deleted too."
+      : `Its ${n} sub-agents are deleted too.`,
+  costNoData: (name: string) => `Cost today of ${name}: no data`,
   noKind: "This install can run no agent kind.",
 } as const;
 

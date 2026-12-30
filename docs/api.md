@@ -5827,6 +5827,9 @@ Rules for the UI:
 - An event says only what changed. Load the record again through the API.
 - After a reconnect, load all data again. The app does not repeat the events
   that the UI missed.
+- After the first ready message, read once more the data that you read before
+  it. A change between such a read and the ready message sends no event that
+  you can receive.
 - Give up a WebSocket that does not open in 15 seconds, also in a hidden tab,
   and try again. A browser opens the WebSockets to one address one at a time, so
   a socket that hangs blocks the other tabs (TASK-273).

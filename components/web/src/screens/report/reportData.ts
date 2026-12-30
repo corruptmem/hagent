@@ -12,12 +12,15 @@ export function problemCount(byStatus: Record<string, number | undefined>) {
     .reduce((sum, [, n]) => sum + (n ?? 0), 0);
 }
 
-/** The local days of the range, oldest first, as YYYY-MM-DD. */
-export function rangeDays(days: number, now = new Date()): string[] {
-  const out: string[] = [];
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const d = new Date(now.getTime() - i * DAY_MS);
-    out.push(d.toISOString().slice(0, 10));
-  }
-  return out;
+/**
+ * The days of the range, oldest first, as YYYY-MM-DD. `since` is the first
+ * budget day of the cost answer: the app counts in its own time zone, so the
+ * clock of the browser does not name the days.
+ */
+export function rangeDays(days: number, since: string): string[] {
+  // Days of a calendar, counted in UTC, where each day has 24 hours.
+  const first = Date.parse(`${since.slice(0, 10)}T00:00:00Z`);
+  return Array.from({ length: days }, (_, i) =>
+    new Date(first + i * DAY_MS).toISOString().slice(0, 10),
+  );
 }

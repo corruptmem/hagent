@@ -9651,8 +9651,12 @@ button.ghost.room-tag {
 
 /* The open requests older than the loaded chat (TASK-292.41). */
 .machine-older-requests {
-  flex: 0 1 auto;
-  max-height: 45%;
+  /* The chat below must not squeeze it: it takes its own height, at most
+   * half of the thread, and scrolls in it. */
+  flex: none;
+  max-height: 50%;
   overflow-y: auto;
-  padding: var(--hg-space-2) var(--hg-space-3) 0;
+  overscroll-behavior: contain;
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border-bottom: var(--hg-card-border);
 }

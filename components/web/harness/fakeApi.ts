@@ -220,6 +220,16 @@ const GET: Route[] = [
     },
   ],
   [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],
+  // The price that a price override replaces (TASK-292.18).
+  [
+    /^api\/models\/list-price$/,
+    (_m, q) =>
+      ok({
+        model: q.get("model"),
+        source: "catalogue",
+        prices: { input: 2, output: 10, cache_read: 0.2, cache_write: null },
+      }),
+  ],
   // The use of an agent today (TASK-162).
   [
     /^api\/agents\/(\w+)\/usage\/today$/,

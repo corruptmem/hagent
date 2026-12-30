@@ -6793,8 +6793,9 @@ invocation.
 
 #### Permissions
 
-The /permissions panel shows the HA scope, the models, the peer agents and the
-egress allowlist. The operator edits them in the panel (operator decision of
+The /permissions panel shows the HA scope, the services, the rights on the
+automations, the models, the peer agents and the egress allowlist. The operator
+edits them in the panel (operator decision of
 2026-12-11). This decision overrides the general rule of no edit forms for
 definitions, for this panel only.
 
@@ -6812,29 +6813,30 @@ definitions, for this panel only.
   connections to a removed host (section 10.6,
   `test_machine_permissions_egress.py`).
 
-**HA rows.** The definition has one level for the agent, a scope, a
-services list, the inputs and the outputs. The panel shows one row for each
-target of the scope, each input and each output. `haAccess.ts` gives each
-entity row its real access with the rules of `agent_scope`
-(`tools/scope.py`):
+**HA rows.** `tools.ha` of the definition has a `read` scope, a `control`
+scope, `services` (`any` and `allow`) and `admin`. The panel shows one row for
+each target of the two scopes, and one for each input. `haAccess.ts` gives each
+entity row its real access with the rules of `agent_scope` (`tools/scope.py`):
 
 | Access | Source |
 |---|---|
-| Control | an output (at each level, with no services list), or the level `control` and a scope target that holds the entity: the entity, its domain, a device, area, floor or label, or `all` |
-| Read | the level `read` or `control`, and the scope, an input or an output holds the entity |
-| none | the level `none`, except the outputs |
+| Control | a target of `control` holds the entity: the entity, its domain, a device, area, floor or label, or `all` |
+| Read | a target of `read` or `control` holds the entity, or an input does, while the agent has a read or a control target |
+| none | each other entity. With no target, the inputs give no Read |
 
-A row with Control from another source shows it: "Control (output)" or
-"Control (via lock)". It has no switch, because Read would change nothing.
-A Control row from the scope shows the services list ("Control: lock.lock
-only"). The panel reads the members of a device, an area, a floor and a label
-from the HA catalogue. A label holds the entities, the devices and the areas
-with the label, as in the app. The catalogue has no hidden flag and no entity
-category, so a group can hold more entities in the panel than in the app.
-That gives a refusal or a Control row too many, never a row with too little
-access. The app check stays the final check.
+`admin` gives each entity. The panel then shows one row and changes nothing.
 
-A definition with a device, an area, a floor or a label in the scope, or a
+A row with Control from another target shows it, for example "Control (via
+lock)". It has no switch, because Read would change nothing. A Control row
+shows the listed services when "Any service" is off. The panel reads the
+members of a device, an area, a floor and a label from the HA catalogue. A
+label holds the entities, the devices and the areas with the label, as in the
+app. The catalogue has no hidden flag and no entity category, so a group can
+hold more entities in the panel than in the app. That gives a refusal or a
+Control row too many, never a row with too little access. The app check stays
+the final check.
+
+A definition with a device, an area, a floor or a label in a scope, or a
 device in the inputs, needs the catalogue for its rows. While the catalogue
 loads, after it fails, or while it is stale, the panel says so and keeps the
 HA edits off. A definition with no such target does not wait.
@@ -6843,34 +6845,40 @@ A change gives or takes access only for the row that the operator changed.
 The panel refuses each change that cannot keep to that rule, with a reason,
 and saves nothing:
 
-- At the level `read`, Control of one entity needs the level `control`. That
-  level gives Control of each target of the scope. So the panel first moves
-  each other entity and device of the scope to `inputs`, where it keeps
-  Read. When the scope also has a domain, an area, a floor, a label or `all`,
-  the panel refuses the change.
-- `inputs` has no domains. So at the level `control`, a domain can have
-  Read only when it is the only target with Control. The level then goes to
-  `read`.
-- Read of an entity that keeps Control through an output or another target
-  is refused. A bin that would leave Read or Control through another target
-  is refused too. An output that only the field `outputs` holds has no bin.
+- A switch moves the name between `read` and `control`.
+- Read of a name that keeps Control through another target is refused. A bin
+  that would leave Read or Control of an entity through another target is
+  refused too.
 - Add of an entity or a domain that the agent already has (for example
   through `all`) is refused with the source.
-- When the last target of the scope goes, the inputs become the scope at the
-  level `read`. With no input either, the level is `none`.
-- The panel never changes `tools.ha.services`. The list has another meaning
-  at each level (extra read services at `read`, a limit at `control`, no
-  list at `none`). So the panel refuses each change of the level while the
-  list is not empty. The operator changes the list in the definition.
-- At the level `none`, the inputs give no Read, and the panel says "The
-  agent cannot read Home Assistant". The first new row clears
-  `inputs.entities` and `inputs.devices`. Kept inputs would get Read with
-  the new level.
-- A device, an area, a floor and a label have a bin, but no switch.
+- At "no target", the first new row clears `inputs.entities` and
+  `inputs.devices`. Kept inputs would get Read with the new target.
+- When the last target goes, the inputs go into the `read` scope, so that they
+  keep Read. With no input either, the services go too: the app refuses
+  services with no target. A dialog names the effect before the save.
 
 A test checks each change of each sample definition against a table that
-follows `agent_scope` (outputs, inputs at each level, covering targets and
-the services list), not against `haRows` (`haAccess.test.ts`).
+follows `agent_scope`, not against `haRows` (`haAccess.test.ts`).
+
+**Services** (TASK-248.3). The section "Services" shows which services the
+agent can call. It has these parts:
+
+- The check box "Any service" (`services.any`). It never covers the indirect
+  services: scripts, automations, scenes and other services that run other
+  actions. A dialog asks before the operator turns it off. The dialog names
+  the services that stay.
+- The list of allowed services (`services.allow`). Each row has a bin. An
+  indirect service says that "Any service" does not cover it.
+- "Add a service": `domain.service`, or `domain.*` for a domain with direct
+  services. The box suggests the services of the HA catalogue.
+- A line when the agent can call no service, or when "Any service" has no
+  effect because no Control row exists.
+
+The section needs a Read or a Control target: with none, its controls are off.
+The first Control target changes what the services mean. So the panel asks
+first. The dialog says that "Any service" now counts, and offers to turn it
+off. It also says that a read data service on a Read row then needs a listed
+name. With `admin`, the section says "Admin: each service."
 
 **Automations** (TASK-290). The section has one switch for each right: View, Run each
 automation, Propose, and Change with no question. A list holds the named

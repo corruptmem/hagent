@@ -83,6 +83,7 @@ export function Report({ agentId }: { agentId: string }) {
               cost: d.cost_usd,
             }))}
             days={days}
+            since={cost.data.since}
             total={cost.data.total.cost_usd}
           />
         ) : null}
@@ -121,14 +122,16 @@ function Tile({
 function CostBars({
   rows,
   days,
+  since,
   total,
 }: {
   rows: { day: string; cost: number }[];
   days: number;
+  since: string;
   total: number;
 }) {
   const byDay = new Map(rows.map((r) => [r.day.slice(0, 10), r.cost]));
-  const all = rangeDays(days).map((day) => ({
+  const all = rangeDays(days, since).map((day) => ({
     day,
     cost: byDay.get(day) ?? 0,
   }));

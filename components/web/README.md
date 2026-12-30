@@ -51,7 +51,11 @@ To test the build with the app, run `npm run build`. The app serves
 - Build with `base: "./"` (see `vite.config.ts`), so that each asset URL in
   `index.html` is relative.
 - Load data with TanStack Query. The change-event WebSocket
-  (`src/events.ts`) invalidates the queries.
+  (`src/events.ts`) reloads the queries. Each topic goes through
+  `src/reloader.ts`, which reloads a query at most once each second and never
+  cancels a load. A topic must not call `invalidateQueries`: a test fails.
+  After the first ready message each query loads once more (TASK-292.41),
+  except a query with `meta.ownReload`: the invocation log and its summary.
 - The query defaults are in `src/queryDefaults.ts` (TASK-185). A query
   stays fresh for 10 seconds, so a screen that opens again sends no
   request. The cache keeps the data of a closed screen for 30 minutes, so
