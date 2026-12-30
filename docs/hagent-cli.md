@@ -102,6 +102,7 @@ Route: `GET /inbox`
 | `--inbox NAME` | The inbox: 1 to 64 characters of a-z, 0-9, _ and -. The default is default. |
 | `--wait SECONDS` | Wait for an item, 0 to 60. The default is 0. |
 | `--limit N` | The most items, 1 to 100. The default is 20. |
+| `--kind KIND` | Take only items of this kind, for example invocation. |
 | `--lease SECONDS` | The time that the items are yours, 30 to 3600. The default is 600. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is --wait and 30 s more. |
@@ -485,7 +486,7 @@ Body fields with another name: `reply-to` sets `in_reply_to`.
 
 Errors: `bad_request`, `not_found`, `too_large`, `rate_limited`.
 
-The program sends the new text once a second. SIGINT and SIGTERM make the draft final with the text so far, with no pin and no notice, and give exit 0.
+The program sends the new text once a second. SIGINT and SIGTERM make the draft final with the text so far, with no pin and no notice, and give exit 0. At most 64000 characters go into the message. If stdin is longer, the program reads it to the end, makes the message final with its options, and exits with 4.
 
 ```sh
 make 2>&1 | hagent-cli message stream
