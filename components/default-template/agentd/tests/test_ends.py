@@ -91,6 +91,10 @@ def _got(program: Program, item: str) -> list[str]:
     return texts
 
 
+def _file(path: str) -> str:
+    return Path(path).read_text()
+
+
 def _context(program: Program, session: str) -> str:
     path = program.settings.state / "sessions" / session / "context.json"
     return path.read_text() if path.exists() else ""
@@ -389,3 +393,48 @@ async def test_a_blocked_observer_stops_no_turn_with_another_place(
     code, seconds = await _blocked(program, *argv, lines=[], script=script)
     assert (code, seconds < 5) == (0, True)
     assert [m["text"] for m in program.fake.posted()] == [SECRET]
+
+
+async def test_a_long_reply_keeps_its_file_after_a_crash(
+    program: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, text = program.fake, "word " * 3000
+
+    def dies(*_: object, **__: object) -> Any:
+        raise DiedError
+
+    item = fake.event("jobs", "Do it")
+    argv = ("--one", *JOBS, "--default-reply", "inbox:out")
+    with monkeypatch.context() as patch:
+        patch.setattr(History, "save", dies)
+        await _dies(program, *argv, script=lambda *_: text)
+    fake.items[item]["state"] = "queued"
+    assert await program.run(*argv) == 0
+    (reply,) = [i["data"] for i in fake.items.values() if i["inbox"] == "out"]
+    assert _file(reply["data"]["reply"]["file"]) == text.strip()
+
+
+async def test_a_late_stop_of_a_prompt_leaves_no_record(
+    program: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start would send the answer one more time."""
+    program.lines = asyncio.Queue()
+    arrived, waits = Turns._arrived, asyncio.Event()
+
+    async def slow(self: Turns, result: Delivery) -> None:
+        if not waits.is_set():
+            waits.set()
+            await asyncio.sleep(30)
+        await arrived(self, result)
+
+    monkeypatch.setattr(Turns, "_arrived", slow)
+    argv = ("--json", "--session", "work", "--default-reply", "operator")
+    task = asyncio.create_task(program.run(*argv, script=lambda *_: SECRET))
+    program.lines.put_nowait('{"type": "prompt", "text": "One"}')
+    await asyncio.wait_for(waits.wait(), 10)
+    program.lines.put_nowait('{"type": "stop"}')
+    program.lines.put_nowait(None)
+    assert await task == 0
+    assert [m["text"] for m in program.fake.posted()] == [SECRET]
+    assert program.records() == []
+    assert SECRET in _context(program, "work")

@@ -739,6 +739,7 @@ class Turns:
         else:
             sent = turn.record.sent
         if sent is not None and sent.state == DELIVERED:
+            await self._arrived(sent)
             return
         answer = turn.answer if turn is not None else None
         if sent is not None and answer is not None and await answer.arrived():
@@ -838,10 +839,6 @@ class Turns:
             else:
                 record.finished("", answer.place if turn.reply else None)
             return
-        if str(result.place).startswith("inbox:") and len(result.text) > MAX_ITEM_TEXT:
-            result.file = await asyncio.to_thread(
-                self._deliveries.keep_text, result.id, result.text
-            )
         await self._keep(result)
         await self._deliver(answer, result, item, turn)
 
@@ -863,6 +860,10 @@ class Turns:
         another place, so the last look at the item is here."""
         if item.kind != PROMPT and self.halted is not None and await self.halted(item):
             raise asyncio.CancelledError
+        if str(result.place).startswith("inbox:") and len(result.text) > MAX_ITEM_TEXT:
+            result.file = await asyncio.to_thread(
+                self._deliveries.keep_text, result.id, result.text
+            )
         limit = float(self._settings.turn_seconds)
         seconds = limit if turn is None else turn.record.patience
         try:
