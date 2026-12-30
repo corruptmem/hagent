@@ -1,0 +1,1 @@
+- Fix: after the link connects again, each hagent entity goes from unavailable to the value that the app has now. It no longer shows the value from before the drop first, so a state trigger does not act on an old value (TASK-292.25).

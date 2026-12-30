@@ -1347,6 +1347,9 @@ Error codes of the link:
   once. The agent entities become unavailable. `hagent.invoke`, AI Task
   calls and Assist messages fail with an error until the link is open
   again.
+- After a connect, the integration applies the `hello` first. Only then do
+  the entities become available, so no entity shows a value from before the
+  drop as a live state. The connectivity sensor turns on after them.
 - The integration waits for an `invoke` response for `timeout` plus 10
   seconds. The app answers first with its own timeout result.
 - HA limits a state to 255 characters. The last-result sensor cuts its

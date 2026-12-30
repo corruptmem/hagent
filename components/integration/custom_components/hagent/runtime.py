@@ -600,13 +600,15 @@ class HagentRuntime:
         for agent_id, agent in agents.items():
             self._keep_outputs(self.agents.get(agent_id), agent)
             self._keep_inputs(self.agents.get(agent_id), agent)
-        for agent_id in set(self.agents) - set(agents):
+        # The new list first: each registry change below can write an entity,
+        # and the entities are available from here on.
+        before, self.agents = self.agents, agents
+        for agent_id in set(before) - set(agents):
             self._forget(agent_id)
         for agent_id, agent in agents.items():
-            old = self.agents.get(agent_id)
+            old = before.get(agent_id)
             if old is not None and old.get("assist") and not agent.get("assist"):
                 self._remove_conversation(agent_id)
-        self.agents = agents
         self._remove_stale_devices()
         self._remove_stale_outputs()
         self._remove_stale_inputs()

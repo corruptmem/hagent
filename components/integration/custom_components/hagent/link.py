@@ -137,7 +137,8 @@ class LinkClient:
     - ``on_hello(hello)``: after each connect, with the full agent list.
     - ``on_message(message)``: each ``agent``, ``agent_removed``,
       ``result`` and ``approval_delivery`` message.
-    - ``on_connection(connected)``: when the link state changes.
+    - ``on_connection(connected)``: when the link state changes. For a new
+      connection, it comes after ``on_hello``.
     """
 
     def __init__(  # noqa: PLR0913
@@ -203,8 +204,10 @@ class LinkClient:
         self._ws = ws
         _LOGGER.info("hagent link connected")
         try:
-            self._on_connection(True)
+            # The hello first: it replaces the values from before the drop, so no
+            # entity shows an old value as a live state.
             self._on_hello(hello)
+            self._on_connection(True)
             async for msg in ws:
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     self._handle(msg.data)
