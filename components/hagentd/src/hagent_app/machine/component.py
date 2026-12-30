@@ -63,7 +63,7 @@ from hagent_app.machine.bodies import Total
 from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
 from hagent_app.machine.channel import ChannelServer, ChannelServices
-from hagent_app.machine.check import machine_config
+from hagent_app.machine.check import own_config
 from hagent_app.machine.client_dir import write_tools
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.definition_wake import put_wake
@@ -142,6 +142,7 @@ from hagent_app.machine.terminal_api import TerminalApi, TerminalParts
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.traffic import Traffic
 from hagent_app.machine.ui import MachineUi
+from hagent_app.machine.unknown import UnknownApi, UnknownMachines, deleted
 from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
@@ -353,6 +354,9 @@ class MachineComponent:
         self._db: Database | None = None
         self._config: MachineConfig | None = None
         self._app_config: Config | None = None
+        self._installation_id = ""
+        # The machines that no agent has (TASK-292.8).
+        self.unknown: UnknownMachines | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._harness: MachineHarness | None = None
         # The images of new machine agents (TASK-264.2). The component holds no
@@ -382,11 +386,12 @@ class MachineComponent:
 
     async def _start(self, ctx: AppContext) -> None:  # noqa: PLR0915 - one wiring
         self._app_config = ctx.config
+        self._installation_id = ctx.installation_id
         reason = DESCRIPTORS.unavailable_reason(MACHINE.kind)
         if reason is not None:
             _LOG.info("the machine harness is unavailable: %s", reason)
             return
-        config = machine_config(ctx.config)
+        config = own_config(ctx.config, ctx.installation_id)
         self._config = config
         self.limit_check.config = config
         self._db = ctx.db
@@ -395,6 +400,7 @@ class MachineComponent:
         self._incus = IncusClient(config)
         self.machines = Machines(config, self._incus)
         self.machines.gate = self.gate
+        self.unknown = UnknownMachines(ctx.db, self.machines, self._agent_lock)
         self.machines.limits_of = self._limits_of
         data_dir = Path(ctx.config.data_dir)
         self.images = Images(
@@ -586,6 +592,7 @@ class MachineComponent:
             await asyncio.to_thread(write_tools, config.bin_dir)
             managed = await self.machines.managed()
         except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            self.unknown = None
             # An Incus fault after the check must not stop the app: the
             # other harnesses go on. The machine harness stays unbound.
             _LOG.exception("the machine harness did not start")
@@ -788,6 +795,24 @@ class MachineComponent:
         (``test_tools_no_writer.py``)."""
         return NewAgentApi(functools.partial(self._new_agent_parts, agents))
 
+    def unknown_api(self, agents: AgentsComponent) -> UnknownApi:
+        """The API of the machines that no agent has (TASK-292.8). Only the API
+        holds ``agents``, as in ``new_agent_api``."""
+        return UnknownApi(lambda: self.unknown, agents.service, self._settle)
+
+    def _settle(self, agent_id: str) -> None:
+        """Converge the agent in the background."""
+
+        async def run() -> None:
+            try:
+                await self.converge(agent_id)
+            except Exception:
+                _LOG.exception("cannot converge the machine of agent %s", agent_id)
+
+        task = asyncio.create_task(run(), name="machine-settle")
+        self._after.add(task)
+        task.add_done_callback(self._after.discard)
+
     def _new_agent_parts(self, agents: AgentsComponent) -> NewAgentParts | None:
         if self._reader is None or self._config is None or self.images is None:
             return None
@@ -881,13 +906,14 @@ class MachineComponent:
     async def instances(self) -> dict[str, str] | None:
         """The machines of hagent that are not off: the agent ID by the name. The
         answer comes from Incus itself, so it also has the machine of a deleted agent
-        and a machine with no state record. It needs no machine harness. ``None``: no
+        and a machine with no state record. It leaves out the machines of another
+        install. It needs no machine harness. ``None``: no
         Incus is set up, so the app has no socket that it can open. Raise an error when
         Incus gives no list."""
         if self._app_config is None:
             msg = "the machine harness did not start yet"
             raise MachineError(msg)
-        config = machine_config(self._app_config)
+        config = own_config(self._app_config, self._installation_id)
         if not await asyncio.to_thread(os.access, config.incus_socket, os.W_OK):
             return None
         client = IncusClient(config)
@@ -1385,8 +1411,9 @@ class MachineComponent:
         resting: bool = False,
     ) -> None:
         """Make the machine of ``agent_id`` match the agent as it is now:
-        no agent, no machine; agent off, machine stopped; agent on, machine
-        running. The step reads the agent under the lock of the agent, so a
+        agent deleted, no machine; agent off, machine stopped; agent on, machine
+        running. An ID that the database never had changes nothing (TASK-292.8).
+        The step reads the agent under the lock of the agent, so a
         later change always wins (review S2, S3).
 
         A saved change with a higher definition version first saves a
@@ -1413,10 +1440,14 @@ class MachineComponent:
         async with self._agent_lock(agent_id):
             agent = None if self._reader is None else await self._reader.get(agent_id)
             if agent is None:
-                await self._remove(agent_id)
+                if self._db is not None and await self._db.run(
+                    lambda c: deleted(c, agent_id)
+                ):
+                    await self._remove(agent_id)
                 return
             if not MACHINE.owns(agent.definition):
                 return
+            await self._machines().claim(agent_id)
             if self.repos is not None:
                 self.repos.set_remotes(agent_id, agent.definition.machine.repos)
             if self._config is not None:
@@ -1624,18 +1655,24 @@ class MachineComponent:
             await asyncio.sleep(TRACE_PRUNE_SECONDS)
 
     async def _version_upkeep(self) -> None:
-        """Retention, the cap and the scheduled versions of each machine,
-        once an hour."""
+        """Retention, the cap and the scheduled versions of the machine of each
+        agent, once an hour."""
         while True:
             await asyncio.sleep(VERSION_TICK_SECONDS)
-            if self.versions is None or self.machines is None:
-                return
-            try:
-                managed = await self.machines.managed()
-            except OSError, aiohttp.ClientError, IncusError, TimeoutError:
-                _LOG.exception("the version upkeep cannot list the machines")
-                continue
-            await self.versions.tick(list(managed.values()))
+            await self.check_versions()
+
+    async def check_versions(self) -> None:
+        """One round of ``_version_upkeep``. A machine that no agent has keeps
+        all its versions (TASK-292.8)."""
+        if self.versions is None or self.machines is None or self._reader is None:
+            return
+        try:
+            managed = set((await self.machines.managed()).values())
+        except OSError, aiohttp.ClientError, IncusError, TimeoutError:
+            _LOG.exception("the version upkeep cannot list the machines")
+            return
+        agents = await self._reader.list_agents()
+        await self.versions.tick([a.id for a in agents if a.id in managed])
 
     def _agent_lock(self, agent_id: str) -> asyncio.Lock:
         return self._agent_locks.setdefault(agent_id, asyncio.Lock())
@@ -1779,8 +1816,9 @@ class MachineComponent:
     async def _reconcile(self, managed: dict[str, str]) -> None:
         """At start, converge each machine agent and each machine of the
         install. A machine agent made or changed while the harness was
-        unbound gets its machine now; a machine without an agent goes
-        (review S2). It runs as a task: an image unpack must not hold the
+        unbound gets its machine now; the machine of a deleted agent goes
+        (review S2). A machine that no agent ever had stops and stays
+        (TASK-292.8). It runs as a task: an image unpack must not hold the
         app start."""
         if self._reader is None:
             return
@@ -1793,7 +1831,16 @@ class MachineComponent:
                 await self.converge(agent_id, at_start=True, resting=resting)
             except Exception:
                 _LOG.exception("cannot converge the machine of agent %s", agent_id)
+        await self._rest_unknown()
         await self._clean_images()
+
+    async def _rest_unknown(self) -> None:
+        if self.unknown is None:
+            return
+        try:
+            await self.unknown.rest()
+        except Exception:
+            _LOG.exception("cannot look for machines that no agent has")
 
     async def _clean_images(self) -> None:
         """Remove the unused images of hagent. A fault stops nothing: the next

@@ -401,6 +401,7 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     parent_agent_id: str | None = None,
     person: Person | None = None,
     also: Callable[[sqlite3.Connection, str], None] | None = None,
+    adopt: str | None = None,
 ) -> Agent:
     """Create an agent and version 1.
 
@@ -411,8 +412,11 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).
     The core must stay inside the core of each ancestor
     (``agents/bounds.py``), else ``DefinitionInvalidError``.
+
+    ``adopt`` is the ID of the agent of a machine that the database does not
+    know (TASK-292.8). The new agent gets this ID and is off.
     """
-    agent_id, now = _new_id(), _now()
+    agent_id, now = adopt or _new_id(), _now()
     _check_result_schema(definition)
     if parent_agent_id is not None and not has(definition, Feature.SUB_AGENT):
         msg = f"a {definition.kind} agent cannot be a sub-agent"
@@ -426,8 +430,15 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
             conn.execute(
                 "INSERT INTO agents (id, name, enabled, current_version, "
                 "created_at, updated_at, parent_agent_id) "
-                "VALUES (?, ?, 1, 1, ?, ?, ?)",
-                (agent_id, definition.name, now, now, parent_agent_id),
+                "VALUES (?, ?, ?, 1, ?, ?, ?)",
+                (
+                    agent_id,
+                    definition.name,
+                    int(adopt is None),
+                    now,
+                    now,
+                    parent_agent_id,
+                ),
             )
         except sqlite3.IntegrityError as err:
             raise _name_conflict(definition.name) from err

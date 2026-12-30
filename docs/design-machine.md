@@ -4981,7 +4981,8 @@ Implementation (TASK-210.3):
   other harnesses and the app go on.
 - After the check passes, the app converges each machine in a
   background task: each machine agent and each machine of the install.
-  A machine without an agent goes. A machine of an agent that is off
+  The machine of an agent that a person deleted goes. A machine that no agent
+  ever had stops and stays (see "Unknown machines"). A machine of an agent that is off
   stops. A machine of an agent that is on starts (machines have
   `boot.autostart=false`), and an agent made while the harness was
   unavailable gets its machine.
@@ -4992,6 +4993,34 @@ Implementation (TASK-210.3):
   action "Check again" (`POST api/harnesses/machine/check`, TASK-210.10)
   runs it again in a thread. Only a start binds the runtime: a check that
   passes after a start without the runtime gives `restart_needed`.
+
+### Unknown machines (TASK-292.8)
+
+Incus keeps the machines, and the database keeps the agents. After the restore
+of an older export, or with an empty database, Incus can have machines that no
+agent of the database has. Such a machine is an **unknown machine**. Its files
+and versions can be the only copy of the work of an agent.
+
+- Each machine has the config key `user.hagent.installation_id`: the
+  **installation ID** of the hagent that made it or that adopted it. An
+  installation ID is the random ID of one install, and an export keeps it.
+- A machine from an older hagent has no such key. When the database has its
+  agent, the app writes the key at the next start, and the machine goes on.
+- The app never deletes an unknown machine by itself. Only a delete of the
+  agent, which the database records, deletes a machine.
+- At its start, the app stops each unknown machine that has no ID or its own ID.
+  Its disk and its versions stay. The retention of the versions leaves it alone.
+- The app never changes a machine with the ID of another install: it does not
+  start, stop or delete it, also not when the database has an agent with the same
+  ID. The maintenance mode of this install does not count it.
+- An empty database has a new installation ID. The machines of the old database
+  then count as machines of another install, so the app names them and leaves
+  them as they are.
+- The log names each unknown machine at the start. The System health page shows
+  them. There a person deletes a machine or adopts it.
+- **Adopt** makes an agent with the ID of the machine. The agent is off and has no
+  HA access, no web access and no skill. When the database has the agent already,
+  adopt only writes the key.
 
 ## 15. Changes to the ADR
 

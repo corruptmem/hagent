@@ -710,9 +710,44 @@ export interface MachinePool {
 export const getMachinePool = () =>
   request<MachinePool>("GET", "api/machine/pool");
 
+/** One machine that no agent has (TASK-292.8). */
+export interface UnknownMachine {
+  name: string;
+  reason: "no_agent" | "other_installation" | "other_name";
+  /** The live agent with the ID of the machine, or null. */
+  agent: string | null;
+  state: "running" | "stopped";
+  created_at: string | null;
+  versions: number;
+  deletable: boolean;
+  adoptable: boolean;
+}
+
+export const getUnknownMachines = () =>
+  request<{ available: boolean; machines: UnknownMachine[] }>(
+    "GET",
+    "api/machine/unknown",
+  );
+
+export const deleteMachine = (name: string) =>
+  request<{ deleted: boolean }>(
+    "DELETE",
+    `api/machine/unknown/${encodeURIComponent(name)}`,
+  );
+
+/** `agentName` names the new agent. Leave it out when an agent of the database
+ * has the machine. */
+export const adoptMachine = (name: string, agentName?: string) =>
+  request<{ agent_id: string; name: string }>(
+    "POST",
+    `api/machine/unknown/${encodeURIComponent(name)}/adopt`,
+    agentName === undefined ? {} : { name: agentName },
+  );
+
 export const machineChatKeys = {
   models: (agentId: string) => ["machine-chat", agentId, "models"] as const,
   pool: ["machine-pool"] as const,
+  unknown: ["machine-unknown"] as const,
   all: ["machine-chat"] as const,
   agent: (agentId: string) => ["machine-chat", agentId] as const,
   /** Below the key of the agent: a `machine_chat` event reloads them. */

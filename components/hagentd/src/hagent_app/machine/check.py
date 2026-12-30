@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,11 @@ POOL_DRIVERS = frozenset({"btrfs"})
 def machine_config(config: Config) -> MachineConfig:
     """The ``machine`` section of ``config``."""
     return config.section(SECTION, MachineConfig)
+
+
+def own_config(config: Config, installation_id: str) -> MachineConfig:
+    """``machine_config`` with the ID of this install (TASK-292.8)."""
+    return replace(machine_config(config), installation_id=installation_id)
 
 
 def check(config: Config) -> str | None:

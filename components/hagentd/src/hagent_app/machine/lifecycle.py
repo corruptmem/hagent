@@ -47,6 +47,7 @@ from hagent_app.machine.allowlist import (
     CHANNEL_DEVICE,
     CHANNEL_TCP,
     EGRESS_DEVICE,
+    INSTALLATION_KEY,
     MANAGED_KEY,
     PORT_DEVICE_PREFIX,
     RAW_SECCOMP,
@@ -240,20 +241,52 @@ def _port_device(paths: MachinePaths, key: str, port: int) -> dict[str, str]:
     }
 
 
-async def running_machines(incus: IncusClient, config: MachineConfig) -> dict[str, str]:
-    """Each instance of hagent that is not off, as Incus lists it now: the agent ID by
-    the name. An instance between two states, or with a state that Incus does not know,
-    counts as running."""
-    found: dict[str, str] = {}
+def foreign(config: MachineConfig, keys: Mapping[str, Any]) -> bool:
+    """The machine with the config ``keys`` belongs to another install. A machine
+    with no ID is from before TASK-292.8, so nobody knows its install."""
+    return keys.get(INSTALLATION_KEY) not in {None, "", config.installation_id}
+
+
+@dataclass(frozen=True, slots=True)
+class Found:
+    """One machine of hagent as Incus lists it, of each install. ``agent_id`` is
+    empty when the key is missing. ``named``: it has the name that this install
+    gives the machine of ``agent_id``."""
+
+    name: str
+    agent_id: str
+    running: bool
+    foreign: bool
+    named: bool
+    item: Mapping[str, Any]
+
+
+async def all_machines(incus: IncusClient, config: MachineConfig) -> list[Found]:
+    """The machines of hagent in the project. An instance between two states, or
+    with a state that Incus does not know, counts as running."""
+    found = []
     for item in await incus.instances():
         keys = item.get("config") or {}
-        if (
-            item.get("project") == config.project
-            and keys.get(MANAGED_KEY) == "true"
-            and str(item.get("status")).lower() != "stopped"
-        ):
-            found[str(item.get("name"))] = str(keys.get(AGENT_KEY) or "")
+        if item.get("project") != config.project or keys.get(MANAGED_KEY) != "true":
+            continue
+        name, agent_id = str(item.get("name")), str(keys.get(AGENT_KEY) or "")
+        try:
+            named = name == machine_name(config, agent_id)
+        except MachineError:
+            named = False
+        running = str(item.get("status")).lower() != "stopped"
+        found.append(Found(name, agent_id, running, foreign(config, keys), named, item))
     return found
+
+
+async def running_machines(incus: IncusClient, config: MachineConfig) -> dict[str, str]:
+    """Each machine that is not off, as Incus lists it now: the agent ID by the name.
+    A machine of another install is not in it."""
+    return {
+        m.name: m.agent_id
+        for m in await all_machines(incus, config)
+        if m.running and not m.foreign
+    }
 
 
 class Machines:
@@ -356,11 +389,26 @@ class Machines:
         if config.get(MANAGED_KEY) != "true" or config.get(AGENT_KEY) != agent_id:
             msg = f"the instance {paths.machine} is not the machine of {agent_id}"
             raise MachineError(msg)
+        self._refuse_foreign(paths, config)
         root = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
         machine = Machine(
             paths.machine, agent_id, int(config["security.idmap.base"]), paths
         )
         return machine, root.get("size")
+
+    def _refuse_foreign(self, paths: MachinePaths, config: Mapping[str, Any]) -> None:
+        """The app never changes a machine of another install (TASK-292.8)."""
+        if foreign(self._config, config):
+            msg = (
+                f"the machine {paths.machine} belongs to another installation of"
+                " hagent. System health shows it: a person can adopt it there"
+            )
+            raise MachineError(msg)
+
+    async def _check_own(self, agent_id: str) -> None:
+        """``_refuse_foreign`` for a write that did not read the machine yet. A
+        missing machine passes."""
+        await self._find(agent_id)
 
     async def state(self, agent_id: str) -> MachineState:
         """The state of the machine of ``agent_id``."""
@@ -390,16 +438,67 @@ class Machines:
 
     async def listing(self) -> dict[str, dict[str, Any]]:
         """The machines of this install, as Incus shows them, by agent ID."""
-        found: dict[str, dict[str, Any]] = {}
-        for item in await self._incus.instances():
-            config = item.get("config") or {}
-            if (
-                item.get("project") == self._config.project
-                and config.get(MANAGED_KEY) == "true"
-                and isinstance(config.get(AGENT_KEY), str)
-            ):
-                found[config[AGENT_KEY]] = item
-        return found
+        return {
+            m.agent_id: dict(m.item)
+            for m in await self.everything()
+            if m.named and not m.foreign
+        }
+
+    async def everything(self) -> list[Found]:
+        """The machines of each install (``all_machines``)."""
+        return await all_machines(self._incus, self._config)
+
+    # ------------------------------- machines with no agent (TASK-292.8)
+
+    def _unknown_paths(self, machine: Found) -> MachinePaths:
+        return paths_for(self._config, machine.name)
+
+    def writable(self, name: str) -> bool:
+        """The client changes only a machine with the name prefix of this
+        install (``IncusClient._target``)."""
+        return name.startswith(self._config.name_prefix)
+
+    async def stop_unknown(self, machine: Found) -> None:
+        """Stop a machine that no agent of the database has. Its disk and its
+        versions stay."""
+        paths = self._unknown_paths(machine)
+        async with self._lock(paths.machine):
+            self._refuse_foreign(paths, machine.item.get("config") or {})
+            await self._stop_locked(paths, force=False)
+
+    async def unknown_versions(self, name: str) -> list[dict[str, Any]]:
+        """The snapshots of the machine ``name``, as Incus lists them."""
+        return await self._incus.snapshots(name)
+
+    async def delete_unknown(self, machine: Found) -> None:
+        """Delete a machine with its versions. Only a person asks for it, so it
+        also takes a machine of another install."""
+        paths = self._unknown_paths(machine)
+        async with self._lock(paths.machine):
+            await self._stop_locked(paths, force=True)
+            await self._incus.delete(paths.machine, paths)
+            self._remove_channel_dir(paths)
+            await asyncio.to_thread(self._remove_meta_dir, paths)
+        _LOG.warning("machine %s deleted by a person", paths.machine)
+
+    async def claim(self, agent_id: str, *, adopt: bool = False) -> bool:
+        """Write the ID of this install into the machine of an agent of the
+        database. A machine from before TASK-292.8 has none. ``adopt``: a person
+        gave the machine of another install to this one. Return true when the
+        machine changed."""
+        paths = self.paths(agent_id)
+        async with self._lock(paths.machine):
+            if not adopt and await self._find(agent_id) is None:
+                return False
+            config = (await self._incus.instance(paths.machine)).get("config") or {}
+            own = self._config.installation_id
+            if config.get(INSTALLATION_KEY, "") == own:
+                return False
+            await self._incus.patch(
+                paths.machine, {"config": {INSTALLATION_KEY: own}}, paths
+            )
+        _LOG.info("machine %s belongs to this installation now", paths.machine)
+        return True
 
     # ----------------------------------------------------------- writes
 
@@ -722,6 +821,7 @@ class Machines:
         paths = self.paths(agent_id)
         self._egress_checked.discard(paths.machine)
         async with self._lock(paths.machine):
+            await self._check_own(agent_id)
             with self.stopping(agent_id):
                 await self._stop_locked(paths, force=force)
                 self._layout_warned.discard(paths.machine)
@@ -795,6 +895,7 @@ class Machines:
             "security.guestapi": "false",
             MANAGED_KEY: "true",
             AGENT_KEY: agent_id,
+            INSTALLATION_KEY: config.installation_id,
         }
 
     def _devices(
@@ -962,6 +1063,7 @@ class Machines:
         disk grew."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
+            await self._check_own(agent_id)
             try:
                 await self._incus.snapshot_create(paths.machine, snapshot, paths)
             except IncusError as err:
@@ -982,6 +1084,7 @@ class Machines:
         this snapshot: a device with a missing source stops the next start."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
+            await self._check_own(agent_id)
             if await self._mounted(paths) == snapshot:
                 await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
             try:
@@ -1062,6 +1165,7 @@ class Machines:
         """Take ``/mnt/broken`` away. False when it was not there."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
+            await self._check_own(agent_id)
             return await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
 
     async def mounted(self, agent_id: str) -> str | None:

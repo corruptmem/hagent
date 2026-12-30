@@ -1600,6 +1600,41 @@ decision D3). The System health page shows them.
   the pool).
 - `message` is text for a person. It names the effect and the next step.
 
+##### Machines without an agent
+
+An **unknown machine** is a machine that no agent of the database has
+(TASK-292.8, `design-machine.md` section 14). The app stops it and never deletes
+it by itself.
+
+`GET api/machine/unknown`
+
+```json
+{"available": true,
+ "machines": [{"name": "hagent-3f2a…", "reason": "no_agent", "agent": null,
+               "state": "stopped", "created_at": "2026-12-09T00:00:00Z",
+               "versions": 3, "deletable": true, "adoptable": true}]}
+```
+
+- `available` is false while the machine harness does not run.
+- `reason` is `no_agent`, `other_installation` (the machine has the ID of another
+  install, and the app does not change it) or `other_name` (an agent has the ID of
+  the machine, but its machine has another name).
+- `agent` is the name of the agent of the database with the ID of the machine, else
+  `null`. `versions` is the number of its saved versions.
+
+`DELETE api/machine/unknown/{name}` stops and deletes the machine with its
+versions. It returns `{"deleted": true}`. 409 `agent_exists`: an agent of the
+database has the ID of this machine.
+
+`POST api/machine/unknown/{name}/adopt` with `{"name": "Heating"}` makes an agent
+with this name and the ID of the machine. It returns 201 with `agent_id` and
+`name`. The agent is off and has no permissions. When `agent` is not `null`, send
+`{}`: the answer is 200, and the agent has its machine again. 409
+`not_adoptable`: hagent cannot run this machine.
+
+Both give 404 `not_found` for the machine of an agent, 409 `not_writable` for a
+machine whose name does not start with `name_prefix`, and 502 `incus_failed`.
+
 ##### Harness requests
 
 A **harness request** is a request of a machine agent for a permission

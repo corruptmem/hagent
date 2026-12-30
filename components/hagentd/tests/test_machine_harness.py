@@ -649,8 +649,8 @@ async def test_the_start_converges_each_machine(env: Env) -> None:
     await env.restart_machine()
     await wait_until(lambda: _status(env, kept.id) == "Running")
     await wait_until(lambda: _status(env, made.id) == "Running")
-    await wait_until(lambda: _status(env, orphan) is None)
-    await wait_until(lambda: not _channel_dir(env, orphan).exists())
+    # No agent ever had this machine: it stops and stays (TASK-292.8).
+    await wait_until(lambda: _status(env, orphan) == "Stopped")
     assert _status(env, turned_off.id) == "Stopped"
     assert _status(env, gone.id) is None
     # The channel of each machine is open again.

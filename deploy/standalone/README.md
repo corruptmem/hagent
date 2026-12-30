@@ -453,6 +453,20 @@ The export holds:
 agent are in the Incus storage pool. Use the VM backup for them. No tool of
 hagent moves a machine to another host yet.
 
+You can restore an export on a host that still has machines. The app then
+compares them with the agents of the export:
+
+| Machine | What the app does |
+|---|---|
+| Its agent is in the export | The agent uses it again. |
+| Its agent is not in the export, for example because you made the agent after the export | The app stops it. The files and the saved versions stay. |
+| It belongs to another installation, for example after a restore with `--new-identity` or a start with an empty data folder | The app does not change it. It can still run. |
+
+The app never deletes a machine because its agent is missing. The page System
+health shows these machines under "Machines without an agent". **Adopt** makes a
+new agent for a machine, or gives the machine back to its agent. **Delete**
+deletes the machine with its files and saved versions.
+
 The export leaves out:
 
 | Left out | Reason |
