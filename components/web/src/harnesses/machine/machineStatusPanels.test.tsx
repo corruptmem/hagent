@@ -380,13 +380,16 @@ describe("/status (TASK-210.25)", () => {
     now.optIn = ok({ ...hook, secret: { ...secret, value: "only-once" } });
     set(secret);
     await userEvent.click(box.getByRole("button", { name: "Make the secret" }));
-    expect(await box.findByText("only-once")).toBeVisible();
+    const once = within(
+      await screen.findByRole("dialog", { name: "Secret of in" }),
+    );
+    expect(once.getByText("only-once")).toBeVisible();
     expect(bodies()).toEqual([{ ...seen, secret }]);
     expect(
       await box.findByText(/HMAC-SHA256 of its body in the header X-Hub/),
     ).toBeVisible();
-    await userEvent.click(box.getByRole("button", { name: "Done" }));
-    expect(box.queryByText("only-once")).toBeNull();
+    await userEvent.click(once.getByRole("button", { name: "Done" }));
+    expect(screen.queryByText("only-once")).toBeNull();
 
     // The switch sends no secret, so the app keeps it.
     await userEvent.click(panel.getByRole("switch", { name: "Webhook in" }));

@@ -1,7 +1,7 @@
 /**
  * The secret of a webhook port on /status (TASK-293.17). The app makes the
- * secret. It shows only in the answer to "Make the secret", so the panel keeps
- * it in memory until the operator closes it.
+ * secret. It shows only in the answer to "Make the secret", in a dialog that
+ * only "Done" closes.
  */
 import { useId, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -11,8 +11,8 @@ import {
   type HookSecret,
   type MachinePort,
 } from "../../../api/machineState";
-import { CopyText } from "../../../components/CopyText";
 import { ErrorMessage } from "../../../components/ErrorMessage";
+import { ShownOnce } from "../../../components/ShownOnce";
 import { nameText } from "../../../components/plainText";
 
 /** The usual header of each way. */
@@ -62,20 +62,17 @@ export function WebhookSecret({
           : "No secret: the app takes each call that reaches the address."}
       </p>
       {value ? (
-        <>
-          <p>Copy the secret now. The app does not show it again.</p>
-          <CopyText text={value} name={`the secret of ${name}`} />
-          <button
-            type="button"
-            className="small"
-            onClick={() => {
-              change.reset();
-            }}
-          >
-            Done
-          </button>
-        </>
-      ) : form ? (
+        <ShownOnce
+          label={`Secret of ${name}`}
+          note="Copy the secret now. The app does not show it again."
+          value={value}
+          name={`the secret of ${name}`}
+          onClose={() => {
+            change.reset();
+          }}
+        />
+      ) : null}
+      {form ? (
         <form
           className="machine-permission-form"
           onSubmit={(e) => {
