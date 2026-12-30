@@ -10,6 +10,7 @@
         "machine.egress",
         "machine.limits",
         "machine.notify_critical",
+        "machine.provider_tools",
         "machine.repos",
         "operator_instructions"
       ],

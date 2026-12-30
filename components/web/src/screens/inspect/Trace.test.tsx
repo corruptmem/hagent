@@ -63,6 +63,7 @@ describe("invocation trace", () => {
           cost_source: "reserved",
           price_source: null,
           cache_hit_ratio: null,
+          web_searches: 2,
         }),
       ],
     });
@@ -109,6 +110,8 @@ describe("invocation trace", () => {
     expect(summary).toHaveTextContent("chat (summary)");
     expect(summary).toHaveTextContent("no price: the reserved amount counts");
     expect(summary).not.toHaveTextContent("/M");
+    expect(summary).toHaveTextContent("with 2 web searches");
+    expect(chat).not.toHaveTextContent("web search");
   });
 
   it("names the estimated and refused cost sources (TASK-169)", async () => {

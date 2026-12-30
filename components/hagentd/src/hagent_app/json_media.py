@@ -271,13 +271,21 @@ def _image(  # noqa: PLR0913 - inline image and model sizing parameters
     return Media(chars, _image_tokens(family, model, detail, size))
 
 
+def _linked(url: Any, family: Family, model: str, detail: Any = None) -> Media:
+    """An image that the provider loads. Its size is not known, so it counts as the
+    largest one."""
+    if isinstance(url, str) and url.startswith("https://"):
+        return Media(0, _image_tokens(family, model, detail, None))
+    return Media()
+
+
 def _anthropic(part: dict[str, Any], model: str, kind: Any) -> Media:
     source = part.get("source")
-    if (
-        kind != "image"
-        or not isinstance(source, dict)
-        or source.get("type") != "base64"
-    ):
+    if kind != "image" or not isinstance(source, dict):
+        return Media()
+    if source.get("type") == "url":
+        return _linked(source.get("url"), "anthropic_messages", model)
+    if source.get("type") != "base64":
         return Media()
     value, mime = source.get("data"), source.get("media_type")
     if isinstance(mime, str) and mime in _IMAGE_HEADERS:
@@ -298,6 +306,7 @@ def _openai(part: dict[str, Any], family: Family, model: str, kind: Any) -> Medi
                 return _image(
                     url, len(prefix), mime, family, model, detail=part.get("detail")
                 )
+        return _linked(url, family, model, part.get("detail"))
     return Media()
 
 

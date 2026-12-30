@@ -7,6 +7,7 @@ import {
 } from "../../api/queries";
 import { usageWeekQuery } from "../../api/usage";
 import { ErrorMessage } from "../../components/ErrorMessage";
+import { ProviderSpend } from "../../components/ProviderSpend";
 import { reportPart } from "../../harnesses/registry";
 import { formatUsd } from "../inspect/format";
 import { Invocations } from "../inspect/Invocations";
@@ -86,6 +87,7 @@ export function Report({ agentId }: { agentId: string }) {
             total={cost.data.total.cost_usd}
           />
         ) : null}
+        <ProviderSpend days={days} />
       </section>
       {part ? (
         <Suspense fallback={null}>{createElement(part, { agentId })}</Suspense>

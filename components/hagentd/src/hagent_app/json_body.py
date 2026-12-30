@@ -25,7 +25,7 @@ from typing import Any, Literal, NamedTuple, Protocol
 
 from hagent_app import json_text
 from hagent_app.json_effort import Effort, effort
-from hagent_app.json_fields import Finding, findings
+from hagent_app.json_fields import Finding, findings, limit_searches, searches
 from hagent_app.json_media import Family, Media, media
 
 # The lifetimes of a cache mark (``cache_control``).
@@ -43,8 +43,9 @@ _LIMITS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 _OPENAI_LIFETIMES = frozenset({"in_memory", "30m", "12h", "24h"})
 # The fields that hold a JSON schema.
 _SCHEMAS = frozenset({"input_schema", "parameters", "schema"})
-# More than the bytes of ``Changes.usage``.
-_USAGE_BYTES = 100
+# More than the bytes of ``Changes.usage`` and ``Changes.searches``. A good request
+# has at most ``json_fields.MAX_FINDINGS`` web searches.
+_ADDED_BYTES = 1000
 # The characters that the writer encodes at a time.
 _PART = 256 * 1024
 
@@ -74,6 +75,8 @@ class Fields(NamedTuple):
     effort: Effort
     # What the relay refuses (``json_fields``).
     findings: tuple[Finding, ...]
+    # The most web searches of the provider in this call (``json_fields.searches``).
+    searches: int
 
 
 class Content(NamedTuple):
@@ -99,6 +102,8 @@ class Changes(NamedTuple):
     family: Family | None = None
     # Ask for the usage of a chat stream (``stream_options.include_usage``).
     usage: bool = False
+    # Set the limit of the web searches (``json_fields.limit_searches``).
+    searches: bool = False
 
 
 class ModelBody(Protocol):
@@ -226,6 +231,7 @@ def parse(raw: json_text.Raw, family: Family) -> tuple[dict[str, Any], Fields]:
         cache_lifetime=_openai_lifetime(body),
         effort=effort(body),
         findings=findings(family, body),
+        searches=searches(family, body),
     )
 
 
@@ -238,6 +244,8 @@ def change(body: dict[str, Any], changes: Changes) -> None:
     if changes.usage:
         options = body.get("stream_options") or {}
         body["stream_options"] = {**options, "include_usage": True}
+    if changes.searches and changes.family is not None:
+        limit_searches(changes.family, body)
     if changes.marks != "as_sent":
         lower_marks(body, changes.marks)
 
@@ -246,7 +254,7 @@ def max_size(size: int, count: int, changes: Changes) -> int:
     """The most bytes that the writer makes from a body of ``size`` bytes with
     ``count`` values."""
     extra = json_text.dumps([changes.model, changes.force, changes.default])
-    return json_text.dump_size(size, count) + len(extra) + _USAGE_BYTES
+    return json_text.dump_size(size, count) + len(extra) + _ADDED_BYTES
 
 
 class InlineBody:
@@ -323,10 +331,12 @@ def write(  # noqa: PLR0913, PLR0917 - plain values for a sub-interpreter
     keep: bool,
     family: Family | None,
     usage: bool = False,
+    searches: bool = False,
 ) -> tuple[Any, ...]:
     """Change the body of the last ``read`` and write it to ``out``. The
     values are the size, the ASCII size and the media counts."""
-    found = _write(out, Changes(model, force, default, marks, family, usage), keep=keep)
+    changes = Changes(model, force, default, marks, family, usage, searches)
+    found = _write(out, changes, keep=keep)
     out.release()
     return found
 

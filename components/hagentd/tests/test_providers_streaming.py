@@ -204,6 +204,7 @@ async def test_compaction_uses_the_request_limit_as_read_timeout(
     await _ask(model)
     compact, chat = env.fake.seen
     assert compact.url.endswith("/responses/compact")
+    assert compact.body["service_tier"] == chat.body["service_tier"] == "default"
     assert compact.timeout is not None
     assert (compact.timeout["read"], compact.timeout["connect"]) == (600, 10)
     assert chat.timeout is not None

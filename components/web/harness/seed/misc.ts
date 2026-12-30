@@ -185,6 +185,7 @@ const SETTING_DEFAULTS: SettingValues = {
   daily_budget_usd: 5,
   agent_daily_budget_usd: 1,
   low_credit_threshold_usd: 5,
+  spend_difference_usd: 1,
   price_overrides: {},
   genai_prices_auto_update: true,
   openrouter_anthropic_first_party: true,
@@ -220,6 +221,7 @@ const SETTING_DEFAULTS: SettingValues = {
  * harnesses that name it in their descriptor. */
 const GENERAL_SETTINGS = [
   "low_credit_threshold_usd",
+  "spend_difference_usd",
   "price_overrides",
   "genai_prices_auto_update",
   "openrouter_anthropic_first_party",
