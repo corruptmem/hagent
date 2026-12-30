@@ -9,6 +9,7 @@ import {
 import { budgetsTodayQuery } from "../../../api/usage";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { Toggletip } from "../../../components/Explain";
+import { ProviderSpend } from "../../../components/ProviderSpend";
 import { helpContent } from "../../../components/helpProps";
 import { Dialog, Icon, StatusChip } from "../../../components/ui";
 import { SETTINGS_SECTIONS as SECTION } from "../../../help";
@@ -28,7 +29,8 @@ const DEFAULT_KEY_TEXT = {
   options: "the key from the app options",
 } as const;
 
-/** General > Providers: the API keys and the credit warning. */
+/** General > Providers: the API keys, the credit warning and the
+ * provider spend. */
 export function Providers({ data }: { data: ScopedSettings }) {
   return (
     <>
@@ -53,6 +55,19 @@ export function Providers({ data }: { data: ScopedSettings }) {
             step="any"
           />
           <CreditBalance />
+        </SettingCard>
+      ) : null}
+      {has(data, "spend_difference_usd") ? (
+        <SettingCard title={SECTION.providerSpend.title}>
+          <NumberSetting
+            path="spend_difference_usd"
+            stored={data.settings.spend_difference_usd}
+            defaultValue={data.defaults.spend_difference_usd}
+            change={(spend_difference_usd) => ({ spend_difference_usd })}
+            min={0}
+            step="any"
+          />
+          <ProviderSpend days={7} />
         </SettingCard>
       ) : null}
     </>

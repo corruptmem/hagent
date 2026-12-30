@@ -10,7 +10,8 @@ channel drops the parsed body. The relay:
 2. checks the model with ``ProvidersComponent.check_allowed``: the model
    must be known, and the list of allowed models of the harness of the
    agent must allow it. Then it refuses a field, a tool of the provider or
-   media that is not in the closed lists of ``json_fields``;
+   media that is not in the closed lists of ``json_fields`` and that the
+   definition of the agent does not permit (``provider_tools.py``);
 3. reserves the expected cost with ``Meter.call``. The agent pays from its
    own budget and from the budget of its harness. No operator turn skips a
    budget (``current_operator`` is ``None``). The reservation counts a cold
@@ -84,8 +85,12 @@ import httpx2
 from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
 from hagent_app.json_effort import refusal
-from hagent_app.json_fields import SEARCHES_TEXT, searches_web
-from hagent_app.json_fields import text as finding_text
+from hagent_app.json_fields import (
+    SEARCHES_TEXT,
+    Finding,
+    is_web_search,
+    searches_web,
+)
 from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
 from hagent_app.maintenance.gate import MaintenanceError
 from hagent_app.providers.allowed_models import (
@@ -116,6 +121,7 @@ from hagent_app.providers.meter import (
 )
 from hagent_app.providers.output_limits import most_output, output_limits
 from hagent_app.providers.prices import DECISIONS, TokenUsage
+from hagent_app.providers.provider_tools import ProviderAccess, problem
 
 if TYPE_CHECKING:
     from hagent_app.providers.cache import CacheTable
@@ -155,7 +161,7 @@ PASS_HEADERS = (
 NO_RETRY = {"x-should-retry": "false"}
 # The values of the header ``anthropic-beta`` that reach the Anthropic API. The
 # relay drops each other value. Not here: the values that belong to a refused field
-# or tool, for example ``mcp-client-*``, ``files-api-*``, ``fast-mode-*`` and
+# or tool, for example ``files-api-*``, ``fast-mode-*`` and
 # ``compact-*``, and ``context-1m-*``: a prompt above 200,000 tokens had a higher
 # price on the models that need this value, and the price table does not have it.
 ANTHROPIC_BETAS = frozenset(
@@ -191,6 +197,10 @@ ANTHROPIC_BETAS = frozenset(
         "tool-examples-2025-10-29",
         "tool-search-tool-2025-10-19",
     }
+)
+# The values for a remote MCP server. They pass only with a permitted server.
+MCP_BETAS = frozenset(
+    {"mcp-client-2025-11-20", "mcp-client-2026-09-15", "mcp-client-2026-11-21"}
 )
 CHARS_PER_TOKEN = 3
 # The part of a request that the HTTP client gets at a time.
@@ -383,6 +393,8 @@ def openai_usage(usage: Mapping[str, Any]) -> TokenUsage:
         output_tokens=whole(usage.get("completion_tokens"))
         or whole(usage.get("output_tokens")),
         reasoning_tokens=whole(output.get("reasoning_tokens")),
+        # Only OpenRouter counts them here.
+        web_searches=_counted(usage, "server_tool_use_details", "server_tool_use"),
     )
 
 
@@ -398,7 +410,28 @@ def anthropic_usage(usage: Mapping[str, Any]) -> TokenUsage:
         cache_write_tokens=write,
         output_tokens=whole(usage.get("output_tokens")),
         cache_write_5m_tokens=whole(_short_writes(usage)),
+        web_searches=_counted(usage, "server_tool_use"),
     )
+
+
+def _counted(usage: Mapping[str, Any], *keys: str) -> int:
+    """The count of the web searches in a usage object."""
+    return max(0, whole(_details(usage, *keys).get("web_search_requests")))
+
+
+def _search(item: Any) -> tuple[str, bool] | None:
+    """The ID of an output item or a block of a web search, and whether it has a fee.
+    ``None`` for another item. OpenAI also has an item for each page that the model
+    opens, and it documents a fee only for the searches."""
+    if not isinstance(item, Mapping):
+        return None
+    if item.get("type") == "web_search_call":
+        action = item.get("action")
+        kind = action.get("type") if isinstance(action, Mapping) else None
+        return str(item.get("id")), kind not in ("open_page", "find_in_page")
+    if item.get("type") == "server_tool_use" and item.get("name") == "web_search":
+        return str(item.get("id")), True
+    return None
 
 
 def _short_writes(usage: Mapping[str, Any]) -> Any:
@@ -431,6 +464,10 @@ class _Seen:
     first_event: float | None = None
     last_event: float | None = None
     parts: dict[str, int] = field(default_factory=dict)
+    # The finished web searches in the output, by ID.
+    searches: set[str] = field(default_factory=set)
+    # The items of OpenAI that only open a page, by ID.
+    _pages: set[str] = field(default_factory=set)
     _part_keys: set[tuple[Any, ...]] = field(default_factory=set)
 
     def event(self, family: Family, event: Any) -> None:
@@ -461,6 +498,7 @@ class _Seen:
             "parts": dict(self.parts),
             "bytes": self.output_bytes,
             "estimated_output_tokens": -(-self.output_bytes // STREAM_CHARS_PER_TOKEN),
+            **({"web_searches": len(self.searches)} if self.searches else {}),
         }
 
     def _offset(self, value: float | None) -> float | None:
@@ -474,6 +512,7 @@ class _Seen:
         if isinstance(provider, str) and provider:
             self.upstream = provider
         self.output_bytes += _delta_bytes(family, body)
+        self._search(body)
         if family == "anthropic_messages":
             self._anthropic(body)
             return
@@ -481,8 +520,34 @@ class _Seen:
             body = body.get("response") or {}
         usage = body.get("usage") if isinstance(body, Mapping) else None
         if isinstance(usage, Mapping):
-            self.usage = openai_usage(usage)
+            found = openai_usage(usage)
+            # OpenAI has no count in the usage.
+            count = max(found.web_searches, len(self.searches))
+            self.usage = replace(found, web_searches=count)
             self.cost = _cost(usage)
+
+    def _search(self, body: Mapping[str, Any]) -> None:
+        """Remember the web searches of an answer, or of one stream event. The first
+        event of an item can name its action, and the last one always does."""
+        kind = body.get("type")
+        if kind == "response.output_item.added":
+            found = _search(body.get("item"))
+            if found is not None and not found[1]:
+                self._pages.add(found[0])
+            return
+        if kind == "response.web_search_call.completed":
+            name = str(body.get("item_id"))
+            if name not in self._pages:
+                self.searches.add(name)
+            return
+        response = body.get("response")
+        output = (response if isinstance(response, Mapping) else body).get("output")
+        done = kind == "response.output_item.done"
+        items = [body.get("item") if done else None, body.get("content_block")]
+        for item in (*items, *(output if isinstance(output, list) else ())):
+            if (found := _search(item)) is not None:
+                name, searched = found
+                (self.searches.add if searched else self.searches.discard)(name)
 
     def _anthropic(self, body: Mapping[str, Any]) -> None:
         message = body.get("message")
@@ -496,9 +561,11 @@ class _Seen:
         elif kind == "message_delta":
             self.partial = False
         for key, value in usage.items():
-            # Only the start event has the split of the cache writes.
+            # Only the start event has the split of the cache writes, and only the
+            # last one has the count of the searches.
             number = isinstance(value, int) and not isinstance(value, bool)
-            if number or (key == "cache_creation" and isinstance(value, dict)):
+            split = key in {"cache_creation", "server_tool_use"}
+            if number or (split and isinstance(value, dict)):
                 self.anthropic[key] = value
         self.usage = anthropic_usage(self.anthropic)
 
@@ -698,8 +765,20 @@ _LIMIT_FIELDS: Mapping[tuple[str, Family], str] = {
 }
 
 
+def _has(findings: Sequence[Finding], form: str, kind: str) -> bool:
+    """True when a permitted request uses ``web_search`` or ``mcp``."""
+    if kind == "web_search":
+        return any(k == "tool" and is_web_search(form, v) for k, _, v in findings)
+    return any(k == kind for k, _, _ in findings)
+
+
 def _with_limit(changes: Changes, name: str, limit: int) -> Changes:
     return changes._replace(force={**changes.force, name: limit})
+
+
+def _expected(asked: int, output: int, searches: int) -> TokenUsage:
+    """What the app reserves for a call."""
+    return TokenUsage(input_tokens=asked, output_tokens=output, web_searches=searches)
 
 
 @dataclass(frozen=True, slots=True)
@@ -803,6 +882,8 @@ class ModelRelay:
         self._pins = pins
         self._decisions = decisions
         self.effort_cap: Callable[[str, str], Awaitable[str | None]] | None = None
+        # What the agent can use of the tools of the provider. Without it: nothing.
+        self.provider_access: Callable[[str], Awaitable[ProviderAccess]] | None = None
         # Called for each call to a capped model: the agent, the model key and
         # the cause of the refusal, or None when the cap permits the call.
         self.on_effort_checked: Callable[[str, str, str | None], None] | None = None
@@ -954,8 +1035,8 @@ class ModelRelay:
                 f" {', '.join(fields.fallbacks)}: name one allowed model"
             )
             raise RelayRefusal("model_not_allowed", msg)
-        if fields.findings:
-            raise RelayRefusal("request_not_allowed", finding_text(fields.findings[0]))
+        form = f"{target.provider}/{family}"
+        await self._check_findings(agent_id, form, target.model, fields.findings)
         spec = CallSpec(
             agent_id,
             target.provider,
@@ -973,7 +1054,9 @@ class ModelRelay:
             content=_Parts(written.data),
             # With this header, httpx2 sends no chunked encoding.
             headers={
-                **self._headers(family, key, headers),
+                **self._headers(
+                    family, key, headers, mcp=_has(fields.findings, form, "mcp")
+                ),
                 "content-length": str(size),
             },
             timeout=self._timeout(stream=fields.stream),
@@ -989,6 +1072,19 @@ class ModelRelay:
             written.least,
             changes.usage and not fields.wants_usage,
         )
+
+    async def _check_findings(
+        self, agent_id: str, form: str, model: str, findings: Sequence[Finding]
+    ) -> None:
+        """Raise ``RelayRefusal`` for a field, a tool or media that the definition of
+        the agent does not permit."""
+        if not findings:
+            return
+        access = ProviderAccess()
+        if self.provider_access is not None:
+            access = await self.provider_access(agent_id)
+        if cause := problem(findings, form, model, access):
+            raise RelayRefusal("request_not_allowed", cause)
 
     async def _write(
         self, spec: CallSpec, body: ModelBody, target: _Target, changes: Changes
@@ -1009,6 +1105,7 @@ class ModelRelay:
             changes = _with_limit(changes, added, self._limits(target, fields, 0)[0])
         # The provider does not charge the output of a decision.
         choices = 0 if decision else fields.choices
+        searches = fields.searches
         while True:
             content = await body.write(changes, keep=bool(shorter or added))
             asked = self._input_tokens(target, content)
@@ -1017,7 +1114,7 @@ class ModelRelay:
                 limits = self._limits(target, fields, asked)
             limit, fits = limits[-1], True
             if shorter or len(limits) > 1:
-                limit, fits = await self._choose(spec, asked, limits, choices)
+                limit, fits = await self._choose(spec, asked, limits, choices, searches)
             if fits or not shorter:
                 break
             del content  # one large buffer at a time
@@ -1031,8 +1128,8 @@ class ModelRelay:
         return _Written(
             content.data,
             spec,
-            TokenUsage(input_tokens=asked, output_tokens=limit * choices),
-            TokenUsage(input_tokens=asked, output_tokens=limits[-1] * choices),
+            _expected(asked, limit * choices, searches),
+            _expected(asked, limits[-1] * choices, searches),
         )
 
     def _limits(self, target: _Target, fields: Fields, asked: int) -> list[int]:
@@ -1055,17 +1152,22 @@ class ModelRelay:
         )
 
     async def _choose(
-        self, spec: CallSpec, asked: int, limits: list[int], choices: int
+        self,
+        spec: CallSpec,
+        asked: int,
+        limits: list[int],
+        choices: int,
+        searches: int,
     ) -> tuple[int, bool]:
         """The first of ``limits`` that fits the budgets, else the last one. A limit
         above the last one leaves room for the same output again, so that one call
         does not stop the other calls of the agent."""
         *higher, least = limits
         for limit in higher:
-            twice = TokenUsage(input_tokens=asked, output_tokens=2 * limit * choices)
+            twice = _expected(asked, 2 * limit * choices, searches)
             if await self._fits(spec, twice):
                 return limit, True
-        usage = TokenUsage(input_tokens=asked, output_tokens=least * choices)
+        usage = _expected(asked, least * choices, searches)
         return least, await self._fits(spec, usage)
 
     async def _check_effort(
@@ -1186,13 +1288,22 @@ class ModelRelay:
         usage = (
             family == "openai_chat" and target.provider == "openai" and fields.stream
         )
-        return Changes(target.model, force, default, family=family, usage=usage)
+        return Changes(
+            target.model,
+            force,
+            default,
+            family=family,
+            usage=usage,
+            searches=_has(fields.findings, f"{target.provider}/{family}", "web_search"),
+        )
 
     def _headers(
         self,
         family: Family,
         key: str,
         incoming: Mapping[str, str],
+        *,
+        mcp: bool,
     ) -> dict[str, str]:
         headers = {"content-type": "application/json"}
         if family == "anthropic_messages":
@@ -1201,7 +1312,8 @@ class ModelRelay:
             if version := incoming.get("anthropic-version"):
                 headers["anthropic-version"] = version
             betas = [b.strip() for b in incoming.get("anthropic-beta", "").split(",")]
-            if passed := [b for b in betas if b in ANTHROPIC_BETAS]:
+            known = ANTHROPIC_BETAS | MCP_BETAS if mcp else ANTHROPIC_BETAS
+            if passed := [b for b in betas if b in known]:
                 headers["anthropic-beta"] = ",".join(passed)
         else:
             headers["authorization"] = f"Bearer {key}"

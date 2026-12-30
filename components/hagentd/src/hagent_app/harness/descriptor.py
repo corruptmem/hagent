@@ -158,6 +158,8 @@ HARNESS_FIELDS = frozenset(
         # TASK-210.30: the limits of the machine of a machine agent.
         "machine.limits",
         "machine.effort_caps",
+        # TASK-293.5: the tools of the model provider that a machine agent can use.
+        "machine.provider_tools",
         # TASK-241.7: the remotes of the repositories of a machine agent.
         "machine.repos",
     }

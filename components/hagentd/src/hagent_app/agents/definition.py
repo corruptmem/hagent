@@ -37,6 +37,7 @@ from pydantic_core import PydanticCustomError
 from hagent_app.common.egress_hosts import MAX_ENTRIES, HostError, parse_entry
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import LEGACY_KIND, MACHINE
+from hagent_app.providers.provider_tools import ProviderTool
 from hagent_app.providers.reasoning import ReasoningEffort
 
 _LOG = logging.getLogger(__name__)
@@ -1019,7 +1020,11 @@ class MachineFields(_Model):
     ``notify_critical`` lets a message of the agent with
     ``notify: "critical"`` go out as a critical notice: it passes Do Not
     Disturb on the phone (section 5.7.5, decision D4). The default is
-    off: such a notice then goes out as a normal notice."""
+    off: such a notice then goes out as a normal notice.
+
+    ``provider_tools`` has the tools of the model provider that the programs of the
+    machine can use in a model call (``providers/provider_tools.py``). The default is
+    empty: none."""
 
     egress: Annotated[
         tuple[Annotated[str, AfterValidator(_egress_entry)], ...],
@@ -1027,6 +1032,11 @@ class MachineFields(_Model):
         AfterValidator(_no_repeats),
     ] = ()
     notify_critical: bool = False
+    provider_tools: Annotated[
+        tuple[ProviderTool, ...],
+        Field(max_length=MAX_LIST),
+        AfterValidator(_no_repeats),
+    ] = ()
     # Exact keys only. A cap cannot allow a model.
     effort_caps: Annotated[
         dict[
@@ -1174,6 +1184,8 @@ class AgentDefinition(_Model):
         # none stays the same (TASK-241.7).
         if isinstance(machine, dict) and not machine.get("effort_caps"):
             machine.pop("effort_caps", None)
+        if isinstance(machine, dict) and not machine.get("provider_tools"):
+            machine.pop("provider_tools", None)
         if isinstance(machine, dict) and not machine.get("repos"):
             machine.pop("repos", None)
         return data
@@ -1186,6 +1198,11 @@ class AgentDefinition(_Model):
             self, "machine.effort_caps"
         ):
             msg = _not_a_field("machine.effort_caps", self.kind)
+            raise ValueError(msg)
+        if self.machine.provider_tools and not DESCRIPTORS.takes(
+            self, "machine.provider_tools"
+        ):
+            msg = _not_a_field("machine.provider_tools", self.kind)
             raise ValueError(msg)
         if self.machine.repos and not DESCRIPTORS.takes(self, "machine.repos"):
             msg = _not_a_field("machine.repos", self.kind)

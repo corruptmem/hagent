@@ -88,6 +88,41 @@ export interface CreditStatus {
   error: string | null;
 }
 
+/** One budget day of a provider (docs/api.md "Provider spend by day"). */
+export interface ProviderSpendDay {
+  day: string;
+  /** The spend that the provider reports. Null: not compared, or no interval. */
+  provider_usd: number | null;
+  /** The recorded cost of the same interval. Without one, of the whole day. */
+  recorded_usd: number;
+  /** The interval of both numbers. */
+  since: string | null;
+  until: string | null;
+  /** The provider spend is above the recorded spend by more than the setting. */
+  differs: boolean;
+}
+
+export interface ProviderSpendReport {
+  since: string;
+  threshold_usd: number;
+  providers: {
+    provider: string;
+    compared: boolean;
+    days: ProviderSpendDay[];
+  }[];
+}
+
+export const providerSpendQuery = (days: number) =>
+  queryOptions({
+    queryKey: ["inspect", "provider-spend", days] as const,
+    queryFn: () =>
+      request<ProviderSpendReport>(
+        "GET",
+        `api/usage/providers?days=${String(days)}`,
+      ),
+    refetchInterval: USAGE_POLL_MS,
+  });
+
 export interface BudgetsToday {
   day: string;
   resets_at: string;

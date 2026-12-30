@@ -237,7 +237,8 @@ def provider_call(row: sqlite3.Row) -> dict[str, Any]:
     request carried it. ``stream`` is the stream statistics of the call
     (TASK-110, ``providers/chat.py``), or ``None``. ``upstream`` is the
     upstream provider that OpenRouter named for the call (TASK-198), or
-    ``None``.
+    ``None``. ``web_searches`` counts the web searches of the provider: their fee is
+    in ``cost_usd``, and not in ``costs`` (TASK-293.5).
     """
     tokens = {k: int(row[k]) for k in TOKENS}
     tokens["uncached_input_tokens"] = uncached_input(
@@ -268,6 +269,7 @@ def provider_call(row: sqlite3.Row) -> dict[str, Any]:
         "request_id": row["request_id"],
         "stream": load_json(row["stream_stats"]),
         "upstream": row["upstream"],
+        "web_searches": int(row["web_searches"]),
         **tokens,
         "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
         "cache_lifetime": row["cache_lifetime"],

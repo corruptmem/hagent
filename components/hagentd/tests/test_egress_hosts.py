@@ -363,6 +363,19 @@ def test_the_definition_refuses_a_wrong_list() -> None:
             _machine(egress)
 
 
+def test_another_kind_has_no_provider_tools() -> None:
+    """TASK-293.5. An empty list adds nothing to the stored definition."""
+    data = definition(kind="machine", machine={"provider_tools": ["mcp", "mcp"]})
+    found = AgentDefinition.from_json(json.dumps(data))
+    assert found.to_data()["machine"]["provider_tools"] == ["mcp"]
+    assert "provider_tools" not in _machine([]).to_data()["machine"]
+    with (
+        other_kind() as kind,
+        pytest.raises(ValidationError, match=r"machine\.provider_tools"),
+    ):
+        AgentDefinition.from_json(json.dumps({**data, "kind": kind}))
+
+
 def test_another_kind_has_no_list() -> None:
     """The definition of a kind with no egress list does not hold the field."""
     with other_kind() as kind:
