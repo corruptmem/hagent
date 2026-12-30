@@ -25,6 +25,8 @@ from hagent_app.agents.models import (
     DefinitionInvalidError,
     FieldChange,
     ResetKeep,
+    UnsupportedAgent,
+    VersionRecord,
 )
 from hagent_app.common.people import Person
 from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
@@ -56,8 +58,14 @@ class AgentReader:
         return await self._db.run(store.list_agents)
 
     async def get(self, agent_id: str) -> Agent | None:
-        """The live agent and its current version, or ``None``."""
+        """The live agent and its current version, or ``None``. ``None`` also for
+        an agent that the app cannot run: ``exists`` tells the difference."""
         return await self._db.run(lambda c: store.find_agent(c, agent_id))
+
+    async def exists(self, agent_id: str) -> bool:
+        """True for a live agent, also one that the app cannot run. Ask before
+        you remove what belongs to an agent."""
+        return await self._db.run(lambda c: store.stored_agent(c, agent_id)) is not None
 
     @staticmethod
     def find(conn: sqlite3.Connection, agent_id: str) -> Agent | None:
@@ -66,13 +74,13 @@ class AgentReader:
         return store.find_agent(conn, agent_id)
 
     async def get_version(self, agent_id: str, version: int) -> AgentVersion | None:
-        """One definition version, also of a deleted agent, or ``None``.
+        """One definition version that loads, also of a deleted agent, or ``None``.
 
         History records name a version. Use this to read it.
         """
         return await self._db.run(lambda c: store.find_version(c, agent_id, version))
 
-    async def versions(self, agent_id: str) -> list[AgentVersion]:
+    async def versions(self, agent_id: str) -> list[VersionRecord]:
         """Every version of a live agent, newest first.
 
         Raise ``AgentNotFoundError``.
@@ -208,9 +216,8 @@ class AgentService:
         """Every live agent."""
         return await self._db.run(store.list_agents)
 
-    async def unsupported_agents(self) -> list[dict[str, str]]:
-        """The live agents of a kind that no harness takes (TASK-255.3):
-        the ID, the name and the kind of each."""
+    async def unsupported_agents(self) -> list[UnsupportedAgent]:
+        """The live agents that the app cannot run, with the reason of each."""
         return await self._db.run(store.unsupported_agents)
 
     async def get(self, agent_id: str) -> Agent:
@@ -358,7 +365,7 @@ class AgentService:
             self._events.publish(TOPIC, "deleted", one)
         return deleted
 
-    async def versions(self, agent_id: str) -> list[AgentVersion]:
+    async def versions(self, agent_id: str) -> list[VersionRecord]:
         """Every version of an agent, newest first."""
         return await self.reader.versions(agent_id)
 

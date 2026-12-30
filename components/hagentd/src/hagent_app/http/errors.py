@@ -8,14 +8,15 @@ A handler raises ``ApiError``. The error middleware of ``HttpServer``
 converts it, and every ``web.HTTPException``, to this format.
 
 JSON has no ``NaN``, ``Infinity`` or ``-Infinity`` (task-67). ``read_json``
-refuses a body with these tokens. ``json_response`` writes each
-non-finite number as ``null``. Every route uses ``json_response``, not
-``web.json_response``: a test checks this.
+refuses a body with these tokens, and a number that is too large for a
+float. ``json_response`` writes each non-finite number as ``null``. Every
+route uses ``json_response``, not ``web.json_response``: a test checks this.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from aiohttp import web
@@ -62,13 +63,24 @@ def _no_constant(token: str) -> Any:
     raise _NonFiniteError(msg)
 
 
+def _finite(token: str) -> float:
+    number = float(token)
+    if not math.isfinite(number):
+        msg = f"the number {token[:40]} is too large"
+        raise _NonFiniteError(msg)
+    return number
+
+
 async def read_json(request: web.Request) -> Any:
     """The parsed JSON body. Raise ``ApiError`` 400 if it is not JSON.
 
     The tokens ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON, so a
-    body with them fails too.
+    body with them fails too. So does a number that Python reads as an
+    infinity, for example ``1e999``.
     """
     try:
-        return json.loads(await request.read(), parse_constant=_no_constant)
+        return json.loads(
+            await request.read(), parse_constant=_no_constant, parse_float=_finite
+        )
     except (json.JSONDecodeError, UnicodeDecodeError, _NonFiniteError) as err:
         raise ApiError(400, "invalid_json", f"the body is not JSON: {err}") from err

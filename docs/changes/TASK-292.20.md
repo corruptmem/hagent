@@ -1,0 +1,2 @@
+- Agents: one stored definition that this release cannot read no longer stops the app start or the agents list. `GET api/agents` names such an agent in `unsupported`, with the reason and the newest version that loads. Its machine stays and is off, and its triggers stay. The operator can restore an earlier version or delete the agent (TASK-292.20).
+- Agents: a save reads its stored definition again before the commit, and a definition that does not load is not saved. The management API refuses a number that is too large for a float (`invalid_json`, TASK-292.20).

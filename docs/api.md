@@ -61,7 +61,8 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   `tools.ha.admin` is the field `admin` in the object `ha` in the object
   `tools`.
 - JSON has no `NaN`, `Infinity` or `-Infinity`. The API refuses a body
-  with these tokens (`invalid_json`). A response never holds them: the app
+  with these tokens, or with a number that is too large for a float, for
+  example `1e999` (`invalid_json`). A response never holds them: the app
   writes a number that is not finite as `null`.
 
 ## Errors
@@ -78,7 +79,7 @@ Each error response has this body:
 
 | Status | Code | Cause |
 |---|---|---|
-| 400 | `invalid_json` | The body is not JSON, or it holds `NaN`, `Infinity` or `-Infinity`. |
+| 400 | `invalid_json` | The body is not JSON, or it holds a number that is not finite. |
 | 400 | `invalid_body` | The body is JSON, but a field is missing or has the wrong type. |
 | 400 | `invalid_query` | A query parameter is missing or is not valid. |
 | 401 | `login_required` | The login is on, and the request has no session. |
@@ -864,10 +865,21 @@ Returns `{"agents": [<agent without definition>, ...], "unsupported":
 [...]}`. `agents` is sorted by name. An agent in the list has no
 `definition`. It has one field of its definition: `kind`.
 
-`unsupported` lists the stored agents of a kind that no harness takes, for
-example a pipeline agent or a code agent (TASK-255): `[{"id", "name", "kind"}]`. The
-app does not load these agents, and no other route returns them. Their
-rows stay in the database.
+`unsupported` lists the stored agents that the app cannot run, sorted by
+name. The app does not load these agents: they do not run, and `GET
+api/agents/{id}` returns 404 `agent_not_found`. Their rows stay in the
+database. Each item has these fields:
+
+| Field | Content |
+|---|---|
+| `id`, `name`, `kind`, `version` | As in an agent. |
+| `reason` | `kind`: no harness takes the kind, for example of a pipeline agent or a code agent (TASK-255). `definition`: the current definition does not load, because this release refuses it (TASK-292.20). |
+| `problem` | Why, in words. |
+| `restore_version` | For `definition`: the newest version that loads, or `null`. Otherwise `null`. |
+
+For an agent with the reason `definition`, these routes work: "Delete an
+agent", "List versions", "Read a version" and "Restore a version". After a
+restore, it is a normal agent again.
 
 ### Create an agent
 
@@ -955,6 +967,7 @@ A version object has these fields:
 | `note` | Why the version exists, at most 2000 characters, or `null`. Only the approval of a harness request sets it (see "Harness requests"). |
 | `request_id` | The ID of the approved harness request, or `null`. |
 | `user_id`, `user_name` | The person who made the version, or `null` (see "The person of a record"). |
+| `loads` | `false` when this release refuses the stored definition. "Read a version" and "Restore a version" then return 422 `definition_invalid`. |
 | `definition` | The definition. Only in "Read a version". |
 
 ### Read a version

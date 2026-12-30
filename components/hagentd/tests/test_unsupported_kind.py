@@ -104,10 +104,10 @@ async def test_the_store_reads_skip_an_agent_of_a_removed_kind(
         assert await db.run(lambda c: store.find_agent(c, NO_KIND_ID)) is None
         assert await db.run(lambda c: store.find_agent(c, CODE_ID)) is None
         unsupported = await db.run(store.unsupported_agents)
-        assert unsupported == [
-            {"id": CODE_ID, "name": "Climate", "kind": "code"},
-            {"id": PIPELINE_ID, "name": "Heating", "kind": "pipeline"},
-            {"id": NO_KIND_ID, "name": "Lights", "kind": "pipeline"},
+        assert [(a.id, a.name, a.kind, a.reason) for a in unsupported] == [
+            (CODE_ID, "Climate", "code", "kind"),
+            (PIPELINE_ID, "Heating", "pipeline", "kind"),
+            (NO_KIND_ID, "Lights", "pipeline", "kind"),
         ]
     finally:
         await db.close()

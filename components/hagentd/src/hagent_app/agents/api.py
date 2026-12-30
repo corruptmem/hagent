@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import copy
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from typing import Any, Protocol
 
 from aiohttp import web
@@ -21,6 +22,7 @@ from hagent_app.agents.models import (
     AgentVersion,
     FieldChange,
     ResetKeep,
+    VersionRecord,
 )
 from hagent_app.agents.service import AgentService
 from hagent_app.agents.store import parse_written
@@ -71,8 +73,9 @@ def _summary_json(agent: Agent) -> dict[str, Any]:
     return data
 
 
-def version_json(version: AgentVersion, *, definition: bool = True) -> dict[str, Any]:
-    """The JSON form of a definition version."""
+def version_json(version: VersionRecord) -> dict[str, Any]:
+    """The JSON form of a definition version, with its definition when
+    ``version`` has it."""
     data: dict[str, Any] = {
         "version": version.version,
         "change": version.change,
@@ -83,8 +86,9 @@ def version_json(version: AgentVersion, *, definition: bool = True) -> dict[str,
         "request_id": version.request_id,
         "user_id": version.user_id,
         "user_name": version.user_name,
+        "loads": version.loads,
     }
-    if definition:
+    if isinstance(version, AgentVersion):
         data["definition"] = version.definition.to_data()
     return data
 
@@ -312,14 +316,14 @@ class AgentsApi:
         return json_response(agent_json(agent))
 
     async def index(self, _request: web.Request) -> web.Response:
-        """GET /api/agents. ``unsupported`` lists the stored agents of a kind
-        that no harness takes (TASK-255.3): the app does not load them."""
+        """GET /api/agents. ``unsupported`` lists the stored agents that the app
+        cannot run, so it does not load them (``UnsupportedAgent``)."""
         service = self._service()
         agents = await service.list_agents()
         return json_response(
             {
                 "agents": [_summary_json(a) for a in agents],
-                "unsupported": await service.unsupported_agents(),
+                "unsupported": [asdict(a) for a in await service.unsupported_agents()],
             }
         )
 
@@ -378,9 +382,7 @@ class AgentsApi:
     async def versions(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}/versions."""
         versions = await self._service().versions(request.match_info["agent_id"])
-        return json_response(
-            {"versions": [version_json(v, definition=False) for v in versions]}
-        )
+        return json_response({"versions": [version_json(v) for v in versions]})
 
     async def version(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}/versions/{version}."""

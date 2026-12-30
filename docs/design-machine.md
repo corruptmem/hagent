@@ -4982,8 +4982,9 @@ Implementation (TASK-210.3):
 - After the check passes, the app converges each machine in a
   background task: each machine agent and each machine of the install.
   A machine without an agent goes. A machine of an agent that is off
-  stops. A machine of an agent that is on starts (machines have
-  `boot.autostart=false`), and an agent made while the harness was
+  stops. A machine of an agent whose definition does not load stops and
+  stays (TASK-292.20). A machine of an agent that is on starts (machines
+  have `boot.autostart=false`), and an agent made while the harness was
   unavailable gets its machine.
 - Each change of one agent runs under one lock of that agent. The step
   reads the agent again under the lock, so the end state follows the

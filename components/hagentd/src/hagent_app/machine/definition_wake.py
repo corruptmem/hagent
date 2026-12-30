@@ -12,6 +12,7 @@ A version that an approved harness request made gives no wake: the
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from datetime import datetime
 from itertools import pairwise
@@ -98,17 +99,16 @@ def changed_fields(
         " AND version BETWEEN ? AND ? ORDER BY version",
         (agent_id, mark, version),
     ).fetchall()
-    data = [
-        _fields(
-            AgentDefinition.from_json(r["definition"]).model_dump(
-                mode="json", by_alias=True
-            )
-        )
-        for r in rows
-    ]
+    data = []
+    for row in rows:
+        # A version that does not load never ran (TASK-292.20).
+        with contextlib.suppress(ValueError):
+            definition = AgentDefinition.from_json(row["definition"])
+            fields = _fields(definition.model_dump(mode="json", by_alias=True))
+            data.append((fields, row["request_id"]))
     found: set[str] = set()
-    for (before, after), row in zip(pairwise(data), rows[1:], strict=True):
-        if requests or row["request_id"] is None:
+    for (before, _), (after, request_id) in pairwise(data):
+        if requests or request_id is None:
             found |= {
                 k for k in before.keys() | after.keys() if before.get(k) != after.get(k)
             }

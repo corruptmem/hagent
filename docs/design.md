@@ -453,6 +453,14 @@ agent is an **unsupported agent**: the app does not load it, and it never
 runs. `GET api/agents` names it in `unsupported`. Its rows stay in the
 database.
 
+**Definitions that do not load.** A later release can refuse a definition
+that an earlier release saved. An agent with such a current definition is
+also an unsupported agent (TASK-292.20). It does not stop the app start or the
+other agents. The app keeps its triggers and its machine, and the machine is
+off. The operator restores an earlier version, or deletes the agent. A save
+reads its stored text again before the commit. A text that does not load rolls
+the save back.
+
 **UI data.** The descriptor also holds the data of the UI: the definition
 fields that the UI shows (`shown_fields`), the chat commands of the harness
 (`commands`) and the order of the New agent button (`new_agent_order`). The

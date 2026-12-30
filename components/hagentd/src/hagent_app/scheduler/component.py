@@ -1151,6 +1151,9 @@ class SchedulerComponent:
 
     async def _agent_changed(self, agent_id: str, action: str) -> None:
         agent = None if action == "deleted" else await self._reader.get(agent_id)
+        if agent is None and await self._reader.exists(agent_id):
+            # The app cannot run it now (TASK-292.20). Its items stay.
+            return
         if agent is None:
             self._agents.pop(agent_id, None)
             ids = await self._db.run(lambda c: store.delete_agent_items(c, agent_id))
