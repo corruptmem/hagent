@@ -455,7 +455,8 @@ The event loop of the app answers this request, so an answer shows that the loop
 The route needs no session and no allowed address. The response is always `{"ok": true}`.
 
 The health command of the image calls it (`python -m hagent_app.health 30`). The command
-fails only when the app holds its port and does not answer in 30 s. While the app starts
+fails only when the app holds its port and does not answer in 30 s. It finds the port in
+the file that the app writes when it listens (`HAGENT_PORT_FILE`). While the app starts
 or stops, it has no open port, and the command does not fail. `design.md` section 18
 gives the result of a failure.
 

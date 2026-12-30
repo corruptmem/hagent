@@ -13,18 +13,53 @@ loop does not answer in ``seconds``.
   the start and closes it at the stop. So a slow start or a long migration never ends
   in a restart. s6 and systemd start an app that ended.
 
+The app can get its port from ``options.json`` or from ``HAGENT_PORT``, and it reads
+them only at its start. So the server writes the port that it holds to the file that
+``HAGENT_PORT_FILE`` names (``publish_port``), and the command reads this file. The
+image sets the variable. No file: the app did not listen yet.
+
 The command imports only small modules, because it also runs on a loaded computer.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import sys
+from pathlib import Path
+
+_LOG = logging.getLogger(__name__)
 
 HEALTH_PATH = "/api/health"
-# ``DEFAULT_PORT`` of ``config.py``, without its imports.
-_PORT = 8099
+PORT_FILE_VARIABLE = "HAGENT_PORT_FILE"
+_CLOSED = "hagent starts or stops: it does not listen"
+
+
+def publish_port(port: int) -> None:
+    """Write the port of the server for the command. Outside the image, the variable
+    is not set and this does nothing. A fault does not stop the app: it then runs
+    without the health check."""
+    name = os.environ.get(PORT_FILE_VARIABLE)
+    if not name:
+        return
+    file = Path(name)
+    part = file.with_name(f"{file.name}.new")
+    try:
+        part.write_text(str(port), encoding="ascii")
+        part.replace(file)
+    except OSError:
+        _LOG.exception("the health check does not work: cannot write %s", file)
+
+
+def _published_port() -> int | None:
+    name = os.environ.get(PORT_FILE_VARIABLE)
+    if not name:
+        return None
+    try:
+        return int(Path(name).read_text(encoding="ascii"))
+    except FileNotFoundError:
+        return None
 
 
 def check(port: int, seconds: float) -> tuple[bool, str]:
@@ -40,13 +75,14 @@ def check(port: int, seconds: float) -> tuple[bool, str]:
     except ConnectionError:
         answer = b""
     if not answer:
-        return True, "hagent starts or stops: it does not listen"
+        return True, _CLOSED
     return True, answer.partition(b"\r\n")[0].decode("latin-1")
 
 
 def main() -> int:
     """Print the result. Return the exit status."""
-    healthy, text = check(int(os.environ.get("HAGENT_PORT", _PORT)), float(sys.argv[1]))
+    port = _published_port()
+    healthy, text = (True, _CLOSED) if port is None else check(port, float(sys.argv[1]))
     print(text)
     return 0 if healthy else 1
 

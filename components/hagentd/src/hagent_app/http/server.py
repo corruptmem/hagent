@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import WSMsgType, web
 from aiohttp.typedefs import Handler, Middleware
 
-from hagent_app.health import HEALTH_PATH
+from hagent_app.health import HEALTH_PATH, publish_port
 from hagent_app.http.errors import ApiError, error_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 
@@ -143,6 +143,8 @@ class HttpServer:
         self._runner = runner
         self._site = web.TCPSite(runner, self._host, port)
         await self._site.start()
+        if self.port is not None:
+            publish_port(self.port)
         _LOG.info("HTTP server listens on port %s", self.port)
 
     async def stop(self) -> None:

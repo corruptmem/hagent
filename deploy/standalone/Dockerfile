@@ -95,5 +95,9 @@ ENV HAGENT_BUILD_COMMIT=${HAGENT_BUILD_COMMIT} \
 # (hagent_app/health.py). A start or a stop is no failure. hagent.container ends the
 # container after 5 failures in a row, so after 5 to 8 minutes with no answer. A loaded
 # computer needs the long times: a failure of one check must not matter.
+#
+# The app writes its port to this file when it listens, and the command reads it. The
+# file is in the container, so a new container starts without it.
+ENV HAGENT_PORT_FILE=/run/hagent.port
 HEALTHCHECK --interval=60s --timeout=45s --start-period=60s --retries=5 \
     CMD ["python", "-m", "hagent_app.health", "30"]
