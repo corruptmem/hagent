@@ -4972,6 +4972,16 @@ The operator sees the records in the /report panel (`GET
 - When the machine stops, crashes or goes, or when the agent is off, the app
   closes all connections.
 
+### 10.7 Allow a refused host (TASK-293.8)
+
+A record of the web requests with the result `not_listed` and a host has the
+action "Allow". A confirmation shows the entry, always `host:port` and never
+`*.domain`. The UI adds it to `machine.egress` with the normal save of the
+definition. A record has no action when it has no host, when it has another
+result, or when the list already covers the host. For an IP address, the
+confirmation says that it can be a device of the home: an entry with an
+address also permits a private address (section 10.2).
+
 ## 11. Versions and revert
 
 - **Saves.** The outer shell saves a version (an Incus snapshot):

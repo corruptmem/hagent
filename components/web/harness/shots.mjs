@@ -368,6 +368,26 @@ const SCREENS = [
     (page) => page.locator("#report-runs").scrollIntoViewIfNeeded(),
   ],
   ["report-sub-agents", `agents/${MACHINE}/chat?view=report`],
+  // TASK-293.8: allow a refused host.
+  [
+    "machine-panel-report-web",
+    `agents/${MACHINE}/chat?view=report`,
+    async (page) => {
+      const allow = page.getByRole("button", { name: /^Allow / }).first();
+      await allow.scrollIntoViewIfNeeded();
+    },
+  ],
+  [
+    "machine-panel-report-allow",
+    `agents/${MACHINE}/chat?view=report`,
+    async (page) => {
+      await page
+        .getByRole("button", { name: /^Allow / })
+        .first()
+        .click();
+      await page.getByRole("dialog", { name: "Allow this host?" }).waitFor();
+    },
+  ],
   // TASK-293.6: the history of the definition and of the settings.
   [
     "machine-panel-history",

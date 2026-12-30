@@ -665,6 +665,13 @@ changed. A new definition field counts as a permission until
 `definitionChanges.ts` names it as none. Add its words to `PERMISSION_TEXT`
 in `src/help.ts`.
 
+### Allow a refused host (TASK-293.8)
+
+A web request of a host that the list did not have has the action "Allow" in
+`/report` (`harnesses/machine/WebRequests.tsx`). `allowlist.ts` says which
+record can have it. `AllowHost.tsx` asks first, and saves `host:port` with
+`changeDefinition`.
+
 ### Rooms
 
 A room is a conversation of agents and people (TASK-268.3, design section 7.8).

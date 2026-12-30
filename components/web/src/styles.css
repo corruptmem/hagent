@@ -9855,3 +9855,14 @@ button.ghost.room-tag {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* The time and the action of a web request (TASK-293.8). */
+.machine-states li > div.web-side {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  margin-left: auto;
+  text-align: right;
+}

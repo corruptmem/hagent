@@ -1556,3 +1556,14 @@ export const PERMISSION_TEXT = {
   models: (pattern: string) => `Agents use the models ${pattern}`,
   network: (network: string) => `Agents reach the network ${network}`,
 } as const;
+
+/** The action that allows a refused host (TASK-293.8). */
+export const HOST_TEXT = {
+  action: "Allow",
+  name: (entry: string) => `Allow ${entry}`,
+  title: "Allow this host?",
+  what: "The programs of the machine can then reach:",
+  address: "An IP address can be a device of your home.",
+  confirm: "Add to the list",
+  added: "Now on the list",
+} as const;
