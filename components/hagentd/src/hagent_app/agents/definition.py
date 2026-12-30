@@ -230,6 +230,23 @@ ScopeEntityList = Annotated[
 ]
 
 
+class HAExceptions(_Model):
+    """Targets to subtract from one HA scope."""
+
+    entities: ScopeEntityList = ()
+    devices: RegistryList = ()
+    labels: RegistryList = ()
+    domains: SlugList = ()
+
+    @property
+    def by_registry(self) -> bool:
+        return bool(self.devices or self.labels)
+
+    @property
+    def empty(self) -> bool:
+        return not (self.entities or self.domains or self.by_registry)
+
+
 class HAScope(_Model):
     """The targets of a ``read`` or ``control`` scope (design section 8)."""
 
@@ -240,6 +257,9 @@ class HAScope(_Model):
     floors: RegistryList = ()
     labels: RegistryList = ()
     domains: SlugList = ()
+    except_: HAExceptions = Field(
+        default=HAExceptions(), alias="except", exclude_if=lambda value: value.empty
+    )
 
     @property
     def empty(self) -> bool:
@@ -442,7 +462,13 @@ class HATools(_Model):
     @model_validator(mode="after")
     def _check(self) -> Self:
         if self.admin:
-            if not (self.read.empty and self.control.empty and self.services.empty):
+            if not (
+                self.read.empty
+                and self.control.empty
+                and self.services.empty
+                and self.read.except_.empty
+                and self.control.except_.empty
+            ):
                 msg = "admin takes no read scope, no control scope and no services"
                 raise ValueError(msg)
             if not self.automations.empty:
@@ -754,6 +780,8 @@ class Guardrails(_Model):
       ``budget.daily_usd``.
     - ``max_outputs``: the most managed outputs that the agent defines with
       the ``/outputs`` routes (task-64).
+    - ``max_ha_changes``: the most HA service and admin changes in 60 s.
+      None disables this guard. Zero refuses every such change.
     - ``max_output_changes``: the most output values that the agent changes
       in 60 s (TASK-241.5). A write past the bound fails with
       ``rate_limited`` and stores nothing. A confirmation of an unchanged
@@ -772,6 +800,9 @@ class Guardrails(_Model):
     max_model_calls: int | None = Field(default=None, ge=0, le=100_000)
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
     max_outputs: int = Field(default=100, ge=0, le=500)
+    max_ha_changes: int | None = Field(
+        default=None, ge=0, le=600, exclude_if=lambda value: value is None
+    )
     max_output_changes: int = Field(default=120, ge=0, le=2000)
     output_keys: Annotated[
         tuple[OutputKeyPattern, ...],

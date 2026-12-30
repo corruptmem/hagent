@@ -171,10 +171,14 @@ class ScopeMonitor:
                 # entities in doubt would report them as growth.
                 continue
             added_read = (
-                frozenset() if scope.read.all else frozenset(read - previous[1])
+                frozenset()
+                if scope.read.unrestricted
+                else frozenset(read - previous[1])
             )
             added_control = (
-                frozenset() if scope.control.all else frozenset(control - previous[2])
+                frozenset()
+                if scope.control.unrestricted
+                else frozenset(control - previous[2])
             )
             if not (added_read or added_control):
                 # No growth. Store the result, so that a shrink is the new base.
