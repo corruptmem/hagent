@@ -113,7 +113,7 @@ from hagent_app.common.traces import TraceContext, current_trace, touch
 from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
-from hagent_app.maintenance.gate import RunGate
+from hagent_app.maintenance.gate import MaintenanceError, RunGate
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
@@ -819,7 +819,15 @@ class Meter:
         ``GuardrailError`` before the reservation and leaves no record. So does a
         call in the maintenance mode (``MaintenanceError``).
         """
-        self.gate.check()
+        # The gate counts the call until its end: the maintenance mode waits for it.
+        with self.gate.enter("model"):
+            async with self._call(spec, estimate, needed_pusd) as call:
+                yield call
+
+    @asynccontextmanager
+    async def _call(
+        self, spec: CallSpec, estimate: TokenUsage, needed_pusd: int | None
+    ) -> AsyncIterator[MeteredCall]:
         guardrails_runtime.check_call(
             spec.call_type,
             spec.provider,
@@ -830,6 +838,11 @@ class Meter:
         )
         amount, priced = self.estimate(spec, estimate)
         reservation = await self.reserve(spec, amount, priced, needed_pusd)
+        if self.gate.closed:
+            # The mode began in the reservation. No request went out.
+            with anyio.CancelScope(shield=True):
+                await self._release(reservation)
+            raise MaintenanceError
         call = MeteredCall(
             spec,
             reservation,
@@ -861,6 +874,17 @@ class Meter:
             await self._finish(call, error="the provider did not report usage")
         else:
             await self._finish(call, error=None)
+
+    async def _release(self, reservation: Reservation) -> None:
+        """Drop the reservation of a call that did not run. It leaves no record."""
+
+        def run(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                conn.execute(
+                    "DELETE FROM budget_reservations WHERE id = ?", (reservation.id,)
+                )
+
+        await self._db.run(run)
 
     def _estimated(self, call: MeteredCall) -> tuple[int, str]:
         """The cost of a call that ran with no known usage (module

@@ -66,7 +66,7 @@ from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
 from hagent_app.machine.trace_routes import TraceRoutes
 from hagent_app.machine.ui_routes import UiRoutes
 from hagent_app.machine.version_routes import VersionRoutes
-from hagent_app.maintenance.gate import CODE, TEXT, RunGate
+from hagent_app.maintenance.gate import CODE, TEXT, MaintenanceError, RunGate
 from hagent_app.providers.relay import (
     ChannelWriter,
     Family,
@@ -395,7 +395,9 @@ class ChannelServer:
         app.router.add_route("*", "/llm/{tail:.*}", self._llm_other)
         services = self._services
         if services.ha is not None and services.ha_client is not None:
-            HARoutes(services.ha, services.ha_client, lambda r: r.app[AGENT]).add(app)
+            HARoutes(
+                services.ha, services.ha_client, lambda r: r.app[AGENT], services.gate
+            ).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.traces is not None:
@@ -493,11 +495,12 @@ class ChannelServer:
         # the next request too: reset the value after the call.
         trace = current_trace.set(parse_traceparent(request.headers.get("traceparent")))
         try:
-            response = (
-                _maintenance_refusal(request.path)
-                if self._services.gate.sealed
-                else await self._serve(request, handler)
-            )
+            # The gate counts the call until its end: the maintenance mode waits for
+            # it (TASK-288).
+            with self._services.gate.enter("channel"):
+                response = await self._serve(request, handler)
+        except MaintenanceError:
+            response = _maintenance_refusal(request.path)
         finally:
             current_trace.reset(trace)
         if not response.prepared:

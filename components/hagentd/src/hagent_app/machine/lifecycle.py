@@ -438,11 +438,11 @@ class Machines:
     async def start(self, agent_id: str) -> StartResult:
         """Start the machine and write its record. See ``_start_machine``. Raise
         ``MaintenanceError`` in the maintenance mode."""
-        self.gate.check()
-        async with self._step(agent_id, "start"):
-            result = await self._start_machine(agent_id)
-            if result.started:
-                await self._look(agent_id, "start")
+        with self.gate.enter("start"):
+            async with self._step(agent_id, "start"):
+                result = await self._start_machine(agent_id)
+                if result.started:
+                    await self._look(agent_id, "start")
         if self.started is not None:
             await self.started(agent_id)
         return result
