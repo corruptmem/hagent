@@ -9757,3 +9757,112 @@ button.ghost.room-tag {
   margin: var(--hg-space-1) 0 0;
   overflow-wrap: anywhere;
 }
+
+/* ----------------------- History of definitions and settings (TASK-293.6) */
+
+.machine-rows button.history-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  gap: 2px;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font-weight: var(--hg-font-weight-normal);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.history-head time {
+  margin-left: auto;
+}
+
+.history-opened {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 8px 0 4px;
+}
+
+.history-compare {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-fields {
+  justify-self: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-rows .history-fields li {
+  padding: 6px 0;
+}
+
+.history-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.history-items,
+.machine-rows .history-items li {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  list-style: none;
+}
+
+.history-old {
+  color: var(--hg-color-text-muted);
+}
+
+.history-effects ul {
+  margin: 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+.history-effects h3 {
+  margin: var(--hg-space-3) 0 var(--hg-space-1);
+  font-size: var(--hg-font-size-m);
+}
+
+.history-back ul {
+  color: var(--hg-color-warning-text);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.history-fields pre {
+  overflow: auto;
+  max-height: 240px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The time and the action of a web request (TASK-293.8). */
+.machine-states li > div.web-side {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  margin-left: auto;
+  text-align: right;
+}

@@ -1439,3 +1439,144 @@ export const UNKNOWN_MACHINES = {
       : ""),
   cancel: "Cancel",
 };
+
+/** The history of a definition and of the settings (TASK-293.6). */
+export const HISTORY_TEXT = {
+  current: "Current",
+  causes: {
+    create: "Created",
+    edit: "Edited",
+    copy: "Copied",
+    restore: "Restored",
+  },
+  from: (version: number) => ` from version ${String(version)}`,
+  actions: {
+    change: "Changed",
+    reset: "Reset",
+    restore: "Restored",
+    key_set: "API key saved",
+    key_delete: "API key removed",
+  },
+  actors: { person: "A person", app: "The app", agent: "An agent" },
+  keyName: (provider: string) => `API key of ${provider}`,
+  compareWith: "Compared with",
+  first: "This is the first version.",
+  unreadable: "This release cannot read this version.",
+  same: "No difference.",
+  sameAsNow: "This is the same as now.",
+  permission: "Permission",
+  back: "Comes back",
+  noneBack: "No permission comes back.",
+  gone: "Goes away",
+  changed: "Changes",
+  other: "Also changes",
+  order: "The order changed.",
+  text: "Show the text",
+  before: "Before",
+  after: "After",
+  movedDefinition: "The definition changed. Check the list again.",
+  movedSettings: "The settings changed. Check the list again.",
+  restoreVersion: (version: number) => `Restore version ${String(version)}`,
+  restoreSettings: "Go back to before this change",
+  restoreSettingsTitle: "Restore the settings?",
+  restore: "Restore",
+  older: "Show older",
+  noSettingsChange: "No settings change yet.",
+  none: "none",
+  on: "On",
+  off: "Off",
+  noLimit: "No limit",
+  settingsDefault: "Settings default",
+  machineSettings: "Machine settings",
+  default: (value: string) => `Default (${value})`,
+} as const;
+
+/** The labels of the definition fields that the definition view does not
+ * show (TASK-293.6). */
+export const HISTORY_LABELS: Record<string, string> = {
+  "machine.egress_ends": "Host end times",
+  "tools.ha.read.except.entities": "Read exceptions: entities",
+  "tools.ha.read.except.devices": "Read exceptions: devices",
+  "tools.ha.read.except.labels": "Read exceptions: labels",
+  "tools.ha.read.except.domains": "Read exceptions: domains",
+  "tools.ha.control.except.entities": "Control exceptions: entities",
+  "tools.ha.control.except.devices": "Control exceptions: devices",
+  "tools.ha.control.except.labels": "Control exceptions: labels",
+  "tools.ha.control.except.domains": "Control exceptions: domains",
+  "tools.notes": "Change notes",
+  "machine.provider_tools": "Provider tools",
+  "machine.effort_caps": "Effort limits",
+};
+
+/** A permission in words: what the agent can do (TASK-293.6). */
+export const PERMISSION_TEXT = {
+  targets: {
+    entities: "entity",
+    devices: "device",
+    areas: "area",
+    floors: "floor",
+    labels: "label",
+    domains: "domain",
+  },
+  access: { read: "Read", control: "Control" },
+  all: (access: string) => `${access} all of Home Assistant`,
+  target: (access: string, kind: string, name: string) =>
+    `${access} ${kind} ${name}`,
+  exceptionGone: (access: string, kind: string, name: string) =>
+    `${access} ${kind} ${name} again (the exception goes)`,
+  exceptionNew: (access: string, kind: string, name: string) =>
+    `${access} of ${kind} ${name} (new exception)`,
+  anyService: "Call each direct service",
+  service: (name: string) => `Call service ${name}`,
+  viewAutomations: "View automations",
+  runAll: "Run each automation",
+  run: (name: string) => `Run automation ${name}`,
+  propose: "Propose automations",
+  changeAutomations: "Change automations with no question",
+  admin: "Home Assistant admin",
+  input: (kind: string, name: string) => `Read input ${kind} ${name}`,
+  self: "Manage its own rules and schedules",
+  peer: "Message peer agents",
+  radio: "Read the radio store",
+  notes: "Change notes",
+  assist: "Assist",
+  sendTo: (name: string) => `Send messages to ${name}`,
+  acceptFrom: (name: string) => `Accept messages from ${name}`,
+  host: (name: string) => `Connect to ${name}`,
+  hostUntil: (name: string, time: string) => `Connect to ${name} until ${time}`,
+  hostNoEnd: (name: string) => `Connect to ${name} with no end time`,
+  hostAfter: (name: string, time: string) => `Connect to ${name} after ${time}`,
+  hostEnd: (name: string) => `End time of ${name}`,
+  ends: (name: string, time: string) => `${name} until ${time}`,
+  noEnd: (name: string) => `${name} with no end time`,
+  critical: "Send critical notices",
+  providerTool: (name: string) => `Use the provider tool ${name}`,
+  anyOutputKey: "Each output key",
+  outputKey: (name: string) => `Output key ${name}`,
+  anyPlatform: "Each output platform",
+  platform: (name: string) => `Output platform ${name}`,
+  remote: (repo: string, url: string) => `Repository ${repo}: push to ${url}`,
+  push: (repo: string) => `Repository ${repo}: push to the remote`,
+  publicPush: (repo: string) =>
+    `Repository ${repo}: push to a public repository`,
+  noEffortCap: (model: string, was: string) =>
+    `No effort limit for ${model} (was ${was})`,
+  effortCap: (model: string, from: string, to: string) =>
+    `Effort limit for ${model}: ${from} → ${to}`,
+  moved: (label: string, from: string, to: string) =>
+    `${label}: ${from} → ${to}`,
+  repoField: (repo: string, field: string) => `Repository ${repo}: ${field}`,
+  models: (pattern: string) => `Agents use the models ${pattern}`,
+  network: (network: string) => `Agents reach the network ${network}`,
+} as const;
+
+/** The action that allows a refused host (TASK-293.8). */
+export const HOST_TEXT = {
+  action: "Allow",
+  name: (entry: string) => `Allow ${entry}`,
+  title: "Allow this host?",
+  what: "The programs of the machine can then reach:",
+  address: "An IP address can be a device of your home.",
+  confirm: "Add to the list",
+  added: "Now on the list",
+} as const;

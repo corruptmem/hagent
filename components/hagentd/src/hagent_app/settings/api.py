@@ -34,6 +34,7 @@ from hagent_app.settings.model import (
     setting_names,
     split_name,
 )
+from hagent_app.settings.service import SettingsHistoryMovedError
 from hagent_app.skills_library import SharedNames, unknown_names
 
 if TYPE_CHECKING:
@@ -333,19 +334,30 @@ class SettingsApi:
         return json_response({"entries": [history_json(e) for e in entries]})
 
     async def restore(self, request: web.Request) -> web.Response:
-        """POST /api/settings/history/{id}/restore with {"to": before|after}."""
+        """POST /api/settings/history/{id}/restore with {"to": before|after}
+        and {"base_id": the newest entry that the person saw}."""
         self._body()
         raw = await read_json(request) if request.can_read_body else {}
-        if not isinstance(raw, dict) or set(raw) - {"to"}:
-            raise ApiError(400, "invalid_body", 'the body takes only "to"')
+        if not isinstance(raw, dict) or set(raw) - {"to", "base_id"}:
+            raise ApiError(400, "invalid_body", 'the body takes "to" and "base_id"')
+        base_id = raw.get("base_id")
+        if "base_id" in raw and type(base_id) is not int:
+            raise ApiError(400, "invalid_body", "base_id must be an integer")
         to = raw.get("to", "after")
         if to not in {"before", "after"}:
             raise ApiError(400, "invalid_body", 'to must be "before" or "after"')
         entry_id = int(request.match_info["entry_id"])
         try:
             changed = await self._component.service().restore(
-                entry_id, to=to, actor=OPERATOR
+                entry_id, to=to, actor=OPERATOR, base_id=base_id
             )
+        except SettingsHistoryMovedError as err:
+            raise ApiError(
+                409,
+                "settings_conflict",
+                "the settings changed",
+                {"current_id": err.current_id},
+            ) from err
         except KeyError as err:
             raise ApiError(
                 404, "history_not_found", f"no settings change {entry_id}"

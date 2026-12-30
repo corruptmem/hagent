@@ -14,6 +14,7 @@ import { SkillsPage } from "./agentTypes/Skills";
 import { Account } from "./general/Account";
 import { Appearance } from "./general/Appearance";
 import { GitHub } from "./general/GitHub";
+import { History } from "./general/History";
 import { Maintenance } from "./general/Maintenance";
 import { Notifications } from "./general/Notifications";
 import { Programs } from "./general/Programs";
@@ -42,6 +43,7 @@ export const GENERAL_PAGES: readonly SettingsPage[] = [
   { id: "notifications", title: "Notifications", Content: Notifications },
   { id: "system", title: "System", Content: System },
   { id: "maintenance", title: "Maintenance", Content: Maintenance },
+  { id: "history", title: "History", Content: History },
   { id: "account", title: "Account", Content: Account },
 ];
 

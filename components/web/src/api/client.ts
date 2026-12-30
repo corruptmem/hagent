@@ -24,6 +24,7 @@ import type {
   NotifyServices,
   Provider,
   SettingsResetPreview,
+  SettingsHistoryEntry,
   SettingsResponse,
   Skill,
   SkillDetail,
@@ -264,6 +265,20 @@ export const api = {
 
   // Settings
   settings: () => request<SettingsResponse>("GET", "api/settings"),
+  /** The newest settings changes first; `before` is an entry ID. */
+  settingsHistory: (limit: number, before?: number) =>
+    request<{ entries: SettingsHistoryEntry[] }>(
+      "GET",
+      `api/settings/history?limit=${String(limit)}${before === undefined ? "" : `&before=${String(before)}`}`,
+    ).then((r) => r.entries),
+  /** Back to the state before the change `id`. With another newest change
+   * than `baseId`, the app answers `settings_conflict`. */
+  restoreSettings: (id: number, baseId: number) =>
+    request<SettingsResponse>(
+      "POST",
+      `api/settings/history/${String(id)}/restore`,
+      { to: "before", base_id: baseId },
+    ),
   /** Change settings by stored name: a harness setting as
    * `<kind>.<name>` (TASK-208.4, `scopedChanges`). */
   patchSettings: (changes: Record<string, unknown>) =>
