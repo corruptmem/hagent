@@ -77,6 +77,9 @@ class FakeRuntime:
     def index(self, agent: Mapping[str, Any]) -> AgentIndex:
         return index_agent(agent)
 
+    def current(self, agent_id: str, items: str) -> bool:
+        return items in self.agents.get(agent_id, {})
+
     def output_name(
         self, agent: Mapping[str, Any], item: Mapping[str, Any], unique_id: str
     ) -> str:

@@ -1,1 +1,1 @@
-- Fix: with two hagent entries in one HA that have the same agents, a change in one entry no longer moves or removes the entities of the other (TASK-292.21). The install guide says what a copy with `--new-identity` needs.
+- Fix: with two hagent entries in one HA that have the same agents, a change in one entry no longer takes, moves or removes the entities of the other. This also applies to disabled entities, and while the other entry is not loaded (TASK-292.21). The install guide says what a copy with `--new-identity` needs.

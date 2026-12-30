@@ -20,7 +20,8 @@ sends. It keeps HA in step with the app:
   changes no output entity. An app of revision 2 leaves the field out when
   it cannot read the outputs or when the snapshot is too large. The
   runtime then keeps the last output list of the agent, so the entities
-  keep their values.
+  keep their values. A list from before the connection only keeps the
+  entities: they are not available until the app sends the list again.
 - Blocked fingerprints (link revision 3, TASK-66.8.1): the snapshot of a
   code agent lists the failures that the agent could not fix in its fix
   attempts. Since TASK-82.4 the list holds the failures that three issues
@@ -526,6 +527,9 @@ class HagentRuntime:
         # The index of the last snapshot of each agent, with that snapshot.
         # The cache holds the snapshot, so its identity stays unique.
         self._indexes: dict[str, tuple[Mapping[str, Any], AgentIndex]] = {}
+        # The lists (``outputs``, ``inputs``) that the app sent on this
+        # connection, by agent. See ``current``.
+        self._sent: set[tuple[str, str]] = set()
         self.events = EventInbox(self)
 
     # ------------------------------------------------------------ state
@@ -557,6 +561,18 @@ class HagentRuntime:
         index = index_agent(agent)
         self._indexes[key] = (agent, index)
         return index
+
+    def current(self, agent_id: str, items: str) -> bool:
+        """True if the app sent the list ``items`` of the agent on this
+        connection. Until then, the runtime can hold a list from before the
+        connection (``_keep_outputs``). It keeps the entities, but its values
+        can be old, so the entities are not available."""
+        return (agent_id, items) in self._sent
+
+    def _note_lists(self, agent: Mapping[str, Any]) -> None:
+        """Note the lists that a message of the app holds."""
+        agent_id = str(agent["id"])
+        self._sent |= {(agent_id, i) for i in ("outputs", "inputs") if i in agent}
 
     def event_output(self, agent_id: Any, key: Any) -> str | None:
         """The unique ID of an event output that the snapshot of the agent
@@ -597,7 +613,9 @@ class HagentRuntime:
         installation = hello.get(INSTALLATION_BUDGETS)
         self.installation_list = isinstance(installation, list)
         agents = {str(a["id"]): dict(a) for a in hello.get("agents") or []}
+        self._sent = set()
         for agent_id, agent in agents.items():
+            self._note_lists(agent)
             self._keep_outputs(self.agents.get(agent_id), agent)
             self._keep_inputs(self.agents.get(agent_id), agent)
         # The new list first: each registry change below can write an entity,
@@ -614,7 +632,10 @@ class HagentRuntime:
         self._remove_stale_outputs()
         self._remove_stale_inputs()
         self._remove_stale_issues()
-        for agent in agents.values():
+        for agent_id, agent in agents.items():
+            # The entities write the new values with their context before the
+            # devices change: a new name of a device also writes its entities.
+            self._signal_agent(agent_id)
             self._update_device(agent)
             self._sync_devices(agent)
             self._sync_issue(agent)
@@ -657,12 +678,15 @@ class HagentRuntime:
             old = self.agents.get(agent_id)
             if old is not None and old.get("assist") and not agent.get("assist"):
                 self._remove_conversation(agent_id)
+            self._note_lists(agent)
             self._keep_outputs(old, agent)
             self._keep_inputs(old, agent)
             self.agents[agent_id] = agent
             if old is not None:
                 self._remove_gone_outputs(old, agent)
                 self._remove_gone_inputs(old, agent)
+            # Before the devices change, as in ``on_hello``.
+            self._signal_agent(agent_id)
             self._update_device(agent)
             self._sync_devices(agent)
             self._sync_issue(agent)
@@ -738,12 +762,25 @@ class HagentRuntime:
         with ``--new-identity``). HA gives the entity to the entry that added
         it first, and the other entry must not change it.
         """
-        entities = er.async_get(self.hass)
-        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
-        found = None if entity_id is None else entities.async_get(entity_id)
+        found = self._registered(platform, unique_id)
         if found is None or found.config_entry_id != self.entry.entry_id:
             return None
         return found
+
+    def is_foreign(self, platform: str, unique_id: str) -> bool:
+        """True if the entity belongs to another config entry. HA would give it
+        to this entry when it has no live state, for example when a person
+        disabled it or while the other entry is not loaded."""
+        found = self._registered(platform, unique_id)
+        return found is not None and found.config_entry_id not in {
+            None,
+            self.entry.entry_id,
+        }
+
+    def _registered(self, platform: str, unique_id: str) -> er.RegistryEntry | None:
+        entities = er.async_get(self.hass)
+        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
+        return None if entity_id is None else entities.async_get(entity_id)
 
     def _remove_entity(self, platform: str, unique_id: str) -> None:
         found = self.own_entity(platform, unique_id)
@@ -763,6 +800,7 @@ class HagentRuntime:
             self.hass, DOMAIN, repo_issue_id(self.entry.entry_id, agent_id)
         )
         self._indexes.pop(agent_id, None)
+        self._sent -= {(agent_id, "outputs"), (agent_id, "inputs")}
         for ids in self.added.values():
             ids.discard(agent_id)
             prefixes = (output_unique_id(agent_id, ""), input_unique_id(agent_id, ""))

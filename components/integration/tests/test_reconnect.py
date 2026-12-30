@@ -17,6 +17,7 @@ from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 
 from .conftest import FakeApp, agent, messages, setup_entry, wait_for
+from .world import item
 
 AGENT = "agent-1"
 OTHER = "agent-2"
@@ -171,3 +172,138 @@ async def test_the_link_sensor_turns_on_after_the_entities(
     state = hass.states.get(room)
     assert state is not None
     assert state.context.id == CONTEXT
+
+
+def switch(value: bool, **changes: Any) -> dict[str, Any]:
+    return item("boost", "switch", value=value, **changes)
+
+
+class Seen:
+    """The states of one entity in the order of their events."""
+
+    def __init__(self, hass: HomeAssistant, entity: str) -> None:
+        self.states: list[State] = []
+
+        @callback
+        def record(event: Event[Any]) -> None:
+            new = event.data["new_state"]
+            if event.data["entity_id"] == entity and new is not None:
+                self.states.append(new)
+
+        hass.bus.async_listen(EVENT_STATE_CHANGED, record)
+
+    @property
+    def values(self) -> list[str]:
+        return [state.state for state in self.states]
+
+
+@pytest.mark.parametrize("missing", ["inputs", "outputs"])
+async def test_a_hello_without_a_list_shows_no_old_value(
+    hass: HomeAssistant, fake_app: FakeApp, missing: str
+) -> None:
+    """The app leaves out a list that it cannot read. The entities stay, but
+    their values are from before the drop."""
+    fake_app.revision = const.PROTOCOL_REVISION
+    old = agent(
+        outputs=[output("window", "binary_sensor", True)],
+        inputs=[switch(True)],
+        devices=[],
+    )
+    new = old | {
+        "outputs": [output("window", "binary_sensor", False)],
+        "inputs": [switch(False)],
+    }
+    left_out = {"inputs"} if missing == "inputs" else {"outputs", "devices"}
+    partial = {k: v for k, v in new.items() if k not in left_out}
+    fake_app.agents = [old]
+    await setup_entry(hass, fake_app)
+    names = {"outputs": "output_window", "inputs": "input_boost"}
+    platforms = {"outputs": "binary_sensor", "inputs": "switch"}
+
+    def found(kind: str) -> str | None:
+        return er.async_get(hass).async_get_entity_id(
+            platforms[kind], DOMAIN, f"{AGENT}_{names[kind]}"
+        )
+
+    await wait_for(hass, lambda: None not in {found("outputs"), found("inputs")})
+    await hass.async_block_till_done()
+    [other] = {"inputs", "outputs"} - {missing}
+    held, live = (entity_id(hass, platforms[k], names[k]) for k in (missing, other))
+    assert hass.states.is_state(held, "on")
+    seen = Seen(hass, held)
+    fake_app.agents = [partial]
+    await fake_app.drop()
+    # The other list is there, so its entity shows the new value.
+    await wait_for(hass, lambda: hass.states.is_state(live, STATE_OFF))
+    # A message without the list changes nothing, also with other news.
+    for status in ("running", "idle"):
+        await fake_app.push({"type": "agent", "agent": partial | {"status": status}})
+        state_id = entity_id(hass, "sensor", "status")
+        await wait_for(hass, lambda s=status, i=state_id: hass.states.is_state(i, s))
+    await hass.async_block_till_done()
+    assert seen.values == [STATE_UNAVAILABLE]
+    await fake_app.push({"type": "agent", "agent": new})
+    await wait_for(hass, lambda: hass.states.is_state(held, STATE_OFF))
+    assert seen.values == [STATE_UNAVAILABLE, STATE_OFF]
+    # The list came on this connection: a later message without it keeps the value.
+    await fake_app.push({"type": "agent", "agent": partial | {"status": "running"}})
+    await wait_for(
+        hass,
+        lambda: hass.states.is_state(entity_id(hass, "sensor", "status"), "running"),
+    )
+    await hass.async_block_till_done()
+    assert seen.values == [STATE_UNAVAILABLE, STATE_OFF]
+
+
+@pytest.mark.parametrize("connects", [False, True], ids=["message", "connect"])
+async def test_a_new_name_keeps_the_context_of_a_new_value(
+    hass: HomeAssistant, fake_app: FakeApp, connects: bool
+) -> None:
+    """A new device name writes the entities of the device. The first write of a
+    new value must have the context of the app also then."""
+    fake_app.revision = const.PROTOCOL_REVISION
+    on_probe = {"device": "probe"}
+    fake_app.agents = [
+        agent(
+            outputs=[
+                output("room", "sensor", "Hall"),
+                output("other", "sensor", "Hall", **on_probe),
+            ],
+            devices=[device("Probe")],
+        )
+    ]
+    await setup_entry(hass, fake_app)
+    await wait_for(
+        hass,
+        lambda: (
+            er.async_get(hass).async_get_entity_id(
+                "sensor", DOMAIN, f"{AGENT}_output_other"
+            )
+            is not None
+        ),
+    )
+    await hass.async_block_till_done()
+    ids = [entity_id(hass, "sensor", f"output_{key}") for key in ("room", "other")]
+    seen = [Seen(hass, entity) for entity in ids]
+    later = {"value_at": "2026-01-01T09:00:00+00:00", "context_id": CONTEXT}
+    snapshot = agent(
+        name="Heat",
+        version=9,
+        outputs=[
+            output("room", "sensor", "Attic", **later),
+            output("other", "sensor", "Attic", **on_probe, **later),
+        ],
+        devices=[device("Sensor")],
+    )
+    fake_app.agents = [snapshot]
+    if connects:
+        await fake_app.drop()
+    else:
+        await fake_app.push({"type": "agent", "agent": snapshot})
+    for entity in ids:
+        await wait_for(hass, lambda i=entity: hass.states.is_state(i, "Attic"))
+    await hass.async_block_till_done()
+    for each in seen:
+        assert "Hall" not in each.values
+        first = next(s for s in each.states if s.state == "Attic")
+        assert first.context.id == CONTEXT

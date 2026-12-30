@@ -552,9 +552,11 @@ install each agent that runs on the other.
 
 **The entities of a copy.** The copy keeps the IDs of the agents, also with
 `--new-identity`. The ID of each HA entity holds the ID of its agent, and HA
-gives an entity to one entry only. When both installs are in the same HA, the
-entry that HA loaded first has the entities of these agents. The other entry shows the
-agents as devices without entities, and HA logs an error for each entity. It
+gives an entity to one entry only. The entity registry, the list of entities
+that HA stores, says which entry has it. When both installs are in the same HA,
+the entry that added an entity first keeps it. This also applies while the
+entity is disabled or the entry is not loaded. The other entry shows the
+agents as devices without these entities, and logs a warning for each one. It
 does not change the entities of the first entry. An agent that you create in the
 copy has a new ID, so it gets its entities. Select one of these:
 

@@ -128,7 +128,7 @@ user deleted while the link was down.
 | `status` | `idle`, `running`, `budget_spent`, `off` or `error`. A machine agent also has `stopped` and `unavailable` (revision 16, see "Status of a machine agent"). |
 | `running` | The number of invocations of the agent that run now. An invocation for an inbox other than `default` does not count: a service of the machine has it, and `status` does not show it either (TASK-266.3). |
 | `cost_today_usd` | The spend of the agent today, or `null` if the app does not know it. |
-| `cost_day_start` | Revision 24. The start of the budget day of `cost_today_usd` (ISO 8601 with offset). It is the same during the whole budget day. The app leaves the field out when it does not know the spend. The integration gives it to HA as `last_reset` of the sensor "Cost today". |
+| `cost_day_start` | Revision 24. The start of the budget day of `cost_today_usd` (ISO 8601 with offset). It is the same during the whole budget day. The app leaves the field out when it does not know the spend. The integration gives it to HA as `last_reset` of the sensor "Cost today" (see "Behaviour of the integration"). |
 | `last_result` | The last finished invocation, or `null`. |
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
@@ -330,9 +330,11 @@ The integration does this:
   before revision 2 never sends the field. An app of revision 2 leaves it
   out when it cannot read the outputs of the agent, or when the outputs
   list is too large (see below). In the second case the snapshot has
-  `outputs_withheld: true`. After a `hello` of revision 2, the
-  integration then keeps the last output list of the agent, so that the
-  entities keep their values.
+  `outputs_withheld: true`. The integration then keeps the last output list
+  of the agent. When the app sent that list on the same connection, the
+  entities keep their values. A list from before the connection only keeps
+  the entities: its values can be old, so the entities are unavailable until
+  the app sends `outputs` again.
 - When a spec change changes the `unit` of an output, the app sets `value` to
   `null` and clears `attributes`, in the same snapshot as the new unit
   (TASK-279). `value_at` gets the time of the change. So the integration never
@@ -509,7 +511,9 @@ The integration does this:
   After a connect, it also removes each input entity that no agent lists.
   The enabled switch of an agent is not an input, so it stays.
 - A snapshot without `inputs` adds and removes no input entity. The
-  integration keeps the last input list of the agent.
+  integration keeps the last input list of the agent. As for the outputs, a
+  list from before the connection only keeps the entities: they are
+  unavailable until the app sends `inputs` again.
 - The entity shows the value of the app. When `value_at` changes, the
   entity writes the new state with the HA context `context_id` and the
   user `user_id`. The logbook thus names the user who acted.
@@ -1353,18 +1357,27 @@ Error codes of the link:
 - After a connect, the integration applies the `hello` first. Only then do
   the entities become available, so no entity shows a value from before the
   drop as a live state. The connectivity sensor turns on after them.
-- The integration changes, moves and removes only the entities of its own
+- The integration adds, changes, moves and removes only the entities of its own
   config entry. Two entries can have the same agent IDs, because one install
-  can be a copy of the other (TASK-292.21).
+  can be a copy of the other (TASK-292.21). The entity registry of HA says
+  which entry has an entity. This also applies to a disabled entity, and while
+  the other entry is not loaded. The integration logs a warning for each entity
+  that it does not add.
 - The integration waits for an `invoke` response for `timeout` plus 10
   seconds. The app answers first with its own timeout result.
 - `hagent.invoke` sends `data` as JSON. A date, a time and a date with a time
   become ISO 8601 texts. The action refuses a value or a key that JSON cannot
-  hold, before it sends a command.
+  hold, before it sends a command. It also refuses the numbers NaN and infinity,
+  and two keys that are the same JSON text, for example `3` and `"3"`.
 - The sensor "Cost today" has the state class `total` and starts at 0 each
   budget day. With `cost_day_start` (revision 24) as `last_reset`, HA starts a
   new cycle each day, so the sum of its long-term statistics grows by the spend
   of each day. With an older app, the sensor has no `last_reset`.
+- HA also takes the first `last_reset` after a state without one for a new
+  cycle, and adds the full value again. So a budget day never gets a
+  `last_reset` after the sensor showed a value of that day without one. After an
+  update of the app or of the integration, and for a new agent, the first
+  `last_reset` comes with the next budget day.
 - The conversation entity of an agent goes when a snapshot does not allow
   Assist. This also applies to an agent that stopped Assist while HA did not
   have the entry loaded.

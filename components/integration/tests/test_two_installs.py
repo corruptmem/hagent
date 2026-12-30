@@ -148,6 +148,68 @@ async def test_a_change_of_one_entry_leaves_the_entities_of_the_other(
     assert everything(hass, first) == before
 
 
+@pytest.mark.parametrize("change", ["an output goes", "the agent goes"])
+@pytest.mark.parametrize("idle", ["disabled", "unloaded"])
+async def test_a_copy_does_not_take_an_entity_with_no_state(  # noqa: PLR0913, PLR0917
+    hass: HomeAssistant,
+    fake_app: FakeApp,
+    copied_app: FakeApp,
+    caplog: pytest.LogCaptureFixture,
+    idle: str,
+    change: str,
+) -> None:
+    """An entity of the first entry can have no live state: a person disabled it,
+    or the entry is not loaded. It still belongs to the first entry."""
+    for app in (fake_app, copied_app):
+        app.revision = const.PROTOCOL_REVISION
+        app.agents = [full()]
+    first = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(shown(hass, first)) >= 9)
+    await hass.async_block_till_done()
+    entities = er.async_get(hass)
+    ids = list(owned(hass, first))
+    if idle == "unloaded":
+        assert await hass.config_entries.async_unload(first.entry_id)
+    else:
+        for entity_id in ids:
+            entities.async_update_entity(
+                entity_id, disabled_by=er.RegistryEntryDisabler.USER
+            )
+    await hass.async_block_till_done()
+    before = owned(hass, first)
+    second = await setup_entry(hass, copied_app)
+    await wait_for(hass, lambda: AGENT in second.runtime_data.agents)
+    await hass.async_block_till_done()
+    assert owned(hass, first) == before
+    assert owned(hass, second) == {}
+    assert "belongs to another hagent entry" in caplog.text
+    old = second.runtime_data.agents[AGENT]
+    if change == "the agent goes":
+        await copied_app.push({"type": "agent_removed", "agent_id": AGENT})
+    else:
+        await copied_app.push({"type": "agent", "agent": full(outputs=[])})
+    await wait_for(hass, lambda: second.runtime_data.agents.get(AGENT) is not old)
+    await hass.async_block_till_done()
+    assert owned(hass, first) == before
+    if idle == "unloaded":
+        assert await hass.config_entries.async_setup(first.entry_id)
+        await wait_for(hass, lambda: "unavailable" not in shown(hass, first).values())
+        assert set(shown(hass, first)) == set(ids)
+
+
+async def test_a_copy_gets_the_entities_that_are_free(
+    hass: HomeAssistant, fake_app: FakeApp, copied_app: FakeApp
+) -> None:
+    first, second = await start(hass, fake_app, copied_app)
+    before = everything(hass, first)
+    more = [*full()["outputs"], item("extra", "sensor", value="new")]
+    await copied_app.push({"type": "agent", "agent": full(outputs=more)})
+    await wait_for(hass, lambda: len(shown(hass, second)) == 1)
+    [found] = owned(hass, second).values()
+    assert found.unique_id == f"{AGENT}_output_extra"
+    assert everything(hass, first) == before
+
+
 async def test_the_area_of_the_other_entity_gives_no_name(
     hass: HomeAssistant, fake_app: FakeApp, copied_app: FakeApp
 ) -> None:
