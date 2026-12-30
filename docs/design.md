@@ -335,6 +335,8 @@ login at each start.
   while HA is down.
 - A session ends after 30 days without use, and 180 days after the login. The
   end of a session also closes its open streams, WebSockets and terminals.
+- Settings > Account lists the open sessions of all people. A person can end each one
+  there, for example the session of a lost phone.
 - Each handler can read the person of the request (`person_of`).
 - The app trusts no header about HTTPS. The `https` origins of
   `ingress.ui_origins` tell it that a TLS proxy is in front.

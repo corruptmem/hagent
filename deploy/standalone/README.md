@@ -924,7 +924,8 @@ it, and raise `worker_connections` with it.
 2. Restart the app. The log shows `the login is on`.
 3. Open `https://hagent.example.lan` and select "Sign in with Home Assistant".
 
-A person signs out on the page Settings > Account. The app also ends the
+A person signs out on the page Settings > Account. The same page lists the sessions of
+all people and ends the session of a lost device. The app also ends the
 sessions of a user in about one minute after you delete the user or turn the
 user off in HA. The HA user of the app must be an administrator for this check.
 

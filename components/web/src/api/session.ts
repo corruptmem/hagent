@@ -26,6 +26,30 @@ export const readSession = () => request<SessionState>("GET", "api/session");
 export const sessionQuery = () =>
   queryOptions({ queryKey: ["session"] as const, queryFn: readSession });
 
+/** One session of a person who signed in (TASK-293.14). */
+export interface LoginSession {
+  id: string;
+  person: { id: string; name: string };
+  /** For example "Firefox on Linux". Null: the session is from before
+   * TASK-293.14. */
+  device: string | null;
+  created_at: string;
+  used_at: string;
+  /** The session of this browser. */
+  current: boolean;
+}
+
+export const sessionsKey = ["session", "all"] as const;
+
+export const sessionsQuery = () =>
+  queryOptions({
+    queryKey: sessionsKey,
+    queryFn: () => request<{ sessions: LoginSession[] }>("GET", "api/sessions"),
+  });
+
+export const endSession = (id: string) =>
+  request<unknown>("DELETE", `api/sessions/${encodeURIComponent(id)}`);
+
 /** End the session of this browser, then show the login page. The event
  * socket closes too and can open the same page first. */
 export async function signOut(): Promise<void> {

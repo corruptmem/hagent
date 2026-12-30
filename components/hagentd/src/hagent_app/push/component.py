@@ -16,11 +16,12 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.common.device_name import device_name
 from hagent_app.common.people import Person, person_of
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.login.component import session_of
 from hagent_app.push import devices
-from hagent_app.push.devices import Device, device_name, is_handheld
+from hagent_app.push.devices import Device, is_handheld
 from hagent_app.push.keys import KeyFormatError, check_device_keys, load_or_create_key
 from hagent_app.push.service import PushNotice, PushService, Reached
 from hagent_app.push.transport import (

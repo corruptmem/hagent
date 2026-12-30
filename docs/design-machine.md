@@ -7322,9 +7322,9 @@ one of four rules and cannot give headers of its own choice.
 - *The request.* A service names its own headers, for example the one of its
   signature. So the app cannot list them. Each header passes, except the ones that
   the paragraph above names, `Expect`, and each one that only a proxy may set: who the
-  client is, how it came and who signed in. A port never gets them, also not from a trusted proxy. A rule
-  for the names finds them (`_FROM_PROXY`), for example `X-Forwarded-*` and each name
-  that ends with `-IP`.
+  client is, how it came and who signed in. A port never gets them, also not from a
+  trusted proxy. A rule for the names finds them (`_FROM_PROXY`), for example
+  `X-Forwarded-*` and each name that ends with `-IP`.
 - *The encoding of the body.* The app unpacks an encoding that aiohttp knows, and then
   this encoding does not pass. A body with another one goes on as it came, with its
   `Content-Encoding`. An A2A message has none, because the app writes its body again.

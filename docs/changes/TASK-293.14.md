@@ -1,0 +1,2 @@
+- Login: Settings > Account shows each open session with its person, its device, the login and the last use. You can end the session of another device there, for example of a lost phone. The app then closes its open pages (TASK-293.14).
+- API: `GET api/sessions` lists the sessions and `DELETE api/sessions/{id}` ends one (TASK-293.14).

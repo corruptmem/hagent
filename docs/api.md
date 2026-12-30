@@ -157,6 +157,39 @@ with a message: 400 (the login is not open any more), 403 (HA refused it) or 502
 
 End the session of this browser, and its open streams. The response is `{}`.
 
+### GET api/sessions
+
+The sessions of all people, the last login first (TASK-293.14). Each person who signs in
+has all rights of the operator, so each one sees all sessions:
+
+```json
+{
+  "sessions": [
+    {
+      "id": "0123456789abcdef",
+      "person": {"id": "0123456789abcdef0123456789abcdef", "name": "Person A"},
+      "device": "Firefox on Linux",
+      "created_at": "2026-12-29T14:20:00+00:00",
+      "used_at": "2026-12-30T09:05:00+00:00",
+      "current": true
+    }
+  ]
+}
+```
+
+`device` has fixed words from the `User-Agent` header at the login. It is `null` for a
+session from before the update. `used_at` is the last request, or now while a stream of
+the session is open. After a restart it can be up to one hour old. `current` marks the
+session of the caller. The answer holds no cookie value and no hash of one. With the login
+off, the list is empty.
+
+### DELETE api/sessions/{id}
+
+End one session and close its open streams and WebSockets. The response is `{}`. An
+unknown ID gets 404 `not_found`. The end of the own session also drops the cookie. The
+notices of the device end with the session. The connected programs of the person stay:
+`DELETE api/programs/{id}` ends one.
+
 ### GET api/session
 
 The person who signed in, and the build of the app:

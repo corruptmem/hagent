@@ -494,6 +494,21 @@ export const ACCOUNT = {
   off: "The login is off.",
 };
 
+/** The sessions of the people on the page Account (TASK-293.14). */
+export const SESSIONS = {
+  title: "Sessions",
+  help: "Each browser with an open session. When you end a session, its open pages close, and the browser must sign in again. End the session of a device that you lost.",
+  current: "This browser",
+  unknown: "Unknown device",
+  used: (ago: string) => `Last used ${ago}`,
+  since: (date: string) => `Signed in ${date}`,
+  end: "End session",
+  endOf: (device: string, person: string) =>
+    `End session: ${device}, ${person}`,
+  ended: (device: string, person: string) =>
+    `You ended the session of ${person}: ${device}.`,
+} as const;
+
 /** The messages of the connected programs in the chat and the inbox. */
 export const PROGRAM_TEXT = {
   kind: "Program",
