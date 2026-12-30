@@ -340,7 +340,8 @@ the app has, or ask the operator.
   operator changes the allowlist. By default it holds the hosts of PyPI
   (`pypi.org` and `files.pythonhosted.org`), so `uv` and `pip` can install
   packages. `apt` needs `deb.debian.org:80`. Request each other host that you
-  need with `hagent-cli request create-egress`.
+  need with `hagent-cli request create-egress`. The operator can allow a host for a
+  limited time: `egress.ends` of `hagent-cli self get` gives the end. After the end, ask again.
 - `/hagent/run/env` holds the base URLs and dummy keys for the stock
   OpenAI and Anthropic SDKs and the HA libraries. Each systemd service and
   each login shell loads it. The values hold no secret.

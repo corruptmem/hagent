@@ -6,6 +6,7 @@ Pure code: no test resolves a name or opens a connection.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address, ip_network
 
 import pytest
@@ -383,3 +384,67 @@ def test_another_kind_has_no_list() -> None:
             _machine(["example.com:443"], kind)
         data = AgentDefinition.from_json(json.dumps(definition(kind=kind))).to_data()
     assert "egress" not in data["machine"]
+
+
+# --------------------------------------------- the end of an entry (TASK-293.16)
+
+NOW = datetime(2026, 12, 30, 12, tzinfo=UTC)
+
+
+def _ends(ends: object, *hosts: str) -> AgentDefinition:
+    data = definition(
+        kind="machine", machine={"egress": list(hosts), "egress_ends": ends}
+    )
+    return AgentDefinition.from_json(json.dumps(data))
+
+
+def test_an_entry_with_an_end_closes_at_that_time() -> None:
+    found = _ends(
+        {
+            "B.example.:443": "2026-12-30T13:00:00.9+01:00",
+            "c.example:443": "2026-12-30T12:00:01Z",
+        },
+        "a.example:443",
+        "b.example:443",
+        "c.example:443",
+    )
+    # One form for the host and for the time.
+    ends = {
+        "b.example:443": "2026-12-30T12:00:00Z",
+        "c.example:443": "2026-12-30T12:00:01Z",
+    }
+    assert found.to_data()["machine"]["egress_ends"] == ends
+    assert AgentDefinition.from_json(found.to_json()) == found
+    fields = found.machine
+    assert len(fields.egress) == 3
+    assert fields.open_egress(NOW) == ("a.example:443", "c.example:443")
+    assert fields.open_egress(NOW - timedelta(seconds=1)) == fields.egress
+    assert fields.open_egress(NOW + timedelta(days=999)) == ("a.example:443",)
+
+
+def test_an_entry_from_before_the_field_has_no_end() -> None:
+    found = _machine(["a.example:443"])
+    assert found.machine.open_egress(NOW + timedelta(days=9999)) == ("a.example:443",)
+    assert "egress_ends" not in found.to_data()["machine"]
+
+
+def test_the_end_goes_away_with_its_entry() -> None:
+    found = _ends({"gone.example:443": "2026-12-30T12:00:00Z"}, "a.example:443")
+    assert found.machine.egress_ends == {}
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        "2026-12-30T12:00:00",
+        "2026-12-30",
+        "tomorrow",
+        "",
+        1767090000,
+        None,
+        "9999-12-31T23:59:59-23:00",
+    ],
+)
+def test_a_wrong_end_is_refused(end: object) -> None:
+    with pytest.raises(ValidationError, match="egress_ends"):
+        _ends({"a.example:443": end}, "a.example:443")

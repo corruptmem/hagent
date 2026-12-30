@@ -100,7 +100,7 @@ from hagent_app.machine.lifecycle import (
 from hagent_app.machine.limits import LimitCheck, effective
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
-from hagent_app.machine.metadata import Metadata
+from hagent_app.machine.metadata import Metadata, egress_facts
 from hagent_app.machine.mirror import Mirror
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.new_agent_api import NewAgentApi, NewAgentParts
@@ -2271,7 +2271,8 @@ class MachineComponent:
     async def _provider_access(self, agent_id: str) -> ProviderAccess:
         fields = await self._machine_fields(agent_id)
         return ProviderAccess(
-            frozenset(fields.provider_tools), tuple(map(parse_entry, fields.egress))
+            frozenset(fields.provider_tools),
+            tuple(map(parse_entry, fields.open_egress(datetime.now(UTC)))),
         )
 
     def _effort_checked(self, agent_id: str, key: str, cause: str | None) -> None:
@@ -2574,7 +2575,7 @@ class MachineComponent:
                 or (use is not None and use.full),
             },
             "ha": await self._ha_facts(agent_id, definition.tools.ha.access_level),
-            "egress": {"allow": list(definition.machine.egress)},
+            "egress": egress_facts(definition.machine, datetime.now(UTC)),
             "provider_tools": list(definition.machine.provider_tools),
             "ports": [],
             "peers": {

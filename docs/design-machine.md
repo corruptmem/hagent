@@ -2607,6 +2607,7 @@ read.
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
+| `machine.egress_ends` | The same readers. The ends of the entries (section 10.1, TASK-293.16). |
 | `machine.provider_tools` | The model relay (section 5.1), `GET /self` and `permissions.json`. The definition view does not show it: the permissions panel edits it (TASK-293.5). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 | `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
@@ -3012,6 +3013,10 @@ the app refuses it with `request_not_allowed`.
   access. This rule applies to `ha_scope` too.
 - `conflict` for hosts means that the allowlist covers each of them. It does not
   say that the proxy can connect: the protected ports stay closed.
+- The operator can give the hosts an end (section 10.1). A host that ended does not count
+  as given: the agent can ask for it again, and an approval renews it. An approval never
+  makes the time of a host shorter. The undo of a longer time gives the old end back. The
+  decision and its inbox item have the end in `ends_at`.
 - These kinds use no HA data. The operator can decide them and undo them while
   HA is not connected.
 
@@ -4740,6 +4745,23 @@ An entry is `host:port` or `*.domain:port`. A save writes each entry in one form
 | IPv6 literal | In brackets: `[2001:db8::1]:443`. No zone, and no IPv6 form of an IPv4 address (the list is in section 10.2), also in a request. |
 | Impossible addresses | Unspecified, multicast, reserved and IPv6 link-local addresses are an error. |
 | Number of entries | 200. |
+
+**The end of an entry** (TASK-293.16). An entry can end by itself. The field
+`machine.egress_ends` holds the end of such an entry as a time in UTC. An entry with no
+end stays open.
+
+- The operator gives the end: in the Permissions panel, or with the approval of a request
+  (1 hour, 1 day or always).
+- After the end, the proxy refuses the host and closes its open connections. The app
+  compares the end with its clock, so the end also holds after a restart and for the time
+  when the app was off.
+- An ended entry stays in the list. The panel shows it as ended, and the operator can
+  renew it or remove it. It does not count for the model provider (section 5.1), and
+  `GET /self` and `permissions.json` do not show it. The agent can ask for the host again.
+- `GET /self` and `permissions.json` give the end of each open entry in `egress.ends`. The
+  key is there only when an entry has an end. The file changes at the next change of the
+  definition or at the next start, not at the end of an entry.
+- The end of an entry gives no wake and no inbox item. The agent sees the refusal.
 
 ### 10.2 The check of a request
 

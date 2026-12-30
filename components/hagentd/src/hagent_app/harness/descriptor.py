@@ -155,6 +155,8 @@ HARNESS_FIELDS = frozenset(
         "machine.notify_critical",
         # TASK-210.39: the egress allowlist of a machine agent.
         "machine.egress",
+        # TASK-293.16: the entries of the allowlist that end by themselves.
+        "machine.egress_ends",
         # TASK-210.30: the limits of the machine of a machine agent.
         "machine.limits",
         "machine.effort_caps",

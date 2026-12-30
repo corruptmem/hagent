@@ -556,6 +556,7 @@ every default value.
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 60 | 1 to 120. The most messages from one sender to one receiver in one hour. Peer messages, A2A sends and mentions in rooms count together. A stored definition keeps its written value: an agent from before TASK-268.2 keeps 12. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only the operator changes the list. Design-machine section 10 has the rules. |
+| `machine.egress_ends` | object: an entry of `machine.egress` and its end | `{}` | TASK-293.16. The end is an ISO 8601 time with its offset from UTC. A save writes it in UTC with whole seconds. After the end, the entry stays in the list, but it opens nothing. An entry that is not in this object has no end. A save removes the end of an entry that is not in `machine.egress`. The data of an agent with no end does not have the key. Send the object back with each save: without it, each entry has no end. |
 | `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress`, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
@@ -1868,6 +1869,7 @@ of `state` is `open`.
   ports of hagent itself.
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
+  An approval with a `duration` also has `ends_at`, the end of the hosts.
   `user_id` and `user_name` name the person (see "The person of a record").
   `version` is the new definition version, or null.
   `granted` and `not_granted` have the shape of the field of the kind (`ha`,
@@ -1922,11 +1924,14 @@ a `request_decision` item into the inbox.
   the code `definition_invalid` and its issue list in `details`. Each other
   error is an error response, as for an approval.
 - `base_version` is the `base_version` of the grant that the operator saw.
+- `duration` is only for `egress` (TASK-293.16): `1h`, `1d` or `always`. It is the time
+  that the hosts of the approval stay open, from the approval. Without the field, they
+  stay open. An approval never makes the time of a host shorter.
 - `note` is at most 2000 characters. The agent gets it.
 
 Returns the request (200). Errors: 400 `bad_request` (a wrong body, no
-`base_version`, a subset that is not a part of the request, or a subset
-that opens a part that it leaves out); 404 `not_found`; 409
+`base_version`, a subset that is not a part of the request, a subset
+that opens a part that it leaves out, or a wrong `duration`); 404 `not_found`; 409
 `conflict` (the request is not open); 409 `version_conflict` (the
 definition changed after `base_version`); 422 `definition_invalid` (the
 definition has no place for a part); 503 `ha_unavailable` (the app has no

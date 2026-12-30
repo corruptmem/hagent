@@ -715,6 +715,70 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[1]?.definition.machine.egress).toEqual(["pypi.org:443"]);
   });
 
+  it("shows, renews and removes a host that ends by itself (TASK-293.16)", async () => {
+    const at = (hours: number) =>
+      new Date(Date.now() + hours * 3_600_000).toISOString();
+    const [a, b, c] = ["a.example:443", "b.example:443", "c.example:443"];
+    const { saves } = app(
+      machine({
+        machine: {
+          notify_critical: false,
+          egress: [a, b, c],
+          egress_ends: { [a]: at(-1), [b]: at(1) },
+        },
+      }),
+    );
+    const panel = await open("permissions", "Permissions");
+    const list = within(
+      await panel.findByRole("list", { name: "Allowed hosts" }),
+    );
+    const [first, second, third] = list.getAllByRole("listitem");
+    expect(first).toHaveTextContent(/Ended .* cannot reach it/);
+    expect(second).toHaveTextContent(/Ends /);
+    expect(third).not.toHaveTextContent(/End/);
+    expect(panel.queryByLabelText(`Renew ${c}`)).toBeNull();
+
+    await userEvent.selectOptions(panel.getByLabelText(`Renew ${a}`), "1 day");
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    const saved = saves()[0]?.definition.machine;
+    expect(saved?.egress).toEqual([a, b, c]);
+    expect(saved?.egress_ends?.[b]).toBeDefined();
+    const left = Date.parse(saved?.egress_ends?.[a] ?? "") - Date.now();
+    expect(Math.abs(left - 86_400_000)).toBeLessThan(60_000);
+
+    await userEvent.selectOptions(panel.getByLabelText(`Renew ${b}`), "Always");
+    await waitFor(() => {
+      expect(saves()).toHaveLength(2);
+    });
+    expect(
+      Object.keys(saves()[1]?.definition.machine.egress_ends ?? {}),
+    ).toEqual([a]);
+    await userEvent.click(panel.getByRole("button", { name: `Remove ${a}` }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(3);
+    });
+    expect(saves()[2]?.definition.machine).toEqual({
+      notify_critical: false,
+      egress: [b, c],
+    });
+
+    await userEvent.click(panel.getByRole("button", { name: /Allow a host/ }));
+    await userEvent.type(
+      panel.getByRole("textbox", { name: "Host and port" }),
+      "d.example:443",
+    );
+    await userEvent.selectOptions(panel.getByLabelText("Time"), "1 hour");
+    await userEvent.click(panel.getByRole("button", { name: "Allow" }));
+    await waitFor(() => {
+      expect(saves()).toHaveLength(4);
+    });
+    expect(
+      Object.keys(saves()[3]?.definition.machine.egress_ends ?? {}),
+    ).toEqual(["d.example:443"]);
+  });
+
   describe("the rights on the automations (TASK-290)", () => {
     const RIGHTS = {
       view: false,

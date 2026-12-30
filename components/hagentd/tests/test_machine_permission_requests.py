@@ -16,12 +16,12 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import AgentDefinition, MachineFields
 from hagent_app.machine import channel
 from hagent_app.machine.grants import HAView, RequestError
 from hagent_app.machine.request_kinds import KINDS, parse_request
@@ -622,6 +622,153 @@ async def test_a_refused_budget_has_its_details(
 
 
 # ------------------------------------------------------------ the undo
+
+
+# --------------------------------------------- the time of a grant (TASK-293.16)
+
+
+async def _fields(env: Env, agent: Agent) -> MachineFields:
+    return (await env.current(agent)).definition.machine
+
+
+@pytest.mark.parametrize(
+    ("duration", "hours"), [("1h", 1), ("1d", 24), ("always", None), (None, None)]
+)
+async def test_an_approval_gives_a_host_for_a_time(
+    env: Env, duration: str | None, hours: int | None
+) -> None:
+    agent = await env.agent(machine={"egress": ["own.example:443"]})
+    found = await _ask(env, agent, "egress", egress=[A, B])
+    body = {} if duration is None else {"duration": duration}
+    _, seen = await env.decide(agent, found, "approve", dry_run=True, **body)
+    assert seen["grant"]["add"] == [A, B]
+    start = env.clock()
+    status, done = await env.decide(agent, found, "approve", **body)
+    assert status == 200
+    fields = await _fields(env, agent)
+    assert fields.egress == ("own.example:443", A, B)
+    (item,) = await env.items(agent)
+    _, facts = await env.call(agent, "GET", "/self")
+    if hours is None:
+        assert fields.egress_ends == {}
+        assert "ends_at" not in done["decision"]
+        assert "ends" not in facts["egress"]
+        return
+    end = fields.egress_ends[A]
+    assert fields.egress_ends == {A: end, B: end}
+    assert abs(end - start - timedelta(hours=hours)) < timedelta(seconds=30)
+    assert datetime.fromisoformat(done["decision"]["ends_at"]) == end
+    assert item["data"]["ends_at"] == done["decision"]["ends_at"]
+    assert facts["egress"]["ends"] == {A: end.isoformat(), B: end.isoformat()}
+
+
+@pytest.mark.parametrize("duration", ["2h", "", 3600, None, ["1h"]])
+async def test_an_unknown_duration_approves_nothing(env: Env, duration: Any) -> None:
+    agent = await env.agent()
+    found = await _ask(env, agent, "egress", egress=[A])
+    status, body = await env.decide(agent, found, "approve", duration=duration)
+    assert (status, body["error"]["code"]) == (400, "bad_request")
+    assert await _hosts(env, agent) == ()
+
+
+async def test_only_hosts_have_a_duration(env: Env) -> None:
+    agent = await env.agent()
+    found = await _ask(env, agent, "radio")
+    status, body = await env.decide(agent, found, "approve", duration="1h")
+    assert (status, body["error"]["code"]) == (400, "bad_request")
+    assert not await _radio(env, agent)
+
+
+async def _timed(env: Env, agent: Agent, **hours: float) -> None:
+    """The operator gives an end to A or B, in hours from now."""
+    data = json.loads((await env.current(agent)).definition.to_json())
+    ends = data["machine"].setdefault("egress_ends", {})
+    for name, value in hours.items():
+        ends[{"a": A, "b": B}[name]] = (
+            env.clock() + timedelta(hours=value)
+        ).isoformat()
+    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+
+
+async def test_the_agent_asks_again_for_an_ended_host(env: Env) -> None:
+    agent = await env.agent(machine={"egress": [A, B]})
+    await _timed(env, agent, a=-1, b=1)
+    _, facts = await env.call(agent, "GET", "/self")
+    assert facts["egress"]["allow"] == [B]
+    # B is still open: the request leaves it out.
+    found = await _ask(env, agent, "egress", egress=[A, B])
+    assert found["egress"] == [A]
+    ends = (await _fields(env, agent)).egress_ends
+    assert (await env.decide(agent, found, "approve", duration="1d"))[0] == 200
+    fields = await _fields(env, agent)
+    assert fields.egress == (A, B)
+    assert fields.egress_ends[A] > ends[A]
+    assert fields.egress_ends[B] == ends[B]
+    # After the undo, A is an ended host again.
+    _, back = await _undo(env, agent, found)
+    assert back["undos"][0]["taken_back"] == [A]
+    fields = await _fields(env, agent)
+    assert (fields.egress, fields.egress_ends) == ((A, B), ends)
+
+
+async def test_an_approval_makes_no_time_shorter(env: Env) -> None:
+    agent = await env.agent(machine={"egress": []})
+    found = await _ask(env, agent, "egress", egress=[A, B])
+    # The operator adds both while the card is open.
+    await _edit(env, agent, hosts=[A, B])
+    await _timed(env, agent, b=0.5)
+    _, done = await env.decide(agent, found, "approve", duration="1h")
+    fields = await _fields(env, agent)
+    assert set(fields.egress_ends) == {B}
+    end = datetime.fromisoformat(done["decision"]["ends_at"])
+    assert fields.egress_ends[B] == end
+    # The undo gives B its old time back.
+    old = end - timedelta(hours=0.5)
+    status, back = await _undo(env, agent, found)
+    assert (status, back["undos"][0]["taken_back"]) == (200, [B])
+    fields = await _fields(env, agent)
+    assert fields.egress == (A, B)
+    assert set(fields.egress_ends) == {B}
+    assert abs(fields.egress_ends[B] - old) < timedelta(seconds=30)
+
+
+async def test_an_approval_keeps_the_other_ended_hosts(env: Env) -> None:
+    agent = await env.agent(machine={"egress": [B]})
+    await _timed(env, agent, b=-1)
+    found = await _ask(env, agent, "egress", egress=[A])
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    fields = await _fields(env, agent)
+    assert (fields.egress, set(fields.egress_ends)) == ((B, A), {B})
+    _, back = await _undo(env, agent, found)
+    assert back["undos"][0]["taken_back"] == [A]
+    fields = await _fields(env, agent)
+    assert (fields.egress, set(fields.egress_ends)) == ((B,), {B})
+
+
+async def test_the_undo_of_an_ended_grant_takes_nothing(env: Env) -> None:
+    agent = await env.agent()
+    found = await _ask(env, agent, "egress", egress=[A])
+    assert (await env.decide(agent, found, "approve", duration="1h"))[0] == 200
+    env.clock.shift = timedelta(hours=2)
+    status, back = await _undo(env, agent, found)
+    assert status == 200
+    undo = back["undos"][0]
+    assert undo["taken_back"] == []
+    assert undo["kept"] == [{"part": A, "reason": "its time ended"}]
+
+
+async def test_a_new_end_of_the_operator_stays_after_the_undo(env: Env) -> None:
+    """The grant ended, and the operator renewed the host by hand."""
+    agent = await env.agent()
+    found = await _ask(env, agent, "egress", egress=[A, B])
+    assert (await env.decide(agent, found, "approve", duration="1h"))[0] == 200
+    env.clock.shift = timedelta(hours=2)
+    await _edit(env, agent, radio=True)
+    await _timed(env, agent, a=24)
+    status, body = await _undo(env, agent, found)
+    assert (status, body["error"]["code"]) == (409, "conflict")
+    assert A in body["error"]["message"]
+    assert A in (await _fields(env, agent)).egress_ends
 
 
 async def test_the_undo_keeps_the_grant_of_another_request(env: Env) -> None:

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Protocol
 
 from hagent_app.agents.definition import AgentDefinition
@@ -101,6 +102,23 @@ class RequestKind[A](CardKind[A]):
         nothing is left. Raise ``RequestError`` when no approval of the rest
         can work."""
 
+    def live(self, definition: AgentDefinition, now: datetime) -> AgentDefinition:
+        """The definition without the access whose time ended."""
+        return definition
+
+    def undo_plan_at(  # noqa: PLR0913 - the parts of one undo
+        self,
+        history: Sequence[undo.Version],
+        granted: Any,
+        later: Sequence[tuple[str, Any]],
+        view: HAView,
+        *,
+        at: datetime,
+        now: datetime,
+    ) -> undo.Plan:
+        """``undo_plan`` at the time ``now`` of an approval at the time ``at``."""
+        return self.undo_plan(history, granted, later, view)
+
     @abstractmethod
     def subset(self, value: Any, asked: A) -> A:
         """The part of ``asked`` that the operator approves. Raise
@@ -121,6 +139,22 @@ class RequestKind[A](CardKind[A]):
     ) -> tuple[GrantJson, AgentDefinition]:
         """The grant and the new definition. Raise ``RequestError`` and
         ``DefinitionInvalidError``."""
+
+    def merge_until(  # noqa: PLR0913 - the parts of one grant
+        self,
+        asked: A,
+        granted: A,
+        definition: AgentDefinition,
+        version: int,
+        view: HAView,
+        *,
+        until: datetime | None,
+    ) -> tuple[GrantJson, AgentDefinition]:
+        """``merge`` with the end of the access (TASK-293.16)."""
+        if until is not None:
+            msg = "only a request for hosts can have a duration"
+            raise RequestError("bad_request", msg)
+        return self.merge(asked, granted, definition, version, view)
 
     @abstractmethod
     def version_note(self, ident: str, asked: A, granted: A) -> str:
@@ -294,7 +328,8 @@ class AutomationChangeKind(CardKind[Change]):
 
 
 class EgressRequest(PartRequest):
-    """The kind ``egress``: ``["api.example.com:443"]``."""
+    """The kind ``egress``: ``["api.example.com:443"]``. The access can end by itself
+    (TASK-293.16)."""
 
     name = field = "egress"
     label = "Network access request"
@@ -304,6 +339,33 @@ class EgressRequest(PartRequest):
     )
     held_text = "the egress allowlist already covers each host"
     rules = part_grants.EGRESS_RULES
+
+    def live(self, definition: AgentDefinition, now: datetime) -> AgentDefinition:
+        return part_grants.live(definition, now)
+
+    def undo_plan_at(  # noqa: PLR0913 - the parts of one undo
+        self,
+        history: Sequence[undo.Version],
+        granted: Any,
+        later: Sequence[tuple[str, Any]],
+        view: HAView,
+        *,
+        at: datetime,
+        now: datetime,
+    ) -> undo.Plan:
+        return part_grants.undo_hosts(history, granted, later, at=at, now=now)
+
+    def merge_until(  # noqa: PLR0913 - the parts of one grant
+        self,
+        asked: Parts,
+        granted: Parts,
+        definition: AgentDefinition,
+        version: int,
+        view: HAView,
+        *,
+        until: datetime | None,
+    ) -> tuple[GrantJson, AgentDefinition]:
+        return part_grants.merge_hosts(asked, granted, definition, version, until)
 
     def load(self, stored: Any) -> Parts:
         return tuple(stored)

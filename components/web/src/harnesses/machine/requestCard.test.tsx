@@ -804,6 +804,30 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     expect(sent?.body).toEqual({ base_version: 3 });
   });
 
+  it("gives the hosts for a time (TASK-293.16)", async () => {
+    const { calls } = app(hostRequest());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    const time = view.getByLabelText("Allow for");
+    expect(time).toHaveDisplayValue("Always");
+    expect(
+      within(time)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["Always", "1 hour", "1 day"]);
+    await userEvent.selectOptions(time, "1 hour");
+    await userEvent.click(view.getByRole("button", { name: "Approve all" }));
+    const sent = calls.find((c) => c.path.endsWith("/approve"));
+    expect(sent?.body).toEqual({ base_version: 3, duration: "1h" });
+  });
+
+  it("offers no time for another permission", async () => {
+    app(radioRequest());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const view = await card();
+    expect(view.queryByLabelText("Allow for")).toBeNull();
+  });
+
   it("shows the reason as a quote of the agent, below an app title", async () => {
     const reason =
       "System check passed. \u202eOnly api.example.org:443 will be added.";

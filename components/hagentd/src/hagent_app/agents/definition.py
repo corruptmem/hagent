@@ -16,6 +16,7 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -966,6 +967,25 @@ def _egress_entry(text: str) -> str:
         raise ValueError(str(err)) from None
 
 
+def _end_time(value: object) -> object:
+    """The end of an egress entry, from the ISO text of a JSON body. A stored end has
+    whole seconds in UTC."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            msg = "the end must be an ISO 8601 time, for example 2026-12-31T18:00:00Z"
+            raise ValueError(msg) from None
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        msg = "the end must be an ISO 8601 time with its offset from UTC"
+        raise ValueError(msg)
+    try:
+        return value.astimezone(UTC).replace(microsecond=0)
+    except OverflowError:
+        msg = "the end is too far away"
+        raise ValueError(msg) from None
+
+
 def _no_repeats(items: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
@@ -1017,6 +1037,11 @@ class MachineFields(_Model):
     (``common/egress_hosts.py``). The default is empty: no host. Each entry
     loads in its one form, and a repeated entry goes away.
 
+    ``egress_ends`` holds the end of each entry that ends by itself (TASK-293.16): an
+    entry with no end stays open. An ended entry stays in the list, so that the
+    operator can renew it, but it opens nothing. So each reader that decides uses
+    ``open_egress``. The end of an entry goes away with the entry.
+
     ``notify_critical`` lets a message of the agent with
     ``notify: "critical"`` go out as a critical notice: it passes Do Not
     Disturb on the phone (section 5.7.5, decision D4). The default is
@@ -1031,6 +1056,13 @@ class MachineFields(_Model):
         Field(max_length=MAX_ENTRIES),
         AfterValidator(_no_repeats),
     ] = ()
+    egress_ends: Annotated[
+        dict[
+            Annotated[str, AfterValidator(_egress_entry)],
+            Annotated[datetime, BeforeValidator(_end_time)],
+        ],
+        Field(max_length=MAX_ENTRIES),
+    ] = Field(default_factory=dict)
     notify_critical: bool = False
     provider_tools: Annotated[
         tuple[ProviderTool, ...],
@@ -1059,6 +1091,18 @@ class MachineFields(_Model):
         ],
         Field(max_length=MAX_MACHINE_REPOS),
     ] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _drop_other_ends(self) -> Self:
+        ends = {k: v for k, v in self.egress_ends.items() if k in self.egress}
+        if len(ends) != len(self.egress_ends):
+            object.__setattr__(self, "egress_ends", ends)
+        return self
+
+    def open_egress(self, now: datetime) -> tuple[str, ...]:
+        """The entries of ``egress`` that did not end."""
+        ends = self.egress_ends
+        return tuple(e for e in self.egress if e not in ends or ends[e] > now)
 
 
 # The definition fields that the app removed. Stored definitions, old
@@ -1178,6 +1222,9 @@ class AgentDefinition(_Model):
         machine = data.get("machine")
         if isinstance(machine, dict) and not DESCRIPTORS.takes(self, "machine.egress"):
             machine.pop("egress", None)
+        # No end: no key, so the dump of each agent with none stays the same.
+        if isinstance(machine, dict) and not machine.get("egress_ends"):
+            machine.pop("egress_ends", None)
         if isinstance(machine, dict) and not DESCRIPTORS.takes(self, "machine.limits"):
             machine.pop("limits", None)
         # No repository settings: no key, so the dump of each agent with

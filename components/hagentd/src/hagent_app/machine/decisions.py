@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import store as agent_store
@@ -29,7 +29,7 @@ from hagent_app.common.people import Person
 from hagent_app.machine import undo
 from hagent_app.machine.automation_change import title_of
 from hagent_app.machine.automation_decisions import AutomationDecisions, is_change
-from hagent_app.machine.grants import HAView, RequestError
+from hagent_app.machine.grants import MAX_VERSION_NOTE, HAView, RequestError
 from hagent_app.machine.inbox import iso
 from hagent_app.machine.request_kinds import CHANGE_KIND, KINDS, RequestKind
 from hagent_app.machine.requests import (
@@ -50,6 +50,13 @@ if TYPE_CHECKING:
     from hagent_app.machine.component import MachineComponent
 
 
+# The time that the operator gives to the hosts of an approval (TASK-293.16).
+ALWAYS = "always"
+DURATIONS: Mapping[str, timedelta | None] = {
+    "1h": timedelta(hours=1),
+    "1d": timedelta(days=1),
+    ALWAYS: None,
+}
 # The ``subset`` of an approval that names no parts: the whole request. ``None``
 # is a wrong subset, not this value.
 WHOLE: Any = object()
@@ -132,36 +139,43 @@ class RequestDecisions:
             return asked, asked
         return asked, kind.subset(subset, asked)
 
-    def _grant(
+    def _grant(  # noqa: PLR0913, PLR0917 - the parts of one grant
         self,
         kind: RequestKind[Any],
         asked: Any,
         granted: Any,
         agent: Agent,
         view: HAView,
+        until: datetime | None = None,
     ) -> dict[str, Any]:
         """The grant, after the outside check that the save also runs."""
-        grant, definition = kind.merge(
-            asked, granted, agent.definition, agent.version, view
+        grant, definition = kind.merge_until(
+            asked, granted, agent.definition, agent.version, view, until=until
         )
         self._service().check(definition)
         return grant.to_json()
 
     async def preview(
-        self, agent_id: str, ident: str, subset: Any = WHOLE
+        self,
+        agent_id: str,
+        ident: str,
+        subset: Any = WHOLE,
+        *,
+        duration: timedelta | None = None,
     ) -> dict[str, Any]:
         """The grant of an approval now (``dry_run``): ``grant``, or
         ``grant_problem`` when the definition would not be valid. It saves
         nothing. Raise ``RequestError`` as ``approve`` does."""
         requests = self._requests()
-        view, now = requests.view(), iso(requests.now())
+        view, now_dt = requests.view(), requests.now()
+        now, until = iso(now_dt), _end(now_dt, duration)
         agent = await self._service().get(agent_id)
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             row = find_open(conn, agent_id, ident, now)
             asked, granted = self._granted(row, subset)
             try:
-                grant = self._grant(_kind(row), asked, granted, agent, view)
+                grant = self._grant(_kind(row), asked, granted, agent, view, until)
             except DefinitionInvalidError as err:
                 return {"grant": None, "grant_problem": _problem(err)}
             return {"grant": grant, "grant_problem": None}
@@ -177,26 +191,30 @@ class RequestDecisions:
         note: str | None,
         subset: Any = WHOLE,
         base_version: int,
+        duration: timedelta | None = None,
     ) -> dict[str, Any]:
         """Save the grant and decide the request. ``base_version`` is the
         version of the grant that the operator saw. Raise ``RequestError`` or
         an ``AgentError``; the request then stays open."""
         requests = self._requests()
         view, now = requests.view(), requests.now()
+        until = _end(now, duration)
+        ends_at = None if until is None else iso(until)
         parts: dict[str, Any] = {}
 
         def change(conn: sqlite3.Connection, agent: Agent) -> Amendment:
             row = find_open(conn, agent_id, ident, iso(now))
             asked, granted = self._granted(row, subset)
             kind = _kind(row)
-            _, definition = kind.merge(
-                asked, granted, agent.definition, agent.version, view
+            _, definition = kind.merge_until(
+                asked, granted, agent.definition, agent.version, view, until=until
             )
             parts.update(row=row, granted=granted, seen=agent.version)
             parts["rest"] = kind.rest(asked, granted)
-            return Amendment(
-                definition, kind.version_note(ident, asked, granted), ident
-            )
+            note = kind.version_note(ident, asked, granted)
+            if ends_at is not None:
+                note = f"{note} It ends at {ends_at}."[:MAX_VERSION_NOTE]
+            return Amendment(definition, note, ident)
 
         def done(conn: sqlite3.Connection, version: int | None) -> dict[str, Any]:
             rest = parts["rest"]
@@ -213,6 +231,7 @@ class RequestDecisions:
                 granted=parts["granted"],
                 rest=rest,
                 seen_version=parts["seen"],
+                extra=None if ends_at is None else {"ends_at": ends_at},
             )
 
         found = await self._service().amend(
@@ -346,8 +365,13 @@ class RequestDecisions:
                 undo.Version(n, agent_store.get_version(conn, agent_id, n).definition)
                 for n in range(number - 1, agent.version + 1)
             ]
-            found = _kind(row).undo_plan(
-                history, decision["granted"], _later_grants(conn, row), view
+            found = _kind(row).undo_plan_at(
+                history,
+                decision["granted"],
+                _later_grants(conn, row),
+                view,
+                at=datetime.fromisoformat(decision["at"]),
+                now=now,
             )
             parts.update(row=row, plan=found)
             return Amendment(found.definition, undo.version_note(ident, found))
@@ -415,6 +439,10 @@ class RequestDecisions:
             "grant": None,
             "grant_problem": None,
         }
+
+
+def _end(now: datetime, duration: timedelta | None) -> datetime | None:
+    return None if duration is None else (now + duration).replace(microsecond=0)
 
 
 _NOTHING: dict[str, Any] = {"taken_back": [], "kept": []}

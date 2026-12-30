@@ -50,6 +50,7 @@ import {
 } from "./AutomationChange";
 import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
+import { HOST_TIMES, type HostTime } from "./hostTime";
 import { Actor } from "./PersonName";
 
 type Choice = "control" | "read" | "grant" | "none";
@@ -468,6 +469,9 @@ function DecidedResult({
         {request.decision?.version
           ? ` · Definition version ${String(request.decision.version)}`
           : null}
+        {request.decision?.ends_at
+          ? ` · Ends ${chatTime(request.decision.ends_at)}`
+          : null}
         {undoable(request) && !writing ? (
           <>
             {" · "}
@@ -589,6 +593,7 @@ function OpenRequest({
 }) {
   const client = useQueryClient();
   const [note, setNote] = useState("");
+  const [time, setTime] = useState<HostTime>("always");
   const [choosing, setChoosing] = useState(false);
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const access = accessOf(request);
@@ -626,6 +631,7 @@ function OpenRequest({
         ? machineChatApi.approve(agentId, request.id, {
             ...text,
             ...(subset ? { subset } : {}),
+            ...(time === "always" ? {} : { duration: time }),
             base_version: approved.base_version,
           })
         : machineChatApi.deny(agentId, request.id, text);
@@ -692,6 +698,23 @@ function OpenRequest({
         {choosing ? <ErrorMessage error={preview.error} /> : null}
         {grant ? <GrantEffects grant={grant} /> : null}
         <Problem problem={problem} />
+        {request.kind === "egress" ? (
+          <label className="agent-card-time">
+            Allow for{" "}
+            <select
+              value={time}
+              onChange={(e) => {
+                setTime(e.target.value as HostTime);
+              }}
+            >
+              {HOST_TIMES.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <input
           type="text"
           aria-label="Note to the agent"
