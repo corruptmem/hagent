@@ -116,6 +116,91 @@ commit, which names the release. The agent can change each file, and hagent neve
 changes them. So a new release changes only new machines.
 `agentd/src/agent_cli/instructions.md` tells the agent how to change its program.
 
+### The two programs
+
+| Program | Work |
+|---|---|
+| `agentd` | The service of the machine. It starts the main session of the agent. |
+| `agent-cli` | The whole agent: one process for one session. |
+
+A **session** is one history with its turns. A **turn** is the work on one prompt or on
+one inbox item. The service runs this command:
+
+```sh
+agent-cli --session main --inbox default --instructions instructions.md
+```
+
+`agent-cli --help` lists each option. Some examples:
+
+```sh
+agent-cli                                    # Each line of stdin is a prompt.
+agent-cli --one --prompt "Count the lights"  # One turn. The answer goes to stdout.
+agent-cli --new job --inbox job              # A session that takes items of an inbox.
+agent-cli --new try --fork main              # A new session with the history of main.
+agent-cli --json --continue job              # JSON lines on stdin and stdout.
+```
+
+- **Sessions.** `--new` makes a session and fails when it exists. `--continue` needs one
+  that exists. `--session` does both. With none of them, the session gets a generated
+  name, and `--ephemeral` leaves nothing. One process at a time can use a session, and
+  one process at a time can read an inbox.
+- **Answers.** The answer to a chat message, to a room and to an invocation goes back
+  there. `--default-reply` gives the place for each other item and for a prompt:
+  `stdout` (the default), `operator`, or `inbox:NAME`. A failure goes to the same place.
+  With `inbox:NAME`, the data of the new item have the mark `reply`: the session, the
+  item, the turn and the state `done` or `failed`. An item with this mark never gets an
+  automatic reply, so two agents do not answer each other for ever.
+- **The main session is quiet.** With the inbox `default` and no `--default-reply`, the
+  answer to a trigger or an event goes nowhere, and the agent writes to the chat with its
+  tools. This is as before.
+- **The end of an item.** The agent acks an item only after its answer is at its place.
+  After a crash, the next start sends a finished answer again and calls no model.
+- **Limits.** `--max-time` and `--max-requests` hold for each turn. `--max-cost` holds
+  for the whole session, also after a restart. No model call starts past it, so the cost
+  can pass it only by the calls that already run. A model with no known price gets no
+  call when there is a cost limit.
+- **Exit code.** 0: it worked. 1: the one turn failed, or nobody reads stdout. 2: a wrong
+  command, or a session or an inbox that the process cannot use.
+
+With `--json`, each line of stdout is one event:
+
+| `type` | Fields |
+|---|---|
+| `session` | `name`, `folder`, `ephemeral` |
+| `turn_started` | `turn`, `item`, `kind` |
+| `tool_call`, `tool_result` | `id`, `name`, `arguments`; `id`, `name`, `ok`, `text`, and `file` for a large result |
+| `message` | `text`: what the model wrote |
+| `turn_finished` | `answer`, `destination`, `tokens`, `cost_usd` |
+| `turn_failed` | `reason`, `answer`, `destination`, `tokens`, `cost_usd` |
+| `error` | `reason`: a line of stdin that is no command |
+
+Each line of stdin is `{"type": "prompt", "text": "..."}` or `{"type": "stop"}`. A stop
+ends only the turn that runs.
+
+### The files of the agent
+
+Only root can open `/var/lib/agentd`. The files can hold private data of the home.
+
+| Path | Content |
+|---|---|
+| `sessions/NAME/session.json` | The times, the tokens, the cost and the origin of the session. |
+| `sessions/NAME/context.json` | The history that the next model call gets. A long one becomes a summary. |
+| `sessions/NAME/turns/YYYY-MM/NNNN-ID/` | One folder for each turn. |
+| `…/input.json`, `…/inputs/` | The item or the prompt as it came, its files, and a long text. |
+| `…/turn.jsonl` | Each step of the turn. No program makes it shorter. |
+| `…/outputs/` | Each result of a tool above 8 KB. The model gets the start, the end and the path. |
+| `inboxes/NAME/` | The items that ended, and the answers that are not at their place yet. |
+
+- One input has at most 25 MiB, one result 10 MiB, and the results of one turn 200 MiB.
+  All turns have at most 1 GiB. Past it, the oldest results go first, and then the
+  oldest turns with their inputs.
+- A fork shares the files with its origin (hard links). The delete of the origin does not
+  change the fork.
+- A session with no use for 30 days goes. `main` never goes by itself.
+- An older agent kept its history in `threads/chat.json`. The first start of this
+  version moves it into the session `main`. A move that a stop cuts goes on at the next
+  start.
+
 This repository is public. Do not commit secrets, names, addresses or entity IDs
 of a real home.
 
