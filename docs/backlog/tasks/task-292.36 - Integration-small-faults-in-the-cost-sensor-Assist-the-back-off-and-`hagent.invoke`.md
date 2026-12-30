@@ -3,9 +3,11 @@ id: TASK-292.36
 title: >-
   Integration: small faults in the cost sensor, Assist, the back-off and
   `hagent.invoke`
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:49'
+updated_date: '2026-12-30 16:21'
 labels:
   - review
   - integration
@@ -31,3 +33,9 @@ Source: code review of 2026-12-30, findings F69, F70. The private review report 
 - [ ] #3 The back-off of the link starts again only after a stable connection.
 - [ ] #4 `hagent.invoke` accepts a date in `data` or gives a clear error.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "integ"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

@@ -734,7 +734,10 @@ async def test_out_of_scope_call_never_reaches_ha_or_a_store(
 # ----------------------------------------------------- permitted calls
 
 
-async def test_a_call_too_large_for_ha_has_its_own_code(h: Harness) -> None:
+@pytest.mark.parametrize("limit", [4096, 4 * 1024 * 1024])
+async def test_a_call_too_large_for_ha_has_its_own_code(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
     """Each harness calls HA through the executor: a code agent and a pipeline
     see this code, and the shared connection stays up (TASK-210.31)."""
     agent = await h.agent(**CONTROL_KITCHEN)
@@ -744,14 +747,54 @@ async def test_a_call_too_large_for_ha_has_its_own_code(h: Harness) -> None:
         "service": "turn_on",
         "target": {"entity_id": "light.kitchen"},
     }
-    data = {"effect": "\x7f" * (4 * 1024 * 1024)}
+    monkeypatch.setattr("hagent_app.ha.client.MAX_MESSAGE_BYTES", limit)
+    data = {"effect": "\x7f" * limit}
     result = await h.call(agent, "ha.call_service", {**call, "data": data})
     assert (result.ok, result.error_code) == (False, "too_large")
     assert h.ha.commands_of("call_service") == []
     entry = (await h.audit.entries(agent.id))[0]
-    assert entry.status == "error"
+    if limit == 4096:
+        assert entry.status == "error"
+    else:
+        assert entry.status == "denied"
+        assert entry.reason_code == "too_large"
+        assert entry.request == {"domain": "light", "service": "turn_on"}
     assert (await h.call(agent, "ha.call_service", call)).ok
     assert h.client.connect_count == 1
+
+
+async def test_oversized_service_audit_keeps_only_short_names(h: Harness) -> None:
+    agent = await h.agent(**CONTROL_KITCHEN)
+    h.reset()
+    args = {
+        "domain": "d" * 300,
+        "service": "s" * 300,
+        "data": {"effect": "x" * 300000},
+        "target": {"entity_id": "light.kitchen"},
+    }
+    result = await h.call(agent, "ha.call_service", args)
+    assert result.error_code == "too_large"
+    assert not h.ha.commands_of("call_service")
+    entry = (await h.audit.entries(agent.id))[0]
+    assert entry.request == {"domain": "d" * 100, "service": "s" * 100}
+
+
+@pytest.mark.parametrize(
+    ("part", "code"), [("target", "invalid_target"), ("data", "unknown_field")]
+)
+async def test_scoped_service_refuses_exclude(h: Harness, part: str, code: str) -> None:
+    agent = await h.agent(**CONTROL_KITCHEN)
+    h.reset()
+    args: dict[str, Any] = {
+        "domain": "light",
+        "service": "turn_on",
+        "target": {"entity_id": "light.kitchen"},
+        "data": {},
+    }
+    args[part]["exclude"] = {"entity_id": "light.lounge"}
+    result = await h.call(agent, "ha.call_service", args)
+    assert result.error_code == code
+    assert not h.ha.commands_of("call_service")
 
 
 async def test_permitted_service_call_sends_explicit_entities(h: Harness) -> None:
@@ -1465,3 +1508,41 @@ async def test_state_cache_resync_permits_calls_again(h: Harness) -> None:
 
 
 # ------------------------------------------------------------ task-36
+
+
+async def test_dashboard_save_keeps_the_path_and_configuration(h: Harness) -> None:
+    h.ha.handlers["lovelace/config"] = lambda *_: {"views": []}
+    h.ha.handlers["lovelace/config/save"] = lambda *_: None
+    agent = await h.agent(tools__ha={"level": "admin"})
+    command = {
+        "type": "lovelace/config/save",
+        "url_path": "work-room",
+        "config": {"views": [{"title": "View", "cards": [{"content": "a" * 5000}]}]},
+    }
+    result = await h.call(agent, "ha.admin_change", {"command": command})
+    assert result.ok, result.error
+    [entry] = await h.audit.entries(agent.id)
+    assert entry.request == command
+
+
+async def test_area_service_keeps_all_resolved_lights(h: Harness) -> None:
+    ids = [f"light.kitchen_ceiling_panel_{i}" for i in range(150)]
+    for entity in ids:
+        h.ha.registry["entity"].append(
+            {"entity_id": entity, "area_id": "kitchen", "labels": []}
+        )
+        await h.ha.set_state(entity, "off", {})
+    count = h.registry.reload_count
+    await h.ha.registry_updated("entity")
+    await wait_until(
+        lambda: h.registry.reload_count > count and h.states.get(ids[-1]) is not None
+    )
+    agent = await h.agent(**CONTROL_KITCHEN)
+    result = await h.call(
+        agent,
+        "ha.call_service",
+        {"domain": "light", "service": "turn_off", "target": {"area_id": "kitchen"}},
+    )
+    assert result.ok, result.error
+    [entry] = await h.audit.entries(agent.id)
+    assert set(entry.request["target"]["entity_id"]) == {"light.kitchen", *ids}

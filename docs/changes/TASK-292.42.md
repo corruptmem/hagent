@@ -1,0 +1,1 @@
+- Section 6 of the machine design lists the storage limits and the data that stays after agent deletion.

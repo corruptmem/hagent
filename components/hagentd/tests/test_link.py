@@ -608,6 +608,9 @@ async def test_set_enabled_turns_the_agent_off_and_sends_the_snapshot(
     resp = await command(ws, 1, "set_enabled", agent_id=agent.id, enabled=False)
     assert resp["data"] == {"enabled": False}
     msg = await receive_type(ws, "agent")
+    if msg["agent"]["enabled"]:
+        # On a busy host the snapshot of the new agent can come after the hello.
+        msg = await receive_type(ws, "agent")
     assert msg["agent"]["enabled"] is False
     assert msg["agent"]["status"] == "off"
     missing = await command(ws, 2, "set_enabled", agent_id="nope", enabled=True)

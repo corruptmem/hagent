@@ -1,9 +1,11 @@
 ---
 id: TASK-293.19
 title: 'Chat: tell the operator when the agent service fails at its start'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:52'
+updated_date: '2026-12-30 17:44'
 labels:
   - review
   - idea
@@ -31,3 +33,9 @@ Source: code review of 2026-12-30, feature S19. The operator has not selected th
 - [ ] #1 When the unit of the agent fails N times after a machine start, the chat shows one notice with the last lines of the journal.
 - [ ] #2 The notice goes away when the agent reads its inbox again.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The work is part of TASK-295.3 (agentd).
+<!-- SECTION:NOTES:END -->

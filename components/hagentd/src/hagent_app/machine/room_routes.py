@@ -40,6 +40,7 @@ STATUS: Final[Mapping[str, int]] = {
     "peer_not_found": 404,
     "peer_off": 409,
     "room_full": 409,
+    "room_limit": 409,
     "unavailable": 503,
 }
 

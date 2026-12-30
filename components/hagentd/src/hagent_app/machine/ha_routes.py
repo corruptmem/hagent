@@ -229,6 +229,7 @@ class HARoutes:
         self._ha = ha
         self._agent_of = agent_of
         self._websockets = 0
+        self._subscriptions: set[_Stream] = set()
 
     def add(self, app: web.Application) -> None:
         r = app.router
@@ -388,7 +389,15 @@ class HARoutes:
             decode_text=False,
         )
         await ws.prepare(request)
-        session = _Session(self._gateway, self._ha, agent_id, ws, bodies, self._gate)
+        session = _Session(
+            self._gateway,
+            self._ha,
+            agent_id,
+            ws,
+            bodies,
+            self._gate,
+            self._subscriptions,
+        )
         try:
             await session.run()
         finally:
@@ -407,7 +416,9 @@ class _Session:
         ws: web.WebSocketResponse,
         bodies: Bodies,
         gate: RunGate,
+        subscriptions: set[_Stream] | None = None,
     ) -> None:
+        self._subscriptions = subscriptions if subscriptions is not None else set()
         self._gate = gate
         self._bodies = bodies
         self._gateway = gateway
@@ -639,11 +650,13 @@ class _Session:
         if event_type in UNFILTERED_EVENT_TYPES:
             msg = f"HA refuses a subscription to {event_type} events with no filter"
             raise HAFailure("bad_request", msg)
-        if len(self._streams) >= MAX_SUBSCRIPTIONS:
-            msg = f"more than {MAX_SUBSCRIPTIONS} subscriptions on one connection"
-            raise HAFailure("rate_limited", msg)
+        if msg_id in self._streams:
+            raise HAFailure("bad_request", "subscription id already in use")
         what = "subscribe_entities" if entities else "subscribe_events"
         await self._gateway.subscribe_check(self._agent_id, what)
+        if len(self._subscriptions) >= MAX_SUBSCRIPTIONS:
+            msg = f"more than {MAX_SUBSCRIPTIONS} subscriptions for one agent"
+            raise HAFailure("rate_limited", msg)
         stream = _Stream(msg_id, entities)
         if entities and message is not None:
             ids = message.get("entity_ids")
@@ -663,6 +676,8 @@ class _Session:
             text = f"HA refused the subscription: {err}"[:300]
             self._spawn_end(stream, "upstream_error", text)
 
+        # Reserve before the first wait so simultaneous sockets share the cap.
+        self._subscriptions.add(stream)
         try:
             stream.sub = await self._ha.subscribe_events(
                 handler,
@@ -674,10 +689,13 @@ class _Session:
             raise HAFailure("too_large", str(err)) from None
         except (HAError, TimeoutError) as err:
             raise HAFailure("ha_unavailable", f"HA failed: {err}") from None
+        finally:
+            if stream.sub is None:
+                self._subscriptions.discard(stream)
+        self._streams[msg_id] = stream
         # The lock keeps each event of the subscription after its result
         # (and after the first state list of subscribe_entities), as HA does.
         async with self._send_lock:
-            self._streams[msg_id] = stream
             await self._send_unlocked(
                 {"id": msg_id, "type": "result", "success": True, "result": None}
             )
@@ -793,9 +811,11 @@ class _Session:
                 return
             del self._streams[stream.msg_id]
             self._forget(stream)
-            with contextlib.suppress(Exception):
-                await self._send_unlocked(_error_result(stream.msg_id, code, text))
-        await self._leave(stream)
+            try:
+                with contextlib.suppress(Exception):
+                    await self._send_unlocked(_error_result(stream.msg_id, code, text))
+            finally:
+                await self._leave(stream)
 
     def _owns(self, stream: _Stream) -> bool:
         """False after the end of the stream, also when a later one has its
@@ -806,8 +826,8 @@ class _Session:
         self._behind.discard(stream)
         self._held = {k: v for k, v in self._held.items() if v.stream is not stream}
 
-    @staticmethod
-    async def _leave(stream: _Stream) -> None:
+    async def _leave(self, stream: _Stream) -> None:
+        self._subscriptions.discard(stream)
         if stream.sub is not None:
             with contextlib.suppress(Exception):
                 await stream.sub.unsubscribe()
@@ -829,14 +849,15 @@ class _Session:
 
     async def _end_subscriptions(self, reason: str) -> None:
         streams = list(self._streams.values())
-        self._streams.clear()
         self._behind.clear()
         self._held.clear()
-        for stream in streams:
-            await self._leave(stream)
-        # Drop the queued events of the ended subscriptions.
         while not self._queue.empty():
             self._queue.get_nowait()
+        # Keep each remaining stream visible to close() during the waits.
+        for stream in streams:
+            if self._owns(stream):
+                del self._streams[stream.msg_id]
+                await self._leave(stream)
         for stream in streams:
             with contextlib.suppress(Exception):
                 await self.send(_error_result(stream.msg_id, "rate_limited", reason))

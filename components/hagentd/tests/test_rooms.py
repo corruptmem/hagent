@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -980,3 +982,57 @@ def test_the_default_limit_is_60_and_a_written_value_stays() -> None:
     assert AgentDefinition.from_json(json.dumps(data)).peers.max_per_hour == 60
     data["peers"] = {"max_per_hour": 12}
     assert AgentDefinition.from_json(json.dumps(data)).peers.max_per_hour == 12
+
+
+async def test_room_bytes_by_creator(
+    rooms: Rooms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "ROOM_BYTES", 2048, raising=False)
+    monkeypatch.setattr(store, "MAX_OWNED", 2, raising=False)
+    a, _ = await _linked(rooms.env, "Ada", "Ben")
+    first, second = [
+        (await rooms.agent(a, "POST", "", {"name": "W"}, 201))["id"] for _ in range(2)
+    ]
+    await rooms.post(a, first)
+    await rooms.say(second, text="🎵" * 512)
+    assert not await rooms.env.db("SELECT 1 FROM room_messages WHERE room_id=?", first)
+    assert await rooms.env.db("SELECT 1 FROM room_messages WHERE room_id=?", second)
+    await rooms.agent(a, "POST", "", {"name": "W"}, 409)
+
+
+async def test_rooms_page_cost(rooms: Rooms) -> None:
+    def run(c: sqlite3.Connection) -> None:
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4500)"
+            " INSERT INTO rooms(id,name,creator_kind,created_at,changed_at)"
+            " SELECT printf('room-%032d',i),'Work','person','2025','2025' FROM n"
+        )
+        start = time.thread_time()
+        store.rooms_for_person(c, "")
+        assert time.thread_time() - start < 0.05
+
+    await rooms.env.h.db.run(run)
+    first = await rooms.person("GET", "")
+    assert len(first["items"]) == 50
+    second = await rooms.person("GET", "?offset=" + str(first["next_offset"]))
+    assert not {r["id"] for r in first["items"]}.intersection(
+        r["id"] for r in second["items"]
+    )
+
+
+async def test_room_allowance_follows_recent_changes(
+    rooms: Rooms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "MAX_OWNED", 1)
+    a, _ = await _linked(rooms.env, "Ada", "Ben")
+    room = (await rooms.agent(a, "POST", "", {"name": "Old"}, 201))["id"]
+    old = (datetime.now(UTC) - timedelta(days=91)).isoformat()
+    await rooms.env.db(
+        "UPDATE rooms SET changed_at=?, created_at=? WHERE id=?", old, old, room
+    )
+    await rooms.agent(a, "POST", "", {"name": "New"}, 201)
+    assert (await rooms.agent(a, "GET", f"/{room}"))["name"] == "Old"
+    refused = await rooms.agent(a, "POST", "", {"name": "Third"}, 409)
+    assert refused["error"]["code"] == "room_limit"
+    assert "90 days" in refused["error"]["message"]
+    assert refused["error"]["retry_after"] is None

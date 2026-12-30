@@ -72,7 +72,7 @@ from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pin_tools import PIN_TOOLS
 from hagent_app.tools.radio_tools import RADIO_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
-from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.scope import ScopeDeniedError, check_service_size
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
@@ -233,6 +233,19 @@ class ToolExecutor:
             return await self._deny(
                 call, "tool_off", f"the definition does not turn on {name}"
             )
+        if name == "ha.call_service":
+            try:
+                check_service_size(arguments.get("data"), arguments.get("target"))
+            except ScopeDeniedError as err:
+                # Do not serialize the oversized request for the audit log.
+                names = {
+                    key: value[:100]
+                    for key in ("domain", "service")
+                    if isinstance(value := arguments.get(key), str)
+                }
+                return await self._deny(
+                    replace(call, request=names), err.code, err.message
+                )
         # The model parser and the parser of JSON keep NaN and Infinity, but
         # JSON has no such numbers. The audit row records them as null, so
         # a call with them would run other arguments than its row holds.
@@ -400,7 +413,7 @@ class ToolExecutor:
         if audit_id is None:
             return await self._deny(call, err.code, err.message)
         try:
-            await self._audit.refused(audit_id, err.code, err.message)
+            await self._audit.refused(audit_id, call, err.code, err.message)
         except Exception:
             _LOG.exception("cannot record the refusal in audit row %s", audit_id)
         return ToolResult(

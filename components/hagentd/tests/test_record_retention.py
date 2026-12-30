@@ -8,16 +8,20 @@ pinned posts, waiting items, paid invocations and the top row of each table.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.agents import record_retention as retention
 from hagent_app.agents import store
 from hagent_app.agents.record_retention import (
     Policy,
@@ -27,6 +31,7 @@ from hagent_app.agents.record_retention import (
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.inspection.queries import cost
+from hagent_app.machine.trace_view import hour_of, outside_ha_calls
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import (
     DEFAULT_RECORD_RETENTION,
@@ -35,8 +40,9 @@ from hagent_app.settings.model import (
     parse_patch,
     setting_names,
 )
-from hagent_app.storage import Database
-from hagent_app.tools import ToolContext
+from hagent_app.storage import Database, message_limits
+from hagent_app.tools import ToolContext, audit
+from hagent_app.tools.audit import AuditCall, AuditLog
 from helpers.agents import definition
 from helpers.tools import Harness, harness
 
@@ -415,3 +421,209 @@ async def test_run_once_reads_the_stored_setting(tmp_path: Path) -> None:
     finally:
         await settings.stop()
         await db.close()
+
+
+async def test_audit_request_size_and_hour(db: Database) -> None:
+
+    agent = await make_agent(db, "A")
+    log = AuditLog(db)
+    body = {"domain": "light", "data": "🎵" * 50000}
+    call = AuditCall(agent, 1, None, "ha.call_service", "control", body)
+    await log.denied(call, "off", "off")
+    await log.begin(call)
+    original = json.dumps(body, sort_keys=True).encode()
+    for row in await log.entries():
+        assert len(json.dumps(row.request)) <= 4096
+        assert row.request["domain"] == "light"
+        assert row.request["request_bytes"] == len(original)
+        assert row.request["sha256"] == hashlib.sha256(original).hexdigest()
+
+    def measure(conn: sqlite3.Connection) -> None:
+        hour = hour_of("2026-12-09T12:00:00Z")
+        assert hour
+        with conn:
+            conn.executemany(
+                "INSERT INTO tool_audit(created_at,agent_id,agent_version,tool,level,"
+                "request,decision,status)"
+                " VALUES(?,?,1,'ha.get_state','read',?,'allowed','ok')",
+                [(at(0), agent, "[" + "0," * 2046 + "10]")] * 1000,
+            )
+        start = time.thread_time()
+        page = outside_ha_calls(conn, agent, hour, 0, 50)
+        assert time.thread_time() - start < 0.1
+        assert page["ha_calls"] == 1000
+
+    await db.run(measure)
+
+
+async def test_denial_summary_and_expiry(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    monkeypatch.setattr(audit, "DENIALS_PER_DAY", 2, raising=False)
+    monkeypatch.setattr(audit, "_now", lambda: at(40))
+    agent = await make_agent(db, "A")
+    other = await make_agent(db, "B")
+    log = audit.AuditLog(db)
+    call = audit.AuditCall(agent, 1, None, "ha.get_state", "read", {})
+    for _ in range(5):
+        await log.denied(call, "off", "off")
+    await log.refused(await log.begin(call), call, "off", "off")
+    rows = await log.entries()
+    assert len(rows) == 3
+    assert rows[0].request == {"count": 4}
+    monkeypatch.setattr(audit, "_now", lambda: at(1))
+    kept = await log.denied(call, "off", "off")
+    last = await log.denied(replace(call, agent_id=other), "off", "off")
+    await db.run(lambda c: store.delete_agent(c, other))
+    await prune(db, POLICY, NOW, pause=0)
+    assert await db.run(lambda c: keys(c, "tool_audit")) == {kept}
+    assert await log.begin(call) > last
+
+
+async def test_expire_denials_including_last_id(db: Database) -> None:
+    agent = await make_agent(db, "A")
+    gone = await make_agent(db, "B")
+
+    def fill(c: sqlite3.Connection) -> None:
+        add_audit(c, agent, at(31), decision="denied", code_read=0)
+        add_audit(c, gone, at(1), decision="denied", code_read=0)
+        store.delete_agent(c, gone)
+
+    await db.run(fill)
+    await prune(db, POLICY, NOW, pause=0)
+    assert not await db.run(lambda c: keys(c, "tool_audit"))
+
+
+async def test_chat_upgrade_in_small_batches(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await make_agent(db, "A")
+    monkeypatch.setattr(message_limits, "CHAT_BYTES", 2048)
+    monkeypatch.setattr(message_limits, "BATCH", 2)
+
+    def legacy(c: sqlite3.Connection) -> list[str]:
+        posts = [add_post(c, agent, at(i)) for i in range(5)]
+        c.execute("DELETE FROM message_sizes")
+        c.execute(
+            "INSERT INTO message_backfill SELECT 'chat',MAX(rowid) FROM code_chat_posts"
+        )
+        return posts
+
+    posts = await db.run(legacy)
+    assert await db.run(message_limits.backfill) == 2
+    assert await db.run(lambda c: keys(c, "code_chat_posts")) == set(posts)
+    await prune(db, POLICY, NOW, pause=0)
+    assert await db.run(lambda c: keys(c, "code_chat_posts")) == set(posts[:2])
+
+
+async def test_closed_and_deleted_pin_history(db: Database) -> None:
+    agent = await make_agent(db, "A")
+
+    def fill(c: sqlite3.Connection) -> str:
+        for state in ("closed", "open"):
+            post = add_post(c, agent, at(600))
+            c.execute(
+                "INSERT INTO"
+                " code_pins(id,agent_id,message_id,title,pinned_at,unpinned_at)"
+                " VALUES(?,?,?,'Note',?,?)",
+                (
+                    state,
+                    agent,
+                    "post-" + post,
+                    at(600),
+                    at(500) if state == "closed" else None,
+                ),
+            )
+            c.execute(
+                "INSERT INTO code_pin_replies(pin_id,invocation_id,text,created_at)"
+                " VALUES(?,'i','answer',?)",
+                (state, at(550)),
+            )
+        return post
+
+    keep = await db.run(fill)
+    await prune(db, POLICY, NOW, pause=0)
+    assert await db.run(lambda c: keys(c, "code_pins")) == {"open"}
+    assert await db.run(lambda c: keys(c, "code_chat_posts")) == {keep}
+    assert await db.run(lambda c: keys(c, "code_pin_replies")) == {2}
+    await db.run(lambda c: store.delete_agent(c, agent))
+    await prune(db, POLICY, NOW, pause=0)
+    for table in ("code_pins", "code_chat_posts", "code_pin_replies"):
+        assert not await db.run(partial(keys, table=table))
+
+
+async def test_recently_closed_pin_keeps_its_older_post(db: Database) -> None:
+    agent = await make_agent(db, "A")
+
+    def fill(c: sqlite3.Connection) -> str:
+        post = add_post(c, agent, at(500))
+        c.execute(
+            "INSERT INTO code_pins(id,agent_id,message_id,title,pinned_at,unpinned_at)"
+            " VALUES('closed',?,?,'Note',?,?)",
+            (agent, "post-" + post, at(500), at(1)),
+        )
+        return post
+
+    keep = await db.run(fill)
+    await prune(db, POLICY, NOW, pause=0)
+    assert await db.run(lambda c: keys(c, "code_chat_posts")) == {keep}
+
+
+async def test_denial_batches_limit_request_bytes(db: Database) -> None:
+    agent = await make_agent(db, "A")
+
+    def run(c: sqlite3.Connection) -> None:
+        for _ in range(6):
+            ident = add_audit(c, agent, at(40), decision="denied", code_read=0)
+            c.execute(
+                "UPDATE tool_audit SET request=? WHERE id=?",
+                ('"' + "x" * (4 * 1024**2 - 2) + '"', ident),
+            )
+        count, cursor = retention._denials(c, at(30), ("", 0))
+        assert count == 4 and cursor
+        assert retention._denials(c, at(30), cursor) == (2, None)
+
+    await db.run(run)
+
+
+async def test_hour_of_full_change_requests(db: Database) -> None:
+    agent = await make_agent(db, "A")
+
+    def run(c: sqlite3.Connection) -> None:
+        hour = hour_of("2026-12-09T12:00:00Z")
+        assert hour
+        body = '{"type":"lovelace/config/save","payload":""}'
+        request = body[:-2] + "x" * (256 * 1024 - len(body)) + '"}'
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)"
+            " INSERT INTO tool_audit(created_at,agent_id,agent_version,tool,level,"
+            "request,decision,status)"
+            " SELECT ?,?,1,'ha.admin_change','admin',?,'allowed','ok' FROM n",
+            (at(0), agent, request),
+        )
+        start = time.thread_time()
+        page = outside_ha_calls(c, agent, hour, 0, 50)
+        assert time.thread_time() - start < 0.1
+        assert page["ha_calls"] == 1000
+        assert page["groups"][0]["target"] == "lovelace/config/save"
+
+    await db.run(run)
+
+
+async def test_request_limit_follows_the_final_decision(db: Database) -> None:
+    agent = await make_agent(db, "A")
+    log = AuditLog(db)
+    for size in (8192, 256 * 1024):
+        body = {"type": "command", "url_path": "overview", "payload": "x" * size}
+        body.update({f"field_{n}": "value" for n in range(300)})
+        raw = json.dumps(body, sort_keys=True).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        call = AuditCall(agent, 1, None, "ha.admin_change", "admin", body)
+        await log.denied(call, "off", "off")
+        await log.begin(replace(call, code_read=True))
+        await log.refused(await log.begin(call), call, "off", "off")
+        for row in await log.entries(limit=3):
+            assert len(json.dumps(row.request)) <= 4096
+            assert row.request["request_bytes"] == len(raw)
+            assert row.request["sha256"] == digest

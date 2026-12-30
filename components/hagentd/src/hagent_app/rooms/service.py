@@ -252,8 +252,17 @@ class RoomService:
     async def room_for_agent(self, room_id: str, agent_id: str) -> dict[str, Any]:
         return await self._run(lambda c: store.room_for_agent(c, room_id, agent_id))
 
-    async def rooms_for_person(self, user_id: str) -> list[dict[str, Any]]:
-        return await self._run(lambda c: store.rooms_for_person(c, user_id))
+    async def rooms_for_person(
+        self, user_id: str, offset: int, limit: int
+    ) -> dict[str, Any]:
+        return await self._run(
+            lambda c: store.rooms_for_person(c, user_id, offset, limit)
+        )
+
+    async def delete_room(self, room_id: str) -> None:
+        async with self._lock:
+            await self._run(lambda c: store.delete_room(c, room_id))
+        self._publish("deleted", room_id)
 
     async def room_for_person(self, room_id: str, user_id: str) -> dict[str, Any]:
         return await self._run(lambda c: store.room_for_person(c, room_id, user_id))

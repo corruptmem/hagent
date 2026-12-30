@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.machine import channel
 from hagent_app.machine.grants import HAView, RequestError
 from hagent_app.machine.request_kinds import KINDS, parse_request
 from hagent_app.machine.undo import Plan, Version
@@ -796,3 +797,16 @@ async def test_only_the_ha_kind_waits_for_changed_registries(env: Env) -> None:
         assert "try again in a few seconds" in json.dumps(body)
     await wait_until(lambda: env.h.registry.settled() is not None)
     assert (await _undo(env, agent, ha))[0] == 200
+
+
+async def test_radio_reads_and_streams_share_one_window(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    monkeypatch.setattr(channel, "RADIO_CALLS", 1, raising=False)
+    agent = await env.agent(KITCHEN)
+    assert await _radio_code(env, agent) == "scope_denied"
+    for path in ("/radio/events", "/radio/devices"):
+        status, body = await env.call(agent, "GET", path)
+        assert status == 429
+        assert body["error"]["code"] == "rate_limited"

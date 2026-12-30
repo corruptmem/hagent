@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -455,6 +457,43 @@ async def test_websocket_reads_and_service_calls_keep_the_scope(env: Env) -> Non
     assert env.h.ha.commands_of("render_template") == []
 
 
+@pytest.mark.parametrize("kind", ["subscribe_events", "subscribe_entities"])
+async def test_subscription_ids_stay_unique_until_release(env: Env, kind: str) -> None:
+    def listeners() -> int:
+        return sum(len(feed.listeners) for feed in env.h.client._subs.values())
+
+    before = listeners()
+    async with _stream(env, "subscribe_events") as ws:
+        env.h.reset()
+        await ws.send_json({"id": 1, "type": kind})
+        assert not (await _result(ws, 1))["success"]
+        assert not env.h.ha.commands_of("subscribe_events")
+        await ws.send_json({"id": 2, "type": "unsubscribe_events", "subscription": 1})
+        assert (await _result(ws, 2))["success"]
+        await ws.send_json({"id": 1, "type": kind})
+        assert (await _result(ws, 1))["success"]
+    await wait_until(lambda: listeners() == before)
+
+
+async def test_websockets_share_subscriptions_and_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ha_routes, "MAX_SUBSCRIPTIONS", 2)
+    async with (
+        _stream(env, "subscribe_entities") as first,
+        _stream(env, "subscribe_events") as second,
+    ):
+        await _change(first)
+        await env.h.ha.set_state("light.kitchen", "on")
+        assert await _change(first) == await _change(second) == {"light.kitchen": "on"}
+        await second.send_json({"id": 2, "type": "subscribe_events"})
+        assert not (await _result(second, 2))["success"]
+        # The state cache already has this subscription.
+        assert not env.h.ha.commands_of("subscribe_events")
+    async with _stream(env, "subscribe_events"):
+        pass
+
+
 async def test_each_event_is_filtered_also_after_a_scope_change(env: Env) -> None:
     connector = aiohttp.UnixConnector(path=str(env.sock))
     async with (
@@ -466,7 +505,7 @@ async def test_each_event_is_filtered_also_after_a_scope_change(env: Env) -> Non
             {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
         )
         assert (await _result(ws, 1))["success"] is True
-        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("subscribe_events")
         await env.h.ha.set_state("light.lounge", "on")
         await env.h.ha.set_state("light.kitchen", "on")
         event = await ws.receive_json()
@@ -496,7 +535,7 @@ async def test_subscribe_entities_sends_the_scope_in_compressed_form(env: Env) -
         first = await ws.receive_json()
         assert sorted(first["event"]["a"]) == KITCHEN_IDS
         assert "s" in first["event"]["a"]["light.kitchen"]
-        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("subscribe_events")
         await env.h.ha.set_state("light.lounge", "on")
         await env.h.ha.set_state("switch.kettle", "on")
         change = await asyncio.wait_for(ws.receive_json(), WAIT_SECONDS)
@@ -524,7 +563,7 @@ async def _stream(
             command["event_type"] = "state_changed"
         await ws.send_json(command)
         assert (await _result(ws, 1))["success"] is True
-        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("subscribe_events")
         yield ws
 
 
@@ -1017,7 +1056,8 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
     write = ha_routes._Session._write
 
     async def slow(session: Any, item: Any, *, removed: bool) -> None:
-        await release.wait()
+        if item.stream.msg_id == 1:
+            await release.wait()
         await write(session, item, removed=removed)
 
     monkeypatch.setattr(ha_routes._Session, "_write", slow)
@@ -1025,21 +1065,28 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
     async with (
         aiohttp.ClientSession(connector=connector) as session,
         session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+        session.ws_connect(f"{URL}/ha/api/websocket") as fast,
     ):
         await _auth(ws)
+        await _auth(fast)
+        await fast.send_json(
+            {"id": 3, "type": "subscribe_events", "event_type": "state_changed"}
+        )
+        assert (await _result(fast, 3))["success"]
         await ws.send_json(
             {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
         )
         assert (await _result(ws, 1))["success"] is True
-        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("subscribe_events")
         for state in ("on", "off", "on", "off", "on", "off"):
             await env.h.ha.set_state("light.kitchen", state)
+            assert await _change(fast) == {"light.kitchen": state}
         await wait_until(lambda: "too slow" in caplog.text)
         release.set()
         ended = await asyncio.wait_for(_result(ws, 1), WAIT_SECONDS)
         assert ended["success"] is False
         assert ended["error"]["code"] == "home_assistant_error"
-        await wait_until(lambda: len(env.h.ha.commands_of("unsubscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("unsubscribe_events")
         # The subscription is gone: a new event does not reach the machine.
         await env.h.ha.set_state("light.kitchen", "on")
         await ws.send_json({"id": 2, "type": "ping"})
@@ -1077,11 +1124,70 @@ async def test_the_event_filter_rules(env: Env) -> None:
     assert not passes({"event_type": "call_service", "data": {}})
 
 
-async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
+@pytest.mark.parametrize(
+    ("shape", "size", "status"),
+    [
+        ("text", 4096, 200),
+        ("text", 262144, 200),
+        ("text", 262145, 413),
+        ("pieces", 32768, 200),
+        ("pieces", 32769, 413),
+        ("pieces", 4 * 1024 * 1024 - 100, 413),
+        ("values", 6144, 200),
+        ("values", 6145, 413),
+    ],
+)
+async def test_service_data_work_on_the_channel(
+    env: Env, shape: str, size: int, status: int
+) -> None:
+    target = "light.kitchen"
+    effect: str | list[int]
+    if shape == "values":
+        # Two objects, two keys, the entity ID and the list itself.
+        effect = [1] * (size - 6)
+    elif shape == "pieces":
+        # Each of the two keys and the entity ID counts as one piece.
+        effect = "," * (size - 4)
+    else:
+        effect = "x" * (size - len("entity_id" + target + "effect"))
+    raw = json.dumps({"entity_id": target, "effect": effect}).encode()
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    pauses = []
+    async with aiohttp.ClientSession(connector=connector) as session:
+        for _ in range(3):
+            env.h.reset()
+            post = asyncio.create_task(
+                session.post(URL + "/ha/api/services/light/turn_on", data=raw)
+            )
+            # Measure the longest interval between turns on the loop thread.
+            longest = 0.0
+            while not post.done():
+                start = time.thread_time()
+                await asyncio.sleep(0)
+                longest = max(longest, time.thread_time() - start)
+            pauses.append(longest)
+            async with await post as response:
+                assert response.status == status
+                if status == 413:
+                    assert (await response.json())["code"] == "too_large"
+                    assert _service_calls(env) == []
+                else:
+                    [command] = _service_calls(env)
+                    assert command["service_data"]["effect"] == effect
+    logging.getLogger(__name__).info(
+        "Longest pauses in seconds for %s %d: %s", shape, size, pauses
+    )
+    assert min(pauses) < 0.050
+
+
+@pytest.mark.parametrize("limit", [4096, 4 * 1024 * 1024])
+async def test_a_service_call_too_large_for_ha_is_refused(
+    env: Env, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
     """A text just below 4 MiB on the channel passes the limit of HA with the
     fields that the app adds. Such a call closed the HA connection of all agents
     (TASK-210.31)."""
-    limit = 4 * 1024 * 1024
+    monkeypatch.setattr("hagent_app.ha.client.MAX_MESSAGE_BYTES", limit)
     await env.rescope({"level": "control", "scope": {"entities": ["light.kitchen"]}})
     path = "/ha/api/services/light/turn_on"
     body = {"entity_id": "light.kitchen", "effect": "\x7f" * (limit - 100)}
@@ -1104,7 +1210,7 @@ async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
             assert answer["error"]["code"] == "invalid_format"
     assert _service_calls(env) == []
     rows = [r for r in await env.audit() if r["tool"] == "ha.call_service"]
-    assert [r["status"] for r in rows] == ["error"]
+    assert [r["status"] for r in rows] == ["error" if limit == 4096 else "denied"]
     status, _, _ = await env.call("POST", path, {"entity_id": "light.kitchen"})
     assert status == 200
     assert env.h.client.connected

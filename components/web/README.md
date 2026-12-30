@@ -651,12 +651,12 @@ It is beside the agents, not in the chat of one agent. The code is in
 
 - On a phone, the rooms are in the list of chats. On a wide window they are an own
   list above the agents table. `RoomRow` is the row of both.
-- The room screen takes its room from the list of rooms. There is no second query
-  for one room.
+- The list loads 50 rooms per page. The room screen reads one room by ID.
+  The members dialog lets a person delete the room after confirmation.
 - `usePlace` keeps the place. At the end, the list follows a new message. Else the
   first message in view does not move, also when an older page comes above it.
 - A new message loads only the messages after the newest one (`newMessagesQuery`).
-  The list of rooms (`last_message`) says that there is one. A reconnect loads
+  The room (`last_message`) says that there is one. A reconnect loads
   each loaded page again.
 - The mentions that wait have an own query (`mentionsQuery`), one for each 100
   messages. The events `invocations` `finished` and `machine_chat` (`acked`, `ended`, `failed`,
