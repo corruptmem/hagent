@@ -283,10 +283,13 @@ is small (20 MB), and a fault in the agent does not end it.
   exit code of each process that it adopted.
 - **Hang.** `agentd` gives the main session a socket in `NOTIFY_SOCKET`, as systemd does
   for `sd_notify`. The main session says "I respond" each 30 s, also during a long
-  model call or a long command. After 120 s with no such signal, `agentd` ends it and
-  starts it again. The journal then has the places in the code. The first signal has
-  180 s, because the load of the model libraries takes long on a small machine. The main
-  session removes the variable at its start, so no other program can send the signal.
+  model call or a long command. After 120 s with no such signal, `agentd` asks it to
+  write its places in the code into the journal. Without a signal in the next 10 s,
+  `agentd` ends it and starts it again. With one, the main session goes on. The first
+  signal has 180 s, because the load of the model libraries takes long on a small
+  machine. `agentd` counts only the time that the computer gave to `agentd` itself. So a
+  pause of the machine makes these times longer, and it ends no agent. The main session
+  removes the variable at its start, so no other program can send the signal.
 - **Stop.** The main session ends first and gives its items back. It has 8 s. Then all
   other processes have 4 s.
 - **Journal.** `agentd` writes the end of the main session and of each adopted process

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from agentd.processes import below, look
+from agentd.root import Root
 
 PROGRAM = Path(__file__).with_name("root_program.py")
 SRC = PROGRAM.parents[1] / "src"
@@ -207,7 +208,7 @@ def test_the_signal_of_a_child_does_not_count(root: Running) -> None:
 
 
 def test_a_pause_of_the_whole_machine_is_no_hang(root: Running) -> None:
-    root.python(RESPONDS.format(""), signal=1, pause=0.3)
+    root.python(RESPONDS.format(""), signal=1, step=0.3)
     root.until(root.pids, "the start")
     time.sleep(0.3)
     main = root.pids()[0]
@@ -220,6 +221,54 @@ def test_a_pause_of_the_whole_machine_is_no_hang(root: Running) -> None:
     time.sleep(1.5)
     assert root.pids() == [main]
     root.stop()
+
+
+def test_a_pause_at_any_moment_ends_no_healthy_agent(root: Running) -> None:
+    """The pause is as long as the limit, so the wait of the root process is over when
+    it wakes. It works again before the agent does."""
+    root.python(RESPONDS.format(""), signal=1, step=0.2)
+    root.until(root.pids, "the start")
+    main = root.pids()[0]
+    for number in range(8):
+        time.sleep(0.3 + number * 0.03)
+        for pid in (root.pid, main):
+            os.kill(pid, signal.SIGSTOP)
+        time.sleep(0.95 + number * 0.05)
+        os.kill(root.pid, signal.SIGCONT)
+        time.sleep(0.05)
+        os.kill(main, signal.SIGCONT)
+    time.sleep(0.5)
+    assert root.pids() == [main]
+    assert "did not respond" not in root.text()
+    root.stop()
+
+
+def test_a_late_signal_keeps_the_agent(root: Running) -> None:
+    """The agent had no time for a while, for example with a full memory."""
+    root.python(
+        RESPONDS.format("signal.signal(signal.SIGUSR1, lambda *_: None)"),
+        signal=0.6,
+        step=0.1,
+        last_words=3,
+    )
+    root.until(root.pids, "the start")
+    main = root.pids()[0]
+    time.sleep(0.3)
+    os.kill(main, signal.SIGSTOP)
+    root.until(lambda: "did not respond" in root.text(), "the last words")
+    os.kill(main, signal.SIGCONT)
+    root.until(lambda: "responds again" in root.text(), "the signal")
+    time.sleep(3.5)
+    assert root.pids() == [main]
+    root.stop()
+
+
+def test_no_agent_starts_after_a_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stop comes while the root process takes the end of the main session."""
+    root = Root(["/bin/true"])
+    monkeypatch.setattr(root, "_reap", lambda: setattr(root, "_stop", True))
+    monkeypatch.setattr(root, "_start", lambda: pytest.fail("a new start"))
+    root._step()
 
 
 def test_a_stop_ends_the_main_session_first(root: Running) -> None:

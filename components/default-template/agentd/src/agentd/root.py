@@ -43,14 +43,16 @@ class Limits:
     # The load of the model libraries can take long on a small machine.
     first_signal: float = 180.0
     signal: float = 120.0
-    # From SIGUSR1 to SIGKILL for a program that hangs.
-    last_words: float = 1.0
+    # From SIGUSR1 to SIGKILL for a program that hangs. A program that had no time for a
+    # while can still answer.
+    last_words: float = 10.0
     # The two parts of a stop. Together they are shorter than the time of the unit.
     stop_main: float = 8.0
     stop_others: float = 4.0
     report: float = 600.0
-    # A longer pause of this program itself, for example in a frozen machine.
-    pause: float = 10.0
+    # The longest sleep of this program. A pause of the whole machine counts at most
+    # this time (``Root._clock``).
+    step: float = 5.0
     # The end of a shorter process is only news when it failed.
     long_run: float = 10.0
     shown: int = 8
@@ -98,6 +100,11 @@ class Root:
         self._asked = False
         self._report_at = 0.0
         self._reported: dict[int, float] = {}
+        # The time that the computer gave to this program. In a frozen machine, the
+        # agent has no time to answer either, so a pause must only make each wait
+        # longer. Each sleep adds what it took, and at most what it asked for.
+        self._clock = 0.0
+        self._looked = time.monotonic()
         self._selector = selectors.DefaultSelector()
         self._wake, self._waker = socket.socketpair()
         self._signals = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -106,16 +113,11 @@ class Root:
     def run(self) -> None:
         adopt()
         self._listen()
-        now = time.monotonic()
-        self._report_at = now + self._limits.report
+        self._report_at = self._clock + self._limits.report
         while not self._stop:
-            self._step(now)
-            wait = max(0.0, self._next_event() - time.monotonic())
-            self._sleep(wait)
-            before, now = now, time.monotonic()
-            if now - before > wait + self._limits.pause:
-                # This program had no time either, so a missing signal says nothing.
-                self._alive_until = max(self._alive_until, now + self._limits.signal)
+            self._step()
+            wait = max(0.0, self._next_event() - self._clock)
+            self._sleep(min(wait, self._limits.step))
         self._end_all()
 
     # ---------------------------------------------------------------- signals
@@ -143,6 +145,8 @@ class Root:
     def _sleep(self, seconds: float) -> None:
         """Wait for a signal, for the end of a child or for the time."""
         self._selector.select(seconds)
+        before, self._looked = self._looked, time.monotonic()
+        self._clock += min(self._looked - before, seconds)
         with contextlib.suppress(BlockingIOError):
             while self._wake.recv(4096):
                 pass
@@ -164,7 +168,10 @@ class Root:
             sender = _CREDENTIALS.unpack(value[: _CREDENTIALS.size])[0]
             if sender == self._main and b"WATCHDOG=1" in data.split(b"\n"):
                 self._signalled = True
-                self._alive_until = time.monotonic() + self._limits.signal
+                self._alive_until = self._clock + self._limits.signal
+                if self._kill_at is not None and not self._asked:
+                    self._kill_at = None
+                    say(WARNING, "the agent program responds again, so it goes on")
         return True
 
     # ------------------------------------------------------------------- work
@@ -177,8 +184,12 @@ class Root:
             times.append(self._alive_until if self._kill_at is None else self._kill_at)
         return min(times)
 
-    def _step(self, now: float) -> None:
+    def _step(self) -> None:
         self._reap()
+        if self._stop:
+            # The signal can come at any moment. Nothing starts after it.
+            return
+        now = self._clock
         if self._again:
             self._again = False
             self._start_again()
@@ -211,9 +222,9 @@ class Root:
         env["NOTIFY_SOCKET"] = f"@{self._address}"
         env["WATCHDOG_USEC"] = str(int(self._limits.signal * 1_000_000))
         env.pop("WATCHDOG_PID", None)
-        now = time.monotonic()
-        self._started, self._signalled = now, False
-        self._alive_until, self._kill_at = now + self._limits.first_signal, None
+        self._started, self._signalled = time.monotonic(), False
+        self._alive_until = self._clock + self._limits.first_signal
+        self._kill_at = None
         try:
             self._main = os.posix_spawn(
                 self._command[0],
@@ -230,23 +241,23 @@ class Root:
         self._bad_ends = 0
         if self._main is None:
             self._next_start = 0.0
-        elif self._kill_at is None:
+        elif not self._asked:
             self._asked = True
             self._send(self._main, signal.SIGTERM)
-            self._kill_at = time.monotonic() + self._limits.stop_main
+            self._kill_at = self._clock + self._limits.stop_main
 
     def _ended(self, end: str, use: str) -> None:
         """Note the end of the main session, and plan the next start.
 
         hagent looks for the start of the line in the journal, to show the operator
         that the agent does not start (README.md, "The contract with hagent")."""
-        now = time.monotonic()
-        lived, self._main, self._kill_at = now - self._started, None, None
+        lived = time.monotonic() - self._started
+        self._main = self._kill_at = None
         if self._stop:
             say(INFO, f"the agent program stopped ({end}{use})")
             return
         if self._asked:
-            self._asked, self._next_start = False, now
+            self._asked, self._next_start = False, self._clock
             say(INFO, f"the agent program starts again, as asked ({end}{use})")
             return
         if self._signalled and lived >= self._limits.good_run:
@@ -254,7 +265,7 @@ class Root:
         wait = min(self._limits.wait * 2**self._bad_ends, self._limits.longest_wait)
         # The limit is only for the size of the number.
         self._bad_ends = min(self._bad_ends + 1, 30)
-        self._next_start = now + wait
+        self._next_start = self._clock + wait
         say(
             ERROR,
             f"the agent program ended after {lived:.0f} s ({end}{use}). It starts"
