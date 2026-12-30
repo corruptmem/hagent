@@ -1806,3 +1806,36 @@ async def test_link_decodes_large_commands_in_a_worker(
     assert resp["success"], resp
     assert seen and seen[0] != threading.get_ident()
     await ws.close()
+
+
+async def test_new_connection_gets_status_during_refresh(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.agent(name="Box")
+    status = "idle"
+
+    async def source(_agent: Agent) -> str:
+        return status
+
+    env.link.status = source
+    first = await env.connect()
+    await receive_type(first, "hello")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = env.link._own_changed
+
+    async def pause(ids: set[str]) -> list[str]:
+        if agent.id in ids:
+            started.set()
+            await release.wait()
+        return await original(ids)
+
+    monkeypatch.setattr(env.link, "_own_changed", pause)
+    env.events.publish("machine_chat", "state", agent.id, {"agent_id": agent.id})
+    await started.wait()
+    second = await env.connect()
+    await receive_type(second, "hello")
+    status = "running"
+    release.set()
+    for ws in (first, second):
+        assert (await receive_type(ws, "agent"))["agent"]["status"] == "running"

@@ -1149,6 +1149,13 @@ class LinkComponent:
                         own: dict[str, str | None] = {}
                         async with self._sending:
                             snapshot = await self._snapshot(agent, own)
+                            # A connection can get the earlier status in its
+                            # hello during this pass. Send a fresh snapshot.
+                            if self._connections - recipients and any(
+                                self._own_sent.get(key) != value
+                                for key, value in own.items()
+                            ):
+                                self._mark(agent_id)
                             self._own_sent.update(own)
                             self._broadcast(
                                 {"type": "agent", "agent": snapshot}, recipients
