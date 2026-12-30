@@ -996,7 +996,8 @@ async def test_the_operator_saves_a_version_with_a_label(env: Env) -> None:
     assert (saved["reason"], saved["label"]) == ("operator", "before X")
     assert reason_of(saved["id"]) == "operator"
     # The label is an option, and so is the body.
-    for more in ({"json": {}}, {}):
+    bodies: list[dict[str, Any]] = [{"json": {}}, {}]
+    for more in bodies:
         response = await env.api.post(url, **more)
         assert response.status == 201, await response.text()
         assert (await response.json())["label"] == ""
@@ -1447,6 +1448,20 @@ async def test_retention_keeps_a_fixed_number_of_operator_versions(box: Box) -> 
     assert [n for n in box.snaps() if reason_of(n) == "operator"] == made[3:]
 
 
+async def test_a_save_for_an_export_removes_no_version(box: Box) -> None:
+    keep = box.config.versions_operator
+    made = []
+    for n in range(keep):
+        box.clock.now = START + timedelta(hours=n)
+        made.append((await box.versions.save(AGENT, "operator", str(n))).id)
+    box.clock.now = START + timedelta(hours=keep)
+    version = await box.versions.save_for_export(AGENT)
+    assert (version.reason, version.label) == ("operator", "Export")
+    assert box.snaps() == [*made, version.id]
+    await box.versions.delete(AGENT, version.id)
+    assert box.snaps() == made
+
+
 def test_retention_never_removes_the_newest_operator_version() -> None:
     """Also not to make room for a save that can still fail."""
     config = MachineConfig(versions_operator=1)
@@ -1465,7 +1480,7 @@ def test_retention_never_removes_the_newest_operator_version() -> None:
             [old, new, agent],
             now=START,
             config=config,
-            adding=cast("Reason | None", adding),
+            adding=adding,
         )
         assert plan.victims == [old.name]
         assert plan.kept == 40 * GIB

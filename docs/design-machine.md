@@ -7415,6 +7415,61 @@ installed skill. The metadata writer puts each skill into
   When the app runs in a container with its own network, the app sees only the networks of the container.
   A global IPv6 network of the home is then not refused.
 
+### 19.10 A machine from an export (TASK-293.20)
+
+`python -m hagent_app.backup export --machines` adds the root file system of one new
+version of each machine to the export (`backup/machines.py`). On a new host, the app
+makes the machine from it. `deploy/standalone/README.md` gives the steps for the
+operator.
+
+**The export.** It is a process of its own beside the app. Only the app has the lock of
+an agent and writes to Incus. So the export sends the command `machine-export` through
+the control socket (`machine/export_control.py`): `list`, `save` and `delete`. The
+version has the reason `operator` and the label `Export`. The save removes no other
+version, and the export removes this one after the copy. The export reads the files from
+the read-only mount of the pool.
+
+**The archive** (`export.write_whole`) is a gzip tar in the PAX format for GNU tar. It
+differs from the export of a version in section 11:
+
+- It has no exclusions.
+- It keeps the extended attributes `user.*`, `security.capability` and the POSIX access
+  lists. Without them, a program with a file capability does not work.
+- It keeps the holes of a sparse file. A file with more than 4,096 parts gets its last
+  holes as data. Only the data counts for the limit of 256 GiB.
+- It has no socket and no device. One exception is the character device 0/0: an overlay
+  file system uses it as the mark of a deleted file.
+
+The export process follows no link and opens only regular files. It has a memory limit.
+
+`machines.json` is the last member of the export file. It has the SHA-256 and the sizes
+of each archive, each machine that failed with its reason, and each agent with no
+machine yet. The export file gets only an archive that is complete. A restore refuses an
+export with format 2 and no such member.
+
+**The restore** checks each SHA-256 and writes the archives to `machine-restore/` in the
+data folder. Before the app makes a machine (section 19.4), it looks for the archive of
+the agent there (`machine/restores.py`):
+
+1. It checks the free space of the pool and the SHA-256.
+2. It imports the archive as an image. The app writes the metadata. It has no template,
+   so the machine keeps its own `/etc/hosts` and `/etc/hostname`.
+3. It makes the machine from this image, with a new range of user IDs.
+4. It removes the archive and the image, because they hold private data.
+5. It starts the machine.
+
+A fault in steps 1 to 3 stops the start, and the archive stays for the next try. The app
+never takes the published image in its place, because the agent would lose its files with
+no word. When the agent has a machine already, the app keeps it and logs a warning.
+
+**Known gaps.**
+
+- The versions of a machine and their labels do not move.
+- The app refuses a machine whose files have the user IDs of the host on the disk. Incus
+  writes such IDs only when the kernel has no ID-mapped mounts for the pool.
+- A shared copy of data (a reflink) becomes a full copy. So a restored machine can need
+  more space than the old one.
+
 ## 20. Removed: the code-agent runner (TASK-241.1)
 
 The **code-agent runner** ran a **code-agent repository** in a machine: a git

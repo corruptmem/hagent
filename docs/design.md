@@ -2073,8 +2073,11 @@ The export holds every entry of the data folder except the entries of
 `options.json`, the radio store, the repository mirrors, the key of the
 GitHub App and the left-over folders of the removed harnesses. A new state
 folder of a later version comes along by default. The export never holds the
-HA token: the token is in the environment, not in the data folder. The export
-does not hold the machines.
+HA token: the token is in the environment, not in the data folder.
+
+The export holds the machines only with `--machines` (TASK-293.20). The archive of
+each machine and `machines.json` then follow `data/`, and the format is 2.
+`docs/design-machine.md` (section 19.10) describes it.
 
 The restore runs on a stopped app (`podman run`, not `podman exec`). It
 refuses a data folder that is not empty, and an export with a migration

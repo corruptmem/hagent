@@ -550,6 +550,23 @@ class MachineVersions:
                 )
                 raise VersionError("too_large", msg)
             await self._apply(agent_id, plan, now)
+        return await self._take(agent_id, reason, label, definition_version, now)
+
+    async def save_for_export(self, agent_id: str) -> Version:
+        """Save a version for an export (TASK-293.20), which removes it after some
+        minutes. So the save removes no other version, and the cap does not stop
+        it."""
+        async with self._lock(agent_id):
+            return await self._take(agent_id, "operator", "Export", None, self._clock())
+
+    async def _take(
+        self,
+        agent_id: str,
+        reason: Reason,
+        label: str,
+        definition_version: int | None,
+        now: datetime,
+    ) -> Version:
         name = snapshot_name(reason, now)
         await self._machines.snapshot(agent_id, name)
         await self._db.run(
