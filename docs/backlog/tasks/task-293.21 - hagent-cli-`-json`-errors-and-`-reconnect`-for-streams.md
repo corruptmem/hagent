@@ -1,11 +1,11 @@
 ---
 id: TASK-293.21
 title: 'hagent-cli: `--json` errors and `--reconnect` for streams'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:52'
-updated_date: '2026-12-30 18:31'
+updated_date: '2026-12-30 19:26'
 labels:
   - review
   - idea
@@ -30,8 +30,8 @@ Source: code review of 2026-12-30, feature S21. The operator has not selected th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `--json`, an error is one JSON object on stderr with `code`, `message` and `retry_after`.
-- [ ] #2 `--reconnect` resumes a stream after a cut connection with the last event ID, with a back-off.
+- [x] #1 With `--json`, an error is one JSON object on stderr with `code`, `message` and `retry_after`.
+- [x] #2 `--reconnect` resumes a stream after a cut connection with the last event ID, with a back-off.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -39,3 +39,9 @@ Source: code review of 2026-12-30, feature S21. The operator has not selected th
 <!-- SECTION:PLAN:BEGIN -->
 1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "cli"). 4. Review by a model of another company, full check, land.
 <!-- SECTION:PLAN:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+With --json, an error of hagent-cli is one JSON object on stderr. The radio streams have --reconnect: it goes on after the last record, with a growing pause, and it stops on errors that a retry cannot cure. Proof: cli.rs and test_hagent_cli.py. Reviewed by a model of another company. A script that reads the text of an error with --json must change. On main in bb2770cb.
+<!-- SECTION:FINAL_SUMMARY:END -->
