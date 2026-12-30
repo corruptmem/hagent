@@ -8168,6 +8168,10 @@ button.settings-reset {
   gap: var(--hg-space-2);
 }
 
+.setting-control > .badge {
+  align-self: center;
+}
+
 .setting-control > :is(input, select),
 .setting-control > .key-box {
   flex: 1 1 160px;

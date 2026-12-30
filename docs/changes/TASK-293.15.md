@@ -1,2 +1,2 @@
-- When the app refuses the link secret, HA now asks for the new secret in the `hagent` entry. The entry keeps its entities, also when the app has a new installation ID (TASK-293.15).
-- The new route `POST api/integration/secret` makes a new link secret and closes the open link connections (TASK-293.15). The install guide gives the steps.
+- When the app refuses the link secret, HA now asks for the new secret in the `hagent` entry. The entry keeps its entities. When another installation answers at the address, HA shows which agents go and changes nothing before you confirm (TASK-293.15).
+- The new route `POST api/integration/secret` makes a new link secret and closes the open link connections (TASK-293.15). Settings > System shows if the integration is connected, and its button "New secret…" makes the secret and shows it one time.

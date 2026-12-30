@@ -201,7 +201,29 @@ const SCREENS = [
     `settings-notifications-${state}`,
     `settings/general/notifications?fault=push-${state}`,
   ]),
-  ["settings-system", "settings/general/system"],
+  [
+    "settings-system",
+    "settings/general/system",
+    (page) => page.getByText("Connected", { exact: true }).waitFor(),
+  ],
+  // TASK-293.15: the confirm of a new link secret, and its value.
+  [
+    "settings-new-secret",
+    "settings/general/system",
+    async (page) => {
+      await page.getByRole("button", { name: "New secret…" }).click();
+      await page.getByRole("dialog").waitFor();
+    },
+  ],
+  [
+    "settings-new-secret-value",
+    "settings/general/system",
+    async (page) => {
+      await page.getByRole("button", { name: "New secret…" }).click();
+      await page.getByRole("button", { name: "Make a new secret" }).click();
+      await page.getByText(/does not show it again/).waitFor();
+    },
+  ],
   ["settings-account", "settings/general/account"],
   ["health", "health"],
   ...["budget", "models", "skills", "retention", "network"].map((page) => [

@@ -273,26 +273,14 @@ HA does not find the app by itself. You add the integration by hand.
 5. HA shows the new `hagent` entry. The app log shows a link connection.
 
 **A new link secret.** Make a new secret when another person or program could have read
-the old one. On an allowed computer:
+the old one:
 
-```sh
-curl -X POST -H 'X-Hagent-UI: 1' http://<LAN address>:8099/api/integration/secret
-```
-
-The response holds the new secret. The app closes the link to HA at once, and the entities
-of the agents are unavailable. HA then shows a notice for the `hagent` entry in Settings >
-Devices & services. Select it and enter the new secret. The entities keep their history.
-
-With the login on (section 12), this command gets the status 401. Then make the app create
-a new secret at its start:
-
-```sh
-sudo systemctl stop hagent
-sudo rm /var/lib/hagent/link_secret
-sudo systemctl start hagent
-```
-
-Read the new secret as in step 2.
+1. In hagent, open Settings > System. Under "Home Assistant integration", select
+   "New secret…" and confirm.
+2. Copy the secret. The page shows it one time. The app closes the link to HA at once, and
+   the entities of the agents are unavailable.
+3. In HA, open Settings > Devices & services. The `hagent` entry asks for the new secret.
+   Enter it. The entities keep their history.
 
 Each install has its own installation ID, so HA can hold one entry for each
 install at the same time. Do not let
@@ -597,12 +585,21 @@ entities.
 8. Check the agents in the UI. Then delete the export file on both
    hosts.
 
-To start the new install as a separate install (for example next to the
-old one), add `--new-identity` to the restore command. The app then makes a
-new installation ID and a new link secret at the first start, and you add
-the integration as a new entry (step 6 of this guide). If the new install takes the
-address of the old one, HA asks for the new secret in the entry that you have. Turn off on one
-install each agent that runs on the other.
+To start the new install as a separate install, add `--new-identity` to the restore
+command. The app then makes a new installation ID and a new link secret at the first
+start. Turn off on one install each agent that runs on the other. Then select one case:
+
+- **The new install takes the address of the old one.** Do not add the integration again.
+  In HA, open Settings > Devices & services. The `hagent` entry asks for the new secret.
+  Enter it. HA then shows that another app answers, and which devices and entities it
+  removes. With the same agents, the list is "Nothing". Confirm it, and the entry keeps its
+  entities. If the list names agents that you want to keep, close the window: nothing changes.
+- **The new install has its own address,** for example next to the old one. Add the
+  integration as a new entry (step 6 of this guide).
+
+If HA has two `hagent` entries for one address, one of them has the entities of the agents
+and shows them as unavailable. The other one has only the entity "App link". Delete only
+this other one. Then enter the secret in the first one.
 
 **The entities of a copy.** The copy keeps the IDs of the agents, also with
 `--new-identity`. The ID of each HA entity holds the ID of its agent, and HA
