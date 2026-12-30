@@ -655,6 +655,7 @@ of its own error shape that best fits it.
 | `port_down` | The port ended the connection with no answer (section 5.15). | 502 | n/a | n/a | n/a | n/a |
 | `port_timeout` | The answer of the port did not start in 300 s (section 5.15). | 504 | n/a | n/a | n/a | n/a |
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request, an output with a new unit (sections 5.3, 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
+| `stopped` | The operator stopped the turn of the inbox item that the message names (section 5.7.6). Do not try again. | 409 | n/a | n/a | n/a | n/a |
 | `inbox_full` | An inbox has too many waiting items (sections 5.7.6, 6). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
 | `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). Or a model call has a field, a tool or media that the channel does not pass (section 5.1). | 403 | `permission_error` | `invalid_request_error` | n/a | n/a |
@@ -1901,6 +1902,15 @@ Fields of `POST /messages`:
 | `to` | list of person IDs or `null` | 1 to 50 IDs of `GET /people`, each once. Only with `notify`, `pin` or `choices`: with none of them no notice goes out. |
 | `traceparent` | text | Optional. The W3C `traceparent` value, for a client that cannot set the header. The header wins. |
 | `attachments` | list of file IDs | 0 to 10 files that the agent uploaded (section 5.7.8). |
+| `key` | text or `null` | 1 to 200 characters. A name for this post, for a safe retry (below). Only for a final message of the kind `text`. |
+
+A safe retry (TASK-295):
+
+- A response can get lost after the app stored the message. Send the same body with the
+  same `key` again. The app then stores nothing, and it answers `200` with the first
+  message. A new message gives `201`.
+- The key belongs to the agent. The first message with a key wins, also when the second
+  body has another text.
 
 People (TASK-267.5):
 
@@ -2342,9 +2352,17 @@ an agent, so the inbox item is the signal:
   sees the stop there, but later. A `conflict` alone does not mean a stop: the item
   can also have ended in another way. So read the item and look for `ended_by`.
 - The agent then ends its work on the item: its model call and its commands. It posts
-  no answer and no result, sends no ack, and takes the next item. An ack
-  answers `conflict` in `refused`, and a result fails with `expired`.
-- The app closes each open draft of the item (`cut`).
+  no answer and no result.
+- When its work is over, the agent acks the item. This ack confirms the stop. The app
+  gives the ID in `acked` and writes the time into `data.stop_confirmed_at`. Before it,
+  the UI shows only that the operator asked for a stop. Then the agent takes the next
+  item.
+- The app decides the stop and an answer in one transaction, so only one of them wins:
+  - The stop is first. The app closes each open draft of the item (`cut`). A
+    `POST /messages` that names the item in `in_reply_to` or `started_by` fails with
+    `stopped`. A change of the draft fails with `conflict`, and a result with `expired`.
+  - The answer is first. The stop still works, because the turn can go on after its
+    answer. `data.answered` is then true, and the message stays.
 - An agent that ignores the signal goes on with its turn. The item does not come
   back in any case. The operator can still stop the machine.
 
@@ -6629,8 +6647,10 @@ machine goes on, and the agent takes the next item.
   answer. It ends the model call and the command that the turn waits for. Its history
   keeps the finished steps and the line "The operator stopped this turn." The next
   turn can go on from there.
-- **Chat.** The message shows "Stopped before the end". A draft of the turn shows as
-  cut.
+- **Chat.** The message shows "Stop asked" until the agent confirms the stop, and then
+  "Stopped before the end". An older agent program does not know the stop, so the text
+  beside "Stop asked" names the way out: stop the machine. When the answer was first, it
+  shows "Stop came after the answer". A draft of the turn shows as cut.
 - **Trace.** A stopped turn is no error.
 
 #### Pins

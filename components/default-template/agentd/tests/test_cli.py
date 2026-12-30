@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import io
 import json
+import re
 import shutil
 import threading
 from collections.abc import AsyncIterator
@@ -19,6 +20,7 @@ from pydantic_ai import ModelHTTPError
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
 from test_agent import (
+    TEXT,
     FakeModel,
     Reply,
     Script,
@@ -652,6 +654,33 @@ async def test_an_early_failure_of_a_prompt_reaches_its_place(
     ends = [e for e in program.events() if e["type"].startswith("turn_f")]
     assert [e["turn"] for e in ends] == [m["turn"] for m in marks]
     assert all(m["turn"] for m in marks)
+
+
+async def test_the_table_of_the_events_is_true(program: Program) -> None:
+    """The README has each field of each event, and no other one."""
+    text = Path(__file__).parents[2].joinpath("README.md").read_text()
+    rows = re.findall(r"^\| `(\w+)` \| (.*) \|$", text, re.MULTILINE)
+    table = {kind: set(re.findall(r"`([a-z_]+)`", fields)) for kind, fields in rows}
+    table["turn_failed"] |= table["turn_finished"]
+    table["turn_failed"].remove("turn_finished")
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is None:
+            return {TEXT: "I look.", "shell": {"command": "seq 9000; echo x"}}
+        return "Done."
+
+    seen: dict[str, set[str]] = {}
+    lines = ["no command", json.dumps({"type": "prompt", "text": "Hi"})]
+    for reply in (script, _shell_first, _fails):
+        await program.run("--json", stdin=lines, script=reply)
+        for event in program.events():
+            fields = event.keys() - {"type"}
+            if event["type"] not in {"session", "error"}:
+                assert {"turn", "at"} <= fields
+                fields -= {"turn", "at"}
+            seen.setdefault(event["type"], set()).update(fields)
+    assert seen == {kind: table[kind] for kind in seen}
+    assert len(seen) == 8
 
 
 async def test_an_undelivered_failure_says_so(program: Program) -> None:

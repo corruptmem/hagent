@@ -94,16 +94,16 @@ class Record:
     last_calls: set[str] = field(default_factory=set)
 
     def add(self, kind: str, /, **data: Any) -> None:
-        now = f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%S.%f}"[:-3] + "Z"
-        event = {"type": kind, "turn": self.folder.name, "at": now, **data}
+        event = {"type": kind, "turn": self.folder.name, "at": _now(), **data}
         self.folder.write(event)
         self.listener.event(event)
 
     def ends(self, result: Delivery) -> None:
         """The turn ended with a result."""
         self._end(result.reason)
-        found = end_event(result)
-        self.add(found.pop("type"), **{k: v for k, v in found.items() if k != "turn"})
+        event = end_event(result)
+        self.folder.write(event)
+        self.listener.event(event)
 
     def finished(self, answer: str, destination: str | None) -> None:
         """The turn ended well, and no result is on its way."""
@@ -186,12 +186,17 @@ def _bring(
     return {**ref, "file": str(path)}
 
 
+def _now() -> str:
+    return f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%S.%f}"[:-3] + "Z"
+
+
 def end_event(result: Delivery) -> dict[str, Any]:
     """The last event of the turn that made ``result``."""
     failed = result.reason is not None
     return {
         "type": "turn_failed" if failed else "turn_finished",
         "turn": result.turn,
+        "at": _now(),
         **({"reason": result.reason} if failed else {}),
         "answer": result.text,
         "destination": result.place,

@@ -146,33 +146,62 @@ agent-cli --json --continue job              # JSON lines on stdin and stdout.
   one process at a time can read an inbox.
 - **Answers.** The answer to a chat message, to a room and to an invocation goes back
   there. `--default-reply` gives the place for each other item and for a prompt:
-  `stdout` (the default), `operator`, or `inbox:NAME`. A failure goes to the same place.
-  With `inbox:NAME`, the data of the new item have the mark `reply`: the session, the
-  item, the turn and the state `done` or `failed`. An item with this mark never gets an
-  automatic reply, so two agents do not answer each other for ever.
-- **The main session is quiet.** With the inbox `default` and no `--default-reply`, the
-  answer to a trigger or an event goes nowhere, and the agent writes to the chat with its
-  tools. This is as before.
+  `stdout` (the default), `operator`, `inbox:NAME` or `none`. A failure goes to the same
+  place. The place is fixed before the turn starts. With `inbox:NAME`, the data of the
+  new item have the mark `reply`: the ID of the delivery, the session, the item, the turn
+  and the state `done` or `failed`. An item with this mark never gets an automatic reply,
+  so two agents do not answer each other for ever.
+- **The main session is quiet.** The service starts it with `--default-reply none`. So
+  the text for a trigger or an event goes nowhere, and the agent writes to the chat with
+  its tools. This is as before.
 - **The end of an item.** The agent acks an item only after its answer is at its place.
-  After a crash, the next start sends a finished answer again and calls no model.
-- **Limits.** `--max-time` and `--max-requests` hold for each turn. `--max-cost` holds
-  for the whole session, also after a restart. No model call starts past it, so the cost
-  can pass it only by the calls that already run. A model with no known price gets no
-  call when there is a cost limit.
-- **Exit code.** 0: it worked. 1: the one turn failed, or nobody reads stdout. 2: a wrong
-  command, or a session or an inbox that the process cannot use.
+  A **delivery** is one result on its way. The agent writes it to a file before it sends
+  it: the text, the place, the turn, the state and the reason. After a crash, the next
+  reader sends the same delivery to the same place and calls no model. The delivery has
+  one ID in all tries. A message to the operator and an item of an inbox have this ID as
+  their key, so they come one time.
+- **stdout has no such check.** After a crash at the wrong moment, a text on stdout can
+  come two times. With `--json`, the last event of a turn has the ID in `delivery`. Use
+  it to find a repeated result.
+- **Limits.** `--max-time` and `--max-requests` hold for each turn, with its checks and
+  its repairs. An invocation also obeys the deadline of its caller. An item that comes
+  back after a failure starts a new turn. `--max-cost` holds for the whole session, also
+  after a restart. No model call starts past it, so the cost can pass it only by the
+  calls that already run. A model with no known price gets no call when there is a cost
+  limit.
+- **The cost.** The charge that OpenRouter reports counts first. Else the tokens count
+  with the highest price of the model. With a cost limit, a call with no known end counts
+  with the most that it can cost. When the process dies in a call, the session starts no
+  new call until you give a higher `--max-cost`.
+- **A slow or closed reader.** A program that does not read stdout blocks only the turn
+  that waits for it. The time limit of the turn still ends it. When stdout closes, the
+  process ends at once, and its items go back to the inbox.
+- **Input.** One line of stdin, and the prompt of `--prompt -`, have at most 1 MiB. The
+  program reads no further while 20 prompts wait.
+- **The journal.** It has the item, the class of an error, its status and its code. It
+  has no text of a prompt, of an answer or of a provider. The folder of the turn has the
+  cause.
+- **Exit code.** 0: it worked. 1: the one turn failed, its result did not arrive, or
+  nobody reads stdout. 2: a wrong command, or a session or an inbox that the process
+  cannot use.
 
 With `--json`, each line of stdout is one event:
 
 | `type` | Fields |
 |---|---|
 | `session` | `name`, `folder`, `ephemeral` |
-| `turn_started` | `turn`, `item`, `kind` |
-| `tool_call`, `tool_result` | `id`, `name`, `arguments`; `id`, `name`, `ok`, `text`, and `file` for a large result |
+| `turn_started` | `item`, `kind`, `input`: the file with the item |
 | `message` | `text`: what the model wrote |
-| `turn_finished` | `answer`, `destination`, `tokens`, `cost_usd` |
-| `turn_failed` | `reason`, `answer`, `destination`, `tokens`, `cost_usd` |
+| `tool_call` | `id`, `name`, `arguments` |
+| `tool_result` | `id`, `name`, `ok`, `text`. A result above 8 KB has `path`, `size`, `start` and `end` in place of `text`. A file that the model looks at also has `path`. |
+| `turn_finished` | `answer`, `destination`, `delivery`, `delivered`, `tokens`, `cost_usd` |
+| `turn_failed` | `reason`, and the fields of `turn_finished` |
 | `error` | `reason`: a line of stdin that is no command |
+
+Each event of a turn has the name of the turn (`turn`) and the time (`at`). Each
+`tool_call` gets a `tool_result`, also when the arguments are wrong. Only the call that
+ends a turn with no answer has none. `delivered` is false when the result is not at its
+`destination`.
 
 Each line of stdin is `{"type": "prompt", "text": "..."}` or `{"type": "stop"}`. A stop
 ends only the turn that runs.
@@ -189,17 +218,46 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 | `…/input.json`, `…/inputs/` | The item or the prompt as it came, its files, and a long text. |
 | `…/turn.jsonl` | Each step of the turn. No program makes it shorter. |
 | `…/outputs/` | Each result of a tool above 8 KB. The model gets the start, the end and the path. |
-| `inboxes/NAME/` | The items that ended, and the answers that are not at their place yet. |
+| `inboxes/NAME/` | The items that ended. |
+| `deliveries/` | The results on their way, and the whole text of a long answer to an inbox. |
 
 - One input has at most 25 MiB, one result 10 MiB, and the results of one turn 200 MiB.
   All turns have at most 1 GiB. Past it, the oldest results go first, and then the
-  oldest turns with their inputs.
+  oldest turns with their inputs. The newest turn of `main` and the turns that run stay.
 - A fork shares the files with its origin (hard links). The delete of the origin does not
   change the fork.
-- A session with no use for 30 days goes. `main` never goes by itself.
+- Only a turn that ended by itself can be the start of a fork. A turn that a crash or a
+  stop cut stays with its steps, and `end.json` names its state.
+- A session with no use for 30 days goes. `main` never goes by itself. A file of
+  `deliveries/` goes after 30 days too.
 - An older agent kept its history in `threads/chat.json`. The first start of this
   version moves it into the session `main`. A move that a stop cuts goes on at the next
   start.
+
+### The way back to an older agent
+
+An older agent does not know the sessions. Give it the present state first, or it starts
+with no history and can do an item again:
+
+```sh
+systemctl stop agentd
+cd /srv/agent
+.venv/bin/python -m agent_cli.rollback   # It writes the files of the older agent.
+# Now install the older version in /srv/agent.
+systemctl start agentd
+```
+
+The command needs the end of the service, and it deletes nothing. After an error, run it
+again. The older agent gets the history of `main`, the answers on their way to the chat
+and to the rooms, and the items that ended. The other sessions stay in their folders.
+
+The next update takes the files of the older agent again:
+
+- **The history.** The newer file wins. The program does not join two histories. The
+  other one stays in `sessions/main/` as `context.json.TIME.old`. After a way back with
+  the command, the older history has all the earlier work, so nothing is lost.
+- **The items.** An item that ended in one of the two versions stays ended. An answer
+  that waits goes out, but not when its item ended.
 
 This repository is public. Do not commit secrets, names, addresses or entity IDs
 of a real home.

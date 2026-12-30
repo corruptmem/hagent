@@ -36,8 +36,8 @@
   turn of the chat worked. Then the item goes back to the inbox as after each
   other failure.
 - The operator can stop a turn. The app then ends the leased item with the mark
-  ``ended_by``. The agent looks for this mark while it works, ends the turn with no
-  answer and takes the next item.
+  ``ended_by``. The agent looks for this mark while it works, and ends the turn with no
+  answer. Its ack then confirms the stop, and it takes the next item.
 - A prompt from the command line or from stdin runs like an item of the chat, but the
   inbox does not know it.
 """

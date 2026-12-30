@@ -1555,7 +1555,8 @@ page before. An operator cancel of an invocation ends its queued item as
           "attachments": [], "in_reply_to": null,
           "user_id": null, "user_name": null},
  "ended_at": null, "removable": false, "removed": false,
- "stoppable": true, "stopped": false}
+ "stoppable": true, "stopped": false,
+ "stop_confirmed": false, "answered": false}
 ```
 
 - The list has the items of all inboxes. `inbox` is the name of the inbox of
@@ -1567,9 +1568,10 @@ page before. An operator cancel of an invocation ends its queued item as
 - `removable` is true when the operator can remove the item now.
 - `removed` is true when the operator removed the item.
 - `stoppable` is true when the operator can stop the turn of the item now.
-- `stopped` is true when the operator stopped the turn of the item.
+- `stopped` is true when the operator stopped the turn of the item. `stop_confirmed` and
+  `answered` tell more about the stop (below).
 
-The channel of the agent does not send these five fields.
+The channel of the agent does not send these seven fields.
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `room`, `room_news`, `invocation`,
 `question_expired`, `request_decision`, `wake`, `shutdown` or `event`. An `event` has the
@@ -1610,11 +1612,19 @@ has `"ended_by": "operator"` and `ended_by_user` (`{"id", "name"}` of the HA use
 null).
 
 - Only a `leased` item can stop, of each kind. The agent never gets it again.
-- The app closes the open drafts of the item. The agent sees the end of the item and
-  ends its work (`design-machine.md` section 5.7.6). The machine goes on.
+- The app closes the open drafts of the item, and it refuses each later answer. The
+  agent sees the end of the item and ends its work (`design-machine.md` section 5.7.6).
+  The machine goes on.
+- `stop_confirmed` in the answer is false. It gets true when the agent says that its
+  work is over. The event `machine_chat` `acked` comes then. An older agent program does
+  not know the stop: it goes on with its work and never confirms. Only a stop of the
+  machine ends such work.
+- `answered` is true when the answer of the agent was there before the stop. It stays in
+  the chat.
 - The invocation of the item ends as `cancelled` with the error code `inbox_stopped`.
   An `invocation` ends with the fallback result of its definition.
-- The message stays in the chat of the operator with `"stopped": true`.
+- The message stays in the chat of the operator with `stopped`, `stop_confirmed` and
+  `answered`.
 
 Only the management API has this route. The channel of the agent has none.
 
@@ -2076,7 +2086,8 @@ Returns one page of the turns, newest first.
     "started_at": "...", "ended_at": "...",
     "cost_usd": 0.0123, "model_calls": 3,
     "kind": "message", "state": "acked", "text": "Check the hall.",
-    "removed": false, "stopped": false, "ha_calls": 2, "errors": 0,
+    "removed": false, "stopped": false, "stop_confirmed": false,
+    "answered": false, "ha_calls": 2, "errors": 0,
     "spans": 14, "reported_errors": 1, "dropped": 0}],
  "next_cursor": null, "older": 0, "searched_to": null,
  "dropped_spans": [
@@ -2093,7 +2104,8 @@ Returns one page of the turns, newest first.
 - An item of an inbox other than `default` is a turn when a record or a span
   has its trace.
 - `removed` is true when the operator removed the item of the turn.
-- `stopped` is true when the operator stopped the turn.
+- `stopped` is true when the operator stopped the turn. `stop_confirmed` and `answered`
+  are as in an item of the inbox.
 - `older` is the number of turns after this page in the time window. It is
   null for a page with `type` or `q` that has a next page.
 - `searched_to` is null, or the time of the last turn that the app read. One
