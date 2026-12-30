@@ -40,6 +40,10 @@ CHECKS: dict[str, tuple[Callable[[str], Any], str]] = {
         lambda v: allowlist.broken_snapshot({"source": f"/x/{v}/rootfs"}),
         VERSION,
     ),
+    "export version": (
+        versions._of_export,
+        VERSION.replace(VERSION.split("-", maxsplit=1)[0], "export"),
+    ),
     "agent ID": (lambda v: _key(allowlist.AGENT_KEY, v), "0123"),
     "number": (lambda v: _key("limits.processes", v), "500"),
     "host path": (SAFE_PATH.fullmatch, "/var/lib"),
