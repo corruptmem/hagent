@@ -2478,6 +2478,9 @@ The price table starts from `genai-prices`, the price library that Pydantic
 AI uses. A daily refresh from the OpenRouter models endpoint updates it. A
 person can override a price in the management UI. The runtime compares
 calculated costs with `usage.cost` and records a difference.
+The app names the standard tier of OpenAI (`service_tier: default`) in each chat
+request and in each compaction (TASK-292.2). Without it, OpenAI takes the tier of the
+project of the operator, and the price table does not have the price of that tier.
 
 Model catalogue (TASK-156). The **model catalogue** lists the chat models
 that the app knows for each provider, with their facts: name, context
