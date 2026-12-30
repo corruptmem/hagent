@@ -40,6 +40,7 @@ from helpers.fake_ha import FakeCommandError
 from helpers.fake_incus import short_dir
 from helpers.gate import LISTS, Gate, Pause
 from helpers.home import DEV_KITCHEN
+from helpers.jump_clock import jump_clock
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, wait_until
 
@@ -58,6 +59,7 @@ class Env:
     agent: Agent
     sock: Path
     gate: RunGate
+    server: ChannelServer
 
     async def call(
         self, method: str, path: str, body: Any = None
@@ -124,7 +126,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         await server.open(agent.id, sock, None)
         try:
             h.reset()
-            yield Env(h, gateway, agent, sock, channel.gate)
+            yield Env(h, gateway, agent, sock, channel.gate, server)
         finally:
             await server.close_all()
 
@@ -385,6 +387,35 @@ async def test_the_registry_lists_hold_the_scope_and_its_devices(env: Env) -> No
         await ws.send_json({"id": 2, "type": "config/area_registry/list"})
         areas = (await ws.receive_json())["result"]
         assert [a["area_id"] for a in areas] == ["kitchen"]
+
+
+async def test_an_area_names_no_entity_outside_the_scope(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-292.33."""
+    fields = {
+        "temperature_entity_id": "switch.kettle",
+        "humidity_entity_id": "light.kitchen_spot",
+        "later_entity_id": "light.kitchen_spot",
+        "none_entity_id": None,
+    }
+    env.h.ha.registry["area"][0].update(fields)
+    make = await env.gateway.registry_list(env.agent.id, "area")
+    answer = await make()
+    (area,) = answer.data
+    assert area["name"] == "Kitchen"
+    assert {k: area[k] for k in fields} == {
+        **dict.fromkeys(fields),
+        "temperature_entity_id": "switch.kettle",
+    }
+    assert answer.permitted(answer.scoped)
+    # The scope changes after the read, and again after the answer was made.
+    await env.rescope({"level": "control", "scope": {"entities": ["light.kitchen"]}})
+    now = await make()
+    assert [a["temperature_entity_id"] for a in now.data] == [None]
+    assert not answer.permitted(now.scoped)
+    # A session of the UI sees them, because the raw list did not change.
+    assert env.h.ha.registry["area"][0]["humidity_entity_id"] == "light.kitchen_spot"
 
 
 async def test_the_runaway_limit_refuses_with_429(
@@ -1868,6 +1899,40 @@ async def test_the_websocket_has_no_compression(
     async with _socket(env, monkeypatch, compress=15) as (ws, session):
         assert not ws.compress
         assert not session._ws.compress
+
+
+# ------------------------------------------------- the close (TASK-292.31)
+
+
+@pytest.mark.parametrize("reads", [True, False])
+async def test_an_open_websocket_does_not_hold_the_close_of_the_channel(
+    env: Env, monkeypatch: pytest.MonkeyPatch, reads: bool
+) -> None:
+    """The delete of an agent and the stop of the app close the channel. A
+    machine that never answers the close frame does not hold them either."""
+    server = env.server
+
+    def listeners() -> int:
+        return sum(len(feed.listeners) for feed in env.h.client._subs.values())
+
+    before = listeners()
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+    ):
+        await _auth(ws)
+        await ws.send_json({"id": 1, "type": "subscribe_events"})
+        assert (await _result(ws, 1))["success"]
+        reader = asyncio.create_task(ws.receive()) if reads else None
+        with jump_clock(monkeypatch) as waited:
+            await server.close(env.agent.id)
+        assert waited() < 2
+        if reader is not None:
+            message = await asyncio.wait_for(reader, WAIT_SECONDS)
+            assert message.type in {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED}
+    # The subscription in HA ended too.
+    assert listeners() == before
 
 
 async def test_control_limit_is_shared_across_the_channel(

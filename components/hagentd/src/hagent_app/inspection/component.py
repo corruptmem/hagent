@@ -45,8 +45,6 @@ if TYPE_CHECKING:
     from hagent_app.tools import ToolsComponent
 
 
-_MIN_SECRET = 8
-
 # The next due time of each time trigger, of one agent or of all agents, by
 # item ID (TASK-160).
 type NextDue = Callable[[str | None], Awaitable[dict[str, str | None]]]
@@ -116,14 +114,10 @@ class InspectComponent:
     # ------------------------------------------------------------ helpers
 
     def secrets(self) -> list[str]:
-        """The secret values that no response may hold: API keys, link secret.
-
-        Short values are skipped: a scrub of a short text would damage the
-        data and protects nothing.
-        """
+        """The secret values that no response may hold: API keys, link secret."""
         if self._secrets is None:
             return []
-        return [s for s in self._secrets() if len(s) >= _MIN_SECRET]
+        return list(self._secrets())
 
     def db(self) -> Database:
         """The database. Answer 503 before start."""

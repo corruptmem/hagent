@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -27,6 +27,7 @@ from hagent_app.common.people import person_fields, person_of
 from hagent_app.ha.client import HAError
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.redact import clean, dumps_clean
 from hagent_app.tools.audit import AuditCall
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.tools.notes import (
@@ -106,10 +107,23 @@ def _problem(change: dict[str, Any], registry: HARegistry | None) -> str | None:
 
 class NoteApi:
     """``parts`` gives the app services and the database, or ``None`` while the
-    harness does not run."""
+    harness does not run. ``secrets`` gives the values that no answer shows. A
+    restore writes the stored text, and its version is the one of the real text."""
 
-    def __init__(self, parts: Callable[[], tuple[HAServices, Database] | None]) -> None:
+    def __init__(
+        self,
+        parts: Callable[[], tuple[HAServices, Database] | None],
+        secrets: Callable[[], Iterable[str]],
+    ) -> None:
         self._parts = parts
+        self._secrets = secrets
+
+    def _answer(self, data: dict[str, Any]) -> web.Response:
+        return json_response(text=dumps_clean(data, self._secrets()))
+
+    def _error(self, status: int, code: str, message: str) -> ApiError:
+        """An error with a text that can name a note."""
+        return ApiError(status, code, clean(message, self._secrets()))
 
     def routes(self) -> list[web.RouteDef]:
         return [
@@ -165,7 +179,7 @@ class NoteApi:
             texts = notes.entities if item["kind"] == "entity" else notes.devices
             text = texts.get(item["target"], "")
             item["now"] = {"text": text, "version": note_version(key, text)}
-        return json_response(
+        return self._answer(
             {
                 "items": items,
                 "next_before": items[-1]["id"] if len(found) > size else None,
@@ -227,13 +241,14 @@ class NoteApi:
                 raise
             await audit.finish(row, "ok", context_id=context_id)
         except ToolUnavailableError as err:
-            raise ApiError(409, "notes_unavailable", str(err)) from err
+            raise self._error(409, "notes_unavailable", str(err)) from err
         except StoreError as err:
-            raise ApiError(_ERRORS.get(err.code, 409), err.code, err.message) from err
+            status = _ERRORS.get(err.code, 409)
+            raise self._error(status, err.code, err.message) from err
         except (HAError, TimeoutError) as err:
             msg = f"Home Assistant did not take the note: {err}"
-            raise ApiError(502, "ha_error", msg) from err
-        return json_response({"text": text, "version": note_version(key, text)})
+            raise self._error(502, "ha_error", msg) from err
+        return self._answer({"text": text, "version": note_version(key, text)})
 
 
 def _number(request: web.Request, name: str) -> int | None:

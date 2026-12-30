@@ -461,7 +461,7 @@ async def test_a_download_gives_the_bytes_with_safe_headers(env: Env) -> None:
     assert headers["Content-Type"] == "application/octet-stream"
     assert headers["X-Content-Type-Options"] == "nosniff"
     assert headers["Cache-Control"] == "no-store"
-    assert headers["Content-Security-Policy"] == "sandbox"
+    assert headers["Content-Security-Policy"] == "sandbox; frame-ancestors 'self'"
     assert headers["Cross-Origin-Resource-Policy"] == "same-origin"
     assert headers["Content-Disposition"] == (
         'attachment; filename="a__b____lmth.html"; '

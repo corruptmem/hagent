@@ -19,6 +19,7 @@ from .entity import (
     setup_agent_platform,
     setup_input_platform,
 )
+from .invoke import async_check_admin
 from .link import LinkError
 from .runtime import HagentRuntime
 
@@ -60,6 +61,8 @@ class AgentEnabledSwitch(HagentAgentEntity, SwitchEntity):
         await self._set(False)
 
     async def _set(self, enabled: bool) -> None:
+        # HA sets the context of the action on the entity before the action.
+        await async_check_admin(self.hass, self._context)
         try:
             await self.runtime.set_enabled(self.agent_id, enabled)
         except LinkError as err:

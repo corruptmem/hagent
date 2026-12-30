@@ -42,6 +42,12 @@ export const Message = memo(function Message({
     <div className={own ? "traffic-message is-own" : "traffic-message"}>
       <div className="traffic-meta">
         <strong>{who}</strong>
+        {/* An agent can have the name of a person, or of the app. */}
+        {message.sender.kind === "agent" ? (
+          <StatusChip title={ROOMS_TEXT.agentTitle}>
+            {ROOMS_TEXT.agent}
+          </StatusChip>
+        ) : null}
         <time dateTime={message.at} title={when(message.at)}>
           {chatTime(message.at)}
         </time>

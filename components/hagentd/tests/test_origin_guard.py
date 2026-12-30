@@ -28,6 +28,7 @@ from hagent_app.http import HttpServer
 from hagent_app.http.errors import ApiError
 from hagent_app.ingress.origin import OriginGuard
 from hagent_app.link.component import LinkComponent
+from hagent_app.login.component import LOGIN_PATH
 from helpers.fake_ha import TOKEN, FakeHA
 
 LAN = "192.0.2.10"
@@ -59,7 +60,9 @@ async def _ok(_request: web.Request) -> web.Response:
 
 
 async def _guard(options: dict[str, Any]) -> OriginGuard:
-    guard = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
+    guard = OriginGuard(
+        exempt_paths=LinkComponent.exempt_paths, own_scheme_paths=(LOGIN_PATH,)
+    )
     await guard.start(_Ctx(options))  # type: ignore[arg-type]
     return guard
 
@@ -155,6 +158,55 @@ async def test_ui_origins_add_hosts() -> None:
         assert await _code(guard, _request("GET", headers={"Host": host})) == (
             "foreign_host"
         )
+
+
+@pytest.mark.parametrize(
+    ("host", "scheme", "code"),
+    [
+        # A TLS proxy serves this host: a page on plain HTTP is another origin.
+        ("h.example:8443", "https", None),
+        ("h.example:8443", "http", "foreign_origin"),
+        ("h.example", "https", None),
+        ("h.example", "http", "foreign_origin"),
+        ("H.example", "http", "foreign_origin"),
+        # The option names both.
+        ("both.example", "https", None),
+        ("both.example", "http", None),
+        # The app does not know the scheme of a proxy in front of these.
+        ("hagent.lan", "http", None),
+        ("hagent.lan", "https", None),
+        ("link.example:8099", "http", None),
+        ("link.example:8099", "https", None),
+        ("localhost:5173", "http", None),
+        ("localhost:5173", "https", None),
+        # The exact origin says more than ``link.host``.
+        ("link.example", "https", None),
+        ("link.example", "http", "foreign_origin"),
+    ],
+)
+async def test_the_scheme_of_the_origin_counts(
+    host: str, scheme: str, code: str | None
+) -> None:
+    """TASK-292.32."""
+    origins = [
+        "https://h.example:8443",
+        "https://h.example",
+        "https://both.example",
+        "http://both.example:80",
+        "http://hagent.lan",
+        "https://link.example",
+    ]
+    options = {"ingress": {"ui_origins": origins}, "link": {"host": "link.example"}}
+    guard = await _guard(options)
+    headers = {"Host": host, "Origin": f"{scheme}://{host}"}
+    for method in ("GET", "POST"):
+        assert await _code(guard, _request(method, headers=headers)) == code
+    # The login answers a wrong scheme itself, with the address of the UI.
+    login = _request("POST", "/api/login", headers=headers)
+    assert await _code(guard, login) is None
+    headers["Origin"] = f"{scheme}://evil.example"
+    login = _request("POST", "/api/login", headers=headers)
+    assert await _code(guard, login) == "foreign_origin"
 
 
 @pytest.mark.parametrize(

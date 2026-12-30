@@ -23,14 +23,11 @@ the full HA token is matched. No code puts the token in such output today.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Iterable, MutableMapping
 
-REDACTED = "[redacted]"
+from hagent_app.redact import PROGRAM_SECRET, REDACTED, forms, scrub
+
 TOKEN_VARIABLE = "HAGENT_HA_TOKEN"  # noqa: S105 - a name, not a secret
-# A shorter value can occur in normal text, and it is not a token.
-MIN_SECRET_LENGTH = 8
-PROGRAM_SECRET = re.compile(r"hagent_(?:at|rt|pat)_[A-Za-z0-9_-]+")
 
 
 class RedactingFormatter(logging.Formatter):
@@ -39,13 +36,12 @@ class RedactingFormatter(logging.Formatter):
     def __init__(self, inner: logging.Formatter, secrets: Iterable[str]) -> None:
         super().__init__()
         self.inner = inner
-        self.secrets = tuple(s for s in secrets if len(s) >= MIN_SECRET_LENGTH)
+        self.secrets = tuple(secrets)
+        self._forms = forms(self.secrets)
 
     def format(self, record: logging.LogRecord) -> str:
         """The text of ``inner``, with each secret replaced."""
-        text = self.inner.format(record)
-        for secret in self.secrets:
-            text = text.replace(secret, REDACTED)
+        text = scrub(self.inner.format(record), self._forms)
         return PROGRAM_SECRET.sub(REDACTED, text)
 
 
@@ -56,7 +52,7 @@ def redact_logs(secrets: Iterable[str], logger: logging.Logger | None = None) ->
     exist (``logging.basicConfig``).
     """
     target = logging.getLogger() if logger is None else logger
-    values = [s for s in secrets if len(s) >= MIN_SECRET_LENGTH]
+    values = list(secrets)
     for handler in target.handlers:
         current = handler.formatter or logging.Formatter()
         if isinstance(current, RedactingFormatter):

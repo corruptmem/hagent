@@ -122,7 +122,7 @@ class Expected:
     """The content that the operator saw in the preview. An install or an
     update gets exactly this content, or it fails. GitHub needs it."""
 
-    commit: str
+    commit: str | None
     sha256: str
 
 
@@ -491,14 +491,14 @@ class SkillLibrary:
     async def _fetch_expected(
         self, kind: str, url: str, ref: str | None, path: str, expected: Expected | None
     ) -> tuple[ImportedSkill, SkillSource]:
-        if expected is None and kind != GITHUB:
-            return await self.fetch(kind, url, ref, path)
-        if expected is None:
+        if kind == GITHUB and (expected is None or expected.commit is None):
             msg = (
                 "an import from GitHub needs commit and sha256: get them with "
                 "dry_run first"
             )
             raise SkillError("preview_needed", msg)
+        if expected is None:
+            return await self.fetch(kind, url, ref, path)
         imported, source = await self.fetch(kind, url, ref, path, expected.commit)
         if imported.doc.sha256() != expected.sha256:
             msg = "the content is not the content of the preview"

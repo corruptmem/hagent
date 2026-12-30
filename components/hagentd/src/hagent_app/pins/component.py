@@ -53,6 +53,7 @@ from hagent_app.pins.notify import (
     only_people,
 )
 from hagent_app.pins.phones import MobileAppPhones, Phones, person_name
+from hagent_app.redact import clean
 from hagent_app.storage.database import transaction
 from hagent_app.tools.base import ToolContext, ToolUnavailableError
 from hagent_app.tools.stores import StoreError
@@ -82,7 +83,6 @@ NOTICE_WINDOW = 3600.0
 # A stop waits this long for the notices that run. It is shorter than the stop
 # limit of a component (``COMPONENT_STOP_SECONDS`` in ``app.py``).
 STOP_WAIT_SECONDS = 3.0
-REDACTED = "[redacted]"
 
 
 type Done = Callable[[Sequence[Receiver]], Awaitable[None]]
@@ -177,10 +177,7 @@ class PinsComponent:
     def redact(self, text: str) -> str:
         """``text`` with each secret value replaced (for the notice and the
         HA sensor, which do not go through the JSON redaction)."""
-        for secret in self.secrets():
-            if secret:
-                text = text.replace(secret, REDACTED)
-        return text
+        return clean(text, self.secrets())
 
     def _may_notify(self, agent_id: str) -> bool:
         """Count one notice of the agent. ``False`` above the guard."""

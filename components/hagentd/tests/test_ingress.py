@@ -257,6 +257,26 @@ async def test_the_files_of_the_web_app_are_never_old(ui_server: str) -> None:
                 assert resp.headers["Cache-Control"] == "no-cache", path
 
 
+async def test_only_the_own_origin_can_frame_the_ui_and_the_api(ui_server: str) -> None:
+    """TASK-292.15: also a file, an error and an unknown path. The policy has
+    nothing else, so the UI can still show the frames of the agent origins."""
+    async with aiohttp.ClientSession() as session:
+        for path, status in {
+            "/": 200,
+            "/agents/0123": 200,
+            "/assets/index-abc.js": 200,
+            "/assets/missing.js": 404,
+            "/api/session": 200,
+            "/api/agents": 200,
+            "/api/missing": 404,
+        }.items():
+            async with session.get(ui_server + path) as resp:
+                assert resp.status == status, path
+                assert resp.headers.getall("Content-Security-Policy") == [
+                    "frame-ancestors 'self'"
+                ], path
+
+
 async def test_ui_refuses_missing_files_and_traversal(ui_server: str) -> None:
     async with aiohttp.ClientSession() as session:
         async with session.get(ui_server + "/assets/missing.js") as resp:

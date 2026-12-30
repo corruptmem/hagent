@@ -35,6 +35,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.ingress.config import IngressConfig
 from hagent_app.ingress.origin import check_request, ui_hosts
 from hagent_app.link.config import LinkConfig
+from hagent_app.login.config import login_options
 from hagent_app.machine import image_tar
 from hagent_app.machine.check import check_incus
 from hagent_app.machine.config import MachineConfig
@@ -686,6 +687,25 @@ def test_the_options_are_options_of_a_normal_install(
         config.section("ingress", IngressConfig)
         config.section("link", LinkConfig)
         config.section("machine", MachineConfig)
+        assert login_options(config) is None
+
+
+def test_the_login_of_the_playground_leads_to_its_ha(
+    start: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PLAYGROUND_ROOT", "/var/lib/hagent-machines")
+    monkeypatch.setenv("PLAYGROUND_INCUS_SOCKET", "/run/incus/unix.socket")
+    options = start.options(
+        scripted=True,
+        hosts=[],
+        first_port=8510,
+        last_port=8517,
+        origin="https://box.example.ts.net:8500",
+        login="https://box.example.ts.net:8501",
+    )
+    found = login_options(Config("ws://x", "unused", tmp_path, options=options))
+    assert found is not None
+    assert found.ha_origin == "https://box.example.ts.net:8501"
 
 
 def test_only_the_named_host_reaches_the_app(

@@ -1,0 +1,1 @@
+- Development: `scripts/view-isolation/serve.py` starts again, and a test starts its listeners. The page of the script sends the frame policy of the app (TASK-292.40).

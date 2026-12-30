@@ -50,11 +50,9 @@ from hagent_app.machine.a2a import CHANNEL_URL, SENDER_HEADER
 from hagent_app.machine.hooks import clean_tail, under
 from hagent_app.machine.traffic import ApiCall, Tap
 from hagent_app.machine.traffic_text import Raw
-from hagent_app.peers.rules import list_refusal, sender_refusal
+from hagent_app.peers.rules import LinkRefusedError, live_link
 
 if TYPE_CHECKING:
-    from multidict import CIMultiDict
-
     from hagent_app.agents.models import Agent
     from hagent_app.agents.service import AgentReader
     from hagent_app.machine.traffic import Traffic
@@ -157,19 +155,6 @@ def moved(value: str, raw_path: str, target: Target) -> str | None:
     return channel_path(target.receiver.id, target.port.name) + found.path + query
 
 
-def _headers(request: web.Request, target: Target) -> CIMultiDict[str]:
-    """The headers that go to the port."""
-    out = port_proxy.request_headers(request, target.port.port)
-    # The app read and unpacked the whole body already.
-    out.popall("Expect", None)
-    out.popall("Content-Encoding", None)
-    # Else the HTTP client of the app asks for a packed answer, and the caller
-    # did not say that it can unpack one.
-    out.setdefault("Accept-Encoding", "identity")
-    out[SENDER_HEADER] = target.sender.id
-    return out
-
-
 class PeerApis:
     """The calls of the machines of one install to the ``api`` ports of peers."""
 
@@ -186,17 +171,7 @@ class PeerApis:
 
     async def target(self, sender_id: str, receiver_id: str, name: str) -> Target:
         """The port when the caller can call it now. Raise ``CallError``."""
-        sender = await self._parts.reader.get(sender_id)
-        refusal = sender_refusal(sender)
-        if refusal is not None or sender is None:
-            raise CallError(*(refusal or ("peer_not_allowed", "no caller")))
-        receiver = await self._linked(sender, receiver_id)
-        if receiver is None:
-            # One text for each reason: it must not tell that the agent exists.
-            msg = "no link permits calls to this agent"
-            raise CallError("peer_not_allowed", msg)
-        if not receiver.enabled:
-            raise CallError("peer_off", f"the agent {receiver.name!r} is turned off")
+        sender, receiver = await self._link(sender_id, receiver_id)
         if await self._parts.held(receiver_id):
             msg = f"the operator stopped the machine of {receiver.name!r}"
             raise CallError("machine_busy", msg)
@@ -209,21 +184,20 @@ class PeerApis:
             raise CallError("port_closed", msg)
         return Target(sender, receiver, port)
 
-    async def _linked(self, sender: Agent, receiver_id: str) -> Agent | None:
-        """The receiver when both lists permit the link, else ``None``."""
-        # ``list_refusal`` checks both lists. This check comes before the read, so
-        # that the time tells nothing about an agent with no link.
-        if receiver_id not in sender.definition.peers.send_to:
-            return None
-        receiver = await self._parts.reader.get(receiver_id)
-        if (
-            receiver is None
-            or receiver.parent_agent_id is not None
-            or not MACHINE.owns(receiver.definition)
-            or list_refusal(sender, receiver) is not None
-        ):
-            return None
-        return receiver
+    async def _link(self, sender_id: str, receiver_id: str) -> tuple[Agent, Agent]:
+        """The caller and the receiver when the link holds now. Raise
+        ``CallError``."""
+        # One text for each reason: it must not tell that the agent exists.
+        none = CallError("peer_not_allowed", "no link permits calls to this agent")
+        try:
+            sender, receiver = await live_link(
+                self._parts.reader.get, sender_id, receiver_id
+            )
+        except LinkRefusedError as err:
+            raise (none if err.no_link else CallError(err.code, err.message)) from None
+        if not MACHINE.owns(receiver.definition):
+            raise none
+        return sender, receiver
 
     def _rate(self, key: tuple[str, str]) -> bool:
         """Count one call. False when the pair had its ``MAX_CALLS``."""
@@ -241,12 +215,13 @@ class PeerApis:
     async def ports(self, sender_id: str) -> list[dict[str, Any]]:
         """The ports that the agent can call."""
         sender = await self._parts.reader.get(sender_id)
-        if sender is None or sender_refusal(sender) is not None:
+        if sender is None:
             return []
         out = []
         for peer_id in sender.definition.peers.send_to:
-            peer = await self._linked(sender, peer_id)
-            if peer is None or not peer.enabled:
+            try:
+                _, peer = await self._link(sender_id, peer_id)
+            except CallError:
                 continue
             found = await self._parts.db.run(
                 lambda c, i=peer_id: port_rows.list_ports(c, i)  # type: ignore[misc]
@@ -314,10 +289,10 @@ class PeerApis:
             body = bytes(
                 await bodies.read_body(request, request[bodies.HOLD], MAX_BODY)
             )
-            if body:
-                # The read can take long: the link and the port must hold now.
-                target = await self.target(call.sender_id, call.agent_id, call.port)
-                path = _raw_path(request, target.port)
+            # The read can take long, also of an empty body: the link and the port
+            # must hold now.
+            target = await self.target(call.sender_id, call.agent_id, call.port)
+            path = _raw_path(request, target.port)
             status, ended, response = await self._forward(
                 request, target, path, body, tap
             )
@@ -373,7 +348,8 @@ class PeerApis:
                         port.port,
                         f"{path}?{query}" if query else path,
                         body,
-                        headers=_headers(request, target),
+                        rule=port_proxy.API,
+                        sent={SENDER_HEADER: target.sender.id},
                         extra={PEER_HEADER: target.receiver.id},
                         tap=tap,
                         location=lambda value: moved(value, path, target),

@@ -207,14 +207,14 @@ def _name(prefix: str, now: datetime) -> str:
 def reason_of(snapshot: str) -> Reason | None:
     """The reason in a version name, or ``None`` for a snapshot that the
     outer shell did not make."""
-    if not SNAPSHOT_NAME.match(snapshot):
+    if not SNAPSHOT_NAME.fullmatch(snapshot):
         return None
     return REASON.get(snapshot.split("-", 1)[0])
 
 
 def _of_export(snapshot: str) -> bool:
     prefix = snapshot.split("-", 1)[0]
-    return prefix == EXPORT_PREFIX and SNAPSHOT_NAME.match(snapshot) is not None
+    return prefix == EXPORT_PREFIX and SNAPSHOT_NAME.fullmatch(snapshot) is not None
 
 
 def time_of(snapshot: str) -> datetime:

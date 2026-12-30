@@ -14,9 +14,11 @@ import asyncio
 import contextlib
 import hashlib
 import http.client
+import http.server
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import ssl
@@ -35,7 +37,7 @@ from typing import IO, Any, cast
 
 import aiohttp
 import pytest
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, Route, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -190,8 +192,12 @@ class World:
 
     def registry(self, kind: str, **change: object) -> None:
         """Change an entry of a registry of HA, as a person does in the UI of HA."""
+        self.order(f"config/{kind}_registry/update", **change)
 
-        async def send() -> None:
+    def order(self, command: str, **fields: object) -> Any:
+        """The answer of HA to a command on its WebSocket."""
+
+        async def send() -> Any:
             async with (
                 aiohttp.ClientSession() as session,
                 session.ws_connect(f"{self.playground.ha_url}/api/websocket") as ws,
@@ -199,14 +205,14 @@ class World:
                 await ws.receive_json()
                 await ws.send_json({"type": "auth", "access_token": self.ha_token})
                 assert (await ws.receive_json())["type"] == "auth_ok"
-                command = {"id": 1, "type": f"config/{kind}_registry/update"}
-                await ws.send_json(command | change)
+                await ws.send_json({"id": 1, "type": command, **fields})
                 answer = await ws.receive_json()
-                assert answer["success"], answer
+                assert answer["success"], (command, answer.get("error"))
+                return answer["result"]
 
         # Playwright holds the event loop of this thread.
         with ThreadPoolExecutor(1) as pool:
-            pool.submit(lambda: asyncio.run(send())).result()
+            return pool.submit(lambda: asyncio.run(send())).result()
 
     def output_state(self, name: str) -> str | None:
         """The state in HA of the entity with this name."""
@@ -1073,6 +1079,78 @@ def test_another_computer_uses_https_and_the_name(world: World, page: Page) -> N
         assert f"wss://{HOST}:{port}{path}" in sockets
 
 
+# What ``McpAppView.tsx`` does with the view of an agent. No screen shows this component
+# yet, so the test puts the frame in the page of the UI itself.
+SHOW_VIEW = """async ([agent, html]) => {
+  const answer = await fetch(`/api/agents/${agent}/machine/view`);
+  const view = await answer.json();
+  const frame = document.createElement("iframe");
+  frame.id = "agent-view";
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  frame.referrerPolicy = "no-referrer";
+  window.addEventListener("message", (event) => {
+    if (event.source !== frame.contentWindow || event.origin !== view.origin) return;
+    if (event.data.method !== "ui/notifications/sandbox-proxy-ready") return;
+    const method = "ui/notifications/sandbox-resource-ready";
+    event.source.postMessage({ jsonrpc: "2.0", method, params: { html } }, view.origin);
+  });
+  frame.src = view.proxy_url;
+  document.body.append(frame);
+  return view.origin;
+}"""
+
+
+@contextlib.contextmanager
+def other_site(body: str) -> Iterator[str]:
+    """The address of a site of this computer with one page. Not a made-up answer of the
+    browser: it blocks a frame of loopback in such a page, whatever the header is."""
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}/"
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.usefixtures("proxy")
+@pytest.mark.parametrize("name", [False, True], ids=["loopback", "https-name"])
+def test_the_ui_frames_an_agent_and_no_other_site_frames_the_ui(
+    world: World, page: Page, name: bool
+) -> None:
+    """TASK-292.15, for this computer and for one behind an HTTPS proxy."""
+    playground = world.playground
+    ui = playground.address(playground.port) if name else playground.url
+    answer = page.goto(f"{ui}/agents")
+    assert answer is not None
+    assert "frame-ancestors 'self'" in answer.headers["content-security-policy"]
+    script = "document.querySelector('p').textContent = 'v-' + 6 * 7"
+    view = f"<p></p><script>{script}</script>"
+    origin = page.evaluate(SHOW_VIEW, [world.agents[0], view])
+    assert origin.startswith(ui.rpartition(":")[0])
+    assert origin != ui
+    inner = page.frame_locator("#agent-view").frame_locator("iframe")
+    inner.get_by_text("v-42").wait_for(timeout=30_000)
+
+    # A page with no policy of its own: only the header of the UI can stop the frame.
+    with other_site(f'<iframe src="{ui}/agents"></iframe>') as other:
+        with page.expect_console_message(
+            lambda m: ui in m.text and "frame-ancestors 'self'" in m.text
+        ):
+            page.goto(other)
+        assert page.frame_locator("iframe").locator("#root").count() == 0
+
+
 def test_other_names_and_sites_are_refused(world: World) -> None:
     playground = world.playground
     ports = (playground.port, playground.calls_port, playground.page_port)
@@ -1112,6 +1190,68 @@ def test_two_agents_talk_in_a_room(world: World) -> None:
     )
     world.run(first, f"hagent-cli room post {room} {_quoted(order)} --mention {second}")
     until(lambda: world.output_state("Hall Heard") == "yes", "work for another agent")
+
+
+def _status(world: World, path: str) -> int:
+    try:
+        with urllib.request.urlopen(f"{world.playground.url}{path}") as answer:  # noqa: S310
+            return int(answer.status)
+    except urllib.error.HTTPError as err:
+        return err.code
+    except OSError:
+        return 0
+
+
+@pytest.fixture
+def login(world: World, proxy: None) -> Iterator[None]:
+    """The app starts again with the login on, and at the end with the login off."""
+    playground = world.playground
+    ha = playground.address(playground.ha_port)
+    world.inside("hagentd", f"printf %s '{ha}' > /data/login")
+    try:
+        playground.compose("restart", "hagentd", quiet=True)
+        until(lambda: _status(world, "/api/settings") == 401, "app with a login")
+        yield
+    finally:
+        world.inside("hagentd", "rm -f /data/login")
+        playground.compose("restart", "hagentd", quiet=True)
+        until(lambda: _answers(world), "app without a login")
+
+
+def _only_the_password(route: Route) -> None:
+    """The person selects the login with a password. HA lets a trusted network in with
+    no question, but it takes such a code from the address of the browser only."""
+    local = {"name": "Home Assistant Local", "id": None, "type": "homeassistant"}
+    route.fulfill(json={"providers": [local], "preselect_remember_me": False})
+
+
+@pytest.mark.usefixtures("login")
+def test_a_person_signs_in_with_home_assistant(world: World, page: Page) -> None:
+    """TASK-292.33: the browser, the cookies and HA are the real ones. The length of the
+    path changes the cookie of the attempt."""
+    ui = world.playground.address(world.playground.port)
+    password = secrets.token_urlsafe(16)
+    user = world.order("auth/current_user")
+    change = "config/auth_provider/homeassistant/admin_change_password"
+    world.order(change, user_id=user["id"], password=password)
+    page.route("**/auth/providers*", _only_the_password)
+    for path in ("/", "/agents", f"/agents/{world.agents[0]}/chat"):
+        page.context.clear_cookies()
+        page.goto(f"{ui}{path}")
+        page.get_by_role("button", name="Sign in with Home Assistant").click()
+        page.locator("input[name=username]").fill("playground")
+        page.locator("input[name=password]").fill(password)
+        with page.expect_response(
+            lambda r: r.url.startswith(f"{ui}/api/login/callback"), timeout=60_000
+        ) as back:
+            page.locator("input[name=password]").press("Enter")
+        assert (back.value.status, back.value.headers.get("location")) == (303, path)
+        page.wait_for_url(lambda u: u.startswith(ui) and "/api/login" not in u)
+        session = page.evaluate("async () => (await fetch('/api/session')).json()")
+        assert session["login"] is True
+        assert session["person"] == {"id": user["id"], "name": user["name"]}
+    page.unroute("**/auth/providers*")
+    page.context.clear_cookies()
 
 
 def test_the_agents_work_after_a_restart_of_the_app(world: World) -> None:
