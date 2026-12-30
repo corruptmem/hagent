@@ -17,7 +17,8 @@ from pathlib import Path
 import hagent_app.__main__ as app_main
 import pytest
 from hagent_app.config import Config
-from hagent_app.logredact import REDACTED, redact_logs, scrub_environment
+from hagent_app.logredact import redact_logs, scrub_environment
+from hagent_app.redact import REDACTED
 from hagent_app.repos.git import Git
 
 TOKEN = "eyJhbGciOiJIUzI1NiJ9.standalone-test-token.c2lnbmF0dXJl"

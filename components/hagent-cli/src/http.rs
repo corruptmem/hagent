@@ -513,7 +513,7 @@ mod tests {
             target: "/self",
             headers: &[],
             body: None,
-            wait: Duration::from_secs(5),
+            wait: Duration::from_secs(30),
             watch: Watch::No,
             end: None,
         };

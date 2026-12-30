@@ -466,6 +466,25 @@ describe("a room", () => {
     expect(rows.getByText("A person").closest(".is-own")).toBeNull();
   });
 
+  it("marks each message of an agent beside the name", async () => {
+    app({
+      messages: [
+        // An agent can have the name of a person, or of the app.
+        message(1, { sender: { kind: "agent", id: ADA, name: "Lee" } }),
+        message(2, { sender: { kind: "person", id: "lee", name: "Lee" } }),
+        message(3, { sender: { kind: "agent", id: ADA, name: "hagent" } }),
+      ],
+    });
+    open();
+    const rows = within(await history());
+    const [agent, person] = await rows.findAllByText("Lee");
+    const mark = (name: HTMLElement | undefined) =>
+      name?.parentElement?.querySelector(".badge")?.textContent;
+    expect(mark(agent)).toBe("Agent");
+    expect(mark(person)).toBeUndefined();
+    expect(mark(rows.getByText("hagent"))).toBe("Agent");
+  });
+
   it("says You with the login off", async () => {
     app({
       login: false,

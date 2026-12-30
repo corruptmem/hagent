@@ -18,16 +18,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.app import App
 from hagent_app.machine import apis, port_proxy, traffic
 from hagent_app.machine.apis import PeerApis
+from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.ports import PortError, parse
 from hagent_app.machine.traffic import ApiCall, Traffic
-from hagent_app.machine.traffic_text import Raw, forms, plain_url_text
+from hagent_app.machine.traffic_text import Raw, plain_url_text
+from hagent_app.redact import forms
 from hagent_app.storage import connect, migrate
 from helpers.migrations import before
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_a2a import _pair, _peers
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -458,19 +462,27 @@ async def test_no_websocket_and_no_other_method(env: Env, machine: Machine) -> N
     assert machine.quiet
 
 
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("Content-Length: 2\r\n\r\na", b"b"),
+        # A body that comes slowly can also be empty.
+        ("Transfer-Encoding: chunked\r\n\r\n", b"0\r\n\r\n"),
+    ],
+)
 async def test_a_link_that_ends_while_the_body_comes(
-    env: Env, machine: Machine
+    env: Env, machine: Machine, start: str, end: bytes
 ) -> None:
     sender, receiver = await _open(env, machine)
     text = (
         f"POST /apis/{receiver.id}/data/x HTTP/1.1\r\nHost: x\r\n"
-        "Connection: close\r\nContent-Length: 2\r\n\r\na"
+        f"Connection: close\r\n{start}"
     )
     async with _raw(env, sender, text) as (reader, writer):
         await writer.drain()
         await wait_until(lambda: bool(_apis(env).gate._open))
         await _peers(env, receiver, accept_from=[])
-        writer.write(b"b")
+        writer.write(end)
         found = await asyncio.wait_for(reader.read(), 20)
     assert found.startswith(b"HTTP/1.1 403 ")
     assert b"peer_not_allowed" in found
@@ -497,12 +509,18 @@ async def test_the_fault_of_the_port_has_its_code(
 ) -> None:
     sender, receiver = await _open(env, machine)
     path = f"/apis/{receiver.id}/data/x"
+    # ``_open`` changed the definition of the receiver. The app then saves a
+    # version of its machine in the background: a write of the test setup.
+    name = machine_name(env.machine._machines().config, receiver.id)
+    step = env.machine._agent_lock(receiver.id)
+    await wait_until(lambda: bool(env.fake.snaps.get(name)) and not step.locked())
 
     async def close(_: str, writer: asyncio.StreamWriter) -> None:
         writer.close()
 
     async def wait(_: str, writer: asyncio.StreamWriter) -> None:
-        await asyncio.sleep(2)
+        # No answer at all: only the limit of the app can end the call.
+        await asyncio.Event().wait()
 
     machine.script = close
     await _refused(env, sender, path, 502, "port_down")
@@ -972,3 +990,43 @@ def test_the_migration_closes_each_port_and_counts_each_body(tmp_path: Path) -> 
     assert tuple(row)[:-1] == old[0]
     assert row["stored"] == 4
     conn.close()
+
+
+async def test_the_app_stop_writes_the_records_with_an_open_ha_websocket(
+    env: Env, machine: Machine
+) -> None:
+    """TASK-292.31: the channel closes before the records are written. So a
+    connection that holds the close would take the time of the records."""
+    channel = env.machine.channel
+    assert channel is not None
+    # This machine component has no tools, so its channel would serve no HA.
+    channel._services = replace(channel._services, ha=env.machine.ha)
+    sender, receiver = await _open(env, machine)
+    asked = asyncio.Event()
+
+    async def wait(_head: str, _writer: asyncio.StreamWriter) -> None:
+        asked.set()
+        await asyncio.Event().wait()
+
+    machine.script = wait
+    connector = aiohttp.UnixConnector(path=str(env.sock(sender.id)))
+    base = "http://127.0.0.1:3180"
+    app = App(env.ctx.config, [])
+    app._started = [env.machine]
+    async with aiohttp.ClientSession(connector=connector) as session:
+        ws = await session.ws_connect(f"{base}/ha/api/websocket")
+        assert (await ws.receive_json())["type"] == "auth_required"
+        await ws.send_json({"type": "auth", "access_token": "x"})
+        assert (await ws.receive_json())["type"] == "auth_ok"
+        call = asyncio.create_task(
+            session.get(f"{base}/apis/{receiver.id}/data/slow?a=1")
+        )
+        await asyncio.wait_for(asked.wait(), WAIT_SECONDS)
+        await app.stop()
+        with pytest.raises(aiohttp.ClientError):
+            await call
+        await ws.close()
+    (row,) = await env.db("SELECT path, query, status, code FROM machine_api_calls")
+    assert tuple(row) == ("/slow", "a=1", 502, "app_restart")
+    # The stop ran to its end.
+    assert env.machine.origins is None

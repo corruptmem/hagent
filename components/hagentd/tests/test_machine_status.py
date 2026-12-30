@@ -614,6 +614,28 @@ async def test_the_log_has_the_newest_lines_the_oldest_first(env: Env) -> None:
     assert (sent["interactive"], "user" in sent) == (False, False)
 
 
+async def test_the_log_shows_no_secret_of_the_app(env: Env) -> None:
+    """Also at the place where the app cuts a long line."""
+    secret = "token-0123456789"
+    env.logs.secrets = lambda: [secret, "20261230"]
+    head = "x" * (LOG_LIMITS.chars - 5)
+    env.says(
+        entry(head + secret, 3),
+        entry("day 20261230", 2),
+        entry(f"key={secret}!", 1, _SYSTEMD_UNIT=f"{secret}.service"),
+    )
+    status, body = await env.get("logs")
+    assert status == 200
+    first, day, last = body["lines"]
+    assert (first["text"], first["source"]) == ("key=[redacted]!", "[redacted]")
+    assert day["text"] == "day [redacted]"
+    assert last["text"] == (head + "[redacted]")[: LOG_LIMITS.chars]
+    assert last["cut"] is True
+    assert "token" not in str(body)
+    # The place in the log and the time are no text of the machine.
+    assert body["next"] == last["cursor"]
+
+
 async def test_the_log_filters_and_follows_in_the_machine(env: Env) -> None:
     env.says(entry("one", 5, PRIORITY="4"), entry("two", 6, PRIORITY="3"))
     _, body = await env.get("logs", level="warn", source="agent", after=CURSOR)

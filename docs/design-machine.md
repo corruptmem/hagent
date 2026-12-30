@@ -3609,15 +3609,16 @@ that fails by itself ends the call too.
   headers for one connection only, and each header that `Connection` names.
 - `Authorization` passes. The caller wrote it for this port, and hagent has no
   credential there. The record keeps no header.
-- The app drops `Content-Encoding` and `Expect`, because it read and unpacked the
-  body. It asks for a plain answer when the caller named no `Accept-Encoding`.
+- The app drops `Expect`, because it read the body. When it unpacked the body, it also
+  drops this `Content-Encoding`. It always asks for an answer with no compression.
 
 **Headers of the answer.**
 
 - `Hagent-Peer: <agent ID>` is on each answer of the port. A refusal of the app
   never has it. The port cannot set a `Hagent-*` header. So a caller can tell a
   404 of the peer from a 404 of hagent.
-- The app drops `Set-Cookie` and the hop-by-hop headers.
+- The app keeps the headers of the allow list of section 18.16. A header that a
+  program names itself passes when its name starts with `X-`.
 - `Location` stays only when it is below the declared path of the port. The app
   changes it to the channel path. Else it drops the header. Reason: a client that
   follows a redirect would send its request to its own channel. A peer could then
@@ -4675,8 +4676,9 @@ add to them:
   left in `running`.
 - **Browser check.** `scripts/view-isolation/` is a manual check in
   Chrome (`serve.py` and `check.mjs`; the head of each file gives the
-  steps). It puts a hostile view in the frames of two agents, on the real
-  sandbox origins. The view could not read the document, the location or
+  steps). A test of the app starts the listeners of `serve.py`, with no browser
+  (TASK-292.40). The check puts a hostile view in the frames of two agents, on
+  the real sandbox origins. The view could not read the document, the location or
   the storage of its parents, or its own storage or cookies. It could not
   fetch the API of the UI or the sandbox origin. A form post, a
   navigation of the view itself, a top navigation and `window.open` did
@@ -7335,9 +7337,40 @@ the app as another user, the allowlist must permit the `uid`, `gid` and
 **The forward.** The app reads the body of a request in full: 1 MiB for a
 webhook, 4 MiB for A2A, 8 MiB for a `ui` or `api` port. The port gets the
 request without `Cookie`, the hop-by-hop headers, the `Forwarded` headers and
-each `Hagent-*` or `X-Hagent-*` header, with `Host: 127.0.0.1:<port>`. The
-answer streams back without `Set-Cookie` and `Clear-Site-Data`. A read can wait
+each `Hagent-*` or `X-Hagent-*` header, with `Host: 127.0.0.1:<port>` and
+`Accept-Encoding: identity`. The answer streams back with the headers of an allow
+list (below). A read can wait
 300 s between two parts, so a `ui` page can hold an SSE stream open.
+
+**The headers of each forward (TASK-292.14).** One function builds the headers of
+the webhook, A2A, `/apis` and page forwards (`port_proxy.forward`). A caller names
+one of four rules and cannot give headers of its own choice.
+
+- *The request.* A service names its own headers, for example the one of its
+  signature. So the app cannot list them. Each header passes, except the ones that
+  the paragraph above names, `Expect`, and each one that only a proxy may set: who the
+  client is, how it came and who signed in. The app trusts no proxy for that. A rule
+  for the names finds them (`_FROM_PROXY`), for example `X-Forwarded-*` and each name
+  that ends with `-IP`.
+- *The encoding of the body.* The app unpacks an encoding that aiohttp knows, and then
+  this encoding does not pass. A body with another one goes on as it came, with its
+  `Content-Encoding`. An A2A message has none, because the app writes its body again.
+- *The answer.* Only the headers of an allow list pass. The list holds the headers
+  that describe an answer, for example `Content-Type`, `ETag`, `Vary` and
+  `Retry-After`. It also holds each name that starts with `X-`, `HX-`, `A2A-`,
+  `MCP-`, `RateLimit` or `Access-Control-`. A webhook answer has the short list
+  below. An `/apis` answer also keeps `Link`. A page can also send the headers that
+  isolate it (`Cross-Origin-Opener-Policy` and its like).
+- *Never.* `Strict-Transport-Security`, `Set-Cookie`, `Clear-Site-Data`, `Alt-Svc`
+  and `Refresh` do not pass. A browser keeps the first two for the host name, for
+  all ports, so they would act on the UI. Some `X-` names do not pass either: the
+  ones that a web server in front of the app obeys (`X-Accel-Redirect`,
+  `X-Sendfile`), and `X-DNS-Prefetch-Control`.
+- *`Location`.* An A2A answer has none, because no A2A operation has a redirect.
+  `/apis` changes it to the channel path. A webhook answer keeps a path of the same
+  origin. A page keeps it: a script of the page can open each address too.
+- *Compression.* Each forward asks for an answer with no compression. So a limit
+  and a record count the bytes that the caller reads.
 
 **A2A checks.** The peer rules of design section 7.7 apply with two changes for
 a machine sender. A machine agent has no tool groups, so the check of the

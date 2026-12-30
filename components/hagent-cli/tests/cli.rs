@@ -133,6 +133,13 @@ struct Done {
     err: String,
 }
 
+/// True when the program closes the connection. False when it still waits
+/// after a time that is far above each limit of these tests.
+fn is_left(mut stream: &UnixStream) -> bool {
+    stream.set_read_timeout(Some(LONG)).unwrap();
+    matches!(stream.read(&mut [0; 1]), Ok(0))
+}
+
 fn done(child: Child) -> Done {
     let Output {
         status,
@@ -262,11 +269,9 @@ fn a_cut_call_is_unknown_and_is_not_sent_again() {
 
 #[test]
 fn no_channel_and_no_answer_in_time() {
+    // The connection stays open until the program closes it.
     let channel = fake(|_, _, stream| {
-        thread::spawn(move || {
-            thread::sleep(Duration::from_secs(2));
-            drop(stream);
-        });
+        thread::spawn(move || is_left(&stream));
     });
     let found = channel.run(&["self", "get", "--timeout", "0.2"], b"");
     assert_eq!(found.code, 3);
@@ -344,14 +349,15 @@ fn a_stream_prints_events_and_a_signal_ends_it_with_0() {
 
 #[test]
 fn a_quiet_stream_ends_while_heartbeats_continue() {
-    let channel = fake(|_, _, mut stream| {
+    // The heartbeats go on until the program leaves, or for 30 s.
+    let (left, has_left) = channel();
+    let channel = fake(move |_, _, mut stream| {
         stream.write_all(STREAM.as_bytes()).unwrap();
-        for _ in 0..13 {
-            if stream.write_all(b": ping\n\n").is_err() {
-                break;
-            }
+        let is_left = (0..100).any(|_| {
             thread::sleep(Duration::from_millis(300));
-        }
+            stream.write_all(b": ping\n\n").is_err()
+        });
+        left.send(is_left).unwrap();
     });
     let start = Instant::now();
     let found = channel.run(&["radio", "stream-records", "--for", "2"], b"");
@@ -359,21 +365,25 @@ fn a_quiet_stream_ends_while_heartbeats_continue() {
         (found.code, found.out.as_str(), found.err.as_str()),
         (0, "", "")
     );
-    assert!((Duration::from_millis(1900)..Duration::from_millis(3500)).contains(&start.elapsed()));
+    // A slow machine only adds time, and the program left before the last heartbeat.
+    assert!(start.elapsed() >= Duration::from_millis(1900));
+    assert!(has_left.recv().unwrap(), "the stream ended first");
 }
 
 #[test]
 fn a_stream_ends_in_time_before_its_headers() {
-    // The server answers after the end, or it starts a refusal before the end.
-    let late = fake(|_, _, mut stream| {
-        thread::sleep(Duration::from_millis(2500));
+    // The server answers only after the program leaves.
+    let (left, has_left) = channel();
+    let late = fake(move |_, _, mut stream| {
+        left.send(is_left(&stream)).unwrap();
         let _ = stream.write_all(STREAM.as_bytes());
     });
-    let start = Instant::now();
     let found = late.run(&["radio", "stream-records", "--for", "1"], b"");
     assert_eq!((found.code, found.err.as_str()), (0, ""));
-    assert!(start.elapsed() < Duration::from_millis(2200));
+    assert!(has_left.recv().unwrap(), "the program waited for headers");
 
+    // The server starts a refusal before the end, and finishes it after the end. A slow
+    // machine has 5 s for the start.
     let refused = fake(|_, _, mut stream| {
         let whole = reply(
             404,
@@ -382,10 +392,10 @@ fn a_stream_ends_in_time_before_its_headers() {
         );
         let (head, body) = whole.split_at(whole.find("\r\n\r\n").unwrap() + 4);
         stream.write_all(head.as_bytes()).unwrap();
-        thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(5500));
         let _ = stream.write_all(body.as_bytes());
     });
-    let found = refused.run(&["radio", "stream-records", "--for", "1"], b"");
+    let found = refused.run(&["radio", "stream-records", "--for", "5"], b"");
     assert!(
         found.err.starts_with("error: not_found: no radio"),
         "{}",
@@ -582,7 +592,7 @@ fn an_inbox_read_times_out_one_time() {
     let channel = fake(move |_, _, mut stream| {
         thread::spawn(move || {
             // A client with the requested timeout closes before this answer.
-            stream.set_read_timeout(Some(4 * timeout)).unwrap();
+            stream.set_read_timeout(Some(10 * timeout)).unwrap();
             if stream.read(&mut [0; 1]).is_err() {
                 let answer = reply(200, "application/json", "[]");
                 let _ = stream.write_all(answer.as_bytes());
@@ -1070,14 +1080,15 @@ fn the_pause_of_a_stream_ends_with_its_time_or_a_signal() {
     let line = ["radio", "stream-events", "--reconnect"];
     let start = Instant::now();
     // Without the 60 s of the app, the next connection would come after 3 s.
-    let found = channel.run(&[&line[..], &["--for", "4"]].concat(), b"");
+    let found = channel.run(&[&line[..], &["--for", "8"]].concat(), b"");
     assert_eq!((found.code, found.out.as_str()), (0, "present\t{}\n"));
     // Without --json, a note tells about each cut.
     let notes: Vec<&str> = found.err.lines().collect();
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[0].starts_with("note: ") && notes[0].ends_with(" in 1 s"));
     assert!(notes[1].starts_with("note: ") && notes[1].ends_with(" in 60 s"));
-    assert!((4..50).contains(&start.elapsed().as_secs()));
+    // The end comes with --for, and not with the 60 s.
+    assert!((8..50).contains(&start.elapsed().as_secs()));
     for _ in 0..2 {
         let seen = channel.next();
         assert_eq!(

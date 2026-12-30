@@ -10,6 +10,7 @@ A handler gets the person of its request with ``person_of(request)``.
 
 from hagent_app.common.people import Person, person_of
 from hagent_app.login.component import (
+    LOGIN_PATH,
     LoginComponent,
     LoginRequiredError,
     SessionCheck,
@@ -18,6 +19,7 @@ from hagent_app.login.component import (
 from hagent_app.login.config import LoginConfig
 
 __all__ = [
+    "LOGIN_PATH",
     "LoginComponent",
     "LoginConfig",
     "LoginRequiredError",

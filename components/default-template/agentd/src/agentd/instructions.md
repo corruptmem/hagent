@@ -456,6 +456,7 @@ port:
   linked agent does. Its ID is in the header `Hagent-Sender`, which the app sets.
   Check it when not each peer can have the data or the action.
 - Describe the API on the port itself, for example at `GET /`.
+- Start the name of your own answer header with `X-`. The app drops an unknown name.
 - `hagent-cli help port set` names the other modes.
 
 ## Home Assistant

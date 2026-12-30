@@ -215,6 +215,9 @@ async def test_a_port_that_opens_while_a_message_waits_gives_one_message(
         nonlocal calls
         calls += 1
         if calls == 1:
+            return None
+        # The last look of the channel, after the body of the request.
+        if calls == 2:
             await env.call(
                 receiver.id, "PUT", "/ports/calls", {"port": port.port, "mode": "a2a"}
             )

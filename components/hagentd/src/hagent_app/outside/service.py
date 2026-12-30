@@ -32,11 +32,10 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from hagent_app.agents.service import AgentReader
 from hagent_app.common.people import person_fields
 from hagent_app.harness.descriptor import Feature, has
-from hagent_app.inspection.api import REDACTED
-from hagent_app.logredact import PROGRAM_SECRET
 from hagent_app.machine.mirror import MirrorError, TreeEntry
 from hagent_app.machine.repos import MachineRepos, list_repos
 from hagent_app.outside.access import MESSAGE, PROPOSE, READ, Access, Accesses
+from hagent_app.redact import PROGRAM_SECRET, REDACTED, clean
 from hagent_app.router.models import OUTSIDE_KEY, OUTSIDE_SOURCE, InvocationRequest
 
 if TYPE_CHECKING:
@@ -51,6 +50,10 @@ POLL_SECONDS: Final = 0.5
 # A runaway limit, for one access.
 MAX_MESSAGES: Final = 120
 WINDOW_SECONDS: Final = 3600.0
+# The tool calls of one program in ``CALL_SECONDS``. It only stops a program that
+# runs away: a person or a model makes far fewer.
+MAX_CALLS: Final = 300
+CALL_SECONDS: Final = 60.0
 MAX_REPLIES: Final = 50
 MAX_FILE: Final = 512 * 1024
 MAX_ENTRIES: Final = 2000
@@ -127,6 +130,7 @@ class OutsideService:
         self._clock = clock
         self._reader = AgentReader(db)
         self._sent: dict[str, deque[float]] = {}
+        self._calls: dict[str, deque[float]] = {}
         self._git = asyncio.Semaphore(MAX_GIT)
 
     # ------------------------------------------------------------ the check
@@ -168,10 +172,7 @@ class OutsideService:
 
     def clean(self, text: str) -> str:
         """The text without the secrets of the app and of each connected program."""
-        for secret in self._secrets():
-            if len(secret) >= 8:  # noqa: PLR2004 - a shorter one is a word
-                text = text.replace(secret, REDACTED)
-        return PROGRAM_SECRET.sub(REDACTED, text)
+        return PROGRAM_SECRET.sub(REDACTED, clean(text, self._secrets()))
 
     # ------------------------------------------------------------ the agents
 
@@ -289,20 +290,44 @@ class OutsideService:
         not allow any more: the access ended, or a person changed it."""
         for access_id in [i for i in self._sent if self._accesses.live(i) is None]:
             del self._sent[access_id]
+        for access_id in [i for i in self._calls if self._accesses.live(i) is None]:
+            del self._calls[access_id]
         for invocation_id, *needs in await self._db.run(_waiting):
             if not self._allows(*needs):
                 await self._cancel(invocation_id)
 
     def count(self, access_id: str) -> None:
         """Count one message or one push. Raise ``OutsideError`` at the limit."""
-        now = self._clock()
-        sent = self._sent.setdefault(access_id, deque())
-        while sent and sent[0] <= now - WINDOW_SECONDS:
-            sent.popleft()
-        if len(sent) >= MAX_MESSAGES:
+        if not self._counted(self._sent, access_id, MAX_MESSAGES, WINDOW_SECONDS):
             msg = f"this program sent {MAX_MESSAGES} messages in one hour, the limit"
             raise OutsideError("rate_limited", msg)
-        sent.append(now)
+
+    def count_call(self, access_id: str) -> None:
+        """Count one tool call. Raise ``OutsideError`` at the limit. Each program
+        has its own count, so one cannot stop another."""
+        if not self._counted(self._calls, access_id, MAX_CALLS, CALL_SECONDS):
+            msg = (
+                f"this program made {MAX_CALLS} calls in {CALL_SECONDS:.0f} s, the"
+                " limit; wait one minute"
+            )
+            raise OutsideError("rate_limited", msg)
+
+    def _counted(
+        self,
+        counts: dict[str, deque[float]],
+        access_id: str,
+        most: int,
+        seconds: float,
+    ) -> bool:
+        """Count one event, or return False when the window has ``most``."""
+        now = self._clock()
+        times = counts.setdefault(access_id, deque())
+        while times and times[0] <= now - seconds:
+            times.popleft()
+        if len(times) >= most:
+            return False
+        times.append(now)
+        return True
 
     async def replies(
         self, access: Access, message_id: str, wait: float = 0

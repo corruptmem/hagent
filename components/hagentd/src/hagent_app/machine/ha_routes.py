@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from hagent_app import json_text
 from hagent_app.ha.client import HAError, HATooLargeError
@@ -92,6 +92,9 @@ MAX_SUBSCRIPTIONS = 200
 # bytes. So each connection holds the size of one message in the share of the
 # agent and in the count of all agents.
 MAX_WEBSOCKETS = 16
+# The time that the close of the channel waits for the machine to answer the
+# close of a WebSocket.
+CLOSE_SECONDS = 0.5
 # The commands of one message between two pauses: other requests run then.
 COMMANDS_PER_PAUSE = 100
 # The events that wait for the machine on one connection. A slow reader
@@ -229,9 +232,13 @@ class HARoutes:
         self._ha = ha
         self._agent_of = agent_of
         self._websockets = 0
+        self._open: set[web.WebSocketResponse] = set()
         self._subscriptions: set[_Stream] = set()
 
     def add(self, app: web.Application) -> None:
+        # The stop of a server waits for its open requests, and a machine keeps
+        # its WebSocket open for days.
+        app.on_shutdown.append(self._shutdown)
         r = app.router
         r.add_get("/ha/api/websocket", self._websocket)
         r.add_get("/ha/api/", self._root)
@@ -246,6 +253,17 @@ class HARoutes:
         r.add_get("/ha/api/logbook", self._logbook)
         r.add_get("/ha/api/logbook/{time}", self._logbook)
         r.add_route("*", "/ha/{tail:.*}", self._other)
+
+    async def _shutdown(self, _app: web.Application) -> None:
+        """Close each WebSocket. A limit ends the wait for a machine that does
+        not answer or does not read."""
+
+        async def close(ws: web.WebSocketResponse) -> None:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(CLOSE_SECONDS):
+                    await ws.close(code=WSCloseCode.GOING_AWAY)
+
+        await asyncio.gather(*(close(ws) for ws in self._open))
 
     # ------------------------------------------------------------- REST
 
@@ -389,6 +407,7 @@ class HARoutes:
             decode_text=False,
         )
         await ws.prepare(request)
+        self._open.add(ws)
         session = _Session(
             self._gateway,
             self._ha,
@@ -401,6 +420,7 @@ class HARoutes:
         try:
             await session.run()
         finally:
+            self._open.discard(ws)
             await session.close()
         return ws
 

@@ -9,15 +9,14 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from hagent_app.redact import clean
+
 # ``user@host:path`` (the scp form of an SSH URL).
 _SCP = re.compile(
     r"^(?P<user>[A-Za-z0-9._-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^:].*)$"
 )
 _HOST = re.compile(r"^[A-Za-z0-9.-]+$")
 MAX_URL_CHARS = 2048
-# As ``code/redaction.py`` (not imported: that package loads the runtime).
-REDACTED = "[redacted]"
-MIN_SECRET_CHARS = 8
 
 
 class RemoteUrlError(ValueError):
@@ -70,8 +69,4 @@ def redact_lines(text: str, secret: str | None) -> str:
     """``text`` with each line of ``secret`` replaced."""
     if secret is None:
         return text
-    for line in (secret, *secret.splitlines()):
-        part = line.strip()
-        if len(part) >= MIN_SECRET_CHARS and part in text:
-            text = text.replace(part, REDACTED)
-    return text
+    return clean(text, (line.strip() for line in (secret, *secret.splitlines())))

@@ -298,7 +298,7 @@ async def test_the_management_route(env: Env) -> None:
     } == {
         "Content-Type": "image/png",
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "sandbox",
+        "Content-Security-Policy": "sandbox; frame-ancestors 'self'",
         "Content-Disposition": "inline",
         "Cache-Control": "private, no-cache",
     }

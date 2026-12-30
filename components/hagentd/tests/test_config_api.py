@@ -105,12 +105,12 @@ async def test_the_limits_of_an_answer(
         await asyncio.sleep(5)
         return web.Response()
 
-    monkeypatch.setattr(config_api, "CALL_SECONDS", 0.2)
     server = await _served(large)
     try:
         api = HAConfigApi(str(server.make_url("/api/websocket")), "secret-token")
         with pytest.raises(ConfigApiError, match="more than"):
             await api.get("automation", "1")
+        monkeypatch.setattr(config_api, "CALL_SECONDS", 0.2)
         with pytest.raises(ConfigApiError, match="TimeoutError") as err:
             await api.put("automation", "1", ITEM)
         # The app does not know what HA did.

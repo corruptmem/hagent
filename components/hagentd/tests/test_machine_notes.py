@@ -466,6 +466,8 @@ async def test_the_refusals_of_a_change(notes: Notes) -> None:
 
 # ------------------------------------------------------- the restore
 
+SECRET = "token-0123456789"
+
 
 @pytest.fixture
 async def api(notes: Notes) -> AsyncIterator[TestClient[Any, Any]]:
@@ -484,7 +486,7 @@ async def api(notes: Notes) -> AsyncIterator[TestClient[Any, Any]]:
     await h.agents.update(current.id, AgentDefinition.from_json(json.dumps(data)))
     await notes.allow()
     app = aiohttp.web.Application(middlewares=[_error_middleware])
-    app.add_routes(NoteApi(lambda: (services, h.db)).routes())
+    app.add_routes(NoteApi(lambda: (services, h.db), lambda: [SECRET]).routes())
     async with TestClient(TestServer(app)) as client:
         yield client
 
@@ -525,6 +527,28 @@ async def test_a_person_puts_the_old_text_back(
     assert older["items"][-1]["id"] == change["id"]
     assert (await api.post(f"{base}/99999/restore", json={"seen": SOFA})).status == 404
     assert (await api.get(f"/api/agents/{'0' * 32}/notes/changes")).status == 404
+
+
+async def test_the_history_shows_no_secret_and_restores_the_whole_text(
+    notes: Notes, api: TestClient[Any, Any]
+) -> None:
+    base = f"/api/agents/{notes.env.agent.id}/notes/changes"
+    old, new = f"old {SECRET}", f"new {SECRET}"
+    await notes.ha.write("light.lounge", old)
+    await notes.put("light.lounge", new, version(old))
+    [change] = (await (await api.get(base)).json())["items"]
+    assert (change["before"], change["after"]) == ("old [redacted]", "new [redacted]")
+    # The version is the one of the real text, so the restore still works.
+    assert change["now"] == {"text": "new [redacted]", "version": version(new)}
+    path = f"{base}/{change['id']}/restore"
+    answer = await api.post(path, json={"seen": SOFA})
+    assert answer.status == 409
+    assert "new [redacted]" in (await answer.json())["error"]["message"]
+    answer = await api.post(path, json={"seen": version(new)})
+    assert answer.status == 200, await answer.text()
+    assert await answer.json() == {"text": "old [redacted]", "version": version(old)}
+    assert notes.ha.entities["light.lounge"] == old
+    assert SECRET not in await (await api.get(base)).text()
 
 
 async def _changed(notes: Notes, api: TestClient[Any, Any]) -> tuple[str, Any]:

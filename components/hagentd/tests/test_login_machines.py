@@ -30,6 +30,7 @@ from hagent_app.login import (
 )
 from hagent_app.login.component import SESSION_COOKIE
 from hagent_app.login.sessions import Session
+from hagent_app.machine import port_proxy
 from hagent_app.machine.hooks import ROUTES as HOOK_ROUTES
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_chat import Env
@@ -282,6 +283,30 @@ async def test_a_stream_of_a_machine_ends_with_the_session(
         await wait_until(lambda: not gate._open)
         async with http.get(f"{origin}/page/", headers=cookie) as response:
             assert response.status == 401
+
+
+async def test_a_closed_tab_frees_its_place_at_a_port(
+    env: Env, program: Program
+) -> None:
+    """TASK-292.31: a quiet stream shows no closed connection by itself. A page
+    that the operator reloads must not use up the places of its port."""
+    _agent, origin = await _ports(env, program)
+    assert env.machine.origins is not None
+    gate = env.machine.origins.gate
+    url = f"{origin}/page/?stream"
+    async with aiohttp.ClientSession() as http:
+        tabs = [await http.get(url) for _ in range(port_proxy.MAX_OPEN)]
+        for tab in tabs:
+            assert await tab.content.readany() == b"data: 1\n\n"
+        async with http.get(f"{origin}/page/") as response:
+            assert response.status == 429
+        for tab in tabs:
+            tab.close()
+
+        async with asyncio.timeout(2):
+            await wait_until(lambda: not gate._open)
+        async with http.get(f"{origin}/page/") as response:
+            assert response.status == 200
 
 
 async def test_a_terminal_ends_with_the_session(

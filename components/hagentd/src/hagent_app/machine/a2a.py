@@ -70,7 +70,7 @@ from hagent_app.machine import bodies, port_proxy
 from hagent_app.machine import ports as port_rows
 from hagent_app.machine.traffic import Tap
 from hagent_app.machine.traffic_text import Raw
-from hagent_app.peers.rules import link_refusal, sender_refusal
+from hagent_app.peers.rules import LinkRefusedError, live_link
 from hagent_app.peers.service import pair_count
 from hagent_app.router.models import PEER_KEY, PEER_SOURCE, InvocationRequest
 from hagent_app.storage.database import transaction
@@ -100,7 +100,7 @@ _CARD_SLOTS = 8
 type _CardKey = tuple[str, str, str, int]
 RATE_WINDOW: Final = timedelta(hours=1)
 # A task ID in a path: one segment.
-_TASK = re.compile(r"^tasks/([^/:]{1,200})(:cancel)?$")
+_TASK = re.compile(r"tasks/([^/:\x00-\x1f\x7f]{1,200})(:cancel)?")
 # The header with the sender of a forwarded call. The app sets it after the
 # drop of each ``Hagent-*`` header of the sender, so the receiver can trust it.
 SENDER_HEADER: Final = "Hagent-Sender"
@@ -415,24 +415,10 @@ class A2a:
     async def link(self, sender_id: str, receiver_id: str) -> tuple[Agent, Agent]:
         """The sender and the receiver when the link holds now. Raise
         ``A2aError`` with a ``peer_*`` code."""
-        sender = await self._agent(sender_id)
-        refusal = sender_refusal(sender)
-        if refusal is not None or sender is None:
-            code, message = refusal or ("peer_not_found", "no sender")
-            raise A2aError(code, message)
-        if receiver_id not in sender.definition.peers.send_to:
-            msg = (
-                f"the agent {receiver_id!r} is not in peers.send_to of {sender.name!r}"
-            )
-            raise A2aError("peer_not_allowed", msg)
-        receiver = await self._agent(receiver_id)
-        if receiver is None:
-            msg = f"the agent {receiver_id!r} no longer exists"
-            raise A2aError("peer_not_found", msg)
-        refusal = link_refusal(sender, receiver)
-        if refusal is not None:
-            raise A2aError(*refusal)
-        return sender, receiver
+        try:
+            return await live_link(self._agent, sender_id, receiver_id)
+        except LinkRefusedError as err:
+            raise A2aError(err.code, err.message) from None
 
     async def _rate(self, sender: Agent, receiver: Agent) -> None:
         per_hour = min(
@@ -553,12 +539,20 @@ class A2a:
             msg = f"{request.method} {tail} is not an A2A request of the channel"
             raise A2aError("not_supported", msg)
         port = await self.a2a_port(receiver)
+        sent: Any = None
+        if operation == "send" or (operation == "stream" and port is not None):
+            sent = await _read_json(request)
+            # The read can take long: the link and the port must hold now.
+            sender, receiver = await self.link(sender_id, receiver_id)
+            port = await self.a2a_port(receiver)
         if port is None:
-            return await self._app_receiver(request, operation, sender, receiver)
-        return await self._machine_receiver(request, operation, sender, receiver, port)
+            return await self._app_receiver(operation, sent, sender, receiver)
+        return await self._machine_receiver(
+            request, operation, sent, sender, receiver, port
+        )
 
     async def _app_receiver(
-        self, request: web.Request, operation: str, sender: Agent, receiver: Agent
+        self, operation: str, sent: Any, sender: Agent, receiver: Agent
     ) -> web.StreamResponse:
         """A receiver with no ``a2a`` port: the call becomes a peer message."""
         if operation == "card":
@@ -569,7 +563,6 @@ class A2a:
                 " a2a port"
             )
             raise A2aError("not_supported", msg)
-        sent = await _read_json(request)
         text = message_text(sent)
         submit = self._parts.submit()
         if submit is None:
@@ -608,10 +601,11 @@ class A2a:
         await self._uncounted(receiver, sender, 200)
         return _json({"task": task})
 
-    async def _machine_receiver(
+    async def _machine_receiver(  # noqa: PLR0913, PLR0917 - one call
         self,
         request: web.Request,
         operation: str,
+        sent: Any,
         sender: Agent,
         receiver: Agent,
         port: port_rows.Port,
@@ -620,9 +614,8 @@ class A2a:
         call to the port."""
         body = b""
         if operation in {"send", "stream"}:
-            sent = with_sender(await _read_json(request), sender)
             # A body of 100,000 values takes time to write: off the event loop.
-            body = await asyncio.to_thread(_dumps, sent)
+            body = await asyncio.to_thread(_dumps, with_sender(sent, sender))
         socket = self._parts.socket_of(receiver.id, port.key)
         call_id: int | None = None
         if operation in {"send", "stream"}:
@@ -649,6 +642,8 @@ class A2a:
                 # Only a send may start the machine, after the rate check. A
                 # read finds the port down and gets ``machine_busy`` at once.
                 await self._ready(receiver.id, socket, port.port, sender)
+                # The start can take 60 s: the link must still hold now.
+                sender, receiver = await self.link(sender.id, receiver.id)
             if operation == "card":
                 card = await self._card(receiver, socket, port.port, sender, tap)
                 status = card.status
@@ -657,10 +652,9 @@ class A2a:
             # segment.
             path = "/" + quote(request.match_info["tail"], safe="/:.")
             query = request.rel_url.raw_query_string
-            headers = port_proxy.request_headers(request, port.port)
-            headers[SENDER_HEADER] = sender.id
+            own = {SENDER_HEADER: sender.id}
             if body:
-                headers["Content-Type"] = "application/json"
+                own["Content-Type"] = "application/json"
             try:
                 response = await port_proxy.forward(
                     request,
@@ -668,7 +662,9 @@ class A2a:
                     port.port,
                     f"{path}?{query}" if query else path,
                     body,
-                    headers=headers,
+                    rule=port_proxy.A2A,
+                    sent=own,
+                    new_body=True,
                     tap=tap,
                 )
             except port_proxy.PortDownError as err:
@@ -925,7 +921,7 @@ def _operation(method: str, tail: str) -> str | None:
         return "send"
     if method == "POST" and tail == "message:stream":
         return "stream"
-    found = _TASK.match(tail)
+    found = _TASK.fullmatch(tail)
     # ``.`` and ``..`` are no task IDs: a URL library would make another path
     # of them.
     if found is not None and found.group(1) not in {".", ".."}:

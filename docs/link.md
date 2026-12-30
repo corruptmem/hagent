@@ -1488,6 +1488,7 @@ Error codes of the link:
 | AI Task `GENERATE_DATA` | `invoke` with the source `ai_task`. `text` is the task instructions. `data.task_name` is the task name. A task structure becomes `result_schema`. The app checks the result against it with the safe validator. A `pattern` uses the ECMA-262 syntax with no look-around, no back-references and no `\Z`, and `$` matches only at the end of the text. A structure with a `vol.Match` pattern in Python syntax that uses one of these features fails with `invalid_schema`. |
 | AI Task `SUPPORT_ATTACHMENTS` | The integration reads the attachment files and sends them in `attachments`. |
 | AI Task `EVALUATE` | `invoke` with the source `ai_task_evaluate`. `data` holds `task_name`, `questions` and `state`. `result_schema` asks for one answer for each question. HA Core 2026.11 adds this feature. On an older HA Core, the entity does not offer it. |
+| Enabled switch of an agent | The entity checks the user of the action before it sends `set_enabled` (TASK-292.33). |
 | Conversation entity | `invoke` with the source `assist` and the HA conversation ID. |
 | Enabled switch | `set_enabled`. |
 | Managed input entities | `input`. |
@@ -1534,8 +1535,8 @@ The rule applies to these HA features:
 | Conversation entity | The entity checks the user of the message context. For a user who is not an admin, Assist shows an error. |
 
 A script inherits the context of the user who starts it. Thus a script
-that a non-admin user starts also fails when it calls an agent. A
-non-admin user cannot use Assist with a hagent agent.
+that a non-admin user starts also fails when it calls an agent, or when it turns
+an agent on or off. A non-admin user cannot use Assist with a hagent agent.
 
 In the prompt, the app shows `text` on its own line as the request. It
 marks the other caller data as data, not instructions (design section 19).
