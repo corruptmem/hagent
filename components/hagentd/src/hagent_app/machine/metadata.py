@@ -196,6 +196,7 @@ def permissions(
             "accept_from": peers(definition.peers.accept_from),
         },
         "egress": {"allow": list(definition.machine.egress)},
+        "provider_tools": list(definition.machine.provider_tools),
     }
 
 

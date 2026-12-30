@@ -26,6 +26,9 @@ tokens without the cache-read and cache-write tokens. ``output_tokens``
 includes the reasoning tokens, so no layer prices the reasoning tokens
 again.
 
+A web search of the provider has a fee for each search (``SEARCH_USD``). It is part of
+the cost, and not of the rates.
+
 Each computed cost also gives the **rates**: the USD per million tokens of
 each token type that the layer used. When a model has tiers, the rates are
 those of the tier that applied.
@@ -60,6 +63,14 @@ from hagent_app.providers.errors import PriceUnknownError
 DECISIONS = "openai-decisions"
 MILLION = Decimal(1_000_000)
 PICO = Decimal("1e12")
+# The fee of one web search. OpenAI and Anthropic: their pricing pages, read 2026-12-30.
+# OpenRouter: only for the reservation. Its engines have fees up to 0.03, and a native
+# engine has the fee of its provider. The answer has the real cost.
+SEARCH_USD: Mapping[str, Decimal] = {
+    "openai": Decimal("0.01"),
+    "anthropic": Decimal("0.01"),
+    "openrouter": Decimal("0.04"),
+}
 
 
 def to_pusd(usd: Decimal | float) -> int:
@@ -85,6 +96,8 @@ class TokenUsage:
     # Part of cache_write_tokens: the writes with the lifetime of 5 minutes in a
     # call with a longer cache lifetime. 0 when the split is not known.
     cache_write_5m_tokens: int = 0
+    # The web searches of the provider. Each one has a fee (``SEARCH_USD``).
+    web_searches: int = 0
 
     @property
     def uncached_input_tokens(self) -> int:
@@ -323,6 +336,12 @@ class PriceTable:
         cache-write rate (see the module docstring).
         """
         priced = self._layer_cost(price_provider, model, usage)
+        if usage.web_searches:
+            fee = SEARCH_USD.get(price_provider)
+            if fee is None:
+                msg = f"no price is known for a web search of {price_provider}"
+                raise PriceUnknownError(msg)
+            priced = replace(priced, usd=priced.usd + usage.web_searches * fee)
         if priced.rates is None or cache is None:
             return priced
         rates = priced.rates.for_cache(cache)

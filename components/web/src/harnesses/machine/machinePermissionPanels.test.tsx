@@ -869,6 +869,29 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[1]?.definition.tools.radio).toBe(false);
   });
 
+  it("permits a tool of the model provider (TASK-293.5)", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    const list = within(
+      await panel.findByRole("list", { name: "Tools of the model provider" }),
+    );
+    const search = list.getByRole("switch", { name: "Web search" });
+    expect(search).not.toBeChecked();
+    expect(list.getAllByRole("switch")).toHaveLength(3);
+    await userEvent.click(search);
+    await waitFor(() => {
+      expect(search).toBeChecked();
+    });
+    expect(saves()[0]?.definition.machine.provider_tools).toEqual([
+      "web_search",
+    ]);
+    await userEvent.click(search);
+    await waitFor(() => {
+      expect(search).not.toBeChecked();
+    });
+    expect(saves()[1]?.definition.machine.provider_tools).toEqual([]);
+  });
+
   it("turns the right to change notes on (TASK-291)", async () => {
     const { saves } = app(machine());
     const panel = await open("permissions", "Permissions");

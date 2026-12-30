@@ -10,6 +10,7 @@ module does not know is refused, and the refusal names it. The rules:
 - **Tools**: a tool that the *program* runs passes. A tool that the *provider* runs
   does not: the provider can then connect to a host that the request names, and
   many of these tools have a fee of their own.
+  The operator can permit three kinds for one agent (``providers/provider_tools.py``).
 - **Media**: only data inside the request. The provider loads media by URL from
   any host. A file ID names data of the account of the app, so also data of
   another agent.
@@ -42,6 +43,9 @@ from hagent_app.json_media import Family
 type Kind = Literal["field", "tool", "mcp", "url"]
 # The kind, the place in the body (``tools[0]``) and the value.
 type Finding = tuple[Kind, str, str]
+# The value of a set of tools that names no server itself: ``mcp_servers`` has them, and
+# each one is a finding of its own.
+TOOLSET = "mcp_servers"
 
 MAX_FINDINGS = 32
 _MAX_TEXT = 200
@@ -322,8 +326,9 @@ _ITEMS = frozenset(
     | {"configuration_update"}
 )
 # The items and the parts that are only a record: the thinking of the model, a call
-# of a tool, a text answer of a tool, the past work of a provider tool, or the values
-# of a decision call (``input_json``).
+# of a tool, a text answer of a tool, the past work of a provider tool, an answer to a
+# question of an MCP server that the request names, or the values of a decision call
+# (``input_json``).
 _HISTORY = frozenset(
     {
         "reasoning",
@@ -337,6 +342,7 @@ _HISTORY = frozenset(
     | {"apply_patch_call_output", "web_search_call", "file_search_call"}
     | {"code_interpreter_call", "image_generation_call", "program"}
     | {"program_output", "mcp_call", "mcp_list_tools", "mcp_approval_request"}
+    | {"mcp_approval_response"}
     | {"thinking", "redacted_thinking", "server_tool_use", "mcp_tool_use"}
     | {"mcp_tool_result", "mcp_tool_listing", "fallback", "input_json"}
     | {"web_search_tool_result", "web_fetch_tool_result", "advisor_tool_result"}
@@ -366,6 +372,22 @@ _HOST = re.compile(r"https://([A-Za-z0-9.-]{1,253})(?::443)?(?:[/?#].*)?", re.DO
 _SEARCHES = re.compile(r"-(?:search|deep-research)(?:[-:]|$)")
 
 
+# The web search of each form that has a known price and a count in the answer. OpenAI
+# has two prices for its older ``web_search_preview``, and OpenRouter does not document
+# the names of the providers.
+_WEB_SEARCH: Mapping[str, re.Pattern[str]] = {
+    "openai/openai_responses": re.compile(r"web_search(?:_\d{4}_\d{2}_\d{2})?"),
+    "openrouter/openai_chat": re.compile("openrouter:web_search"),
+    "openrouter/openai_responses": re.compile("openrouter:web_search"),
+    "anthropic/anthropic_messages": re.compile(r"web_search_\d{8}"),
+}
+# The engines of OpenRouter with one price for each search. Firecrawl also has a price
+# for each result.
+_ENGINES = _one_of("auto", "native", "exa", "parallel", "perplexity")
+# The most web searches of one call: the relay sets this limit in the request.
+MAX_SEARCHES = 10
+
+
 def form_of(family: Family, model: str | None) -> str:
     """The key of ``FIELDS`` for a request (``ModelRelay._target``)."""
     if family == "anthropic_messages":
@@ -387,6 +409,49 @@ SEARCHES_TEXT = (
     "the model provider searches the web in each call of this model, and hagent does"
     " not permit it. Use another model"
 )
+
+
+def is_web_search(form: str, kind: Any) -> bool:
+    """True for a tool type that the operator can permit as ``web_search``."""
+    pattern = _WEB_SEARCH.get(form)
+    return (
+        pattern is not None
+        and isinstance(kind, str)
+        and pattern.fullmatch(kind) is not None
+    )
+
+
+def _at_most(value: Any, most: int) -> int:
+    return min(value, most) if type(value) is int and value >= 0 else most
+
+
+def _search_tools(form: str, body: Mapping[str, Any]) -> list[dict[str, Any]]:
+    tools = body.get("tools")
+    return [
+        tool
+        for tool in (tools if isinstance(tools, list) else [])
+        if isinstance(tool, dict) and is_web_search(form, tool.get("type"))
+    ]
+
+
+def searches(family: Family, body: Mapping[str, Any]) -> int:
+    """The most web searches of the request after ``limit_searches``."""
+    model = body.get("model")
+    form = form_of(family, model if isinstance(model, str) else None)
+    tools = _search_tools(form, body)
+    if family == "anthropic_messages":
+        return sum(_at_most(tool.get("max_uses"), MAX_SEARCHES) for tool in tools)
+    return _at_most(body.get("max_tool_calls"), MAX_SEARCHES) if tools else 0
+
+
+def limit_searches(family: Family, body: dict[str, Any]) -> None:
+    """Set the limit of the searches in a request that has a web search. For OpenAI and
+    OpenRouter, the limit counts each tool that the provider runs."""
+    if family != "anthropic_messages":
+        body["max_tool_calls"] = _at_most(body.get("max_tool_calls"), MAX_SEARCHES)
+        return
+    for tool in _search_tools(form_of(family, None), body):
+        tool["max_uses"] = _at_most(tool.get("max_uses"), MAX_SEARCHES)
 
 
 def _short(value: Any) -> str:
@@ -477,20 +542,33 @@ class _Check:
             yield "field", where, _short(tool)
         elif self._family == "anthropic_messages":
             if kind == "mcp_toolset":
-                yield "mcp", where, ""
+                yield "mcp", where, TOOLSET
             elif kind is not None and not _ANTHROPIC_TOOLS.fullmatch(kind):
                 yield "tool", where, _short(kind)
         elif kind is None:
             yield "field", f"{where}.type", ""
         elif self._family == "openai_chat":
             if kind not in _CHAT_TOOLS:
-                yield "tool", where, _short(kind)
+                yield from self._hosted(where, tool)
         elif kind == "mcp":
-            yield "mcp", where, _host(tool.get("server_url"))
+            # The provider finds a connector or a tunnel by its own name.
+            held = not (
+                _none(tool.get("connector_id")) and _none(tool.get("tunnel_id"))
+            )
+            yield "mcp", where, "" if held else _host(tool.get("server_url"))
         elif kind == "namespace":
             yield from self._tools(f"{where}.tools", tool.get("tools"))
         elif kind not in _RESPONSES_TOOLS and not _runs_in_program(kind, tool):
-            yield "tool", where, _short(kind)
+            yield from self._hosted(where, tool)
+
+    @staticmethod
+    def _hosted(where: str, tool: Mapping[str, Any]) -> Iterator[Finding]:
+        """A tool that OpenAI or OpenRouter runs."""
+        yield "tool", where, _short(tool["type"])
+        options = tool.get("parameters")
+        engine = options.get("engine") if isinstance(options, dict) else None
+        if not _ENGINES(engine):
+            yield "field", f"{where}.parameters.engine", _short(engine)
 
     @staticmethod
     def _choice(choice: Any) -> Iterator[Finding]:
@@ -652,7 +730,13 @@ def findings(family: Family, body: Mapping[str, Any]) -> tuple[Finding, ...]:
     model = body.get("model")
     form = form_of(family, model if isinstance(model, str) else None)
     found: dict[Finding, None] = {}
+    hosts: set[str] = set()
     for kind, where, value in _Check(family, form).run(body):
+        # The rule for media reads only the host. A long history can have many images.
+        if kind == "url" and value in hosts:
+            continue
+        if kind == "url":
+            hosts.add(value)
         found[kind, where[:_MAX_TEXT], value] = None
         if len(found) == MAX_FINDINGS:
             # The rest is not known, so nothing can permit the request.
@@ -673,7 +757,7 @@ def text(finding: Finding) -> str:
                 " use a tool that your program runs"
             )
         case "mcp":
-            host = f" ({value})" if value else ""
+            host = f" ({value})" if value not in ("", TOOLSET) else ""
             return (
                 f"the field {where!r} names a remote MCP server{host}. The model"
                 " provider connects to it, and hagent does not permit it. Connect to"

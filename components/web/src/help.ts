@@ -158,6 +158,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Egress hosts",
     help: "The hosts that the programs of the machine can reach, as host:port or *.domain:port. Empty: no host.",
   },
+  "machine.provider_tools": {
+    label: "Tools of the model provider",
+    help: "The work that the model provider can do in a model call of the machine: web_search, mcp (a remote MCP server) and media_url (images and files that the provider loads). The provider makes these connections, so the web proxy of the machine does not see them. A server or a file also needs its host in the egress hosts, with the port 443. Empty: none.",
+  },
   "machine.limits.memory_mib": {
     label: NEW_MACHINE_FIELD_LABELS["machine.limits.memory_mib"],
     help: "The memory of the machine. Empty: the value of the machine settings. A value above the settings fails. 128 to 1,048,576.",

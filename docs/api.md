@@ -499,6 +499,7 @@ every default value.
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 60 | 1 to 120. The most messages from one sender to one receiver in one hour. Peer messages, A2A sends and mentions in rooms count together. A stored definition keeps its written value: an agent from before TASK-268.2 keeps 12. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only the operator changes the list. Design-machine section 10 has the rules. |
+| `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress`, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
 | `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
@@ -1036,7 +1037,8 @@ kind name.
   {"kind": "machine", "title": "Machine",
    "features": ["inbox", "pins"],
    "definition_fields": ["machine.egress", "machine.limits",
-                         "machine.notify_critical", "machine.repos",
+                         "machine.notify_critical", "machine.provider_tools",
+                         "machine.repos",
                          "operator_instructions"],
    "other_fields": [],
    "hidden_fields": [],
@@ -3085,6 +3087,7 @@ save. The panel edits these fields:
 | Services | `tools.ha.services.any` ("Any service"), `tools.ha.services.allow` (TASK-248.3). |
 | Peer agents | `peers.send_to`, `peers.accept_from` |
 | Network | `machine.egress` (design-machine section 10). A save reaches the egress proxy at once. |
+| Tools of the model provider | `machine.provider_tools` (design-machine section 5.1). The next model call uses the saved list. |
 
 The panel shows the real access of each entity, with the rules of the scope
 check: a domain, a device, an area, a floor, a label or `all` of a scope
@@ -4943,7 +4946,7 @@ gives 404 `invocation_not_found`.
  "provider_calls": [{"id": 1, "started_at": "...", "finished_at": "...",
    "call_type": "chat", "purpose": "machine", "provider": "openai",
    "model": "...", "status": "ok", "error": null, "request_id": null,
-   "upstream": null,
+   "upstream": null, "web_searches": 0,
    "stream": {"streamed": true, "events": 52, "first_event_s": 1.2,
               "last_event_s": 4.8, "silent_s": 0.1,
               "parts": {"thinking": 1, "text": 1}, "bytes": 610,
@@ -5003,6 +5006,10 @@ gives 404 `invocation_not_found`.
   The value is a display name, for example `Anthropic` or `Amazon
   Bedrock`, not a routing slug. It is `null` for calls to other providers,
   for calls without a response, and for calls from before this field.
+- `web_searches` counts the web searches that the model provider made in the call
+  (TASK-293.5). Their fee is in `cost_usd` and in `computed_cost_usd`, and not in
+  `costs`. For an OpenRouter call with a search, `drift` is `null`: the app does not know
+  the fee of the search engine.
 - `stream` is the stream statistics of the call (TASK-110). It is `null`
   for calls outside the chat model and for calls from before this field.
   `{"streamed": false}` marks an unstreamed call, for example a native

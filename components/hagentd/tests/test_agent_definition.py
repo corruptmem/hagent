@@ -157,6 +157,11 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         definition(machine__effort_caps={"openai/*": "low"}),
         "machine.effort_caps.openai/*.[key]",
     ),
+    (
+        "unknown provider tool",
+        definition(machine__provider_tools=["web_search", "code"]),
+        "machine.provider_tools.1",
+    ),
     # Inputs
     (
         "bad input entity",
