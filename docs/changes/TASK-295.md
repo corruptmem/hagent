@@ -35,3 +35,7 @@
   `price` of each model: the USD for one million tokens, or null (TASK-295.2).
 - A session of `agent-cli` in a terminal shows if the agent works, waits, is blocked or is
   done, when the terminal knows OSC 7501. `--no-tty` turns this off (TASK-295.4).
+- A pause of some seconds of the computer at the start of a command no longer ends the turn
+  of the default agent with "the turn took too long". The model gets the cause and decides
+  if the command runs again. This text now comes only when the time of the turn is over
+  (TASK-295.5).

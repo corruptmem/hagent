@@ -153,10 +153,30 @@ def starter_instructions(path: Path | None) -> str:
         return resources.files("agent_cli").joinpath("instructions.md").read_text()
 
 
+class TurnOverError(TimeoutError):
+    """The time limit of the turn is over."""
+
+
+@asynccontextmanager
+async def _in_time(turn: Turn) -> AsyncIterator[None]:
+    """Keep the time limit of ``turn``. A ``TimeoutError`` of one step is no
+    ``TurnOverError``."""
+    limit = asyncio.timeout_at(turn.deadline)
+    try:
+        async with limit:
+            yield
+    except TimeoutError as err:
+        if limit.expired():
+            raise TurnOverError from err
+        raise
+
+
 def cause_of(err: BaseException) -> str:
     """The cause of a failed run, for the operator."""
-    if isinstance(err, TimeoutError):
+    if isinstance(err, TurnOverError):
         return "the turn took too long"
+    if isinstance(err, TimeoutError):
+        return f"one step took too long: {err}".rstrip(": ")[:MAX_CAUSE]
     if isinstance(err, ModelHTTPError):
         text = error_text(err) or err
         return f"the model call failed ({err.status_code}): {text}"[:MAX_CAUSE]
@@ -409,7 +429,7 @@ class Turns:
             if answer is not None:
                 await answer.stream(events)
 
-        async with asyncio.timeout_at(turn.deadline):
+        async with _in_time(turn):
             result = await self._agent.run(
                 # The compaction keeps a pinned part. Without the pin, a turn
                 # with much tool output drops its own prompt.
@@ -1024,7 +1044,7 @@ class Turns:
         if view is None or not view.news:
             return False
         try:
-            async with asyncio.timeout_at(turn.deadline):
+            async with _in_time(turn):
                 return await must_read(
                     self._settings,
                     self._models,

@@ -161,6 +161,11 @@ log in parts of 15000 bytes: `head -c 15000 FILE`, then `tail -c +15001 FILE |
 head -c 15000`, and so on."""
 
 
+STALLED = """The computer stalled for some seconds, so this call failed. The command
+got a stop. It can be done in part, in full or not at all. Look at that before you run
+it again."""
+
+
 class PlainShell(Shell[Turn]):
     """The shell of the Pydantic AI harness with a text of its own: the one of the
     harness names a tool ``read_file``. It also has no line about the working
@@ -190,12 +195,22 @@ class PlainShell(Shell[Turn]):
     ) -> Any:
         """End the command of a call that fails or that a cancel ends: the model
         never gets its PID. The harness does this only for a command whose start it
-        saw to the end."""
+        saw to the end.
+
+        The harness gives the start of a process 5 s. A computer with a busy disk can
+        need longer, and that must not end the turn. The harness deletes the files of
+        some of these commands. So nobody knows if the command ran, and only the
+        model can decide to run it again."""
         del tool_def
         if call.tool_name != "shell":
             return await handler(args)
         try:
             return await one_cancel(handler(args))
+        except TimeoutError as err:
+            # The end of the time of the turn is a cancel here, and no TimeoutError.
+            log.warning("the computer stalled at a command: %s", log_cause(err))
+            await one_cancel(_stop_lost(ctx), pass_on=False)
+            return STALLED
         except BaseException:
             await one_cancel(_stop_lost(ctx), pass_on=False)
             raise
