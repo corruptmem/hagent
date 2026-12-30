@@ -1641,9 +1641,11 @@ async def test_each_event_of_a_planned_stop_has_its_steps(
     assert fake.posted() == []
 
 
+@pytest.mark.parametrize("count", [3, worker.MAX_HELD, worker.MAX_HELD + 3])
 async def test_a_planned_stop_goes_before_the_waiting_items(
-    settings: Settings, tmp_path: Path
+    settings: Settings, tmp_path: Path, count: int
 ) -> None:
+    """Also when the agent holds as many items as it can."""
     gate = tmp_path / "gate"
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
@@ -1654,16 +1656,51 @@ async def test_a_planned_stop_goes_before_the_waiting_items(
 
     fake = FakeChannel()
     model = FakeModel(script)
-    items = [fake.put("peer", {"text": f"peer {n}"}) for n in range(3)]
+    items = [fake.put("peer", {"text": f"peer {n}"}) for n in range(count)]
+    held = items[: worker.MAX_HELD]
     async with _running(settings, fake, model) as holds:
-        await _until(lambda: bool(model.seen) and all(holds(i) for i in items))
+        await _until(lambda: bool(model.seen) and all(holds(i) for i in held))
         stop = fake.put("shutdown", {"event": "planned"}, cause="operator")
-        await _until(lambda: holds(stop))
+        if count < worker.MAX_HELD:
+            await _until(lambda: holds(stop))
         gate.touch()
         await _until(lambda: all(fake.state(i) == "acked" for i in (*items, stop)))
         await _until(lambda: not any(holds(i) for i in (*items, stop)))
     order = list(dict.fromkeys(_prompts(m)[-1].split(";")[0] for m in model.seen))
     assert order == [f"[inbox item {i}" for i in (items[0], stop, *items[1:])]
+
+
+async def test_a_notice_of_a_round_that_is_over_needs_no_turn(
+    settings: Settings, tmp_path: Path
+) -> None:
+    gate = tmp_path / "gate"
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if "Hello" in _prompts(messages)[-1] and _returned(messages) is None:
+            wait = f"while [ ! -e {gate} ]; do sleep 0.02; done"
+            return {"shell": {"command": f"# Wait\n{wait}"}}
+        return SILENT
+
+    fake = FakeChannel()
+    model = FakeModel(script)
+    first = fake.put("peer", {"text": "Hello"})
+    async with _running(settings, fake, model) as holds:
+        await _until(lambda: bool(model.seen))
+        rounds = [
+            ("planned", "a"),
+            ("cancelled", "a"),
+            ("planned", "b"),
+        ]
+        items = [
+            fake.put("shutdown", {"event": e, "shutdown_id": i}) for e, i in rounds
+        ]
+        await _until(lambda: all(holds(i) for i in items))
+        gate.touch()
+        every = [first, *items]
+        await _until(lambda: all(fake.state(i) == "acked" for i in every))
+        await _until(lambda: not any(holds(i) for i in every))
+    order = list(dict.fromkeys(_prompts(m)[-1].split(";")[0] for m in model.seen))
+    assert order == [f"[inbox item {i}" for i in (first, items[1], items[2])]
 
 
 async def test_a_wake_shows_the_old_and_the_new_brief(

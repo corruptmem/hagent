@@ -232,7 +232,9 @@ class FakeChannel:
         return _json(page)
 
     def _read(self, limit: int) -> list[dict[str, Any]]:
-        found = [i for i in self.items.values() if i["state"] == "queued"][:limit]
+        found = [i for i in self.items.values() if i["state"] == "queued"]
+        # The app gives an item about a planned stop first.
+        found = sorted(found, key=lambda i: i["kind"] != "shutdown")[:limit]
         for item in found:
             item["state"] = "leased"
             item["attempt"] += 1

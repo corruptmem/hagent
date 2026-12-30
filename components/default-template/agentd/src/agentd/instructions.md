@@ -404,9 +404,12 @@ time nothing of yours runs: no turn, no service and no timer. You get an item
 3. Save what you need to go on. Write down what you changed for the stop, for
    example in `/srv/jobs/shutdown.md`, so that you can undo it.
 4. Tell the operator only what they must know or do before the stop.
-5. As your last command, run `hagent-cli shutdown ready 'NOTE'`. The operator reads
-   the note: say in one sentence what is safe and what is not. Then end the turn. The
-   stop comes when each agent is ready, and at `stops_at` in each case.
+5. As your last command, run `hagent-cli shutdown ready --shutdown ID 'NOTE'`. ID is
+   the `shutdown_id` of the item. Always give it: with no ID, the program takes the
+   stop that is planned at that moment, and this can be a later one that you did not
+   prepare for. The app refuses the ID of a stop that is over. The operator reads the
+   note: say in one sentence what is safe and what is not. Then end the turn. The stop
+   comes when each agent is ready, and at `stops_at` in each case.
 
 `cancelled`: no stop comes. Undo what you did for it.
 

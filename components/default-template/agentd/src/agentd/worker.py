@@ -6,7 +6,9 @@
   They share one history. An invocation has a deadline, so it runs beside
   them.
 - An item about a planned stop of all agents (``shutdown``) goes before the other
-  items of the chat, because it has a time limit.
+  items of the chat, because it has a time limit. The app gives it first. While the
+  agent holds ``MAX_HELD`` items, it does not read, so it looks for such an item
+  before each turn. When the round of a notice is over, the notice needs no turn.
 - The agent renews the leases of the items that it holds. After a stop or a
   crash, the items come back soon.
 - An operator message, an answer and a decision on a request always get an answer,
@@ -160,6 +162,12 @@ class Worker:
         # True after the app knows that this program hears its rooms.
         self._hears = False
         self._freed = asyncio.Event()
+        # True while the agent held too many items to read more. One read at a time:
+        # the reader and the chat both read then.
+        self._full = False
+        self._reads = asyncio.Lock()
+        # The planned stops that are over: cancelled, or the agents run again.
+        self._over: set[str] = set()
         # The next items: the rank, the number of the arrival, and the item.
         self._chat: asyncio.PriorityQueue[tuple[int, int, Item]] = (
             asyncio.PriorityQueue()
@@ -170,7 +178,7 @@ class Worker:
         """Run until the task is cancelled."""
         try:
             async with asyncio.TaskGroup() as group:
-                group.create_task(self._chat_loop())
+                group.create_task(self._chat_loop(group))
                 group.create_task(self._renew_loop())
                 group.create_task(self._park_loop())
                 await self._read_loop(group)
@@ -186,13 +194,18 @@ class Worker:
         wait = FIRST_WAIT
         while True:
             while len(self._held) >= MAX_HELD:
+                self._full = True
                 self._freed.clear()
                 await self._freed.wait()
-            room = MAX_HELD - len(self._held)
             try:
                 if not self._hears:
                     await self._hear()
-                items = await asyncio.to_thread(self._channel.read, WAIT, room, LEASE)
+                async with self._reads:
+                    room = MAX_HELD - len(self._held)
+                    if room > 0:
+                        # The chat waits for this read, so it takes no time.
+                        await self._read(0 if self._full else WAIT, room, group)
+                        self._full = False
             except ChannelError as err:
                 if isinstance(err, ChannelUnavailableError):
                     # The app can be another one now.
@@ -202,8 +215,21 @@ class Worker:
                 wait = min(wait * 2, LAST_WAIT)
                 continue
             wait = FIRST_WAIT
-            for item in items:
-                self._take(item, group)
+
+    async def _read(self, wait: int, room: int, group: asyncio.TaskGroup) -> None:
+        for item in await asyncio.to_thread(self._channel.read, wait, room, LEASE):
+            self._take(item, group)
+
+    async def _look_first(self, group: asyncio.TaskGroup) -> None:
+        """Take the first item of the inbox before the next turn. The turn that ended
+        made room for it."""
+        async with self._reads:
+            if not self._full:
+                return
+            try:
+                await self._read(0, 1, group)
+            except ChannelError as err:
+                log.info("cannot look at the inbox before the turn: %s", err)
 
     async def _hear(self) -> None:
         """Ask the app for the new messages of the rooms. A refusal never stops the
@@ -228,6 +254,8 @@ class Worker:
             group.create_task(self._lease(item.id, PARK_LEASE))
             return
         self._held[item.id] = item
+        if item.kind == "shutdown" and item.data.get("event") != "planned":
+            self._over.add(str(item.data.get("shutdown_id")))
         if item.id in self._ended or item.kind == "invocation":
             group.create_task(self._handle(item))
         else:
@@ -237,8 +265,10 @@ class Worker:
         rank = 0 if item.kind == "shutdown" else 1
         self._chat.put_nowait((rank, next(self._numbers), item))
 
-    async def _chat_loop(self) -> None:
+    async def _chat_loop(self, group: asyncio.TaskGroup) -> None:
         while True:
+            if self._full:
+                await self._look_first(group)
             _, _, item = await self._chat.get()
             if self._blocked is not None and not _waits(item):
                 await self._park(item, self._blocked)
@@ -405,7 +435,12 @@ class Worker:
         if item.kind == "invocation":
             await self._turns.invocation(item)
             return
-        if item.id not in self._ended:
+        over = (
+            item.kind == "shutdown"
+            and item.data.get("event") == "planned"
+            and str(item.data.get("shutdown_id")) in self._over
+        )
+        if item.id not in self._ended and not over:
             await self._turns.chat(item, reply=_waits(item))
             await asyncio.to_thread(self._ended.add, item.id)
         # After the mark of the end: a second attempt must show the same change.

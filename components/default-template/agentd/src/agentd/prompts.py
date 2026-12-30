@@ -80,8 +80,9 @@ SHUTDOWN = {
         " turn, no service and no timer of yours runs. Prepare now: bring the things"
         " that you control to a safe state that holds without you, also when the stop"
         " takes longer. Save your work, and write down what you changed for the stop."
-        " As your last command, run `hagent-cli shutdown ready 'NOTE'` with one"
-        " sentence for the operator. Then end the turn.]"
+        " As your last command, run `hagent-cli shutdown ready --shutdown ID 'NOTE'`"
+        " with the `shutdown_id` of this item and one sentence for the operator. Then"
+        " end the turn.]"
     ),
     "cancelled": (
         "[The stop does not come. Undo what you did for it, and go on as before.]"
