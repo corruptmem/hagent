@@ -41,7 +41,7 @@ from aiohttp import WSMsgType, web
 from aiohttp.typedefs import Handler, Middleware
 
 from hagent_app.health import HEALTH_PATH, publish_port
-from hagent_app.http.errors import ApiError, error_response
+from hagent_app.http.errors import ApiError, error_response, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 
 if TYPE_CHECKING:
@@ -168,7 +168,7 @@ class HttpServer:
     async def _health(_request: web.Request) -> web.Response:
         """``GET api/health``: the event loop runs (``hagent_app.health``). It
         needs no login, so it tells nothing else."""
-        return web.json_response({"ok": True}, headers={"Cache-Control": "no-store"})
+        return json_response({"ok": True}, headers={"Cache-Control": "no-store"})
 
     # ----------------------------------------------------------- events
 
