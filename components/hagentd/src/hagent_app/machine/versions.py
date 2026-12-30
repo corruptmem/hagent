@@ -616,7 +616,7 @@ class MachineVersions:
         # ``cap_full`` is about the saves of the agent and the schedule: a
         # definition-change save can remove one more definition-change
         # version, so it can fit when they do not (review N1).
-        plan = await self._plan(agent_id, self._clock(), adding="agent")
+        plan = await self._plan(agent_id, snaps, self._clock(), adding="agent")
         versions = [
             Version(
                 id=s.name,
@@ -713,9 +713,9 @@ class MachineVersions:
                 )
                 raise VersionError("rate_limited", msg)
         # First: a snapshot with no record is older than the new version.
-        await self._match(agent_id)
+        snaps = await self._matched(agent_id)
         if reason != "before_revert":
-            plan = await self._plan(agent_id, now, adding=reason)
+            plan = await self._plan(agent_id, snaps, now, adding=reason)
             if plan.used >= self._config.version_cap_bytes:
                 gib = 1024**3
                 msg = (
@@ -1093,28 +1093,37 @@ class MachineVersions:
         return found
 
     async def _plan(
-        self, agent_id: str, now: datetime, *, adding: Reason | None = None
+        self,
+        agent_id: str,
+        snaps: list[_Snap],
+        now: datetime,
+        *,
+        adding: Reason | None = None,
     ) -> Retention:
         """What the rules remove (``retention_victims``). It removes nothing."""
         return retention_victims(
-            await self._snaps(agent_id),
+            snaps,
             now=now,
             config=self._config,
             adding=adding,
             in_use=await self._in_use(agent_id),
         )
 
-    async def _match(self, agent_id: str) -> None:
+    async def _matched(self, agent_id: str) -> list[_Snap]:
+        """The versions, each with a record (``_match_records``)."""
         snaps = await self._snaps(agent_id)
         await self._db.run(lambda c: _match_records(c, agent_id, snaps))
+        if any(s.seq is None for s in snaps):
+            return await self._snaps(agent_id)
+        return snaps
 
     async def _prune(
         self, agent_id: str, now: datetime, deleted: Counter[str] | None
     ) -> Retention:
         """Remove what the rules allow, and count it in ``deleted``. The caller holds
         the lock of the agent."""
-        await self._match(agent_id)
-        plan = await self._plan(agent_id, now)
+        snaps = await self._matched(agent_id)
+        plan = await self._plan(agent_id, snaps, now)
         await self._remove(agent_id, plan.victims, now, deleted)
         return plan
 
