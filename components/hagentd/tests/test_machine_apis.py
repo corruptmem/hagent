@@ -24,6 +24,7 @@ from hagent_app.agents import Agent
 from hagent_app.app import App
 from hagent_app.machine import apis, port_proxy, traffic
 from hagent_app.machine.apis import PeerApis
+from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.ports import PortError, parse
 from hagent_app.machine.traffic import ApiCall, Traffic
 from hagent_app.machine.traffic_text import Raw, plain_url_text
@@ -500,12 +501,18 @@ async def test_the_fault_of_the_port_has_its_code(
 ) -> None:
     sender, receiver = await _open(env, machine)
     path = f"/apis/{receiver.id}/data/x"
+    # ``_open`` changed the definition of the receiver. The app then saves a
+    # version of its machine in the background: a write of the test setup.
+    name = machine_name(env.machine._machines().config, receiver.id)
+    step = env.machine._agent_lock(receiver.id)
+    await wait_until(lambda: bool(env.fake.snaps.get(name)) and not step.locked())
 
     async def close(_: str, writer: asyncio.StreamWriter) -> None:
         writer.close()
 
     async def wait(_: str, writer: asyncio.StreamWriter) -> None:
-        await asyncio.sleep(2)
+        # No answer at all: only the limit of the app can end the call.
+        await asyncio.Event().wait()
 
     machine.script = close
     await _refused(env, sender, path, 502, "port_down")
