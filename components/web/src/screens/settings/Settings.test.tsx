@@ -915,6 +915,36 @@ describe("general settings", () => {
     });
   });
 
+  it("hides the list price when the model text changes (TASK-292.41)", async () => {
+    settingsApi((call) => {
+      if (call.path === "/api/settings")
+        return ok(
+          makeSettings({
+            settings: { price_overrides: { "openai:m1": { input: 1 } } },
+          }),
+        );
+      if (call.path === "/api/models/list-price?model=openai%3Am1")
+        return ok({
+          model: "openai:m1",
+          source: "genai-prices:openai",
+          prices: { input: 2, output: 10, cache_read: null, cache_write: null },
+        });
+      return undefined;
+    });
+    await openSettings("general", "pricing");
+    const prices = card("Prices");
+    await userEvent.click(
+      prices.getByRole("button", { name: "Change the override for openai:m1" }),
+    );
+    await prices.findByText(/^Replaces \$2 in/);
+    const model = prices.getByRole("textbox", { name: "Model 1" });
+    await userEvent.type(model, "0");
+    expect(model).toHaveFocus();
+    expect(prices.queryByText(/^Replaces/)).toBeNull();
+    await userEvent.type(model, "{Backspace}");
+    expect(prices.getByText(/^Replaces \$2 in/)).toBeVisible();
+  });
+
   it("removes a price override", async () => {
     const api = settingsApi((call) => {
       if (call.method === "PATCH") return ok(makeSettings());

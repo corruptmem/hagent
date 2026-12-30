@@ -294,7 +294,10 @@ function Prices({ data }: { data: ScopedSettings }) {
                         update(row.id, { looked: row.key.trim() });
                       }}
                     />
-                    <Replaced model={row.looked} />
+                    {/* The price of another text is not the price of this one. */}
+                    {row.looked === row.key.trim() ? (
+                      <Replaced model={row.looked} />
+                    ) : null}
                   </td>
                   {RATE_FIELDS.map(([field, label]) => (
                     <td key={field} className="num" data-label={label}>
