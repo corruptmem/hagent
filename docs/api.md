@@ -61,7 +61,8 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   `tools.ha.admin` is the field `admin` in the object `ha` in the object
   `tools`.
 - JSON has no `NaN`, `Infinity` or `-Infinity`. The API refuses a body
-  with these tokens (`invalid_json`). A response never holds them: the app
+  with these tokens, or with a number that is too large for a float, for
+  example `1e999` (`invalid_json`). A response never holds them: the app
   writes a number that is not finite as `null`.
 
 ## Errors
@@ -78,7 +79,7 @@ Each error response has this body:
 
 | Status | Code | Cause |
 |---|---|---|
-| 400 | `invalid_json` | The body is not JSON, or it holds `NaN`, `Infinity` or `-Infinity`. |
+| 400 | `invalid_json` | The body is not JSON, or it holds a number that is not finite. |
 | 400 | `invalid_body` | The body is JSON, but a field is missing or has the wrong type. |
 | 400 | `invalid_query` | A query parameter is missing or is not valid. |
 | 401 | `login_required` | The login is on, and the request has no session. |
@@ -488,11 +489,10 @@ every default value.
 | `tools.ha.admin` | true or false | `false` | TASK-248. Each entity and service, and the admin tools. Then `read`, `control` and `services` must be empty. |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
-| `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | |
-| `concurrency.queue_size` | integer | 10 | 1 to 100. The changes of managed inputs do not count: 200 of them can wait for each agent. |
-| `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
-| `concurrency.coalesce_sources` | list of `event` and `schedule` | `["event", "schedule"]` | The sources that merge. No other source is permitted. An empty list turns the merge off. |
-| `concurrency.coalesce_max_changes` | integer | 100 | 10 to 1000. The most `changes` (or `events`) entries of one merged invocation. |
+| `concurrency.max_unanswered` | integer | 10 | 1 to 100. TASK-292.24. The most invocations of one inbox that have no answer yet (design section 9.6). The chat has a limit of its own. The changes of managed inputs do not count: 200 of them can wait for each agent. |
+| `concurrency.when_full` | `refuse` or `replace_oldest` | `refuse` | TASK-292.24. What happens to one more invocation. `refuse`: it fails with `queue_full`. `replace_oldest`: the oldest one ends with the status `cancelled`. Nothing replaces a message of an agent, a room or a connected program: at most 100 of them wait. |
+| `concurrency.mode`, `concurrency.queue_size` | old fields | | TASK-292.24. The app still reads them and stores the new fields in their place (design section 9.6). Not together with a new field. |
+| `concurrency.coalesce`, `concurrency.coalesce_sources`, `concurrency.coalesce_max_changes` | old fields | | TASK-292.24. They have no effect. The app takes only the old defaults: `true`, `["event", "schedule"]` and `100`. Another value gives `definition_invalid`. |
 | `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the agent cannot give one (design section 9.7). The response path of this result is `fallback`. |
 | `on_failure.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
@@ -627,22 +627,23 @@ as it does for `data.peer` and `data.fork`. So such a caller cannot make a
 review. Invocations of earlier versions can also have the source `system`
 and the reasons `instructions_changed`, `manual` and `wake_up`.
 
-**Coalesced invocations (task-57).** In mode `queued`, the router merges
+**Coalesced invocations (task-57).** The router merges
 waiting invocations of one agent that have the same **merge key**. The
 merge key is the source and the trigger that made the invocation (`event`
-or `schedule`). Only a source
-in `concurrency.coalesce_sources` merges. A review (`data.review`) and an
-Assist or chat message never merge.
-The rules:
+or `schedule`). A review (`data.review`) and an
+Assist or chat message never merge. An invocation waits in the router only while the
+one before it goes into the inbox, or from the last run of the app. In the inbox, a
+new fire merges into the item of the same trigger that waits, by the rules of
+`docs/design-machine.md` section 7.1: the item then holds the newest data and a
+`count`.
+The rules of the router:
 
 - A new invocation merges into the waiting invocation with the same merge
-  key. It takes no queue slot, so the queue limit never refuses it. Each
-  merge key thus holds at most one waiting invocation. A new invocation
-  with a merge key that has no waiting invocation needs a free slot, as
-  before.
-- When an invocation starts, every other waiting invocation with its merge
-  key merges into it. This finds the rows of the last app run after a
-  restart.
+  key. It takes no place, so `concurrency.max_unanswered` never refuses it. The same
+  is true for a merge in the inbox. Each merge key thus holds at most one waiting
+  invocation.
+- After a restart, the waiting invocations of the last app run with the same
+  merge key merge again.
 - The invocation that runs is the **head**. A merged invocation is a
   **part**. Its row stays `queued` until the head ends. Then:
   - The head ended (`ok`, `fallback` or `error`): the part ends with the
@@ -650,9 +651,8 @@ The rules:
     (the ID of the head).
   - The head was cancelled: the part ends `cancelled` with
     `coalesced_into`.
-  - The app stopped while the head waited or ran: the part stays `queued`
-    and runs again after the next start. The parts of one merge key merge
-    again then.
+  - The app stopped while the head waited or ran: the part stays `queued`.
+    After the next start, it is a part of the head again.
 - No model call happens for a part, and the integration gets no result
   event for it.
 - Two triggers, or an event and a schedule, never merge.
@@ -674,8 +674,7 @@ The head keeps its source, its caller metadata and its own keys
 | `schedules` | `schedule`: each fire, in order, with the keys of `schedule` and the `data` of the item. At most the newest 20. |
 | `coalesced` | `{"count": <parts>, "omitted": <entries>}`: the number of parts, and the number of entries that a limit dropped. |
 
-`changes` and `events` hold at most `concurrency.coalesce_max_changes`
-entries each (default 100). The limit keeps the last change of each
+`changes` and `events` hold at most 100 entries each. The limit keeps the last change of each
 entity first, then the newest other entries. `count` and `latest` stay
 complete. The trace of the head lists the parts (see "Read an invocation
 trace").
@@ -903,10 +902,22 @@ Returns `{"agents": [<agent without definition>, ...], "unsupported":
 [...]}`. `agents` is sorted by name. An agent in the list has no
 `definition`. It has one field of its definition: `kind`.
 
-`unsupported` lists the stored agents of a kind that no harness takes, for
-example a pipeline agent or a code agent (TASK-255): `[{"id", "name", "kind"}]`. The
-app does not load these agents, and no other route returns them. Their
-rows stay in the database.
+`unsupported` lists the stored agents that the app cannot run, sorted by
+name. The app does not load these agents: they do not run, and `GET
+api/agents/{id}` returns 404 `agent_not_found`. Their rows stay in the
+database. Each item has these fields:
+
+| Field | Content |
+|---|---|
+| `id`, `name`, `kind`, `version` | As in an agent. |
+| `reason` | `kind`: no harness takes the kind, for example of a pipeline agent or a code agent (TASK-255). `definition`: the current definition does not load, because this release refuses it (TASK-292.20). |
+| `problem` | Why, in words. |
+| `restore_version` | For `definition`: the newest version that loads, or `null`. Otherwise `null`. |
+
+Until its delete, such an agent keeps its name and its skills. "Export an
+agent" and "Delete an agent" work for each of them. For the reason
+`definition`, "List versions", "Read a version" and "Restore a version" also
+work. After a restore, it is a normal agent again.
 
 ### Create an agent
 
@@ -934,6 +945,18 @@ The UI creates a machine agent with "New machine agent".
 `GET api/agents/{id}`
 
 Returns the agent.
+
+### Export an agent
+
+`GET api/agents/{id}/export`
+
+Returns the agent as a file (`Content-Disposition: attachment`):
+`{"id", "name", "kind", "enabled", "version", "created_at", "updated_at",
+"definition"}`. `definition` is the current definition as it is stored. The
+app does not check it, so the route also works for an agent that the app
+cannot run (`unsupported` in "List agents"). A stored text that is not JSON,
+or that has a number that JSON does not have (`NaN`, or one that is too large), is
+a string. 404 `agent_not_found`: no such agent, or a deleted one.
 
 ### Edit an agent
 
@@ -974,6 +997,11 @@ Each deleted agent sends its own `deleted` change event. Returns
 `{"deleted": true}`. The app ignores the query parameter `private_store` of
 an earlier version.
 
+The optional query parameter `base_version` is the current version that the client
+knows. If the agent has another current version, the app deletes nothing and answers
+409 `version_conflict`, with `current_version` in `details`. A `base_version` that is
+not an integer gives 400.
+
 The app keeps the versions of a deleted agent, because history records
 refer to them. The name of a deleted agent is free again.
 
@@ -994,6 +1022,7 @@ A version object has these fields:
 | `note` | Why the version exists, at most 2000 characters, or `null`. Only the approval of a harness request sets it (see "Harness requests"). |
 | `request_id` | The ID of the approved harness request, or `null`. |
 | `user_id`, `user_name` | The person who made the version, or `null` (see "The person of a record"). |
+| `loads` | `false` when this release refuses the stored definition. "Read a version" and "Restore a version" then return 422 `definition_invalid`. |
 | `definition` | The definition. Only in "Read a version". |
 
 ### Read a version
@@ -1157,7 +1186,7 @@ With `"preview": true`, the app saves nothing and returns:
 ```json
 {"preview": true, "version": 4,
  "definition": {"...": "..."},
- "changes": [{"path": "concurrency.queue_size", "old": 20, "new": 10}]}
+ "changes": [{"path": "concurrency.max_unanswered", "old": 20, "new": 10}]}
 ```
 
 `changes` has the format of "Compare two versions".
@@ -1188,7 +1217,7 @@ conversation ID `chat` (design section 9.1). The integration link refuses
 the source `chat`, so only these routes make chat messages.
 
 The chat messages of one agent run one at a time in one **chat queue**.
-The chat queue is outside the concurrency mode of the agent, so a chat
+The chat queue is outside `concurrency` of the agent, so a chat
 message does not wait for an invocation from another source (design
 section 9.6). The queue holds at most `router.assist_queue_size` messages.
 
@@ -1285,7 +1314,7 @@ An entry has the `type` `turn` and is one invocation of any source.
   Both are null for every other invocation.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
-  refused at once (for example `busy`). A refused chat message and a refused peer message show.
+  refused at once (for example `queue_full`). A refused chat message and a refused peer message show.
 - The app replaces each API key and the link secret with `[redacted]`.
 
 Errors: 400 `invalid_query` when `limit` or `before` is not valid, or
@@ -3244,8 +3273,8 @@ caller data holds `peer`: `{"agent_id", "agent_name", "depth",
 text as a labelled peer message (data, not instructions), not as the
 request text. The integration link refuses this source. The receiver pays for the invocation from its own
 budget. The invocation has no parent invocation, so a cancel of the
-sender does not reach it. In concurrency mode `restart`, a peer message
-waits as in mode `queued`, and a later invocation does not cancel it.
+sender does not reach it. With `concurrency.when_full` `replace_oldest`, a peer
+message replaces nothing, and a later invocation does not replace it.
 When a queued message starts, the router runs the checks of the sender and
 of both allowlists again. If one fails, the invocation ends with that code
 (`peer_not_found`, `peer_sub_agent`, `peer_off`, `tool_off`,
@@ -3265,7 +3294,7 @@ error codes:
 | `peer_not_accepted` | `accept_from` of the receiver does not name the caller. |
 | `peer_depth_limit` | The message would pass the lower `peers.max_depth` of the two agents. A message from an invocation of another source has depth 1; a message from a peer invocation has its depth plus 1. |
 | `peer_rate_limit` | The caller sent the lower `peers.max_per_hour` of the two agents to this receiver in the last hour. |
-| `busy`, `queue_full` | The router refused the invocation at once (concurrency of the receiver). |
+| `queue_full` | The router refused the invocation at once (`concurrency` of the receiver). |
 
 `peer.send` counts as a write: a dry run records the call and does not
 make it. The audit log records each call.
@@ -3391,7 +3420,7 @@ Unknown keys fail with `invalid_spec`.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "device"` | Each device: `id`, `agent_id`, `key`, `name`, `spec`, `identifier`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `sub_agent`, `parallel_agent`, `limit_reached`, `key_in_use`. |
+| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `sub_agent`, `limit_reached`, `key_in_use`. |
 | `self.update` | `kind: "device"`, `item_id`, `spec` | The device. Errors: `not_owner`, `invalid_spec`, `fixed_field` (the key). |
 | `self.delete` | `kind: "device"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the device. Errors: `not_owner`, `device_in_use`. |
 

@@ -132,6 +132,22 @@ def refuse_constant(token: str) -> Any:
     raise ValueError(msg)
 
 
+def finite_float(token: str) -> float:
+    """``parse_float`` of ``json.loads``: a number that is too large for a
+    float is not an infinity."""
+    number = float(token)
+    if not math.isfinite(number):
+        msg = f"the number {token[:40]} is too large"
+        raise ValueError(msg)
+    return number
+
+
+def loads_strict(raw: str | bytes) -> Any:
+    """``json.loads`` that raises ``ValueError`` for each number that is not
+    finite."""
+    return json.loads(raw, parse_constant=refuse_constant, parse_float=finite_float)
+
+
 def loads_counted(
     raw: Raw,
     max_values: int = MAX_VALUES,

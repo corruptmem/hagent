@@ -12,9 +12,9 @@ describe("the known kind of an agent (TASK-185)", () => {
     );
     const client = new QueryClient();
     expect(knownKind(client, "other")).toBe("machine");
-    client.setQueryData(agentsQuery().queryKey, [
-      { ...makeAgent(), kind: "machine" },
-    ]);
+    client.setQueryData(agentsQuery().queryKey, {
+      agents: [{ ...makeAgent(), kind: "machine" }],
+    });
     expect(knownKind(client, AGENT_ID)).toBe("machine");
     expect(knownKind(client, "other")).toBeUndefined();
     forgetKind("other");

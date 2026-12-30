@@ -32,12 +32,46 @@ class Agent:
 
 
 @dataclass(frozen=True, slots=True)
-class AgentVersion:
-    """One definition version. A version never changes."""
+class StoredAgent:
+    """The row of a live agent. ``text`` is its current definition as it is in
+    the database: it can be one that does not load."""
+
+    id: str
+    name: str
+    enabled: bool
+    kind: str
+    version: int
+    text: str
+    created_at: str
+    updated_at: str
+    parent_agent_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class UnsupportedAgent:
+    """A live agent that the app cannot run, so it does not load it.
+
+    ``reason`` is ``kind`` (no harness takes the kind) or ``definition`` (the
+    current definition is not valid for this release). ``problem`` says it in
+    words. ``restore_version`` is the newest version that loads, or ``None``.
+    """
+
+    id: str
+    name: str
+    kind: str
+    version: int
+    reason: Literal["kind", "definition"]
+    problem: str
+    restore_version: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VersionRecord:
+    """The record of one definition version, without the definition. ``loads``
+    is false when the stored definition is not valid for this release."""
 
     agent_id: str
     version: int
-    definition: AgentDefinition
     change: Change
     source_agent_id: str | None
     source_version: int | None
@@ -49,6 +83,14 @@ class AgentVersion:
     # The person of the session who saved the version (TASK-267.2).
     user_id: str | None = None
     user_name: str | None = None
+    loads: bool = True
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AgentVersion(VersionRecord):
+    """One definition version. A version never changes."""
+
+    definition: AgentDefinition
 
 
 @dataclass(frozen=True, slots=True)

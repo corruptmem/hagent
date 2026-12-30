@@ -856,6 +856,35 @@ async def test_the_stream_of_a_real_store(tmp_path: Path) -> None:
         await store.stop()
 
 
+async def test_a_live_stream_names_the_seq_before_its_first_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-293.21: a client with no event yet resumes after this seq. A write
+    can reach the hub after the subscribe with a seq up to it: the stream does
+    not send it, or the resume would differ from the stream."""
+    feed = FakeFeed()
+    fill(feed, 3)
+    async with stream_env(tmp_path, feed) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+
+            async def ahead() -> int:
+                return 4
+
+            with monkeypatch.context() as patch:
+                patch.setattr(feed, "last_seq", ahead)
+                response = await client.get("/radio/stream")
+            assert response.headers["Hagent-Radio-Seq"] == "4"
+            fill(feed, 2)
+            sse = Sse(response)
+            assert (await sse.next())["id"] == "5"
+            resumed = await client.get("/radio/stream?after=4")
+            assert "Hagent-Radio-Seq" not in resumed.headers
+            assert (await Sse(resumed).next())["id"] == "5"
+            events = await client.get("/radio/events")
+            assert "Hagent-Radio-Seq" not in events.headers
+
+
 def store_record(address: str, t: float) -> dict[str, Any]:
     return {
         "address": address,

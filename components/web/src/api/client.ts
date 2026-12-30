@@ -16,7 +16,7 @@ import type {
   InvocationSummaryReport,
   Trace,
   AgentDefinition,
-  AgentSummary,
+  AgentList,
   Diff,
   HaUsers,
   NotifyServices,
@@ -147,10 +147,13 @@ export const api = {
     request<DiagnosticsStatus>("PATCH", "api/diagnostics", body),
   getMemoryReport: (top = 10) =>
     request<MemoryReport>("GET", `api/diagnostics/memory?top=${String(top)}`),
-  listAgents: () =>
-    request<{ agents: AgentSummary[] }>("GET", "api/agents").then(
-      (r) => r.agents,
-    ),
+  listAgents: () => request<AgentList>("GET", "api/agents"),
+  /** The address of the definition as it is stored, for a download. */
+  exportAgentUrl: (id: string) => appUrl(`${agentPath(id)}/export`).pathname,
+  restoreAgent: (id: string, version: number, baseVersion: number) =>
+    request<Agent>("POST", `${agentPath(id)}/versions/${version}/restore`, {
+      base_version: baseVersion,
+    }),
   getAgent: (id: string) => request<Agent>("GET", agentPath(id)),
   defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   harnesses: () => request<HarnessList>("GET", "api/harnesses"),
@@ -176,8 +179,15 @@ export const api = {
     request<Agent>("PUT", `${agentPath(id)}/enabled`, { enabled }),
   copyAgent: (id: string, name?: string) =>
     request<Agent>("POST", `${agentPath(id)}/copy`, name ? { name } : {}),
-  deleteAgent: (id: string) =>
-    request<{ deleted: boolean }>("DELETE", agentPath(id)),
+  /** With `baseVersion`, the app refuses the delete when the agent has another
+   * version now (`version_conflict`). */
+  deleteAgent: (id: string, baseVersion?: number) =>
+    request<{ deleted: boolean }>(
+      "DELETE",
+      baseVersion === undefined
+        ? agentPath(id)
+        : `${agentPath(id)}?base_version=${String(baseVersion)}`,
+    ),
   listVersions: (id: string) =>
     request<{ versions: VersionSummary[] }>(
       "GET",

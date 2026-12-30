@@ -23,6 +23,9 @@ buffer dropped in that time. Then it sends the buffer, without the seqs that
 it already read. So a resume by seq has no hole and no repeat. A resume by
 ``since`` starts at the last mark of the store at or before that time, so it
 can repeat records of up to a few seconds: the client drops them by seq. A
+stream with no resume point starts after the top seq of the store at the
+subscribe. The header ``Hagent-Radio-Seq`` names this seq, so a client can
+resume also when it got no record. A
 resume seq above the top seq of the store (a new store file) gives
 ``missed`` and starts at the live point. The store keeps no derived events,
 so the event stream has no resume: it sends the present devices and
@@ -837,12 +840,22 @@ class RadioStreams:
         failure: str | None = None
         response: web.StreamResponse | None = None
         try:
+            if stream.kind == "records" and stream.live:
+                # No other task runs between the subscribe and this read. A write
+                # that the store gave a seq before it can still come to
+                # ``_on_batch``: the stream does not send it, so the stream and a
+                # resume after this seq have the same records.
+                stream.done_seq = await feed.last_seq()
+                place = {"Hagent-Radio-Seq": str(stream.done_seq)}
+            else:
+                place = {}
             start = await self._start(feed, stream)
             response = web.StreamResponse(
                 headers={
                     "Content-Type": "text/event-stream",
                     "Cache-Control": "no-cache",
                     "X-Accel-Buffering": "no",
+                    **place,
                 }
             )
             # The middleware sets this header only on an answer that is not

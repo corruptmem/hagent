@@ -113,15 +113,23 @@ class AgentsComponent:
             kinds=self.kinds,
         )
         await self.kinds.load(ctx.db)
-        # TASK-255.3: a stored agent of a removed kind stays
-        # in the database. The app does not load it, and it says so once.
+        # A stored agent that the app cannot run stays in the database. The app
+        # does not load it, and it says so once.
         unsupported = await self._service.unsupported_agents()
-        if unsupported:
+        if old := [a for a in unsupported if a.reason == "kind"]:
             _LOG.warning(
                 "%d stored agents have a kind that no harness takes; the app "
                 "does not load them: %s",
-                len(unsupported),
-                ", ".join(f"{a['name']} ({a['kind']}, {a['id']})" for a in unsupported),
+                len(old),
+                ", ".join(f"{a.name} ({a.kind}, {a.id})" for a in old),
+            )
+        if bad := [a for a in unsupported if a.reason == "definition"]:
+            _LOG.warning(
+                "%d stored agents have a definition that this release cannot "
+                "read, so they do not load; restore an earlier version or delete "
+                "them in the agents list: %s",
+                len(bad),
+                "; ".join(f"{a.name} ({a.id}): {a.problem}" for a in bad),
             )
 
     async def stop(self) -> None:
