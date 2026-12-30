@@ -83,6 +83,7 @@ from hagent_app.scheduler.specs import (
     time_kind,
 )
 from hagent_app.storage import transaction
+from hagent_app.storage.retention import record_run
 from hagent_app.tools.base import ToolContext, ToolEnv
 from hagent_app.tools.basis import Definitions, Grounds
 from hagent_app.tools.scope import REGISTRY_CHANGING, ScopeDeniedError
@@ -1581,7 +1582,8 @@ class SchedulerComponent:
 
     async def _prune(self) -> None:
         before = self._clock() - timedelta(days=self._config.retention_days)
-        await self._db.run(lambda c: store.prune(c, before))
+        counts = await self._db.run(lambda c: store.prune(c, before))
+        await record_run(self._db, "scheduler", counts)
 
     def _on_radio(self, events: Sequence[Any]) -> None:
         """The listener of the radio events. It runs on the loop after each

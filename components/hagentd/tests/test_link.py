@@ -345,11 +345,11 @@ async def test_exemption_covers_only_the_link_path(env: Env, path: str) -> None:
         assert (await resp.json())["error"]["code"] == "forbidden"
 
 
-def test_default_components_exempt_only_the_link_path() -> None:
+def test_default_components_exempt_only_the_link_and_the_health_path() -> None:
     components = default_components()
     guard = next(c for c in components if isinstance(c, IngressGuard))
     assert guard._exempt == ()
-    assert guard._exempt_exact == {LINK_PATH}
+    assert guard._exempt_exact == {"/api/link/ws", "/api/health"}
     assert guard._exempt_path(LINK_PATH)
     assert not guard._exempt_path(LINK_PATH + "/x")
     assert not guard._exempt_path(INFO_PATH)

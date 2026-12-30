@@ -341,9 +341,7 @@ update. End it then.
    sudo cp /etc/containers/systemd/hagent.container /var/lib/hagent.container.bak
    ```
 
-   To go back, stop the app, put the data folder and the unit back, and run
-   `sudo podman tag localhost/hagent:previous localhost/hagent:latest`. See
-   "Back to the version before" below.
+   To go back, do each step of "Back to the version before" below.
 2. Get the new version:
 
    ```sh
@@ -359,6 +357,7 @@ update. End it then.
 
 Read `CHANGELOG.md` before an update. The app migrates its
 database at the start: it changes the tables to the form that the new version needs.
+This can take minutes. The health check does not end the app in this time (section 8).
 
 **Back to the version before.** The old image needs the copy of the data folder from step 1.
 When you start the old image on the database of the new version, the app ends at once with
@@ -373,10 +372,24 @@ The unit starts the app again each 10 seconds, so the log repeats this line. The
 ways out:
 
 - Go forward: start the new image again. Nothing is lost.
-- Go back: stop the app, move `/var/lib/hagent` aside, and put the copy of step 1 back. The
-  changes after the copy are only in the folder that you moved. Then start the old image.
+- Go back: do all of these steps, in this order. They put back the data, the unit and the
+  image of step 1. The changes after the copy are then only in `/var/lib/hagent.new`.
 
-An update that brings no migration changes nothing here: the old image opens its database.
+  ```sh
+  sudo systemctl stop hagent
+  sudo mv /var/lib/hagent /var/lib/hagent.new
+  sudo cp -a /var/lib/hagent.bak /var/lib/hagent
+  sudo cp /var/lib/hagent.container.bak /etc/containers/systemd/hagent.container
+  sudo podman tag localhost/hagent:previous localhost/hagent:latest
+  sudo systemctl daemon-reload
+  sudo systemctl start hagent
+  ```
+
+  systemd uses the old unit only after the `daemon-reload`. Without it, the health check
+  of the new unit can end the old image during a long start.
+
+After an update that brought no migration, the old image also opens the present database.
+Then leave out the `mv` and the `cp -a`. The other steps stay.
 
 **Update from version 0.6.0 or older.** The unit does not name the AppArmor
 profile `hagent` and the seccomp profile `/etc/hagent/seccomp.json` any more.
@@ -404,6 +417,32 @@ data folder.
 | The log since the last boot | `sudo journalctl -u hagent -b` |
 
 The app stops in 20 s after SIGTERM. The unit gives the container 40 s.
+
+### The health check
+
+Each minute, Podman asks the app for an answer. The check fails when the app holds its
+port and does not answer in 30 s. After 5 failures in a row, Podman kills the container
+and systemd starts it again (`HealthOnFailure=kill` and `Restart=always` in the unit).
+So an app that is blocked for good comes back after 5 to 8 minutes. The machines run on.
+A start, a stop and a migration are no failure.
+
+The state and the last checks:
+
+```sh
+sudo podman inspect hagent --format '{{json .State.Health}}'
+```
+
+After such a restart, the log has the reason. Look for `loop stall`: this record has the
+stack of the blocked code.
+
+```sh
+sudo journalctl -u hagent | grep -A 40 "loop stall"
+```
+
+An install from before TASK-293.2 needs the new unit (step 4 of section 7). Without it,
+Podman shows the failure and does not end the container. Use an image from before
+TASK-293.2 only with its own unit: its check also fails during a long start. To go back
+to such an image, do each step of "Back to the version before" in section 7.
 
 ## 9. Keep the token safe
 

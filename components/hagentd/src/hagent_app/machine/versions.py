@@ -35,6 +35,7 @@ import json
 import logging
 import secrets
 import string
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -50,6 +51,7 @@ from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError, foreign_text
 from hagent_app.machine.states import caused, iso
 from hagent_app.storage.database import transaction
+from hagent_app.storage.retention import record_run
 
 if TYPE_CHECKING:
     import sqlite3
@@ -387,18 +389,18 @@ def pending_reverts(conn: sqlite3.Connection) -> dict[str, str]:
 
 def _mark_deleted(
     conn: sqlite3.Connection, agent_id: str, names: list[str], now: datetime
-) -> None:
+) -> int:
     with transaction(conn):
         conn.executemany(
             "UPDATE machine_versions SET deleted_at = ?"
             " WHERE agent_id = ? AND snapshot = ? AND deleted_at IS NULL",
             [(_now_text(now), agent_id, n) for n in names],
         )
-        conn.execute(
+        return conn.execute(
             "DELETE FROM machine_versions WHERE agent_id = ?"
             " AND deleted_at IS NOT NULL AND deleted_at < ?",
             (agent_id, _now_text(now - timedelta(days=RECORD_DAYS))),
-        )
+        ).rowcount
 
 
 def _last_definition(conn: sqlite3.Connection, agent_id: str) -> int | None:
@@ -567,6 +569,7 @@ class MachineVersions:
         label: str = "",
         *,
         definition_version: int | None = None,
+        deleted: Counter[str] | None = None,
     ) -> Version:
         """Save a version. The caller holds the lock of the agent.
 
@@ -601,7 +604,7 @@ class MachineVersions:
                     " versions_definition."
                 )
                 raise VersionError("too_large", msg)
-            await self._apply(agent_id, plan, now)
+            await self._apply(agent_id, plan, now, deleted)
         name = snapshot_name(reason, now)
         await self._machines.snapshot(agent_id, name)
         await self._db.run(
@@ -850,13 +853,16 @@ class MachineVersions:
         """The hourly task: retention, the cap and the scheduled saves.
         Each machine that runs gets a scheduled version when its newest one
         is older than the schedule."""
+        deleted: Counter[str] = Counter()
         for agent_id in agent_ids:
             try:
-                await self._tick_one(agent_id)
+                await self._tick_one(agent_id, deleted)
             except Exception:
                 _LOG.exception("version upkeep of agent %s failed", agent_id)
 
-    async def _tick_one(self, agent_id: str) -> None:
+        await record_run(self._db, "versions", deleted)
+
+    async def _tick_one(self, agent_id: str, deleted: Counter[str]) -> None:
         async with self._lock(agent_id):
             if await self._machines.get(agent_id) is None:
                 return
@@ -864,7 +870,7 @@ class MachineVersions:
                 return  # the retention could remove its version
             now = self._clock()
             plan = await self._retention(agent_id, now)
-            await self._apply(agent_id, plan, now)
+            await self._apply(agent_id, plan, now, deleted)
             if plan.used > self._config.version_cap_bytes:
                 _LOG.warning(
                     "the versions of agent %s use %d bytes, above the cap of"
@@ -883,7 +889,7 @@ class MachineVersions:
             if scheduled and now - scheduled[-1].time < due:
                 return
             try:
-                await self.save_locked(agent_id, "schedule", "")
+                await self.save_locked(agent_id, "schedule", "", deleted=deleted)
             except VersionError as err:
                 _LOG.warning(
                     "no scheduled version for agent %s: %s", agent_id, err.message
@@ -901,12 +907,28 @@ class MachineVersions:
             snaps, now=now, config=self._config, adding=adding, mounted=mounted
         )
 
-    async def _apply(self, agent_id: str, plan: Retention, now: datetime) -> None:
+    async def _apply(
+        self,
+        agent_id: str,
+        plan: Retention,
+        now: datetime,
+        deleted: Counter[str] | None,
+    ) -> None:
         if plan.victims:
-            await self._remove(agent_id, plan.victims, now)
+            await self._remove(agent_id, plan.victims, now, deleted)
 
-    async def _remove(self, agent_id: str, names: list[str], now: datetime) -> None:
+    async def _remove(
+        self,
+        agent_id: str,
+        names: list[str],
+        now: datetime,
+        deleted: Counter[str] | None = None,
+    ) -> None:
         for name in names:
             await self._machines.delete_snapshot(agent_id, name)
+            if deleted is not None:
+                deleted["snapshots"] += 1
             _LOG.info("machine version %s of agent %s removed", name, agent_id)
-        await self._db.run(lambda c: _mark_deleted(c, agent_id, names, now))
+        rows = await self._db.run(lambda c: _mark_deleted(c, agent_id, names, now))
+        if deleted is not None:
+            deleted["machine_versions"] += rows

@@ -339,6 +339,12 @@ async def test_retention_keeps_the_newest_and_drops_old_versions(
             assert await b.versions.unmount(AGENT)
             await b.versions.tick([AGENT])
             assert mounted not in b.snaps()
+            row = await db.run(
+                lambda c: c.execute(
+                    "SELECT deleted FROM retention_runs WHERE job='versions'"
+                ).fetchone()
+            )
+            assert json.loads(row[0])["snapshots"] == 1
         finally:
             await b.machines._incus.close()
             await db.close()

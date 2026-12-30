@@ -40,7 +40,8 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import WSMsgType, web
 from aiohttp.typedefs import Handler, Middleware
 
-from hagent_app.http.errors import ApiError, error_response
+from hagent_app.health import HEALTH_PATH, publish_port
+from hagent_app.http.errors import ApiError, error_response, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 
 if TYPE_CHECKING:
@@ -99,7 +100,12 @@ class HttpServer:
         self.pulse_history: Callable[[], dict[str, Any]] | None = None
         self._pulse_task: asyncio.Task[None] | None = None
         self._unsubscribe = self.events.subscribe(self._fan_out)
-        self.add_routes([web.get(EVENTS_PATH, self._events_ws)])
+        self.add_routes(
+            [
+                web.get(EVENTS_PATH, self._events_ws),
+                web.get(HEALTH_PATH, self._health),
+            ]
+        )
 
     # ------------------------------------------------------------ hooks
 
@@ -137,6 +143,8 @@ class HttpServer:
         self._runner = runner
         self._site = web.TCPSite(runner, self._host, port)
         await self._site.start()
+        if self.port is not None:
+            publish_port(self.port)
         _LOG.info("HTTP server listens on port %s", self.port)
 
     async def stop(self) -> None:
@@ -155,6 +163,12 @@ class HttpServer:
             if isinstance(address, tuple):
                 return int(address[1])
         return None
+
+    @staticmethod
+    async def _health(_request: web.Request) -> web.Response:
+        """``GET api/health``: the event loop runs (``hagent_app.health``). It
+        needs no login, so it tells nothing else."""
+        return json_response({"ok": True}, headers={"Cache-Control": "no-store"})
 
     # ----------------------------------------------------------- events
 
