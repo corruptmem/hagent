@@ -97,8 +97,11 @@ impl Arg {
 pub enum Show {
     /// Each field, one on a line.
     Tree,
-    /// As `Tree`, without this field.
-    Without(&'static str),
+    /// The facts of `/self`: a tree with a short list of the models and with no
+    /// routes.
+    Facts,
+    /// One row for each item of the list `key`, and no other field.
+    Only(&'static str, &'static [&'static str]),
     /// One row for each item of the list `key` (an empty key: the answer is
     /// the list). A column is a path of fields.
     Rows(&'static str, &'static [&'static str]),
@@ -485,8 +488,24 @@ pub const COMMANDS: &[Command] = &[
         routes: &["GET /self"],
         errors: &["not_found"],
         example: "hagent-cli self get",
-        notes: "The text output leaves out the list of the routes. --json has it.",
-        show: Show::Without("routes"),
+        notes: "The text output leaves out the list of the routes, and it shows at most 20 \
+models: all of them, or the first one and the first callable ones. self list-models shows each \
+model. --json has everything.",
+        show: Show::Facts,
+        ..DEFAULT
+    },
+    Command {
+        noun: "self",
+        verb: "list-models",
+        about: "Each model that the operator allows: if you can call it now, and its highest effort.",
+        routes: &["GET /self"],
+        errors: &["not_found"],
+        example: "hagent-cli self list-models",
+        notes: "The list can have more than 1,000 rows, so search it: hagent-cli self \
+list-models | grep -F openai/gpt-5. effort_cap is - for \
+a model with no limit. problem tells why callable is false. A model that is not in the list is not \
+allowed. --json prints the whole answer of the route, as self get --json does.",
+        show: Show::Only("allowed_models", &["key", "callable", "effort_cap", "problem"]),
         ..DEFAULT
     },
     Command {
@@ -2250,7 +2269,7 @@ pub const CODES: &[Code] = &[
         "model_not_allowed",
         6,
         "You cannot call this model.",
-        "hagent-cli model list shows the models that you can call",
+        "hagent-cli self list-models shows the models that you can call",
     ),
     code(
         "request_not_allowed",

@@ -5,13 +5,16 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::process;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::error::{Failure, Result, printable};
 use crate::table::Show;
 
 /// The most characters of one cell of a row.
 const CELL: usize = 200;
+/// The most models in the text of the facts. The shell of an agent shows only the
+/// last 16 KB of an output, and the list of a machine can have 1,000 models.
+const MODELS: usize = 20;
 /// The fields that come first in the text of an object.
 const FIRST: &[&str] = &[
     "id",
@@ -53,12 +56,10 @@ pub fn text(show: Show, body: &Value) -> String {
             out.push_str("{}\n");
         }
         Show::Tree => tree(&mut out, body, 0),
-        Show::Without(field) => {
-            let mut body = body.clone();
-            if let Some(map) = body.as_object_mut() {
-                map.remove(field);
-            }
-            tree(&mut out, &body, 0);
+        Show::Facts => tree(&mut out, &facts(body), 0),
+        Show::Only(key, columns) => {
+            let list = body.get(key).cloned().unwrap_or_else(|| json!([]));
+            rows(&mut out, "", columns, &list);
         }
         Show::Rows(key, columns) => rows(&mut out, key, columns, body),
         Show::History => history(&mut out, body),
@@ -67,6 +68,38 @@ pub fn text(show: Show, body: &Value) -> String {
         Show::Answer => out = answer(body),
     }
     out
+}
+
+/// `/self` with no routes and with a short list of the models.
+fn facts(body: &Value) -> Value {
+    let mut body = body.clone();
+    let Some(map) = body.as_object_mut() else {
+        return body;
+    };
+    map.remove("routes");
+    let Some(Value::Array(all)) = map.get("allowed_models") else {
+        return body; // An older app.
+    };
+    let can = |m: &Value| m.get("callable") == Some(&Value::Bool(true));
+    let callable = all.iter().filter(|m| can(m)).count();
+    // A program with no setting uses the first model, so its problem always shows.
+    let shown: Vec<&Value> = all
+        .iter()
+        .enumerate()
+        .filter(|(n, m)| all.len() <= MODELS || *n == 0 || can(m))
+        .map(|(_, m)| m)
+        .take(MODELS)
+        .collect();
+    let short = json!({
+        "count": all.len(),
+        "callable": callable,
+        "shown": shown,
+        "all": "hagent-cli self list-models",
+    });
+    map.insert("allowed_models".to_owned(), short);
+    // The same keys again, for older programs.
+    map.remove("models");
+    body
 }
 
 fn is_plain(value: &Value) -> bool {
@@ -338,6 +371,78 @@ mod tests {
         let long = json!([{"address": "x".repeat(201)}]);
         let long = text(Show::Rows("", &["address"]), &long);
         assert!(long.ends_with("…(+1 characters)\n"));
+    }
+
+    /// The facts of a machine with `count` models. Each third one is callable.
+    fn machine(count: usize) -> Value {
+        let row = |n: usize| {
+            let problem = (n % 3 != 1).then_some("the provider openrouter is not set up");
+            json!({
+                "key": format!("openrouter/a-long-vendor-name/a-long-model-name-{n}"),
+                "callable": problem.is_none(), "effort_cap": "low",
+                "problem": problem, "problem_code": problem.map(|_| "model_not_callable"),
+            })
+        };
+        let models: Vec<Value> = (0..count).map(row).collect();
+        let keys: Vec<&Value> = models.iter().map(|m| &m["key"]).collect();
+        json!({
+            "agent_id": "a1", "models": keys, "allowed_models": models,
+            "budget": {"daily_usd": 0.5, "spent": false},
+            "ha": {"level": "control", "entities": 42},
+            "limits": {"memory_mib": 1024}, "routes": [{"path": "/self"}],
+        })
+    }
+
+    #[test]
+    fn the_facts_stay_small_with_1000_models() {
+        let body = machine(1000);
+        assert!(body.to_string().len() > 100_000);
+        let shown = text(Show::Facts, &body);
+        assert!(shown.len() < 4096, "{}", shown.len());
+        for part in [
+            "count: 1000\n",
+            "callable: 333\n",
+            "all: hagent-cli self list-models\n",
+            "daily_usd: 0.5\n",
+            "entities: 42\n",
+            "memory_mib: 1024\n",
+            // The first model is blocked, and its problem shows.
+            "- key: openrouter/a-long-vendor-name/a-long-model-name-0\n",
+            "problem: the provider openrouter is not set up\n",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert_eq!(shown.matches("- key: ").count(), MODELS);
+        assert_eq!(shown.matches("callable: true").count(), MODELS - 1);
+        assert!(!shown.contains("routes"));
+    }
+
+    #[test]
+    fn a_few_models_show_with_each_problem() {
+        let shown = text(Show::Facts, &machine(MODELS));
+        assert_eq!(shown.matches("- key: ").count(), MODELS);
+        assert_eq!(shown.matches("problem: ").count(), 13);
+        assert!(text(Show::Facts, &machine(0)).contains("count: 0\n"));
+        let old = json!({"chat_model": {"key": "a/b"}, "models": ["a/b"], "routes": []});
+        assert_eq!(
+            text(Show::Facts, &old),
+            "chat_model:\n  key: a/b\nmodels: [\"a/b\"]\n"
+        );
+    }
+
+    #[test]
+    fn the_list_of_the_models_has_each_one() {
+        let show = Show::Only(
+            "allowed_models",
+            &["key", "callable", "effort_cap", "problem"],
+        );
+        let shown = text(show, &machine(1000));
+        assert_eq!(shown.lines().count(), 1001);
+        assert!(shown.starts_with("key\tcallable\teffort_cap\tproblem\n"));
+        assert!(shown.ends_with("name-999\tfalse\tlow\tthe provider openrouter is not set up\n"));
+        assert!(shown.contains("name-997\ttrue\tlow\t-\n"));
+        assert_eq!(text(show, &json!({"allowed_models": []})), "(none)\n");
+        assert_eq!(text(show, &json!({"models": []})), "(none)\n");
     }
 
     #[test]

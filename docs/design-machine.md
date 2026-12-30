@@ -1489,6 +1489,12 @@ budget day from the meter (TASK-210.4).
   key, the meter can reserve a cost and the daily budget has not stopped
   calls. Otherwise `problem` gives the cause. No check contacts a provider.
   A particular request can still cost too much or fail at the provider.
+- **The text of `hagent-cli self get`.** `allowed_models` can have more than 1,000
+  rows, and the shell of the default agent shows only the last 16 KB of an output. So
+  the text shows the count, the count of the callable ones and at most 20 rows: all of
+  them, or the first one and the first callable ones. It leaves out `models` and
+  `routes`. `hagent-cli self list-models` shows one line for each model.
+  `GET /self` and `--json` stay complete, because programs read them.
   `problem_code` is `budget_spent` if only a spent budget stops the calls,
   else `model_not_callable`, or null for no problem. A spent budget ends with
   no action. So a program must not take it as a change of the model: the

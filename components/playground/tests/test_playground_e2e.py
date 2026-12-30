@@ -132,9 +132,13 @@ class World:
         pytest.fail(f"no container has the agent {agent}")
 
     def texts(self, agent: str) -> list[str]:
+        return [entry["text"] for entry in self.answers(agent)]
+
+    def answers(self, agent: str) -> list[Any]:
+        """The newest messages of the agent, the newest first."""
         page = self.app(f"agents/{agent}/machine/chat?limit=50")
         return [
-            entry["text"]
+            entry
             for entry in page["entries"]
             if entry["type"] == "message"
             and entry["role"] == "agent"
@@ -143,9 +147,14 @@ class World:
 
     def say(self, agent: str, text: str) -> str:
         """Send a chat message and return the answer."""
-        before = len(self.texts(agent))
+
+        def newest() -> Any:
+            # Not the count: a page with old messages keeps its length.
+            return next((entry["id"] for entry in self.answers(agent)), None)
+
+        before = newest()
         self.app(f"agents/{agent}/chat/messages", "POST", {"text": text})
-        until(lambda: len(self.texts(agent)) > before, f"answer to {text!r}")
+        until(lambda: newest() != before, f"answer to {text!r}")
         return self.texts(agent)[0]
 
     def run(self, agent: str, command: str) -> str:
@@ -338,8 +347,11 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
 def test_the_agent_uses_the_real_client(world: World) -> None:
     """Criterion 5: the program and the routes of the channel are the real ones."""
     agent = world.agents[0]
-    shown = world.run(agent, "hagent-cli self get --json")
-    assert agent in json.dumps(json.loads(shown))
+    # The JSON has each model of the catalogue, so it is longer than the output of the
+    # shell tool. A program in the machine reads it.
+    read = "import json, sys; print(json.dumps(json.load(sys.stdin)['agent_id']))"
+    shown = world.run(agent, f'hagent-cli self get --json | python3 -c "{read}"')
+    assert json.loads(shown) == agent
     slot = world.slot(agent)
     machine = world.inside(slot, "sha256sum < /hagent/bin/hagent-cli")
     app = world.inside(
@@ -353,6 +365,23 @@ def test_the_agent_uses_the_real_client(world: World) -> None:
     world.run(agent, "curl -sS -m 10 https://example.com -o /dev/null; true")
     refusals = world.app(f"agents/{agent}/machine/egress?refused=true")
     assert "example.com" in json.dumps(refusals)
+
+
+def test_the_facts_fit_in_the_shell_of_the_agent(world: World) -> None:
+    """TASK-247: the shell tool shows the last 16 KB. The catalogue is the real one. The
+    steps of the instructions find a model that the short text does not have."""
+    agent = world.agents[0]
+    assert int(world.run(agent, "hagent-cli self get | wc -c")) < 16_000
+    facts = world.run(agent, "hagent-cli self get")
+    for part in (agent, "daily_usd:", "limits:", "all: hagent-cli self list-models"):
+        assert part in facts
+    assert int(world.run(agent, "hagent-cli self list-models | wc -l")) > 100
+    model = "openai/o4-mini"
+    assert model not in facts
+    found = world.run(agent, f"hagent-cli self list-models | grep -F {model}")
+    assert [model, "true", "-", "-"] in [
+        line.split("\t") for line in found.splitlines()
+    ]
 
 
 def test_an_entity_of_the_agent_shows_in_home_assistant(world: World) -> None:

@@ -45,10 +45,29 @@ Route: `GET /self`
 
 Errors: `not_found`.
 
-The text output leaves out the list of the routes. --json has it.
+The text output leaves out the list of the routes, and it shows at most 20 models: all of them, or the first one and the first callable ones. self list-models shows each model. --json has everything.
 
 ```sh
 hagent-cli self get
+```
+
+### hagent-cli self list-models
+
+Each model that the operator allows: if you can call it now, and its highest effort.
+
+Route: `GET /self`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+The list can have more than 1,000 rows, so search it: hagent-cli self list-models | grep -F openai/gpt-5. effort_cap is - for a model with no limit. problem tells why callable is false. A model that is not in the list is not allowed. --json prints the whole answer of the route, as self get --json does.
+
+```sh
+hagent-cli self list-models
 ```
 
 ### hagent-cli self get-scope

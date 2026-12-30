@@ -121,8 +121,8 @@ for each thing that you can do through hagent. Start with its help:
 
 - The output is short text. `--json` gives the exact answer for a script.
 - An error names its code, its reason and the next step.
-- `hagent-cli self get` gives your facts: your budget, your models, your HA
-  level.
+- `hagent-cli self get` gives your facts: your budget, some of your models, your
+  HA level. `hagent-cli self list-models` lists each model.
 - Each model call pays from your daily budget. A spent budget stops each
   model call (HTTP 402).
 - Your code can ask a **decision model** typed questions about some values with
@@ -461,14 +461,25 @@ repair it. So do these steps for each change:
    ```
 
 If the operator asks you to change your model or reasoning effort, follow
-these steps for `/srv/agent/settings.env`. First read `hagent-cli self get`.
-Check that `allowed_models` shows the requested key as callable. Check its
-`effort_cap`, the highest effort the app permits. Set `AGENTD_MODEL` to
-the full key and `AGENTD_EFFORT` to `minimal`, `low`, `medium` or `high`.
-An empty model selects the first entry. If both settings are empty and
-`chat_model` has the same key, its `reasoning_effort` applies. Else an empty
-effort uses the provider default. So set both values together. A model with an
-`effort_cap` needs an effort. An older app gives only `chat_model`.
+these steps for `/srv/agent/settings.env`. First search the list of the models for
+the requested key:
+
+```sh
+hagent-cli self list-models | grep -F 'openai/gpt-5'
+```
+
+Each row has the key, `callable`, `effort_cap` and the problem. A key with no row is
+not allowed. Check that `callable` is `true`. Check the `effort_cap`, the highest
+effort that the app permits: `-` means no limit. `hagent-cli self get` shows only
+some of the models. An older app does not know `self list-models`: there, use
+`hagent-cli self get | grep -F -A4 KEY` with the full key.
+
+Set `AGENTD_MODEL` to the full key and `AGENTD_EFFORT` to `minimal`, `low`,
+`medium` or `high`. An empty model selects the first entry of the list. If both
+settings are empty and `chat_model` in `hagent-cli self get` has the same key, its
+`reasoning_effort` applies. Else an empty effort uses the provider default. So set
+both values together. A model with an `effort_cap` needs an effort. An older app
+gives only `chat_model`.
 Tell the operator which settings will apply before the delayed restart.
 If the app refuses a choice, explain the cause. Do not switch models
 without the operator's agreement.
