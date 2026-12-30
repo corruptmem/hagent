@@ -36,6 +36,7 @@ from hagent_app.machine.states import start_time
 if TYPE_CHECKING:
     from hagent_app.machine.incus import IncusClient
     from hagent_app.machine.lifecycle import Machine, Machines
+    from hagent_app.machine.pool import DiskUse
 
 _LOG = logging.getLogger(__name__)
 
@@ -331,12 +332,7 @@ class MachineMonitor:
             "image": _image(config),
             "cpu": {"used": None, "limit": cpu_limit(config)},
             "memory": {"used": None, "limit": memory_limit(config)},
-            # The use counts the data of the image too, as the limit of the kernel
-            # does. The kernel gives a small reserve above ``limit``.
-            "disk": {
-                "used": None if disk is None else min(disk.used, limit),
-                "limit": limit,
-            },
+            "disk": _disk(disk, limit, live),
         }
         if state != "running" or live is None:
             entry.cpu = entry.inside = None
@@ -413,6 +409,29 @@ def _off(state: str) -> dict[str, Any]:
         "disk": None,
         "processes": None,
         "listening": None,
+    }
+
+
+def _disk(
+    use: DiskUse | None, limit: int, live: Mapping[str, Any] | None
+) -> dict[str, int | None]:
+    """The disk use, from the kernel. It counts the data of the image too, as the
+    limit of the kernel does. The kernel gives a small reserve above ``limit``.
+
+    When the app cannot see the quota of the pool, the state of Incus counts. Its
+    ``total`` is the whole limit of the root disk. Incus gives 0 for a value that it
+    does not know, and then ``limit`` counts. A total of ``null`` says that the disk
+    has no known limit."""
+    if use is not None:
+        return {"used": min(use.used, limit), "limit": limit}
+    disks = (live or {}).get("disk")
+    root = disks.get("root") if isinstance(disks, Mapping) else None
+    if not isinstance(root, Mapping):
+        return {"used": None, "limit": limit}
+    unknown = "total" in root and root["total"] is None
+    return {
+        "used": _number(root, "usage") or None,
+        "limit": None if unknown else _number(root, "total") or limit,
     }
 
 

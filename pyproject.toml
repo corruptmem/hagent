@@ -37,6 +37,11 @@ extend-exclude = ["components/web", "components/default-template"]
 # formatter writes syntax that only Python 3.14 reads.
 [tool.ruff.per-file-target-version]
 "components/hagentd/src/hagent_app/outside/remote/hagent_remote.py" = "py39"
+# These run with the Python of a machine.
+"components/playground/files.py" = "py313"
+"components/playground/runner.py" = "py313"
+"components/playground/use.py" = "py313"
+"components/playground/wire.py" = "py313"
 
 [tool.ruff.lint]
 # Static analysis: pyflakes, pycodestyle, isort, naming, pyupgrade, bugbear,
