@@ -26,7 +26,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from cast import AGENTS, QUIET, REACTION, REPLY, ROBIN, SCENES, Scene
+from cast import ACTED, AGENTS, ASKED, QUIET, REACTION, REPLY, ROBIN, SCENES, Scene
 from fake_model import FakeProvider
 from hub import Hub, Tcp, Unix
 from models import PRICES, Models, Spend, price_of
@@ -34,6 +34,7 @@ from room import Member, Room
 
 IDLE_SECONDS = 1.0
 MAX_ERRORS = 3
+ENDS = (REPLY, REACTION, QUIET, ASKED, ACTED)
 DONE = {"acked", "failed"}
 
 
@@ -161,7 +162,12 @@ class Stage:
                 if fresh:
                     result.start = len(room.messages) + 1
                 fresh = not say.more
-                room.write(dict(say.who), {"text": say.text, "mention": [*say.mention]})
+                if say.who["kind"] == "program":
+                    for agent in say.mention:
+                        hubs[agent].put_program(dict(say.who), say.text)
+                else:
+                    body = {"text": say.text, "mention": [*say.mention]}
+                    room.write(dict(say.who), body)
                 changed.notify_all()
             if say.more:
                 continue
@@ -215,11 +221,20 @@ class Stage:
 
     @staticmethod
     def _judge(room: Room, hubs: dict[str, Hub], result: Result) -> None:
-        result.messages = room.messages
+        result.messages = [*room.messages]
         result.quiet = room.quiet
         for agent, hub in hubs.items():
             me, last = AGENTS[agent], room.messages[result.start - 1 :]
-            if any(m["sender"] == me for m in last):
+            said = [m for m in hub.messages.values() if m["role"] == "agent"]
+            result.messages += [
+                {"sender": who, "text": text, "mentions": [], "reactions": []}
+                for who, text in [*hub.talk, *((me, shown(m)) for m in said)]
+            ]
+            if hub.services:
+                result.ends[agent] = ACTED
+            elif any(m["kind"] == "question" for m in said):
+                result.ends[agent] = ASKED
+            elif any(m["sender"] == me for m in last):
                 result.ends[agent] = REPLY
             elif any(me in r["by"] for m in last for r in m["reactions"]):
                 result.ends[agent] = REACTION
@@ -232,8 +247,8 @@ class Stage:
                     # The key of the Responses API, or the one of the other two.
                     request = call["request"]
                     talk = request.get("input") or request.get("messages") or []
-                    said = json.dumps(talk[-1:])
-                    result.held += "The command did not run, because" in said
+                    newest = json.dumps(talk[-1:])
+                    result.held += "The command did not run, because" in newest
                 else:
                     no = re.match(r"\W*no\b", call["text"].lower())
                     result.checks["no" if no else "yes"] += 1
@@ -242,12 +257,18 @@ class Stage:
 # ---------------------------------------------------------------- the report
 
 
+def shown(message: dict[str, Any]) -> str:
+    """A message of the chat of an agent."""
+    labels = [str(c["label"]) for c in message.get("choices") or ()]
+    return str(message.get("text") or "") + (f" [{' / '.join(labels)}]" * bool(labels))
+
+
 def table(results: Sequence[Result]) -> list[str]:
     """One line for each scene and agent."""
     lines = [
-        "| Scene | Agent | Tries | Reply | Reaction | Quiet | Good | Check yes/no |"
-        " Main calls | USD for a try |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Scene | Agent | Tries | Reply | Reaction | Quiet | Asked | Acted | Good |"
+        " Check yes/no | Main calls | USD for a try |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for scene in dict.fromkeys(r.scene.name for r in results):
         tries = [r for r in results if r.scene.name == scene]
@@ -257,7 +278,7 @@ def table(results: Sequence[Result]) -> list[str]:
         usd = sum(r.usd for r in tries) / len(tries)
         for agent in tries[0].scene.briefs:
             ends = Counter(r.ends[agent] for r in done)
-            shares = " | ".join(str(ends[e]) for e in (REPLY, REACTION, QUIET))
+            shares = " | ".join(str(ends[e]) for e in ENDS)
             lines.append(
                 f"| {scene} | {agent} | {len(tries)} | {shares} | {good}/{len(tries)} |"
                 f" {checks['yes']}/{checks['no']} | {sum(r.calls for r in tries)} |"
@@ -270,7 +291,8 @@ def transcript(result: Result) -> list[str]:
     lines = []
     for m in result.messages:
         tags = " ".join(f"@{x['name']}" for x in m["mentions"])
-        kind = "" if m["sender"]["kind"] == "person" else " (agent)"
+        kind = m["sender"]["kind"]
+        kind = "" if kind == "person" else f" ({kind})"
         text = m["text"].replace("\n", "\n> ")
         lines.append(f"> **{m['sender']['name']}**{kind} {tags}".rstrip() + f": {text}")
         for r in m["reactions"]:
@@ -291,7 +313,8 @@ def report(results: Sequence[Result], options: argparse.Namespace, usd: float) -
         "",
         "`Reply`, `Reaction` and `Quiet` count the tries by what the agent left in"
         " the room after the last words of the script. A try with a post and a reaction"
-        " is a reply. `Good` counts the tries in which all agents did what the scene"
+        " is a reply. `Asked` and `Acted` count a question to the operator and a call"
+        " of a service. `Good` counts the tries in which all agents did what the scene"
         " expects. A try with a problem is in no count but `Tries`.",
         "",
         *table(results),

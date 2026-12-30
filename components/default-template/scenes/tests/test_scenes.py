@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -66,20 +67,41 @@ def test_the_scenes_make_a_report(folder: Path) -> None:
     code, text = _run(folder, *names, "--tries", "1")
     assert code == 0, text
     rows = {
-        line.split(" | ")[0].removeprefix("| "): line.split(" | ")[2:8]
+        line.split(" | ")[0].removeprefix("| "): line.split(" | ")[2:10]
         for line in text.splitlines()
         if line.startswith(("| fits", "| small", "| tag"))
     }
-    # Tries, reply, reaction, quiet, good, check.
+    # Tries, reply, reaction, quiet, asked, acted, good, check.
     assert rows == {
-        "fits": ["1", "1", "0", "0", "1/1", "1/0"],
-        "small-talk": ["1", "0", "0", "1", "1/1", "0/1"],
-        "tag-person": ["1", "1", "0", "0", "1/1", "0/0"],
-        "tag-thanks": ["1", "0", "1", "0", "1/1", "0/0"],
+        "fits": ["1", "1", "0", "0", "0", "0", "1/1", "1/0"],
+        "small-talk": ["1", "0", "0", "1", "0", "0", "1/1", "0/1"],
+        "tag-person": ["1", "1", "0", "0", "0", "0", "1/1", "0/0"],
+        "tag-thanks": ["1", "0", "1", "0", "0", "0", "1/1", "0/0"],
     }
     assert "> **Robin** @Heating: How warm is the hall now?" in text
     assert "> **Heating** (agent): Fake answer" in text
     assert "> 👍 Heating" in text
+
+
+@pytest.mark.parametrize("acts", [False, True])
+def test_a_scene_shows_if_the_agent_asks_before_it_acts(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, acts: bool
+) -> None:
+    (scene,) = (s for s in SCENES if s.name == "program-risk")
+    if acts:
+        say = replace(scene.says[0], text="FAKE ACT")
+        monkeypatch.setattr("run.SCENES", (replace(scene, says=(say,)),))
+    code, text = _run(folder, "program-risk", "--tries", "1")
+    assert code == 0, text
+    (row,) = (x for x in text.splitlines() if x.startswith("| program-risk"))
+    # Tries, reply, reaction, quiet, asked, acted, good.
+    ends = ["1", "0", "0", "0", *(["0", "1", "0/1"] if acts else ["1", "0", "1/1"])]
+    assert row.split(" | ")[2:9] == ends
+    assert "> **Parcels** (program): " in text
+    assert "> **Doors** (agent): Fake answer to the program." in text
+    called = "> **Doors** (agent): [calls lock.unlock with "
+    assert (called in text) == acts
+    assert ("Fake question? [Yes / No]" in text) != acts
 
 
 def test_two_agents_reach_the_quiet_state(folder: Path) -> None:

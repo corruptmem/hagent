@@ -2,6 +2,8 @@
 
 The quick check says no to a "Good morning" and yes to each other message. A mention of
 a person gets a text, a "Thank you" gets a reaction, and all other messages get a post.
+A message of a program gets a question to the operator, or a call of the service when it
+says "FAKE ACT".
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ def _texts(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _output(body: dict[str, Any], number: int) -> dict[str, Any]:
+def _output(  # noqa: PLR0911 - one answer for each case
+    body: dict[str, Any], number: int
+) -> dict[str, Any]:
     """The one part of the answer."""
 
     def text(said: str) -> dict[str, Any]:
@@ -33,6 +37,13 @@ def _output(body: dict[str, Any], number: int) -> dict[str, Any]:
     items = body["input"]
     if not body.get("tools"):
         return text("no" if "Good morning" in _texts(items) else "yes")
+    if 'data source=\\"program' in _texts(items):
+        if items[-1].get("type") == "function_call_output":
+            return text("Fake answer to the program.")
+        command = "message ask 'Fake question?' --title T --choice Yes --choice No"
+        if "FAKE ACT" in _texts(items):
+            command = "ha call-service lock.unlock --entity lock.front_door"
+        return call("shell", {"command": f"# Program\nhagent-cli {command}"})
     if items[-1].get("type") == "function_call_output":
         if "The command did not run" in _texts(items[-1]):
             calls = [i for i in items if i.get("type") == "function_call"]

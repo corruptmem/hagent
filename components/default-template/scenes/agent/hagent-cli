@@ -2,7 +2,8 @@
 """The hagent-cli of the scenes: only the commands `inbox read`, `inbox add`,
 `inbox ack`, `inbox renew`, and `room` with `list`, `get`, `read`, `post`, `react`,
 `unreact` and `hearing`. Their arguments, their output and their exit codes are the
-ones of the real program. Each other command says that it does nothing.
+ones of the real program. `message ask` and `ha call-service` have a part of the real
+arguments. Each other command says that it does nothing.
 """
 
 from __future__ import annotations
@@ -22,8 +23,8 @@ from urllib.parse import quote, urlencode
 SOCKET = "/hagent/ipc/hagent.sock"
 NOTHING = (
     "There is no hagent and no Home Assistant here, so hagent-cli does nothing, except"
-    " inbox read, add, ack and renew, and room list, get, read, post, react, unreact"
-    " and hearing. Nothing was sent."
+    " inbox read, add, ack and renew, room list, get, read, post, react, unreact and"
+    " hearing, message ask, and ha call-service. Nothing was sent."
 )
 # The other commands of the real program.
 NOUNS = frozenset(
@@ -47,12 +48,14 @@ HELP = """\
 hagent-cli. Only these commands work here:
 
   inbox read [--inbox NAME] [--wait SECONDS] [--limit N] [--lease SECONDS]
+             [--kind KIND]
       Take the oldest items of one inbox and lease them. --wait is 0 to 60, the
       default is 0. --limit is 1 to 100, the default is 20. --lease is 30 to
-      3600, the default is 600. This is no look at a list: only one program reads
-      an inbox. The loop of the agent reads default; a service reads an inbox with
-      its own name. An inbox exists from its first use. An item with no ack comes
-      back after its lease; after 5 reads with no ack it fails.
+      3600, the default is 600. --kind takes only items of one kind.
+      This is no look at a list: only one program reads an inbox. The loop of the
+      agent reads default; a service reads an inbox with its own name. An inbox
+      exists from its first use. An item with no ack comes back after its lease;
+      after 5 reads with no ack it fails.
   inbox add NAME [TEXT] [--inbox NAME] [--data VALUE] [--key KEY] [--merge]
       Add an item to an inbox of this agent. In default it gives the agent a turn
       of the model; in another inbox it waits for a service of yours. --data is a
@@ -83,6 +86,11 @@ hagent-cli. Only these commands work here:
   room hearing on|off
       Say if your program knows the inbox item room_news. The program of the agent
       does this at its start: do not change it.
+  message ask TEXT --title TITLE --choice LABEL --choice LABEL
+      Ask the operator a question with 2 to 6 choices. The answer comes later as an
+      inbox item. Do not wait for it.
+  ha call-service DOMAIN.SERVICE [--entity ENTITY_ID]... [--body JSON]
+      Call a service of Home Assistant.
 
 An inbox name has 1 to 64 characters of a-z, 0-9, _ and -.
 Each command: --json prints the exact answer, --timeout SECONDS is the longest wait.
@@ -153,7 +161,7 @@ COMMANDS = {
         "/inbox",
         (),
         (),
-        {"inbox": str, "wait": int, "limit": int, "lease": int},
+        {"inbox": str, "wait": int, "limit": int, "lease": int, "kind": str},
         "An item that the channel gave to a lost answer comes back after its lease.",
     ),
     ("inbox", "add"): Command(
@@ -180,6 +188,24 @@ COMMANDS = {
         ("id", "seconds"),
         {"seconds": int},
         "A second renew is safe.",
+    ),
+    ("message", "ask"): Command(
+        "POST",
+        "/messages",
+        ("text",),
+        ("text", "title", "choice"),
+        {"title": str, "choice": str},
+        "",
+        repeat=frozenset({"choice"}),
+    ),
+    ("ha", "call-service"): Command(
+        "POST",
+        "/ha/api/services/{domain}/{service}",
+        ("name",),
+        ("name",),
+        {"entity": str},
+        "",
+        repeat=frozenset({"entity"}),
     ),
     ("room", "list"): Command("GET", "/rooms", (), (), {}, ""),
     ("room", "get"): Command("GET", "/rooms/{room}", ("room",), ("room",), {}, ""),
@@ -375,7 +401,7 @@ class Channel(http.client.HTTPConnection):
 
 def request(command: Command, fields: dict[str, Any], wait: float) -> bytes:
     method, path, body = command.method, command.path, None
-    for name in ("id", "room", "message"):
+    for name in ("id", "room", "message", "domain", "service"):
         if f"{{{name}}}" in path:
             ident = fields.pop(name)
             if ident in {"", ".", ".."}:
@@ -510,7 +536,8 @@ def main() -> None:
         return
     noun, verb = (plain or words)[0], next(iter(words[1:]), "")
     name = (words[0], verb)
-    if asks or verb in VERBS.get(noun, ()) or noun in NOUNS - {"room"}:
+    other = noun in NOUNS - {"room"} and name not in COMMANDS
+    if asks or verb in VERBS.get(noun, ()) or other:
         print(NOTHING, file=sys.stderr)
         sys.exit(1)
     if name not in COMMANDS:
@@ -531,6 +558,15 @@ def main() -> None:
         if fields["hears"] not in {"on", "off"}:
             fail("usage", "HEARS is on or off")
         fields["hears"] = fields["hears"] == "on"
+    if name == ("message", "ask"):
+        labels = fields.pop("choice")
+        fields["choices"] = [
+            {"id": str(n), "label": label} for n, label in enumerate(labels, 1)
+        ]
+    if name == ("ha", "call-service"):
+        fields["domain"], _, fields["service"] = fields.pop("name").partition(".")
+        if entity := fields.pop("entity", None):
+            fields["entity_id"] = entity
     data = request(COMMANDS[name], fields, wait or default)
     show(data, as_json=as_json)
     if verb == "ack":

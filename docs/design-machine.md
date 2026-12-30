@@ -2007,7 +2007,7 @@ Kinds:
 | Kind | Cause | `data` | Made by |
 |---|---|---|---|
 | `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` and `user_name` (below, "The person"), and `answers_question` (the ID of the question, only when the message closed one) | an operator message in the chat (section 18) |
-| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message | a message of a connected program (`design.md` section 6.1) |
+| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message. The default agent shows the text to its model as data, with the name of the program | a message of a connected program (`design.md` section 6.1) |
 | `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` and `user_name` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
