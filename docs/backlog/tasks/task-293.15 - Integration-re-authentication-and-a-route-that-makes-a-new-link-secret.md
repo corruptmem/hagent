@@ -1,11 +1,11 @@
 ---
 id: TASK-293.15
 title: 'Integration: re-authentication, and a route that makes a new link secret'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:51'
-updated_date: '2026-12-30 18:24'
+updated_date: '2026-12-30 20:33'
 labels:
   - review
   - idea
@@ -30,8 +30,8 @@ Source: code review of 2026-12-30, feature S15. The operator has not selected th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A refused secret starts the re-authentication flow of HA, and the step takes the new secret.
-- [ ] #2 A route of the app makes a new secret and closes the open link connections.
+- [x] #1 A refused secret starts the re-authentication flow of HA, and the step takes the new secret.
+- [x] #2 A route of the app makes a new secret and closes the open link connections.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -39,3 +39,9 @@ Source: code review of 2026-12-30, feature S15. The operator has not selected th
 <!-- SECTION:PLAN:BEGIN -->
 1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "integ"). 4. Review by a model of another company, full check, land.
 <!-- SECTION:PLAN:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Settings > System has the button 'New secret…'. A new secret closes each link at once, and Home Assistant asks for it with its normal repair step. The repair writes only an unchanged entry. Another installation at the address changes nothing in Home Assistant: the person removes the entry and adds hagent again. Three reviews by a model of another company. The new step was not tried by hand in a real Home Assistant. On main in ae41ec74.
+<!-- SECTION:FINAL_SUMMARY:END -->
