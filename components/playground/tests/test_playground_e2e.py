@@ -34,7 +34,7 @@ from typing import Any, cast
 
 import aiohttp
 import pytest
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Locator, Page, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -351,7 +351,7 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
     approve.wait_for(timeout=60_000)
     shot(page, "request")
     assert world.light() == "on"
-    approve.click()
+    press_still(approve)
     until(lambda: world.light() == "off", "change of the light")
     page.get_by_text("The kitchen light is off.").first.wait_for(timeout=30_000)
     # The app saves a version before each change of the definition. The playground has
@@ -477,7 +477,7 @@ def _allow_notes(world: World, page: Page, agent: str) -> None:
     page.get_by_text("the notes of all entities and devices").wait_for()
     _fits(page)
     shot(page, "notes-request")
-    approve.click()
+    press_still(approve)
     until(
         lambda: world.app(f"agents/{agent}")["definition"]["tools"]["notes"],
         "right for notes",
@@ -567,6 +567,16 @@ def test_a_change_of_a_demo_entity_wakes_the_agent(world: World) -> None:
     until(lambda: world.output_state("Kitchen Mood") == "awake", "wake of the agent")
 
 
+def press_still(button: Locator) -> None:
+    """Press a button as a person does. Approve and Undo take a press only on a
+    button that stayed at its place for 500 ms (TASK-292.16). The pointer on an
+    open request card holds the chat."""
+    button.wait_for(timeout=60_000)
+    button.hover()
+    button.page.wait_for_timeout(700)
+    button.click()
+
+
 def _quoted(text: str) -> str:
     return "'" + text.replace("'", "'\\''") + "'"
 
@@ -597,8 +607,7 @@ def test_an_agent_and_a_person_change_automations(  # noqa: PLR0915 - one round
         """Decide in the chat. The agent answers each decision, so wait for that."""
         before = newest()
         found = page.get_by_role("button", name=button, exact=True)
-        found.wait_for(timeout=30_000)
-        found.click()
+        press_still(found)
         until(lambda: newest() != before, f"answer to {button!r}")
 
     def state(entity: str) -> str | None:
@@ -692,7 +701,7 @@ def test_an_agent_and_a_person_change_automations(  # noqa: PLR0915 - one round
     press("Approve and change")
     assert stored(ident) == second
     shot(page, "automation-changed")
-    page.get_by_role("button", name="Undo", exact=True).last.click()
+    press_still(page.get_by_role("button", name="Undo", exact=True).last)
     until(lambda: stored(ident) == config, "undo in HA")
     page.get_by_text("Undone", exact=True).wait_for(timeout=30_000)
 
@@ -701,8 +710,7 @@ def test_an_agent_and_a_person_change_automations(  # noqa: PLR0915 - one round
     by_hand = {**config, "description": "By hand"}
     world.ha(f"config/automation/config/{ident}", "POST", by_hand)
     approve = page.get_by_role("button", name="Approve and change", exact=True)
-    approve.wait_for(timeout=30_000)
-    approve.click()
+    press_still(approve)
     page.get_by_text("changed in Home Assistant since").wait_for(timeout=30_000)
     shot(page, "automation-conflict")
     assert stored(ident) == by_hand
@@ -731,7 +739,7 @@ def test_an_agent_and_a_person_change_automations(  # noqa: PLR0915 - one round
     until(lambda: state("automation.playground_direct") == "on", "direct change")
     page.get_by_text("Changed by the agent, with no question").wait_for(timeout=30_000)
     shot(page, "automation-direct")
-    page.get_by_role("button", name="Undo", exact=True).last.click()
+    press_still(page.get_by_role("button", name="Undo", exact=True).last)
     until(lambda: state("automation.playground_direct") is None, "undo of an add")
     # The content is in no log.
     logs = world.playground.output("logs", "hagentd")
