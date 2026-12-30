@@ -93,6 +93,7 @@ A refused call of no agent stores no hold.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -668,7 +669,11 @@ class Meter:
                     cur.lastrowid, day, spec.agent_id, amount_pusd, priced
                 )
 
-        found = await self._db.run(run)
+        found, cancel = await self._whole(run)
+        if cancel is not None:
+            if isinstance(found, Reservation):
+                await self._release(found)
+            raise cancel
         if isinstance(found, BudgetExceededError):
             if spec.agent_id is None or found.payer is None:
                 # A refused call of no agent stores no refusal.
@@ -840,8 +845,7 @@ class Meter:
         reservation = await self.reserve(spec, amount, priced, needed_pusd)
         if self.gate.closed:
             # The mode began in the reservation. No request went out.
-            with anyio.CancelScope(shield=True):
-                await self._release(reservation)
+            await self._release(reservation)
             raise MaintenanceError
         call = MeteredCall(
             spec,
@@ -884,7 +888,26 @@ class Meter:
                     "DELETE FROM budget_reservations WHERE id = ?", (reservation.id,)
                 )
 
-        await self._db.run(run)
+        _, cancel = await self._whole(run)
+        if cancel is not None:
+            raise cancel
+
+    async def _whole[R](
+        self, fn: Callable[[sqlite3.Connection], R]
+    ) -> tuple[R, asyncio.CancelledError | None]:
+        """Run ``fn`` to its end, also when the caller is cancelled. A cancel does not
+        stop the thread of the database, so the caller must know what it wrote. Return
+        the result and the cancel. The anyio scope holds the cancels of a deadline back,
+        which come again and again."""
+        task = asyncio.create_task(self._db.run(fn))
+        cancel: asyncio.CancelledError | None = None
+        with anyio.CancelScope(shield=True):
+            while not task.done():
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError as err:
+                    cancel = err
+        return task.result(), cancel
 
     def _estimated(self, call: MeteredCall) -> tuple[int, str]:
         """The cost of a call that ran with no known usage (module
@@ -1017,7 +1040,10 @@ class Meter:
                 if call.trace is not None and spec.agent_id is not None:
                     touch(conn, spec.agent_id, call.trace[0], call.started_at)
 
-        await self._db.run(run)
+        # A second cancel must not lose the record and its reservation.
+        _, cancel = await self._whole(run)
+        if cancel is not None:
+            raise cancel
 
 
 _INSERT_CALL = (

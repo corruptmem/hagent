@@ -4,6 +4,8 @@ HA on the channel, and the model calls. The mode counts each one (``RunGate``)."
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -11,6 +13,7 @@ import aiohttp
 import pytest
 from hagent_app.maintenance import MaintenanceError
 from hagent_app.providers import meter
+from hagent_app.storage import transaction
 from helpers.fake_providers import Reply, route
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import wait_until
@@ -21,6 +24,10 @@ from test_machine_ha import env as env  # noqa: PLC0414 - the fixture
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 TURN_ON = "/ha/api/services/light/turn_on"
 KITCHEN = {"entity_id": "light.kitchen"}
+
+
+def _reserved(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM budget_reservations").fetchone()[0])
 
 
 @pytest.fixture
@@ -123,6 +130,42 @@ async def test_a_model_call_that_waited_for_its_budget(
     assert await env.calls() == []
     assert await env.reservations() == 0
     assert await env.component.gate.drain(1) == 0
+
+
+async def test_a_cancel_in_the_reservation_holds_no_budget(
+    providers_env: StartEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database wrote the reservation, but its answer is late. The mode cancels the
+    call in this moment."""
+    env = await providers_env()
+    written, go = threading.Event(), threading.Event()
+    # The worker thread stops after the commit and before the result.
+    leave = transaction.__exit__
+
+    def late(self: Any, *args: Any) -> None:
+        leave(self, *args)
+        if not written.is_set() and _reserved(self._conn):
+            written.set()
+            go.wait(20)
+
+    monkeypatch.setattr(transaction, "__exit__", late)
+    chat = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    run = asyncio.create_task(Agent(chat).run("Colour?"))
+    assert await asyncio.to_thread(written.wait, 20)
+    gate = env.component.gate
+    gate.seal()
+    drain = asyncio.create_task(gate.drain(0.05))
+    await asyncio.sleep(0.3)
+    # The call is still inside: the app does not know yet what the database did.
+    assert gate.inside("model") == 1
+    assert not drain.done()
+    go.set()
+    assert await drain == 0
+    assert await env.reservations() == 0
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert env.fake.seen == []
+    assert await env.calls() == []
 
 
 async def test_an_open_model_answer_ends_before_the_mode(
