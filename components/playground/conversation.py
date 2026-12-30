@@ -9,9 +9,12 @@ with the earlier ones, for example the quick check of a room, has no link.
 Calls can run at the same time. Then each one has its own fork, because the answer of
 one is no part of the history of the other.
 
+A **decision call** asks typed questions about some values, and the answers are
+probabilities. It has no history, so each one is a chat of its own with no link.
+
 ``Conversation`` takes each call when it starts and when it ends. It knows the
-three APIs of the agent: OpenAI responses, chat completions and Anthropic
-messages. An answer in another form shows as it is.
+four APIs of the agent: OpenAI responses, OpenAI decisions, chat completions and
+Anthropic messages. An answer in another form shows as it is.
 
 It has only the standard library and ``withhold.py`` of the scenes.
 """
@@ -30,7 +33,7 @@ from withhold import events_of
 type Json = dict[str, Any]
 
 # The fields that hold the history. The other ones are settings of one call.
-HISTORY = ("input", "messages", "instructions", "system", "tools")
+HISTORY = ("input", "messages", "instructions", "system", "tools", "questions")
 # Fields that a provider adds to an answer, or that the agent does not send back.
 # They do not change what the model reads.
 LABELS = frozenset({"id", "status", "logprobs", "cache_control", "index", "caller"})
@@ -43,8 +46,16 @@ TEXTS = frozenset({"input_text", "output_text", "text"})
 # ------------------------------------------------------------------ one request
 
 
+def is_decision(request: Mapping[str, Any]) -> bool:
+    return "questions" in request
+
+
 def items_of(request: Mapping[str, Any]) -> list[Json]:
-    """The parts of the history in ``request``, in their order."""
+    """The parts of the history in ``request``, in their order. The questions of a
+    decision call come last, as one part."""
+    if is_decision(request):
+        rest = {k: v for k, v in request.items() if k != "questions"}
+        return [*items_of(rest), {"questions": request["questions"]}]
     found = request.get("input", request.get("messages")) or []
     if isinstance(found, str):
         return [{"role": "user", "content": found}]
@@ -335,6 +346,7 @@ class Fork:
     why: list[str]
     first_call: int
     head: Json
+    alone: bool = False  # A decision call: no other call continues it.
     rows: list[Json] = field(default_factory=list)
     known: list[str] = field(default_factory=list)
     calls: dict[int, Json] = field(default_factory=dict)
@@ -355,12 +367,13 @@ class Conversation:
         items, head = items_of(request), head_of(request)
         keys = [key_of(i) for i in items]
         busy = {fork.number for fork, _ in self._open.values()}
-        fits = [
-            f for f in reversed(self.forks.values()) if self._continues(f, head, keys)
-        ]
+        alone = is_decision(request)
+        chats = [] if alone else [f for f in self.forks.values() if not f.alone]
+        fits = [f for f in reversed(chats) if self._continues(f, head, keys)]
         fork = next((f for f in fits if f.number not in busy), None)
         if fork is None:
-            fork = self._fork(number, head, keys, fits[0] if fits else None)
+            fork = self._fork(number, head, keys, fits[0] if fits else None, chats)
+            fork.alone = alone
         for item, key in zip(
             items[len(fork.known) :], keys[len(fork.known) :], strict=True
         ):
@@ -433,11 +446,16 @@ class Conversation:
         return fork.head == head and keys[: len(fork.known)] == fork.known
 
     def _fork(
-        self, number: int, head: Json, keys: Sequence[str], busy: Fork | None
+        self,
+        number: int,
+        head: Json,
+        keys: Sequence[str],
+        busy: Fork | None,
+        chats: Sequence[Fork],
     ) -> Fork:
         """A new fork. ``busy`` is the one that it would continue, but another call of
-        this fork still runs."""
-        parent = busy or self._parent(head, keys)
+        this fork still runs. ``chats`` are the forks that can be before it."""
+        parent = busy or self._parent(head, keys, chats)
         why = ["another call ran at the same time"] if busy else []
         if parent is not None and not busy:
             why = [
@@ -455,7 +473,8 @@ class Conversation:
         self.forks[fork.number] = fork
         return fork
 
-    def _parent(self, head: Json, keys: Sequence[str]) -> Fork | None:
+    @staticmethod
+    def _parent(head: Json, keys: Sequence[str], chats: Sequence[Fork]) -> Fork | None:
         """The fork with the longest common start, then the one with the most common
         parts, then one with the same instructions and tools, then the newest one."""
         wanted = Counter(keys)
@@ -464,9 +483,7 @@ class Conversation:
             same = (Counter(fork.known) & wanted).total()
             return _shared(fork.known, keys), same, fork.head == head
 
-        best = max(
-            self.forks.values(), key=lambda f: (common(f), f.number), default=None
-        )
+        best = max(chats, key=lambda f: (common(f), f.number), default=None)
         return best if best is not None and any(common(best)) else None
 
     def _row(self, item: Json, key: str) -> Json:

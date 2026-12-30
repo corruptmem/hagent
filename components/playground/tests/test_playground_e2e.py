@@ -651,6 +651,43 @@ def test_new_instructions_start_a_chat_with_a_link(world: World, page: Page) -> 
     page.get_by_role("link", name="Go to it").last.wait_for()
 
 
+def test_an_agent_makes_a_decision_call(world: World, page: Page) -> None:
+    """TASK-287: the client, the route, the scripted model and the page. A decision
+    names no agent, so it is below "No known agent"."""
+    agent = world.agents[0]
+    question = {
+        "type": "choice",
+        "name": "mode",
+        "instructions": "Which mode fits the cellar?",
+        "choices": [{"value": "eco", "description": "Small gap."}, {"value": "off"}],
+    }
+    command = (
+        "hagent-cli model decide 'The cellar has 12 degrees.' --json"
+        f" --question {_quoted(json.dumps(question))} --model"
+    )
+    found = json.loads(world.run(agent, f"{command} openai/gpt-6-luna"))
+    (answer,) = found["answers"]
+    assert (answer["name"], answer["choice"]) == ("mode", "eco")
+    refused = world.run(agent, f"{command} openai/gpt-5.2; echo exit $?")
+    assert "exit 6" in refused
+    assert "openai/gpt-6-luna" in refused
+
+    state = world.calls("agent=unknown")
+    (call,) = [r for r in state["chat"]["rows"] if r["type"] == "call"]
+    assert call["complete"]
+    assert call["output"][0]["answers"] == found["answers"]
+    page.goto(f"{world.playground.calls_url}/#agent=unknown")
+    chat = page.locator("#chat")
+    chat.get_by_text("The cellar has 12 degrees.").first.wait_for(timeout=30_000)
+    chat.get_by_text("Which mode fits the cellar?").first.wait_for()
+    chat.get_by_text("Question mode · choice").first.wait_for()
+    chat.get_by_text("Answer mode · choice").first.wait_for()
+    chat.get_by_text("choice: eco").first.wait_for()
+    wide = page.evaluate("document.documentElement.scrollWidth")
+    assert wide <= PHONE["width"]
+    shot(page, "calls-decision")
+
+
 def _answers(world: World) -> bool:
     try:
         with urllib.request.urlopen(f"{world.playground.url}/api/settings"):  # noqa: S310
