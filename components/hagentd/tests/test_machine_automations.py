@@ -980,7 +980,7 @@ async def test_the_maintenance_mode_stops_the_agents_and_not_the_person(
         await home.call(agent, *run),
     ):
         assert (status, found["error"]["code"]) == (503, "maintenance")
-    assert (writes(home), home.ha_calls()) == ([], [])
+    assert (writes(home), home.h.ha.commands_of("call_service")) == ([], [])
 
     status, done = await _approve(home, asker, asked)
     assert (status, len(writes(home))) == (200, 1)
@@ -993,7 +993,7 @@ async def test_the_maintenance_mode_stops_the_agents_and_not_the_person(
     assert len(writes(home)) == count
     card = await _card(home, asker, asked["id"])
     assert card["state"] == "revoked"
-    assert home.ha_calls() == []
+    assert home.h.ha.commands_of("call_service") == []
 
 
 # --------------------------------------------- the findings of the review
