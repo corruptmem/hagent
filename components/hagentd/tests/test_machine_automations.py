@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from aiohttp import web
 from hagent_app.agents import Agent
 from hagent_app.agents.bounds import _check_ha
 from hagent_app.agents.definition import AgentDefinition, HATools
+from hagent_app.ha.config_api import MAX_REFUSAL, HAConfigApi
 from hagent_app.ha.config_items import digest
 from hagent_app.machine import automations as automations_module
 from hagent_app.machine import requests as requests_module
@@ -101,8 +103,8 @@ async def _approve(env: Env, agent: Agent, request: Any, **body: Any) -> Any:
     return await env.manage(agent, "POST", f"/requests/{request['id']}/approve", body)
 
 
-async def _undo(env: Env, agent: Agent, decided: Any) -> tuple[int, Any]:
-    body = {"decided_at": decided["decision"]["at"]}
+async def _undo(env: Env, agent: Agent, decided: Any, **more: Any) -> tuple[int, Any]:
+    body = {"decided_at": decided["decision"]["at"], **more}
     return await env.manage(agent, "POST", f"/requests/{decided['id']}/undo", body)
 
 
@@ -647,48 +649,416 @@ async def test_a_lost_answer_of_a_write_that_ha_made(home: Env, rights: Any) -> 
     assert found["state"] == "approved"
 
 
-@pytest.mark.parametrize("made", [True, False])
+class Lost:
+    """HA that gives no answer to a write, and then none to a read. ``late``
+    does the write later, as an HA that was slow."""
+
+    def __init__(self, env: Env) -> None:
+        self.env, self.broken = env, False
+        self.first: tuple[str, str] | None = None
+        env.h.ha.config_answer = self._answer
+
+    def _answer(self, method: str, ident: str) -> web.Response | None:
+        if method != "GET":
+            self.broken, self.first = True, self.first or (method, ident)
+        return web.json_response({}, status=502) if self.broken else None
+
+    def heal(self) -> None:
+        self.env.h.ha.config_answer = None
+
+    async def late(self, config: Any) -> None:
+        assert self.first is not None
+        await self.env.h.ha._write_config(*self.first, config)
+
+
+async def _settle(env: Env) -> int:
+    """A new start of the app: only the database knows about the operation."""
+    old = env.machine.automations
+    assert old is not None
+    return await automations_module.Automations(old.parts).settle()
+
+
+async def _release(env: Env, agent: Agent, ident: str) -> tuple[int, Any]:
+    return await env.manage(agent, "POST", f"/requests/{ident}/release", {})
+
+
 @pytest.mark.parametrize("rights", [PROPOSE, DIRECT])
-async def test_the_app_settles_a_write_with_no_answer(
-    home: Env, rights: Any, made: bool
+async def test_a_write_with_no_answer_blocks_until_ha_shows_it(
+    home: Env, rights: Any
 ) -> None:
-    agent = await _agent(home, rights)
-    automations = home.machine.automations
-    assert automations is not None
-    broken = False
-
-    def answer(method: str, ident: str) -> web.Response | None:
-        nonlocal broken
-        if method == "POST":
-            broken = True
-            if made:
-                home.h.ha.automations[ident] = {"id": ident, **NEW}
-        return web.json_response({}, status=500) if broken else None
-
-    home.h.ha.config_answer = answer
+    """The old content is no proof: HA can still do the write. So no agent and
+    no person starts another change of this automation until then."""
+    agent, other = await _agent(home, rights), await _agent(home, DIRECT)
+    waiting = await _agent(home, PROPOSE)
+    _, open_one = await _edit(home, waiting, {**CONFIG, "alias": "Waiting"})
+    lost = Lost(home)
     status, found = await _edit(home, agent)
-    ident = found.get("id")
     if rights is PROPOSE:
         status, found = await _approve(home, agent, found)
     assert (status, found["error"]["code"]) == (503, "ha_unavailable")
-    (row,) = await home.db("SELECT * FROM machine_requests")
+    (row,) = await home.db(
+        "SELECT * FROM machine_requests WHERE agent_id = ?", agent.id
+    )
     ident = f"req-{row['id']}"
     assert row["state"] == "open"
-    # Nobody can decide or withdraw it now, and it does not expire.
+    lost.heal()
+    # Nobody can decide or withdraw it, and it does not expire.
     assert (await home.call(agent, "DELETE", f"/requests/{ident}"))[0] == 409
     path = f"/requests/{ident}/deny"
     assert (await home.manage(agent, "POST", path, {}))[0] == 409
+    home.clock.shift = timedelta(days=6)
+    count = len(writes(home))
+    for _ in range(2):
+        assert await _settle(home) == 0
+        for sender, config in ((other, {**CONFIG, "alias": "Two"}), (waiting, NEW)):
+            status, found = await _edit(home, sender, config)
+            assert (status, found["error"]["code"]) == (409, "conflict")
+            assert ident in found["error"]["message"]
+        status, found = await _approve(home, waiting, open_one)
+        assert (status, ident in found["error"]["message"]) == (409, True)
+    assert len(writes(home)) == count
+    # Another automation is free.
+    assert (await _add(home, other, {**CONFIG, "alias": "Free"}))[0] == 201
+    await lost.late(NEW)
+    assert await _settle(home) == 1
+    (row,) = await home.db("SELECT * FROM machine_requests WHERE id = ?", row["id"])
+    assert row["state"] == "approved"
+    assert len(await home.items(agent)) == 1
+    assert await _settle(home) == 0
+    status, _ = await _edit(home, other, CONFIG, base=digest(NEW))
+    assert status == 201
+
+
+async def test_two_operations_of_one_automation_are_impossible(home: Env) -> None:
+    """The index of the database is the last line."""
+    one, two = await _agent(home, PROPOSE), await _agent(home, PROPOSE)
+    for agent in (one, two):
+        assert (await _edit(home, agent))[0] == 201
+    with pytest.raises(sqlite3.IntegrityError):
+        await home.machine.automations.parts.requests.db.run(  # type: ignore[union-attr]
+            lambda c: c.execute(
+                "UPDATE machine_requests SET access ="
+                " json_set(access, '$.started', json('{}'))"
+            )
+        )
+
+
+@pytest.mark.parametrize("adds", [True, False])
+async def test_an_undo_with_no_answer_is_recorded_later(home: Env, adds: bool) -> None:
+    agent = await _agent(home, PROPOSE)
+    _, asked = await (_add(home, agent, NEW) if adds else _edit(home, agent))
+    _, done = await _approve(home, agent, asked)
+    lost = Lost(home)
+    status, found = await _undo(home, agent, done)
+    assert (status, found["error"]["code"]) == (503, "ha_unavailable")
+    lost.heal()
+    _, listed = await home.manage(agent, "GET", "/requests?state=all")
+    assert listed["requests"][0]["change"]["writing"] is True
+    assert (await _undo(home, agent, done))[0] == 409
+    assert await _settle(home) == 0
+    await lost.late(CONFIG)
+    assert await _settle(home) == 1
+    assert await _settle(home) == 0
+    _, listed = await home.manage(agent, "GET", "/requests?state=all")
+    (card,) = listed["requests"]
+    assert (card["state"], card["change"]["writing"]) == ("revoked", False)
+    assert [u["by"] for u in card["undos"]] == ["operator"]
+    _, box = await home.call(agent, "GET", "/inbox")
+    wakes = [i for i in box["items"] if i["kind"] == "wake"]
+    assert [w["data"]["event"] for w in wakes] == ["automation_change_undone"]
+
+
+async def test_a_person_ends_the_wait(home: Env) -> None:
+    """HA never answers. Each direction goes back to the state before."""
+    agent, direct = await _agent(home, PROPOSE), await _agent(home, DIRECT)
+    _, asked = await _edit(home, agent)
+    assert (await _release(home, agent, asked["id"]))[0] == 409
+    Lost(home)
+    assert (await _approve(home, agent, asked))[0] == 503
+    # HA has a minute to end its work.
+    assert (await _release(home, agent, asked["id"]))[0] == 409
+    home.clock.shift = timedelta(seconds=61)
+    # The agent cannot do it: the channel has no such route.
+    path = f"/requests/{asked['id']}/release"
+    assert (await home.call(agent, "POST", path, {}))[0] in (404, 405)
+    status, found = await _release(home, agent, asked["id"])
+    assert (status, found["state"]) == (200, "open")
+    assert found["change"]["writing"] is False
     home.h.ha.config_answer = None
-    assert await automations.settle() == 0
-    home.clock.shift = timedelta(days=8)
-    assert home.machine.requests is not None
-    assert await home.machine.requests.expire() == 0
-    assert await automations.settle() == 1
-    (row,) = await home.db("SELECT * FROM machine_requests")
-    wanted = "approved" if made else "open" if rights is PROPOSE else "withdrawn"
-    assert row["state"] == wanted
-    assert len(await home.items(agent)) == (1 if made else 0)
-    assert await automations.settle() == 0
+    status, done = await _approve(home, agent, asked)
+    assert status == 200
+    # An undo.
+    Lost(home)
+    assert (await _undo(home, agent, done))[0] == 503
+    home.clock.shift = timedelta(seconds=130)
+    status, found = await _release(home, agent, asked["id"])
+    assert (status, found["state"], found["undos"]) == (200, "approved", [])
+    home.h.ha.config_answer = None
+    assert (await _undo(home, agent, done))[0] == 200
+    # A change with no question.
+    lost = Lost(home)
+    assert (await _edit(home, direct))[0] == 503
+    (row,) = await home.db(
+        "SELECT id FROM machine_requests WHERE agent_id = ?", direct.id
+    )
+    home.clock.shift = timedelta(seconds=200)
+    status, found = await _release(home, direct, f"req-{row['id']}")
+    assert (status, found["state"]) == (200, "withdrawn")
+    lost.heal()
+    assert (await _edit(home, direct))[0] == 201
+
+
+async def test_the_end_of_the_wait_records_what_ha_shows(home: Env) -> None:
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    lost = Lost(home)
+    assert (await _approve(home, agent, asked))[0] == 503
+    lost.heal()
+    await lost.late(NEW)
+    home.clock.shift = timedelta(seconds=61)
+    status, found = await _release(home, agent, asked["id"])
+    assert (status, found["state"]) == (200, "approved")
+
+
+async def test_no_connection_is_no_pending_operation(
+    home: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HA got nothing, so the request is open at once."""
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    automations = home.machine.automations
+    assert automations is not None
+    config = automations.parts.config
+
+    async def put(domain: str, ident: str, _item: Any) -> None:
+        monkeypatch.setattr(config, "_base", "http://127.0.0.1:1")
+        await HAConfigApi.put(config, domain, ident, NEW)
+
+    monkeypatch.setattr(config, "put", put)
+    status, _ = await _approve(home, agent, asked)
+    assert status == 503
+    _, listed = await home.manage(agent, "GET", "/requests")
+    assert listed["requests"][0]["change"]["writing"] is False
+
+
+# --------------------------------------------- the findings of the review
+
+
+async def test_an_approval_after_the_expiry_writes_nothing(
+    home: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request expires during the last read of HA."""
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    automations = home.machine.automations
+    assert automations is not None
+    read = automations.writer.read
+
+    async def slow(ident: str) -> Any:
+        found = await read(ident)
+        home.clock.shift = timedelta(days=8)
+        return found
+
+    monkeypatch.setattr(automations.writer, "read", slow)
+    status, found = await _approve(home, agent, asked)
+    assert (status, found["error"]["code"]) == (409, "conflict")
+    assert "expired" in found["error"]["message"]
+    assert writes(home) == []
+
+
+async def _rights(env: Env, agent: Agent, **rights: bool) -> None:
+    current = await env.current(agent)
+    data = current.definition.to_data()
+    data["tools"]["ha"]["automations"] = {
+        **data["tools"]["ha"]["automations"],
+        **rights,
+    }
+    changed = AgentDefinition.model_validate(data, strict=False, by_alias=True)
+    await env.h.agents.update(agent.id, changed, base_version=current.version)
+
+
+async def test_an_approval_works_after_the_right_ended(home: Env) -> None:
+    """The approval of a person is itself the permission. The card says it."""
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    _, listed = await home.manage(agent, "GET", "/requests")
+    assert listed["requests"][0]["change"]["right_off"] is False
+    await _rights(home, agent, propose=False)
+    _, listed = await home.manage(agent, "GET", "/requests")
+    assert listed["requests"][0]["change"]["right_off"] is True
+    assert (await _approve(home, agent, asked))[0] == 200
+
+
+@pytest.mark.parametrize("package", [True, False])
+async def test_a_read_stops_when_the_right_ends(
+    home: Env, monkeypatch: pytest.MonkeyPatch, package: bool
+) -> None:
+    """The right ``view`` ends while HA answers the first call."""
+    agent = await _agent(home, VIEW)
+    name = PACKAGE if package else NIGHT
+    if package:
+
+        async def loaded(_handler: Any, message: Any) -> Any:
+            await _rights(home, agent, view=False)
+            return {"config": home.h.ha.loaded[message["entity_id"]]}
+
+        home.h.ha.handlers["automation/config"] = loaded
+    else:
+        get = HAConfigApi.get
+
+        async def slow(self: HAConfigApi, domain: str, ident: str) -> Any:
+            found = await get(self, domain, ident)
+            await _rights(home, agent, view=False)
+            return found
+
+        monkeypatch.setattr(HAConfigApi, "get", slow)
+    status, found = await home.call(agent, "GET", f"/automations/{name}")
+    assert (status, found["error"]["code"]) == (403, "scope_denied")
+    assert home.h.ha.commands_of("trace/list") == []
+
+
+async def test_a_change_stops_before_the_check_when_view_ends(
+    home: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await _agent(home, PROPOSE)
+    automations = home.machine.automations
+    assert automations is not None
+    read = automations.writer.read
+
+    async def slow(ident: str) -> Any:
+        found = await read(ident)
+        await _rights(home, agent, view=False)
+        return found
+
+    monkeypatch.setattr(automations.writer, "read", slow)
+    status, found = await _edit(home, agent)
+    assert (status, found["error"]["code"]) == (403, "scope_denied")
+    assert home.h.ha.commands_of("validate_config") == []
+
+
+async def test_the_same_edit_of_somebody_else_is_no_approval(home: Env) -> None:
+    """A person made the proposed edit in HA. An undo would take it back."""
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    await home.h.ha.add_automation(NIGHT, "night1", NEW)
+    status, found = await _approve(home, agent, asked)
+    assert (status, found["error"]["code"]) == (409, "conflict")
+    _, listed = await home.manage(agent, "GET", "/requests")
+    assert (listed["requests"][0]["state"], writes(home)) == ("open", [])
+
+
+async def test_the_name_of_the_automation_moves(home: Env) -> None:
+    """The entity ID of the card belongs to another automation now."""
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    _, done = await _approve(home, agent, asked)
+    _, again = await _edit(home, agent, CONFIG, base=digest(NEW))
+    before = writes(home)
+    ha = home.h.ha
+    await ha.add_automation("automation.renamed", "night1", NEW)
+    await ha.add_automation(NIGHT, "other2", NEW)
+    await wait_until(
+        lambda: home.h.states.get(NIGHT).attributes["id"] == "other2"  # type: ignore[union-attr]
+    )
+    status, found = await _approve(home, agent, again)
+    assert (status, found["error"]["code"]) == (409, "conflict")
+    assert "automation.renamed" in found["error"]["message"]
+    # The same edit of the other automation is another request.
+    status, more = await _edit(home, agent, CONFIG, base=digest(NEW))
+    assert (status, more["change"]["automation_id"]) == (201, "other2")
+    # The undo needs the entity that has the ID now.
+    _, listed = await home.manage(agent, "GET", "/requests?state=all")
+    (card,) = [r for r in listed["requests"] if r["id"] == asked["id"]]
+    assert card["change"]["target"] == "automation.renamed"
+    assert (await _undo(home, agent, done))[0] == 409
+    assert (await _undo(home, agent, done, entity_id=NIGHT))[0] == 409
+    assert (await _undo(home, agent, done, entity_id=1))[0] == 400
+    assert writes(home) == before
+    status, _ = await _undo(home, agent, done, entity_id="automation.renamed")
+    assert (status, ha.automations["night1"]["alias"]) == (200, "Night")
+
+
+async def test_a_change_that_the_card_cannot_show(
+    home: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await _agent(home, PROPOSE)
+    base = {**CONFIG, "description": "Hello[U+200B]world"}
+    await home.h.ha.add_automation(NIGHT, "night1", base)
+    hidden = {**CONFIG, "description": "Hello\u200bworld"}
+    _, asked = await _edit(home, agent, hidden, base=digest(base))
+    path = f"/requests/{asked['id']}/content"
+    _, content = await home.manage(agent, "GET", path)
+    assert [d["text"] for d in content["diff"] if d["mark"] in "+-"] == [
+        "description: Hello[U+005B]U+200B]world",
+        "description: Hello[U+200B]world",
+    ]
+    monkeypatch.setattr(
+        "hagent_app.machine.automation_decisions.diff", lambda *_: [("@", "x")]
+    )
+    assert (await _approve(home, agent, asked))[0] == 409
+    assert writes(home) == []
+
+
+async def test_no_token_reaches_the_agent(
+    home: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A proxy can repeat the header of the call in its error."""
+    caplog.set_level(logging.DEBUG)
+    agent = await _agent(home, DIRECT)
+    token = home.h.ha.token
+    half = len(token) // 2
+    texts = [
+        f"bad: Authorization: Bearer {token}",
+        # The cut of a long text goes through the token.
+        "bad: ".ljust(MAX_REFUSAL - half, "x") + token,
+    ]
+    for text in texts:
+        home.h.ha.config_answer = lambda method, _ident, text=text: (
+            None
+            if method == "GET"
+            else web.json_response({"message": text}, status=400)
+        )
+        status, found = await _edit(home, agent)
+        assert status == 400
+        assert "bad: " in found["error"]["message"]
+        assert token[:half] not in found["error"]["message"]
+    assert token not in caplog.text
+
+
+async def test_the_audit_holds_no_wrong_base(home: Env) -> None:
+    agent = await _agent(home, PROPOSE)
+    status, found = await _edit(home, agent, base=SECRET)
+    assert (status, found["error"]["code"]) == (400, "bad_request")
+    rows = await home.h.audit.entries(agent.id)
+    assert SECRET not in repr(rows)
+    await home.h.ha.add_automation("automation.with_id", "p1", CONFIG, file=False)
+    await wait_until(lambda: home.h.states.get("automation.with_id") is not None)
+    body = {"config": NEW, "base": "x", "reason": REASON}
+    _, found = await home.call(agent, "PUT", "/automations/automation.with_id", body)
+    assert found["error"]["code"] == "not_editable"
+
+
+async def test_the_card_lists_what_the_blueprint_does(home: Env) -> None:
+    filled = {"substituted_config": NEW}
+    home.h.ha.handlers["blueprint/substitute"] = lambda _h, _m: filled
+    agent = await _agent(home, {"propose": True})
+    config = {"alias": "B", "use_blueprint": {"path": "a.yaml", "input": {}}}
+    _, asked = await _add(home, agent, config)
+    assert "expansion" not in json.dumps(asked)
+    path = f"/requests/{asked['id']}/content"
+    _, content = await home.manage(agent, "GET", path)
+    assert content["names"]["services"] == ["lock.unlock"]
+    assert content["names"]["entities"] == ["lock.front"]
+    assert content["names"]["blueprint"] == "a.yaml"
+
+
+async def test_ha_gets_the_keys_in_the_order_of_the_agent(home: Env) -> None:
+    """HA renders ``variables`` in their order."""
+    agent = await _agent(home, PROPOSE)
+    config = {**NEW, "variables": {"z": 2, "a": "{{ z + 1 }}"}}
+    _, asked = await _edit(home, agent, config)
+    await _approve(home, agent, asked)
+    assert list(writes(home)[-1][2]["variables"]) == ["z", "a"]
 
 
 async def test_ha_that_is_down_writes_nothing(home: Env) -> None:

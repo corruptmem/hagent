@@ -219,6 +219,9 @@ class Tool(ABC):
     # True if ``run`` reads HA in pages. Each page is a new read, so the
     # executor gives the tool a client that checks before each command.
     paged: ClassVar[bool] = False
+    # True if the answer is private content that ``run`` waited for. The
+    # executor then checks the permission again before it gives the answer.
+    checks_answer: ClassVar[bool] = False
 
     def audit_request(self, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         """The audit form of the raw arguments of a call, before the scope

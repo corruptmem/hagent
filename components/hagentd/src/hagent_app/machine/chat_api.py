@@ -276,6 +276,7 @@ class MachineChatApi:
             web.post(f"{_REQUEST}/approve", self.approve),
             web.post(f"{_REQUEST}/deny", self.deny),
             web.post(f"{_REQUEST}/undo", self.undo),
+            web.post(f"{_REQUEST}/release", self.release),
             web.get(f"{_BASE}/inbox", self.inbox),
             web.post(
                 f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/remove",
@@ -447,6 +448,17 @@ class MachineChatApi:
             raise _error(err) from None
         return self._json(found)
 
+    async def release(self, request: web.Request) -> web.Response:
+        """POST: end the wait for the answer of HA about an automation."""
+        agent = await self._machine_agent(request)
+        decisions = self._decider()
+        await self._decision_body(request, set())
+        try:
+            found = await decisions.release(agent.id, request.match_info["request_id"])
+        except RequestError as err:
+            raise _error(err) from None
+        return self._json((await decisions.for_ui(agent, [found]))[0])
+
     async def deny(self, request: web.Request) -> web.Response:
         """POST: deny a request. The definition does not change."""
         agent = await self._machine_agent(request)
@@ -468,17 +480,21 @@ class MachineChatApi:
         grant takes the scope back through a new definition version."""
         agent = await self._machine_agent(request)
         decisions = self._decider()
-        body = await self._decision_body(request, {"decided_at"})
+        body = await self._decision_body(request, {"decided_at", "entity_id"})
         decided_at = body.get("decided_at")
         if not isinstance(decided_at, str) or not decided_at:
             msg = "decided_at is required: the decision.at that the operator saw"
             raise ApiError(400, "bad_request", msg)
+        target = {k: body[k] for k in ("entity_id",) if k in body}
+        if not isinstance(target.get("entity_id"), str | None):
+            raise ApiError(400, "bad_request", "entity_id must be a string or null")
         try:
             found = await decisions.undo(
                 agent.id,
                 request.match_info["request_id"],
                 person=person_of(request),
                 decided_at=decided_at,
+                target=target,
             )
         except (RequestError, AgentError) as err:
             raise _error(err) from None

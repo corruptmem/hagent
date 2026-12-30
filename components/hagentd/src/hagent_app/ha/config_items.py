@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, Final
 
 import yaml
@@ -45,8 +45,15 @@ _TARGETS = {
     "label_id": "labels",
 }
 # Unicode categories that a person cannot see, or that change how the text
-# around them looks: control, format, surrogate, private and separators.
-_HIDDEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+# around them looks: control, format, surrogate, private and separators. Each
+# space other than U+0020 is a separator (``Zs``).
+_HIDDEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"})
+# Characters of other categories that show nothing: joiners, fillers and
+# variation selectors.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f"
+    "\uffa0\U000e0100-\U000e01ef]"
+)
 
 
 class ContentError(ValueError):
@@ -113,14 +120,25 @@ def parse(value: Any, ident: str | None) -> dict[str, Any]:
 
 
 def visible(text: str) -> str:
-    """``text`` with each hidden character as ``[U+202E]``. A line end and a
-    tab stay."""
+    """``text`` with each hidden character as ``[U+202E]``. A line end, a tab
+    and a normal space stay. Two different texts never look the same: a ``[``
+    that starts such a mark in ``text`` shows as ``[U+005B]``."""
+
+    def hides(index: int, c: str) -> bool:
+        if c == "[":
+            return text.startswith("U+", index + 1)
+        if c in "\n\t ":
+            return False
+        return unicodedata.category(c) in _HIDDEN or _BLANK.match(c) is not None
+
     return "".join(
-        f"[U+{ord(c):04X}]"
-        if c not in "\n\t" and unicodedata.category(c) in _HIDDEN
-        else c
-        for c in text
+        f"[U+{ord(c):04X}]" if hides(i, c) else c for i, c in enumerate(text)
     )
+
+
+def shows_change(lines: Iterable[DiffLine]) -> bool:
+    """True if a difference has a line that a person can see."""
+    return any(mark in "+-" for mark, _ in lines)
 
 
 class _Dumper(yaml.SafeDumper):

@@ -24,6 +24,7 @@ the item, and it can quote the item. Never log it.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any, Final
 from urllib.parse import quote
@@ -43,6 +44,10 @@ MAX_REFUSAL: Final = 1000
 DOMAINS: Final = frozenset({"automation"})
 _OK, _BAD, _MISSING, _SERVER_ERROR = 200, 400, 404, 500
 _FAULTS = (aiohttp.ClientError, OSError, TimeoutError)
+# No connection: HA got nothing of the call.
+_UNSENT = (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+REMOVED: Final = "[removed]"
+_BEARER = re.compile(r"\bbearer\s+[^\s\"',;]+", re.IGNORECASE)
 
 
 class ConfigApiError(HAError):
@@ -104,9 +109,15 @@ class HAConfigApi:
             found = _parsed(answer)
             text = found.get("message") if isinstance(found, dict) else None
             text = text if isinstance(text, str) else "HA gave no reason"
-            raise ConfigRefusedError(text[:MAX_REFUSAL])
+            raise ConfigRefusedError(self._safe(text)[:MAX_REFUSAL])
         msg = f"HA did not change the {domain} item (HTTP {status})"
         raise ConfigApiError(msg, unsure=status >= _SERVER_ERROR)
+
+    def _safe(self, text: str) -> str:
+        """The text of the other side, for an agent. A server or a proxy can
+        repeat the header of the call, so the token goes out before the cut."""
+        text = text.replace(self._token, REMOVED) if self._token else text
+        return _BEARER.sub(REMOVED, text)
 
     async def _call(
         self,
@@ -146,7 +157,7 @@ class HAConfigApi:
                 return answer.status, b"".join(parts)
         except _FAULTS as err:
             msg = f"HA did not answer the {domain} call ({type(err).__name__})"
-            raise ConfigApiError(msg, unsure=True) from None
+            raise ConfigApiError(msg, unsure=not isinstance(err, _UNSENT)) from None
 
 
 def _parsed(body: bytes) -> Any:

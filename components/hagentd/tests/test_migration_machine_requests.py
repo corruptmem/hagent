@@ -119,7 +119,8 @@ def test_the_automations_keep_each_old_request(tmp_path: Path) -> None:
     names = {r["name"] for r in conn.execute(indexes)}
     assert AUTOMATIONS_VERSION in migrate(conn, default_source())
     assert [dict(r) for r in conn.execute(read)] == old
-    assert {r["name"] for r in conn.execute(indexes)} == names
+    found = {r["name"] for r in conn.execute(indexes)}
+    assert found == names | {"machine_requests_operation"}
     for number, kind in ((20, "automations"), (21, "automation_change")):
         conn.execute(insert, (number, kind, agent.id, kind, NOW, NOW, NOW))
     with pytest.raises(sqlite3.IntegrityError):

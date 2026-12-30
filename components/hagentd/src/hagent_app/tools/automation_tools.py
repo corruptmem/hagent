@@ -156,6 +156,10 @@ class GetAutomation(_AutomationTool):
     name = "automation.get"
     description = "Read the content and the last runs of one automation."
     args_model = _OneArgs
+    # The first read follows the check of the executor with no wait. Each later
+    # command and the answer have their own check.
+    paged = True
+    checks_answer = True
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.tools.ha.automation_rights.view

@@ -54,9 +54,10 @@ async def _filled(ha: HAClient, item: Mapping[str, Any]) -> Mapping[str, Any]:
     return config
 
 
-async def check_automation(ha: HAClient, item: Mapping[str, Any]) -> None:
-    """Raise ``ContentError`` with the reason of HA, or ``HAError`` when HA
-    does not answer."""
+async def check_automation(ha: HAClient, item: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return the content that HA checked: ``item``, or its filled blueprint.
+    Raise ``ContentError`` with the reason of HA, or ``HAError`` when HA does
+    not answer."""
     config = await _filled(ha, item)
     message: dict[str, Any] = {"type": "validate_config"}
     for part, old in _PARTS:
@@ -82,3 +83,4 @@ async def check_automation(ha: HAClient, item: Mapping[str, Any]) -> None:
             text = result.get("error") if isinstance(result, Mapping) else None
             msg = f"HA refuses the {part}: {str(text or 'no reason')[:MAX_TEXT]}"
             raise ContentError(msg)
+    return config

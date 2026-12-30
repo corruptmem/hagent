@@ -15,6 +15,7 @@ from hagent_app.ha.config_items import (
     digest,
     names,
     parse,
+    shows_change,
     to_yaml,
     visible,
 )
@@ -86,6 +87,24 @@ def test_a_person_sees_each_hidden_character() -> None:
     assert "\u202e" not in text
     # A normal name stays as it is.
     assert "Küche 🌙" in to_yaml({**NIGHT, "alias": "Küche 🌙"})
+
+
+def test_two_different_texts_never_look_the_same() -> None:
+    literal, hidden = "Hello[U+200B]world", "Hello\u200bworld"
+    texts = [
+        literal,
+        hidden,
+        visible(literal),
+        "a b",
+        "a\u00a0b",
+        "a\u3164b",
+        "a\ufe0fb",
+    ]
+    assert len({visible(t) for t in texts}) == len(texts)
+    assert visible("[U] [1] U+200B") == "[U] [1] U+200B"
+    old, new = ({"alias": "A", "description": t} for t in (literal, hidden))
+    assert shows_change(diff(old, new))
+    assert not shows_change(diff(old, old))
 
 
 def test_the_yaml_shows_a_template_as_a_block() -> None:

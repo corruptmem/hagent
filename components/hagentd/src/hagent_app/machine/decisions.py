@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -115,6 +115,11 @@ class RequestDecisions:
         return await self._automations().approve(
             agent, ident, person=person, note=note, seen=digest
         )
+
+    async def release(self, agent_id: str, ident: str) -> dict[str, Any]:
+        """End the wait for the answer of HA about an automation. Raise
+        ``RequestError``."""
+        return await self._automations().release(agent_id, ident)
 
     @staticmethod
     def _granted(row: sqlite3.Row, subset: Any) -> tuple[Any, Any]:
@@ -249,6 +254,7 @@ class RequestDecisions:
         *,
         person: Person | None,
         decided_at: str,
+        target: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Undo the decision on a request (TASK-210.42). An undo of a grant
         saves a new definition version without the parts that are still
@@ -256,7 +262,8 @@ class RequestDecisions:
         so the agent gets a ``definition_changed`` wake.
         ``decided_at`` is the ``decision.at`` that the operator saw. Each
         decision writes a new ``at``, so an undo from an old card of a
-        later decision fails. Raise ``RequestError`` or an
+        later decision fails. ``target`` is only for an automation
+        (``AutomationDecisions.undo``). Raise ``RequestError`` or an
         ``AgentError``; nothing then changes."""
         requests = self._requests()
         view, now = requests.view(), requests.now()
@@ -278,9 +285,12 @@ class RequestDecisions:
         row = await requests.db.run(decided)
         if is_change(row) and row["state"] != "denied":
             agent = await self._service().get(agent_id)
-            found = await self._automations().undo(agent, decided, person=person)
-            requests.ended(agent_id, "undone", found["inbox"])
-            return found
+            return await self._automations().undo(
+                agent, decided, person=person, target=target or {}
+            )
+        if target:
+            msg = "entity_id is only for the undo of an automation"
+            raise RequestError("bad_request", msg)
         if json.loads(row["decision"]).get("version") is None:
             # A denial, or an approval that changed no definition.
             def run(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -366,7 +376,7 @@ class RequestDecisions:
         found = []
         for request in requests:
             if request["kind"] == CHANGE_KIND.name:
-                found.append(self._change_for_ui(request))
+                found.append(self._change_for_ui(agent, request))
                 continue
             kind = KINDS[request["kind"]]
             asked = kind.load(request[kind.field])
@@ -388,13 +398,16 @@ class RequestDecisions:
             )
         return found
 
-    def _change_for_ui(self, request: dict[str, Any]) -> dict[str, Any]:
+    def _change_for_ui(self, agent: Agent, request: dict[str, Any]) -> dict[str, Any]:
         """A new or changed automation. The card reads the content on its own
         (``content``), so a page of the chat stays small."""
         facts, ha = request[CHANGE_KIND.field], self._machine.ha
+        if self._machine.automations is not None:
+            facts = self._automations().facts_for_ui(agent, facts)
         named = [facts["entity_id"]] if facts["entity_id"] else []
         return {
             **request,
+            CHANGE_KIND.field: facts,
             "title": title_of(facts),
             "entities": [] if ha is None else ha.describe(named),
             "grant": None,

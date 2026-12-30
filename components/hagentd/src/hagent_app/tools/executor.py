@@ -212,7 +212,7 @@ class ToolExecutor:
             if tool.available(definition)
         ]
 
-    async def execute(  # noqa: PLR0911, PLR0912 - one linear pipeline
+    async def execute(  # noqa: PLR0911, PLR0912, PLR0915 - one linear pipeline
         self, ctx: ToolContext, name: str, arguments: Mapping[str, Any]
     ) -> ToolResult:
         """Run one tool call. Never raise for a denial or a tool error."""
@@ -299,6 +299,8 @@ class ToolExecutor:
                 env = replace(env, ha=cast("HAClient", CheckedHA(env.ha, check)))
             # Nothing waits between this point and the start of ``run``.
             data = await tool.run(ctx, env, prepared)
+            if tool.checks_answer:
+                await self._again(ctx, tool, args, prepared, basis)
         except ScopeDeniedError as err:
             # The permission ended between two pages. HA got the first ones.
             await self._finish(audit_id, "error", err.message)

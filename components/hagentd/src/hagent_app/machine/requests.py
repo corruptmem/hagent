@@ -157,8 +157,8 @@ def not_writing(row: sqlite3.Row) -> None:
     """Raise ``conflict`` while the app writes the change to HA (TASK-290)."""
     if row["kind"] == CHANGE_KIND.name and access_of(row).started is not None:
         msg = (
-            f"hagent writes the change {request_id(row['id'])} to Home Assistant, or "
-            "it waits for an answer about it; look again in two minutes"
+            f"hagent waits for the answer of Home Assistant about the change "
+            f"{request_id(row['id'])}. A person can end the wait on its card"
         )
         raise RequestError("conflict", msg)
 

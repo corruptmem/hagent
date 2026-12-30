@@ -7,8 +7,12 @@ Terms:
   ``None`` for a new automation. It is also what an undo puts back.
 - **Direct**: the agent has the right ``change``. The app wrote the automation
   with no question.
-- **Started**: the app began to write to HA, and has not recorded the result.
-  It holds who decided. ``automations.py`` (``settle``) ends such a change.
+- **Started**: the pending operation. The app began to write or to undo the
+  change in HA, and has not recorded the result. It holds who decided, and
+  ``undo`` for the direction. One automation has at most one pending operation
+  (the index ``machine_requests_operation``). ``automations.py`` (``settle``)
+  ends it when HA shows the result.
+- **Expansion**: what the filled blueprint named when HA checked it.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ class Change:
     new: Mapping[str, Any] = field(repr=False)
     direct: bool = False
     started: Mapping[str, Any] | None = None
+    expansion: Mapping[str, Any] | None = None
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Change:
@@ -49,6 +54,7 @@ class Change:
             new=data["new"],
             direct=data["direct"],
             started=data.get("started"),
+            expansion=data.get("expansion"),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -60,12 +66,23 @@ class Change:
             "new": self.new,
             "direct": self.direct,
             "started": self.started,
+            "expansion": self.expansion,
         }
 
     @property
     def adds(self) -> bool:
         """True for a new automation."""
         return self.base is None
+
+    @property
+    def undoing(self) -> bool:
+        """True if the pending operation is an undo."""
+        return self.started is not None and bool(self.started.get("undo"))
+
+    @property
+    def result(self) -> Mapping[str, Any] | None:
+        """What HA has when the pending operation ended well."""
+        return self.base if self.undoing else self.new
 
     @property
     def name(self) -> str | None:
@@ -92,10 +109,11 @@ class Change:
         }
 
     def same(self, other: Change) -> bool:
-        """True if both write the same content over the same base. Two new
-        automations have different IDs."""
+        """True if both write the same content over the same base into the same
+        automation. Two new automations have different IDs."""
         return (
             self.entity_id == other.entity_id
+            and (self.adds or self.automation_id == other.automation_id)
             and self.direct == other.direct
             and digest(self.base) == digest(other.base)
             and digest(self.new) == digest(other.new)
