@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -194,9 +196,35 @@ class FakeApp:
             await ws.send_json(reply)
 
 
+def end_workers(executor: ThreadPoolExecutor, timeout: float = WAIT_SECONDS) -> None:
+    """End the threads of an executor, and wait for them.
+
+    One thread wakes the next one at the end. The shutdown of HA interrupts
+    each thread that needs more than a part of a second. On a slow host, this
+    can hit a thread before it wakes the next one, and an idle thread then
+    waits without an end. So this wait comes first, and it interrupts nothing.
+    A thread that still runs after ``timeout`` stays, and the check of the test
+    framework finds it.
+    """
+    ThreadPoolExecutor.shutdown(executor, wait=False, cancel_futures=True)
+    deadline = time.monotonic() + timeout
+    for thread in list(executor._threads):
+        thread.join(max(0.0, deadline - time.monotonic()))
+
+
+@pytest.fixture(autouse=True)
+async def ended_workers(verify_cleanup: None) -> AsyncIterator[None]:
+    """End the threads of the loop after HA stops, and before the test
+    framework looks for threads that are left."""
+    yield
+    executor = getattr(asyncio.get_running_loop(), "_default_executor", None)
+    if executor is not None:
+        end_workers(executor)
+
+
 @pytest.fixture(autouse=True)
 async def auto_enable_custom_integrations(
-    hass: HomeAssistant, enable_custom_integrations: None
+    ended_workers: None, hass: HomeAssistant, enable_custom_integrations: None
 ) -> None:
     """Let HA load the custom integration.
 
