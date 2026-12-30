@@ -43,7 +43,10 @@ describe("Chat", () => {
       ).toBe(true);
     });
     const post = calls.find((c) => c.path.endsWith("/messages"));
-    expect(post?.body).toEqual({ text: "Turn on the lamp" });
+    expect(post?.body).toEqual({
+      text: "Turn on the lamp",
+      client_id: expect.any(String) as string,
+    });
     await waitFor(() => {
       expect(box).toHaveValue("");
     });

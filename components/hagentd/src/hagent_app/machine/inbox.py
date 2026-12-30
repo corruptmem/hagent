@@ -58,6 +58,7 @@ from hagent_app import json_text
 from hagent_app.common.inboxes import ANSWERS, DEFAULT_INBOX, checked_inbox
 from hagent_app.common.people import Person, person_fields
 from hagent_app.common.traces import touch
+from hagent_app.machine import chat_sends
 from hagent_app.rooms.hearing import news_refusal
 from hagent_app.rooms.store import wake_refusal
 from hagent_app.router.models import INPUT_SOURCE, MAX_WAITING_INPUTS
@@ -94,6 +95,9 @@ DEFAULT_READ_LIMIT = 20
 MAX_READ_LIMIT = 100
 MAX_ACK_IDS = 100
 MAX_CAUSE_TEXT = 120
+# The data of a message that is for the app only, not for the agent: the labels
+# of its options in the chat, and the ID that its sender gave it.
+_APP_DATA = frozenset({"chips", "client_id"})
 # The fields of an event. The name is also the ``cause_text``. The text has the
 # limit of an operator message.
 MAX_EVENT_TEXT = 8000
@@ -319,7 +323,7 @@ class Item:
             "deadline": self.deadline,
             "invocation_id": self.invocation_id,
             "traceparent": self.traceparent,
-            "data": self.data,
+            "data": {k: v for k, v in self.data.items() if k not in _APP_DATA},
         }
 
     def for_operator(self, *, agent_on: bool = True) -> dict[str, Any]:
@@ -887,6 +891,8 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
         body,
         now,
     )
+    if kind in ("message", "answer") and (client_id := body.get("client_id")):
+        chat_sends.delivered(conn, agent_id, client_id, item.row_id)
     return Put(item)
 
 

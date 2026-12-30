@@ -256,6 +256,7 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 "title": reply.get("title"),
                 "quote": reply.get("quote"),
             }
+        sent_as = caller.get("client_id")
         return ItemSpec(
             "message",
             "operator",
@@ -264,10 +265,12 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 "text": request.text or "",
                 "options": dict(caller.get("options") or {}),
                 "options_version": int(caller.get("options_version") or 0),
+                "chips": list(caller.get("chips") or []),
                 "attachments": list(caller.get("attachments") or []),
                 "in_reply_to": in_reply_to,
                 **person,
                 **({ANSWERS: answers} if answers else {}),
+                **({"client_id": sent_as} if sent_as else {}),
             },
         )
     if source == "outside":

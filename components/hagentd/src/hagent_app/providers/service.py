@@ -67,7 +67,7 @@ from hagent_app.providers.meter import (
     local_now,
 )
 from hagent_app.providers.openrouter_prices import load_facts, load_stored
-from hagent_app.providers.prices import PriceTable, TokenUsage
+from hagent_app.providers.prices import PricedCost, PriceTable, TokenUsage
 from hagent_app.providers.reasoning import (
     SummaryFallbackModel,
     SummaryRefusals,
@@ -429,6 +429,15 @@ class ProvidersComponent:
         except PriceUnknownError:
             return False
         return True
+
+    def list_price(self, provider: str, model: str) -> PricedCost | None:
+        """The price that an override of the model replaces, or ``None``."""
+        if self._prices is None:
+            return None
+        try:
+            return self._prices.list_price(provider, model)
+        except PriceUnknownError:
+            return None
 
     def model_known(
         self,

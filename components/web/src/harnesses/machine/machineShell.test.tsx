@@ -605,6 +605,7 @@ describe("the composer tools (TASK-210.22)", () => {
         text: "Read it",
         options: { plan: true },
         attachments: ["file-1"],
+        client_id: expect.any(String) as string,
       });
     });
   });
@@ -672,7 +673,11 @@ describe("the composer tools (TASK-210.22)", () => {
     await waitFor(() => {
       expect(
         calls.find((c) => c.path === `${BASE}/chat/messages`)?.body,
-      ).toEqual({ text: "Go", options: { model: "deep" } });
+      ).toEqual({
+        text: "Go",
+        options: { model: "deep" },
+        client_id: expect.any(String) as string,
+      });
     });
   });
 

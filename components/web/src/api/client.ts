@@ -1,6 +1,7 @@
 import { appUrl } from "../base";
 import { openLogin } from "../login";
 import type {
+  ListPrice,
   ModelCatalogue,
   DiagnosticsPatch,
   DiagnosticsStatus,
@@ -170,6 +171,11 @@ export const api = {
       "GET",
       // The picker shows no usage figures: usage=none skips their read.
       `api/models/catalogue?provider=${encodeURIComponent(provider)}&usage=none`,
+    ),
+  listPrice: (model: string) =>
+    request<ListPrice>(
+      "GET",
+      `api/models/list-price?model=${encodeURIComponent(model)}`,
     ),
   createAgent: (definition: AgentDefinition) =>
     request<Agent>("POST", "api/agents", { definition }),

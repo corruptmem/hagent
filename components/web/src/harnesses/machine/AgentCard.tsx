@@ -4,7 +4,7 @@
  * small header line has the icon, the name and "pinned", which opens the
  * pins panel. The main text is below it.
  */
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { PathIcon } from "./PathIcon";
 import { useMachineNav } from "./nav";
 
@@ -35,6 +35,7 @@ export function AgentCard({
   kind,
   pinned,
   critical = false,
+  hold,
   aside,
   name,
   label: text,
@@ -45,6 +46,12 @@ export function AgentCard({
   pinned: boolean;
   /** A question can also be critical. */
   critical?: boolean;
+  /**
+   * The ID of an open request. The chat does not move while the pointer is on
+   * the card, and a field of the card keeps the focus when the card mounts
+   * again.
+   */
+  hold?: string | undefined;
   /** The text at the right of the header line. */
   aside?: ReactNode;
   /** The accessible name, for a list of cards. The kind by default. */
@@ -59,11 +66,14 @@ export function AgentCard({
   const label = text ?? KINDS[kind].label;
   const { inPins } = useMachineNav();
   const red = critical || tone === "critical";
+  const ref = useKeptFocus(hold);
   return (
     <section
       className={`agent-card ${red ? "critical" : tone}`}
       aria-label={name ?? label}
       data-row={row}
+      ref={ref}
+      data-hold={hold}
       tabIndex={row === undefined ? undefined : -1}
       // In the pins panel the operator looks at it already.
       role={red && pinned && !inPins ? "alert" : undefined}
@@ -86,6 +96,30 @@ export function AgentCard({
       {children}
     </section>
   );
+}
+
+// The label of the field that had the focus when its card went.
+const lostFocus = new Map<string, string>();
+
+function useKeptFocus(id: string | undefined) {
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const card = ref.current;
+    if (!card || !id) return;
+    const label = lostFocus.get(id);
+    lostFocus.delete(id);
+    // Never take the focus from another place.
+    if (label && document.activeElement === document.body)
+      card
+        .querySelector<HTMLElement>(`[aria-label="${label}"]`)
+        ?.focus({ preventScroll: true });
+    return () => {
+      const found = document.activeElement;
+      const name = found?.getAttribute("aria-label");
+      if (name && card.contains(found)) lostFocus.set(id, name);
+    };
+  }, [id]);
+  return ref;
 }
 
 /** The word "pinned": a button that opens the pins panel. */

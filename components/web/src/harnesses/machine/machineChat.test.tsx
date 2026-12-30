@@ -221,7 +221,10 @@ describe("the chat of a machine agent (TASK-210.16)", () => {
     const sent = calls.find(
       (c) => c.method === "POST" && c.path.endsWith("/chat/messages"),
     );
-    expect(sent?.body).toEqual({ text: "Thanks" });
+    expect(sent?.body).toEqual({
+      text: "Thanks",
+      client_id: expect.any(String) as string,
+    });
   });
 
   it("sends another answer as a reply to the pin, and declines", async () => {

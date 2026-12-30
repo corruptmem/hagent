@@ -1384,6 +1384,14 @@ agent and 404 `not_found` for an agent of another harness.
   missing key.
 - `attachments`: optional, at most 10 operator files from
   `POST .../machine/files` that no message uses yet.
+- `client_id`: optional, 1 to 64 letters, digits, `-` or `_`. The sender
+  gives each message its own ID. A second send with the same ID to the same
+  agent makes no second message: it answers with the IDs of the first one
+  (TASK-292.41). So a send again after a lost answer is safe. The database
+  holds one record for each agent and ID, and no time limit ends it. The ID
+  is free again only when the delivery ended with no item. The app removes
+  the record after the item and its invocation. The item of the agent does
+  not hold the ID. Any other value gives 400 `invalid_body`.
 - `model` and `reasoning_effort`: refused with 400 `bad_request`.
 
 The answer (202):
@@ -1436,6 +1444,8 @@ messages").
  "next_cursor": null, "read_to": 57}
 ```
 
+- The `chips` of an operator message have the labels of the time of the send
+  (TASK-292.13).
 - An agent message has `role` `agent`. `state` is `draft`, `final` or
   `cut` (the draft stopped: the machine stopped, or the agent did not
   extend it for 10 minutes).
@@ -4391,6 +4401,23 @@ stored copy.
 | 409 | `refresh_disabled` | The option `refresh_openrouter_prices` is off. |
 | 502 | `refresh_failed` | The fetch failed. The message gives the reason. |
 
+### The price that an override replaces
+
+`GET api/models/list-price?model=<price provider>:<model>` gives the price of
+a model without its price override (TASK-292.18). It is the price that the
+meter uses when the setting `price_overrides` has no row for the model.
+
+```json
+{"model": "openai:gpt-6.2-sol", "source": "genai-prices:openai",
+ "prices": {"input": 2.0, "output": 10.0, "cache_read": 0.1,
+            "cache_write": 2.5}}
+```
+
+The rates are in USD per million tokens, for the lowest price tier. A rate
+that the source does not give is `null`. `source` and `prices` are `null`
+when no source has a fixed price for the model. A `model` with no provider
+or no model ID gives 400 `invalid_query`.
+
 ## Settings
 
 These routes manage the settings of the installation (design section 7.2).
@@ -6132,6 +6159,9 @@ Rules for the UI:
 - An event says only what changed. Load the record again through the API.
 - After a reconnect, load all data again. The app does not repeat the events
   that the UI missed.
+- After the first ready message, read once more the data that you read before
+  it. A change between such a read and the ready message sends no event that
+  you can receive.
 - Give up a WebSocket that does not open in 15 seconds, also in a hidden tab,
   and try again. A browser opens the WebSockets to one address one at a time, so
   a socket that hangs blocks the other tabs (TASK-273).

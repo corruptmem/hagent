@@ -74,8 +74,34 @@ function turnKey(turn: MachineTurn | null | undefined): string {
 /** The time without a message after which the chat shows the time. */
 const GAP_MS = 2 * 60 * 60 * 1000;
 
-/** The rows of the chat. A wake has no row: its turn names the cause. */
-export function blocksOf(entries: MachineEntry[]): Block[] {
+/**
+ * A turn keeps the key of its row. A refresh of a full page drops the oldest
+ * entry of a turn, and a new key would mount its cards again: their input and
+ * the hold would go (TASK-292.41). `known` maps each entry to its key.
+ */
+function keepKeys(blocks: Block[], known: Map<string, string>) {
+  const used = new Set<string>();
+  for (const block of blocks) {
+    if (block.type !== "turn") continue;
+    let key =
+      block.entries
+        .map((e) => known.get(e.id))
+        .find((k) => k !== undefined && !used.has(k)) ?? block.key;
+    while (used.has(key)) key += "+";
+    block.key = key;
+    used.add(key);
+    for (const e of block.entries) known.set(e.id, key);
+  }
+}
+
+/**
+ * The rows of the chat. A wake has no row: its turn names the cause. A caller
+ * that draws the rows again gives the same `known` each time.
+ */
+export function blocksOf(
+  entries: MachineEntry[],
+  known = new Map<string, string>(),
+): Block[] {
   const out: Block[] = [];
   let before: number | null = null;
   const last = new Map<string, Extract<Block, { type: "turn" }>>();
@@ -113,6 +139,7 @@ export function blocksOf(entries: MachineEntry[]): Block[] {
     if (key) last.set(key, block);
     out.push(block);
   }
+  keepKeys(out, known);
   return out;
 }
 
