@@ -6,7 +6,7 @@ import type {
   MachineNew,
 } from "../../src/api/machineNew";
 
-const RELEASE = "default-template-v1.2.0";
+const RELEASE = "default-template-v1.2.1";
 
 export const MACHINE_NEW: MachineNew = {
   limits: {

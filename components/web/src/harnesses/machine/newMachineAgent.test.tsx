@@ -23,7 +23,7 @@ import { renderApp } from "../../test/render";
 
 const OTHER = "https://files.example.com/v2/machine.tar.xz";
 const DEFAULT = MACHINE_NEW.image;
-const DEFAULT_RELEASE = "default-template-v1.2.0";
+const DEFAULT_RELEASE = "default-template-v1.2.1";
 const HASH = "3f9c2a18".repeat(8);
 const NEW_HASH = "8d41e070".repeat(8);
 

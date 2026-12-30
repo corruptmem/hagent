@@ -6886,7 +6886,7 @@ machine agents from published images" gives the reasons.
   root in the new machine. An agent gets no route and no tool for it.
 - To select a newer built-in default, change the tag in `DEFAULT_IMAGE_URL` for
   an app release.
-  [Image address](https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.0/machine.tar.xz)
+  [Image address](https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.1/machine.tar.xz)
 - A person can give another address on the New machine agent page.
 - The address must use `https`. The app reads the hash from the address with
   `.sha256` at its end. It follows redirects to `https` addresses only.

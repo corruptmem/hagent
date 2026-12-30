@@ -70,7 +70,7 @@ export const MACHINE_NEW: MachineNew = {
   },
   skills: [{ name: "tariff-math", description: "Tariffs.", source: null }],
   image:
-    "https://github.com/example/image/releases/download/default-template-v1.2.0/machine.tar.xz",
+    "https://github.com/example/image/releases/download/default-template-v1.2.1/machine.tar.xz",
 };
 /** GET api/github with no connection (TASK-66.11.1). */
 export const GITHUB_OFF = {
