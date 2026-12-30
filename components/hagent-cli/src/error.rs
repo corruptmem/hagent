@@ -1,6 +1,8 @@
 //! A failed command: its code, its reason, what to do next, and its exit
 //! status.
 
+use std::fmt::Write as _;
+
 use serde_json::Value;
 
 use crate::table::{self, Command};
@@ -80,7 +82,11 @@ impl Failure {
 
     /// The text for stderr.
     pub fn text(&self) -> String {
-        let mut out = format!("error: {}: {}\n", self.code, printable(&self.reason));
+        let mut out = format!(
+            "error: {}: {}\n",
+            printable(&self.code),
+            printable(&self.reason)
+        );
         if !self.next.is_empty() {
             out.push_str("next: ");
             out.push_str(&printable(&self.next));
@@ -182,6 +188,20 @@ pub fn printable(text: &str) -> String {
     for c in text.chars() {
         if c.is_control() && c != '\n' && c != '\t' {
             out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// JSON text with each control character as a JSON escape, so the value stays the
+/// same. JSON itself allows DEL and the C1 characters with no escape.
+pub fn printable_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() && c != '\n' && c != '\t' {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
         } else {
             out.push(c);
         }

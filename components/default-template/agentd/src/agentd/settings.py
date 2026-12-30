@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast, get_args
 
+log = logging.getLogger(__name__)
 # How long Anthropic keeps the prompt cache of a chat, or no cache at all.
 CacheLifetime = Literal["5m", "1h", "off"]
 # The read-only folder that hagent fills: the brief, the skills, the limits.
@@ -14,6 +16,22 @@ METADATA = Path("/hagent/run")
 # The instructions are a file of this repository, so a change of the agent is
 # a commit.
 INSTRUCTIONS = Path(__file__).parent / "instructions.md"
+
+
+def _number(env: Mapping[str, str], name: str, default: int) -> int:
+    """A whole number above 0. The agent can edit its settings, and a wrong value
+    must not stop its start."""
+    raw = env.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value > 0:
+        return value
+    log.warning("%s is %r, not a whole number above 0; using %d", name, raw, default)
+    return default
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +94,7 @@ class Settings:
             metadata=Path(env.get("AGENTD_METADATA") or base.metadata),
             openai_base_url=env.get("OPENAI_BASE_URL", base.openai_base_url),
             anthropic_base_url=env.get("ANTHROPIC_BASE_URL", base.anthropic_base_url),
-            max_tokens=int(env.get("AGENTD_MAX_TOKENS", base.max_tokens)),
-            history_tokens=int(env.get("AGENTD_HISTORY_TOKENS", base.history_tokens)),
+            max_tokens=_number(env, "AGENTD_MAX_TOKENS", base.max_tokens),
+            history_tokens=_number(env, "AGENTD_HISTORY_TOKENS", base.history_tokens),
             cache=cast("CacheLifetime", cache) if known else base.cache,
         )
