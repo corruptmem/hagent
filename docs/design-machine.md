@@ -3455,8 +3455,8 @@ planned stop, `POST /shutdown/ready` answers `conflict`.
 
 `shutdown_id` says which stop the agent prepared for. The app compares it in the
 transaction of the write. An answer for a stop that is over gets `conflict`, so a late
-answer never ends the time to prepare of the next stop. `hagent-cli shutdown ready` without
-`--shutdown` takes the ID of the stop that is planned at that moment.
+answer never ends the time to prepare of the next stop. `hagent-cli shutdown ready` needs
+the ID too (`--shutdown ID`). It never looks for the ID itself.
 
 ## 6. Limits
 
@@ -7447,7 +7447,7 @@ each one can bring the things that it controls to a safe state.
 | State | Gate | Machines | Way out |
 |---|---|---|---|
 | `planned` | open | run, with all functions | a cancel, each agent is ready, or the time `stops_at` |
-| `stopping` | closed | the app stops them | the app saw that no machine runs and no call is open, or the end |
+| `stopping` | closed | the app stops them | Incus shows no running machine after the last call ended, or the end |
 | `maintenance` | closed | off | the end |
 
 - An agent that does not run counts as ready. An agent that never says "ready" gets the
@@ -7457,10 +7457,19 @@ each one can bring the things that it controls to a safe state.
 - Before an early stop, the app asks Incus which machines run. An agent whose machine it
   finds then gets the notice and its time. A machine between two states, or a start in this
   moment, holds the early stop back.
-- **The app never says "maintenance" without a check.** When Incus does not answer, or when
-  the machine harness does not run and the app knows a machine, the state stays `stopping`.
-  The field `fault` then says why, in the UI and for the host. The gate stays closed. An
-  installation that never had a machine needs no check.
+- **The app never says "maintenance" without a check.** The check is a list of the machines
+  from Incus itself, not from the records of the app. The app reads the list after the last
+  machine stopped and the last call ended. Each instance of hagent in it must be off, also
+  one between two states, and also the machine of a deleted agent. The check needs no
+  machine harness.
+- When Incus gives no list, or when a machine does not stop, the state stays `stopping`, and
+  the app tries again. The field `fault` then says why, in the UI and for the host. The gate
+  stays closed.
+- An installation with no Incus has nothing to check: the app has no socket that it can open,
+  and no agent exists now or existed before. With an agent, a missing socket is a fault.
+- **After a restart, the app checks again.** An older version of the app, or a program on the
+  host, can have started a machine. The state is `stopping` until the check. The stored row,
+  its times and the list of the agents that start again do not change.
 - Machines stop in the normal way: Incus gets 30 s for a clean stop, then it kills the
   machine (section 18.11).
 - Only an operator or a program on the host ends the mode. The app never does.
@@ -7503,12 +7512,15 @@ code asks for the mode.
   zero. The app gives the open calls 10 s, and then it cancels them. When a call does not
   end, the state stays `stopping` with a `fault`.
 - A model call asks the gate again after its budget reservation. A refused call returns the
-  reservation and costs nothing.
+  reservation and costs nothing. A cancel in the middle of the reservation waits for the
+  database and returns the reservation too.
 - The router, the scheduler, the rooms, the peers, a sub-agent, a connected program and
   `hagent.invoke` have no check of their own. Their work becomes an inbox item, and the
   machine does not start for it.
 - A start or a restart by the operator gives 409 `maintenance`.
-- When a program on the host starts a machine in the mode, the app stops it again.
+- When a program on the host starts a machine in the mode, the app stops it again. The state
+  is `stopping` until the next check. A list that fails in the mode changes nothing, because
+  the host can update Incus in this time.
 
 ### 22.4 The items
 
@@ -7555,8 +7567,11 @@ as it is.
 
 `python -m hagent_app.maintenance` is the command: `start`, `cancel`, `status`, `wait` and
 `end`. `deploy/standalone/README.md` section 7 shows its use. `wait` also works through a
-restart of the app. It asks only for the state and the fault, which is a small answer for
-each number of agents. It prints a fault on the standard error.
+restart of the app. While it waits, it asks only for the state and the fault, which is a
+small answer for each number of agents. It prints a fault on the standard error. At the end
+it asks for the whole state. The output and the exit status come from this one answer: when
+the state changed meanwhile, the new state counts. When this answer is too large, `wait`
+prints the state alone.
 
 ### 22.7 The end
 

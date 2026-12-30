@@ -361,6 +361,8 @@ The two other `POST` routes take no body.
 ```
 
 - `state` is `off`, `planned`, `stopping` or `maintenance`. With `off`, `current` is null.
+  `maintenance` says that Incus showed no running machine. After a restart of the app, the
+  state is `stopping` until the app checked this again. `closed_at` and `reached_at` stay.
 - `last` is the newest stop that ended or that somebody cancelled, or null. It has no
   `agents`. `seconds` is its real length, from `closed_at` to `ended_at`.
 - `origin` is `ui`, or `host` for a program on the host. `by` is the name of the person of
@@ -368,7 +370,7 @@ The two other `POST` routes take no body.
 - `now` is the time of the app. Count down with it, because the clock of the browser can
   be wrong.
 - `fault` says why `stopping` does not go on: the app cannot check the machines, or a call
-  does not end. A machine can still run then. Else it is null.
+  or a machine does not end. A machine can still run then. Else it is null.
 - `status` of an agent is `preparing`, `ready`, `stopping` or `off` (its machine does not
   run). `starts_again` says if the end starts it.
 - `note` is text of the agent. Show it as text.
