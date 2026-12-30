@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import hashlib
 import http.client
+import http.server
 import json
 import os
 import re
@@ -1009,6 +1010,78 @@ def test_another_computer_uses_https_and_the_name(world: World, page: Page) -> N
         (playground.ha_port, "/api/websocket"),
     ):
         assert f"wss://{HOST}:{port}{path}" in sockets
+
+
+# What ``McpAppView.tsx`` does with the view of an agent. No screen shows this component
+# yet, so the test puts the frame in the page of the UI itself.
+SHOW_VIEW = """async ([agent, html]) => {
+  const answer = await fetch(`/api/agents/${agent}/machine/view`);
+  const view = await answer.json();
+  const frame = document.createElement("iframe");
+  frame.id = "agent-view";
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  frame.referrerPolicy = "no-referrer";
+  window.addEventListener("message", (event) => {
+    if (event.source !== frame.contentWindow || event.origin !== view.origin) return;
+    if (event.data.method !== "ui/notifications/sandbox-proxy-ready") return;
+    const method = "ui/notifications/sandbox-resource-ready";
+    event.source.postMessage({ jsonrpc: "2.0", method, params: { html } }, view.origin);
+  });
+  frame.src = view.proxy_url;
+  document.body.append(frame);
+  return view.origin;
+}"""
+
+
+@contextlib.contextmanager
+def other_site(body: str) -> Iterator[str]:
+    """The address of a site of this computer with one page. Not a made-up answer of the
+    browser: it blocks a frame of loopback in such a page, whatever the header is."""
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}/"
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.usefixtures("proxy")
+@pytest.mark.parametrize("name", [False, True], ids=["loopback", "https-name"])
+def test_the_ui_frames_an_agent_and_no_other_site_frames_the_ui(
+    world: World, page: Page, name: bool
+) -> None:
+    """TASK-292.15, for this computer and for one behind an HTTPS proxy."""
+    playground = world.playground
+    ui = playground.address(playground.port) if name else playground.url
+    answer = page.goto(f"{ui}/agents")
+    assert answer is not None
+    assert "frame-ancestors 'self'" in answer.headers["content-security-policy"]
+    script = "document.querySelector('p').textContent = 'v-' + 6 * 7"
+    view = f"<p></p><script>{script}</script>"
+    origin = page.evaluate(SHOW_VIEW, [world.agents[0], view])
+    assert origin.startswith(ui.rpartition(":")[0])
+    assert origin != ui
+    inner = page.frame_locator("#agent-view").frame_locator("iframe")
+    inner.get_by_text("v-42").wait_for(timeout=30_000)
+
+    # A page with no policy of its own: only the header of the UI can stop the frame.
+    with other_site(f'<iframe src="{ui}/agents"></iframe>') as other:
+        with page.expect_console_message(
+            lambda m: ui in m.text and "frame-ancestors 'self'" in m.text
+        ):
+            page.goto(other)
+        assert page.frame_locator("iframe").locator("#root").count() == 0
 
 
 def test_other_names_and_sites_are_refused(world: World) -> None:
