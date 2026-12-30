@@ -4,6 +4,7 @@ import ast
 from pathlib import Path
 
 from homeassistant import const
+from homeassistant.components.media_player.const import MediaPlayerEntityStateAttribute
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity
 
@@ -25,20 +26,32 @@ def _app_keys(name: str) -> set[str]:
 
 def test_group_attributes() -> None:
     attributes = {const.ATTR_ENTITY_ID}
-    for namespace in (const, entity, entity.EntityCapabilityAttribute):
+    for namespace in (
+        const,
+        entity,
+        const.EntityCapabilityAttribute,
+        MediaPlayerEntityStateAttribute,
+    ):
         attributes.update(
             value
             for name, value in vars(namespace).items()
             if isinstance(value, str) and ("GROUP" in name or "MEMBER" in name)
         )
-    assert attributes == _app_keys("GROUP_ATTRIBUTES")
+    # Joined players can share playback but still have individual volume
+    # controls. The operator scopes the players together when necessary.
+    exceptions = {"group_members"}
+    assert attributes == _app_keys("GROUP_ATTRIBUTES") | exceptions
 
 
 def test_service_targets() -> None:
     keys = _app_keys("TARGET_KEYS")
+    refused = _app_keys("REFUSED_TARGET_KEYS")
+    assert keys.isdisjoint(refused)
     for fields in (
         cv.TARGET_FIELDS,
         cv.ENTITY_SERVICE_FIELDS,
         cv.TARGET_SERVICE_FIELDS,
     ):
-        assert {key.schema for key in fields} == keys
+        # An older HA version need not have the refused keys.
+        actual = {key if isinstance(key, str) else key.schema for key in fields}
+        assert keys <= actual <= keys | refused

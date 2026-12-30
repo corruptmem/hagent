@@ -758,8 +758,43 @@ async def test_a_call_too_large_for_ha_has_its_own_code(
     else:
         assert entry.status == "denied"
         assert entry.reason_code == "too_large"
+        assert entry.request == {"domain": "light", "service": "turn_on"}
     assert (await h.call(agent, "ha.call_service", call)).ok
     assert h.client.connect_count == 1
+
+
+async def test_oversized_service_audit_keeps_only_short_names(h: Harness) -> None:
+    agent = await h.agent(**CONTROL_KITCHEN)
+    h.reset()
+    args = {
+        "domain": "d" * 300,
+        "service": "s" * 300,
+        "data": {"effect": "x" * 300000},
+        "target": {"entity_id": "light.kitchen"},
+    }
+    result = await h.call(agent, "ha.call_service", args)
+    assert result.error_code == "too_large"
+    assert not h.ha.commands_of("call_service")
+    entry = (await h.audit.entries(agent.id))[0]
+    assert entry.request == {"domain": "d" * 100, "service": "s" * 100}
+
+
+@pytest.mark.parametrize(
+    ("part", "code"), [("target", "invalid_target"), ("data", "unknown_field")]
+)
+async def test_scoped_service_refuses_exclude(h: Harness, part: str, code: str) -> None:
+    agent = await h.agent(**CONTROL_KITCHEN)
+    h.reset()
+    args: dict[str, Any] = {
+        "domain": "light",
+        "service": "turn_on",
+        "target": {"entity_id": "light.kitchen"},
+        "data": {},
+    }
+    args[part]["exclude"] = {"entity_id": "light.lounge"}
+    result = await h.call(agent, "ha.call_service", args)
+    assert result.error_code == code
+    assert not h.ha.commands_of("call_service")
 
 
 async def test_permitted_service_call_sends_explicit_entities(h: Harness) -> None:

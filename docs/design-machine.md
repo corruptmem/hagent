@@ -3932,7 +3932,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Held bodies of one agent (section 18.6) | Half of the limit for all agents, for all its requests and WebSockets together. Also half for the model calls, and a quarter for all other requests. With 512 MiB: 256, 256 and 128 MiB. One request alone always fits. | channel server, MCP client of the app | `rate_limited` |
 | Held bodies of all agents together (section 18.6) | 128 to 512 MiB, from the memory of the host (`machine.held_mib` sets another value). A request that holds at most 64 KiB always fits, and so does one that is alone in the app. | channel server, MCP client of the app | `rate_limited`; `agent_error` for an `mcp` answer; a trace request is dropped with a `200` |
 | One command to HA | less than 4 MiB of UTF-8 JSON, for each harness | HA client of the app | `too_large` |
-| Data and target of one HA service call | 32,768 characters of text and 2,048 JSON values in total. The app counts keys and containers too. | tool executor | `too_large` |
+| Data and target of one HA service call | 262,144 text characters, 32,768 text parts and 6,144 JSON values. Each string counts as one part plus one per comma. The app counts keys as strings and containers as values. | tool executor | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
 | HA WebSocket connections | 16 | channel server | `rate_limited` |

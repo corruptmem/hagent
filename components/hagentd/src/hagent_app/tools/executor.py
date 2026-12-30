@@ -238,8 +238,13 @@ class ToolExecutor:
                 check_service_size(arguments.get("data"), arguments.get("target"))
             except ScopeDeniedError as err:
                 # Do not serialize the oversized request for the audit log.
+                names = {
+                    key: value[:100]
+                    for key in ("domain", "service")
+                    if isinstance(value := arguments.get(key), str)
+                }
                 return await self._deny(
-                    replace(call, request=None), err.code, err.message
+                    replace(call, request=names), err.code, err.message
                 )
         # The model parser and the parser of JSON keep NaN and Infinity, but
         # JSON has no such numbers. The audit row records them as null, so

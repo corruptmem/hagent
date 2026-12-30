@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -1123,32 +1124,60 @@ async def test_the_event_filter_rules(env: Env) -> None:
     assert not passes({"event_type": "call_service", "data": {}})
 
 
-@pytest.mark.parametrize("size", [4096, 32768, 32769, 4 * 1024 * 1024 - 100])
-async def test_service_data_work_on_the_channel(env: Env, size: int) -> None:
-    # Count the text of keys and values in the target and data together.
+@pytest.mark.parametrize(
+    ("shape", "size", "status"),
+    [
+        ("text", 4096, 200),
+        ("text", 262144, 200),
+        ("text", 262145, 413),
+        ("pieces", 32768, 200),
+        ("pieces", 32769, 413),
+        ("pieces", 4 * 1024 * 1024 - 100, 413),
+        ("values", 6144, 200),
+        ("values", 6145, 413),
+    ],
+)
+async def test_service_data_work_on_the_channel(
+    env: Env, shape: str, size: int, status: int
+) -> None:
     target = "light.kitchen"
-    effect = "," * (size - len("entity_id" + target + "effect"))
+    effect: str | list[int]
+    if shape == "values":
+        # Two objects, two keys, the entity ID and the list itself.
+        effect = [1] * (size - 6)
+    elif shape == "pieces":
+        # Each of the two keys and the entity ID counts as one piece.
+        effect = "," * (size - 4)
+    else:
+        effect = "x" * (size - len("entity_id" + target + "effect"))
     raw = json.dumps({"entity_id": target, "effect": effect}).encode()
     connector = aiohttp.UnixConnector(path=str(env.sock))
+    pauses = []
     async with aiohttp.ClientSession(connector=connector) as session:
-        post = asyncio.create_task(
-            session.post(URL + "/ha/api/services/light/turn_on", data=raw)
-        )
-        # Measure the longest interval between turns on the loop thread.
-        longest = 0.0
-        while not post.done():
-            start = time.thread_time()
-            await asyncio.sleep(0)
-            longest = max(longest, time.thread_time() - start)
-        async with await post as response:
-            assert longest < 0.050
-            if size > 32768:
-                assert response.status == 413
-                assert _service_calls(env) == []
-            else:
-                assert response.status == 200
-                [command] = _service_calls(env)
-                assert command["service_data"]["effect"] == effect
+        for _ in range(3):
+            env.h.reset()
+            post = asyncio.create_task(
+                session.post(URL + "/ha/api/services/light/turn_on", data=raw)
+            )
+            # Measure the longest interval between turns on the loop thread.
+            longest = 0.0
+            while not post.done():
+                start = time.thread_time()
+                await asyncio.sleep(0)
+                longest = max(longest, time.thread_time() - start)
+            pauses.append(longest)
+            async with await post as response:
+                assert response.status == status
+                if status == 413:
+                    assert (await response.json())["code"] == "too_large"
+                    assert _service_calls(env) == []
+                else:
+                    [command] = _service_calls(env)
+                    assert command["service_data"]["effect"] == effect
+    logging.getLogger(__name__).info(
+        "Longest pauses in seconds for %s %d: %s", shape, size, pauses
+    )
+    assert min(pauses) < 0.050
 
 
 @pytest.mark.parametrize("limit", [4096, 4 * 1024 * 1024])

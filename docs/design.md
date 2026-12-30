@@ -1251,11 +1251,17 @@ operator gives each right apart:
 - **Service data.** The runtime also checks entity IDs inside the service
   data, not only in the target. A call that names an entity outside the
   scope fails.
-- **Group targets.** The app checks each member of a group, including
-  nested groups. It combines the `entity_id` and `group_entities` lists
-  in the HA state. A template entity can act on other entities without
-  listing them. The app cannot check those actions. Give control of a
-  template entity only if the agent can have all its effects.
+- **Group targets.** The app checks the members in the `entity_id` and
+  `group_entities` lists in the HA state. It also checks nested groups.
+  Two limits apply.
+  - Joined media players can list other players in `group_members`.
+    The app does not expand this list. A volume change can affect only
+    one player, while play or pause can affect all joined players.
+    Give control of a joined player only if the agent can control
+    playback on all of them.
+  - A template entity can act on other entities without listing them.
+    The app cannot check those actions. Give control of a template
+    entity only if the agent can have all its effects.
 - **Indirect services.** Some services run other actions, so they can reach
   entities outside the scope. The runtime denies these services unless the
   scope permits each one by name: `script.*`, `automation.*`, `scene.*`,
