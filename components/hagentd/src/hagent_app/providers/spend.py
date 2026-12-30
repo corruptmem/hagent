@@ -7,17 +7,20 @@ meter. Only OpenRouter has an endpoint for it: ``total_usage`` of ``GET /credits
 sum of all time. ``CreditWatcher`` reads it each 15 minutes and at the start of each
 budget day. ``openai`` and ``anthropic`` are **not compared**.
 
-``SpendLedger`` keeps one row for each budget day: the last ``total_usage`` and the
-change of the day. Each read adds the change since the read before it:
+Each read ends an **interval**, the time since the read before it. ``SpendLedger`` adds
+two numbers of the same interval to one budget day: the change of ``total_usage``, and
+the cost of the calls that the meter recorded in it. The recorded calls count by their
+row ID, so each one counts one time. ``provider_calls.budget_day`` has no part in it:
+it is the day of the reservation, and a call can end on the next day.
 
-- A read in the first ``BOUNDARY`` minutes of a day ends the day before: the change
-  counts there. The next change counts for the new day.
-- When that read is missing (the app was off, or OpenRouter did not answer), nobody
-  knows how the change splits at midnight. All of it counts for the new day, and
-  ``since`` has the time of the read before. The recorded spend of that day then also
-  has the calls that ended after that time.
-- A first read, another key or a lower ``total_usage`` starts a new count: the change is
-  0. The row has a hash of the key, only to see that it is another one.
+- One read alone is no interval: the day then has no numbers to compare.
+- A read in the first ``BOUNDARY`` minutes of a day ends the day before: its interval
+  counts there.
+- When that read is missing (the app was off, or OpenRouter did not answer), the whole
+  interval counts for the new day. The cost view shows the times.
+- A first read, another key or a lower ``total_usage`` starts new totals on both sides.
+  The interval before it counts on no side. The row has a hash of the key, only to see
+  that it is another one.
 
 The two numbers **differ** when the provider spend of today or of yesterday is above the
 recorded spend by more than the setting ``spend_difference_usd``. 0 turns the check off.
@@ -56,13 +59,13 @@ KEEP_DAYS = 366
 
 @dataclass(frozen=True, slots=True)
 class DaySpend:
-    """The two numbers of one budget day, in pico-USD."""
+    """The two numbers of one budget day, in pico-USD, for the same time."""
 
     day: str
     provider_pusd: int
     recorded_pusd: int
-    # Not the start of the day: the time from which the change counts.
-    since: str | None
+    since: str
+    until: str
 
     def differs(self, threshold_usd: float) -> bool:
         over = self.provider_pusd - self.recorded_pusd
@@ -76,26 +79,38 @@ def _days_before(day: str, count: int) -> str:
 def _add_read(
     conn: sqlite3.Connection, now: datetime, total_pusd: int, account: str
 ) -> None:
-    """Add the change since the last read to its day (module docstring)."""
+    """Add the interval since the last read to its day (module docstring)."""
     today, read_at = now.date().isoformat(), now.isoformat()
     last = conn.execute(
         "SELECT * FROM provider_spend WHERE provider = ?"
         " ORDER BY budget_day DESC LIMIT 1",
         (COMPARED,),
     ).fetchone()
-    known = (
-        last is not None
-        and last["account"] == account
-        and last["total_usage_pusd"] <= total_pusd
-    )
-    change = total_pusd - last["total_usage_pusd"] if known else 0
-    since: str | None = last["read_at"] if known else read_at
-    start = datetime.combine(now.date(), datetime.min.time(), now.tzinfo)
-    yesterday = _days_before(today, 1)
-    if known and last["budget_day"] == yesterday and now - start <= BOUNDARY:
-        _put(conn, (yesterday, change, total_pusd, account, read_at, None))
-        change, since = 0, None
-    _put(conn, (today, change, total_pusd, account, read_at, since))
+    # No call leaves this table, so a new call has a higher ID.
+    [last_id] = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM provider_calls"
+    ).fetchone()
+    state = (total_pusd, last_id, account, read_at)
+    if (
+        last is None
+        or last["account"] != account
+        or last["total_usage_pusd"] > total_pusd
+    ):
+        _put(conn, (today, None, None, *state, read_at))
+    else:
+        [recorded] = conn.execute(
+            "SELECT COALESCE(SUM(cost_pusd), 0) FROM provider_calls"
+            " WHERE provider = ? AND id > ? AND id <= ?",
+            (COMPARED, last["last_call_id"], last_id),
+        ).fetchone()
+        change = (total_pusd - last["total_usage_pusd"], recorded)
+        start = datetime.combine(now.date(), datetime.min.time(), now.tzinfo)
+        yesterday = _days_before(today, 1)
+        if last["budget_day"] == yesterday and now - start <= BOUNDARY:
+            _put(conn, (yesterday, *change, *state, last["read_at"]))
+            _put(conn, (today, None, None, *state, read_at))
+        else:
+            _put(conn, (today, *change, *state, last["read_at"]))
     conn.execute(
         "DELETE FROM provider_spend WHERE provider = ? AND budget_day < ?",
         (COMPARED, _days_before(today, KEEP_DAYS)),
@@ -103,42 +118,34 @@ def _add_read(
 
 
 def _put(conn: sqlite3.Connection, row: tuple[Any, ...]) -> None:
-    # A row keeps its first ``since``.
+    # A row keeps the start of its first interval, and its numbers when a new total
+    # starts.
     conn.execute(
-        "INSERT INTO provider_spend (provider, budget_day, spent_pusd,"
-        " total_usage_pusd, account, read_at, since) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO provider_spend (provider, budget_day, spent_pusd, recorded_pusd,"
+        " total_usage_pusd, last_call_id, account, read_at, since)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (provider, budget_day) DO UPDATE SET"
-        " spent_pusd = spent_pusd + excluded.spent_pusd,"
+        " since = CASE WHEN spent_pusd IS NULL THEN excluded.since ELSE since END,"
+        " spent_pusd = COALESCE(spent_pusd + excluded.spent_pusd, spent_pusd,"
+        " excluded.spent_pusd),"
+        " recorded_pusd = COALESCE(recorded_pusd + excluded.recorded_pusd,"
+        " recorded_pusd, excluded.recorded_pusd),"
         " total_usage_pusd = excluded.total_usage_pusd,"
+        " last_call_id = excluded.last_call_id,"
         " account = excluded.account, read_at = excluded.read_at",
         (COMPARED, *row),
     )
 
 
-def _recorded(conn: sqlite3.Connection, day: str, since: str | None) -> int:
-    """The recorded spend of ``day``. With a ``since`` on an earlier day, also the calls
-    of the days before that ended after it."""
-    first = day if since is None else min(day, since[:10])
-    row = conn.execute(
-        "SELECT COALESCE(SUM(cost_pusd), 0) FROM provider_calls"
-        " WHERE provider = ? AND budget_day BETWEEN ? AND ?"
-        " AND (budget_day = ? OR julianday(finished_at) > julianday(?))",
-        (COMPARED, first, day, day, since),
-    ).fetchone()
-    return int(row[0])
-
-
 def _spends(conn: sqlite3.Connection, first_day: str) -> list[DaySpend]:
-    """The days with a read, the oldest first."""
+    """The days with an interval, the oldest first."""
     rows = conn.execute(
-        "SELECT budget_day, spent_pusd, since FROM provider_spend"
-        " WHERE provider = ? AND budget_day >= ? ORDER BY budget_day",
+        "SELECT budget_day, spent_pusd, recorded_pusd, since, read_at"
+        " FROM provider_spend WHERE provider = ? AND budget_day >= ?"
+        " AND spent_pusd IS NOT NULL ORDER BY budget_day",
         (COMPARED, first_day),
     ).fetchall()
-    return [
-        DaySpend(day, spent, _recorded(conn, day, since), since)
-        for day, spent, since in rows
-    ]
+    return [DaySpend(*row) for row in rows]
 
 
 def _usd(pusd: int) -> float:
@@ -160,11 +167,10 @@ class SpendLedger:
         self._clock = clock
         # Runs when the values of the repair issue change.
         self.on_change: Callable[[], None] | None = None
-        # Yesterday and today at the last read. ``None``: no read since the start.
-        self._found: list[DaySpend] | None = None
-        # The newest of these days that differs.
-        self._over: DaySpend | None = None
-        self._shown: tuple[Any, ...] | None = None
+        # Yesterday and today at the last read, the oldest first.
+        self._found: list[DaySpend] = []
+        # What the repair issue shows. ``None``: nothing to compare yet.
+        self._shown: tuple[Any, ...] = (None,)
 
     async def add(self, total_usage_usd: float, key: str) -> None:
         """Store one read of ``total_usage`` and compare again."""
@@ -174,46 +180,36 @@ class SpendLedger:
         def run(conn: sqlite3.Connection) -> list[DaySpend]:
             with transaction(conn):
                 _add_read(conn, now, total, account)
-
                 return _spends(conn, _days_before(now.date().isoformat(), 1))
 
         self._found = await self._db.run(run)
         self.recheck()
 
     def recheck(self) -> None:
-        """Compare today and yesterday with the setting again. Before the first read
-        after a start, the result stays unknown."""
-        if self._found is None:
-            return
-        limit = self._threshold()
-        newest = reversed(self._found)
-        self._over = next((d for d in newest if d.differs(limit)), None)
-        shown = self._values()
+        """Compare today and yesterday with the setting again."""
+        state, limit = self.status(), self._threshold()
+        shown: tuple[Any, ...] = (state["differs"],)
+        if state["differs"]:
+            # The issue has the amounts to the cent.
+            amounts = (state["provider_usd"], state["recorded_usd"])
+            shown = (state["day"], *(round(a, 2) for a in amounts), limit)
         if shown != self._shown:
             self._shown = shown
             if self.on_change is not None:
                 self.on_change()
 
-    def _values(self) -> tuple[Any, ...]:
-        """What the repair issue shows, to the cent."""
-        if self._over is None:
-            return (False,)
-        amounts = (self._over.provider_pusd, self._over.recorded_pusd)
-        return (
-            self._over.day,
-            *(round(_usd(a), 2) for a in amounts),
-            self._threshold(),
-        )
-
     def status(self) -> dict[str, Any]:
-        """The state for the link. ``differs`` is ``None`` before the first read."""
-        over = self._over
+        """The state for the link: the newest day that differs. ``differs`` is ``None``
+        while there is nothing to compare."""
+        limit = self._threshold()
+        over = next((d for d in reversed(self._found) if d.differs(limit)), None)
+        known = bool(self._found) or limit <= 0
         return {
-            "differs": None if self._found is None else over is not None,
+            "differs": over is not None if known else None,
             "day": None if over is None else over.day,
             "provider_usd": None if over is None else _usd(over.provider_pusd),
             "recorded_usd": None if over is None else _usd(over.recorded_pusd),
-            "threshold_usd": self._threshold(),
+            "threshold_usd": limit,
         }
 
     async def report(self, days: int) -> dict[str, Any]:
@@ -228,6 +224,14 @@ class SpendLedger:
                 " WHERE budget_day >= ? GROUP BY provider, budget_day",
                 (first,),
             ).fetchall()
+            # A day with one read and no call.
+            sums += conn.execute(
+                "SELECT provider, budget_day, 0 FROM provider_spend"
+                " WHERE budget_day >= ? AND (provider, budget_day) NOT IN"
+                " (SELECT provider, budget_day FROM provider_calls"
+                " WHERE budget_day >= ?)",
+                (first, first),
+            ).fetchall()
             return _spends(conn, first), sums
 
         found, sums = await self._db.run(run)
@@ -239,6 +243,7 @@ class SpendLedger:
                 "provider_usd": None,
                 "recorded_usd": _usd(cost),
                 "since": None,
+                "until": None,
                 "differs": False,
             }
         for spend in found:
@@ -247,6 +252,7 @@ class SpendLedger:
                 "provider_usd": _usd(spend.provider_pusd),
                 "recorded_usd": _usd(spend.recorded_pusd),
                 "since": spend.since,
+                "until": spend.until,
                 "differs": spend.differs(limit),
             }
         names = [

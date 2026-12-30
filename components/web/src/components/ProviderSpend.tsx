@@ -44,7 +44,14 @@ function SpendTable({ days }: { days: number }) {
           <tbody>
             {rows.map((row) => (
               <tr key={`${row.day} ${row.provider}`}>
-                <td>{row.day}</td>
+                <td>
+                  {row.day}
+                  {row.since && row.until ? (
+                    <div className="muted">
+                      {when(row.since)} to {when(row.until)}
+                    </div>
+                  ) : null}
+                </td>
                 <td>{PROVIDER_NAMES[row.provider as Provider]}</td>
                 <td className="num">
                   {!row.compared
@@ -52,9 +59,6 @@ function SpendTable({ days }: { days: number }) {
                     : row.provider_usd === null
                       ? "no data"
                       : formatUsd(row.provider_usd)}{" "}
-                  {row.since ? (
-                    <span className="muted">since {when(row.since)}</span>
-                  ) : null}{" "}
                   {row.differs ? (
                     <StatusChip tone="warning">higher</StatusChip>
                   ) : null}

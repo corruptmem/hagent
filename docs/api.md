@@ -5460,22 +5460,30 @@ recorded.
  "providers": [
    {"provider": "openai", "compared": false,
     "days": [{"day": "2026-12-07", "provider_usd": null,
-              "recorded_usd": 0.5, "since": null, "differs": false}]},
+              "recorded_usd": 0.5, "since": null, "until": null,
+              "differs": false}]},
    {"provider": "openrouter", "compared": true,
     "days": [{"day": "2026-12-07", "provider_usd": 3.0,
-              "recorded_usd": 1.5, "since": null, "differs": true}]}]}
+              "recorded_usd": 1.5,
+              "since": "2026-12-07T00:00:01+00:00",
+              "until": "2026-12-07T14:15:03+00:00", "differs": true}]}]}
 ```
 
 - `providers` has each provider with a spend in this time. `compared` is
   true only for OpenRouter. OpenAI and Anthropic have no endpoint for the
   spend: the UI shows "not compared".
-- `provider_usd` is the change of `total_usage` of the OpenRouter credits in
-  this day. The app reads it every 15 minutes and at the start of each budget
-  day. It is `null` for a day with no read.
-- `since` is `null` when the change starts at the start of the day. Else it is
-  the time of the read from which the change counts, for example the first
-  read, or the last read before the app was off at midnight. If this time is
-  on an earlier day, `recorded_usd` also has the calls that ended after it.
+- `provider_usd` is the change of `total_usage` of the OpenRouter credits
+  between `since` and `until`, the times of two reads. The app reads it every
+  15 minutes and at the start of each budget day.
+- `recorded_usd` is the cost of the calls that the app recorded in the same
+  time. A call counts when it ends. So this number can differ from the cost of
+  the day in "Cost", which uses the start of a call.
+- `provider_usd`, `since` and `until` are `null` while a day has only one read
+  or none, and for a provider that is not compared. `recorded_usd` is then the
+  cost of the whole day.
+- If the app was off at midnight, the time from the last read counts for the
+  new day. After another key or a lower total, the app starts new totals on
+  both sides: the time before this read counts on no side.
 - `differs` is true when `provider_usd` is above `recorded_usd` by more than
   `threshold_usd` (the setting `spend_difference_usd`). For today or
   yesterday, HA then shows a repair issue.

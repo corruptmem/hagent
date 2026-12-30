@@ -91,11 +91,13 @@ export interface CreditStatus {
 /** One budget day of a provider (docs/api.md "Provider spend by day"). */
 export interface ProviderSpendDay {
   day: string;
-  /** The spend that the provider reports. Null: not compared, or no read. */
+  /** The spend that the provider reports. Null: not compared, or no interval. */
   provider_usd: number | null;
+  /** The recorded cost of the same interval. Without one, of the whole day. */
   recorded_usd: number;
-  /** The change counts from this time, not from the start of the day. */
+  /** The interval of both numbers. */
   since: string | null;
+  until: string | null;
   /** The provider spend is above the recorded spend by more than the setting. */
   differs: boolean;
 }

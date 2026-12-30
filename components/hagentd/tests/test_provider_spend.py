@@ -83,6 +83,11 @@ class Ledger:
             for d in p["days"]
         }
 
+    async def times(self) -> list[tuple[str | None, str | None]]:
+        """The interval of each day of OpenRouter."""
+        [found] = (await self.ledger.report(7))["providers"]
+        return [(d["since"], d["until"]) for d in found["days"]]
+
     def status(self) -> dict[str, Any]:
         return self.ledger.status()
 
@@ -96,41 +101,69 @@ async def ledger(tmp_path: Path) -> AsyncIterator[Ledger]:
 
 async def test_each_read_adds_its_change_to_the_budget_day(ledger: Ledger) -> None:
     await ledger.read(f"{BEFORE} 09:00", 100.0)
-    assert await ledger.days() == {BEFORE: (0.0, 0.0)}
+    # One read is no interval, so there is nothing to compare.
+    assert await ledger.days() == {BEFORE: (None, 0.0)}
+    assert ledger.status()["differs"] is None
     await ledger.read(f"{BEFORE} 09:15", 100.5)
     await ledger.read(f"{BEFORE} 23:45", 102.0)
     # The first read of a day ends the day before.
     await ledger.read(f"{DAY} 00:00:02", 102.25)
+    assert await ledger.days() == {BEFORE: (2.25, 0.0), DAY: (None, 0.0)}
     await ledger.read(f"{DAY} 00:15", 103.0)
     assert await ledger.days() == {BEFORE: (2.25, 0.0), DAY: (0.75, 0.0)}
-    rows = await ledger.db.run(
-        lambda c: c.execute(
-            "SELECT budget_day, total_usage_pusd, since FROM provider_spend"
-            " ORDER BY budget_day"
-        ).fetchall()
-    )
-    # The first read of all is no start of a day.
-    assert [tuple(r) for r in rows] == [
-        (BEFORE, 102_250_000_000_000, f"{BEFORE}T09:00:00+00:00"),
-        (DAY, 103 * 10**12, None),
+    assert await ledger.times() == [
+        (f"{BEFORE}T09:00:00+00:00", f"{DAY}T00:00:02+00:00"),
+        (f"{DAY}T00:00:02+00:00", f"{DAY}T00:15:00+00:00"),
     ]
 
 
-async def test_a_gap_at_midnight_also_counts_the_calls_in_the_gap(
+async def test_a_call_before_the_first_read_hides_nothing(ledger: Ledger) -> None:
+    await ledger.call(DAY, f"{DAY}T08:00:00", 2.0)
+    await ledger.read(f"{DAY} 09:00", 100.0)
+    # Without an interval, the cost view has the whole recorded cost of the day.
+    assert await ledger.days() == {DAY: (None, 2.0)}
+    await ledger.read(f"{DAY} 09:15", 102.0)
+    assert await ledger.days() == {DAY: (2.0, 0.0)}
+    assert ledger.status()["differs"] is True
+
+
+async def test_a_call_over_midnight_counts_one_time_on_both_sides(
     ledger: Ledger,
 ) -> None:
+    """The budget day of a call is the day of its start. The comparison uses its end."""
+    await ledger.read(f"{BEFORE} 23:45", 100.0)
+    await ledger.read(f"{DAY} 00:00:01", 100.0)
+    await ledger.call(BEFORE, f"{DAY}T00:01:00", 1.25)
+    await ledger.read(f"{DAY} 00:15", 101.25)
+    assert await ledger.days() == {BEFORE: (0.0, 0.0), DAY: (1.25, 1.25)}
+    assert ledger.status()["differs"] is False
+
+
+async def test_a_late_first_read_of_a_day_moves_both_sides(ledger: Ledger) -> None:
+    await ledger.read(f"{BEFORE} 23:45", 100.0)
+    await ledger.call(DAY, f"{DAY}T00:02:00", 1.25)
+    await ledger.read(f"{DAY} 00:04", 101.25)
+    assert ledger.status()["differs"] is False
+    await ledger.read(f"{DAY} 00:15", 101.25)
+    assert await ledger.days() == {BEFORE: (1.25, 1.25), DAY: (0.0, 0.0)}
+    assert ledger.status()["differs"] is False
+
+
+async def test_a_gap_at_midnight_counts_each_call_one_time(ledger: Ledger) -> None:
     """No read at midnight: the change goes to the new day, and so do the recorded calls
-    after the last read. So a gap alone gives no warning."""
+    after the last read."""
     await ledger.read(f"{BEFORE} 09:00", 100.0)
-    await ledger.read(f"{BEFORE} 14:00", 101.0)
     await ledger.call(BEFORE, f"{BEFORE}T13:00:00", 1.0)
+    await ledger.read(f"{BEFORE} 14:00", 101.0)
     await ledger.call(BEFORE, f"{BEFORE}T18:00:00", 5.0)
     await ledger.call(DAY, f"{DAY}T08:00:00", 2.0)
     await ledger.read(f"{DAY} 10:00", 108.0)
-    assert await ledger.days() == {BEFORE: (1.0, 6.0), DAY: (7.0, 7.0)}
+    assert await ledger.days() == {BEFORE: (1.0, 1.0), DAY: (7.0, 7.0)}
     assert ledger.status()["differs"] is False
-    [found] = (await ledger.ledger.report(1))["providers"]
-    assert found["days"][0]["since"] == f"{BEFORE}T14:00:00+00:00"
+    assert await ledger.times() == [
+        (f"{BEFORE}T09:00:00+00:00", f"{BEFORE}T14:00:00+00:00"),
+        (f"{BEFORE}T14:00:00+00:00", f"{DAY}T10:00:00+00:00"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -141,13 +174,16 @@ async def test_another_account_starts_a_new_count(
 ) -> None:
     await ledger.read(f"{DAY} 09:00", 100.0)
     await ledger.read(f"{DAY} 10:00", 101.0)
+    # Nobody knows the provider spend from 10:00 to 11:00, so this call has no pair.
+    await ledger.call(DAY, f"{DAY}T10:30:00", 9.0)
     await ledger.read(f"{DAY} 11:00", used, key)
     assert await ledger.days() == {DAY: (1.0, 0.0)}
+    await ledger.call(DAY, f"{DAY}T11:30:00", 0.5)
     await ledger.read(f"{DAY} 12:00", used + 2, key)
-    assert await ledger.days() == {DAY: (3.0, 0.0)}
+    assert await ledger.days() == {DAY: (3.0, 0.5)}
     # The next day too.
     await ledger.read("2026-12-08 00:00:03", 500.0, "sk-or-third")
-    assert await ledger.days() == {DAY: (3.0, 0.0), "2026-12-08": (0.0, 0.0)}
+    assert await ledger.days() == {DAY: (3.0, 0.5), "2026-12-08": (None, 0.0)}
 
 
 async def test_the_table_never_holds_the_key(ledger: Ledger) -> None:
@@ -173,6 +209,7 @@ async def test_a_higher_provider_spend_differs_until_the_day_after(
 ) -> None:
     assert ledger.status()["differs"] is None
     await ledger.read(f"{BEFORE} 00:00:01", 100.0)
+    await ledger.read(f"{BEFORE} 00:15", 100.0)
     assert (ledger.status()["differs"], ledger.changes) == (False, 1)
     await ledger.call(BEFORE, f"{BEFORE}T10:00:00", 2.0)
     # The same provider spend and less than the setting: no difference.
@@ -208,15 +245,27 @@ async def test_the_setting_applies_at_once(ledger: Ledger) -> None:
         assert ledger.status()["differs"] is differs
 
 
+async def test_the_off_switch_clears_the_warning_before_a_read(ledger: Ledger) -> None:
+    """After an app start, HA can still show the issue of the last run."""
+    ledger.limit = 0.0
+    assert ledger.status()["differs"] is False
+    ledger.ledger.recheck()
+    assert ledger.changes == 1
+    # On again, but still no read: HA changes nothing.
+    ledger.limit = 1.0
+    ledger.ledger.recheck()
+    assert (ledger.status()["differs"], ledger.changes) == (None, 2)
+
+
 async def test_the_report_has_each_provider(ledger: Ledger) -> None:
     await ledger.read(f"{DAY} 00:00:01", 100.0)
-    await ledger.read(f"{DAY} 12:00", 103.0)
     await ledger.call(DAY, f"{DAY}T10:00:00", 1.5)
+    await ledger.read(f"{DAY} 12:00", 103.0)
     await ledger.call(BEFORE, f"{BEFORE}T10:00:00", 0.25)
     await ledger.call(DAY, f"{DAY}T10:00:00", 0.5, provider="openai")
     await ledger.call("2026-11-01", "2026-11-01T10:00:00", 9.0, provider="anthropic")
     data = await ledger.ledger.report(7)
-    whole = {"since": None, "differs": False}
+    whole = {"since": None, "until": None, "differs": False}
     assert data == {
         "since": "2026-12-01",
         "threshold_usd": 1.0,
@@ -242,8 +291,8 @@ async def test_the_report_has_each_provider(ledger: Ledger) -> None:
                         "day": DAY,
                         "provider_usd": 3.0,
                         "recorded_usd": 1.5,
-                        # The first read of all.
                         "since": f"{DAY}T00:00:01+00:00",
+                        "until": f"{DAY}T12:00:00+00:00",
                         "differs": True,
                     },
                 ],
@@ -306,6 +355,9 @@ async def test_the_component_wires_the_ledger(providers_env: Any) -> None:
     component = env.component
     changes: list[dict[str, Any] | None] = []
     component.on_spend_change = lambda: changes.append(component.spend_status())
+    await component.credits.on_read(10.0, KEY)
+    # One read has nothing to compare.
+    assert changes == []
     await component.credits.on_read(10.0, KEY)
     [status] = changes
     assert status is not None

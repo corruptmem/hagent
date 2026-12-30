@@ -385,7 +385,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   spend_difference_usd: {
     label: "Spend difference warning (USD)",
-    help: "HA shows a repair issue when the OpenRouter account spent this amount more in one day than the app recorded. Other programs that use the same account count too. 0 turns the warning off.",
+    help: "HA shows a repair issue when the OpenRouter account spent this amount more than the app recorded in the same time of one day. Other programs that use the same account count too. 0 turns the warning off.",
   },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
@@ -630,7 +630,7 @@ export const SETTINGS_SECTIONS = {
   providerSpend: {
     title: "Provider spend",
     intro:
-      "The spend that the provider reports, next to the cost that the app recorded for all agents. Only OpenRouter reports its spend.",
+      "The spend that the provider reports, next to the cost that the app recorded for all agents in the same time. Only OpenRouter reports its spend.",
   },
   models: {
     title: "Models",

@@ -13,7 +13,8 @@ const day = (
   day,
   provider_usd,
   recorded_usd,
-  since: null,
+  since: provider_usd === null ? null : `${day}T00:00:01+00:00`,
+  until: provider_usd === null ? null : `${day}T09:15:00+00:00`,
   differs: provider_usd !== null && provider_usd - recorded_usd > 1,
 });
 
@@ -31,7 +32,7 @@ const SPEND = {
       compared: true,
       days: [
         day("2026-12-05", null, 0.25),
-        { ...day("2026-12-06", 2, 1.25), since: "2026-12-06T09:00:00+00:00" },
+        day("2026-12-06", 2, 1.25),
         day("2026-12-07", 3, 1.5),
       ],
     },
@@ -80,11 +81,16 @@ describe("the provider spend", () => {
       );
     expect(rows).toEqual([
       ["2026-12-07", "OpenAI", "not compared", "$0.50"],
-      ["2026-12-07", "OpenRouter", "$3.00 higher", "$1.50"],
       [
-        "2026-12-06",
+        expect.stringMatching(/^2026-12-07.+ to .+$/),
         "OpenRouter",
-        expect.stringMatching(/^\$2\.00 since .+$/),
+        "$3.00 higher",
+        "$1.50",
+      ],
+      [
+        expect.stringMatching(/^2026-12-06.+ to .+$/),
+        "OpenRouter",
+        "$2.00",
         "$1.25",
       ],
       ["2026-12-05", "OpenRouter", "no data", "$0.25"],

@@ -125,7 +125,7 @@
     },
     "spend_difference": {
       "title": "OpenRouter reports a higher spend than hagent recorded",
-      "description": "On {day}, the OpenRouter account of hagent spent {provider} USD. hagent recorded {recorded} USD for its OpenRouter calls of that day. The warning limit is a difference of {threshold} USD. Other programs that use the same OpenRouter account can cause the difference. Compare the activity page of OpenRouter with the cost report of the agents. If only hagent uses the account, an agent can spend more than hagent counts. The issue clears when the difference of today and of yesterday is at or below the limit. You can change the limit in the hagent settings (spend_difference_usd). The value 0 turns the check off."
+      "description": "On {day}, the OpenRouter account of hagent spent {provider} USD. hagent recorded {recorded} USD for its OpenRouter calls in the same time. The warning limit is a difference of {threshold} USD. Other programs that use the same OpenRouter account can cause the difference. Compare the activity page of OpenRouter with the cost report of the agents. If only hagent uses the account, an agent can spend more than hagent counts. The issue clears when the difference of today and of yesterday is at or below the limit. You can change the limit in the hagent settings (spend_difference_usd). The value 0 turns the check off."
     },
     "repo_too_large": {
       "title": "The repository of hagent agent {agent} is large",

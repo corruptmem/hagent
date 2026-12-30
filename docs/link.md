@@ -938,15 +938,16 @@ failure does not change `low`.
 
 Revision 25 (TASK-293.12). The **provider spend** is the amount that
 OpenRouter reports for its account in one budget day. The **recorded spend**
-is the cost of the OpenRouter calls that the app recorded for this day. The
-app compares them after each read of the credit balance. It uses the numbers
-of today and of yesterday.
+is the cost of the OpenRouter calls that the app recorded in the same time.
+The app compares them after each read of the credit balance. It uses the
+numbers of today and of yesterday. The time starts and ends at a read, so one
+read alone gives nothing to compare.
 
 The `spend` object has these fields:
 
 | Field | Meaning |
 |---|---|
-| `differs` | True while the provider spend of a day is above the recorded spend by more than the setting `spend_difference_usd`. False when no day differs, when the setting is 0, and without an OpenRouter key. `null` when a key is set but the app has no good read since its start. |
+| `differs` | True while the provider spend of a day is above the recorded spend by more than the setting `spend_difference_usd`. False when no day differs, when the setting is 0, and without an OpenRouter key. `null` when a key is set but the app has nothing to compare, for example before the first good read after its start. |
 | `day` | The newest budget day that differs, or `null`. |
 | `provider_usd` | The provider spend of this day in USD, or `null`. |
 | `recorded_usd` | The recorded spend of this day in USD, or `null`. |
