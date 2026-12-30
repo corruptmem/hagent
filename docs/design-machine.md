@@ -3923,6 +3923,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Processes | 2000 | `limits.processes` | A fork fails. |
 | Root disk | 10 GiB | root disk size | A write fails with "no space". |
 | Version disk | 10 GiB of exclusive snapshot data | outer shell | Retention removes old versions. |
+| Open channel connections | 300 per agent. An idle connection closes after 60 s, also before the first request. | channel server | The server closes additional connections at once. |
 | Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
 | Answer to one decision call | 16 MiB | channel server | `too_large`. The call has a cost. |
