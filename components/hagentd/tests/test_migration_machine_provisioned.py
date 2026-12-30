@@ -21,8 +21,8 @@ ROWS = {
         "(agent_id, snapshot, reason, created_at) VALUES (?1, 's', 'agent', ?2)"
     ),
     "machine_reverts": (
-        "(agent_id, version, broken, mount_broken, started_at)"
-        " VALUES (?1, 'a', 'b', 0, ?2)"
+        "(agent_id, version, broken, mount_broken, started_at, installation_id)"
+        " VALUES (?1, 'a', 'b', 0, ?2, 'x')"
     ),
     "machine_state_marks": (
         "(agent_id, running, oom_kills, seen_at, crashed) VALUES (?1, 1, 0, ?2, 0)"
