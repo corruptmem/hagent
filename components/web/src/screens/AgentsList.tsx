@@ -280,8 +280,9 @@ export function AgentsList() {
   const children = useMemo(() => childrenOf(agents.data ?? []), [agents.data]);
   // The cost of each agent today (task-56). The list works without it.
   const cost = useQuery(costQuery(1, ""));
-  // Without the data, the list does not say "$0".
-  const costKnown = cost.data !== undefined;
+  // Without the data of the newest load, the list does not say "$0" or an
+  // old amount.
+  const costKnown = cost.isSuccess;
   const today = useMemo(
     () =>
       new Map(

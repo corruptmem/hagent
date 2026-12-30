@@ -76,6 +76,39 @@ describe("Cost today with no data", () => {
     ).toBeVisible();
   });
 
+  it("shows a dash after a reload that failed, and the amount after the next", async () => {
+    let fail = false;
+    fakeApi((call) => {
+      if (!call.path.startsWith("/api/inspect/cost?")) return undefined;
+      return fail
+        ? {
+            status: 500,
+            body: { error: { code: "internal", message: "no cost data" } },
+          }
+        : {
+            status: 200,
+            body: {
+              ...EMPTY_COST,
+              by_agent: [{ agent_id: AGENT_ID, cost_usd: 2, calls: 1 }],
+            },
+          };
+    });
+    const { queryClient } = renderApp("/agents");
+    const row = await rowOf("Test agent");
+    await within(row).findByText("$2.00");
+    const reload = () => act(() => queryClient.invalidateQueries());
+    fail = true;
+    await reload();
+    expect(await screen.findByText(/no cost data/)).toBeVisible();
+    expect(within(row).queryByText("$2.00")).toBeNull();
+    expect(
+      within(row).getByLabelText("Cost today of Test agent: no data"),
+    ).toBeVisible();
+    fail = false;
+    await reload();
+    expect(await within(row).findByText("$2.00")).toBeVisible();
+  });
+
   it("shows $0 for an agent with no call today", async () => {
     fakeApi();
     renderApp("/agents");
