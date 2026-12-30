@@ -582,10 +582,26 @@ no command, and when a command names a route that is gone.
   the variable `TRACEPARENT` as the header `traceparent` (section 5.11).
 - **No second try.** The program sends each request one time. After a cut
   connection, a call that can have an effect or a cost fails with the text
-  "The result is unknown", and the next step says how to find the result.
+  "The result is unknown", and the next step says how to find the result. The
+  one exception is `--reconnect` of the two radio streams, which only read.
 - **Errors.** An error goes to stderr as `error: <code>: <reason>`, then
   `next: <what to do>`. The exit status shows the class of the error, for
-  example 6 for a scope refusal and 7 for a spent budget.
+  example 6 for a scope refusal and 7 for a spent budget. With `--json`, the
+  error is one JSON object on one line: `code`, `message`, `retry_after` (a
+  number of seconds or `null`) and `next`. Also a usage error has this form.
+- **`--reconnect` (TASK-293.21).** `radio stream-records` and `radio
+  stream-events` connect again after a cut connection, a `rate_limited` answer
+  or a failure that can pass (`radio_unavailable`, `unavailable`,
+  `upstream_error`). The pause starts at 1 s and doubles up to 30 s. A longer
+  `retry_after` wins. After a connection of 30 s or more, the pause starts at
+  1 s again. Each other refusal, for example `agent_off`, and a failure of the
+  first connection end the program.
+  The caller of the record stream sees one long stream. The program sends the ID
+  of the last record as `Last-Event-ID`, or the seq of `Hagent-Radio-Seq` when no
+  record came (section 5.13). `--for` and `--limit` count over all connections.
+  The program applies `--min-interval` itself, and the later requests do not have
+  `min_interval`, because the app knows only the records of one connection. The
+  program does not print a `live` event that only the new connection caused.
 
 ## 4. Error model
 
@@ -3329,6 +3345,12 @@ client that resumes by time drops the records that it already has by
 `seq`. It must not drop them by `time`, because `time` is the advert time
 and does not follow the seq order.
 
+A stream with no resume point starts after the highest seq that the store gave
+before the subscribe. Its response has this seq in the header
+`Hagent-Radio-Seq`. A client that got no record yet resumes with this seq.
+`since` is not exact enough for this: an idle store writes no marks, so `since`
+can repeat old records.
+
 A resume point older than the oldest stored record (the raw window, 12
 hours by default) gives `missed` with `oldest_seq`, and the stream starts
 at the oldest record. A resume seq above the highest seq of the store (for
@@ -3375,7 +3397,8 @@ end at once.
 
 **Programs in the machine.** A reader connects again after a failure and after
 45 s with no data. For the record stream, it sends `Last-Event-ID` with its
-last seq, so it loses no record that the store still has. The event stream has
+last seq, or the seq of `Hagent-Radio-Seq` before its first record. So it loses no
+record that the store still has. The event stream has
 no resume: the events of an outage are lost.
 
 ### 5.14 Rooms: `/rooms/...` (TASK-268.2, TASK-276)

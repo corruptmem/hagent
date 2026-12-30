@@ -24,7 +24,9 @@ fn fault(err: Error) -> Failure {
         Error::Io(err) => broken(&err),
         Error::Http(response) => {
             let body = response.body().as_deref().unwrap_or_default();
-            Failure::refusal(response.status().as_u16(), body, None)
+            let retry = response.headers().get("retry-after");
+            let retry = retry.and_then(|v| v.to_str().ok());
+            Failure::refusal(response.status().as_u16(), body, retry)
         }
         Error::ConnectionClosed | Error::AlreadyClosed => {
             Failure::new("no_answer", "the channel closed the WebSocket")
