@@ -103,7 +103,11 @@ from hagent_app.link.protocol import (
     parse_invoke,
     response,
 )
-from hagent_app.link.secret import load_or_create_secret, secret_matches
+from hagent_app.link.secret import (
+    create_secret,
+    load_or_create_secret,
+    secret_matches,
+)
 from hagent_app.outputs.store import new_context_id
 from hagent_app.radio import (
     RadioConfig,
@@ -127,6 +131,7 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 INFO_PATH = "/api/integration"
+SECRET_PATH = INFO_PATH + "/secret"
 # Outgoing messages per connection. A slow client loses its connection; it
 # loads every agent again when it reconnects.
 SEND_QUEUE_SIZE = 1024
@@ -203,6 +208,8 @@ class _Connection:
         # The events that wait for their answer, by event ID (TASK-272).
         self.fired: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.opened = 0
+        # True after ``close``: the app takes no more message.
+        self.closed = False
 
     def send(self, message: dict[str, Any]) -> None:
         try:
@@ -212,6 +219,7 @@ class _Connection:
             self.close()
 
     def close(self) -> None:
+        self.closed = True
         with contextlib.suppress(asyncio.QueueEmpty):
             while True:
                 self.queue.get_nowait()
@@ -275,6 +283,7 @@ class LinkComponent:
         self.radio_sink: RadioSink | None = None
         self._radio_seen = False
         self._secret = ""
+        self._renewing = asyncio.Lock()
         self._reader: AgentReader | None = None
         # Only the on/off switch: the link changes no definition.
         self._service: AgentSwitch | None = None
@@ -358,8 +367,13 @@ class LinkComponent:
         return self._secret
 
     def routes(self) -> list[web.RouteDef]:
-        """The link WebSocket and the guarded set-up information route."""
-        return [web.get(LINK_PATH, self._link_ws), web.get(INFO_PATH, self._info)]
+        """The link WebSocket, and the guarded routes of the set-up information
+        and of a new secret."""
+        return [
+            web.get(LINK_PATH, self._link_ws),
+            web.get(INFO_PATH, self._info),
+            web.post(SECRET_PATH, self._new_secret),
+        ]
 
     # ------------------------------------------------------------- routes
 
@@ -379,8 +393,36 @@ class LinkComponent:
                 "secret": self._secret,
                 "protocol": PROTOCOL_VERSION,
                 "revision": PROTOCOL_REVISION,
-                "connections": len(self._connections),
+                "connections": sum(not c.closed for c in self._connections),
             }
+        )
+
+    async def _new_secret(self, request: web.Request) -> web.Response:
+        """``POST api/integration/secret``: make a new secret, and answer like
+        ``GET api/integration``. The Ingress guard checks this route too."""
+        await self.renew_secret()
+        return await self._info(request)
+
+    async def renew_secret(self) -> None:
+        """Make a new secret and close each link connection (TASK-293.15)."""
+        ctx = self._ctx
+        if ctx is None:
+            raise ApiError(503, "not_ready", "the link is not running")
+        async with self._renewing:
+            try:
+                self._secret = await asyncio.to_thread(
+                    create_secret, ctx.config.data_dir
+                )
+            except OSError as err:
+                _LOG.exception("cannot write the new link secret")
+                msg = "the app cannot write the new link secret; the old one stays"
+                raise ApiError(500, "secret_not_saved", msg) from err
+            open_now = list(self._connections)
+            for conn in open_now:
+                conn.close()
+        _LOG.warning(
+            "the integration link has a new secret; closed %d connections",
+            len(open_now),
         )
 
     def output_state(self, agent_id: str) -> Literal["link_down", "withheld"] | None:
@@ -400,7 +442,8 @@ class LinkComponent:
     async def _link_ws(self, request: web.Request) -> web.StreamResponse:
         if self._ctx is None:
             raise ApiError(503, "not_ready", "the link is not running")
-        if not secret_matches(self._secret, request.headers.get("Authorization")):
+        secret = self._secret
+        if not secret_matches(secret, request.headers.get("Authorization")):
             _LOG.warning("refused an integration link from %s", request.remote)
             raise ApiError(401, "unauthorized", "the link secret is not valid")
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_MESSAGE_BYTES)
@@ -409,7 +452,11 @@ class LinkComponent:
         conn = _Connection(ws, revision)
         sender = asyncio.create_task(self._sender(conn))
         try:
-            conn.send(await self._hello(revision))
+            hello = await self._hello(revision)
+            if secret != self._secret:
+                # A new secret came after the check above.
+                return ws
+            conn.send(hello)
             self._count += 1
             conn.opened = self._count
             self._connections.add(conn)
@@ -417,6 +464,8 @@ class LinkComponent:
                 self.radio_sink.link_state(True)
             _LOG.info("the integration link connected from %s", request.remote)
             async for msg in ws:
+                if conn.closed:
+                    break
                 if msg.type == WSMsgType.TEXT:
                     self._dispatch(conn, msg.data)
                 elif msg.type == WSMsgType.ERROR:

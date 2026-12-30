@@ -125,6 +125,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bo
         on_hello=runtime.on_hello,
         on_message=runtime.on_message,
         on_connection=runtime.on_connection,
+        on_refused=runtime.on_refused,
     )
     client = runtime.client
 
@@ -134,20 +135,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bo
     runtime.radio = RadioTap(hass, send_radio)
     runtime.radio.allowed = bool(entry.options.get(CONF_RADIO_TAP, True))
     entry.async_on_unload(runtime.radio.stop)
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    used = entry.data
+
+    async def updated(hass: HomeAssistant, entry: HagentConfigEntry) -> None:
+        """Load the entry again for a new address or a new secret. The option of
+        the radio tap needs no reload."""
+        if entry.data != used:
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+        elif runtime.radio is not None:
+            runtime.radio.set_allowed(bool(entry.options.get(CONF_RADIO_TAP, True)))
+
+    entry.async_on_unload(entry.add_update_listener(updated))
     entry.runtime_data = runtime
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_background_task(
         hass, runtime.client.run(), name=f"hagent link {entry.entry_id}"
     )
     return True
-
-
-async def _async_options_updated(hass: HomeAssistant, entry: HagentConfigEntry) -> None:
-    """Apply the option of the radio tap without a reload."""
-    radio = entry.runtime_data.radio
-    if radio is not None:
-        radio.set_allowed(bool(entry.options.get(CONF_RADIO_TAP, True)))
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bool:

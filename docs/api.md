@@ -4790,6 +4790,22 @@ the integration in HA.
   (`docs/link.md`).
 - `connections`: the number of open link connections.
 
+### A new secret
+
+`POST api/integration/secret` makes a new link secret (TASK-293.15). It takes no
+body. The app writes the secret to its file, closes each open link connection and
+refuses the old secret. The response is the same object as of
+`GET api/integration`, with the new secret. The address guard, the Origin check
+and the login check this route like every other route.
+
+The integration then asks for the new secret in HA (`docs/link.md`, "Behaviour of
+the integration"). Until a user enters it, HA has no link: the entities are
+unavailable and the actions fail.
+
+- 500 `secret_not_saved`: the app cannot write the file. The old secret stays, and
+  the connections stay open.
+- 503 `not_ready`: the app is not ready.
+
 ### Link options
 
 The `link` section of the app options has these keys:

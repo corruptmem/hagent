@@ -142,6 +142,8 @@ class LinkClient:
       ``result`` and ``approval_delivery`` message.
     - ``on_connection(connected)``: when the link state changes. For a new
       connection, it comes after ``on_hello``.
+    - ``on_refused()``: each time the app refuses the secret. The client tries
+      again, because the app can get the old secret back.
     """
 
     def __init__(  # noqa: PLR0913
@@ -153,6 +155,7 @@ class LinkClient:
         on_hello: Callable[[Message], None],
         on_message: Callable[[Message], None],
         on_connection: Callable[[bool], None],
+        on_refused: Callable[[], None] | None = None,
         backoff_initial: float | None = None,
         backoff_max: float | None = None,
     ) -> None:
@@ -162,6 +165,7 @@ class LinkClient:
         self._on_hello = on_hello
         self._on_message = on_message
         self._on_connection = on_connection
+        self._on_refused = on_refused
         self._backoff_initial = (
             const.BACKOFF_INITIAL if backoff_initial is None else backoff_initial
         )
@@ -194,6 +198,8 @@ class LinkClient:
                     self.last_error = str(err)
                     # The link stays down; the state shows the new error.
                     self._on_connection(False)
+                if isinstance(err, LinkAuthError) and self._on_refused is not None:
+                    self._on_refused()
             else:
                 self.last_error = None
                 opened = monotonic()

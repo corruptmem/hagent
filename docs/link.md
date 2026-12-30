@@ -65,6 +65,8 @@ The app keeps the secret in the file `link_secret` in its data directory.
 Only the owner can read the file (mode 0600). The user reads the host, the
 port and the secret from `GET api/integration` in the management API (see
 `docs/api.md`) and enters them in the config flow of the integration.
+`POST api/integration/secret` makes a new secret and closes each open link
+connection. The app then takes no more command from these connections.
 TASK-255.6 removed the Supervisor discovery from the app and from the
 integration.
 
@@ -1350,6 +1352,13 @@ Error codes of the link:
   at first, then twice as long each time, at most 60 seconds. The back-off
   starts again at 1 second only after a connection that stayed open for 60
   seconds. A connection that drops sooner counts as a failure.
+- When the app refuses the secret (HTTP 401), the integration starts the
+  re-authentication flow of HA (TASK-293.15). HA shows a repair issue, and the
+  flow asks for the new secret. The integration still tries the old secret with
+  the back-off. When the app takes it again, the flow goes. The flow keeps the
+  config entry and its entities. When the app has a new installation ID, the
+  entry gets this ID. When another entry already has this ID, the flow changes
+  nothing.
 - When the link drops, each command that waits for a response fails at
   once. The agent entities become unavailable. `hagent.invoke`, AI Task
   calls and Assist messages fail with an error until the link is open

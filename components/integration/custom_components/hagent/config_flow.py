@@ -6,10 +6,14 @@ app shows them in ``GET api/integration`` (see docs/api.md).
 The flow connects once and reads the ``hello`` message. The installation ID
 from that message is the unique ID of the entry. A second set-up of the
 same installation updates the host, the port and the secret of the entry.
+
+When the app refuses the secret, the link starts the re-authentication flow. It
+asks only for the new secret.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import probatio
@@ -41,6 +45,7 @@ USER_SCHEMA = probatio.Schema(
         probatio.Required(CONF_SECRET): str,
     }
 )
+SECRET_SCHEMA = probatio.Schema({probatio.Required(CONF_SECRET): str})
 
 
 class HagentConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -81,13 +86,54 @@ class HagentConfigFlow(ConfigFlow, domain=DOMAIN):
             installation_id, error = await self._check(user_input)
             if error is None:
                 await self.async_set_unique_id(installation_id)
-                self._abort_if_unique_id_configured(updates=user_input)
+                # The update listener of the entry loads it again.
+                self._abort_if_unique_id_configured(
+                    updates=user_input, reload_on_update=False
+                )
                 return self.async_create_entry(title="hagent", data=user_input)
             errors["base"] = error
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(USER_SCHEMA, user_input),
             errors=errors,
+        )
+
+    async def async_step_reauth(
+        self, _entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """The app refused the secret of the entry."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the new secret."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            found, error = await self._check({**entry.data, **user_input})
+            if error is None:
+                # A restore with a new identity gives the app a new installation
+                # ID. The agents keep their IDs, so the entry keeps its entities.
+                unique_id = found or entry.unique_id
+                other = self.hass.config_entries.async_entry_for_domain_unique_id(
+                    DOMAIN, unique_id or ""
+                )
+                if other is not None and other.entry_id != entry.entry_id:
+                    return self.async_abort(reason="already_configured")
+                # The update listener of the entry loads it again.
+                return self.async_update_and_abort(
+                    entry, unique_id=unique_id, data_updates=user_input
+                )
+            errors["base"] = error
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=SECRET_SCHEMA,
+            errors=errors,
+            description_placeholders={
+                "host": str(entry.data[CONF_HOST]),
+                "port": str(entry.data[CONF_PORT]),
+            },
         )
 
 

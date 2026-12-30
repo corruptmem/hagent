@@ -272,6 +272,28 @@ HA does not find the app by itself. You add the integration by hand.
    `8099`. Set Secret to the link secret. Submit.
 5. HA shows the new `hagent` entry. The app log shows a link connection.
 
+**A new link secret.** Make a new secret when another person or program could have read
+the old one. On an allowed computer:
+
+```sh
+curl -X POST -H 'X-Hagent-UI: 1' http://<LAN address>:8099/api/integration/secret
+```
+
+The response holds the new secret. The app closes the link to HA at once, and the entities
+of the agents are unavailable. HA then shows a notice for the `hagent` entry in Settings >
+Devices & services. Select it and enter the new secret. The entities keep their history.
+
+With the login on (section 12), this command gets the status 401. Then make the app create
+a new secret at its start:
+
+```sh
+sudo systemctl stop hagent
+sudo rm /var/lib/hagent/link_secret
+sudo systemctl start hagent
+```
+
+Read the new secret as in step 2.
+
 Each install has its own installation ID, so HA can hold one entry for each
 install at the same time. Do not let
 two installs run the same agent: they then write the same HA entities. A
@@ -578,7 +600,8 @@ entities.
 To start the new install as a separate install (for example next to the
 old one), add `--new-identity` to the restore command. The app then makes a
 new installation ID and a new link secret at the first start, and you add
-the integration as a new entry (step 6 of this guide). Turn off on one
+the integration as a new entry (step 6 of this guide). If the new install takes the
+address of the old one, HA asks for the new secret in the entry that you have. Turn off on one
 install each agent that runs on the other.
 
 **The entities of a copy.** The copy keeps the IDs of the agents, also with

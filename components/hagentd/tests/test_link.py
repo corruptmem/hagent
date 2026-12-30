@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import json
 import logging
 import stat
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -25,11 +27,12 @@ from typing import Any
 
 import aiohttp
 import pytest
+from aiohttp import WSMsgType, web
 from hagent_app.agents import Agent, AgentDefinition, AgentService
 from hagent_app.app import AppContext, Component, default_components
 from hagent_app.common.attachments import Attachment
 from hagent_app.config import Config
-from hagent_app.http import HttpServer
+from hagent_app.http import ApiError, HttpServer
 from hagent_app.http.events import ChangeEvents
 from hagent_app.ingress import IngressGuard
 from hagent_app.inputs.component import InputsComponent
@@ -43,6 +46,7 @@ from hagent_app.link import (
     secret_matches,
 )
 from hagent_app.link import component as link_component
+from hagent_app.link.component import SECRET_PATH
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
@@ -392,6 +396,139 @@ async def test_info_route_is_served_through_ingress(tmp_path: Path) -> None:
         finally:
             for c in reversed(components):
                 await c.stop()
+
+
+# ----------------------------------------------------------- a new secret
+
+
+@asynccontextmanager
+async def allowed(env: Env) -> AsyncIterator[str]:
+    """The guard refuses the address of the tests, so the routes run without it."""
+    app = web.Application()
+    app.add_routes(env.link.routes())
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        yield f"http://127.0.0.1:{runner.addresses[0][1]}"
+    finally:
+        await runner.cleanup()
+
+
+async def test_a_new_secret_closes_the_links_and_refuses_the_old_one(
+    env: Env, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    old = env.link.secret
+    first, second = await env.connect(), await env.connect()
+    for ws in (first, second):
+        assert (await receive(ws))["type"] == "hello"
+    async with allowed(env) as base, env.session.post(base + SECRET_PATH) as resp:
+        assert resp.status == 200
+        body = await resp.json()
+    new = body["secret"]
+    assert (len(new) >= 32, new != old, body["connections"]) == (True, True, 0)
+    # The same content as the set-up information.
+    assert set(body) == {
+        "host",
+        "port",
+        "path",
+        "secret",
+        "protocol",
+        "revision",
+        "connections",
+    }
+    for ws in (first, second):
+        while (msg := await ws.receive(timeout=WAIT_SECONDS)).type is WSMsgType.TEXT:
+            pass
+        assert msg.type in {WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED}
+    with pytest.raises(aiohttp.WSServerHandshakeError) as err:
+        await env.connect(old)
+    assert err.value.status == 401
+    third = await env.connect(new)
+    assert (await receive(third))["type"] == "hello"
+    await third.close()
+    # The next start reads the new secret.
+    assert load_or_create_secret(tmp_path) == new
+    path = tmp_path / "link_secret"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not (tmp_path / "link_secret.part").exists()
+    assert old not in caplog.text
+    assert new not in caplog.text
+
+
+async def test_a_new_secret_also_ends_a_link_that_still_starts(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app checked the old secret, and reads the agents for the hello."""
+    reads, go = asyncio.Event(), asyncio.Event()
+    hello = env.link._hello
+
+    async def slow(revision: int) -> dict[str, Any]:
+        reads.set()
+        await go.wait()
+        return await hello(revision)
+
+    monkeypatch.setattr(env.link, "_hello", slow)
+    ws = await env.connect()
+    await asyncio.wait_for(reads.wait(), WAIT_SECONDS)
+    await env.link.renew_secret()
+    go.set()
+    msg = await ws.receive(timeout=WAIT_SECONDS)
+    assert msg.type in {WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED}
+    assert env.link.integration_revision() is None
+
+
+async def test_a_closed_link_runs_no_command(env: Env) -> None:
+    """A client can send on after the new secret, until its socket closes."""
+    agent = await env.agent()
+    ws = await env.connect()
+    assert (await receive(ws))["type"] == "hello"
+    [conn] = env.link._connections
+    # The sender does not come to the end of the queue.
+    sent = asyncio.Event()
+
+    async def stuck(_text: str) -> None:
+        await sent.wait()
+
+    conn.ws.send_str = stuck  # type: ignore[assignment, method-assign]
+    conn.send({"type": "ping"})
+    await asyncio.sleep(0)
+    await env.link.renew_secret()
+    fields = {"agent_id": agent.id, "source": "invoke", "data": {}, "wait": False}
+    await ws.send_json({"id": 1, "type": "invoke", **fields})
+    await wait_until(lambda: not env.link._connections)
+    assert env.turns.calls == []
+    sent.set()
+    await ws.close()
+
+
+async def test_the_old_secret_stays_when_the_file_cannot_change(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = env.link.secret
+    ws = await env.connect()
+    assert (await receive(ws))["type"] == "hello"
+
+    def full(*_args: Any) -> None:
+        raise OSError(errno.ENOSPC, "no space")
+
+    monkeypatch.setattr(Path, "replace", full)
+    with pytest.raises(ApiError) as err:
+        await env.link.renew_secret()
+    assert (err.value.status, err.value.code) == (500, "secret_not_saved")
+    assert env.link.secret == old
+    assert (await command(ws, 1, "ping"))["success"] is True
+    await ws.close()
+
+
+async def test_the_guard_checks_the_route_of_the_new_secret(env: Env) -> None:
+    old = env.link.secret
+    headers = {"Authorization": f"Bearer {old}"}
+    async with env.session.post(env.base + SECRET_PATH, headers=headers) as resp:
+        assert resp.status == 403
+    assert env.link.secret == old
 
 
 # ----------------------------------------------------------------- invoke

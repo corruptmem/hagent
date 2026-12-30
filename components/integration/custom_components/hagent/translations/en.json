@@ -9,6 +9,13 @@
           "port": "Port",
           "secret": "Secret"
         }
+      },
+      "reauth_confirm": {
+        "title": "New secret of the hagent app",
+        "description": "The hagent app at {host}, port {port}, refuses the secret of this entry. Enter the secret that the app has now. The app shows it in its set-up information (api/integration).",
+        "data": {
+          "secret": "Secret"
+        }
       }
     },
     "error": {

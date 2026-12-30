@@ -131,7 +131,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -605,8 +605,20 @@ class HagentRuntime:
         )
 
     @callback
+    def on_refused(self) -> None:
+        """The app refused the secret: HA asks the user for the new one. HA keeps
+        one flow for each entry."""
+        self.entry.async_start_reauth(self.hass)
+
+    def _end_reauth(self) -> None:
+        """End the flow that asks for the secret: the app took the old one."""
+        for flow in list(self.entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})):
+            self.hass.config_entries.flow.async_abort(flow["flow_id"])
+
+    @callback
     def on_hello(self, hello: Mapping[str, Any]) -> None:
         """Replace the agent list with the full list from the app."""
+        self._end_reauth()
         self.installation_id = str(hello.get("installation_id") or "") or None
         revision = hello.get("revision")
         self.revision = revision if isinstance(revision, int) else 1
