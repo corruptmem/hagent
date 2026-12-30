@@ -36,7 +36,7 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
-from hagent_app.login import LoginComponent
+from hagent_app.login import LOGIN_PATH, LoginComponent
 from hagent_app.push import PushComponent
 from hagent_app.radio.store import RadioStore
 from hagent_app.storage import Database, transaction
@@ -179,7 +179,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_middleware(guard.middleware)
     # The Origin and Host check of the API (TASK-210.5): no cross-site
     # request and no DNS rebinding.
-    origin = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
+    origin = OriginGuard(
+        exempt_paths=LinkComponent.exempt_paths, own_scheme_paths=(LOGIN_PATH,)
+    )
     http.add_middleware(origin.middleware)
     # The login (TASK-267.1). Each route needs a session, but not these: they
     # check their caller themselves.

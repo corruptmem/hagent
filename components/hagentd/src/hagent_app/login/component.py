@@ -54,6 +54,7 @@ from hagent_app.build_info import BuildInfo, read_build_info
 from hagent_app.common.people import PERSON, Person, person_of
 from hagent_app.ha.client import HAError
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.ingress.origin import from_origins
 from hagent_app.login import pages
 from hagent_app.login.config import LoginOptions, login_options
 from hagent_app.login.ha_auth import (
@@ -353,9 +354,7 @@ class LoginComponent:
         ui_origin = _ui_origin(request, options)
         # The Origin guard compared the host of Origin only. The scheme shows a
         # browser on plain HTTP, which would drop the cookies.
-        if ui_origin is None or (
-            urlsplit(request.headers.get("Origin", ui_origin)).scheme != "https"
-        ):
+        if ui_origin is None or not from_origins(request, {ui_origin}):
             return _other_address(options)
         next_path = safe_next((await request.post()).get("next"))
         attempt = _Attempt(

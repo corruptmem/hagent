@@ -24,7 +24,6 @@ an agent of another harness 404 ``not_found``.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable
@@ -34,7 +33,6 @@ from urllib.parse import quote
 
 from aiohttp import BodyPartReader, web
 
-from hagent_app import json_text
 from hagent_app.agents.models import AgentError
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.people import person_of
@@ -50,6 +48,7 @@ from hagent_app.machine.grants import RequestError
 from hagent_app.machine.inbox import InboxError
 from hagent_app.machine.messages import MessageError
 from hagent_app.machine.trace_view import Records, records_of, turn_json
+from hagent_app.redact import dumps_clean
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
@@ -60,7 +59,6 @@ if TYPE_CHECKING:
 _AGENT = "{agent_id:[a-f0-9]{32}}"
 _BASE = f"/api/agents/{_AGENT}/machine"
 _REQUEST = f"{_BASE}/requests/{{request_id:req-[0-9a-f]{{32}}}}"
-REDACTED = "[redacted]"
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 _LIMIT = re.compile(r"[0-9]{1,3}")
@@ -292,10 +290,7 @@ class MachineChatApi:
     # ------------------------------------------------------------ helpers
 
     def _json(self, data: Any, status: int = 200) -> web.Response:
-        text = json_text.dumps(data, ensure_ascii=False, default=str)
-        for secret in self._secrets():
-            if secret:
-                text = text.replace(json.dumps(secret)[1:-1], REDACTED)
+        text = dumps_clean(data, self._secrets())
         return json_response(text=text, status=status)
 
     async def _machine_agent(self, request: web.Request) -> Agent:

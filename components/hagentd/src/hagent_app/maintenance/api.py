@@ -8,11 +8,10 @@ from collections.abc import Callable, Iterable
 
 from aiohttp import web
 
-from hagent_app import json_text
 from hagent_app.common.people import person_of
 from hagent_app.http.errors import json_response, read_json
-from hagent_app.machine.traffic_text import forms, scrub
 from hagent_app.maintenance.service import Maintenance
+from hagent_app.redact import dumps_clean
 
 
 class MaintenanceApi:
@@ -37,9 +36,7 @@ class MaintenanceApi:
         # A note comes from an agent: no secret that the app knows is in it.
         found = await self._maintenance.view()
         secrets = list(self._secrets())
-        text = await asyncio.to_thread(
-            lambda: scrub(json_text.dumps(found), forms(secrets))
-        )
+        text = await asyncio.to_thread(dumps_clean, found, secrets)
         return json_response(text=text, status=status)
 
     async def _get(self, _: web.Request) -> web.Response:

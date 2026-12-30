@@ -44,8 +44,11 @@ sets the UI stack. Design section 7 sets the data that the API manages.
     a `GET`. This stops DNS rebinding: a rebound host name is not a UI
     host.
   - An `Origin` header must have the same host and port as `Host`, else
-    403 `foreign_origin`. The sandbox origins of machine agents use other
-    ports, so the API refuses them (see "Views of a machine agent").
+    403 `foreign_origin`. When `ingress.ui_origins` names this host only with
+    `https`, the scheme must be `https` too (TASK-292.32). For another host both
+    schemes pass: the app does not know if a TLS proxy is in front of it.
+    The sandbox origins of machine agents use other ports, so the API refuses
+    them (see "Views of a machine agent").
   - A request that can change data (not `GET`, `HEAD` or `OPTIONS`) must
     have an `Origin` header or the header `X-Hagent-UI: 1`, else 403
     `origin_required`. The UI sends `X-Hagent-UI: 1` with each request.

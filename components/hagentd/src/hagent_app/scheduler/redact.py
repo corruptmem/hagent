@@ -13,9 +13,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from hagent_app.redact import REDACTED
+
 ACTION_ID = re.compile(r"HAGENT_(ACCEPT|REJECT)_([0-9a-f]{32})")
 APPROVAL_TAG = re.compile(r"hagent-approval-[0-9a-f]{32}")
-REDACTED = "[redacted]"
 
 
 def redact_text(text: str) -> str:

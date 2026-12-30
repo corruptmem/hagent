@@ -32,11 +32,10 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from hagent_app.agents.service import AgentReader
 from hagent_app.common.people import person_fields
 from hagent_app.harness.descriptor import Feature, has
-from hagent_app.inspection.api import REDACTED
-from hagent_app.logredact import PROGRAM_SECRET
 from hagent_app.machine.mirror import MirrorError, TreeEntry
 from hagent_app.machine.repos import MachineRepos, list_repos
 from hagent_app.outside.access import MESSAGE, PROPOSE, READ, Access, Accesses
+from hagent_app.redact import PROGRAM_SECRET, REDACTED, clean
 from hagent_app.router.models import OUTSIDE_KEY, OUTSIDE_SOURCE, InvocationRequest
 
 if TYPE_CHECKING:
@@ -168,10 +167,7 @@ class OutsideService:
 
     def clean(self, text: str) -> str:
         """The text without the secrets of the app and of each connected program."""
-        for secret in self._secrets():
-            if len(secret) >= 8:  # noqa: PLR2004 - a shorter one is a word
-                text = text.replace(secret, REDACTED)
-        return PROGRAM_SECRET.sub(REDACTED, text)
+        return PROGRAM_SECRET.sub(REDACTED, clean(text, self._secrets()))
 
     # ------------------------------------------------------------ the agents
 

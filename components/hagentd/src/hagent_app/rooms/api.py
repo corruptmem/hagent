@@ -13,10 +13,9 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from hagent_app import json_text
 from hagent_app.common.people import person_of
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.machine.traffic_text import forms, scrub
+from hagent_app.redact import dumps_clean
 from hagent_app.rooms import store
 from hagent_app.rooms.reactions import checked_emoji
 from hagent_app.rooms.service import RoomService
@@ -93,9 +92,7 @@ class RoomsApi:
     async def _json(self, data: Any, status: int = 200) -> web.Response:
         """The answer with each secret that the app knows now replaced."""
         secrets = list(self._secrets())
-        text = await asyncio.to_thread(
-            lambda: scrub(json_text.dumps(data), forms(secrets))
-        )
+        text = await asyncio.to_thread(dumps_clean, data, secrets)
         return json_response(text=text, status=status)
 
     async def _room(self, request: web.Request, room_id: str, status: int = 200) -> Any:

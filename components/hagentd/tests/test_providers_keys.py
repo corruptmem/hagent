@@ -127,11 +127,11 @@ async def test_error_that_echoes_the_key_is_redacted(
     request = DecisionRequest(DecisionModel("openai", "gpt-6-luna"), "x", QUESTION)
     with pytest.raises(ProviderHTTPError) as info:
         await env.component.decisions.decide(request, agent_id="a1")
-    assert "bad key ***" in str(info.value)
+    assert "bad key [redacted]" in str(info.value)
     _assert_no_key(str(info.value))
     _assert_no_key(caplog.text)
     [row] = await env.calls()
-    assert "***" in row["error"]
+    assert "[redacted]" in row["error"]
     _assert_no_key(row["error"])
 
 

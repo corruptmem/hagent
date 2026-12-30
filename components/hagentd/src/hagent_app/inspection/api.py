@@ -6,7 +6,6 @@ the agent ID.
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -15,11 +14,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from hagent_app import json_text
 from hagent_app.agents.definition import READ_ALLOWLIST
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
+from hagent_app.redact import dumps_clean, forms, scrub
 from hagent_app.scheduler.redact import redact_text
 from hagent_app.tools.automation_tools import AUTOMATION_TOOLS, AUTOMATION_WRITES
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
@@ -67,17 +66,6 @@ MIN_YEAR = 1970
 MAX_YEAR = 9000
 
 
-REDACTED = "[redacted]"
-
-
-def redact_secrets_text(text: str, secrets: list[str]) -> str:
-    """JSON text with each secret value replaced by ``REDACTED``."""
-    for secret in secrets:
-        if secret:
-            text = text.replace(json.dumps(secret)[1:-1], REDACTED)
-    return text
-
-
 def cost_since(days: int) -> str:
     """The first local day of a cost report of ``days`` days."""
     return (local_now().date() - timedelta(days=days - 1)).isoformat()
@@ -113,14 +101,9 @@ def preview_line(text: str | None, secrets: list[str]) -> str | None:
     if text is None:
         return None
     cut = len(text) >= queries.HEAD_CHARS
-    margin = max(
-        [_SECRET_ID_CHARS, *(len(json.dumps(s)) for s in secrets if s)],
-    )
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, REDACTED)
-            text = text.replace(json.dumps(secret)[1:-1], REDACTED)
-    text = redact_text(text)
+    secret_forms = forms(secrets)
+    margin = max([_SECRET_ID_CHARS, *map(len, secret_forms)])
+    text = redact_text(scrub(text, secret_forms))
     if cut:
         text = text[: max(0, len(text) - margin)]
     line = next((part.strip() for part in text.splitlines() if part.strip()), "")
@@ -242,9 +225,7 @@ class InspectApi:
 
     def _json(self, data: Any) -> web.Response:
         """A JSON response with each secret value replaced."""
-        text = json_text.dumps(data, ensure_ascii=False)
-        text = redact_secrets_text(text, self._component.secrets())
-        return json_response(text=text)
+        return json_response(text=dumps_clean(data, self._component.secrets()))
 
     async def invocations(self, request: web.Request) -> web.Response:
         """The invocation list, with filters and the history search."""

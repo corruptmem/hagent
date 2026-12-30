@@ -26,7 +26,8 @@ from hagent_app.machine import apis, port_proxy, traffic
 from hagent_app.machine.apis import PeerApis
 from hagent_app.machine.ports import PortError, parse
 from hagent_app.machine.traffic import ApiCall, Traffic
-from hagent_app.machine.traffic_text import Raw, forms, plain_url_text
+from hagent_app.machine.traffic_text import Raw, plain_url_text
+from hagent_app.redact import forms
 from hagent_app.storage import connect, migrate
 from helpers.migrations import before
 from helpers.wait import WAIT_SECONDS, wait_until

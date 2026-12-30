@@ -32,6 +32,7 @@ from aiohttp import web
 
 from hagent_app import json_text
 from hagent_app.http.errors import json_response
+from hagent_app.ingress.origin import from_origins
 from hagent_app.outside.access import MESSAGE, PROPOSE, READ, Access, Accesses
 from hagent_app.outside.oauth import MCP_PATH, RESOURCE_TAIL
 from hagent_app.outside.service import MAX_WAIT, OutsideError, OutsideService
@@ -248,7 +249,7 @@ class McpEndpoint:
             return _http_error(
                 403, "use the https address of hagent, with the login on"
             )
-        if request.headers.get("Origin", origin) != origin:
+        if not from_origins(request, {origin}):
             return _http_error(403, "the request comes from another page")
         accesses, service = parts
         access = _access(request, accesses, origin)

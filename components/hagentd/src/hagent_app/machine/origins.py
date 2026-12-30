@@ -59,7 +59,12 @@ from typing import TYPE_CHECKING, Final
 from aiohttp import web
 
 from hagent_app.ingress.guard import Network, address_allowed
-from hagent_app.ingress.origin import LOOPBACK_NAMES, UiHosts, host_name
+from hagent_app.ingress.origin import (
+    LOOPBACK_NAMES,
+    UiHosts,
+    from_origins,
+    host_name,
+)
 from hagent_app.login import LoginRequiredError, SessionCheck
 from hagent_app.machine import port_proxy
 from hagent_app.machine.ports import NAME, Port
@@ -455,10 +460,10 @@ def _port_refusal(request: web.Request) -> str | None:
       itself (design-machine section 8)."""
     if request.headers.get("Service-Worker", "").strip().lower() == "script":
         return "a service worker is not allowed"
-    origin = request.headers.get("Origin")
     # A TLS proxy in front of the sandbox ports makes the origin "https".
-    own = {f"http://{request.host}", f"https://{request.host}"}
-    if request.method not in SAFE_METHODS and origin is not None and origin not in own:
+    host = request.host.lower()
+    own = {f"http://{host}", f"https://{host}"}
+    if request.method not in SAFE_METHODS and not from_origins(request, own):
         return "the request comes from another origin"
     return None
 

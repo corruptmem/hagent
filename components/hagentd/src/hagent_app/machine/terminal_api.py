@@ -31,12 +31,12 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from aiohttp import ClientError, WSMsgType, web
 
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError
+from hagent_app.ingress.origin import from_ui
 from hagent_app.machine.allowlist import TERMINAL_COMMAND
 from hagent_app.machine.browse import BrowseError
 from hagent_app.machine.incus import (
@@ -129,14 +129,10 @@ class TerminalApi:
     async def _terminal(self, request: web.Request) -> web.StreamResponse:
         # A browser always sends Origin with a WebSocket. A page of another
         # site sends its own origin, and the Origin guard refuses it.
-        origin = request.headers.get("Origin")
-        if origin is None:
+        if "Origin" not in request.headers:
             raise ApiError(403, "origin_required", "a terminal needs an Origin header")
         # The terminal gives root, so it checks the origin itself too.
-        parts = urlsplit(origin)
-        if parts.scheme not in {"http", "https"} or (
-            parts.netloc.lower() != request.headers.get("Host", "").lower()
-        ):
+        if not from_ui(request):
             raise ApiError(
                 403, "foreign_origin", "the request comes from another origin"
             )

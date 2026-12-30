@@ -50,6 +50,7 @@ from typing import IO, Final
 from aiohttp import web
 
 from hagent_app.common.threads import run_to_end
+from hagent_app.ingress.origin import from_origins
 from hagent_app.machine.bodies import packed
 from hagent_app.machine.mirror import MirrorError
 from hagent_app.outside.access import PROPOSE, READ, Access, Accesses
@@ -173,7 +174,7 @@ class GitEndpoint:
             raise _RefusedError(
                 403, "use the https address of hagent; it needs the login"
             )
-        if request.headers.get("Origin", origin) != origin:
+        if not from_origins(request, {origin}):
             raise _RefusedError(403, "the request comes from another page")
         value = _secret(request)
         access = None if value is None else accesses.find(value, origin)
