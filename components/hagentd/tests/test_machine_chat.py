@@ -57,6 +57,7 @@ from hagent_app.machine.files import FileError, Files
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.maintenance.service import Maintenance
 from hagent_app.outputs import OutputsComponent
+from hagent_app.outside.proposals import Proposals
 from hagent_app.pins import store as pin_store
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
@@ -65,6 +66,7 @@ from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from hagent_app.storage import message_limits
+from hagent_app.tools.component import ToolsComponent
 from helpers.fake_incus import FakeIncus, fake_incus, reserve_origin_ports, short_dir
 from helpers.images import TEST_IMAGE
 from helpers.no_machines import NO_MACHINES
@@ -168,8 +170,16 @@ class Env:
 
 
 @pytest.fixture
-async def env(  # noqa: PLR0915 - one start for each part
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async with chat_env(tmp_path) as found:
+        yield found
+
+
+@contextlib.asynccontextmanager
+async def chat_env(  # noqa: PLR0915 - one start for each part
     tmp_path: Path,
+    *,
+    all_routes: bool = False,
 ) -> AsyncIterator[Env]:
     async with (
         short_dir() as folder,
@@ -207,7 +217,13 @@ async def env(  # noqa: PLR0915 - one start for each part
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
         router = make_router()
         router.agent_events = h.agents._events
-        machine = MachineComponent(router.harnesses)
+        tools = ToolsComponent() if all_routes else None
+        machine = MachineComponent(router.harnesses, tools=tools)
+        if tools is not None:
+            await tools.start(ctx)
+            proposals = Proposals(machine)
+            await proposals.start(h.db, tmp_path, None, None)
+            machine.proposals = proposals
         chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
@@ -270,6 +286,9 @@ async def env(  # noqa: PLR0915 - one start for each part
             await rooms.stop()
             await router.stop()
             await machine.stop()
+            if tools is not None:
+                await proposals.stop()
+                await tools.stop()
             await pins.stop()
             await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
