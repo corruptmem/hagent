@@ -11,13 +11,16 @@ The client is synchronous and safe for threads. Async code runs a call with
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import IO, Any, Self
 
 import httpx2
 
-from agentd.trace import traceparent
+from agent_cli.trace import traceparent
 
 SOCKET = "/hagent/ipc/hagent.sock"
 # The limits of the channel for a message.
@@ -59,6 +62,10 @@ class Message:
     raw: Mapping[str, Any]
 
 
+# The kind of a prompt of the command line. The app does not have it.
+PROMPT = "prompt"
+
+
 @dataclass(frozen=True, slots=True)
 class Item:
     """One inbox item. The reader owns it until its lease
@@ -74,6 +81,45 @@ class Item:
     traceparent: str | None
     data: Mapping[str, Any]
     channel: Channel = field(repr=False, compare=False)
+    # The item as the app gave it.
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def prompt(
+        cls,
+        text: str,
+        channel: Channel,
+        *,
+        ident: str = PROMPT,
+        traceparent: str | None = None,
+    ) -> Self:
+        """A prompt of the command line, in the form of an item. The app does not know
+        its ID."""
+        now = f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}"
+        raw = {
+            "id": ident,
+            "kind": PROMPT,
+            "created_at": now,
+            "traceparent": traceparent,
+            "data": {"text": text},
+        }
+        return cls.of(raw, channel)
+
+    @classmethod
+    def of(cls, raw: Mapping[str, Any], channel: Channel) -> Self:
+        return cls(
+            id=str(raw["id"]),
+            kind=str(raw["kind"]),
+            cause=str(raw.get("cause") or raw["kind"]),
+            cause_text=str(raw.get("cause_text") or ""),
+            created_at=str(raw["created_at"]),
+            attempt=int(raw.get("attempt") or 1),
+            deadline=raw.get("deadline"),
+            traceparent=raw.get("traceparent"),
+            data=raw.get("data") or {},
+            channel=channel,
+            raw=raw,
+        )
 
     @property
     def room(self) -> str:
@@ -91,6 +137,11 @@ class Item:
             and isinstance(sender, Mapping)
             and sender.get("kind") == "person"
         )
+
+    @property
+    def count(self) -> int:
+        """How many triggers, events or messages the app merged into the item."""
+        return int(self.data.get("count") or 1)
 
     def ack(self) -> None:
         """End the item. Raise ``ChannelError`` when the channel refuses."""
@@ -128,6 +179,20 @@ def _send_trace(request: httpx2.Request) -> None:
     value = traceparent()
     if value is not None and "traceparent" not in request.headers:
         request.headers["traceparent"] = value
+
+
+def _save(response: httpx2.Response, file: IO[bytes], limit: int, end: float) -> None:
+    if not response.is_success:
+        status = response.status_code
+        raise ChannelError(f"http_{status}", "no file", status)
+    size = 0
+    for part in response.iter_bytes():
+        size += len(part)
+        if size > limit:
+            raise ChannelError("too_large", f"more than {limit} bytes")
+        if time.monotonic() > end:
+            raise ChannelUnavailableError("timeout", "the file took too long")
+        file.write(part)
 
 
 def default_socket() -> str:
@@ -185,6 +250,24 @@ class Channel:
             status,
         )
 
+    def download(self, path: str, target: Path, *, limit: int, end: float) -> None:
+        """Save the file of the route ``path`` as the new private file ``target``.
+        Stop above ``limit`` bytes and at the time ``end`` (``time.monotonic``). No
+        part of the file stays after a failure."""
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            with (
+                os.fdopen(os.open(target, flags, 0o600), "wb") as file,
+                self.http.stream("GET", path) as response,
+            ):
+                _save(response, file, limit, end)
+        except BaseException as err:
+            target.unlink(missing_ok=True)
+            if isinstance(err, httpx2.TransportError):
+                msg = f"GET {path}: {err or type(err).__name__}"
+                raise ChannelUnavailableError("unavailable", msg) from err
+            raise
+
     def facts(self) -> dict[str, Any]:
         """``GET /self``."""
         data = self.call("GET", "/self")
@@ -207,9 +290,17 @@ class Channel:
         *,
         in_reply_to: str | None = None,
         started_by: str | None = None,
+        key: str | None = None,
     ) -> Message:
+        """Post a final message. A second post with the same ``key`` gives the first
+        message."""
         return self._message(
-            {"text": text, "in_reply_to": in_reply_to, "started_by": started_by}
+            {
+                "text": text,
+                "in_reply_to": in_reply_to,
+                "started_by": started_by,
+                "key": key,
+            }
         )
 
     def draft(
@@ -319,31 +410,32 @@ class Channel:
         lease: int = DEFAULT_LEASE,
         *,
         kind: str | None = None,
+        inbox: str | None = None,
     ) -> list[Item]:
         """Lease the oldest items. Wait at most ``wait`` seconds for one."""
         data = self.call(
             "GET",
             "/inbox",
             params=_without_none(
-                {"wait": wait, "limit": limit, "lease": lease, "kind": kind}
+                {
+                    "wait": wait,
+                    "limit": limit,
+                    "lease": lease,
+                    "kind": kind,
+                    "inbox": inbox,
+                }
             ),
             timeout=wait + _TIMEOUT,
         )
-        return [
-            Item(
-                id=str(i["id"]),
-                kind=str(i["kind"]),
-                cause=str(i["cause"]),
-                cause_text=str(i.get("cause_text") or ""),
-                created_at=str(i["created_at"]),
-                attempt=int(i.get("attempt") or 1),
-                deadline=i.get("deadline"),
-                traceparent=i.get("traceparent"),
-                data=i.get("data") or {},
-                channel=self,
-            )
-            for i in data["items"]
-        ]
+        return [Item.of(i, self) for i in data["items"]]
+
+    def item(self, item_id: str) -> dict[str, Any]:
+        """The item as the app has it now, in any state."""
+        return dict(self.call("GET", f"/inbox/{item_id}"))
+
+    def add(self, body: Mapping[str, Any]) -> None:
+        """Add an item to an inbox of this agent."""
+        self.call("POST", "/inbox/items", body)
 
     def ack(self, item_id: str) -> None:
         data = self.call("POST", "/inbox/ack", {"ids": [item_id]})

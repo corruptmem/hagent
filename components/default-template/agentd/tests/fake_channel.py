@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx2
 
-from agentd.channel import Channel
+from agent_cli.channel import Channel
 
 TRACE = "ab" * 16
 SPAN = "cd" * 8
@@ -38,7 +38,8 @@ class FakeChannel:
     of a page of ``GET /messages`` and of a room. ``rooms`` has the messages of each
     room; an app with no rooms has none. ``members`` are the members of each room,
     and ``hears`` is what the agent program said. A lease of ``ends`` seconds ends
-    when the worker drops the item. It comes back or fails after 5 attempts."""
+    when the worker drops the item. It comes back or fails after 5 attempts. ``files``
+    has the attached files."""
 
     facts: dict[str, Any] = field(
         default_factory=lambda: {
@@ -61,6 +62,8 @@ class FakeChannel:
     hears: list[bool] = field(default_factory=list)
     page: int = 200
     ends: int = 0
+    files: dict[str, bytes] = field(default_factory=dict)
+    keys: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -79,6 +82,7 @@ class FakeChannel:
             ident = f"inbox-{len(self.items) + 1}"
             self.items[ident] = {
                 "id": ident,
+                "inbox": "default",
                 "kind": kind,
                 "cause": "operator",
                 "cause_text": "Operator message",
@@ -91,6 +95,20 @@ class FakeChannel:
                 **fields,
             }
             return ident
+
+    def event(self, inbox: str, text: str) -> str:
+        """An item that a program added."""
+        data = {"name": "job", "text": text, "data": None}
+        return self.put("event", data, cause="agent", inbox=inbox)
+
+    def stop(self, ident: str) -> None:
+        """The operator stops the turn of an item."""
+        with self._lock:
+            self.items[ident]["state"] = "expired"
+            self.items[ident]["data"]["ended_by"] = "operator"
+            for message in self.messages.values():
+                if message["state"] == "draft" and message.get("in_reply_to") == ident:
+                    message["state"] = "cut"
 
     def mention(
         self, sender: Mapping[str, Any], text: str, room: str = "room-1"
@@ -168,7 +186,9 @@ class FakeChannel:
                 return _error(*refused)
             if path == "/inbox":
                 found = self._read(
-                    int(request.url.params["limit"]), request.url.params.get("kind")
+                    int(request.url.params["limit"]),
+                    request.url.params.get("kind"),
+                    request.url.params.get("inbox", "default"),
                 )
             elif (request.method, path) == ("GET", "/messages"):
                 return self._chat(request.url.params.get("after"))
@@ -233,11 +253,13 @@ class FakeChannel:
         page = {"messages": found, "before": before, "after": last if more else None}
         return _json(page)
 
-    def _read(self, limit: int, kind: str | None) -> list[dict[str, Any]]:
+    def _read(self, limit: int, kind: str | None, inbox: str) -> list[dict[str, Any]]:
         found = [
             i
             for i in self.items.values()
-            if i["state"] == "queued" and (kind is None or i["kind"] == kind)
+            if i["state"] == "queued"
+            and i["inbox"] == inbox
+            and (kind is None or i["kind"] == kind)
         ]
         # The app gives an item about a planned stop first.
         found = sorted(found, key=lambda i: i["kind"] != "shutdown")[:limit]
@@ -246,7 +268,7 @@ class FakeChannel:
             item["attempt"] += 1
         return [dict(i) for i in found]
 
-    def _route(  # noqa: PLR0911 - one return for each route
+    def _route(  # noqa: PLR0911, PLR0912 - one return for each route
         self, method: str, path: str, body: Any
     ) -> httpx2.Response:
         parts = path.strip("/").split("/")
@@ -254,6 +276,14 @@ class FakeChannel:
             case "GET", ["self"]:
                 return _json(self.facts)
             case "POST", ["messages"]:
+                for name in filter(None, map(body.get, ("in_reply_to", "started_by"))):
+                    if name not in {*self.items, *self.messages, "agent"}:
+                        return _error(404, "not_found")
+                    if name in self.items and _stopped(self.items[name]):
+                        return _error(409, "stopped")
+                for known in self.messages.values():
+                    if body.get("key") and known.get("key") == body["key"]:
+                        return _json(known)
                 ident = f"post-{len(self.messages):032x}"
                 state = "draft" if body.get("draft") else "final"
                 base = {"role": "agent", "kind": "text", "notice": "none"}
@@ -266,6 +296,10 @@ class FakeChannel:
                 return _error(404, "not_found")
             case "GET", ["messages", ident]:
                 return _json(self.messages[ident])
+            case "POST", ["inbox", "items"]:
+                return self._add(body)
+            case "GET", ["inbox", ident] if ident in self.items:
+                return _json(self.items[ident])
             case "POST", ["inbox", "ack"]:
                 return self._ack(body["ids"])
             case "POST", ["inbox", ident, "lease"]:
@@ -273,13 +307,38 @@ class FakeChannel:
                 if body["seconds"] == self.ends:
                     self._expiring.add(ident)
                 return _json(item)
+            case "POST", ["inbox", ident, "result"] if (
+                self.items[ident]["state"] == "expired"
+            ):
+                return _error(409, "expired")
             case "POST", ["inbox", ident, "result"]:
                 self.results[ident] = body["result"]
                 self.items[ident]["state"] = "acked"
                 return _json(self.items[ident])
+            case "GET", ["inbox", _, "files", ident] if ident in self.files:
+                return httpx2.Response(200, content=self.files[ident])
             case "POST", ["requests"]:
                 return _json({"id": "req-1", "state": "open", **body}, 201)
         return _error(404, "not_supported")
+
+    def _add(self, body: dict[str, Any]) -> httpx2.Response:
+        assert len(body["text"]) <= 8000
+        assert len(body["name"]) <= 120
+        ident = self.keys.get(body["key"])
+        if ident is None:
+            ident = self.keys[body["key"]] = f"inbox-{len(self.items) + 1}"
+            self.items[ident] = {
+                "id": ident,
+                "inbox": body["inbox"],
+                "kind": "event",
+                "cause": "agent",
+                "created_at": "2026-12-10T10:00:00+00:00",
+                "state": "queued",
+                "attempt": 0,
+                "traceparent": TRACEPARENT,
+                "data": {k: body[k] for k in ("name", "text", "data")},
+            }
+        return _json({"id": ident}, 201)
 
     def _patch(self, message: dict[str, Any], body: Any) -> httpx2.Response:
         if message["state"] != "draft":
@@ -297,6 +356,9 @@ class FakeChannel:
             item = self.items.get(ident)
             if item is None:
                 answer["not_found"].append(ident)
+            elif _stopped(item):
+                item["data"]["stop_confirmed_at"] = "2026-12-10T10:00:00+00:00"
+                answer["acked"].append(ident)
             elif item["state"] in {"expired", "failed"}:
                 refused = {"id": ident, "state": item["state"], "code": "conflict"}
                 answer["refused"].append(refused)
@@ -309,6 +371,12 @@ class FakeChannel:
                 item["state"] = "acked"
                 answer["acked"].append(ident)
         return _json(answer)
+
+
+def _stopped(item: Mapping[str, Any]) -> bool:
+    return bool(
+        item["state"] == "expired" and item["data"].get("ended_by") == "operator"
+    )
 
 
 def _json(data: Any, status: int = 200) -> httpx2.Response:

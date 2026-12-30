@@ -8,6 +8,9 @@
  * removes nothing. While the question is open, a new item waits below the
  * list, so no row moves under the finger.
  *
+ * The operator can also stop the turn of an item that the agent has
+ * (TASK-293.1). The item stays below "Previous" as stopped.
+ *
  * The operator can send a failed item again (TASK-293.7). The new item waits in the
  * list, and the failed one stays below it.
  *
@@ -30,7 +33,7 @@ import {
 } from "../../../api/machineChat";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
-import { PROGRAM_TEXT } from "../../../help";
+import { NOTES, PROGRAM_TEXT } from "../../../help";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
 import { ago, chatTime } from "../../../screens/inspect/format";
 import { ProgramName } from "../ProgramName";
@@ -145,19 +148,26 @@ const useItems = (agentId: string, state: "waiting" | "ended", limit: number) =>
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
 
+function stopWords(item: MachineInboxItem): string {
+  if (item.answered) return "stopped after its answer";
+  return item.stop_confirmed ? "stopped" : "stop asked";
+}
+
 /** How a previous item ended. */
 function endOf(item: MachineInboxItem): string {
   const how = item.removed
     ? "removed"
-    : item.state === "acked"
-      ? "read"
-      : item.state === "failed"
-        ? item.resent_as
-          ? "not taken, sent again"
-          : "not taken"
-        : item.data.ended_by === "cancel"
-          ? "cancelled"
-          : "expired";
+    : item.stopped
+      ? stopWords(item)
+      : item.state === "acked"
+        ? "read"
+        : item.state === "failed"
+          ? item.resent_as
+            ? "not taken, sent again"
+            : "not taken"
+          : item.data.ended_by === "cancel"
+            ? "cancelled"
+            : "expired";
   return item.ended_at ? `${how} ${chatTime(item.ended_at)}` : how;
 }
 
@@ -188,6 +198,15 @@ export default function InboxPanel({ agentId }: PanelProps) {
       setAsked(null);
     },
   });
+  const stop = useMutation({
+    mutationFn: (item: MachineInboxItem) =>
+      machineChatApi.stopItem(agentId, item.id),
+    onSuccess: (_, item) => {
+      setSaid(`Asked the agent to stop: ${textOf(item)}`);
+    },
+    onSettled: () =>
+      client.invalidateQueries({ queryKey: machineChatKeys.agent(agentId) }),
+  });
   const items = (waiting.data?.pages ?? []).flatMap((p) => p.items);
   // The agent can take the item while the question is open.
   const ask =
@@ -211,7 +230,7 @@ export default function InboxPanel({ agentId }: PanelProps) {
         {said}
       </p>
       <ErrorMessage error={waiting.error ?? previous.error} />
-      <ErrorMessage error={remove.error} />
+      <ErrorMessage error={remove.error ?? stop.error} />
       {waiting.isPending ? <Loading /> : null}
       {waiting.data && items.length === 0 ? (
         <EmptyState>Nothing waiting.</EmptyState>
@@ -299,6 +318,20 @@ export default function InboxPanel({ agentId }: PanelProps) {
                   }}
                 >
                   <Icon name="trash" size={14} />
+                </button>
+              ) : item.stoppable ? (
+                <button
+                  type="button"
+                  className="link"
+                  data-focus=""
+                  aria-label={`Stop: ${textOf(item).slice(0, 80)}`}
+                  title={NOTES.stopTurn}
+                  disabled={stop.isPending}
+                  onClick={() => {
+                    stop.mutate(item);
+                  }}
+                >
+                  Stop
                 </button>
               ) : null}
             </li>

@@ -128,6 +128,8 @@ class Provider:
     seen: list[tuple[str, httpx2.Headers, dict[str, Any]]] = field(default_factory=list)
     cache: PromptCache = field(default_factory=PromptCache)
     used: list[dict[str, Any]] = field(default_factory=list)
+    # What OpenRouter says that each call cost.
+    cost: float | None = None
 
     def bodies(self, path: str) -> list[dict[str, Any]]:
         return [body for p, _, body in self.seen if p == path]
@@ -285,7 +287,13 @@ class Provider:
             "model": body["model"],
         }
         finish = "stop" if text else "tool_calls"
-        usage = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
+        usage: dict[str, Any] = {
+            "prompt_tokens": 100,
+            "completion_tokens": 20,
+            "total_tokens": 120,
+        }
+        if self.cost is not None:
+            usage["cost"] = self.cost
         if not body.get("stream"):
             choice = {"index": 0, "message": message, "finish_reason": finish}
             answer = {**base, "object": "chat.completion", "choices": [choice]}

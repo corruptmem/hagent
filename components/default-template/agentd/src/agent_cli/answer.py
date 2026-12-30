@@ -21,13 +21,15 @@ from pydantic_ai.messages import (
     TextPartDelta,
 )
 
-from agentd.channel import (
+from agent_cli.channel import (
     Channel,
     ChannelError,
     ChannelUnavailableError,
     Draft,
     Item,
 )
+from agent_cli.delivery import Delivery
+from agent_cli.journal import log_cause
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +57,9 @@ async def must_arrive[T](call: Callable[[], T]) -> T:
             gone = isinstance(err, ChannelUnavailableError)
             if not gone and err.code != "rate_limited":
                 raise
-            log.info("the channel refused a call (%s); retry in %.0f s", err, wait)
+            log.info(
+                "the channel refused a call (%s); retry in %.0f s", log_cause(err), wait
+            )
             await asyncio.sleep(wait)
     return await asyncio.to_thread(call)
 
@@ -69,6 +73,8 @@ class Answer:
     ``again`` is true when an earlier attempt can have posted the answer."""
 
     limit = MAX_TEXT
+    # The place of the answer, as an event names it. ``None``: the answer goes nowhere.
+    place: str | None = "operator"
 
     def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
         self._channel = channel
@@ -122,7 +128,7 @@ class Answer:
                 await asyncio.to_thread(self._draft.replace, text)
         except ChannelError as err:
             # The final message holds the whole text in any case.
-            log.info("the draft did not grow: %s", err)
+            log.info("the draft did not grow: %s", log_cause(err))
 
     def whole(self, *extra: str) -> str:
         """The text of the final answer. ``extra`` goes after the text of the
@@ -139,18 +145,37 @@ class Answer:
             return False
         return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
 
-    async def finish(self, text: str) -> None:
-        """Post ``text`` as the final answer, one time."""
-        draft = self._draft
-        if draft is None or not await self._finish_draft(draft, text):
-            await must_arrive(lambda: self._post(text))
+    @property
+    def begun(self) -> bool:
+        """True when the chat shows the start of the answer."""
+        return self._draft is not None
 
-    def _post(self, text: str) -> None:
+    async def arrived(self) -> bool:
+        """True when the chat has the final answer. One look, for a turn that ends."""
+        try:
+            found = await asyncio.to_thread(self._channel.reply_to, self._item)
+        except ChannelError as err:
+            log.info("cannot look for an answer: %s", log_cause(err))
+            return False
+        return found is not None
+
+    async def finish(self, result: Delivery) -> None:
+        """Post the text of ``result`` as the final answer, one time."""
+        draft = self._draft
+        if draft is None or not await self._finish_draft(draft, result.text):
+            await must_arrive(lambda: self._post(result))
+
+    def _post(self, result: Delivery) -> None:
         # A call that failed can have arrived: its response got lost.
         if self._unsure and self._channel.reply_to(self._item) is not None:
             return
         self._unsure = True
-        self._channel.post(text, in_reply_to=self._item, started_by=self._item)
+        self._channel.post(
+            result.text,
+            in_reply_to=self._item,
+            started_by=self._item,
+            key=result.key,
+        )
 
     async def _finish_draft(self, draft: Draft, text: str) -> bool:
         """Make the draft final. Return false when the app closed it."""
@@ -173,30 +198,35 @@ class RoomAnswer(Answer):
 
     limit = MAX_ROOM_TEXT
 
-    def __init__(self, channel: Channel, item: Item) -> None:
-        super().__init__(channel, item.id, again=item.attempt > 1)
+    def __init__(self, channel: Channel, item: Item, *, again: bool = False) -> None:
+        super().__init__(channel, item.id, again=again or item.attempt > 1)
         self._room = item.room
+        self.place = f"room:{item.room}"
         self._after = int(item.data.get("message_id") or 0)
 
     async def _grow(self) -> None:
         """A room has no drafts."""
+
+    async def arrived(self) -> bool:
+        return False
 
     async def posted(self) -> bool:
         """A message of a room does not name the item that it answers. So only
         the text of the ready answer can show that it arrived (``_post``)."""
         return False
 
-    async def finish(self, text: str) -> None:
+    async def finish(self, result: Delivery) -> None:
         try:
-            await must_arrive(lambda: self._post(text))
+            await must_arrive(lambda: self._post(result))
         except ChannelError as err:
             if err.code != "not_found":
                 raise
             # The agent is not in the room now, so nobody there can get it.
-            log.warning("no answer to %s: %s", self._item, err)
+            log.warning("no answer to %s: %s", self._item, log_cause(err))
 
-    def _post(self, text: str) -> None:
+    def _post(self, result: Delivery) -> None:
         # A call that failed can have arrived: its response got lost.
+        text = result.text
         if self._unsure and self._channel.in_room(self._room, self._after, text):
             return
         self._unsure = True

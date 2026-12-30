@@ -23,7 +23,7 @@ from typing import Any
 
 from hagent_app import json_fields
 
-# Source: THINKING_TOKENS in components/default-template/agentd/src/agentd/models.py.
+# Source: THINKING_TOKENS in components/default-template/agentd/src/agent_cli/models.py.
 # Independent releases share the channel contract and cannot import each other.
 BUDGET_TOKENS = {"minimal": 1024, "low": 2048, "medium": 10_000, "high": 16_384}
 # Each value above the largest cap (including xhigh and max) fails every cap.

@@ -655,6 +655,7 @@ of its own error shape that best fits it.
 | `port_down` | The port ended the connection with no answer (section 5.15). | 502 | n/a | n/a | n/a | n/a |
 | `port_timeout` | The answer of the port did not start in 300 s (section 5.15). | 504 | n/a | n/a | n/a | n/a |
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request, an output with a new unit (sections 5.3, 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
+| `stopped` | The operator stopped the turn of the inbox item that the message names (section 5.7.6). Do not try again. | 409 | n/a | n/a | n/a | n/a |
 | `inbox_full` | An inbox has too many waiting items (sections 5.7.6, 6). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
 | `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). Or a model call has a field, a tool or media that the channel does not pass (section 5.1). | 403 | `permission_error` | `invalid_request_error` | n/a | n/a |
@@ -1629,8 +1630,8 @@ budget day from the meter (TASK-210.4).
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
   "allowed_models": [
-    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low"},
-    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null}
+    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}},
+    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null}
   ],
   "model_problem": null,
   "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
@@ -1681,6 +1682,11 @@ budget day from the meter (TASK-210.4).
   no action. So a program must not take it as a change of the model: the
   default agent uses `budget.spent` for it.
   `effort_cap` gives the maximum effort, or null for no cap.
+  `price` gives the USD for one million tokens: `input`, `cache_read`,
+  `cache_write` and `output`. Some models cost more above a size of the input.
+  Then `price` gives the highest price, so a small request can cost less. It is
+  null when the app knows no price. With it, a program can hold a cost limit of
+  its own. The budget of hagent uses the exact cost of each call.
 - If the previous choice is no longer permitted, `model_problem` gives
   the cause. A program with no local choice must report the problem.
   It must also report a problem on the first row. Never switch to a
@@ -1904,6 +1910,15 @@ Fields of `POST /messages`:
 | `to` | list of person IDs or `null` | 1 to 50 IDs of `GET /people`, each once. Only with `notify`, `pin` or `choices`: with none of them no notice goes out. |
 | `traceparent` | text | Optional. The W3C `traceparent` value, for a client that cannot set the header. The header wins. |
 | `attachments` | list of file IDs | 0 to 10 files that the agent uploaded (section 5.7.8). |
+| `key` | text or `null` | 1 to 200 characters. A name for this post, for a safe retry (below). Only for a final message of the kind `text`. |
+
+A safe retry (TASK-295):
+
+- A response can get lost after the app stored the message. Send the same body with the
+  same `key` again. The app then stores nothing, and it answers `200` with the first
+  message. A new message gives `201`.
+- The key belongs to the agent. The first message with a key wins, also when the second
+  body has another text.
 
 People (TASK-267.5):
 
@@ -2330,6 +2345,34 @@ Delivery contract (each point is a test of TASK-210.16):
    already acked returns it in `acked` again.
 6. An ack after the lease ended is valid while no other read leased the
    item again. After a new lease, either ack wins.
+7. An item that the operator stopped never comes back.
+
+**The stop of the operator (TASK-293.1).** The operator can stop the turn of an
+item that the agent has (section 18.9). The app cannot reach into the program of
+an agent, so the inbox item is the signal:
+
+- The item becomes `expired`. Its `data` gets `"ended_by": "operator"` and
+  `ended_by_user`: `{"id", "name"}` of the person, or `null` with no login.
+- `GET /inbox/<id>` shows this state at once. An agent with its own program looks at
+  this route while it works on an item. A look each 3 s is sufficient: the operator
+  expects the end within 10 s. This route has no other cost for the agent.
+- `POST /inbox/<id>/lease` answers `conflict`. An agent that only renews its leases
+  sees the stop there, but later. A `conflict` alone does not mean a stop: the item
+  can also have ended in another way. So read the item and look for `ended_by`.
+- The agent then ends its work on the item: its model call and its commands. It posts
+  no answer and no result.
+- When its work is over, the agent acks the item. This ack confirms the stop. The app
+  gives the ID in `acked` and writes the time into `data.stop_confirmed_at`. Before it,
+  the UI shows only that the operator asked for a stop. Then the agent takes the next
+  item.
+- The app decides the stop and an answer in one transaction, so only one of them wins:
+  - The stop is first. The app closes each open draft of the item (`cut`). A
+    `POST /messages` that names the item in `in_reply_to` or `started_by` fails with
+    `stopped`. A change of the draft fails with `conflict`, and a result with `expired`.
+  - The answer is first. The stop still works, because the turn can go on after its
+    answer. `data.answered` is then true, and the message stays.
+- An agent that ignores the signal goes on with its turn. The item does not come
+  back in any case. The operator can still stop the machine.
 
 So the agent gets each item at least once, and each acked item exactly
 once. "Delivery once" means this contract: the HTTP transport cannot give
@@ -2616,7 +2659,7 @@ read.
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
 machine agent gets its job from `operator_instructions` (the brief), and
-its way of work from `/srv/agent/src/agentd/instructions.md` in the machine.
+its way of work from `/srv/agent/src/agent_cli/instructions.md` in the machine.
 The definition needs a value, so the field stays in it with its default.
 The definition view and the creation screen do not show it. No route of
 the channel gives it. A change of it wakes nobody (section 11.1).
@@ -6614,6 +6657,36 @@ and nobody can remove it.
   item again and finds the end.
 - **Merge.** A trigger that comes after the remove makes a new item.
 - **Trace.** A removed item is no error of the turn.
+
+#### Stop a running turn
+
+The operator can stop the turn of an item that the agent has (TASK-293.1). The
+machine goes on, and the agent takes the next item.
+
+- **Control.** The chat shows "Stop" next to "Working…". It goes to the turn that
+  runs, not to the newest message: an agent can hold more items than it works on.
+  The turn that runs is the one of the newest step or draft with no end. Before the
+  first step, it is the oldest message that the agent has. The inbox panel shows
+  "Stop" on each item that the agent has.
+- **State.** The item ends as `expired` with `data.ended_by` `operator`, as a removed
+  item. The difference is `Item.seen`: the agent got a stopped item. So the agent can
+  still read it, and this is how it sees the stop (section 5.7.6).
+- **Kinds.** Each kind can stop, also one that nobody can remove. The agent got the
+  item, so it knows the answer or the change that the item tells.
+- **Item with no lease.** The app refuses the stop of an item that waits or that ended
+  (`conflict`). The operator removes an item that waits.
+- **Caller.** An `invocation` gives its caller the fallback result of the definition
+  with the reason `runtime_unavailable`. Each other invocation ends as `cancelled` with
+  the code `inbox_stopped`.
+- **Default agent.** It looks at the item each 3 s, before the turn and before the
+  answer. It ends the model call and the command that the turn waits for. Its history
+  keeps the finished steps and the line "The operator stopped this turn." The next
+  turn can go on from there.
+- **Chat.** The message shows "Stop asked" until the agent confirms the stop, and then
+  "Stopped before the end". An older agent program does not know the stop, so the text
+  beside "Stop asked" names the way out: stop the machine. When the answer was first, it
+  shows "Stop came after the answer". A draft of the turn shows as cut.
+- **Trace.** A stopped turn is no error.
 
 #### Send a failed item again (TASK-293.7)
 

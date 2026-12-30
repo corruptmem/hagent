@@ -179,6 +179,10 @@ class ModelPrice:
     def cost(self, usage: TokenUsage) -> Decimal:
         return self.rates_for(usage).cost(usage)
 
+    @property
+    def starts(self) -> tuple[int, ...]:
+        return tuple(t.min_input_tokens for t in self.tiers[1:])
+
 
 @dataclass(frozen=True, slots=True)
 class PricedCost:
@@ -188,6 +192,8 @@ class PricedCost:
     source: str
     version: str | None = None
     rates: Rates | None = None
+    # The input sizes where the other tiers of the model start.
+    starts: tuple[int, ...] = ()
 
 
 def _dec(value: Any) -> Decimal | None:
@@ -364,6 +370,29 @@ class PriceTable:
         ) / MILLION
         return replace(priced, usd=priced.usd + delta, rates=rates)
 
+    def highest(self, price_provider: str, model: str) -> Rates | None:
+        """The highest rate of each token type over all tiers and cache lifetimes of
+        the model, for a bound of the cost. ``None``: a layer that gives no rates. Raise
+        ``PriceUnknownError``."""
+        first = self.cost(price_provider, model, TokenUsage(input_tokens=1))
+        found = [first] + [
+            self.cost(price_provider, model, TokenUsage(input_tokens=size))
+            for size in first.starts
+        ]
+        rates = [p.rates for p in found if p.rates is not None]
+        if len(rates) < len(found):
+            return None
+        return Rates(
+            input=max(r.input for r in rates),
+            output=max(r.output for r in rates),
+            cache_read=max(r.cache_read_rate for r in rates),
+            cache_write=max(
+                rate
+                for r in rates
+                for rate in (r.cache_write_rate, *r.cache_write_lifetimes.values())
+            ),
+        )
+
     def list_price(self, price_provider: str, model: str) -> PricedCost:
         """The price of the model without its override: the one that an
         override replaces. The rates are those of the lowest tier. Raise
@@ -376,7 +405,9 @@ class PriceTable:
         override = self._overrides.get(f"{price_provider}:{model}")
         if override is not None:
             rates = override.rates_for(usage)
-            return PricedCost(rates.cost(usage), "override", rates=rates)
+            return PricedCost(
+                rates.cost(usage), "override", rates=rates, starts=override.starts
+            )
         return self._listed_cost(price_provider, model, usage)
 
     def _listed_cost(
@@ -389,7 +420,11 @@ class PriceTable:
                 raise PriceUnknownError(msg)
             rates = price.rates_for(usage)
             return PricedCost(
-                rates.cost(usage), "openrouter", self._openrouter_version, rates
+                rates.cost(usage),
+                "openrouter",
+                self._openrouter_version,
+                rates,
+                price.starts,
             )
         try:
             priced = self._genai_prices(price_provider, model, usage)
@@ -403,7 +438,11 @@ class PriceTable:
             return priced
         rates = twin.rates_for(usage)
         return PricedCost(
-            rates.cost(usage), "openrouter-twin", self._openrouter_version, rates
+            rates.cost(usage),
+            "openrouter-twin",
+            self._openrouter_version,
+            rates,
+            twin.starts,
         )
 
     def _with_cache_rates(
@@ -454,6 +493,7 @@ class PriceTable:
                 f"genai-prices:{provider_id}",
                 version,
                 genai_rates(result.model_price, usage.input_tokens),
+                _genai_starts(result.model_price),
             )
         msg = f"no price for {price_provider}:{model}"
         raise PriceUnknownError(msg)
@@ -485,6 +525,14 @@ def _genai_tier(value: Any, input_tokens: int) -> Decimal | None:
                 rate = tier.price
         return Decimal(rate)
     return Decimal(value)
+
+
+def _genai_starts(model_price: Any) -> tuple[int, ...]:
+    """The input sizes where a tier of a genai-prices price starts (``_genai_tier``)."""
+    names = ("input_mtok", "output_mtok", "cache_read_mtok", "cache_write_mtok")
+    prices = [getattr(model_price, name, None) for name in names]
+    tiered = [p for p in prices if isinstance(p, TieredPrices)]
+    return tuple(sorted({t.start + 1 for p in tiered for t in p.tiers}))
 
 
 def genai_rates(model_price: Any, input_tokens: int) -> Rates | None:

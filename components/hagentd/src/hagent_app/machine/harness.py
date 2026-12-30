@@ -40,7 +40,7 @@ from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun, M
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
-from hagent_app.machine.inbox import Inbox, InboxError, Item
+from hagent_app.machine.inbox import Ended, Inbox, InboxError, Item
 from hagent_app.router.models import (
     INPUT_MADE_KEY,
     INPUT_SOURCE,
@@ -65,6 +65,8 @@ INBOX_FULL = "inbox_full"
 INBOX_FAILED = "inbox_failed"
 NO_RESULT = "no_result"
 INBOX_REMOVED = "inbox_removed"
+# The operator stopped the turn of the item.
+INBOX_STOPPED = "inbox_stopped"
 # The machine harness does not take Assist requests yet: Assist is not
 # designed for machines (no thread for each conversation).
 MACHINE_ASSIST_UNSUPPORTED = "machine_assist_unsupported"
@@ -359,6 +361,15 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
     return None
 
 
+def _end_of_operator(ended: Ended) -> tuple[str, str] | None:
+    """The error code and the text of an item that the operator ended."""
+    if ended.stopped:
+        return INBOX_STOPPED, "the operator stopped the turn"
+    if ended.removed:
+        return INBOX_REMOVED, "the operator removed the item before the agent got it"
+    return None
+
+
 class MachineHarness(BaseHarness):
     """The machine harness."""
 
@@ -549,16 +560,16 @@ class MachineHarness(BaseHarness):
             raise
         if ended.refused is not None:
             return await run.refuse(*ended.refused)
-        if ended.removed:
+        if (by_operator := _end_of_operator(ended)) is not None:
             # Nobody waits for ever: the caller of an invocation gets the
             # fallback result, and each other invocation is cancelled.
-            error = "the operator removed the item before the agent got it"
+            code, error = by_operator
             if spec.kind == "invocation":
                 return await run.fallback(
-                    "runtime_unavailable", error=f"{INBOX_REMOVED}: {error}"
+                    "runtime_unavailable", error=f"{code}: {error}"
                 )
             return await run.finish(
-                "cancelled", path=PATH, error_code=INBOX_REMOVED, error=error
+                "cancelled", path=PATH, error_code=code, error=error
             )
         if ended.state == "failed":
             return await run.finish(

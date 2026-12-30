@@ -893,6 +893,24 @@ class ModelRelay:
             return f"no price is known for {key}"
         return None
 
+    def price(self, key: str) -> dict[str, float] | None:
+        """The price of the model ``key`` in USD for one million tokens, or ``None``
+        for an unknown one. Some models cost more above a size of the input. Then it
+        is the highest price, so that a program can hold a limit with it."""
+        provider, _, model = key.partition("/")
+        try:
+            rates = self._meter.prices.highest(provider, model)
+        except PriceUnknownError:
+            return None
+        if rates is None:
+            return None
+        return {
+            "input": float(rates.input),
+            "cache_read": float(rates.cache_read_rate),
+            "cache_write": float(rates.cache_write_rate),
+            "output": float(rates.output),
+        }
+
     def model_problem(self, key: str, agent_id: str) -> str | None:
         """Why the agent cannot call the model ``key`` (``provider/model``)
         now, or None when it can. The key, provider and model checks of

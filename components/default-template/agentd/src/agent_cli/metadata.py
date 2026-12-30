@@ -17,6 +17,8 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import Authority
 from pydantic_ai_harness import Skills
 
+from agent_cli.journal import log_cause
+
 log = logging.getLogger(__name__)
 
 
@@ -51,7 +53,7 @@ def _trusted(folder: Path) -> tuple[dict[str, Authority], str]:
         others = any(s.get("trusted") is False for s in data["skills"])
         note = str(data.get("note") or "") if others else ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
-        log.warning("skills.json of %s: %r", folder, err)
+        log.warning("skills.json of %s: %s", folder, log_cause(err))
         return {}, ""
     if index.parent != root.parent or not names:
         # Two sets: the app changes the files now.

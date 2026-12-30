@@ -790,7 +790,9 @@ def test_the_image_of_the_agent_leaves_out_hidden_programs() -> None:
     """``*.py`` also takes ``.env.py``. The last line that fits a file counts."""
     file = FOLDER.parent / "default-template/image/Dockerfile.dockerignore"
     lines = file.read_text().splitlines()
-    assert lines.index("agentd/src/agentd/.*") > lines.index("!agentd/src/agentd/*.py")
+    for name in ("agentd", "agent_cli"):
+        hidden, shown = f"agentd/src/{name}/.*", f"!agentd/src/{name}/*.py"
+        assert lines.index(hidden) > lines.index(shown)
 
 
 def test_a_machine_keeps_nothing_and_sees_no_folder_of_a_person() -> None:

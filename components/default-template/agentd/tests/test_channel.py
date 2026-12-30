@@ -6,8 +6,8 @@ import pytest
 from fake_channel import SPAN, TRACE, TRACEPARENT, FakeChannel
 from opentelemetry.sdk.trace import TracerProvider
 
-from agentd.channel import ChannelError, ChannelUnavailableError, Item
-from agentd.trace import trace_context, traceparent
+from agent_cli.channel import ChannelError, ChannelUnavailableError, Item
+from agent_cli.trace import trace_context, traceparent
 
 
 @pytest.fixture
@@ -27,7 +27,7 @@ def test_a_post_sends_only_the_given_fields(fake: FakeChannel) -> None:
 
 
 def test_a_draft_grows_and_ends(fake: FakeChannel) -> None:
-    draft = fake.channel().draft(in_reply_to="inbox-1")
+    draft = fake.channel().draft(in_reply_to=_item(fake).id)
     draft.replace("One")
     draft.replace("One two")
     assert fake.messages[draft.id]["text"] == "One two"
