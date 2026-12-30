@@ -1676,10 +1676,10 @@ budget day from the meter (TASK-210.4).
   default agent uses `budget.spent` for it.
   `effort_cap` gives the maximum effort, or null for no cap.
   `price` gives the USD for one million tokens: `input`, `cache_read`,
-  `cache_write` and `output`. It is the price of a small request, because some
-  models cost more above a size of the input. It is null when the app knows no
-  price. With it, a program can hold a cost limit of its own. The budget of
-  hagent uses the exact cost of each call.
+  `cache_write` and `output`. Some models cost more above a size of the input.
+  Then `price` gives the highest price, so a small request can cost less. It is
+  null when the app knows no price. With it, a program can hold a cost limit of
+  its own. The budget of hagent uses the exact cost of each call.
 - If the previous choice is no longer permitted, `model_problem` gives
   the cause. A program with no local choice must report the problem.
   It must also report a problem on the first row. Never switch to a

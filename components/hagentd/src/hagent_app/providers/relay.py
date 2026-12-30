@@ -935,13 +935,11 @@ class ModelRelay:
 
     def price(self, key: str) -> dict[str, float] | None:
         """The price of the model ``key`` in USD for one million tokens, or ``None``
-        for an unknown one. It is the price of a small request: some models cost more
-        above a size of the input."""
+        for an unknown one. Some models cost more above a size of the input. Then it
+        is the highest price, so that a program can hold a limit with it."""
         provider, _, model = key.partition("/")
         try:
-            rates = self._meter.prices.cost(
-                provider, model, TokenUsage(input_tokens=1)
-            ).rates
+            rates = self._meter.prices.highest(provider, model)
         except PriceUnknownError:
             return None
         if rates is None:

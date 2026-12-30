@@ -260,3 +260,28 @@ async def test_a_stored_embedding_price_is_not_read(
     assert set(stored) == {"vendor/chat"}
     with pytest.raises(PriceUnknownError):
         prices.cost("openrouter", "vendor/chat", TokenUsage(input_tokens=1000))
+
+
+def test_the_highest_price_covers_each_tier() -> None:
+    """A program holds its cost limit with it, so a large input must fit too."""
+    table = PriceTable()
+    model = "claude-sonnet-4-5"
+    highest = table.highest("anthropic", model)
+    assert highest is not None
+    for tokens in (1, 199_999, 200_001, 210_000, 900_000):
+        usage = TokenUsage(
+            input_tokens=tokens, cache_read_tokens=tokens // 3, output_tokens=5000
+        )
+        assert highest.cost(usage) >= table.cost("anthropic", model, usage).usd
+    large = TokenUsage(input_tokens=210_000)
+    assert highest.cost(large) == Decimal("1.26")
+
+
+def test_the_highest_price_of_openrouter_covers_its_overrides() -> None:
+    pricing = {"prompt": "0.000001", "completion": "0.000002"}
+    tier = {"min_prompt_tokens": 1000, "prompt": "0.000004"}
+    table = PriceTable()
+    table.set_openrouter({"a/b": {**pricing, "overrides": [tier]}}, "v1")
+    highest = table.highest("openrouter", "a/b")
+    assert highest is not None
+    assert (highest.input, highest.output) == (Decimal(4), Decimal(2))
