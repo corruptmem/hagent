@@ -7760,6 +7760,11 @@ messages") gives the routes.
   numbers and its reads with it. The reads of a person who left HA stay: a row
   holds the ID of the person and a number.
 
+The UI also shows the number of unread chats in the tab title and on the icon
+of the installed app (TASK-293.22). It counts the chats and the rooms that
+the list of chats marks as unread, from the same two routes. An app that is
+closed keeps the last number on its icon.
+
 ### 18.20 Build notes of TASK-268.4: API calls between agents
 
 Section 5.15 has the rules of a call. This section has the record.

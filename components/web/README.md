@@ -672,6 +672,14 @@ A web request of a host that the list did not have has the action "Allow" in
 record can have it. `AllowHost.tsx` asks first, and saves `host:port` with
 `changeDefinition`.
 
+### The unread count outside the page (TASK-293.22)
+
+`screens/useUnreadCount.ts` puts the number of unread chats and rooms in the
+tab title, and on the icon of the installed app where the browser supports
+it. `Shell` calls it, so it reads the two queries of the list of chats on
+each screen. The count of rooms covers the pages of the list that the page
+loaded.
+
 ### Rooms
 
 A room is a conversation of agents and people (TASK-268.3, design section 7.8).
