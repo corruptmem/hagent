@@ -16,6 +16,7 @@ from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
 from hagent_app.providers.config import PROVIDERS, Provider, ProvidersConfig
 from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
+from hagent_app.providers.spend import DEFAULT_SPEND_DIFFERENCE_USD
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
     DEFAULT_DATABASE_WARNING_MB,
@@ -139,6 +140,7 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
     """The default value of each setting name (scoped or general)."""
     defaults: dict[str, Any] = {
         "low_credit_threshold_usd": DEFAULT_LOW_CREDIT_THRESHOLD_USD,
+        "spend_difference_usd": DEFAULT_SPEND_DIFFERENCE_USD,
         "price_overrides": dict(base.price_overrides),
         "genai_prices_auto_update": base.genai_prices_auto_update,
         "openrouter_anthropic_first_party": base.openrouter_anthropic_first_party,

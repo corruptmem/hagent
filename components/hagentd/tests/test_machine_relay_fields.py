@@ -129,9 +129,9 @@ _RESPONSES_FIELDS = """
     top_logprobs top_p truncation user
 """
 _OPENROUTER_FIELDS = """
-    cache_control include_reasoning min_p models plugins provider reasoning
-    repetition_penalty route session_id structured_outputs top_a top_k transforms
-    usage
+    cache_control include_reasoning max_tool_calls min_p models plugins provider
+    reasoning repetition_penalty route session_id structured_outputs top_a top_k
+    transforms usage
 """
 _LISTS = {
     OPENAI_CHAT: _CHAT_FIELDS,

@@ -202,6 +202,7 @@ async def test_the_files_show_the_facts_of_the_agent(env: Env) -> None:
             "accept_from": [{"agent_id": peer.id, "name": "Peer agent"}],
         },
         "egress": {"allow": []},
+        "provider_tools": [],
     }
     assert _read(env, agent, "budget.json") == {
         "definition_version": 1,
