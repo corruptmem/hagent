@@ -5,6 +5,8 @@
 - The items of the chat run one after the other, in the order of the inbox.
   They share one history. An invocation has a deadline, so it runs beside
   them.
+- An item about a planned stop of all agents (``shutdown``) goes before the other
+  items of the chat, because it has a time limit.
 - The agent renews the leases of the items that it holds. After a stop or a
   crash, the items come back soon.
 - An operator message, an answer and a decision on a request always get an answer,
@@ -36,6 +38,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from collections.abc import Callable
@@ -157,7 +160,11 @@ class Worker:
         # True after the app knows that this program hears its rooms.
         self._hears = False
         self._freed = asyncio.Event()
-        self._chat: asyncio.Queue[Item] = asyncio.Queue()
+        # The next items: the rank, the number of the arrival, and the item.
+        self._chat: asyncio.PriorityQueue[tuple[int, int, Item]] = (
+            asyncio.PriorityQueue()
+        )
+        self._numbers = itertools.count()
 
     async def run(self) -> None:
         """Run until the task is cancelled."""
@@ -224,11 +231,15 @@ class Worker:
         if item.id in self._ended or item.kind == "invocation":
             group.create_task(self._handle(item))
         else:
-            self._chat.put_nowait(item)
+            self._queue(item)
+
+    def _queue(self, item: Item) -> None:
+        rank = 0 if item.kind == "shutdown" else 1
+        self._chat.put_nowait((rank, next(self._numbers), item))
 
     async def _chat_loop(self) -> None:
         while True:
-            item = await self._chat.get()
+            _, _, item = await self._chat.get()
             if self._blocked is not None and not _waits(item):
                 await self._park(item, self._blocked)
             else:
@@ -335,7 +346,7 @@ class Worker:
                 self._paid.pop(item.id, None)
             del self._parked[item.id]
             self._held[item.id] = item
-            self._chat.put_nowait(item)
+            self._queue(item)
 
     async def _handle(self, item: Item) -> None:
         """Do the work of ``item`` and end it. Never raise for one item. A
