@@ -6,7 +6,7 @@ either. The definition field ``machine.provider_tools`` has the kinds that the a
 can use. It is empty by default:
 
 - ``web_search``: the web search of the provider. It has a fee for each search
-  (``prices.SEARCH_USD``), so the relay sets a limit in the request
+  (``prices.MOST_SEARCH_USD``), so the relay sets a limit in the request
   (``json_fields.MAX_SEARCHES``).
 - ``mcp``: a remote MCP server that the provider connects to. OpenAI documents no fee
   for it, and the price list of Anthropic has none.

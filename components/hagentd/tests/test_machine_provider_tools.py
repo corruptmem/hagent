@@ -47,6 +47,13 @@ SEARCH = {
     ROUTED_CHAT: {"type": "openrouter:web_search"},
     ANTHROPIC: {"type": "web_search_20250305", "name": "web_search"},
 }
+_ROUTED = {"type": "openrouter:web_search"}
+
+
+def _routed(**parameters: Any) -> dict[str, Any]:
+    return {"tools": [{**_ROUTED, "parameters": parameters}]}
+
+
 MCP = {
     OPENAI_RESPONSES: {
         "tools": [{"type": "mcp", "server_label": "s", "server_url": URL}]
@@ -143,18 +150,26 @@ async def test_a_host_needs_the_permission_and_the_egress_list(
         (ROUTED_RESPONSES, {"tools": [{"type": "web_search"}]}, "tools[0]"),
         (ROUTED_CHAT, {"tools": [{"type": "openrouter:web_fetch"}]}, "tools[0]"),
         (ROUTED_CHAT, {"plugins": [{"id": "web"}]}, "plugins"),
-        (
-            ROUTED_CHAT,
-            {
-                "tools": [
-                    {
-                        "type": "openrouter:web_search",
-                        "parameters": {"engine": "firecrawl"},
-                    }
-                ]
-            },
-            "tools[0].parameters.engine",
+        *(
+            (form, _routed(**{name: value}), f"tools[0].parameters.{name}")
+            for form in (ROUTED_CHAT, ROUTED_RESPONSES)
+            for name, value in (
+                # A price for each result.
+                ("engine", "firecrawl"),
+                # No limit for the searches of each provider.
+                ("engine", "native"),
+                ("allow_uncapped_native", True),
+                ("x_search", {}),
+                ("mode", "new"),
+                ("max_results", 26),
+                ("new_option", None),
+            )
         ),
+        (ROUTED_CHAT, {"tools": [{**_ROUTED, "parameters": 1}]}, "tools[0].parameters"),
+        (ROUTED_CHAT, {"tools": [{**_ROUTED, "engine": "exa"}]}, "tools[0].engine"),
+        # One limit for the whole call.
+        (ANTHROPIC, {"tools": [SEARCH[ANTHROPIC]] * 2}, "tools[1]"),
+        (ROUTED_CHAT, {"tools": [_ROUTED] * 2}, "tools[1]"),
         (ANTHROPIC, {"tools": [{"type": "web_fetch_20250910"}]}, "tools[0]"),
         (ANTHROPIC, {"tools": [{"type": "code_execution_20250825"}]}, "tools[0]"),
         (
@@ -268,11 +283,13 @@ async def test_the_searches_of_a_call_have_a_limit(
     wanted = 3 if asked == 3 else MAX_SEARCHES
     for form in (OPENAI_RESPONSES, ROUTED_RESPONSES, ROUTED_CHAT):
         extra: dict[str, Any] = {"tools": [SEARCH[form]]}
-        if asked is not None and form != ROUTED_CHAT:
+        if asked is not None:
             extra["max_tool_calls"] = asked
         assert (await _ask(env, form, extra))[0] == 200
-        limit = MAX_SEARCHES if form == ROUTED_CHAT else wanted
-        assert env.upstream.body()["max_tool_calls"] == limit
+        sent = env.upstream.body()
+        assert sent["max_tool_calls"] == wanted
+        if form != OPENAI_RESPONSES:
+            assert sent["tools"][0]["parameters"]["max_uses"] == wanted
     tool = dict(SEARCH[ANTHROPIC])
     if asked is not None:
         tool["max_uses"] = asked
@@ -283,19 +300,51 @@ async def test_the_searches_of_a_call_have_a_limit(
     assert "max_tool_calls" not in sent
 
 
-async def test_a_large_request_gets_the_limit_in_the_worker(make_env: MakeEnv) -> None:
+@pytest.mark.parametrize("form", SEARCH)
+async def test_the_limit_covers_the_whole_call_in_both_paths(
+    make_env: MakeEnv, form: str
+) -> None:
     env = await _env(make_env, ("web_search",))
-    large = {"role": "user", "content": "x" * 400_000}
-    for form in (OPENAI_RESPONSES, ANTHROPIC):
-        tools = [SEARCH[form]] * (20 if form == ANTHROPIC else 1)
-        extra: dict[str, Any] = {"tools": tools, "input": [large]}
-        if form == ANTHROPIC:
-            extra = {"tools": tools, "messages": [large]}
-        assert (await _ask(env, form, extra))[0] == 200
-        sent = env.upstream.body()
-        found = [t["max_uses"] for t in sent["tools"] if "max_uses" in t]
-        assert found == ([MAX_SEARCHES] * 20 if form == ANTHROPIC else [])
-        assert ("max_tool_calls" in sent) == (form != ANTHROPIC)
+    text = {"role": "user", "content": "x"}
+    name = "input" if "responses" in form else "messages"
+    other = {"type": "function", "name": "f", "function": {"name": "f"}}
+    if form == ANTHROPIC:
+        other = {"name": "f", "input_schema": {}}
+    extra = {"tools": [other] * 20 + [SEARCH[form]], name: [text]}
+    assert (await _ask(env, form, extra))[0] == 200
+    *_, search = env.upstream.body()["tools"]
+    if form == ANTHROPIC:
+        assert search["max_uses"] == MAX_SEARCHES
+    if form in {ROUTED_CHAT, ROUTED_RESPONSES}:
+        assert search["parameters"] == {"engine": "exa", "max_uses": MAX_SEARCHES}
+    assert ("max_tool_calls" in env.upstream.body()) == (form != ANTHROPIC)
+    refused = await _env(make_env, ("web_search",))
+    status, cause = await _ask(refused, form, {**extra, "tools": [SEARCH[form]] * 2})
+    assert status == 403
+    assert "'tools[1]'" in cause
+
+
+async def test_the_options_of_an_openrouter_search_pass(make_env: MakeEnv) -> None:
+    env = await _env(make_env, ("web_search",))
+    options = {
+        "mode": "deep",
+        "max_results": 25,
+        "max_total_results": 50,
+        "max_uses": 2,
+        "search_context_size": "low",
+        "max_characters": 500,
+        "user_location": {"type": "approximate", "country": "FR"},
+        "allowed_domains": ["a.example"],
+    }
+    for engine in ("exa", "parallel", "perplexity"):
+        extra = _routed(engine=engine, **options)
+        assert await _ask(env, ROUTED_CHAT, extra) == (200, "")
+        assert env.upstream.body()["tools"] == extra["tools"]
+    # The app selects the engine: the one of OpenRouter can have no limit.
+    for asked in ({}, {"engine": "auto"}, {"engine": None}):
+        assert await _ask(env, ROUTED_CHAT, _routed(**asked)) == (200, "")
+        [tool] = env.upstream.body()["tools"]
+        assert tool["parameters"] == {"engine": "exa", "max_uses": MAX_SEARCHES}
 
 
 async def test_a_request_without_a_search_has_no_new_limit(make_env: MakeEnv) -> None:
@@ -306,7 +355,7 @@ async def test_a_request_without_a_search_has_no_new_limit(make_env: MakeEnv) ->
 
 @pytest.mark.parametrize(
     ("form", "fee"),
-    [(OPENAI_RESPONSES, "0.01"), (ANTHROPIC, "0.01"), (ROUTED_CHAT, "0.04")],
+    [(OPENAI_RESPONSES, "0.01"), (ANTHROPIC, "0.01"), (ROUTED_CHAT, "0.03")],
 )
 async def test_the_reservation_has_the_fee_of_the_searches(
     make_env: MakeEnv, form: str, fee: str
@@ -321,6 +370,17 @@ async def test_the_reservation_has_the_fee_of_the_searches(
         assert (await _ask(env, form, {**limit, **extra}))[0] == 200
     small, large = [Decimal(r["reserved_pusd"]) / 10**12 for r in await env.rows()]
     assert abs(large - small - MAX_SEARCHES * Decimal(fee)) < Decimal("0.001")
+
+
+async def test_a_lower_limit_makes_a_lower_reservation(make_env: MakeEnv) -> None:
+    """A small budget is sufficient for a call with one search."""
+    env = await _env(make_env, ("web_search",), agent_daily_budget_usd=0.1)
+    for limit in ({"max_tool_calls": 1}, {}):
+        tools = _routed(max_uses=2 if limit else 1)
+        extra = {**tools, **limit, "max_tokens": 100}
+        assert await _ask(env, ROUTED_CHAT, extra) == (200, "")
+    for row in await env.rows():
+        assert 3 * 10**10 < row["reserved_pusd"] < 4 * 10**10
 
 
 async def test_an_image_by_url_counts_in_the_reservation(make_env: MakeEnv) -> None:
@@ -422,5 +482,59 @@ async def test_the_cost_of_openrouter_has_its_searches(make_env: MakeEnv) -> Non
     [row] = await env.rows()
     assert (row["web_searches"], row["cost_source"]) == (3, "provider")
     assert row["cost_pusd"] == 312 * 10**8
-    # The app does not know the price of the engine, so it compares nothing.
+    # The app knows only the highest price of a search, so it computes no cost.
+    assert row["computed_cost_pusd"] is None
     assert row["drift"] is None
+
+
+async def test_searches_with_an_unknown_fee_cost_the_reservation(
+    make_env: MakeEnv,
+) -> None:
+    env = await _env(make_env, ("web_search",))
+    reply = _chat_reply()
+    reply["usage"].pop("cost", None)
+    reply["usage"]["server_tool_use_details"] = {"web_search_requests": 3}
+    env.upstream.reply = lambda _r: _json(200, reply)
+    assert (await _ask(env, ROUTED_CHAT, {"tools": [_ROUTED]}))[0] == 200
+    [row] = await env.rows()
+    assert (row["web_searches"], row["cost_source"]) == (3, "reserved")
+    assert row["cost_pusd"] == row["reserved_pusd"]
+    assert row["computed_cost_pusd"] is None
+
+
+_ADDED = "response.output_item.added"
+_DONE = "response.output_item.done"
+_FOUND = "response.web_search_call.completed"
+
+
+@pytest.mark.parametrize(
+    ("events", "count"),
+    [
+        ([(_ADDED, "search")], 0),
+        ([(_ADDED, "search"), (_FOUND, None)], 1),
+        ([(_ADDED, "search"), (_FOUND, None), (_DONE, "search")], 1),
+        # The first event does not have to name the action.
+        ([(_ADDED, None), (_FOUND, None)], 1),
+        ([(_ADDED, None), (_FOUND, None), (_DONE, "open_page")], 0),
+        ([(_ADDED, "open_page"), (_FOUND, None)], 0),
+        ([(_ADDED, "find_in_page"), (_FOUND, None), (_DONE, "find_in_page")], 0),
+        ([(_FOUND, None)], 1),
+    ],
+)
+async def test_a_stream_that_stops_has_its_finished_searches(
+    make_env: MakeEnv, events: list[tuple[str, str | None]], count: int
+) -> None:
+    prices = {"openai:gpt-5.2": {"input": 1, "output": 1}}
+    env = await _env(make_env, ("web_search",), price_overrides=prices)
+    sent = [
+        {"type": kind, "output_index": 0, "item_id": "a"}
+        if kind == _FOUND
+        else {"type": kind, "output_index": 0, "item": _call_item("a", action)}
+        for kind, action in events
+    ]
+    env.upstream.reply = lambda _r: _sse(sent)
+    extra = {"tools": [SEARCH[OPENAI_RESPONSES]], "stream": True}
+    assert (await _ask(env, OPENAI_RESPONSES, extra))[0] == 200
+    [row] = await env.rows()
+    assert (row["cost_source"], row["web_searches"]) == ("estimated", count)
+    assert row["cost_pusd"] // 10**10 == count

@@ -64,13 +64,14 @@ DECISIONS = "openai-decisions"
 MILLION = Decimal(1_000_000)
 PICO = Decimal("1e12")
 # The fee of one web search. OpenAI and Anthropic: their pricing pages, read 2026-12-30.
-# OpenRouter: only for the reservation. Its engines have fees up to 0.03, and a native
-# engine has the fee of its provider. The answer has the real cost.
 SEARCH_USD: Mapping[str, Decimal] = {
     "openai": Decimal("0.01"),
     "anthropic": Decimal("0.01"),
-    "openrouter": Decimal("0.04"),
 }
+# The highest fee, when the fee is not known: only for a reservation or an estimate.
+# OpenRouter: $0.015 for the engine Exa, and $0.001 for each of the results 11 to 25
+# (``json_fields._SEARCH_OPTIONS``). Its answer has the real cost.
+MOST_SEARCH_USD: Mapping[str, Decimal] = {**SEARCH_USD, "openrouter": Decimal("0.03")}
 
 
 def to_pusd(usd: Decimal | float) -> int:
@@ -329,15 +330,18 @@ class PriceTable:
         model: str,
         usage: TokenUsage,
         cache: CacheUse | None = None,
+        *,
+        most: bool = False,
     ) -> PricedCost:
-        """Compute the cost of ``usage``. Raise ``PriceUnknownError``.
+        """Compute the cost of ``usage``. Raise ``PriceUnknownError``. With ``most``, a
+        web search with an unknown fee has its highest fee.
 
         ``cache`` is the cache lifetime of the call. It can change the
         cache-write rate (see the module docstring).
         """
         priced = self._layer_cost(price_provider, model, usage)
         if usage.web_searches:
-            fee = SEARCH_USD.get(price_provider)
+            fee = (MOST_SEARCH_USD if most else SEARCH_USD).get(price_provider)
             if fee is None:
                 msg = f"no price is known for a web search of {price_provider}"
                 raise PriceUnknownError(msg)

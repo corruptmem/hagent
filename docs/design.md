@@ -2711,9 +2711,12 @@ keys to HA and never writes them to logs.
   machine reaches the app only through its channel, and other hosts only
   through the egress proxy (`design-machine.md` sections 3 and 10).
 - A model call of a machine must not open a second way to other hosts. So the model
-  relay passes only the fields, the tools and the media of closed lists. It refuses a
-  tool that the provider runs, a remote MCP server, media by URL, and each field that
-  it does not know (`design-machine.md` section 5.1).
+  relay passes only the fields, the tools and the media of closed lists. It always
+  refuses a field that it does not know. By default it also refuses a tool that the
+  provider runs, a remote MCP server and media by URL. The operator can permit three
+  kinds for one agent: `web_search`, `mcp` and `media_url`. For `mcp` and `media_url`,
+  the host must also be on the egress list of the agent. The provider makes these
+  connections, so the egress proxy does not see them (`design-machine.md` section 5.1).
 
 ### 19.1 Code sandbox
 

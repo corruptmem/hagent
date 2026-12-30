@@ -134,6 +134,7 @@ _OPENROUTER = frozenset(
     {
         "cache_control",
         "include_reasoning",
+        "max_tool_calls",
         "min_p",
         "models",
         "plugins",
@@ -375,17 +376,54 @@ _SEARCHES = re.compile(r"-(?:search|deep-research)(?:[-:]|$)")
 # The web search of each form that has a known price and a count in the answer. OpenAI
 # has two prices for its older ``web_search_preview``, and OpenRouter does not document
 # the names of the providers.
+_ROUTED_SEARCH = "openrouter:web_search"
 _WEB_SEARCH: Mapping[str, re.Pattern[str]] = {
     "openai/openai_responses": re.compile(r"web_search(?:_\d{4}_\d{2}_\d{2})?"),
-    "openrouter/openai_chat": re.compile("openrouter:web_search"),
-    "openrouter/openai_responses": re.compile("openrouter:web_search"),
+    "openrouter/openai_chat": re.compile(_ROUTED_SEARCH),
+    "openrouter/openai_responses": re.compile(_ROUTED_SEARCH),
     "anthropic/anthropic_messages": re.compile(r"web_search_\d{8}"),
 }
-# The engines of OpenRouter with one price for each search. Firecrawl also has a price
-# for each result.
-_ENGINES = _one_of("auto", "native", "exa", "parallel", "perplexity")
 # The most web searches of one call: the relay sets this limit in the request.
 MAX_SEARCHES = 10
+# The engine that the relay selects when a program leaves the choice to OpenRouter.
+_ENGINE = "exa"
+
+
+# The most results of one search that OpenRouter permits.
+_MOST_RESULTS = 25
+
+
+def _results(value: Any) -> bool:
+    return value is None or (type(value) is int and 1 <= value <= _MOST_RESULTS)
+
+
+def _each(_value: Any) -> bool:
+    return True
+
+
+# The options of the web search of OpenRouter with a known highest price
+# (``prices.MOST_SEARCH_USD``). These engines stop at ``max_uses``. Not here: the engine
+# ``native`` (the search of the model provider, which can ignore ``max_uses``), its
+# options ``x_search`` and ``allow_uncapped_native``, and Firecrawl (a price for each
+# result). ``auto`` can select each of them, also by the settings of the OpenRouter
+# account, so the relay replaces it.
+_SEARCH_OPTIONS: Mapping[str, Callable[[Any], bool]] = {
+    "engine": _one_of("auto", "exa", "parallel", "perplexity"),
+    "mode": _one_of(
+        *("instant", "fast", "auto", "deep-lite", "deep", "deep-reasoning"),
+        *("turbo", "basic", "advanced"),
+    ),
+    "max_results": _results,
+    "max_uses": _each,
+    "max_total_results": _each,
+    "search_context_size": _each,
+    "max_characters": _each,
+    "user_location": _each,
+    "allowed_domains": _each,
+    "excluded_domains": _each,
+    "include_domains": _each,
+    "exclude_domains": _each,
+}
 
 
 def form_of(family: Family, model: str | None) -> str:
@@ -425,33 +463,58 @@ def _at_most(value: Any, most: int) -> int:
     return min(value, most) if type(value) is int and value >= 0 else most
 
 
-def _search_tools(form: str, body: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _search_tool(body: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The type and the object of the web search of a request. A second one is a
+    finding (``_Check._tools``)."""
     tools = body.get("tools")
-    return [
-        tool
-        for tool in (tools if isinstance(tools, list) else [])
-        if isinstance(tool, dict) and is_web_search(form, tool.get("type"))
-    ]
+    for tool in tools if isinstance(tools, list) else []:
+        kind = tool.get("type") if isinstance(tool, dict) else None
+        if isinstance(kind, str) and any(
+            is_web_search(form, kind) for form in _WEB_SEARCH
+        ):
+            return kind, tool
+    return None
+
+
+def _options(tool: Mapping[str, Any]) -> dict[str, Any]:
+    options = tool.get("parameters")
+    return options if isinstance(options, dict) else {}
 
 
 def searches(family: Family, body: Mapping[str, Any]) -> int:
-    """The most web searches of the request after ``limit_searches``."""
-    model = body.get("model")
-    form = form_of(family, model if isinstance(model, str) else None)
-    tools = _search_tools(form, body)
+    """The most web searches of the request after ``limit_searches``. Without a web
+    search, 0."""
+    found = _search_tool(body)
+    if found is None:
+        return 0
+    kind, tool = found
     if family == "anthropic_messages":
-        return sum(_at_most(tool.get("max_uses"), MAX_SEARCHES) for tool in tools)
-    return _at_most(body.get("max_tool_calls"), MAX_SEARCHES) if tools else 0
+        return _at_most(tool.get("max_uses"), MAX_SEARCHES)
+    most = _at_most(body.get("max_tool_calls"), MAX_SEARCHES)
+    if kind == _ROUTED_SEARCH:
+        most = _at_most(_options(tool).get("max_uses"), most)
+    return most
 
 
 def limit_searches(family: Family, body: dict[str, Any]) -> None:
-    """Set the limit of the searches in a request that has a web search. For OpenAI and
-    OpenRouter, the limit counts each tool that the provider runs."""
-    if family != "anthropic_messages":
-        body["max_tool_calls"] = _at_most(body.get("max_tool_calls"), MAX_SEARCHES)
+    """Set the limit of the searches in a request that has a web search. The field
+    ``max_tool_calls`` of OpenAI and OpenRouter counts each tool that the provider
+    runs."""
+    found = _search_tool(body)
+    if found is None:
         return
-    for tool in _search_tools(form_of(family, None), body):
-        tool["max_uses"] = _at_most(tool.get("max_uses"), MAX_SEARCHES)
+    kind, tool = found
+    most = searches(family, body)
+    if family == "anthropic_messages":
+        tool["max_uses"] = most
+        return
+    body["max_tool_calls"] = _at_most(body.get("max_tool_calls"), MAX_SEARCHES)
+    if kind == _ROUTED_SEARCH:
+        options = _options(tool)
+        engine = options.get("engine")
+        if engine in (None, "auto"):
+            engine = _ENGINE
+        tool["parameters"] = {**options, "engine": engine, "max_uses": most}
 
 
 def _short(value: Any) -> str:
@@ -533,8 +596,15 @@ class _Check:
         if not isinstance(tools, list):
             yield "field", where, _short(tools)
             return
+        searches = 0
         for index, tool in enumerate(tools):
-            yield from self._tool(f"{where}[{index}]", tool)
+            here = f"{where}[{index}]"
+            yield from self._tool(here, tool)
+            kind = tool.get("type") if isinstance(tool, dict) else None
+            searches += is_web_search(self._form, kind)
+            if searches > 1 and is_web_search(self._form, kind):
+                # The limit of the searches is on one tool.
+                yield "field", here, "a second web search"
 
     def _tool(self, where: str, tool: Any) -> Iterator[Finding]:
         kind = tool.get("type") if isinstance(tool, dict) else None
@@ -565,10 +635,19 @@ class _Check:
     def _hosted(where: str, tool: Mapping[str, Any]) -> Iterator[Finding]:
         """A tool that OpenAI or OpenRouter runs."""
         yield "tool", where, _short(tool["type"])
+        if tool["type"] != _ROUTED_SEARCH:
+            return
+        for name in tool:
+            if name not in {"type", "parameters"}:
+                yield "field", f"{where}.{_short(name)}", ""
         options = tool.get("parameters")
-        engine = options.get("engine") if isinstance(options, dict) else None
-        if not _ENGINES(engine):
-            yield "field", f"{where}.parameters.engine", _short(engine)
+        if not isinstance(options, dict | None):
+            yield "field", f"{where}.parameters", _short(options)
+        for name, value in _options(tool).items():
+            known = _SEARCH_OPTIONS.get(name)
+            if known is None or not known(value):
+                shown = "" if known is None else _short(value)
+                yield "field", f"{where}.parameters.{_short(name)}", shown
 
     @staticmethod
     def _choice(choice: Any) -> Iterator[Finding]:

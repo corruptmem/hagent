@@ -1006,13 +1006,16 @@ The rules of this section apply, with these differences:
 adds new fields at any time. So the relay passes only what `json_fields.py` lists.
 It refuses each other request with HTTP 403 `request_not_allowed`, and the provider
 gets no request. The operator can permit three kinds of provider tools for one agent
-(see "Provider tools of an agent" below). The text names the field, for example `tools[0]`. The SDK of the
+(see "Provider tools of an agent" below), so the table shows the rules for an agent
+with no such permission. The text names the field, for example `tools[0]`. The SDK of the
 agent puts this text into its error. The default agent shows it in the span of the
 model call and as the cause of the item that waits.
 
 A **provider tool** is a tool that the provider runs, for example a web search. The
 provider can then connect to a host that the request names. The egress list of the
-machine does not see this connection.
+machine does not see this connection. For the permitted kinds `mcp` and `media_url`,
+the relay checks the host of the request against this list. For `web_search` it does
+not: the provider selects the pages.
 
 | Part of a request | What passes | What the relay refuses |
 |---|---|---|
@@ -1067,7 +1070,7 @@ show the list. A change of it wakes the agent.
 
 | Kind | What the relay then passes | Condition | Cost |
 |---|---|---|---|
-| `web_search` | `web_search` on the Responses API of OpenAI, `web_search_*` of Anthropic, and `openrouter:web_search` | In the list `tools` of the request, at most 10 searches in one call | $0.01 for each search on OpenAI and Anthropic. OpenRouter reports the cost. |
+| `web_search` | `web_search` on the Responses API of OpenAI, `web_search_*` of Anthropic, and `openrouter:web_search` | One time in the list `tools` of the request, at most 10 searches in one call | $0.01 for each search on OpenAI and Anthropic. OpenRouter reports the cost. |
 | `mcp` | A remote MCP server: the tool `mcp` with `server_url` on the Responses API of OpenAI, and `mcp_servers` of Anthropic with its `anthropic-beta` value | The host is on the egress list with the port 443, and the URL starts with `https://` | OpenAI documents no fee. The price list of Anthropic has none. The tokens count. |
 | `media_url` | An image or a file that the provider loads from a URL | As for `mcp` | The tokens count. |
 
@@ -1077,9 +1080,15 @@ show the list. A change of it wakes the agent.
   finds, also when the page is not on the egress list.
 - **The limit of the searches.** The relay sets it in the request: `max_uses` for
   Anthropic, and `max_tool_calls` for OpenAI and OpenRouter. A lower limit of the
-  program stays. `max_tool_calls` counts each tool that the provider runs.
+  program stays, and the reservation uses it. `max_tool_calls` counts each tool that the
+  provider runs. For OpenRouter the relay also sets `parameters.max_uses`.
+- **The engine of OpenRouter.** The relay passes `exa`, `parallel` and `perplexity`: they
+  stop at `max_uses`, and they have a known highest price. Without an engine, or with
+  `auto`, the relay sets `exa`, because OpenRouter can select a search with no limit.
+  It refuses `native`, `firecrawl`, `x_search`, `allow_uncapped_native` and each
+  parameter that it does not know.
 - **The reservation** has the fee of each search that the call can make. For OpenRouter
-  it uses $0.04, which is above the fees that OpenRouter lists. An image by URL counts
+  it uses $0.03, the highest fee of the permitted engines with 25 results. An image by URL counts
   as the largest one of the model. The reservation does not have the tokens of the
   search results, of an MCP server or of a file by URL: the app knows them only after
   the call. So the cost of one call can pass its reservation by these tokens.
@@ -1087,13 +1096,14 @@ show the list. A change of it wakes the agent.
   has their fee. Anthropic and OpenRouter give the count. For OpenAI the relay counts the
   search items of the answer. An item that opens a page or looks in a page has no
   documented fee. When the usage is not known, the searches that the stream showed
-  count. With no stream, each search that the call could make counts.
+  count. With no stream, each search that the call could make counts. When OpenRouter
+  gives no cost for a call with searches, the call costs its reservation.
 - **What stays closed for each agent**, because the app does not know its price or
   cannot count its use: each other provider tool, `web_search_preview` (it has two
   prices), the web search with `gpt-4o-mini` and `gpt-4.1-mini` (the results have a
   fixed price that the usage may not show), a model that searches in each call, the
-  search engine Firecrawl of OpenRouter (a price for each result), an MCP server by
-  connector or tunnel, and an MCP server on OpenRouter.
+  engines `native` (some providers have no limit for the searches) and `firecrawl` (a
+  price for each result) of OpenRouter, an MCP server by connector or tunnel, and an MCP server on OpenRouter.
 
 ### 5.2 HA APIs: `/ha/api/...` and `/ha/api/websocket`
 

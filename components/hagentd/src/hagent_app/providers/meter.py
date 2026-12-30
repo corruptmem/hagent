@@ -585,7 +585,7 @@ class Meter:
         """
         try:
             priced = self.prices.cost(
-                spec.price_provider, spec.model, usage, spec.cache
+                spec.price_provider, spec.model, usage, spec.cache, most=True
             )
             if spec.cache is not None and usage.uncached_input_tokens > 0:
                 cold = replace(
@@ -594,7 +594,7 @@ class Meter:
                     + usage.uncached_input_tokens,
                 )
                 written = self.prices.cost(
-                    spec.price_provider, spec.model, cold, spec.cache
+                    spec.price_provider, spec.model, cold, spec.cache, most=True
                 )
                 priced = max(priced, written, key=lambda p: p.usd)
         except PriceUnknownError:
@@ -950,7 +950,7 @@ class Meter:
             # The uncached input rate, but for the cache tokens that the
             # provider reported before the cut (``relay.ModelRelay._complete``).
             priced = self.prices.cost(
-                spec.price_provider, spec.model, tokens, spec.cache
+                spec.price_provider, spec.model, tokens, spec.cache, most=True
             )
         except PriceUnknownError:
             return reserved, "reserved"
@@ -1001,8 +1001,7 @@ class Meter:
             )
         )
         drift = None
-        # The price table has no fee for the searches of OpenRouter, only a limit.
-        if provider_pusd is not None and computed_pusd and not usage.web_searches:
+        if provider_pusd is not None and computed_pusd:
             drift = (provider_pusd - computed_pusd) / computed_pusd
             if abs(drift) > self._config.drift_warn_ratio:
                 _LOG.warning(
