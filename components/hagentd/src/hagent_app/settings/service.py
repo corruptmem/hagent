@@ -81,6 +81,15 @@ class SettingsConflictError(Exception):
     """A setting changed since the caller read it (task-31.2)."""
 
 
+class SettingsHistoryMovedError(SettingsConflictError):
+    """The newest history entry is not the one that the caller read
+    (TASK-293.6)."""
+
+    def __init__(self, current_id: int) -> None:
+        super().__init__("the settings changed")
+        self.current_id = current_id
+
+
 class SettingsPersonOnlyError(Exception):
     """An actor that is not a person tried to change a setting that only a
     person changes."""
@@ -307,18 +316,29 @@ class SettingsService:
         return changed
 
     async def restore(
-        self, entry_id: int, *, to: Literal["before", "after"], actor: Actor
+        self,
+        entry_id: int,
+        *,
+        to: Literal["before", "after"],
+        actor: Actor,
+        base_id: int | None = None,
     ) -> frozenset[str]:
         """Return the settings to the state before or after a history entry.
 
         API keys never change. Return the changed names. Raise ``KeyError``
-        when the entry does not exist.
+        when the entry does not exist. With ``base_id``, the newest history
+        entry must still be that one, else ``SettingsHistoryMovedError``: the
+        check runs under the same lock as the write.
         """
         entry = await self.history_entry(entry_id)
         if entry is None:
             raise KeyError(entry_id)
         target = entry.before if to == "before" else entry.after
         async with self._lock:
+            if base_id is not None:
+                newest = (await self.history(limit=1))[0].id
+                if newest != base_id:
+                    raise SettingsHistoryMovedError(newest)
             changes = {
                 name: target.get(name)
                 for name in setting_names()

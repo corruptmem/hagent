@@ -1,9 +1,10 @@
 ---
 id: TASK-293.6
 title: 'UI: history of the definition and of the settings, with diff and restore'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-30 04:50'
+updated_date: '2026-12-30 23:02'
 labels:
   - review
   - idea
@@ -28,8 +29,14 @@ Source: code review of 2026-12-30, feature S6. The operator has not selected thi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The agent screen lists the definition versions with time, cause and person.
-- [ ] #2 Two versions show as a diff of fields, with permissions marked.
-- [ ] #3 Restore asks for a confirmation that names each permission that comes back.
-- [ ] #4 Settings > History lists the settings changes and restores one.
+- [x] #1 The agent screen lists the definition versions with time, cause and person.
+- [x] #2 Two versions show as a diff of fields, with permissions marked.
+- [x] #3 Restore asks for a confirmation that names each permission that comes back.
+- [x] #4 Settings > History lists the settings changes and restores one.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The chat panel /history lists the versions of the definition, compares two of them and restores one. The confirmation names each permission that comes back and that goes away. Settings > History does the same for the settings. A restore refuses when something changed since the person looked. On main in 74a3f102.
+<!-- SECTION:FINAL_SUMMARY:END -->

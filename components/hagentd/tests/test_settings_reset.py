@@ -184,6 +184,30 @@ async def test_restore_errors(env: Env) -> None:
     assert (status, body["error"]["code"]) == (400, "invalid_body")
 
 
+async def test_restore_names_the_change_that_the_person_saw(env: Env) -> None:
+    await _seed(env)
+    _, history = await env.request("GET", "/api/settings/history?limit=1")
+    seen = history["entries"][0]["id"]
+    first = seen - 1
+    await env.request("PATCH", "/api/settings", {"machine.daily_budget_usd": 9.0})
+    path = f"/api/settings/history/{first}/restore"
+
+    status, body = await env.request("POST", path, {"to": "before", "base_id": seen})
+
+    assert (status, body["error"]["code"]) == (409, "settings_conflict")
+    assert body["error"]["details"] == {"current_id": seen + 1}
+    assert env.settings.service().stored("machine.daily_budget_usd") == 9.0
+
+    status, body = await env.request(
+        "POST", path, {"to": "before", "base_id": seen + 1}
+    )
+    assert status == 200, body
+    assert body["settings"]["machine.daily_budget_usd"] is None
+    for wrong in ("7", True, 1.5, None):
+        status, body = await env.request("POST", path, {"base_id": wrong})
+        assert (status, body["error"]["code"]) == (400, "invalid_body"), wrong
+
+
 async def test_history_pages(env: Env) -> None:
     await _seed(env)
     _, first = await env.request("GET", "/api/settings/history?limit=1")

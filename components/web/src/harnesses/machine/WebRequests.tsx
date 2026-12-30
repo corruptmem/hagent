@@ -1,7 +1,8 @@
 /**
  * The web requests of the machine (TASK-210.39): each host that a program in
  * the machine asked for, with the result and the bytes. The /report panel
- * shows them. The app records no path and no header.
+ * shows them. The app records no path and no header. A record of a host
+ * that the list did not have can add that host (TASK-293.8).
  */
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -10,11 +11,15 @@ import {
   type MachineWebRequest,
   type WebRequestFilter,
 } from "../../api/machineState";
+import { agentQuery } from "../../api/queries";
 import { formatDate } from "../../components/dateTime";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { formatBytes } from "../../components/format";
 import { nameText } from "../../components/plainText";
 import { Loading } from "../../components/ui";
+import { HOST_TEXT } from "../../help";
+import { AllowHost } from "./AllowHost";
+import { entryOf, listed, refusedHost } from "./allowlist";
 
 /** The words and the tone of each result. */
 const RESULT: Record<MachineWebRequest["result"], [string, string]> = {
@@ -52,6 +57,10 @@ export function WebRequests({ agentId }: { agentId: string }) {
   const [show, setShow] = useState<WebRequestFilter>("all");
   const found = useQuery(machineEgressQuery(agentId, show));
   const data = found.data;
+  // Without the list of the agent, no record has an action.
+  const egress = useQuery(agentQuery(agentId)).data?.definition.machine.egress;
+  const [adding, setAdding] = useState<{ host: string; port: number }>();
+  const [added, setAdded] = useState<string>();
   return (
     <section className="report-card" aria-labelledby="report-web">
       <header className="report-card-head">
@@ -88,6 +97,11 @@ export function WebRequests({ agentId }: { agentId: string }) {
         <ul className="machine-rows machine-states" aria-label="Web requests">
           {data.items.map((r) => {
             const [words, tone] = RESULT[r.result];
+            const refused = refusedHost(r);
+            const entry = refused && entryOf(refused.host, refused.port);
+            const onList =
+              refused !== null &&
+              listed(egress ?? [], refused.host, refused.port);
             return (
               <li key={r.id}>
                 <span className="machine-dot" data-tone={tone} />
@@ -99,15 +113,40 @@ export function WebRequests({ agentId }: { agentId: string }) {
                     {r.sent + r.received > 0
                       ? ` · ${formatBytes(r.sent)} sent, ${formatBytes(r.received)} received`
                       : ""}
+                    {onList && entry === added ? ` · ${HOST_TEXT.added}` : ""}
                   </p>
                 </div>
-                <time className="meta" dateTime={r.at}>
-                  {formatDate(r.at)}
-                </time>
+                <div className="web-side">
+                  <time className="meta" dateTime={r.at}>
+                    {formatDate(r.at)}
+                  </time>
+                  {refused && entry && egress && !onList ? (
+                    <button
+                      type="button"
+                      className="small"
+                      aria-label={HOST_TEXT.name(nameText(entry, 300))}
+                      onClick={() => {
+                        setAdding(refused);
+                        setAdded(entry);
+                      }}
+                    >
+                      {HOST_TEXT.action}
+                    </button>
+                  ) : null}
+                </div>
               </li>
             );
           })}
         </ul>
+      ) : null}
+      {adding ? (
+        <AllowHost
+          agentId={agentId}
+          {...adding}
+          onClose={() => {
+            setAdding(undefined);
+          }}
+        />
       ) : null}
     </section>
   );
