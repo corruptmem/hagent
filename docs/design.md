@@ -2649,8 +2649,10 @@ keys to HA and never writes them to logs.
 - A budget is spent while its rest is 0 or less. A refused reservation also
   **holds** its budget (TASK-131): while the rest is smaller than the refused
   amount, the budget counts as spent. A hold ends after 30 minutes
-  (`HOLD_CHECK_INTERVAL`, TASK-164) or at an app start. A refusal of the
-  model API of the channel makes no hold (TASK-210.37).
+  (`HOLD_CHECK_INTERVAL`, TASK-164) or at an app start. For the model API
+  of the channel, the first check makes no hold. If the reservation then
+  fails, the hold uses the cost of the same call with no cache marks and
+  the lowest output limit. The agent can try that cheaper call.
 - Cost sensors in HA show the cost of each agent each day.
 
 ## 18. Failure handling

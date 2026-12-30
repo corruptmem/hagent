@@ -1349,9 +1349,6 @@ messages").
              "cost_usd": null, "model_calls": null}},
    {"type": "step", "cursor": "...", "id": "post-<32 hex>",
     "text": "Read 3 sensors", "at": "...", "trace": null, "turn": {...}},
-   {"type": "divider", "cause": "schedule",
-    "cause_text": "Schedule 'Morning check'", "at": "...",
-    "item_id": "inbox-1200"},
    {"type": "message", "cursor": "<time>~inbox-<20 digits>",
     "id": "inbox-1234", "role": "operator", "kind": "message",
     "text": "Check the hall.", "options": {"depth": "deep"},
@@ -1392,9 +1389,6 @@ messages").
 - An operator message has `role` `operator` and `kind` `message` or
   `answer`. `failed` is true when its item failed (the agent did not
   take it).
-- A `divider` marks the start of a turn that an operator message did not
-  cause, after a gap of more than 30 minutes. An item of an inbox other than
-  `default` gives no divider.
 - `turn.inbox` is the inbox of the item, or null with no item. A turn of
   another inbox than `default` is work of a service: the chat does not show it
   as "working".
@@ -5829,6 +5823,7 @@ Each later message has this form:
 | `agents` | `deleted` | none |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `maintenance` | `updated` | none. `id` is `maintenance`. The app sends it after each change of a planned stop or of the maintenance mode, also when an agent is ready (TASK-288). |
+| `programs` | `updated` | none. `id` is `programs`. The access of a connected program or a proposal changed. |
 | `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |

@@ -329,19 +329,25 @@ update. End it then.
 
    ```sh
    sudo systemctl stop hagent
-   sudo cp -a /var/lib/hagent /var/lib/hagent.bak
+   backup=$(sudo mktemp -d /var/lib/hagent.bak.XXXXXXXX) &&
+     sudo cp -a /var/lib/hagent "$backup/data" &&
+     printf 'Backup folder: %s\n' "$backup"
    ```
 
-   Give the old image its own tag, and copy the unit. The build moves the
+   Keep the folder name that the command prints. If the copy fails, stop here.
+   Give the old image its own tag, and copy the unit in the same shell. The build moves the
    tags `<version>` and `latest` to the new image, and step 6 deletes an
    image with no tag:
 
    ```sh
    sudo podman tag localhost/hagent:latest localhost/hagent:previous
-   sudo cp /etc/containers/systemd/hagent.container /var/lib/hagent.container.bak
+   sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"
    ```
 
-   To go back, stop the app, put the data folder and the unit back, and run
+   To go back, stop the app. Move the new data folder aside. From the backup
+   folder of this update, copy `data` back to `/var/lib/hagent` with `sudo cp -a`.
+   Put `hagent.container` back in `/etc/containers/systemd/`. Run
+   `sudo systemctl daemon-reload` and
    `sudo podman tag localhost/hagent:previous localhost/hagent:latest`. See
    "Back to the version before" below.
 2. Get the new version:
@@ -357,7 +363,8 @@ update. End it then.
 5. Start the app: `sudo systemctl start hagent`.
 6. Remove old images: `sudo podman image prune -f`.
 
-Read `CHANGELOG.md` before an update. The app migrates its
+Read `CHANGELOG.md` before an update. For changes on `main` since the last
+release, read the notes in `docs/changes/`. The app migrates its
 database at the start: it changes the tables to the form that the new version needs.
 
 **Back to the version before.** The old image needs the copy of the data folder from step 1.
@@ -492,6 +499,8 @@ The export leaves out:
 | The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
 | The login sessions | Each person signs in again on the new host. |
+| Access of connected programs and their tokens | Give each program access again on the new host. |
+| `machine-proposals/` and the proposals of connected programs | Each program must send its proposed changes again. |
 | `web-push-key`, and the devices with Web Push | The key is private, and a device belongs to a login session. Each person turns the notices on again on the new host. |
 | The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
 | `machine-repos/` | Mirrors of repositories in the machines. The app copies them again. |

@@ -288,7 +288,7 @@ async def test_a_change_makes_one_item_in_the_inbox_of_the_input(
     assert await env.read(agent.id) == []
     assert (item["kind"], item["cause"]) == ("trigger", "input")
     assert item["invocation_id"] == reply["invocation_id"]
-    # The divider has the name that the agent gave, never the value.
+    # The cause has the name that the agent gave, never the value.
     assert item["cause_text"] == f"Input change '{spec['name']}'"
     assert item["data"]["trigger"] == {"input": "it"}
     data = dict(item["data"]["data"])

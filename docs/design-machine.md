@@ -3,7 +3,7 @@
 Status: accepted on 2026-12-09 (TASK-210.2). TASK-210.3 settled details of
 sections 3, 5, 6, 14 and decision D3. TASK-210.15 (2026-12-10) replaced
 AG-UI with messages, the inbox, harness requests and OTel traces
-(sections 5.7, 5.10, 5.11, 7, 13 and 18). The operator decided D4 to D11
+(sections 5.7, 5.10, 5.11, 7, 13 and 18). The operator decided D4 to D10
 on 2026-12-10 (section 17). The operator has not accepted the other
 TASK-210.15 parts yet.
 
@@ -2022,8 +2022,8 @@ an item to `default`, and the model gets a turn.
   to one inbox of one agent. An agent can reach only its own inboxes.
 - The cause of an item can name its inbox (below, "The inbox of each
   source").
-- An item of another inbox shows in the inbox panel only. It gives no divider
-  and no "working" in the chat, and it does not change the status sensor. It
+- An item of another inbox shows in the inbox panel only. It gives no
+  "working" in the chat, and it does not change the status sensor. It
   becomes a turn of the trace panel when a record or a span has its trace.
 
 **The inbox of each source (TASK-266.2).** A source either takes a name or
@@ -2090,8 +2090,8 @@ Inbox item:
   install, so the agent can order items by it.
 - `inbox` is the name of the inbox of the item.
 - `cause` is the reason for the item, from the table below. `cause_text`
-  is a short text that the app writes for the chat divider (section
-  18.3), at most 120 characters. It can hold names from the definition,
+  is a short text that the app writes for the turn (section 18.2), at most
+  120 characters. It can hold names from the definition,
   for example a trigger name.
 - `state` is `queued`, `leased`, `acked`, `expired` or `failed`.
 - `traceparent` is a trace context that the app makes for the item: a
@@ -4421,8 +4421,9 @@ between two parts of an answer, so a page can hold a stream open. When an
 answer of a port ends early, the app closes the connection of the client.
 
 **The network of the browser** (decision of the second review of TASK-210.6).
-The machine has no network interface, and its egress list is empty by
-default. A page of a `ui` port runs in the browser of the operator, at an
+The machine has no network interface. By default the egress proxy lets a new
+agent reach only the two Python Package Index (PyPI) hosts (section 10.1).
+A page of a `ui` port runs in the browser of the operator, at an
 address that the Ingress guard allows. Without a limit, one click on a `ui`
 link would give the machine the network of that browser: it could send data
 of the machine to any host, call devices on the LAN and call the webhooks of
@@ -4620,8 +4621,9 @@ TASK-210.39 built this section
 
 ### 10.1 The allowlist
 
-The list is the definition field `machine.egress`. The default is empty: the
-machine can reach no host. Only a person changes it.
+The list is the definition field `machine.egress`. For a new agent,
+the list contains `pypi.org:443` and `files.pythonhosted.org:443`. An empty
+list gives access to no host. Only a person changes it.
 
 - No channel route writes it. An agent can ask for hosts with a harness request
   of the kind `egress` (section 5.10). The list changes only when a person
@@ -5151,7 +5153,7 @@ shows them, but no cost, budget, audit or security value comes from them.
 | HA call | time, path or command, target entity IDs, scope decision, result status, trace ID and span ID | Report: turn trace; audit log (origin `machine`); trace view |
 | Output write | time, key, value, changed or not, trace ID and span ID | `/outputs` view |
 | Message | the message object (section 5.7.1) | Chat |
-| Inbox item | the item (section 5.7.6), each lease and the ack | Chat (dividers); Report: turns |
+| Inbox item | the item (section 5.7.6), each lease and the ack | Chat and report (turns) |
 | Harness request | the request object and its decision (section 5.10) | Chat; Report; audit log |
 | Span | the span data of section 5.11.2, with the model content in the message store of the agent | Trace view, labelled "reported by the agent" |
 | A2A call | time, sender, receiver, method, peer check result, task ID | Report; timelines of both agents |
@@ -5364,7 +5366,7 @@ A later task can add a path when two agents need it.
 ## 17. Open decisions
 
 The operator decided each of these. The list records each decision. For
-D1, D2, D3, D6, D7, D10 and D11, the options stay, with the rules that
+D1, D2, D3, D6, D7 and D10, the options stay, with the rules that
 depend on each option.
 
 Decided on 2026-12-09:
@@ -5451,8 +5453,7 @@ Decided on 2026-12-09:
   machines.
 
 Decided on 2026-12-10 (TASK-210.15). The operator decided D4, D5, D8
-and D9, and accepted the recommendation of this spec for D6, D7, D10 and
-D11:
+and D9, and accepted the recommendation of this spec for D6, D7 and D10.
 
 - D4: a per-agent opt-in, with no rate limits of its own.
 - D5: a separate task removes the MCP Apps view code, not TASK-210.16.
@@ -5462,8 +5463,6 @@ D11:
 - D9: the full model content, de-duplicated in a message store.
 - D10: option (a), the invocation ends at the ack. Accepted by the
   operator, 2026-12-10.
-- D11: option (a), a gap of 30 minutes. Accepted by the operator,
-  2026-12-10.
 
 **D4. Critical notices.** Decided.
 
@@ -5535,14 +5534,6 @@ operator, 2026-12-10.
 - (b) Not chosen. The invocation ends at the first answering message. An
   agent that answers with no `in_reply_to` then leaves the invocation
   open until the item fails.
-
-**D11. The gap before a cause divider.** Option (a), accepted by the
-operator, 2026-12-10.
-
-- (a) 30 minutes since the last entry of the chat (section 18.3).
-- (b) Not chosen. A divider before each turn that an operator message did
-  not cause. The chat then shows many lines for an agent with a frequent
-  schedule.
 
 ## 18. Management routes and the chat view (TASK-210.16, TASK-210.17, TASK-210.18)
 
@@ -5630,7 +5621,6 @@ A `<span>` has `span_id`, `parent_span_id`, `name`, `kind`, `start`,
 | `message` | the message object; `role` is `agent` or `operator`. An operator message has `options` (the full map) and `chips`: the options with a value that is not the default, each `{"key", "label", "value_label"}`. It also has `inbox`, the inbox of its item (section 5.7.6). |
 | `step` | the step message: `text`, `at`, `trace` |
 | `request` | the request object in the UI form (section 18.1), with the message ID of its card, and `turn`. The card has no `message` entry of its own. |
-| `divider` | `cause`, `cause_text`, `at`, `item_id`: the start of a turn that an operator message did not cause. An item of an inbox other than `default` gives no divider |
 
 Each agent message and step of a turn has `turn`:
 
@@ -5661,12 +5651,6 @@ where a point says otherwise:
   at the span of the step.
 - **No turn header.** The time and the cost of a turn show on hover over
   its messages. A click opens the trace of the turn.
-- **Dividers.** When the agent wakes for a cause other than an operator
-  message (a schedule, an event, a trigger, a peer, a revert, the app), and
-  more than 30 minutes passed since the last entry, the chat shows a thin
-  divider with `cause_text` in small text. The operator accepted the gap
-  of 30 minutes on 2026-12-10 (decision D11). Without the gap, the chat
-  shows no divider.
 - **Drafts** show their text as it grows, at most one update each second.
   A cut draft shows the mark "cut".
 - **Agent text** (messages, steps, pin titles, the reason of a request)
