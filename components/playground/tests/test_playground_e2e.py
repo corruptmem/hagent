@@ -490,6 +490,22 @@ def test_an_agent_and_a_person_change_automations(  # noqa: PLR0915 - one round
     wrong = _quoted(json.dumps({**config, "actions": [{"no": "action"}]}))
     assert "bad_request" in cli(f"automation create --reason x --config {wrong}")
 
+    # The card lists what a blueprint of HA does.
+    use = {
+        "path": "homeassistant/motion_light.yaml",
+        "input": {
+            "motion_entity": "binary_sensor.movement_backyard",
+            "light_target": {"entity_id": "light.bed_light"},
+        },
+    }
+    motion = _quoted(json.dumps({"alias": "Motion", "use_blueprint": use}))
+    assert "open" in cli(f"automation create --reason x --config {motion}")
+    (card,) = world.app(f"agents/{agent}/machine/requests")["requests"]
+    names = world.app(f"agents/{agent}/machine/requests/{card['id']}/content")["names"]
+    assert "light.turn_on" in names["services"]
+    assert "light.bed_light" in names["entities"]
+    press("Deny")
+
     # A new automation. HA has nothing before the approval.
     assert "open" in cli(create)
     assert state(name) is None
