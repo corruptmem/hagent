@@ -113,6 +113,7 @@ from hagent_app.common.traces import TraceContext, current_trace, touch
 from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
+from hagent_app.maintenance.gate import RunGate
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
@@ -351,6 +352,8 @@ class Meter:
         # Runs with the provider of a call that failed with HTTP 402
         # (TASK-186): the credit watcher then reads the balance soon.
         self.on_payment_required: Callable[[str], None] | None = None
+        # The maintenance mode closes it: then no model call runs (TASK-288).
+        self.gate = RunGate()
 
     # Budgets
 
@@ -813,8 +816,10 @@ class Meter:
 
         Inside the handler stage, the guardrails of the core check the call
         first (``guardrails/runtime.py``). A refused call raises
-        ``GuardrailError`` before the reservation and leaves no record.
+        ``GuardrailError`` before the reservation and leaves no record. So does a
+        call in the maintenance mode (``MaintenanceError``).
         """
+        self.gate.check()
         guardrails_runtime.check_call(
             spec.call_type,
             spec.provider,

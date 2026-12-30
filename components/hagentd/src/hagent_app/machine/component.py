@@ -23,7 +23,15 @@ import functools
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -112,6 +120,7 @@ from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
+from hagent_app.machine.shutdown_routes import ShutdownPort
 from hagent_app.machine.states import (
     OPERATOR,
     Action,
@@ -128,6 +137,7 @@ from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions
 from hagent_app.machine.view_routes import ViewRoutes
+from hagent_app.maintenance.gate import CODE, TEXT, MaintenanceError, RunGate
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL
 from hagent_app.providers.prices import to_pusd
@@ -181,6 +191,10 @@ CHAT_TOPIC = "machine_chat"
 # The wait of Stop, Start and Restart for another step of the same machine (a
 # version, a revert or a start). After it, the operator gets ``busy``.
 STEP_WAIT_SECONDS = 5.0
+
+
+# The cause of a stop for the maintenance mode, in the state records.
+MAINTENANCE = "The maintenance mode began"
 
 
 class OutsideProposals(AgentProposals, Protocol):
@@ -296,6 +310,12 @@ class MachineComponent:
         # The lock of the hourly limit of a pair, one for all paths, and the
         # rooms (TASK-268.2). ``app.py`` sets both.
         self.peer_lock = asyncio.Lock()
+        # The gate of the maintenance mode, the planned shutdown for the channel,
+        # and the note that an agent wants a start (TASK-288). ``app.py`` binds
+        # them.
+        self.gate = RunGate()
+        self.shutdown: ShutdownPort | None = None
+        self.wanted: Callable[[str], Awaitable[None]] | None = None
         self.rooms: RoomService | None = None
         self.secrets: Callable[[], Iterable[str]] = tuple
         # The webhook route of the main HTTP port (TASK-210.6). It keeps the
@@ -359,6 +379,7 @@ class MachineComponent:
         self._metadata = Metadata(ctx.db, self._reader, self._skills, self._daily_usd)
         self._incus = IncusClient(config)
         self.machines = Machines(config, self._incus)
+        self.machines.gate = self.gate
         self.machines.limits_of = self._limits_of
         data_dir = Path(ctx.config.data_dir)
         self.images = Images(
@@ -456,7 +477,7 @@ class MachineComponent:
                 socket_of=machines.port_path,
                 ensure=self.ensure,
                 submit=lambda: self.submit,
-                held=self.held,
+                held=self._kept_off,
                 traffic=self.traffic,
                 lock=self.peer_lock,
             )
@@ -466,7 +487,7 @@ class MachineComponent:
                 db=ctx.db,
                 reader=self._reader,
                 socket_of=machines.port_path,
-                held=self.held,
+                held=self._kept_off,
                 traffic=self.traffic,
             )
         )
@@ -482,7 +503,7 @@ class MachineComponent:
             config,
             machines,
             self._agent_lock,
-            agent_on=self._may_run,
+            agent_on=self._may_start,
             wake=self._wake_reverted,
             start=self._run_machine,
         )
@@ -523,6 +544,8 @@ class MachineComponent:
                 ),
                 radio_streams=self.radio_streams,
                 rooms=self.rooms,
+                shutdown=self.shutdown,
+                gate=self.gate,
             ),
             total,
         )
@@ -797,15 +820,66 @@ class MachineComponent:
 
     # ------------------------------------------------- MachineRuntime
 
-    async def ensure(self, agent_id: str) -> None:
+    async def ensure(self, agent_id: str, reason: str = "The agent has work") -> None:
         """Make the machine run: an invocation or news needs it. The machine of
         an agent that a person turned off a moment ago stays off, and so does a
-        machine that the operator stopped: its inbox items wait (TASK-210.25)."""
+        machine that the operator stopped: its inbox items wait (TASK-210.25). In
+        the maintenance mode, the start waits for the end of the mode."""
         async with self._agent_lock(agent_id):
-            if not await self._may_run(agent_id):
+            if not await self._may_start(agent_id):
                 return
-            with caused("app", "The agent has work"):
+            with caused("app", reason):
                 await self._run_machine(agent_id)
+
+    # ----------------------------------------- maintenance mode (TASK-288)
+
+    async def running(self, *, look: bool = False) -> set[str]:
+        """The agents whose machine runs or starts now. ``look``: ask Incus first,
+        else use the last look."""
+        if self._db is None or self.records is None:
+            return set()
+        starting = {
+            a for a, move in self._moves.items() if move in {"starting", "restarting"}
+        }
+        if look and not await self.records.look():
+            msg = "the app cannot read the states of the machines"
+            raise MachineError(msg)
+        return starting | set(await self._db.run(states.running_marks))
+
+    def item_added(self, agent_id: str) -> None:
+        """An item went into the inbox in the transaction of another area."""
+        if self.inbox is not None:
+            self.inbox.added(agent_id)
+
+    async def rest(self, agent_id: str) -> None:
+        """Stop the machine for the maintenance mode, in the normal clean way."""
+        async with self._agent_lock(agent_id):
+            if not self.gate.closed:
+                return
+            with caused("app", MAINTENANCE):
+                await self._stop_machine(agent_id)
+            await self._cut_drafts(agent_id)
+
+    async def resume(self, agent_id: str) -> None:
+        """Start the machine after the end of the maintenance mode."""
+        await self.ensure(agent_id, "The maintenance mode ended")
+
+    async def _may_start(self, agent_id: str) -> bool:
+        """``_may_run`` for a caller that starts the machine now."""
+        if await self._may_run(agent_id):
+            return True
+        await self._want(agent_id)
+        return False
+
+    async def _want(self, agent_id: str) -> None:
+        """Note that the machine must start after the maintenance mode."""
+        if (
+            self.gate.closed
+            and self.wanted is not None
+            and await self._agent_on(agent_id)
+            and not await self.held(agent_id)
+        ):
+            await self.wanted(agent_id)
 
     def delivery(self) -> Delivery | None:
         """The inbox and the messages of the harness (section 7.1)."""
@@ -932,6 +1006,11 @@ class MachineComponent:
             return False
         return await self._db.run(lambda c: states.held(c, agent_id))
 
+    async def _kept_off(self, agent_id: str) -> bool:
+        """The machine must not start now: the operator stopped it, or the app is
+        in the maintenance mode. A message to it waits in the inbox."""
+        return self.gate.closed or await self.held(agent_id)
+
     async def step(self, agent_id: str, action: Action) -> None:
         """Start a step of the operator: stop, start or restart. It returns
         when the step runs, not when it is done: a machine that does not stop
@@ -939,7 +1018,10 @@ class MachineComponent:
 
         The step holds the lock of the agent. So it never runs at the same
         time as a version, a revert or an update of this machine. After
-        ``STEP_WAIT_SECONDS`` the operator gets ``busy``."""
+        ``STEP_WAIT_SECONDS`` the operator gets ``busy``. In the maintenance mode,
+        the operator can only stop a machine: it then stays off after the mode."""
+        if action != "stop" and self.gate.closed:
+            raise ApiError(409, CODE, TEXT)
         if agent_id in self._steps or agent_id in self._asked:
             raise ApiError(409, "busy", "another step of this machine runs now")
         lock = self._agent_lock(agent_id)
@@ -1055,6 +1137,10 @@ class MachineComponent:
 
     async def _started_outside(self, agent_id: str) -> None:
         """A program on the host started the machine: do the work after a start."""
+        if self.gate.closed:
+            # No agent runs in the maintenance mode, also not from the host.
+            await self.rest(agent_id)
+            return
         async with self._agent_lock(agent_id):
             await self._after_start(agent_id)
 
@@ -1239,7 +1325,9 @@ class MachineComponent:
         """The age of the oldest log line: the retention of the traces."""
         return 30 if self.traces is None else self.traces.limits().retention_days
 
-    async def converge(self, agent_id: str, *, updated: bool = False) -> None:
+    async def converge(
+        self, agent_id: str, *, updated: bool = False, at_start: bool = False
+    ) -> None:
         """Make the machine of ``agent_id`` match the agent as it is now:
         no agent, no machine; agent off, machine stopped; agent on, machine
         running. The step reads the agent under the lock of the agent, so a
@@ -1248,7 +1336,11 @@ class MachineComponent:
         A saved change with a higher definition version first saves a
         machine version (design-machine section 11). The save runs before
         the outer shell applies the change to the machine. A turn on or
-        off keeps the definition version and saves nothing."""
+        off keeps the definition version and saves nothing.
+
+        In the maintenance mode, the machine stays off. A change of the agent
+        starts it after the mode, but the start of the app (``at_start``) does
+        not."""
         if self.ha is not None:
             # A definition change can change the HA scope at once.
             self.ha.invalidate(agent_id)
@@ -1280,23 +1372,35 @@ class MachineComponent:
             held = await self.held(agent_id)
             if held and not agent.enabled and self._db is not None:
                 await self._db.run(lambda c: states.end_hold(c, agent_id))
-            if agent.enabled and not held:
+            if agent.enabled and not held and not self.gate.closed:
                 with caused("app", "The agent is on"):
                     await self._run_machine(agent_id)
-            elif await self._machines().get(agent_id) is not None:
-                await self._open_channel(agent_id)
-                cause = (
-                    caused("operator", OPERATOR["stop"])
-                    if agent.enabled
-                    else caused("app", "The agent is off")
-                )
-                with cause:
-                    await self._stop_machine(agent_id)
-                await self._cut_drafts(agent_id)
+            else:
+                await self._keep_off(agent, held=held, want=not at_start)
         # Also at the app start: a change just before a stop has no wake yet.
         await self._wake_changed(agent_id, agent.version)
 
     # ---------------------------------------------------------- helpers
+
+    async def _keep_off(self, agent: Agent, *, held: bool, want: bool) -> None:
+        """Stop the machine of an agent that must not run now. ``want``: the
+        maintenance mode is not the wish of the operator for this agent, so its end
+        starts the machine."""
+        agent_id = agent.id
+        if want:
+            await self._want(agent_id)
+        if await self._machines().get(agent_id) is None:
+            return
+        await self._open_channel(agent_id)
+        if not agent.enabled:
+            cause = caused("app", "The agent is off")
+        elif held:
+            cause = caused("operator", OPERATOR["stop"])
+        else:
+            cause = caused("app", MAINTENANCE)
+        with cause:
+            await self._stop_machine(agent_id)
+        await self._cut_drafts(agent_id)
 
     async def _version_before_change(
         self, agent_id: str, version: int, updated: bool
@@ -1318,8 +1422,9 @@ class MachineComponent:
         return agent is not None and agent.enabled
 
     async def _may_run(self, agent_id: str) -> bool:
-        """The agent is on, and the operator did not stop its machine."""
-        return await self._agent_on(agent_id) and not await self.held(agent_id)
+        """The agent is on, the operator did not stop its machine, and the app is
+        not in the maintenance mode."""
+        return await self._agent_on(agent_id) and not await self._kept_off(agent_id)
 
     async def _starting(self, agent_id: str) -> bool:
         """A step of the outer shell runs for an agent that is on: its
@@ -1535,6 +1640,9 @@ class MachineComponent:
         try:
             with self._moving(agent_id, "starting"):
                 await self._make_run(agent_id)
+        except MaintenanceError:
+            # The mode began after the caller asked: the start waits for its end.
+            await self._want(agent_id)
         except OSError, aiohttp.ClientError, IncusError, MachineError, TimeoutError:
             self._failed[agent_id] = "start"
             # A start that fails gives no record, so nothing else tells the
@@ -1600,9 +1708,14 @@ class MachineComponent:
         agents = [
             a.id for a in await self._reader.list_agents() if MACHINE.owns(a.definition)
         ]
+        resting = self.gate.closed
         for agent_id in dict.fromkeys([*agents, *managed.values()]):
+            if resting and not self.gate.closed:
+                # The maintenance mode ended meanwhile, and its end starts exactly
+                # the agents that ran before it.
+                break
             try:
-                await self.converge(agent_id)
+                await self.converge(agent_id, at_start=True)
             except Exception:
                 _LOG.exception("cannot converge the machine of agent %s", agent_id)
         await self._clean_images()

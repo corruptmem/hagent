@@ -76,6 +76,7 @@ from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.limits import Limits, effective
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.states import Change, StateRecords, caused
+from hagent_app.maintenance.gate import RunGate
 
 _LOG = logging.getLogger(__name__)
 _DEVICE_PATHS = {BIN_DEVICE: "/hagent/bin", RUN_DEVICE: "/hagent/run"}
@@ -259,6 +260,8 @@ class Machines:
         self.reserve_used: set[str] = set()
         # The machines whose last start failed for a full disk, by agent ID.
         self.start_disk_full: set[str] = set()
+        # The maintenance mode closes it: then no machine starts (TASK-288).
+        self.gate = RunGate()
         # Writes a record of each start and stop (TASK-210.9).
         self.records: StateRecords | None = None
         # The machines whose devices below ``/hagent`` this app run checked.
@@ -433,7 +436,9 @@ class Machines:
             await self.records.done(agent_id, change)
 
     async def start(self, agent_id: str) -> StartResult:
-        """Start the machine and write its record. See ``_start_machine``."""
+        """Start the machine and write its record. See ``_start_machine``. Raise
+        ``MaintenanceError`` in the maintenance mode."""
+        self.gate.check()
         async with self._step(agent_id, "start"):
             result = await self._start_machine(agent_id)
             if result.started:

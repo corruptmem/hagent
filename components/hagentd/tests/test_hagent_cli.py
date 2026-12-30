@@ -53,7 +53,7 @@ DOC = Path(__file__).resolve().parents[3] / "docs" / "hagent-cli.md"
 # The nouns whose services run in the channel of ``chat_env``, and the others.
 CHAT = (
     *("self", "inbox", "room", "message", "pin", "file", "request", "model", "agent"),
-    *("person", "port", "repo", "version", "backup", "api", "input"),
+    *("person", "port", "repo", "version", "backup", "api", "input", "shutdown"),
 )
 ELSEWHERE = ("proposal", "ha", "output", "radio")
 MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
@@ -336,6 +336,26 @@ async def test_a_question_and_a_request_name_the_inbox(
     )
     made = (await cli(sock, "request", "create-radio", *want[:2], *box)).json
     assert (made["inbox"], made["radio"]) == ("sensors", True)
+
+
+async def test_an_agent_is_ready_for_a_planned_stop(
+    chat_env: ChatEnv,  # noqa: F811
+) -> None:
+    agent = await chat_env.machine_agent()
+    sock = chat_env.sock(agent.id)
+    none = await cli(sock, "shutdown", "ready")
+    assert none.code == 9
+    assert "conflict" in none.err
+    await chat_env.maintenance.plan({"reason": "A new version"})
+    (item,) = (await cli(sock, "inbox", "read", "--json")).json["items"]
+    assert (item["kind"], item["data"]["event"]) == ("shutdown", "planned")
+    found = (await cli(sock, "shutdown", "get", "--json")).json
+    assert (found["state"], found["reason"]) == ("planned", "A new version")
+    # The note is optional.
+    assert (await cli(sock, "shutdown", "ready", "--json")).json["note"] is None
+    done = (await cli(sock, "shutdown", "ready", "All is safe", "--json")).json
+    assert done["note"] == "All is safe"
+    assert done["ready_at"]
 
 
 async def test_an_agent_hears_a_room_and_reacts(chat_env: ChatEnv) -> None:  # noqa: F811

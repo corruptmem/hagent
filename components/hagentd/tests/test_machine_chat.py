@@ -53,6 +53,7 @@ from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.files import FileError, Files
 from hagent_app.machine.lifecycle import machine_name
+from hagent_app.maintenance.service import Maintenance
 from hagent_app.outputs import OutputsComponent
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
@@ -108,6 +109,8 @@ class Env:
     ctx: AppContext
     rooms: RoomsComponent
     inputs: InputsComponent
+    # The tests run its loop by hand (``step``).
+    maintenance: Maintenance
 
     def sock(self, agent_id: str) -> Path:
         return self.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
@@ -219,10 +222,16 @@ async def env(  # noqa: PLR0915 - one start for each part
         inputs.bind(h.db)
         inputs.submit = router.submit
         inputs.room = machine.input_refusal
+        # The planned shutdown and the gate of the maintenance mode (TASK-288).
+        clock = Clock()
+        maintenance = Maintenance(machine.gate, machine, ChangeEvents(), clock)
+        machine.shutdown = maintenance
+        machine.wanted = maintenance.wanted
+        maintenance.added = machine.item_added
+        await maintenance.start(ctx)
         await machine.start(ctx)
         await router.start(ctx)
         await rooms.start(ctx)
-        clock = Clock()
         assert machine.inbox is not None
         assert machine.messages is not None
         machine.inbox.now = clock
@@ -249,6 +258,7 @@ async def env(  # noqa: PLR0915 - one start for each part
                 ctx,
                 rooms,
                 inputs,
+                maintenance,
             )
         finally:
             await api.close()

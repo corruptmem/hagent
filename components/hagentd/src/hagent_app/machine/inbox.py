@@ -121,6 +121,9 @@ ROOM = "room"
 # New messages in a room that the agent hears (TASK-276). No invocation waits for
 # the item.
 ROOM_NEWS = "room_news"
+# A planned shutdown: its notice, its cancel and its end (TASK-288). A read gives
+# this kind before each older item, because the notice has a time limit.
+SHUTDOWN = "shutdown"
 _ROOM_CHECKS = {ROOM: wake_refusal, ROOM_NEWS: news_refusal}
 KEPT_KINDS = " AND kind != 'event'"
 NO_INPUTS = f" AND NOT (kind = 'trigger' AND cause = '{INPUT_SOURCE}')"
@@ -751,6 +754,26 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     return Put(item)
 
 
+def expire_items(
+    conn: sqlite3.Connection, row_ids: Sequence[int], now: datetime, *, unseen: bool
+) -> list[str]:
+    """End waiting items whose text is no longer true, in the transaction of the
+    caller. ``unseen``: only the items that no read gave to the agent. Return the
+    agents of these items. Such an item has no invocation."""
+    stamp = iso(now)
+    agents = []
+    for row_id in row_ids:
+        found = conn.execute(
+            "UPDATE machine_inbox SET state = 'expired', updated_at = ?, ended_at = ?"  # noqa: S608 - fixed text
+            " WHERE id = ? AND state IN ('queued', 'leased')"
+            f"{' AND attempt = 0' if unseen else ''} RETURNING agent_id",
+            (stamp, stamp, row_id),
+        ).fetchone()
+        if found is not None:
+            agents.append(str(found[0]))
+    return agents
+
+
 def _room_refusal(
     conn: sqlite3.Connection, agent_id: str, row: sqlite3.Row
 ) -> tuple[str, str] | None:
@@ -1262,7 +1285,8 @@ class Inbox:
         inbox: str = DEFAULT_INBOX,
     ) -> Read:
         """Lease the oldest items of one inbox that are queued or whose lease
-        ended. With none, wait at most ``wait`` seconds for one. Raise
+        ended. The items of a planned shutdown come first. With none, wait at most
+        ``wait`` seconds for one. Raise
         ``InboxError`` ``rate_limited`` past a limit of long polls.
 
         ``alive`` is false when nobody waits for the answer any more. The
@@ -1329,7 +1353,8 @@ class Inbox:
                 " CASE WHEN kind IN ('room', 'room_news') THEN data END AS data"
                 " FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
                 " AND (state = 'queued' OR (state = 'leased' AND lease_until <= ?))"
-                " AND (deadline IS NULL OR deadline > ?) ORDER BY id",
+                " AND (deadline IS NULL OR deadline > ?)"
+                " ORDER BY kind != 'shutdown', id",
                 (agent_id, inbox, now, now),
             ).fetchall()
             taken: list[Item] = []

@@ -28,6 +28,12 @@ TEXTS: Mapping[str, str] = {
     ),
     "DELETE /self/repos/<name>": "Remove a registration and its mirror.",
     "POST /self/repos/<name>/sync": "Ask the app to read main now, after a commit.",
+    "GET /shutdown": (
+        "The planned stop of all agents, if one is planned, and what you said about it."
+    ),
+    "POST /shutdown/ready": (
+        "You are ready for the planned stop: {note}. Optional, and your last step."
+    ),
     "GET /proposals": "The changes that programs propose to your repositories. ?state=",
     "GET /proposals/<id>": "One proposal.",
     "GET /proposals/<id>/bundle": "The commits of an open proposal as a git bundle.",

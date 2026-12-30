@@ -129,6 +129,22 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.traffic_api import (  # noqa: PLC0415 - import cycle
         TrafficApi,
     )
+    from hagent_app.maintenance import RunGate  # noqa: PLC0415 - import cycle
+    from hagent_app.maintenance.api import (  # noqa: PLC0415 - import cycle
+        MaintenanceApi,
+    )
+    from hagent_app.maintenance.control import (  # noqa: PLC0415 - import cycle
+        COMMAND as MAINTENANCE_COMMAND,
+    )
+    from hagent_app.maintenance.control import (  # noqa: PLC0415 - import cycle
+        MaintenanceControl,
+    )
+    from hagent_app.maintenance.service import (  # noqa: PLC0415 - import cycle
+        Maintenance,
+    )
+    from hagent_app.maintenance.service import (  # noqa: PLC0415 - import cycle
+        Runner as MaintenanceRunner,
+    )
     from hagent_app.outputs import OutputsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.outside import OutsideComponent  # noqa: PLC0415 - import cycle
     from hagent_app.peers.component import (  # noqa: PLC0415 - import cycle
@@ -451,8 +467,19 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(catalog.routes())
     ui = UiComponent()
     http.add_routes(ui.routes())
-    # The control socket of the export (TASK-135). It stops late.
+    # The planned shutdown and the maintenance mode (TASK-288). One gate blocks
+    # the machines, the model calls and the channel. The component loads the gate
+    # before one of them starts, and the runner moves the state on after them.
+    maintenance = Maintenance(RunGate(), machine, http.events)
+    machine.gate = providers.gate = maintenance.gate
+    machine.shutdown = maintenance
+    machine.wanted = maintenance.wanted
+    maintenance.added = machine.item_added
+    http.add_routes(MaintenanceApi(maintenance, inspect_secrets).routes())
+    # The control socket of the export (TASK-135) and of the maintenance mode. It
+    # stops late.
     backup = BackupComponent()
+    backup.handlers[MAINTENANCE_COMMAND] = MaintenanceControl(maintenance)
     # The stall watch and the memory report (TASK-180). It starts first and
     # stops last, so that the watch sees the start and the stop of the
     # other components.
@@ -487,6 +514,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     return [
         diagnostics,
         backup,
+        maintenance,
         settings,
         github,
         providers,
@@ -514,6 +542,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         link,
         catalog,
         ui,
+        MaintenanceRunner(maintenance),
         http,
     ]
 
