@@ -37,6 +37,7 @@ export function AgentCard({
   critical = false,
   aside,
   name,
+  label: text,
   row,
   children,
 }: {
@@ -48,11 +49,14 @@ export function AgentCard({
   aside?: ReactNode;
   /** The accessible name, for a list of cards. The kind by default. */
   name?: string;
+  /** The text of the header line. The kind by default. */
+  label?: string | undefined;
   /** The ID of the row, for a list of cards (`rowFocus.ts`). */
   row?: string;
   children: ReactNode;
 }) {
-  const { label, icon, tone } = KINDS[kind];
+  const { icon, tone } = KINDS[kind];
+  const label = text ?? KINDS[kind].label;
   const { inPins } = useMachineNav();
   const red = critical || tone === "critical";
   return (

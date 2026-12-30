@@ -142,6 +142,22 @@ export interface HaTools {
   control: HaScope;
   services: HaServices;
   admin: boolean;
+  /** The rights on the automations of HA (TASK-290). The app leaves the field
+   * out when the agent has none. */
+  automations?: AutomationRights;
+}
+
+/** The rights of an agent on the automations of HA (TASK-290). HA runs an
+ * automation with full rights, so no scope limits its content. */
+export interface AutomationRights {
+  /** Read each automation with its content and its last runs. */
+  view: boolean;
+  /** Start, switch on and switch off. */
+  run: { all: boolean; entities: string[] };
+  /** Send a new or changed automation. A person approves each one. */
+  propose: boolean;
+  /** Write with no question. An agent cannot ask for it. */
+  change: boolean;
 }
 export type ResultType = "none" | "text" | "structured";
 export type ConcurrencyMode = "queued" | "single" | "restart" | "parallel";
