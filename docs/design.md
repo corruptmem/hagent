@@ -1484,7 +1484,8 @@ safeguards:
   pin notifier sends an HA notification with no actions (TASK-158).
 
 **Audit.** The runtime records every call that changes HA and every denied
-call. It writes the row before
+call. After 1,000 denials for an agent in a UTC day, one row counts the
+remaining denials. It writes the row of a change before
 the call runs. If the write fails, the call does not run. For `admin` changes, it also saves
 the previous version of the changed item.
 
@@ -2002,8 +2003,8 @@ agent. The memory of an agent is its own files in its machine.
 (`docs/api.md`, "Retention of agent rows"). The harness setting
 `record_retention` gives the limits. Traces have their own limits
 (`design-machine.md` section 5.11). The provider calls stay for the cost
-report and the budgets, and the audit rows of HA changes and denied calls
-stay.
+report and the budgets, and the audit rows of HA changes stay. Denials stay for 30 days or until
+the agent is deleted.
 
 The app reports the database size in the diagnostics. Above the setting
 `database_warning_mb` (default 4,096 MiB of used pages), HA shows a repair

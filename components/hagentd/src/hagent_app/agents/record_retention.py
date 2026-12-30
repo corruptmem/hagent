@@ -34,10 +34,11 @@ The rules, with the fields of the ``record_retention`` setting:
 
 The rule never deletes:
 
-- an audit row of an HA change, of an audited tool or of a denied call:
+- an audit row of an HA change, of an audited tool that ran:
   these rows have ``code_read = 0``;
 - a post that a pin names, and a queued or running invocation;
-- the row with the highest ID of a table: SQLite gives the next row
+- the row with the highest ID of a chat table or permitted read. SQLite gives
+  the next row
   ``MAX(id) + 1``, so the ID of a deleted top row would come back. The chat
   pages read the rowid of ``invocations``.
 - the invocations of a deleted agent of the removed pipeline harness: the
@@ -85,6 +86,8 @@ _ALL = "9999"
 # The cap of the invocation rows, the posts and the inbox items never
 # deletes a row newer than this.
 CAP_FLOOR_DAYS = 8
+# Keep a month for investigations, independently of the permitted read setting.
+DENIAL_DAYS = 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +254,26 @@ def prune_audit_batch(
         return _delete_ids(conn, "tool_audit", ids)
 
 
+def _denials(
+    conn: sqlite3.Connection, before: str, cursor: tuple[str, int]
+) -> tuple[int, tuple[str, int] | None]:
+    """Page through the decision index. Limit rows examined as well as deletes."""
+    with transaction(conn):
+        rows = conn.execute(
+            "SELECT created_at,id, created_at < ? OR NOT EXISTS"
+            " (SELECT 1 FROM agents WHERE agents.id=tool_audit.agent_id AND"
+            " deleted_at IS NULL)"
+            " FROM tool_audit WHERE decision='denied' AND (created_at,id) > (?,?)"
+            " ORDER BY created_at,id LIMIT ?",
+            (before, *cursor, BATCH_ROWS),
+        ).fetchall()
+        doomed = [r[1] for r in rows if r[2]]
+        conn.executemany("DELETE FROM tool_audit WHERE id=?", [(i,) for i in doomed])
+        return len(doomed), (rows[-1][0], rows[-1][1]) if len(
+            rows
+        ) == BATCH_ROWS else None
+
+
 # ------------------------------------------------------------ the chat
 
 
@@ -412,6 +435,26 @@ async def prune(
 
     live = await db.run(_live_agents)
     audit_before = _cutoff(now, policy.audit_read_days)
+
+    cursor: tuple[str, int] | None = ("", 0)
+    while cursor is not None:
+        deleted, cursor = await batch(
+            partial(_denials, before=_cutoff(now, DENIAL_DAYS), cursor=cursor)
+        )
+        report.add("tool_audit", deleted)
+    while await batch(
+        lambda c: (
+            c.execute(
+                "DELETE FROM audit_denials WHERE rowid IN (SELECT rowid FROM"
+                " audit_denials"
+                " WHERE day < ? OR NOT EXISTS (SELECT 1 FROM agents WHERE"
+                " agents.id=audit_denials.agent_id"
+                " AND deleted_at IS NULL) LIMIT ?)",
+                (now.date().isoformat(), BATCH_ROWS),
+            ).rowcount
+        )
+    ):
+        pass
 
     # The permitted reads in tool_audit.
     for agent_id in await db.run(audit_agents):

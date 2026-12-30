@@ -5071,6 +5071,7 @@ tool call or an audit write waits for at most one batch. The setting
 
 | Rows | The rows go when |
 |---|---|
+| Denied calls and their daily summaries | older than 30 days |
 | Permitted reads in the audit log | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows of the agent |
 | Invocations that ended | older than `chat_days`, or past the newest `chats_per_agent` rows of the agent |
 | Messages of the agent, and the ended operator messages and answers of its inbox | older than `chat_days`, or past the newest `chats_per_agent` rows of each of the two kinds |
@@ -5079,7 +5080,7 @@ tool call or an audit write waits for at most one batch. The setting
 
 A **permitted read** is an audit row of a call that the scope check
 allowed, that changes no HA state and writes nothing. The rule never deletes
-an audit row of an HA change or of a denied call, a running invocation, or a
+an audit row of an HA change, a running invocation, or a
 pinned message. The provider calls stay, so the cost totals stay. The cap
 never deletes an invocation that a provider call names, and no row that is
 newer than 8 days.
@@ -5093,7 +5094,7 @@ holds each change to HA, each denied call and each call of a machine through
 its channel (origin `machine`, also a read). Old rows can have the level
 `manage` or the origin `code`. `decision=allowed` lists the permitted rows, and
 `decision=denied` the denied calls only. `before` is an audit row ID: only
-older rows. The retention rule deletes the old permitted reads (see
+older rows. The retention rule deletes old permitted reads and denials (see
 "Retention of agent rows"). The other rows stay.
 
 `view` is `all` (the default), `changes` or `actions`. `view=changes` is the "Changes
@@ -5132,6 +5133,12 @@ has `shadow`: `true` for an old would-be write of the removed code harness.
 ```
 
 - `status` is `pending`, `ok`, `error`, `denied` or `dry_run`.
+- After 1,000 denials of one agent in a UTC day, one `audit.denied` row
+  holds the additional count in `request.count`. Its reason code is
+  `daily_summary`. It has no invocation or trace.
+- A request above 4 KiB keeps the target fields that fit, the full size
+  (`request_bytes`) and the SHA-256 digest (`sha256`) of the sorted ASCII
+  JSON. Permitted note writes keep up to 128 KiB for note history.
 - `origin` is `machine` for an HA call from a machine through its channel.
   An old row can have `code` or `null`.
 - `previous` is the previous version of the item of an `admin` change.

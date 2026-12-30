@@ -35,7 +35,7 @@ These rows of a deleted agent stay:
   report read the path and the cost of each run, and the budgets read the
   cost of each day.
 - ``tool_audit``: the audit trail of HA changes. ``record_retention.py``
-  deletes only the permitted reads.
+  deletes permitted reads and denials.
 - ``scheduler_runs`` and ``scheduler_events``: the scheduler deletes them
   after its own retention (``scheduler.retention_days``).
 - the posts and the pins (``code_chat_posts``, ``code_pins``,
