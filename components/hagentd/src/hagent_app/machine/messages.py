@@ -64,6 +64,8 @@ MAX_STEPS_PER_HOUR = 600
 MAX_TEXTS_PER_HOUR = 600
 DRAFT_IDLE = timedelta(minutes=10)
 MIN_EXPIRY = timedelta(minutes=1)
+# The time from the clock of the caller to the check in the app.
+EXPIRY_SLACK = timedelta(seconds=10)
 MAX_EXPIRY = timedelta(days=30)
 MIN_CHOICES = 2
 MAX_CHOICES = 6
@@ -459,7 +461,7 @@ def _expiry(value: Any, now: datetime) -> str:
         raise _bad(msg) from None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
-    if not now + MIN_EXPIRY <= moment <= now + MAX_EXPIRY:
+    if not now + MIN_EXPIRY - EXPIRY_SLACK <= moment <= now + MAX_EXPIRY:
         msg = "expires_at must be 1 minute to 30 days after now"
         raise _bad(msg)
     return iso(moment)

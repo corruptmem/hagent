@@ -1822,7 +1822,7 @@ Fields of `POST /messages`:
 | `title` | text | 1 to 120 characters, one line after the app joins the lines. Needed with `pin`, `choices` or `notify`. |
 | `pin` | boolean | Default false. True pins the message. |
 | `choices` | list or `null` | See section 5.7.1. A question is always pinned. |
-| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. |
+| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. The call itself takes time, so the app takes a time from 50 seconds after its own clock. |
 | `inbox` | name or `null` | Only with `choices`. The inbox that gets the answer or the expiry (section 5.7.6). The default is `default`. |
 | `notify` | `null`, `normal` or `critical` | Section 5.7.5. |
 | `to` | list of person IDs or `null` | 1 to 50 IDs of `GET /people`, each once. Only with `notify`, `pin` or `choices`: with none of them no notice goes out. |
@@ -2102,7 +2102,7 @@ Kinds:
 | Kind | Cause | `data` | Made by |
 |---|---|---|---|
 | `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` and `user_name` (below, "The person"), and `answers_question` (the ID of the question, only when the message closed one) | an operator message in the chat (section 18) |
-| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message | a message of a connected program (`design.md` section 6.1) |
+| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message. The default agent shows the text to its model as data, with the name of the program | a message of a connected program (`design.md` section 6.1) |
 | `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` and `user_name` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
@@ -2156,7 +2156,7 @@ Routes:
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
+| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>&kind=<kind>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
 | `POST /inbox/items` | `{"name": "tank-low", "inbox"?, "text"?, "data"?, "key"?, "merge"?}` | `201` with `{"id", "inbox", "created": true, "merged": false}`; `200` for a repeated key or a merge |
 | `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
 | `POST /inbox/<id>/lease` | `{"seconds": 600}` | `200` with `<item>`: the lease starts again |
@@ -2193,6 +2193,9 @@ inboxes of the agent. One ack can hold items of more than one inbox.
 - `queued` counts the items of this inbox that wait after this read.
   `dropped` counts the items of this inbox that the limits dropped in the last
   24 hours. A refused add is no drop.
+- If `kind` is set, the read waits for and leases only items of that kind.
+  The counts still cover the whole inbox. The default agent uses
+  `kind=invocation` for a few more items when it holds its limit of items.
 
 `POST /inbox/items` adds one event to an inbox of the agent:
 
@@ -2533,7 +2536,7 @@ read.
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
 machine agent gets its job from `operator_instructions` (the brief), and
-its way of work from `/etc/hagent-agent/instructions.md` in the machine.
+its way of work from `/srv/agent/src/agentd/instructions.md` in the machine.
 The definition needs a value, so the field stays in it with its default.
 The definition view and the creation screen do not show it. No route of
 the channel gives it. A change of it wakes nobody (section 11.1).
