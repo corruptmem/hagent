@@ -416,6 +416,158 @@ def _quoted(text: str) -> str:
     return "'" + text.replace("'", "'\\''") + "'"
 
 
+def test_an_agent_and_a_person_change_automations(  # noqa: PLR0915 - one round
+    world: World, page: Page
+) -> None:
+    """TASK-290: the whole round with a real HA: the rights, a new automation, a run, a
+    change, its undo, an edit in HA that comes between, a package, and a change with no
+    question."""
+    agent = world.agents[0]
+    name = "automation.playground_light"
+    config = {
+        "alias": "Playground light",
+        "triggers": [{"trigger": "event", "event_type": "playground_never"}],
+        "actions": [
+            {"action": "light.turn_on", "target": {"entity_id": "light.bed_light"}}
+        ],
+    }
+
+    def cli(command: str) -> str:
+        return world.run(agent, f"hagent-cli {command}")
+
+    def newest() -> Any:
+        return next((entry["id"] for entry in world.answers(agent)), None)
+
+    def press(button: str) -> None:
+        """Decide in the chat. The agent answers each decision, so wait for that."""
+        before = newest()
+        found = page.get_by_role("button", name=button, exact=True)
+        found.wait_for(timeout=30_000)
+        found.click()
+        until(lambda: newest() != before, f"answer to {button!r}")
+
+    def state(entity: str) -> str | None:
+        """The state in HA. ``None`` when HA has no such entity."""
+        states = world.ha("states")
+        return next((s["state"] for s in states if s["entity_id"] == entity), None)
+
+    def stored(ident: str) -> Any:
+        found = world.ha(f"config/automation/config/{ident}")
+        found.pop("id")
+        return found
+
+    def read(entity: str = name) -> Any:
+        return json.loads(cli(f"automation get {entity} --json"))
+
+    def change(new: object, base: str) -> str:
+        text = _quoted(json.dumps(new))
+        return cli(
+            f"automation update {name} --base {base} --reason 'You asked for it'"
+            f" --config {text}"
+        )
+
+    # No right: nothing reaches HA.
+    text = _quoted(json.dumps(config))
+    create = f"automation create --reason 'You asked for it' --config {text}"
+    for refused in ("automation list", f"automation trigger {name}", create):
+        assert "scope_denied" in cli(refused)
+
+    page.goto(f"{world.playground.url}/agents/{agent}/chat")
+    cli(
+        "request create-automations --reason 'To make a light' --view --run-all"
+        " --propose"
+    )
+    press("Approve all")
+    rights = world.app(f"agents/{agent}")["definition"]["tools"]["ha"]["automations"]
+    assert rights == {
+        "view": True,
+        "run": {"all": True, "entities": []},
+        "propose": True,
+        "change": False,
+    }
+
+    # HA refuses a wrong content before a person sees it.
+    wrong = _quoted(json.dumps({**config, "actions": [{"no": "action"}]}))
+    assert "bad_request" in cli(f"automation create --reason x --config {wrong}")
+
+    # A new automation. HA has nothing before the approval.
+    assert "open" in cli(create)
+    assert state(name) is None
+    page.get_by_text("light.bed_light").first.wait_for(timeout=30_000)
+    wide = page.evaluate("document.documentElement.scrollWidth")
+    assert wide <= PHONE["width"]
+    shot(page, "automation-new")
+    press("Approve and add")
+    until(lambda: state(name) == "on", "new automation in HA")
+    found = read()
+    assert (found["config"], found["editable"], found["runs"]) == (config, True, [])
+    ident = found["id"]
+
+    # Run it, and switch it.
+    world.ha("services/light/turn_off", "POST", {"entity_id": "light.bed_light"})
+    until(lambda: state("light.bed_light") == "off", "light off")
+    cli(f"automation trigger {name}")
+    until(lambda: state("light.bed_light") == "on", "run of the automation")
+    assert len(until(lambda: read()["runs"], "run in the traces")) == 1
+    cli(f"automation turn-off {name}")
+    until(lambda: state(name) == "off", "automation off")
+    cli(f"automation turn-on {name}")
+    until(lambda: state(name) == "on", "automation on")
+
+    # A change and its undo.
+    second = {**config, "description": "The second one", "mode": "restart"}
+    assert "open" in change(second, found["digest"])
+    assert stored(ident) == config
+    press("Approve and change")
+    assert stored(ident) == second
+    shot(page, "automation-changed")
+    page.get_by_role("button", name="Undo", exact=True).last.click()
+    until(lambda: stored(ident) == config, "undo in HA")
+    page.get_by_text("Undone", exact=True).wait_for(timeout=30_000)
+
+    # A person edits it in HA after the proposal: the approval writes nothing.
+    assert "open" in change(second, read()["digest"])
+    by_hand = {**config, "description": "By hand"}
+    world.ha(f"config/automation/config/{ident}", "POST", by_hand)
+    approve = page.get_by_role("button", name="Approve and change", exact=True)
+    approve.wait_for(timeout=30_000)
+    approve.click()
+    page.get_by_text("changed in Home Assistant since").wait_for(timeout=30_000)
+    shot(page, "automation-conflict")
+    assert stored(ident) == by_hand
+    press("Deny")
+    assert "conflict" in change(second, found["digest"])
+
+    # HA cannot edit an automation of a package.
+    package = "automation.playground_package"
+    shown = read(package)
+    assert (shown["editable"], shown["digest"]) == (False, None)
+    assert shown["config"]["alias"] == "Playground package"
+    assert "not_editable" in cli(
+        f"automation update {package} --base x --reason x --config {text}"
+    )
+
+    # The operator gives the right to change with no question.
+    current = world.app(f"agents/{agent}")
+    definition = current["definition"]
+    definition["tools"]["ha"]["automations"]["change"] = True
+    body = {"definition": definition, "base_version": current["version"]}
+    world.app(f"agents/{agent}", "PUT", body)
+    direct = _quoted(json.dumps({**config, "alias": "Playground direct"}))
+    assert "approved" in cli(
+        f"automation create --reason 'You asked for it' --config {direct}"
+    )
+    until(lambda: state("automation.playground_direct") == "on", "direct change")
+    page.get_by_text("Changed by the agent, with no question").wait_for(timeout=30_000)
+    shot(page, "automation-direct")
+    page.get_by_role("button", name="Undo", exact=True).last.click()
+    until(lambda: state("automation.playground_direct") is None, "undo of an add")
+    # The content is in no log.
+    logs = world.playground.output("logs", "hagentd")
+    assert "Traceback" not in logs
+    assert "The second one" not in logs
+
+
 def test_the_page_the_log_and_the_terminal_of_a_machine(world: World) -> None:
     agent = world.agents[0]
     world.run(

@@ -332,6 +332,7 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `play.py` builds, starts and deletes the containers of `compose.yaml`.
 - `service.py` makes, updates and removes the permanent service.
 - `ha.py` and `app.py` write the options of HA and of the app, and then start them.
+  HA has one automation in a package. Its editor cannot change that one.
 - `setup.py` runs once. It makes the user of HA, adds the integration, and names the
   image of a new agent and the allowed models. It uses the APIs that a person uses in the
   browser.
