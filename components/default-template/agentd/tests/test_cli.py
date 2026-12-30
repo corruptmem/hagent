@@ -339,6 +339,9 @@ async def test_an_item_ends_only_after_its_result_is_safe(program: Program) -> N
         code = await _run(program, options, front)
         assert code == 1
         assert fake.state(item) != "acked"
+        # The next start gets it soon: only the way of the answer was closed.
+        leases = [c for c in fake.calls if c.path == f"/inbox/{item}/lease"]
+        assert leases[-1].body == {"seconds": worker.STOP_LEASE}
         fake.items[item]["state"] = "queued"
     # The answer is there: the next start gives it with no new model call.
     seen = len(program.model.seen)

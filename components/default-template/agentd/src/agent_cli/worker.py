@@ -633,8 +633,9 @@ class Worker:
             if self._one:
                 self._turns.unfinished(err)
             if item.kind != "invocation":
-                # The app was away: try soon. Each other failure: try later.
-                away = isinstance(err, ChannelUnavailableError)
+                # The app was away, or nobody reads stdout: try soon. Each other
+                # failure: try later.
+                away = isinstance(err, ChannelUnavailableError | BrokenPipeError)
                 await self._lease(item.id, STOP_LEASE if away else RETRY_LEASE)
         self._drop(item.id)
 
