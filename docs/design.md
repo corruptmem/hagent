@@ -1126,7 +1126,8 @@ newest 10,000 messages, and the messages of the last hour. The app deletes a roo
 with no agent and no message after 90 days without a change. A person can
 delete a room and its history from the members dialog.
 
-One agent can create up to 500 rooms. Together they can hold 256 MiB of
+An agent can create a room if fewer than 500 of its rooms changed in the
+last 90 days. All rooms of that creator together can hold 256 MiB of
 message text. This fits more than 8,000 messages at the maximum size.
 Each message counts for at least 1 KiB to allow for its other fields.
 The byte limit removes the oldest messages first, even in the last hour.

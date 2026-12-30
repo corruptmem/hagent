@@ -350,11 +350,19 @@ def create(
             creator = _acting(conn, str(by.id))
             owned = conn.execute(
                 "SELECT COUNT(*) FROM rooms WHERE creator_kind='agent' AND"
-                " creator_id=?",
-                (creator.id,),
+                " creator_id=? AND changed_at >= ?",
+                (
+                    creator.id,
+                    (datetime.now(UTC) - timedelta(days=RETENTION_DAYS)).isoformat(),
+                ),
             ).fetchone()[0]
             if owned >= MAX_OWNED:
-                raise RoomError("rate_limited", f"you already have {MAX_OWNED} rooms")
+                raise RoomError(
+                    "room_limit",
+                    f"Room limit reached ({MAX_OWNED} with changes in the last "
+                    f"{RETENTION_DAYS} days). Use an existing room or ask a person "
+                    "to delete an unused room.",
+                )
             made = conn.execute(
                 "SELECT COUNT(*) FROM rooms WHERE creator_kind = 'agent'"
                 " AND creator_id = ? AND created_at >= ?",

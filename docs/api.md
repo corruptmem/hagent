@@ -3512,6 +3512,8 @@ targets of the calls of the agent in the last `days` days, newest first:
 
 - One item for each target and source. `source` is `audit` (change rows)
   or `testing` (record writes). A call to two entities counts for each.
+- If the latest audit entry for a target holds only some target IDs,
+  `last_target_count` gives the number before the app shortened the list.
 - `kind` is `entity`, `all`, `area`, `device`, `floor`, `label`, `service`
   or `command`. `entity_id` is the entity ID for the kind `entity`, else
   `null`.
@@ -3533,8 +3535,7 @@ targets of the calls of the agent in the last `days` days, newest first:
   is an ISO time that is not after the write time, in UTC. Else it is the
   write time. The window and the order use this time.
 - `skipped` counts the values of a record output that have another shape,
-  and the targets over 255 characters. The list leaves them out: the
-  history route refuses such a target.
+  targets over 255 characters and target IDs omitted from large audit requests.
 - `last_error` passes the redaction of the audit view (see "Audit log").
 
 Errors: `bad_request` (400) for a bad parameter, `agent_not_found` (404).
@@ -5096,7 +5097,7 @@ tool call or an audit write waits for at most one batch. The setting
 | Permitted reads in the audit log | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows of the agent |
 | Invocations that ended | older than `chat_days`, or past the newest `chats_per_agent` rows of the agent |
 | Messages of the agent, and the ended operator messages and answers of its inbox | older than `chat_days`, or past the newest `chats_per_agent` rows of each of the two kinds |
-| Closed pins and their replies | closed for more than `chat_days`. An open pin protects its post. All pins go with a deleted agent. |
+| Closed pins and their replies | closed for more than `chat_days`. A pin protects its post from the age and count rules until the pin expires. All pins go with a deleted agent. |
 | Decided harness requests | the message of the card is deleted |
 | Each row above | the agent is deleted. An invocation that a provider call names stays until `chat_days` |
 
@@ -5162,10 +5163,11 @@ has `shadow`: `true` for an old would-be write of the removed code harness.
 - After 1,000 denials of one agent in a UTC day, one `audit.denied` row
   holds the additional count in `request.count`. Its reason code is
   `daily_summary`. It has no invocation or trace.
-- A request above 4 KiB keeps the target fields that fit, the full size
+- The app keeps requests up to 4 KiB for reads and denials and 256 KiB
+  for permitted changes. Above that limit it keeps the full size
   (`request_bytes`) and the SHA-256 digest (`sha256`) of the sorted ASCII
-  JSON. The app keeps long note requests separately for note history
-  and restores, up to 128 KiB each.
+  JSON. It keeps short scalar fields (up to 255 characters), the first 20
+  IDs per target list and the total (`target_count`) as space permits.
 - `origin` is `machine` for an HA call from a machine through its channel.
   An old row can have `code` or `null`.
 - `previous` is the previous version of the item of an `admin` change.

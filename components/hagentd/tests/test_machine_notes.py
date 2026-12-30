@@ -620,7 +620,7 @@ async def test_a_failed_change_has_nothing_to_put_back(
     assert notes.ha.entities["light.lounge"] == "Good"
 
 
-async def test_long_note_has_compact_audit_and_full_history(
+async def test_long_note_has_full_audit_and_history(
     notes: Notes, api: TestClient[Any, Any]
 ) -> None:
     text = "🎵" * 10_000
@@ -629,5 +629,4 @@ async def test_long_note_has_compact_audit_and_full_history(
     [change] = (await (await api.get(base)).json())["items"]
     assert change["after"] == text
     [row] = [r for r in await notes.env.audit() if r["tool"] == "notes.set"]
-    assert len(row["request"].encode()) <= 4096
-    assert json.loads(row["request"])["request_bytes"] > 100_000
+    assert json.loads(row["request"])["text"] == text

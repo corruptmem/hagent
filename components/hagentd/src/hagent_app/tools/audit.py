@@ -103,26 +103,50 @@ def row_origin(row: sqlite3.Row) -> str | None:
 DENIALS_PER_DAY = 1000
 # One page of 100 ordinary requests needs at most 400 KiB of JSON.
 REQUEST_BYTES = 4096
-# Note history reads the complete approved text (10,000 characters, up to
-# 12 ASCII bytes each in JSON), plus its target and registry key.
-NOTE_BYTES = 128 * 1024
-_TARGET_FIELDS = (
-    "domain",
-    "service",
-    "return_response",
-    "entity_id",
-    "target",
-    "entity_ids",
-    "path",
-    "type",
-    "statistic_ids",
-    "list",
-    "subscribe",
-)
+# Keep complete ordinary dashboards and expanded area calls in the permanent
+# record. A single change can use as much as 64 ordinary read requests.
+CHANGE_BYTES = 256 * 1024
+# Keep a page of IDs and scalar fields up to HA's usual identifier length.
+_TARGET_SAMPLE = 20
+_SHORT_TEXT = 255
+_ID_KEYS = ("entity_id", "entity_ids", "device_id", "area_id", "floor_id", "label_id")
 
 
-def _request(call: AuditCall, raw: str) -> str:
-    if len(raw) <= REQUEST_BYTES:
+def _targets(request: dict[str, Any]) -> dict[str, Any]:
+    """Keep target IDs in the original shape for the list of changed entities."""
+    kept: dict[str, Any] = {}
+    count = 0
+    for key in ("target", "data", ""):
+        group = request.get(key) if key else request
+        if not isinstance(group, dict):
+            continue
+        ids: dict[str, Any] = {}
+        for name in _ID_KEYS:
+            value = group.get(name)
+            if isinstance(value, list):
+                count += len(value)
+                ids[name] = [
+                    v
+                    for v in value[:_TARGET_SAMPLE]
+                    if isinstance(v, str) and len(v) <= _SHORT_TEXT
+                ]
+            elif isinstance(value, str) and len(value) <= _SHORT_TEXT:
+                ids[name] = value
+                count += 1
+        if ids:
+            if key:
+                kept[key] = ids
+            else:
+                kept.update(ids)
+            kept["target_count"] = count
+            break
+    return kept
+
+
+def _request(request: Any, *, change: bool = False) -> str:
+    raw = _json(request)
+    limit = CHANGE_BYTES if change else REQUEST_BYTES
+    if len(raw) <= limit:
         return raw
     # Keep structured fields so the normal redaction still applies. Never
     # embed a fragment of a JSON string that could hide a sensitive key.
@@ -130,12 +154,23 @@ def _request(call: AuditCall, raw: str) -> str:
         "request_bytes": len(raw),
         "sha256": hashlib.sha256(raw.encode()).hexdigest(),
     }
-    if isinstance(call.request, dict):
-        for key in _TARGET_FIELDS:
-            if key in call.request:
-                trial = {**part, key: call.request[key]}
-                if len(_json(trial)) <= REQUEST_BYTES:
-                    part = trial
+    if isinstance(request, dict):
+        targets = _targets(request)
+        if len(_json({**part, **targets})) <= limit:
+            part.update(targets)
+        remaining = limit - len(_json(part))
+        for key, value in request.items():
+            if key in part or key == "target_count":
+                continue
+            if isinstance(value, (list, dict)) or (
+                isinstance(value, str) and len(value) > _SHORT_TEXT
+            ):
+                continue
+            # A one-field object has two braces instead of the comma and space.
+            size = len(_json({key: value}))
+            if size <= remaining:
+                part[key] = value
+                remaining -= size
     return _json(part)
 
 
@@ -203,7 +238,7 @@ class AuditLog:
                     call.invocation_id,
                     call.tool,
                     call.level,
-                    _request(call, _json(call.request)),
+                    _request(call.request),
                     code,
                     reason[:1024],
                     *_stored(call.origin),
@@ -225,11 +260,6 @@ class AuditLog:
         trace = current_trace.get()
 
         def run(conn: sqlite3.Connection) -> int:
-            raw = _json(call.request)
-            note = call.tool in ("notes.set", "notes.restore")
-            if note and len(raw) > NOTE_BYTES:
-                msg = "the note exceeds the history limit"
-                raise ValueError(msg)
             cur = conn.execute(
                 "INSERT INTO tool_audit (id,created_at, agent_id, agent_version,"
                 " invocation_id, tool, level, request, decision, status,"
@@ -244,7 +274,9 @@ class AuditLog:
                     call.invocation_id,
                     call.tool,
                     call.level,
-                    _request(call, raw),
+                    _request(
+                        call.request, change=not call.code_read and call.level != "read"
+                    ),
                     None if previous is None else _json(previous),
                     previous_note,
                     *_stored(call.origin),
@@ -252,11 +284,6 @@ class AuditLog:
                     *(trace or (None, None)),
                 ),
             )
-            if note and len(raw) > REQUEST_BYTES:
-                conn.execute(
-                    "INSERT INTO audit_note_history(audit_id,full_request) VALUES(?,?)",
-                    (cur.lastrowid, raw),
-                )
             return int(cur.lastrowid or 0)
 
         return await self._write(call, trace, run)
@@ -278,7 +305,9 @@ class AuditLog:
 
         return await self._db.run(run)
 
-    async def refused(self, row_id: int, code: str, reason: str) -> None:
+    async def refused(
+        self, row_id: int, call: AuditCall, code: str, reason: str
+    ) -> None:
         """Turn the row of a permitted call into a denied one: a new check
         after ``begin`` refused the call, so it did not run."""
 
@@ -295,14 +324,16 @@ class AuditLog:
                 if _summary(conn, row[0], row[1], now) is not None:
                     conn.execute("DELETE FROM tool_audit WHERE id=?", (row_id,))
                     return
+                # Use the original arguments for the digest, even if the
+                # pending row already held a shortened change request.
                 conn.execute(
-                    "DELETE FROM audit_note_history WHERE audit_id=?", (row_id,)
+                    "DELETE FROM audit_large_calls WHERE audit_id=?", (row_id,)
                 )
                 conn.execute(
                     "UPDATE tool_audit SET decision = 'denied', status = 'denied',"
-                    " reason_code = ?, reason = ?, code_read = 0, finished_at = ?"
+                    " request=?, reason_code=?, reason=?, code_read=0, finished_at=?"
                     " WHERE id = ?",
-                    (code, reason[:1024], now, row_id),
+                    (_request(call.request), code, reason[:1024], now, row_id),
                 )
 
         await self._db.run(run)

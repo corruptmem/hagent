@@ -3330,7 +3330,9 @@ Room and message:
   number, the page holds the newest messages. `limit` is 1 to 200, default 50.
 - Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`,
   `peer_sub_agent`, `mention_all_not_allowed` (403), `peer_not_found`,
-  `peer_off`, `room_full` (409), `rate_limited` and `unavailable`.
+  `peer_off`, `room_full`, `room_limit` (409), `rate_limited` and `unavailable`.
+  At `room_limit`, use an existing room or ask a person to delete an unused room.
+  A room stops counting after 90 days without a change.
 - An invite of an agent that is not in `peers.send_to` gives `peer_not_allowed`,
   also when no agent has the ID.
 - `hears` of a member is `all` or `mentions`. A person sets it for each room.
@@ -3967,7 +3969,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | A2A sends and mentions in rooms | `peers.max_per_hour` for each pair, together | peer service | `peer_rate_limit` |
 | API calls (section 5.15) | 600 in 60 s for each caller and receiver; 8 open for each caller and port; 4 MiB for one request body; 300 s to the start of the answer and between two parts of it | channel server | `rate_limited`, `too_large`, `port_timeout` |
 | Stored bodies of the calls to one agent (section 18.20) | 64 MiB for the A2A and API calls together, queries included; 250,000 API calls | traffic record | the app removes the oldest API bodies, then the oldest queries, then the oldest message bodies |
-| Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 500 rooms for each creator (ten days at this rate), 256 MiB of messages for each agent creator, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
+| Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 500 rooms changed in the last 90 days per agent creator (ten days at the creation limit), 256 MiB of messages for each agent creator, 600 posts of one agent in one hour | room service | `room_full`, `room_limit`, `rate_limited` |
 | Reactions | 5 emojis of one sender and 20 different emojis on a message | room service | `conflict` |
 | Changes of rooms | 600 changes of reactions, and 600 of `PUT /rooms/hearing`, of one agent in one hour. A call that changes nothing does not count | room service | `rate_limited` |
 | News of one agent for another | 60 new items in one hour across all rooms | room service | further messages stay in the room without a new item |
@@ -4011,12 +4013,12 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `provider_calls` | One metered call | No count cap | Keep for costs and budgets | `providers/meter.py` |
 | `budget_reservations` | One amount per pending call | Active reservations | Release on completion or startup. Keep pending charges through deletion | `providers/meter.py` |
 | `budget_holds` | Amount and day | By payer | Keep for the budget day or until reset at startup | `providers/meter.py` |
-| `tool_audit` | Request 4 KiB | Reads 100,000. Denials 1,000 plus one summary per UTC day | Reads 14 days and denials 30 days, then delete. Keep the last read ID and the permanent change history | `tools/audit.py`, `agents/record_retention.py` |
-| `audit_note_history` | Full request up to 128 KiB | One per long note change | Keep with the audit entry for note history and restores | `tools/audit.py`, `machine/note_api.py` |
+| `tool_audit` | Requests of reads and denials 4 KiB, permitted changes 256 KiB. No size limit on the previous value (`previous`) | No count limit on permitted changes. Reads 100,000. Denials 1,000 plus one summary per UTC day | Reads 14 days and denials 30 days, then delete. Keep the last read ID and the permanent change history | `tools/audit.py`, `agents/record_retention.py` |
+| `audit_large_calls` | Group target up to 200 characters, status and trace flag | One per large audit row | Keep with its audit row for the hourly view. Remove with the row | `machine/trace_view.py` and `storage/migrations/20261230172509_audit_large_calls.sql` |
 | `audit_denials` | Day, count and summary ID | One per active day | Delete. Prune previous days | `tools/audit.py` |
 | `audit_sequence` | One integer | One per installation | Keep to prevent ID reuse | `tools/audit.py` |
 | `tool_scope_snapshots` | Entity sets from the registry | One | Keep last comparison state with the agent identity | `tools/monitor.py` |
-| `code_chat_posts` | Text 64,000 characters or step 200 | 600 of each per hour, 256 MiB together | Chat rule. Keep drafts, open pins, questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `code_chat_posts` | Text 64,000 characters or step 200 | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
 | `machine_messages` | One post, up to 6 choices and 10 attachments | One per post | Prune with missing posts. Delete | `machine/messages.py` |
 | `machine_chat_order` | One sequence number | One per ended text or card | Prune with missing posts. Delete | `machine/chat_reads.py` |
 | `machine_chat_reads` | One read position | One per reader | Replace on read. Delete | `machine/chat_reads.py` |
@@ -4064,7 +4066,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `managed_inputs` | One spec and value | 100 with outputs | Remove on request. Delete | `inputs/store.py`, `inputs/component.py` |
 | `Output images` | 4 MiB | 32 MiB | Keep only the latest image of each output. Delete | `outputs/images.py`, `outputs/component.py` |
 | `output_writes` | One value and attributes | 2,000 per key and shadow flag | Oldest go first. Delete | `outputs/history.py` |
-| `rooms` | Name 120 characters | 500 per agent creator, 50 new per day | Keep for other members. A person can delete. Remove empty inactive rooms after 90 days | `rooms/store.py` |
+| `rooms` | Name 120 characters | 500 changed in the last 90 days per agent creator, 50 new per day | Keep for other members. A person can delete. Remove empty inactive rooms after 90 days | `rooms/store.py` |
 | `room_members` | Membership and cursor | 20 agents per room | Leave on removal. Delete | `rooms/store.py`, `agents/store.py` |
 | `room_messages` | 8,000 characters | 600 posts per hour, 256 MiB across an agent creator's rooms | Keep for readers for 90 days, newest 10,000 and last hour subject to byte limit | `rooms/store.py` |
 | `room_mentions` | One target and state | 20 per message, accepted sends share the peer limit | Keep with shared messages for delivery history | `rooms/store.py`, `peers/service.py` |

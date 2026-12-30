@@ -13,14 +13,20 @@ BATCH = 256
 
 # A request card has an open pin. Also check the state independently so
 # retention protects the conversation while the operator makes a decision.
-CHAT_REMOVABLE = """
-NOT EXISTS (SELECT 1 FROM code_pins p WHERE p.agent_id=:agent
-    AND p.message_id='post-' || code_chat_posts.id AND p.unpinned_at IS NULL)
-AND NOT EXISTS (SELECT 1 FROM machine_messages m
+_UNPROTECTED = """
+NOT EXISTS (SELECT 1 FROM machine_messages m
     LEFT JOIN machine_requests r ON r.id=m.request_id
     WHERE m.id=code_chat_posts.id AND (m.state='draft'
     OR m.question_state='open' OR r.state='open'))
 """
+
+
+# Age and count follow the lifetime of the pin, including closed history.
+# Only an open pin reserves space against the hard byte limit.
+_PIN = """ AND NOT EXISTS (SELECT 1 FROM code_pins p WHERE p.agent_id=:agent
+    AND p.message_id='post-' || code_chat_posts.id"""
+CHAT_REMOVABLE = _UNPROTECTED + _PIN + ")"
+_BYTE_REMOVABLE = _UNPROTECTED + _PIN + " AND p.unpinned_at IS NULL)"
 
 
 def backfill(conn: sqlite3.Connection, kind: str = "chat") -> int:
@@ -76,7 +82,7 @@ def trim_chat(conn: sqlite3.Connection, agent: str, keep: str = "") -> int:
     rows = conn.execute(
         "SELECT item,bytes FROM message_sizes s JOIN code_chat_posts ON id=s.item"  # noqa: S608 - constant predicate
         " WHERE s.kind='chat' AND s.agent_id=:agent AND item!=:keep AND "
-        + CHAT_REMOVABLE
+        + _BYTE_REMOVABLE
         + " ORDER BY s.at,s.rowid LIMIT :batch",
         {"agent": agent, "keep": keep, "batch": BATCH},
     )

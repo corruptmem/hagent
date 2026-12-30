@@ -54,9 +54,7 @@ DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
 # The tools stand literally in the query, so SQLite uses the index tool_audit_notes.
 _ROWS = (
-    "SELECT id, created_at, tool, COALESCE(full_request,request) AS request,"
-    " previous, status, error FROM tool_audit"
-    " LEFT JOIN audit_note_history ON audit_id=tool_audit.id"
+    "SELECT id, created_at, tool, request, previous, status, error FROM tool_audit"
     " WHERE agent_id = ? AND tool IN ('notes.set', 'notes.restore')"
     " AND decision = 'allowed'"
 )

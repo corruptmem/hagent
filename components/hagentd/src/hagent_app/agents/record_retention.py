@@ -77,6 +77,8 @@ _LOG = logging.getLogger(__name__)
 
 # The most rows that one batch deletes.
 BATCH_ROWS = 1000
+# Four of the largest legacy requests per transaction, or one larger row.
+DENIAL_BATCH_BYTES = 16 * 1024**2
 # The pause between two batches, so that other database work runs.
 PAUSE_SECONDS = 0.05
 # The time from the start of the app to the first prune, and between two.
@@ -259,18 +261,30 @@ def _denials(
     """Page through the decision index. Limit rows examined as well as deletes."""
     with transaction(conn):
         rows = conn.execute(
-            "SELECT created_at,id, created_at < ? OR NOT EXISTS"
+            "SELECT created_at,id,octet_length(request), created_at < ? OR NOT EXISTS"
             " (SELECT 1 FROM agents WHERE agents.id=tool_audit.agent_id AND"
             " deleted_at IS NULL)"
             " FROM tool_audit WHERE decision='denied' AND (created_at,id) > (?,?)"
             " ORDER BY created_at,id LIMIT ?",
             (before, *cursor, BATCH_ROWS),
-        ).fetchall()
-        doomed = [r[1] for r in rows if r[2]]
-        conn.executemany("DELETE FROM tool_audit WHERE id=?", [(i,) for i in doomed])
-        return len(doomed), (rows[-1][0], rows[-1][1]) if len(
-            rows
-        ) == BATCH_ROWS else None
+        )
+        doomed: list[tuple[int]] = []
+        size = 0
+        resume = None
+        for index, (created, ident, length, expired) in enumerate(rows, 1):
+            if expired:
+                if doomed and size + length > DENIAL_BATCH_BYTES:
+                    resume = cursor
+                    break
+                doomed.append((ident,))
+                size += length
+            cursor = (created, ident)
+            if size >= DENIAL_BATCH_BYTES or index == BATCH_ROWS:
+                resume = cursor
+                break
+        rows.close()
+        conn.executemany("DELETE FROM tool_audit WHERE id=?", doomed)
+        return len(doomed), resume
 
 
 # ------------------------------------------------------------ the chat

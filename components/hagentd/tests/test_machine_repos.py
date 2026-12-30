@@ -622,3 +622,15 @@ async def test_unregister_ends_sync_and_push(env: Env) -> None:
         env.repos.pusher._busy,
     ):
         assert key not in mapping
+
+
+async def test_register_during_sync(env: Env) -> None:
+    commit(env.repo)
+    await register(env)
+    await env.repos.idle()
+    key = key_of(env.agent_id, "climate-agent")
+    async with env.repos._sync_lock(key):
+        async with asyncio.timeout(3):
+            _, new = await register(env)
+        assert not new
+    await env.repos.idle()

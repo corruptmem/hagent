@@ -997,7 +997,7 @@ async def test_room_bytes_by_creator(
     await rooms.say(second, text="🎵" * 512)
     assert not await rooms.env.db("SELECT 1 FROM room_messages WHERE room_id=?", first)
     assert await rooms.env.db("SELECT 1 FROM room_messages WHERE room_id=?", second)
-    await rooms.agent(a, "POST", "", {"name": "W"}, 429)
+    await rooms.agent(a, "POST", "", {"name": "W"}, 409)
 
 
 async def test_rooms_page_cost(rooms: Rooms) -> None:
@@ -1018,3 +1018,21 @@ async def test_rooms_page_cost(rooms: Rooms) -> None:
     assert not {r["id"] for r in first["items"]}.intersection(
         r["id"] for r in second["items"]
     )
+
+
+async def test_room_allowance_follows_recent_changes(
+    rooms: Rooms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "MAX_OWNED", 1)
+    a, _ = await _linked(rooms.env, "Ada", "Ben")
+    room = (await rooms.agent(a, "POST", "", {"name": "Old"}, 201))["id"]
+    old = (datetime.now(UTC) - timedelta(days=91)).isoformat()
+    await rooms.env.db(
+        "UPDATE rooms SET changed_at=?, created_at=? WHERE id=?", old, old, room
+    )
+    await rooms.agent(a, "POST", "", {"name": "New"}, 201)
+    assert (await rooms.agent(a, "GET", f"/{room}"))["name"] == "Old"
+    refused = await rooms.agent(a, "POST", "", {"name": "Third"}, 409)
+    assert refused["error"]["code"] == "room_limit"
+    assert "90 days" in refused["error"]["message"]
+    assert refused["error"]["retry_after"] is None
