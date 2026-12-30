@@ -1116,6 +1116,56 @@ async def exported(env: Env, tmp_path: Path) -> Exported:
     return Exported(f"{base}/versions/{saved['id']}/export", rootfs, agent.id)
 
 
+async def test_the_file_browser_shows_a_version_of_a_stopped_machine(
+    env: Env, exported: Exported, tmp_path: Path
+) -> None:
+    (tmp_path / "secret").write_text("app token")
+    (exported.rootfs / "srv/agent").mkdir(parents=True)
+    (exported.rootfs / "srv/agent/main.py").write_text("print('old')\n")
+    (exported.rootfs / "leak").symlink_to(tmp_path / "secret")
+    await env.machine._machines().stop(exported.agent_id)
+    base = f"/api/agents/{exported.agent_id}/machine"
+    version = exported.url.split("/")[-2]
+
+    async def get(route: str, /, **query: str) -> tuple[int, bytes]:
+        response = await env.api.get(f"{base}/{route}", params=query)
+        assert response.status != 200 or (
+            response.headers["Cache-Control"] == "no-store"
+        )
+        return response.status, await response.read()
+
+    status, body = await get("fs", version=version)
+    assert (status, json.loads(body)["path"]) == (200, "/srv/agent")
+    assert [e["name"] for e in json.loads(body)["entries"]] == ["main.py"]
+    file = {"path": "/srv/agent/main.py", "version": version}
+    status, body = await get("fs", **file)
+    assert (status, json.loads(body)["text"]) == (200, "print('old')")
+    assert await get("fs/download", **file) == (200, b"print('old')\n")
+    # The machine itself does not run.
+    status, body = await get("fs", path="/")
+    assert (status, json.loads(body)["error"]["code"]) == (409, "machine_not_running")
+
+    unknown = version[:-6] + "zzzzzz"
+    for query, answer in (
+        ({"path": "/leak", "version": version}, (404, "not_found")),
+        ({"path": "/", "version": unknown}, (404, "not_found")),
+        ({"path": "/", "version": "../../secret"}, (404, "not_found")),
+        ({"path": "/", "version": ""}, (404, "not_found")),
+        ({"path": "/..", "version": version}, (400, "bad_request")),
+    ):
+        for route in ("fs", "fs/download"):
+            status, body = await get(route, **query)
+            assert (status, json.loads(body)["error"]["code"]) == answer
+    # The app has no mount of the pool.
+    exported.rootfs.rename(tmp_path / "gone")
+    for route in ("fs", "fs/download"):
+        status, body = await get(route, path="/", version=version)
+        assert (status, json.loads(body)["error"]["code"]) == (
+            503,
+            "version_unavailable",
+        )
+
+
 def _sparse(path: Path, size: int) -> None:
     with path.open("wb") as file:
         file.truncate(size)

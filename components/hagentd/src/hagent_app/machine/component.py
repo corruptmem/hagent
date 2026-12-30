@@ -421,7 +421,9 @@ class MachineComponent:
         self.ha = HAGateway(services)
         directory = Directory(services, self.ha)
         machines = self.machines
-        self.browse = MachineFiles(self._incus, machines, self._starting)
+        self.browse = MachineFiles(
+            self._incus, machines, self._starting, version_root=self._version_root
+        )
         # Each stop and restart ends the reads of the file browser first.
         machines.stopping = self.browse.stopping
         self.records = machines.records = StateRecords(
@@ -835,6 +837,12 @@ class MachineComponent:
         if self._reader is None or self.versions is None:
             return None
         return self._reader, self.versions
+
+    async def _version_root(self, agent_id: str, version: str) -> Path | None:
+        """The folder of a version for the file browser (TASK-293.18)."""
+        if self.versions is None:
+            return None
+        return await self.versions.folder(agent_id, version)
 
     def _browse_parts(self) -> tuple[AgentReader, MachineFiles] | None:
         if self._reader is None or self.browse is None:

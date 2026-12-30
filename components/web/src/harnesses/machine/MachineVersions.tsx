@@ -11,6 +11,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { request } from "../../api/client";
+import {
+  machinePath as base,
+  machineVersionsKey,
+  machineVersionsQuery,
+  VERSION_REASON,
+  type MachineVersion,
+} from "../../api/machineVersions";
 import { appUrl } from "../../base";
 import { formatDate } from "../../components/dateTime";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -23,29 +30,6 @@ import {
   StatusChip,
 } from "../../components/ui";
 
-export interface MachineVersion {
-  id: string;
-  time: string;
-  label: string;
-  reason:
-    "agent" | "schedule" | "definition_change" | "before_revert" | "operator";
-  bytes: number;
-  broken: boolean;
-  mounted: boolean;
-  revert_error: "old_layout" | null;
-}
-
-export interface MachineVersions {
-  versions: MachineVersion[];
-  disk_used_bytes: number;
-  disk_cap_bytes: number;
-  /** The disk use that the cap cannot remove (TASK-237). */
-  disk_kept_bytes: number;
-  /** The kept versions fill the cap: no new version fits. */
-  cap_full: boolean;
-  broken_mounted: string | null;
-}
-
 interface RevertResult {
   version: string;
   broken_version: string;
@@ -53,29 +37,12 @@ interface RevertResult {
   started: boolean;
 }
 
-const REASON: Record<MachineVersion["reason"], string> = {
-  agent: "Agent",
-  schedule: "Daily",
-  definition_change: "Definition change",
-  before_revert: "Before revert",
-  operator: "Operator",
-};
-
 /** The longest label that the app takes. */
 const MAX_LABEL = 200;
 
-const base = (agentId: string) =>
-  `api/agents/${encodeURIComponent(agentId)}/machine`;
-
-const machineVersionsKey = (agentId: string) => ["machine-versions", agentId];
-
 export function MachineVersionsView({ agentId }: { agentId: string }) {
   const client = useQueryClient();
-  const key = machineVersionsKey(agentId);
-  const versions = useQuery({
-    queryKey: key,
-    queryFn: () => request<MachineVersions>("GET", `${base(agentId)}/versions`),
-  });
+  const versions = useQuery(machineVersionsQuery(agentId));
   const [reverting, setReverting] = useState<MachineVersion | null>(null);
   const [deleting, setDeleting] = useState<MachineVersion | null>(null);
   const [mount, setMount] = useState(true);
@@ -83,7 +50,8 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
   const [done, setDone] = useState<(RevertResult & { asked: boolean }) | null>(
     null,
   );
-  const refresh = () => client.invalidateQueries({ queryKey: key });
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: machineVersionsKey(agentId) });
 
   const save = useMutation({
     mutationFn: (text: string) =>
@@ -208,7 +176,9 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
                 <div className="machine-version-main">
                   <span className="machine-version-head">
                     <strong title={v.id}>{formatDate(v.time)}</strong>
-                    <StatusChip tone="neutral">{REASON[v.reason]}</StatusChip>
+                    <StatusChip tone="neutral">
+                      {VERSION_REASON[v.reason]}
+                    </StatusChip>
                     {v.mounted ? (
                       <StatusChip tone="warning">/mnt/broken</StatusChip>
                     ) : null}

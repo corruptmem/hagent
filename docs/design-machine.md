@@ -6257,7 +6257,8 @@ calls of this kind in one hour. The trace panel shows them so:
 #### Files
 
 The machine is hostile, and the app has the administrator socket of Incus. So
-one rule holds: no path of the machine ever becomes a path of the host.
+one rule holds: no path of the running machine ever becomes a path of the host.
+The files of a version have a rule of their own (see "Files of a version").
 
 - **Transport.** The app uses the SFTP call of the Incus API
   (`GET /1.0/instances/<name>/sftp`). SFTP is the file protocol of SSH. The
@@ -6267,8 +6268,8 @@ one rule holds: no path of the machine ever becomes a path of the host.
 - **Why not the file call of Incus.** The call `/files` gives no type for a
   device or a named pipe, and it opens them. It also has no limit for a
   directory.
-- **Why not the pool directory.** The export of a version reads the disk of
-  the host. A link in that tree could lead to the host.
+- **Why not the pool directory.** A link in that tree could lead to the host,
+  and the running machine can change the tree between a check and a read.
 - **Links.** The app follows each link itself, one part at a time, with at
   most 40 links. So the screen shows the real place, and the app knows the
   type of the target before it opens it.
@@ -6323,6 +6324,22 @@ The thread belongs to the files of this one machine.
 
 In the panel, nothing changes by itself. A change event reloads no file. The
 operator picks a file or uses "Read again".
+
+**Files of a version (TASK-293.18).** The operator can choose a version in the
+panel. The app then reads the snapshot from its read-only mount of the pool
+(`machine/snapshot_files.py`). So it works for a machine that is off. A stop of
+the machine does not end the read. The limits, the places and the rules for links,
+kernel files and special files are those of the running machine.
+
+- The app resolves each link itself, as text, inside the version. It never gives a
+  link to the kernel of the host.
+- The app opens a path one part at a time, from the folder of the snapshot, with
+  `O_NOFOLLOW`. A part that is a link ends the read. So no path leads out of the
+  snapshot.
+- The app gets the type of a file through an `O_PATH` handle. This handle does not
+  open the file. The app then opens only a regular file or a directory, through the
+  same handle. So a device or a named pipe never opens.
+- Each read opens and closes its own handles, so a stopped request leaves none.
 
 #### Brief
 

@@ -11,7 +11,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import type { MachineVersion, MachineVersions } from "./MachineVersions";
+import type {
+  MachineVersion,
+  MachineVersions,
+} from "../../api/machineVersions";
 
 const BASE = `/api/agents/${AGENT_ID}/machine`;
 const PANEL = `/agents/${AGENT_ID}/chat?view=versions`;

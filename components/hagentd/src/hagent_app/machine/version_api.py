@@ -151,14 +151,11 @@ class VersionApi:
         agent_id, versions = await self._agent(request)
         with _errors():
             try:
-                found = await versions.has(agent_id, version)
+                root = await versions.folder(agent_id, version)
             except (aiohttp.ClientError, TimeoutError) as err:
                 raise ApiError(502, "incus_error", "Incus did not answer") from err
-            if not found:
-                raise VersionError("not_found", "no version with this ID")
-            root = Path(versions.snapshot_root(agent_id, version))
             patterns = await versions.exclude(agent_id)
-        if not await asyncio.to_thread(root.is_dir):
+        if root is None:
             raise ApiError(
                 503,
                 "export_unavailable",

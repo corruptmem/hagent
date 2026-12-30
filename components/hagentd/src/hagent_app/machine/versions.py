@@ -39,6 +39,7 @@ import string
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.machine.allowlist import SNAPSHOT_NAME, old_mount
@@ -484,6 +485,14 @@ class MachineVersions:
 
     async def has(self, agent_id: str, version: str) -> bool:
         return version in {s.name for s in await self._snaps(agent_id)}
+
+    async def folder(self, agent_id: str, version: str) -> Path | None:
+        """The root file system of a version on the host. ``None``: the app
+        cannot see the snapshots of the pool."""
+        root = Path(self.snapshot_root(agent_id, version))
+        if not await self.has(agent_id, version):
+            raise VersionError("not_found", "no version with this ID")
+        return root if await asyncio.to_thread(root.is_dir) else None
 
     # ----------------------------------------------------------- writes
 

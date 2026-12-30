@@ -7544,6 +7544,22 @@ table.machine-processes {
   margin: 12px 18px;
 }
 
+/* The version of the files (TASK-293.18), above the panel. */
+.machine-fs-version {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -16px -18px 16px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--hg-color-divider);
+  white-space: nowrap;
+}
+
+.machine-fs-version select {
+  flex: 1;
+  min-width: 0;
+}
+
 .machine-fs-again {
   display: flex;
   flex-wrap: wrap;

@@ -2500,6 +2500,11 @@ query uses 3 bytes for each byte of a character that is not ASCII. So a path
 of 800 such characters of 3 bytes is near the limit. The UI does not send a
 longer request. It tells the operator that the path is too long.
 
+Both routes take `version=<id>`, the ID of a version of the machine (see
+"Versions of a machine agent"). They then read the files of this version from its
+snapshot, with the same limits and answers. The machine can be off. The app
+resolves each link inside the version.
+
 `GET api/agents/{id}/machine/fs?path=<token>` returns a directory or a file.
 With no `path` it returns `/srv/agent`, or `/` when that directory does not
 exist. The app follows a symbolic link inside the machine. The answer then
@@ -2519,7 +2524,7 @@ has the path of the real place.
   named pipe or a socket). Directories and links to directories come first,
   then the order of the bytes of the names.
 - A link entry has `target_type` (`directory`, `file` or `special`) when the
-  app resolves its target inside the machine through SFTP. A broken link, a
+  app resolves its target inside the machine. A broken link, a
   link loop, a link to `/proc` or `/sys`, a refused target or a link past the
   listing limits omits `target_type`. The app resolves at most 100 links in
   one directory (in sorted order), within 2 seconds total. Each link follows
@@ -2561,15 +2566,16 @@ and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
 | 400 | `bad_request` | The path is not absolute, has a part `..` or is too long. |
 | 403 | `no_access` | The machine refused the read. |
 | 403 | `kernel_files` | The path leads to `/proc` or `/sys`. The app does not know a kernel file system at another place. |
-| 404 | `not_found` | Nothing is at this path, or the path has more than 40 links. |
+| 404 | `not_found` | Nothing is at this path, the path has more than 40 links, or the machine has no version with this ID. |
 | 404 | `agent_not_found` | No machine agent has this ID. |
-| 409 | `machine_not_running` | `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
+| 409 | `machine_not_running` | Only without `version`. `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
 | 409 | `not_a_file` | A download of a directory or a special file. |
 | 409 | `no_size` | A download of a file that has content and gives the size 0. |
 | 413 | `too_large` | A download above 256 MiB. |
 | 429 | `busy` | 3 views of this agent or 8 of all agents run now. Downloads have the same numbers of their own. |
 | 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
+| 503 | `version_unavailable` | The app cannot see the snapshots of the pool. See `deploy/machine/README.md`. |
 | 504 | `timeout` | A view took more than 10 seconds, or one read of a download did. |
 
 ### State of a machine
