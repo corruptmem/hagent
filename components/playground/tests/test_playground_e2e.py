@@ -1249,6 +1249,9 @@ def test_a_person_signs_in_with_home_assistant(world: World, page: Page) -> None
     world.order(change, user_id=user["id"], password=password)
     page.route("**/auth/providers*", _only_the_password)
     for path in ("/", "/agents", f"/agents/{world.agents[0]}/chat"):
+        # An open page of the UI goes to the login when its session is gone. This would
+        # stop the next ``goto``.
+        page.goto("about:blank")
         page.context.clear_cookies()
         page.goto(f"{ui}{path}")
         page.get_by_role("button", name="Sign in with Home Assistant").click()
