@@ -322,7 +322,8 @@ async def test_an_install_runs_and_writes_nothing(
     def scanner(
         command: list[str], *, env: dict[str, str], stdin: int, stdout: int
     ) -> subprocess.Popen[bytes]:
-        assert command == [sys.executable, "-I", "-m", "hagent_app.skills.scan"]
+        scan = [sys.executable, "-I", "-m", "hagent_app.skills.scan"]
+        assert command == [*scan, "4.0"]  # seconds of CPU
         assert env == {}
         assert stdin == stdout == subprocess.PIPE
         assert not sent

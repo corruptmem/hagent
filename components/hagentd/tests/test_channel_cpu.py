@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from hagent_app.machine import a2a, bodies, files, otlp
 from hagent_app.machine.channel_index import TEXTS
 from hagent_app.outputs.images import MAX_IMAGE_BYTES
 from hagent_app.router import InvocationRequest
-from helpers.cpu import Cpu, measure
+from helpers.cpu import Cpu, best, measure
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
 )
@@ -226,8 +227,9 @@ def test_channel_cpu_coverage() -> None:
 
 
 def _check(samples: list[Cpu]) -> None:
-    assert min(s.loop for s in samples) < 0.050, samples
-    assert min(s.database for s in samples) < 0.100, samples
+    cpu = best(samples)
+    assert cpu.loop / cpu.scale < 0.050, samples
+    assert cpu.database / cpu.scale < 0.100, samples
 
 
 async def _room_path(env: Env, agent: str, route: str) -> str:
@@ -366,6 +368,14 @@ async def test_channel_cpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     method = route.split(maxsplit=1)[0]
+    rewriters: list[int] = []
+    rewrite = a2a.rewrite_card
+
+    def rewrite_card(card: Any, receiver_id: str) -> dict[str, Any]:
+        rewriters.append(threading.get_ident())
+        return rewrite(card, receiver_id)
+
+    monkeypatch.setattr(a2a, "rewrite_card", rewrite_card)
     async with chat_env(tmp_path, all_routes=True) as env:
         sender_id, path, data = await _request(
             env, route, a2a_port, machine, monkeypatch
@@ -417,6 +427,11 @@ async def test_channel_cpu(
                                 assert response.status == 400 and b"bad_request" in raw
                 samples.append(cpu)
         _check(samples)
+        if path.endswith(a2a.CARD_PATH):
+            # A card at its limit takes about 50 ms, too near to the limit of the loop.
+            # So check the thread too: each read rewrites it away from the loop.
+            assert len(rewriters) == 3
+            assert threading.get_ident() not in rewriters
 
 
 class _Peer(httpx2.AsyncByteStream):

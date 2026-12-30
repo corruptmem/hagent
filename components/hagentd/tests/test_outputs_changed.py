@@ -31,9 +31,9 @@ from hagent_app.http import HttpServer
 from hagent_app.inspection.api import HA_ACTION_TOOLS
 from hagent_app.outputs import changed, history
 from hagent_app.tools.audit import AuditCall, AuditLog
-from helpers.cpu import measure
 from helpers.outputs_env import Env
 from helpers.outputs_env import outputs_env as _start
+from helpers.sqlite_steps import count_jobs
 from yarl import URL
 
 RECORD = {"key": "new_service_calls", "name": "Service calls", "platform": "sensor"}
@@ -824,10 +824,11 @@ async def test_record_page_uses_one_budget(env: Env, api: TestClient[Any, Any]) 
 
     await env.h.db.run(load)
     assert await env.h.db.run(page_steps) < 50_000
-    with measure() as cpu:
+    with count_jobs() as jobs:
         body = await _list(api, agent)
     assert body["truncated"] and body["items"][0]["count"] == changed.MAX_SCAN
-    assert cpu.database < 0.100
+    # Each page of 128 writes takes about 16,000 steps.
+    assert max(jobs) < 50_000, max(jobs)
 
 
 @pytest.mark.parametrize("records", [1, 2000])

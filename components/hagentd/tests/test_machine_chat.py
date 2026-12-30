@@ -2148,8 +2148,10 @@ async def test_result_checks_share_the_database_with_other_agents(env: Env) -> N
     values = [1] * 97999 + ["end"]
     started = asyncio.Event()
     loop = asyncio.get_running_loop()
+    checkers: set[int] = set()
 
     def check(row: inbox_rows.Item, value: Any) -> str | None:
+        checkers.add(threading.get_ident())
         loop.call_soon_threadsafe(started.set)
         return item_result_problem(row, value)
 
@@ -2164,6 +2166,9 @@ async def test_result_checks_share_the_database_with_other_agents(env: Env) -> N
         await env.submit(_chat(other.id, "Hello"))
         waiting = cpu.total_db
     await asyncio.gather(*tasks)
+    # No check runs on the thread of the database.
+    assert await env.h.db.run(lambda _: threading.get_ident()) not in checkers
+    # The other work on this thread takes about 3 ms.
     assert waiting < 0.100
     status, body = await env.call(first.id, "GET", f"/inbox/{item['id']}")
     assert status == 200 and body["state"] == "leased"
