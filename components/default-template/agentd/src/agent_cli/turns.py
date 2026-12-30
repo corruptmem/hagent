@@ -113,6 +113,7 @@ from agent_cli.tools import (
     forget_jobs,
     workspace,
 )
+from agent_cli.waits import last_write
 
 log = logging.getLogger(__name__)
 
@@ -550,12 +551,10 @@ class Turns:
         finally:
             self.failure = record.reason
             if record.empty:
-                await asyncio.to_thread(folder.delete)
+                await last_write(folder.delete)
             else:
                 state = TURN_FAILED if record.reason else FINISHED
-                await asyncio.to_thread(
-                    self._session.end, folder, state, record.context
-                )
+                await last_write(self._session.end, folder, state, record.context)
 
     async def _chat(self, turn: Turn, answer: Answer, basis: Basis) -> None:
         """The part of ``chat`` that calls the model."""
@@ -742,10 +741,14 @@ class Turns:
             await self._arrived(sent)
             return
         answer = turn.answer if turn is not None else None
-        if sent is not None and answer is not None and await answer.arrived():
-            # The stop came while the answer was on its way.
-            await self._arrived(sent)
-            return
+        if sent is not None:
+            place = sent.place or place_of(item, self._default)
+            way = answer or self._at(place, item)
+            if await way.arrived(sent):
+                # The stop came while the answer was on its way, or the process died
+                # before it knew that the answer arrived.
+                await self._arrived(sent)
+                return
         kept = await self._until_stop(turn, sent)
         if kept is not None:
             text = f"The {who} stopped this turn. No answer was sent."
@@ -887,14 +890,15 @@ class Turns:
         lost = self._history.lost
         if lost and lost in result.text:
             self._history.told()
-        # With JSON lines, this event is the result on stdout.
-        if turn is None:
-            self._front.event(end_event(result))
-        else:
-            turn.record.ends(result)
+        # With JSON lines, this event is the result on stdout. So the turn ends only
+        # when the reader has it.
+        event = end_event(result)
+        self._front.event(event)
         if result.place == "stdout":
             await self._front.drain(seconds)
             self._need_reader()
+        if turn is not None:
+            turn.record.ends(result, event)
         await self._arrived(result)
 
     def _need_reader(self) -> None:

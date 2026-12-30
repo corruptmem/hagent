@@ -60,7 +60,7 @@ class NoAnswer(Answer):
     async def posted(self) -> bool:
         return False
 
-    async def arrived(self) -> bool:
+    async def arrived(self, result: Delivery) -> bool:
         return False
 
     async def finish(self, result: Delivery) -> None:

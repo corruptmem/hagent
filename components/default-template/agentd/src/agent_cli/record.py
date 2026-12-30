@@ -115,12 +115,14 @@ class Record:
         self.folder.write(event)
         self.listener.event(event)
 
-    def ends(self, result: Delivery) -> None:
-        """The turn ended with a result."""
+    def ends(self, result: Delivery, heard: Event | None = None) -> None:
+        """The turn ended with a result. ``heard`` is the event of the end when the
+        listener has it already."""
         self._end(result.reason)
-        event = end_event(result)
+        event = heard or end_event(result)
         self.folder.write(event)
-        self.listener.event(event)
+        if heard is None:
+            self.listener.event(event)
 
     def finished(self, answer: str, destination: str | None) -> None:
         """The turn ended well, and no result is on its way."""
