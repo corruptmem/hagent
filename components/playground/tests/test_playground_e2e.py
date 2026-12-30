@@ -645,8 +645,17 @@ def press_still(button: Locator) -> None:
     button that stayed at its place for 500 ms (TASK-292.16). The pointer on an
     open request card holds the chat."""
     button.wait_for(timeout=60_000)
-    button.hover()
-    button.page.wait_for_timeout(700)
+    # An answer of the agent can still arrive and move the chat below a decided
+    # card. So wait until the button rests at one place.
+    rests: list[object] = [None, None]
+
+    def rested() -> bool:
+        button.hover()
+        button.page.wait_for_timeout(700)
+        rests.append(button.bounding_box())
+        return rests[-1] == rests[-2] == rests[-3]
+
+    until(rested, "a button at rest")
     button.click()
 
 
