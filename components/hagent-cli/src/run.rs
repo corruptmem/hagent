@@ -100,6 +100,7 @@ fn send_json(args: &Args, built: &Built, watch: Watch) -> Result<Vec<u8>> {
             wait(args)
         },
         watch,
+        end: None,
     };
     let mut response = exchange(args, &request)?;
     response.read().map_err(|e| lost(args.cmd, built.method, e))
@@ -183,6 +184,7 @@ fn download(args: &Args) -> Result<()> {
         body: None,
         wait: wait(args),
         watch: Watch::No,
+        end: None,
     };
     let mut response = exchange(args, &request)?;
     let Some(path) = args.text("output") else {
@@ -204,7 +206,7 @@ fn save(body: &mut Body, path: &str) -> Result<()> {
     let done = copy(body, |data| file.write_all(data).map_err(fault))
         .and_then(|size| fs::rename(&part, path).map_err(fault).map(|()| size));
     match done {
-        Ok(size) => output::write(format!("{size} bytes in {path}\n").as_bytes()),
+        Ok(size) => output::write(format!("{size} bytes in {}\n", printable(path)).as_bytes()),
         Err(err) => {
             let _ = fs::remove_file(&part);
             Err(err)
@@ -237,6 +239,7 @@ fn upload(args: &Args) -> Result<()> {
         body: Some(&content),
         wait: wait(args),
         watch: Watch::No,
+        end: None,
     };
     let body = exchange(args, &request)?
         .read()
@@ -354,6 +357,7 @@ fn api(args: &Args) -> Result<()> {
         body: args.body.as_deref(),
         wait: wait(args),
         watch: Watch::No,
+        end: None,
     };
     let mut response = exchange(args, &request)?;
     print_raw(args, &method, &mut response.body)
@@ -417,6 +421,7 @@ fn peer_call(args: &Args) -> Result<()> {
         body,
         wait: wait(args),
         watch: Watch::No,
+        end: None,
     };
     let mut response = send(args, &request)?;
     let status = response.status;
@@ -524,6 +529,8 @@ fn events(args: &Args, counted: &str) -> Result<()> {
         headers.push(header("Content-Type", JSON));
         headers.push(header("A2A-Version", "1.0"));
     }
+    // A message with no answer yet is unknown, so its end is no success.
+    let before = end.filter(|_| built.method == "GET");
     let request = Request {
         method: built.method,
         target: &built.target,
@@ -531,8 +538,14 @@ fn events(args: &Args, counted: &str) -> Result<()> {
         body: body.as_deref().map(str::as_bytes),
         wait: wait(args),
         watch: Watch::Stream,
+        end: before,
     };
-    let mut response = exchange(args, &request)?;
+    let mut response = match exchange(args, &request) {
+        Err(err) if before.is_some_and(|e| Instant::now() >= e) && err.code == "timeout" => {
+            return Ok(());
+        }
+        found => found?,
+    };
     let kind = response.header("content-type").unwrap_or_default();
     if !kind.starts_with("text/event-stream") {
         // A receiver can answer a stream call with one JSON document.
@@ -736,13 +749,24 @@ fn read_input(sender: &mpsc::SyncSender<Input>) {
     }
 }
 
+/// The fields that the app takes only in a final message.
+const FINAL_FIELDS: [&str; 7] = [
+    "title",
+    "pin",
+    "notify",
+    "to",
+    "choices",
+    "expires_at",
+    "inbox",
+];
+
 fn draft(args: &Args) -> Result<()> {
     not_a_terminal()?;
     let mut first = build(args)?
         .body
         .and_then(|b| b.as_object().cloned())
         .unwrap_or_default();
-    let last = ["title", "pin", "notify"]
+    let last = FINAL_FIELDS
         .iter()
         .filter_map(|k| first.remove(*k).map(|v| ((*k).to_owned(), v)))
         .collect();

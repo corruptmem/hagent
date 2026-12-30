@@ -1731,7 +1731,7 @@ Fields of `POST /messages`:
 | `title` | text | 1 to 120 characters, one line after the app joins the lines. Needed with `pin`, `choices` or `notify`. |
 | `pin` | boolean | Default false. True pins the message. |
 | `choices` | list or `null` | See section 5.7.1. A question is always pinned. |
-| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. |
+| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. The call itself takes time, so the app takes a time from 50 seconds after its own clock. |
 | `inbox` | name or `null` | Only with `choices`. The inbox that gets the answer or the expiry (section 5.7.6). The default is `default`. |
 | `notify` | `null`, `normal` or `critical` | Section 5.7.5. |
 | `to` | list of person IDs or `null` | 1 to 50 IDs of `GET /people`, each once. Only with `notify`, `pin` or `choices`: with none of them no notice goes out. |
