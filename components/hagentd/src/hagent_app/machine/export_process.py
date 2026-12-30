@@ -11,8 +11,9 @@ import asyncio
 import contextlib
 import json
 import sys
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from hagent_app.machine import export
 from hagent_app.machine.export import ExportError
@@ -30,6 +31,23 @@ async def export_chunks(root: Path, patterns: Sequence[str]) -> AsyncGenerator[b
     ``too_large`` before the first part, with ``export_failed`` at each point.
     The end of the generator (``aclose``) kills the process. The caller sets
     the time limit, because its own work between two parts counts too."""
+    async with contextlib.aclosing(_run(root, {"exclude": list(patterns)}, {})) as run:
+        async for chunk in run:
+            yield chunk
+
+
+async def whole_chunks(root: Path, done: dict[str, int]) -> AsyncGenerator[bytes]:
+    """The archive of ``root`` for a new machine (``export.write_whole``), as
+    ``export_chunks``. At the end, ``done`` gets ``data``: the bytes of the data in
+    the files. An archive that is too large fails at its limit."""
+    async with contextlib.aclosing(_run(root, {"whole": True}, done)) as run:
+        async for chunk in run:
+            yield chunk
+
+
+async def _run(
+    root: Path, order: Mapping[str, Any], done: dict[str, int]
+) -> AsyncGenerator[bytes]:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
@@ -44,8 +62,7 @@ async def export_chunks(root: Path, patterns: Sequence[str]) -> AsyncGenerator[b
     assert process.stdout is not None  # noqa: S101 - a pipe
     assert process.stderr is not None  # noqa: S101 - a pipe
     try:
-        order = {"exclude": list(patterns), "max_bytes": EXPORT_BYTES}
-        process.stdin.write(json.dumps(order).encode())
+        process.stdin.write(json.dumps({**order, "max_bytes": EXPORT_BYTES}).encode())
         with contextlib.suppress(ConnectionError):
             await process.stdin.drain()
         process.stdin.close()
@@ -55,6 +72,8 @@ async def export_chunks(root: Path, patterns: Sequence[str]) -> AsyncGenerator[b
         code = await process.wait()
         if code != 0:
             raise _error(error, code)
+        if order.get("whole"):
+            done.update(json.loads(error))
     finally:
         if process.returncode is None:
             with contextlib.suppress(ProcessLookupError):

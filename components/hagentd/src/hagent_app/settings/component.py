@@ -40,6 +40,7 @@ from hagent_app.pins.notify import PinTargets
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
+from hagent_app.providers.spend import DEFAULT_SPEND_DIFFERENCE_USD
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
@@ -187,6 +188,14 @@ class SettingsComponent:
         if isinstance(value, int | float) and not isinstance(value, bool):
             return float(value)
         return DEFAULT_LOW_CREDIT_THRESHOLD_USD
+
+    def spend_difference_usd(self) -> float:
+        """The ``spend_difference_usd`` setting (TASK-293.12), else the default (also
+        before start). 0 turns the check off."""
+        value = self.stored("spend_difference_usd")
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return float(value)
+        return DEFAULT_SPEND_DIFFERENCE_USD
 
     def database_warning_mb(self) -> int:
         """The ``database_warning_mb`` setting (TASK-219), else the default

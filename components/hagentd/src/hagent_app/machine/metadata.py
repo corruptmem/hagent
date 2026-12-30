@@ -180,8 +180,8 @@ def permissions(
     return {
         "ha": {
             "level": ha.access_level,
-            "read": ha.read.model_dump(mode="json"),
-            "control": ha.control.model_dump(mode="json"),
+            "read": ha.read.model_dump(mode="json", by_alias=True),
+            "control": ha.control.model_dump(mode="json", by_alias=True),
             "services": ha.services.model_dump(mode="json", by_alias=True),
             "admin": ha.admin,
             "automations": ha.automation_rights.model_dump(mode="json"),
@@ -196,6 +196,7 @@ def permissions(
             "accept_from": peers(definition.peers.accept_from),
         },
         "egress": {"allow": list(definition.machine.egress)},
+        "provider_tools": list(definition.machine.provider_tools),
     }
 
 

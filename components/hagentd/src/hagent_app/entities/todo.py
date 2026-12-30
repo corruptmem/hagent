@@ -50,7 +50,11 @@ def _now() -> str:
 
 
 def _text(name: str, value: Any, low: int, high: int) -> str:
-    if not is_text(value) or not low <= len(value) <= high:
+    if (
+        not isinstance(value, str)
+        or not low <= len(value) <= high
+        or not is_text(value)
+    ):
         msg = f"{name} must be a text of {low} to {high} characters"
         raise FieldError(msg)
     return str(value)

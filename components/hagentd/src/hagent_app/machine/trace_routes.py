@@ -27,6 +27,7 @@ from collections.abc import Callable
 
 from aiohttp import web
 
+from hagent_app import json_text
 from hagent_app.machine import otlp
 from hagent_app.machine.bodies import (
     MAX_BODY_BYTES,
@@ -64,14 +65,16 @@ class _FullError(Exception):
     """The open requests of all agents hold too much memory."""
 
 
-async def _read(request: web.Request, encoding: otlp.Encoding, hold: Hold) -> bytes:
+async def _read(
+    request: web.Request, encoding: otlp.Encoding, hold: Hold
+) -> json_text.Raw:
     """The body after gzip. aiohttp removes the content encoding."""
     compressed = packed(request)
     too_large = _RefusedError(413, "the compressed body is above 8 MiB")
     if compressed and (request.content_length or 0) > MAX_COMPRESSED_BYTES:
         raise too_large
     try:
-        body = bytes(await read_body(request, hold, MAX_BODY_BYTES))
+        body = await read_body(request, hold, MAX_BODY_BYTES)
     except BodyError as err:
         if err.code == "rate_limited":
             raise _FullError from None
@@ -156,7 +159,7 @@ class TraceRoutes:
     async def _take(
         self,
         request: web.Request,
-        body: bytes,
+        body: json_text.Raw,
         encoding: otlp.Encoding,
         signal: otlp.Signal,
     ) -> tuple[int, str]:

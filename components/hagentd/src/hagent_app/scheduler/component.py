@@ -83,6 +83,7 @@ from hagent_app.scheduler.specs import (
     time_kind,
 )
 from hagent_app.storage import transaction
+from hagent_app.storage.retention import record_run
 from hagent_app.tools.base import ToolContext, ToolEnv
 from hagent_app.tools.basis import Definitions, Grounds
 from hagent_app.tools.scope import REGISTRY_CHANGING, ScopeDeniedError
@@ -778,7 +779,7 @@ class SchedulerComponent:
         delay (TASK-160): a late turn is better than a lost wake-up, and the
         turn merges the missed due times.
         """
-        now = self._clock()
+        now = self._clock().astimezone(UTC)
         grace = self._config.missed_run_grace_seconds
         items = {i.id: i for i in await self._db.run(store.list_items)}
         for job in self._jobs.get_jobs():
@@ -786,27 +787,30 @@ class SchedulerComponent:
             if due is None or due > now:
                 continue
             latest, upcoming, count = self._missed(job, due, now)
+            # As in a live fire, the slot check must see the next regular
+            # run. A one-off has no next run. Its item stays until delivery.
+            if upcoming is None:
+                self._jobs.remove_job(job.id)
+            else:
+                job.modify(next_run_time=upcoming)
             late = (now - latest).total_seconds()
             item = items.get(job.id.partition(":")[2])
             if late < grace or (item is not None and _to_conversation(item)):
                 await self.fire(job.id, due=latest, missed_count=count)
             else:
                 await self._skip_missed(job.id, latest, count)
-            current = self._jobs.get_job(job.id)
-            if current is None:
-                continue
-            if upcoming is None:
-                self._jobs.remove_job(job.id)
-                await self._timer_done(job.id)
-            else:
-                current.modify(next_run_time=upcoming)
+                if upcoming is None:
+                    await self._timer_done(job.id)
 
     @staticmethod
     def _missed(
         job: Job, due: datetime, now: datetime
     ) -> tuple[datetime, datetime | None, int]:
         """The last missed due time, the next future due time, and the count."""
-        latest, count = due, 1
+        # Adding a microsecond in local time resets fold to zero during
+        # the repeated hour. Advance in UTC and let the trigger apply its zone.
+        now = now.astimezone(UTC)
+        latest, count = due.astimezone(UTC), 1
         upcoming: datetime | None = None
         while count < _CATCH_UP_LIMIT:
             upcoming = job.trigger.get_next_fire_time(
@@ -814,7 +818,7 @@ class SchedulerComponent:
             )
             if upcoming is None or upcoming > now:
                 break
-            latest, count = upcoming, count + 1
+            latest, count = upcoming.astimezone(UTC), count + 1
         else:
             upcoming = job.trigger.get_next_fire_time(latest, now)
         return latest, upcoming, count
@@ -887,6 +891,15 @@ class SchedulerComponent:
         waits = False
         try:
             if agent is None:
+                if await self._reader.exists(item.agent_id):
+                    # The app cannot run the agent now (TASK-292.20): as one that
+                    # is off.
+                    held = self._waiting.get(item.agent_id, {}).pop(item.id, None)
+                    if held is not None:
+                        due, count = min(due, held.due), count + held.count
+                    await self._skip_agent_off(
+                        item.agent_id, item.id, source, due, count
+                    )
                 return
             waiting = self._waiting.get(agent.id, {})
             held = waiting.get(item.id)
@@ -1101,7 +1114,8 @@ class SchedulerComponent:
         due: datetime,
         count: int,
     ) -> None:
-        """Record a run of a turned-off agent. The router gets nothing."""
+        """Record a run of an agent that is off or that the app cannot run. The
+        router gets nothing."""
         await self._db.run(
             lambda c: store.insert_run(
                 c,
@@ -1114,7 +1128,9 @@ class SchedulerComponent:
                 missed_count=count,
             )
         )
-        _LOG.info("skipped %s run of agent %s: the agent is off", source, agent_id)
+        _LOG.info(
+            "skipped %s run of agent %s: the agent does not run", source, agent_id
+        )
 
     async def _await_result(self, handle: Handle, run_id: int) -> None:
         result = await handle.result()
@@ -1151,6 +1167,9 @@ class SchedulerComponent:
 
     async def _agent_changed(self, agent_id: str, action: str) -> None:
         agent = None if action == "deleted" else await self._reader.get(agent_id)
+        if agent is None and await self._reader.exists(agent_id):
+            # The app cannot run it now (TASK-292.20). Its items stay.
+            return
         if agent is None:
             self._agents.pop(agent_id, None)
             ids = await self._db.run(lambda c: store.delete_agent_items(c, agent_id))
@@ -1566,7 +1585,8 @@ class SchedulerComponent:
 
     async def _prune(self) -> None:
         before = self._clock() - timedelta(days=self._config.retention_days)
-        await self._db.run(lambda c: store.prune(c, before))
+        counts = await self._db.run(lambda c: store.prune(c, before))
+        await record_run(self._db, "scheduler", counts)
 
     def _on_radio(self, events: Sequence[Any]) -> None:
         """The listener of the radio events. It runs on the loop after each

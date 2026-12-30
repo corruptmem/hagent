@@ -9,6 +9,7 @@ import harnesses from "./fixtures/harnesses.json";
 /** The general settings: `GENERAL_SETTINGS` of `settings/model.py`. */
 export const GENERAL_SETTINGS = [
   "low_credit_threshold_usd",
+  "spend_difference_usd",
   "price_overrides",
   "genai_prices_auto_update",
   "openrouter_anthropic_first_party",

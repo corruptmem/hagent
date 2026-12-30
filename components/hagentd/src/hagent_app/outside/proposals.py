@@ -51,6 +51,7 @@ from hagent_app.outside.push import HEADS, Push, PushError
 from hagent_app.outside.service import OutsideError, OutsideService
 from hagent_app.outside.stores import KEPT, StoreLimits, Stores, conflict, current
 from hagent_app.storage import transaction
+from hagent_app.storage.retention import record_run
 
 if TYPE_CHECKING:
     from hagent_app.storage import Database
@@ -416,10 +417,13 @@ class Proposals:
         accesses and the mirrors."""
         db, stores = self._parts()
         now = self._clock()
-        await db.run(
-            lambda c: c.execute(
-                "DELETE FROM outside_proposals WHERE state != 'open' AND ended_at < ?",
-                (now - KEEP_SECONDS,),
+        removed = await db.run(
+            lambda c: (
+                c.execute(
+                    "DELETE FROM outside_proposals WHERE state != 'open'"
+                    " AND ended_at < ?",
+                    (now - KEEP_SECONDS,),
+                ).rowcount
             )
         )
         rows = await db.run(lambda c: _select(c, "state = 'open'"))
@@ -429,6 +433,7 @@ class Proposals:
             await self._refresh(agent_id, name)
         for access_id in list(self._spent):
             self.git_seconds(access_id)
+        await record_run(db, "proposals", {"outside_proposals": removed})
 
     async def _refresh(self, agent_id: str, name: str) -> None:
         """One repository: follow ``main``, settle each store. Never raises for a

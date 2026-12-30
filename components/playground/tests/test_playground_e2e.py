@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -30,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from threading import Event, Thread
-from typing import Any, cast
+from typing import IO, Any, cast
 
 import aiohttp
 import pytest
@@ -55,6 +56,7 @@ DESKTOP = {"width": 1280, "height": 900}
 # ``model.DUMMY_KEY``: what the app sends as its key in the scripted mode.
 DUMMY_KEY = "playground-no-key"
 WAIT_SECONDS = 60
+GIB = 1024**3
 # The name of this computer in a private network. Loopback works as without a name, so
 # the other tests use it.
 HOST = "box.example.ts.net"
@@ -112,7 +114,10 @@ class World:
         self.ha(f"services/light/{service}", "POST", {"entity_id": LIGHT})
 
     def inside(self, service: str, command: str) -> str:
-        return self.playground.output("exec", "-T", service, "sh", "-c", command)
+        """The output of a command in a container. The container ends a command that
+        hangs: the time limit of pytest cannot end one in a thread of ``each``."""
+        limited = ("timeout", str(WAIT_SECONDS), "sh", "-c", command)
+        return self.playground.output("exec", "-T", service, *limited)
 
     def each(self, services: Iterable[str], command: str) -> dict[str, str]:
         """The output of a command in each of the containers, at the same time."""
@@ -218,21 +223,34 @@ def shot(page: Page, name: str) -> None:
         page.screenshot(path=Path(folder) / f"{name}.png")
 
 
-def free_ports(count: int) -> int:
-    """The first of ``count`` free ports in a row."""
+@contextlib.contextmanager
+def reserved_ports(count: int) -> Iterator[int]:
+    """The first of ``count`` free ports in a row, for this test only.
+
+    The containers take the ports only after the build, and another test can look for
+    ports in the meantime. So a socket with the name of the first port stays open until
+    the end. It is an abstract socket of Linux: it has no file, all users see it, and
+    the kernel removes it with the process. The ports are below the ones that Linux
+    gives to connections."""
     for first in range(18400, 28400, count):
-        held = []
-        try:
-            for port in range(first, first + count):
-                held.append(probe := socket.socket())
-                probe.bind(("127.0.0.1", port))
-        except OSError:
-            continue
-        finally:
-            for probe in held:
-                probe.close()
-        return first
+        with socket.socket(socket.AF_UNIX) as held:
+            try:
+                held.bind(f"\0hagent-playground-ports-{first}")
+            except OSError:  # another test has them
+                continue
+            if all(_free(port) for port in range(first, first + count)):
+                yield first
+                return
     pytest.fail("no free ports")
+
+
+def _free(port: int) -> bool:
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
 
 
 def finish(playground: play.Playground) -> None:
@@ -265,12 +283,62 @@ def test_a_failure_of_the_logs_does_not_stop_the_clean_up(
     assert done == ["down"]
 
 
+def test_two_set_ups_at_the_same_time_get_other_ports() -> None:
+    """Each set-up is a process that has its ports and did not start its containers."""
+    program = (
+        "import sys; sys.path[:0] = sys.argv[1:]\n"
+        "from test_playground_e2e import reserved_ports\n"
+        "with reserved_ports(11) as first:\n"
+        "    print(first, flush=True); sys.stdin.read()\n"
+    )
+    command = [sys.executable, "-c", program, str(Path(__file__).parent)]
+
+    def set_up() -> subprocess.Popen[str]:
+        return subprocess.Popen(  # noqa: S603 - a fixed program
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
+
+    def ports(process: subprocess.Popen[str]) -> int:
+        return int(cast("IO[str]", process.stdout).readline())
+
+    running = [set_up() for _ in range(4)]
+    try:
+        found = [ports(process) for process in running]
+        assert len(set(found)) == len(found)
+        assert all((first - 18400) % 11 == 0 for first in found)
+        # A killed test keeps nothing. Another one can free lower ports by now.
+        gone = running.pop(found.index(min(found)))
+        gone.kill()
+        gone.communicate()
+        with reserved_ports(11) as again:
+            assert again <= min(found)
+    finally:
+        for process in running:
+            process.kill()
+            process.communicate()
+
+
+def test_ports_that_another_program_has_are_not_free() -> None:
+    with reserved_ports(11) as first:
+        pass
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", first + 5))
+        with reserved_ports(11) as found:
+            assert found != first
+
+
 def test_a_failed_test_does_not_show_the_token_of_home_assistant() -> None:
     assert "token-42" not in repr(World(cast("play.Playground", None), "token-42"))
 
 
 @pytest.fixture(scope="module")
-def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
+def first_port() -> Iterator[int]:
+    with reserved_ports(3 + play.PAGE_PORTS) as first:
+        yield first
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory: pytest.TempPathFactory, first_port: int) -> Iterator[World]:
     # A copy of the agent, because one test changes its source.
     source = play.configured().agent_dir
     copy = tmp_path_factory.mktemp("copy") / "agent"
@@ -282,13 +350,12 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     (program / "link.py").symlink_to("../../.env")
     # One test removes it.
     (program / "removed.py").write_text("REMOVED = False\n")
-    first = free_ports(3 + play.PAGE_PORTS)
     playground = play.Playground(
         project=f"hagent-playground-test-{os.getpid()}",
-        port=first,
-        ha_port=first + 1,
-        calls_port=first + 2,
-        page_port=first + 3,
+        port=first_port,
+        ha_port=first_port + 1,
+        calls_port=first_port + 2,
+        page_port=first_port + 3,
         host=HOST,
         scripted=True,
         agent_dir=copy,
@@ -799,6 +866,139 @@ async def _terminal(world: World, agent: str) -> str:
     return seen
 
 
+def _refused(world: World, path: str) -> tuple[int, str]:
+    """The status and the code of a refusal of the app."""
+    try:
+        urllib.request.urlopen(f"{world.playground.url}/api/{path}", timeout=60).close()  # noqa: S310
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read())["error"]["code"]
+    pytest.fail(f"{path} was not refused")
+
+
+def test_the_files_of_a_machine(world: World, page: Page) -> None:
+    """TASK-294: the file panel, with the refusals of a real machine."""
+    agent = world.agents[0]
+    route = f"agents/{agent}/machine/fs"
+    made = world.run(
+        agent,
+        "mkdir -p /srv/look/inner && cd /srv/look && echo hello-42 > note.txt"
+        " && head -c 300000 /dev/urandom > data.bin && ln -s inner to-inner"
+        " && ln -s /proc/1/environ kernel && ln -s missing broken && mkfifo pipe"
+        " && sha256sum data.bin",
+    )
+    seen = world.app(f"{route}?path=/srv/look")
+    assert {entry["name"]: entry["type"] for entry in seen["entries"]} == {
+        "inner": "directory",
+        "to-inner": "link",
+        "note.txt": "file",
+        "data.bin": "file",
+        "kernel": "link",
+        "broken": "link",
+        "pipe": "special",
+    }
+    assert world.app(f"{route}?path=/srv/look/note.txt")["text"].strip() == "hello-42"
+    assert world.app(f"{route}?path=/srv/look/pipe")["kind"] == "special"
+    # The system of the image, not of this computer.
+    release = world.app(f"{route}?path=/etc/os-release")["text"]
+    assert release.strip() == world.run(agent, "cat /etc/os-release").strip()
+    address = f"{world.playground.url}/api/{route}/download?path=/srv/look/data.bin"
+    with urllib.request.urlopen(address, timeout=60) as answer:  # noqa: S310
+        assert hashlib.sha256(answer.read()).hexdigest() == made.split()[0]
+    refused = {
+        "/srv/look/none": (404, "not_found"),
+        "/srv/look/broken": (404, "not_found"),
+        "/srv/look/kernel": (403, "kernel_files"),
+        "/proc/1/environ": (403, "kernel_files"),
+        "/srv/look/../../etc": (400, "bad_request"),
+    }
+    for path, expected in refused.items():
+        assert _refused(world, f"{route}?path={path}") == expected, path
+    for path in ("/srv/look/pipe", "/srv/look/inner"):
+        status, _ = _refused(world, f"{route}/download?path={path}")
+        assert status in {400, 409, 415, 422}, path
+
+    page.set_viewport_size(DESKTOP)
+    page.goto(f"{world.playground.url}/agents/{agent}/chat?view=files")
+    page.get_by_text("pyproject.toml").first.click()
+    page.get_by_text("[project]").first.wait_for()
+    shot(page, "machine-files")
+    page.set_viewport_size(PHONE)
+    world.run(agent, "rm -r /srv/look; echo ok")
+
+
+def test_the_numbers_the_processes_and_the_ports(world: World, page: Page) -> None:
+    """TASK-294: the state panel shows what the kernel of the machine says."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    world.run(agent, "hagent-cli port set nobody --port 8099 --mode ui")
+    first = _machine(world, agent)
+    held = "cd /sys/fs/cgroup; cat cpu.max memory.max memory.swap.max"
+    assert world.inside(slot, held).split() == ["100000", "100000", str(2 * GIB), "0"]
+    limits = {name: first[name]["limit"] for name in ("cpu", "memory", "disk")}
+    assert limits == {"cpu": 1.0, "memory": 2 * GIB, "disk": 2 * GIB}
+    listens = {port["name"]: port["listening"] for port in first["ports"]}
+    assert (listens["page"], listens["nobody"]) == (True, False)
+    commands = [process["command"] for process in first["processes"]["items"]]
+    assert any(command.endswith("-m agentd") for command in commands), commands
+    assert any("http.server 8080" in command for command in commands), commands
+    pids = world.inside(slot, "ls /proc | grep -c '^[0-9]'")
+    # The shell of this look has some processes too.
+    assert 0 < first["processes"]["count"] <= int(pids)
+
+    world.run(
+        agent,
+        "head -c 200000000 /dev/zero > /srv/big;"
+        " (timeout 8 sh -c 'while :; do :; done' > /dev/null 2>&1 &); echo ok",
+    )
+
+    def busy() -> bool:
+        found = _machine(world, agent)["cpu"]["used"]
+        return found is not None and found > 0.5
+
+    until(busy, "CPU use of the loop", 8)
+    after = _machine(world, agent)
+    for name in ("memory", "disk"):
+        # The files are in memory. The agent can free some of its own.
+        assert after[name]["used"] - first[name]["used"] > 150_000_000, name
+    current = int(world.inside(slot, "cat /sys/fs/cgroup/memory.current"))
+    assert abs(current - after["memory"]["used"]) < 100_000_000
+
+    assert world.app("machine/pool") == {"available": True, "problems": []}
+    page.set_viewport_size(DESKTOP)
+    page.goto(f"{world.playground.url}/agents/{agent}/chat?view=status")
+    page.get_by_text("nothing listens").first.wait_for()
+    shot(page, "machine-status")
+    page.goto(f"{world.playground.url}/health")
+    page.get_by_text("The disk limit of each machine holds.").wait_for()
+    shot(page, "system-health")
+    page.set_viewport_size(PHONE)
+    world.run(agent, "rm /srv/big")
+
+
+def _machine(world: World, agent: str) -> Any:
+    return world.app(f"agents/{agent}/machine/state")
+
+
+def test_the_log_of_a_machine(world: World, page: Page) -> None:
+    """TASK-294: the output of the agent service, and why nothing else is there."""
+    agent = world.agents[0]
+    processes = _machine(world, agent)["processes"]["items"]
+    pid = next(p["pid"] for p in processes if p["command"].endswith("-m agentd"))
+    world.run(agent, f"echo from-the-service > /proc/{pid}/fd/1; echo ok")
+    route = f"agents/{agent}/machine/logs?source="
+
+    def texts(source: str) -> list[str]:
+        return [line["text"] for line in world.app(route + source)["lines"]]
+
+    until(lambda: "from-the-service" in texts("agent"), "line of the service", 10)
+    assert any("this machine has no systemd" in text for text in texts("system"))
+    page.set_viewport_size(DESKTOP)
+    page.goto(f"{world.playground.url}/agents/{agent}/chat?view=logs")
+    page.get_by_text("from-the-service").first.wait_for()
+    shot(page, "machine-logs")
+    page.set_viewport_size(PHONE)
+
+
 @pytest.fixture
 def proxy(world: World, tmp_path: Path) -> Iterator[None]:
     """It does what ``tailscale serve --tls-terminated-tcp`` does: it ends TLS and
@@ -1087,6 +1287,29 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     assert world.inside(slot, born) == container
 
 
+def test_a_dead_agent_starts_again_when_a_child_holds_its_output(world: World) -> None:
+    """As with systemd: the end of the agent counts, and its children end with it."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    # The brackets: the commands must not find themselves.
+    find = "pgrep -o -f '[p]ython -m agentd' || true"
+    child = "pgrep -f '[s]leep 987' || true"
+    before = world.inside(slot, find).strip()
+    hold = f"setsid nohup sleep 987 > /proc/{before}/fd/1 2>&1 & echo ok"
+    assert "ok" in world.run(agent, hold)
+    assert world.inside(slot, child).strip()
+    world.inside(slot, f"kill -9 {before}")
+
+    def again() -> bool:
+        return world.inside(slot, find).strip() not in {"", before}
+
+    until(again, "new start of the agent", 20)
+    assert world.inside(slot, child).strip() == ""
+    assert "alive" in world.run(agent, "echo alive")
+    lines = world.app(f"agents/{agent}/machine/logs")["lines"]
+    assert "playground: the agent ended with -9" in {line["text"] for line in lines}
+
+
 def _shutdown_items(world: World, agent: str) -> dict[str, Any]:
     """The data of the items about a planned stop that the agent took, by event."""
     page = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=50")
@@ -1260,8 +1483,9 @@ def _seconds(text: str) -> float:
 
 
 def test_no_machine_sees_the_other_files_of_a_person(world: World) -> None:
-    # `-R` follows links.
-    look = f"grep -Rl {SOURCE_CANARY} /playground /srv /hagent /root 2>/dev/null; true"
+    # `-R` follows links, and `-D skip` does not wait for a named pipe of an agent.
+    folders = "/playground /srv /hagent /root"
+    look = f"grep -D skip -Rl {SOURCE_CANARY} {folders} 2>/dev/null; true"
     assert set(world.each(play.MACHINES, look).values()) == {""}
     names = "ls -A /playground/agentd/src/agentd"
     for name, seen in world.each(play.MACHINES, names).items():
@@ -1298,6 +1522,50 @@ def test_the_containers_are_closed(world: World) -> None:
             ):
                 tried = f"touch {folder}/x 2>&1 || true"
                 assert "Read-only" in world.inside(name, tried)
+
+
+def test_a_machine_sees_only_itself(world: World) -> None:
+    """TASK-294: the view into a machine gives the machine nothing."""
+    kinds = ("pid", "mnt", "net", "ipc", "uts", "cgroup")
+    look = "; ".join(f"readlink /proc/self/ns/{kind}" for kind in kinds)
+    names = [*play.MACHINES, "incus", "hagentd"]
+    spaces = [str(Path(f"/proc/self/ns/{kind}").readlink()) for kind in kinds]
+    for seen in world.each(names, look).values():
+        spaces += seen.split()
+    # Each container has its own, and none has the one of this computer.
+    assert len(set(spaces)) == len(spaces) == len(kinds) * (len(names) + 1)
+
+    mounts = "cut -d' ' -f5,6 /proc/self/mountinfo"
+    shared = {f"/hagent/{name}" for name in ("bin", "ipc", "run")}
+    shared |= {
+        f"/playground/{name}"
+        for name in ("agentd", "ctl", "pristine", "runner.py", "wire.py")
+    } | {"/playground/files.py", "/playground/use.py"}
+    own = {"/", "/srv", "/root", "/home", "/opt", "/var", "/run", "/tmp"}  # noqa: S108
+    docker = {"/etc/hosts", "/etc/hostname", "/etc/resolv.conf"}
+    docker |= {"/usr/sbin/docker-init", "/sbin/docker-init"}
+    rights = "grep -E '^(CapEff|Seccomp):' /proc/1/status | cut -f2"
+    sockets = "find / -xdev -name '*docker*.sock' 2>/dev/null; ls /run; true"
+    for name in play.MACHINES:
+        found = [line.split() for line in world.inside(name, mounts).splitlines()]
+        kept = {
+            place: options.split(",")[0]
+            for place, options in found
+            if not place.startswith(("/proc", "/sys", "/dev"))
+        }
+        assert kept.keys() - docker == shared | own, name
+        assert {kept[place] for place in shared} == {"ro"}, name
+        assert dict(found)["/sys/fs/cgroup"].startswith("ro"), name
+        # The normal rights of a container of Docker, with its filter of system calls.
+        assert world.inside(name, rights).split() == ["00000000a80425fb", "2"], name
+        assert "docker" not in world.inside(name, sockets), name
+
+    # The view of one agent has nothing of another one.
+    first, second = world.agents
+    world.run(first, "mkdir -p /srv/look && echo mine > /srv/look/only-mine")
+    path = "machine/fs?path=/srv/look/only-mine"
+    assert world.app(f"agents/{first}/{path}")["text"].strip() == "mine"
+    assert _refused(world, f"agents/{second}/{path}") == (404, "not_found")
 
 
 def test_no_container_reaches_the_network_of_the_computer(world: World) -> None:

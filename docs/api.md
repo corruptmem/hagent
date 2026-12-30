@@ -26,10 +26,10 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   `ingress.allowed_addresses` (see "Ingress options"). The default is an
   empty list, which admits nobody. The app refuses other addresses with 403
   `forbidden`. It uses the address of the TCP peer, not a header. Before the
-  app is ready, it refuses all requests with 503 `not_ready`. One path is
-  exempt: the integration link, `api/link/ws`. HA Core connects to it
-  directly, and the link checks a shared secret instead (see "Integration
-  link").
+  app is ready, it refuses all requests with 503 `not_ready`. Two paths are
+  exempt. HA Core connects directly to the integration link, `api/link/ws`, and the
+  link checks a shared secret instead (see "Integration link"). The health route,
+  `api/health`, tells nothing about the install (see "Health").
 - With the login on, each request needs the cookie of a session (see
   "Login"). Else the API answers 401 `login_required`. The login is off by
   default. The network in front of the app then admits the operator
@@ -61,7 +61,8 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   `tools.ha.admin` is the field `admin` in the object `ha` in the object
   `tools`.
 - JSON has no `NaN`, `Infinity` or `-Infinity`. The API refuses a body
-  with these tokens (`invalid_json`). A response never holds them: the app
+  with these tokens, or with a number that is too large for a float, for
+  example `1e999` (`invalid_json`). A response never holds them: the app
   writes a number that is not finite as `null`.
 
 ## Errors
@@ -78,7 +79,7 @@ Each error response has this body:
 
 | Status | Code | Cause |
 |---|---|---|
-| 400 | `invalid_json` | The body is not JSON, or it holds `NaN`, `Infinity` or `-Infinity`. |
+| 400 | `invalid_json` | The body is not JSON, or it holds a number that is not finite. |
 | 400 | `invalid_body` | The body is JSON, but a field is missing or has the wrong type. |
 | 400 | `invalid_query` | A query parameter is missing or is not valid. |
 | 401 | `login_required` | The login is on, and the request has no session. |
@@ -111,7 +112,7 @@ gives one item for each part, with the `type` `exceeds_parent`. A change of
 With the login on, a person signs in with HA. The app then sets the cookie
 `__Host-Http-hagent_session`. `design.md` section 6.1 gives the rules.
 
-These paths need no session: `api/login`, `api/login/callback`, `api/link/ws`,
+These paths need no session: `api/login`, `api/login/callback`, `api/health`, `api/link/ws`,
 the webhooks (`hooks/...`) and the paths of connected programs (below). Each other path needs one, also a file of the UI
 and each path of a sandbox origin. With no session, the app sends a page load to
 `api/login`. It answers 401 `login_required` to each other request.
@@ -447,6 +448,19 @@ The response is `{"result": "<result>"}`:
 
 Errors: 404 `device_not_found`; 409 `login_off`.
 
+## Health
+
+### GET api/health
+
+The event loop of the app answers this request, so an answer shows that the loop runs.
+The route needs no session and no allowed address. The response is always `{"ok": true}`.
+
+The health command of the image calls it (`python -m hagent_app.health 30`). The command
+fails only when the app holds its port and does not answer in 30 s. It finds the port in
+the file that the app writes when it listens (`HAGENT_PORT_FILE`). While the app starts
+or stops, it has no open port, and the command does not fail. `design.md` section 18
+gives the result of a failure.
+
 ## Agent definition
 
 The definition holds the fields of design section 7.1. The definition is
@@ -468,6 +482,7 @@ every default value.
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. No harness reads it since TASK-255.3. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls in one invocation. null sets no limit for one invocation: the daily budget still applies. |
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs and managed inputs of the agent, counted together (see "Managed outputs" and "Managed inputs"). 0 refuses each new one. |
+| `guardrails.max_ha_changes` | integer or null | null | 0 to 600. TASK-293.11. The most HA service changes and admin changes of one agent in a rolling 60 s window. Omit the field or set it to null to disable this extra limit. The app omits it on save when disabled. Zero refuses every such change. See "HA scope". |
 | `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, through the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. The changes of the managed inputs in HA, and the input values that the agent sets, have the same bound with counts of their own (TASK-271). 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one repository has one bound for all of them. |
 | `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
 | `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor`, `button`, `select`, `number`, `text`, `switch`, `date`, `time`, `datetime`, `climate`, `fan`, `light`, `todo`, `event`, `image` and `device_tracker`. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`. |
@@ -483,15 +498,14 @@ every default value.
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
-| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 50. |
+| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 500. |
 | `tools.ha.admin` | true or false | `false` | TASK-248. Each entity and service, and the admin tools. Then `read`, `control` and `services` must be empty. |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
-| `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | |
-| `concurrency.queue_size` | integer | 10 | 1 to 100. The changes of managed inputs do not count: 200 of them can wait for each agent. |
-| `concurrency.coalesce` | true or false | `true` | Only for mode `queued`. Merge waiting invocations of `concurrency.coalesce_sources` into one invocation (see "Event and schedule data"). `false` turns the merge off. |
-| `concurrency.coalesce_sources` | list of `event` and `schedule` | `["event", "schedule"]` | The sources that merge. No other source is permitted. An empty list turns the merge off. |
-| `concurrency.coalesce_max_changes` | integer | 100 | 10 to 1000. The most `changes` (or `events`) entries of one merged invocation. |
+| `concurrency.max_unanswered` | integer | 10 | 1 to 100. TASK-292.24. The most invocations of one inbox that have no answer yet (design section 9.6). The chat has a limit of its own. The changes of managed inputs do not count: 200 of them can wait for each agent. |
+| `concurrency.when_full` | `refuse` or `replace_oldest` | `refuse` | TASK-292.24. What happens to one more invocation. `refuse`: it fails with `queue_full`. `replace_oldest`: the oldest one ends with the status `cancelled`. Nothing replaces a message of an agent, a room or a connected program: at most 100 of them wait. |
+| `concurrency.mode`, `concurrency.queue_size` | old fields | | TASK-292.24. The app still reads them and stores the new fields in their place (design section 9.6). Not together with a new field. |
+| `concurrency.coalesce`, `concurrency.coalesce_sources`, `concurrency.coalesce_max_changes` | old fields | | TASK-292.24. They have no effect. The app takes only the old defaults: `true`, `["event", "schedule"]` and `100`. Another value gives `definition_invalid`. |
 | `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the agent cannot give one (design section 9.7). The response path of this result is `fallback`. |
 | `on_failure.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
@@ -499,6 +513,7 @@ every default value.
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 60 | 1 to 120. The most messages from one sender to one receiver in one hour. Peer messages, A2A sends and mentions in rooms count together. A stored definition keeps its written value: an agent from before TASK-268.2 keeps 12. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only the operator changes the list. Design-machine section 10 has the rules. |
+| `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress`, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
 | `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
@@ -626,22 +641,23 @@ as it does for `data.peer` and `data.fork`. So such a caller cannot make a
 review. Invocations of earlier versions can also have the source `system`
 and the reasons `instructions_changed`, `manual` and `wake_up`.
 
-**Coalesced invocations (task-57).** In mode `queued`, the router merges
+**Coalesced invocations (task-57).** The router merges
 waiting invocations of one agent that have the same **merge key**. The
 merge key is the source and the trigger that made the invocation (`event`
-or `schedule`). Only a source
-in `concurrency.coalesce_sources` merges. A review (`data.review`) and an
-Assist or chat message never merge.
-The rules:
+or `schedule`). A review (`data.review`) and an
+Assist or chat message never merge. An invocation waits in the router only while the
+one before it goes into the inbox, or from the last run of the app. In the inbox, a
+new fire merges into the item of the same trigger that waits, by the rules of
+`docs/design-machine.md` section 7.1: the item then holds the newest data and a
+`count`.
+The rules of the router:
 
 - A new invocation merges into the waiting invocation with the same merge
-  key. It takes no queue slot, so the queue limit never refuses it. Each
-  merge key thus holds at most one waiting invocation. A new invocation
-  with a merge key that has no waiting invocation needs a free slot, as
-  before.
-- When an invocation starts, every other waiting invocation with its merge
-  key merges into it. This finds the rows of the last app run after a
-  restart.
+  key. It takes no place, so `concurrency.max_unanswered` never refuses it. The same
+  is true for a merge in the inbox. Each merge key thus holds at most one waiting
+  invocation.
+- After a restart, the waiting invocations of the last app run with the same
+  merge key merge again.
 - The invocation that runs is the **head**. A merged invocation is a
   **part**. Its row stays `queued` until the head ends. Then:
   - The head ended (`ok`, `fallback` or `error`): the part ends with the
@@ -649,9 +665,8 @@ The rules:
     (the ID of the head).
   - The head was cancelled: the part ends `cancelled` with
     `coalesced_into`.
-  - The app stopped while the head waited or ran: the part stays `queued`
-    and runs again after the next start. The parts of one merge key merge
-    again then.
+  - The app stopped while the head waited or ran: the part stays `queued`.
+    After the next start, it is a part of the head again.
 - No model call happens for a part, and the integration gets no result
   event for it.
 - Two triggers, or an event and a schedule, never merge.
@@ -673,8 +688,7 @@ The head keeps its source, its caller metadata and its own keys
 | `schedules` | `schedule`: each fire, in order, with the keys of `schedule` and the `data` of the item. At most the newest 20. |
 | `coalesced` | `{"count": <parts>, "omitted": <entries>}`: the number of parts, and the number of entries that a limit dropped. |
 
-`changes` and `events` hold at most `concurrency.coalesce_max_changes`
-entries each (default 100). The limit keeps the last change of each
+`changes` and `events` hold at most 100 entries each. The limit keeps the last change of each
 entity first, then the newest other entries. `count` and `latest` stay
 complete. The trace of the head lists the parts (see "Read an invocation
 trace").
@@ -716,9 +730,34 @@ TASK-248. `tools.ha` gives the HA access of the agent per target:
 - `admin: true` gives each entity and service. It has no narrower form
   (design section 8).
 
+Set `guardrails.max_ha_changes` well above the normal rate to stop a
+runaway agent. The Outputs panel shows the field beside the limit for output
+values. It asks before it raises or removes the limit.
+The app counts each service call that can change HA, including calls by an
+admin and calls to run automations. It also counts `ha.admin_change`.
+Reads, dry runs and scope refusals do not count. A direct service that HA
+declares as data only is a read. If the service data is missing or stale,
+the app counts the call. The app reserves a slot after the scope check
+and before it sends the change. A failed HA call still counts.
+The agent shares one window across transports and definition
+versions. The app keeps the counts in memory. A restart clears them.
+Past the limit, HA gets no call. REST returns 429 and `rate_limited`.
+The HA WebSocket uses `home_assistant_error` (design-machine section 4).
+The channel limit of 600 HA calls in 60 s still applies.
+
 The rules of the fields:
 
-- A scope with `all` set to true must have empty lists.
+- With `all: true`, leave the lists of targets empty. Each scope can also
+  have an `except` object (TASK-293.3). It takes `entities`, `devices`,
+  `labels` and `domains` with the same list limits. Omitted lists are empty.
+  For example, `{"all": true, "except": {"domains": ["lock"]}}` omits locks.
+- A read exception blocks read and control, including access from inputs.
+  A control exception removes control and the read access that comes with
+  it. An independent read target or input can still give read access.
+  Exceptions apply to direct and indirect targets, group members, service
+  data and approved requests. A device or label exception includes hidden,
+  disabled and diagnostic entities and entities for configuration. A label
+  can be on an entity, its device or its area.
 - With `admin`, `read`, `control` and `services` must be empty.
 - `services` needs a target in `read` or `control`.
 - `devices`, `areas`, `floors` and `labels` resolve with the HA target
@@ -877,10 +916,22 @@ Returns `{"agents": [<agent without definition>, ...], "unsupported":
 [...]}`. `agents` is sorted by name. An agent in the list has no
 `definition`. It has one field of its definition: `kind`.
 
-`unsupported` lists the stored agents of a kind that no harness takes, for
-example a pipeline agent or a code agent (TASK-255): `[{"id", "name", "kind"}]`. The
-app does not load these agents, and no other route returns them. Their
-rows stay in the database.
+`unsupported` lists the stored agents that the app cannot run, sorted by
+name. The app does not load these agents: they do not run, and `GET
+api/agents/{id}` returns 404 `agent_not_found`. Their rows stay in the
+database. Each item has these fields:
+
+| Field | Content |
+|---|---|
+| `id`, `name`, `kind`, `version` | As in an agent. |
+| `reason` | `kind`: no harness takes the kind, for example of a pipeline agent or a code agent (TASK-255). `definition`: the current definition does not load, because this release refuses it (TASK-292.20). |
+| `problem` | Why, in words. |
+| `restore_version` | For `definition`: the newest version that loads, or `null`. Otherwise `null`. |
+
+Until its delete, such an agent keeps its name and its skills. "Export an
+agent" and "Delete an agent" work for each of them. For the reason
+`definition`, "List versions", "Read a version" and "Restore a version" also
+work. After a restore, it is a normal agent again.
 
 ### Create an agent
 
@@ -908,6 +959,18 @@ The UI creates a machine agent with "New machine agent".
 `GET api/agents/{id}`
 
 Returns the agent.
+
+### Export an agent
+
+`GET api/agents/{id}/export`
+
+Returns the agent as a file (`Content-Disposition: attachment`):
+`{"id", "name", "kind", "enabled", "version", "created_at", "updated_at",
+"definition"}`. `definition` is the current definition as it is stored. The
+app does not check it, so the route also works for an agent that the app
+cannot run (`unsupported` in "List agents"). A stored text that is not JSON,
+or that has a number that JSON does not have (`NaN`, or one that is too large), is
+a string. 404 `agent_not_found`: no such agent, or a deleted one.
 
 ### Edit an agent
 
@@ -948,6 +1011,11 @@ Each deleted agent sends its own `deleted` change event. Returns
 `{"deleted": true}`. The app ignores the query parameter `private_store` of
 an earlier version.
 
+The optional query parameter `base_version` is the current version that the client
+knows. If the agent has another current version, the app deletes nothing and answers
+409 `version_conflict`, with `current_version` in `details`. A `base_version` that is
+not an integer gives 400.
+
 The app keeps the versions of a deleted agent, because history records
 refer to them. The name of a deleted agent is free again.
 
@@ -968,6 +1036,7 @@ A version object has these fields:
 | `note` | Why the version exists, at most 2000 characters, or `null`. Only the approval of a harness request sets it (see "Harness requests"). |
 | `request_id` | The ID of the approved harness request, or `null`. |
 | `user_id`, `user_name` | The person who made the version, or `null` (see "The person of a record"). |
+| `loads` | `false` when this release refuses the stored definition. "Read a version" and "Restore a version" then return 422 `definition_invalid`. |
 | `definition` | The definition. Only in "Read a version". |
 
 ### Read a version
@@ -1036,7 +1105,8 @@ kind name.
   {"kind": "machine", "title": "Machine",
    "features": ["inbox", "pins"],
    "definition_fields": ["machine.egress", "machine.limits",
-                         "machine.notify_critical", "machine.repos",
+                         "machine.notify_critical", "machine.provider_tools",
+                         "machine.repos",
                          "operator_instructions"],
    "other_fields": [],
    "hidden_fields": [],
@@ -1131,7 +1201,7 @@ With `"preview": true`, the app saves nothing and returns:
 ```json
 {"preview": true, "version": 4,
  "definition": {"...": "..."},
- "changes": [{"path": "concurrency.queue_size", "old": 20, "new": 10}]}
+ "changes": [{"path": "concurrency.max_unanswered", "old": 20, "new": 10}]}
 ```
 
 `changes` has the format of "Compare two versions".
@@ -1162,7 +1232,7 @@ conversation ID `chat` (design section 9.1). The integration link refuses
 the source `chat`, so only these routes make chat messages.
 
 The chat messages of one agent run one at a time in one **chat queue**.
-The chat queue is outside the concurrency mode of the agent, so a chat
+The chat queue is outside `concurrency` of the agent, so a chat
 message does not wait for an invocation from another source (design
 section 9.6). The queue holds at most `router.assist_queue_size` messages.
 
@@ -1259,7 +1329,7 @@ An entry has the `type` `turn` and is one invocation of any source.
   Both are null for every other invocation.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
-  refused at once (for example `busy`). A refused chat message and a refused peer message show.
+  refused at once (for example `queue_full`). A refused chat message and a refused peer message show.
 - The app replaces each API key and the link secret with `[redacted]`.
 
 Errors: 400 `invalid_query` when `limit` or `before` is not valid, or
@@ -1357,9 +1427,6 @@ messages").
              "cost_usd": null, "model_calls": null}},
    {"type": "step", "cursor": "...", "id": "post-<32 hex>",
     "text": "Read 3 sensors", "at": "...", "trace": null, "turn": {...}},
-   {"type": "divider", "cause": "schedule",
-    "cause_text": "Schedule 'Morning check'", "at": "...",
-    "item_id": "inbox-1200"},
    {"type": "message", "cursor": "<time>~inbox-<20 digits>",
     "id": "inbox-1234", "role": "operator", "kind": "message",
     "text": "Check the hall.", "options": {"depth": "deep"},
@@ -1402,9 +1469,6 @@ messages").
 - An operator message has `role` `operator` and `kind` `message` or
   `answer`. `failed` is true when its item failed (the agent did not
   take it).
-- A `divider` marks the start of a turn that an operator message did not
-  cause, after a gap of more than 30 minutes. An item of an inbox other than
-  `default` gives no divider.
 - `turn.inbox` is the inbox of the item, or null with no item. A turn of
   another inbox than `default` is work of a service: the chat does not show it
   as "working".
@@ -1519,8 +1583,8 @@ machine agent (`GET api/inspect/invocations/{id}`) has the field
 
 The operator removes an item that waits (TASK-210.26). The request has no
 body. The agent never gets the item. The answer is the item, with the state
-`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
-user, or null). The row stays as the record.
+`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user`. This object
+holds `user_id` and `user_name` of the HA user. With the login off, it is null. The row stays as the record.
 
 - Only a `queued` item of the kind `message`, `trigger`, `peer`, `room`, `room_news`, `event` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.
@@ -1618,7 +1682,8 @@ decision D3). The System health page shows them.
 - `code` is `pool_unknown`, `quota_off`, `quota_inconsistent` (no disk limit
   holds), `override_off` (a machine with a full disk cannot always start) or
   `service` (the quota service of the host does not run, or could not repair
-  the pool).
+  the pool). A host that holds the disk limits with other means than btrfs quotas
+  can say so in its status file. Then a quota that the app cannot see is no fault.
 - `message` is text for a person. It names the effect and the next step.
 
 ##### Machines without an agent
@@ -2360,7 +2425,8 @@ A version is a snapshot of the root file system of the machine of a
 machine agent (TASK-210.7, design-machine section 11). The agent saves
 versions through its channel (`POST /versions`). The app saves one each
 day while the machine runs, one before each definition change that changes
-more than the budget, and one before each revert (the broken version). Only the operator reverts or
+more than the budget, and one before each revert (the broken version). The
+operator saves versions with the route below. Only the operator reverts or
 removes a version. Each route gives 404 `not_found` for an agent of
 another harness, and 503 `harness_unavailable` while the machine harness
 does not run. A refused Incus request gives 502 `incus_error`.
@@ -2376,8 +2442,9 @@ does not run. A refused Incus request gives 502 `incus_error`.
  "disk_kept_bytes": 16384, "cap_full": false, "broken_mounted": null}
 ```
 
-Newest first. `reason` is `agent`, `schedule`, `definition_change` or
-`before_revert`. `bytes` is the exclusive size: the data that only this
+Newest first, in the order of the saves: the clock of the host can go back.
+`reason` is `agent`, `schedule`, `definition_change`,
+`before_revert` or `operator`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
 `revert_error` is `old_layout` if the snapshot has a device named
@@ -2385,13 +2452,25 @@ version holds. `broken` is true for the broken version of a revert.
 `/run/hagent`. For these versions the UI hides Revert and keeps Export
 and Delete. For all other versions `revert_error` is null.
 `disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
-a definition-change version, a broken version, the version at
-`/mnt/broken`, or the newest scheduled and agent versions. A save then
+a definition-change version, an operator version, a broken version, the
+version at `/mnt/broken`, or the newest scheduled and agent versions. A save then
 fails with `too_large` and removes no version, until the operator
 deletes versions. `disk_kept_bytes` is the use that the cap cannot
 remove, and `cap_full` is true when it fills the cap: no agent or
 scheduled version fits then (TASK-237). Retention keeps at most `versions_definition` (default 50)
-definition-change versions, and removes the oldest first.
+definition-change versions and `versions_operator` (default 10) operator
+versions, and removes the oldest first.
+
+`POST api/agents/{id}/machine/versions`
+
+Saves a version with the reason `operator` (TASK-293.9). The body is
+`{"label": "before the update"}`. The label is an option, with at most 200
+characters. The machine can run or stop. The route waits for the lock of the
+agent, so a save never runs beside a start, a stop or a revert. 201 with the
+version, as in the list. 400 `bad_request`: a bad body. 404 `not_found`: the
+agent has no machine yet. 413 `too_large`: no room below the cap; the save
+removed no version. Past `versions_operator`, the save removes the oldest operator
+version after the new one is there. A save that fails removes no version.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`
 
@@ -2431,7 +2510,8 @@ gives 502 `incus_error`.
 `DELETE api/agents/{id}/machine/versions/{version}`
 
 Removes a version. When the version is at `/mnt/broken`, the app takes
-`/mnt/broken` away first. 204, or 404 `not_found`.
+`/mnt/broken` away first. 204, or 404 `not_found`. 409 `in_use`: a revert that
+did not end or an export uses the version.
 
 `DELETE api/agents/{id}/machine/broken`
 
@@ -2536,6 +2616,11 @@ query uses 3 bytes for each byte of a character that is not ASCII. So a path
 of 800 such characters of 3 bytes is near the limit. The UI does not send a
 longer request. It tells the operator that the path is too long.
 
+Both routes take `version=<id>`, the ID of a version of the machine (see
+"Versions of a machine agent"). They then read the files of this version from its
+snapshot, with the same limits and answers. The machine can be off. The app
+resolves each link inside the version.
+
 `GET api/agents/{id}/machine/fs?path=<token>` returns a directory or a file.
 With no `path` it returns `/srv/agent`, or `/` when that directory does not
 exist. The app follows a symbolic link inside the machine. The answer then
@@ -2555,7 +2640,7 @@ has the path of the real place.
   named pipe or a socket). Directories and links to directories come first,
   then the order of the bytes of the names.
 - A link entry has `target_type` (`directory`, `file` or `special`) when the
-  app resolves its target inside the machine through SFTP. A broken link, a
+  app resolves its target inside the machine. A broken link, a
   link loop, a link to `/proc` or `/sys`, a refused target or a link past the
   listing limits omits `target_type`. The app resolves at most 100 links in
   one directory (in sorted order), within 2 seconds total. Each link follows
@@ -2597,15 +2682,16 @@ and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
 | 400 | `bad_request` | The path is not absolute, has a part `..` or is too long. |
 | 403 | `no_access` | The machine refused the read. |
 | 403 | `kernel_files` | The path leads to `/proc` or `/sys`. The app does not know a kernel file system at another place. |
-| 404 | `not_found` | Nothing is at this path, or the path has more than 40 links. |
+| 404 | `not_found` | Nothing is at this path, the path has more than 40 links, or the machine has no version with this ID. |
 | 404 | `agent_not_found` | No machine agent has this ID. |
-| 409 | `machine_not_running` | `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
+| 409 | `machine_not_running` | Only without `version`. `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
 | 409 | `not_a_file` | A download of a directory or a special file. |
 | 409 | `no_size` | A download of a file that has content and gives the size 0. |
 | 413 | `too_large` | A download above 256 MiB. |
 | 429 | `busy` | 3 views of this agent or 8 of all agents run now. Downloads have the same numbers of their own. |
 | 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
+| 503 | `version_unavailable` | The app cannot see the snapshots of the pool. See `deploy/machine/README.md`. |
 | 504 | `timeout` | A view took more than 10 seconds, or one read of a download did. |
 
 ### State of a machine
@@ -2644,7 +2730,9 @@ good for 1.5 seconds.
   of a machine that stops, the state is `stopping`.
 - `cpu` is in CPUs: 0.5 is half of one CPU. It is a rate from two reads, so the
   first read gives `used: null`. `memory` and `disk` are in bytes. The use of the
-  disk counts the base system too. `limit` is
+  disk counts the base system too. It comes from the btrfs quota, or from the state
+  in Incus when the app cannot see the quota. The limit of the disk is also `null`
+  when Incus says that it is not known (a `total` of `null`). `limit` is
   `null` when the machine has no limit. `cpu`, `memory`, `disk` and `image` are
   `null` when the agent has no machine.
 - `processes` has the 50 processes with the most use, from at most 400. `count`
@@ -3138,21 +3226,30 @@ save. The panel edits these fields:
 | Services | `tools.ha.services.any` ("Any service"), `tools.ha.services.allow` (TASK-248.3). |
 | Peer agents | `peers.send_to`, `peers.accept_from` |
 | Network | `machine.egress` (design-machine section 10). A save reaches the egress proxy at once. |
+| Tools of the model provider | `machine.provider_tools` (design-machine section 5.1). The next model call uses the saved list. |
 
 The panel shows the real access of each entity, with the rules of the scope
 check: a domain, a device, an area, a floor, a label or `all` of a scope
-covers its entities, and control implies read. The panel reads the members
+covers its entities, and control implies read. If the definition has
+exceptions, the panel lists the rules and shows the resulting entities
+from `GET api/inspect/agents/{id}/permissions`. Edits to targets keep the
+exceptions. The panel reads the members
 of devices, areas, floors and labels from `GET api/ha/catalog`. When the
 definition names such a target, the HA edits stay off while the catalogue
-loads, fails or is stale. A change gives or takes access only for the row
-that the operator changed. The panel refuses each other change with a
-reason and saves nothing. The rules:
+loads, fails or is stale.
 
+- "Except…" on a domain, device, area, floor, label or "All entities"
+  edits the exceptions for the whole scope. Select an entity, domain,
+  device or label. Removing an exception can restore access through
+  several targets. The panel asks first. A blocked row stays visible so
+  the operator can remove it.
 - The Read or Control switch of a row moves its name from one scope to the
   other: Control puts it into `tools.ha.control` and takes it out of
   `tools.ha.read`. Read does the opposite. The switch works for entities,
-  domains, devices, areas, floors, labels and "All entities". There is no
-  level, so no other row changes.
+  domains, devices, areas, floors, labels and "All entities". When a
+  target other than a single entity moves from Control to Read, the same
+  save adds the Control exceptions to Read. The dialog warns that other
+  read targets and inputs can lose access to the matching entities.
 - Read of a row that keeps Control through another target changes nothing,
   so the panel refuses it. Such a row has no switch.
 - "All entities" sets `read.all` or `control.all`. The app refuses `all`
@@ -3223,8 +3320,8 @@ caller data holds `peer`: `{"agent_id", "agent_name", "depth",
 text as a labelled peer message (data, not instructions), not as the
 request text. The integration link refuses this source. The receiver pays for the invocation from its own
 budget. The invocation has no parent invocation, so a cancel of the
-sender does not reach it. In concurrency mode `restart`, a peer message
-waits as in mode `queued`, and a later invocation does not cancel it.
+sender does not reach it. With `concurrency.when_full` `replace_oldest`, a peer
+message replaces nothing, and a later invocation does not replace it.
 When a queued message starts, the router runs the checks of the sender and
 of both allowlists again. If one fails, the invocation ends with that code
 (`peer_not_found`, `peer_sub_agent`, `peer_off`, `tool_off`,
@@ -3244,7 +3341,7 @@ error codes:
 | `peer_not_accepted` | `accept_from` of the receiver does not name the caller. |
 | `peer_depth_limit` | The message would pass the lower `peers.max_depth` of the two agents. A message from an invocation of another source has depth 1; a message from a peer invocation has its depth plus 1. |
 | `peer_rate_limit` | The caller sent the lower `peers.max_per_hour` of the two agents to this receiver in the last hour. |
-| `busy`, `queue_full` | The router refused the invocation at once (concurrency of the receiver). |
+| `queue_full` | The router refused the invocation at once (`concurrency` of the receiver). |
 
 `peer.send` counts as a write: a dry run records the call and does not
 make it. The audit log records each call.
@@ -3370,7 +3467,7 @@ Unknown keys fail with `invalid_spec`.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "device"` | Each device: `id`, `agent_id`, `key`, `name`, `spec`, `identifier`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `sub_agent`, `parallel_agent`, `limit_reached`, `key_in_use`. |
+| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `sub_agent`, `limit_reached`, `key_in_use`. |
 | `self.update` | `kind: "device"`, `item_id`, `spec` | The device. Errors: `not_owner`, `invalid_spec`, `fixed_field` (the key). |
 | `self.delete` | `kind: "device"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the device. Errors: `not_owner`, `device_in_use`. |
 
@@ -3581,8 +3678,8 @@ targets of the calls of the agent in the last `days` days, newest first:
 - `days` is 1 to 90 (default 7). `limit` is 1 to 500 (default 100; a
   larger value counts as 500). `offset` is 0 or more. `next_offset` is the
   `offset` of the next page, or `null`.
-- The app reads at most 20000 change rows and 20000 record writes of each
-  record output in the window, newest first. Past that bound,
+- The app reads at most 20000 change rows and 20000 record writes across
+  all record outputs in the window, newest first. Past that bound,
   `truncated` is `true`.
 - `last_at` of a record write is the attribute `at` of the value when it
   is an ISO time that is not after the write time, in UTC. Else it is the
@@ -3967,7 +4064,8 @@ A dry run returns 200 with `{"dry_run": true, "name", "description",
 - `model_invocable`: false when the skill sets `disable-model-invocation`. No
   agent gets it by itself. An install works.
 - `warnings`: `[{"file", "threats"}]`, the files with text that looks like
-  an attack on an agent.
+  an attack on an agent. The scan has one second of CPU time for all files.
+  A warning of `timeout` or `scan_failed` means that the scan did not finish.
 - `changed`: false when an update has the content of the current version.
 
 A skill from GitHub gets `source.kind` `git`. The app sends its requests to
@@ -4339,7 +4437,8 @@ the key in the settings (TASK-231.8). It is `null` when `source` is not
 
 ### Settings scopes
 
-The general settings are `low_credit_threshold_usd`, `price_overrides`,
+The general settings are `low_credit_threshold_usd`,
+`spend_difference_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
 `cache_lifetime_overrides`, `pin_notify`,
@@ -4360,6 +4459,7 @@ The settings (the plain names):
 | `daily_budget_usd` | Harness setting. The daily budget of all agents of the harness together, in USD, 0 to 10000. The calls of no agent that the harness pays count too (TASK-231.6). When it is spent, the turns of these agents stop until the next day. Agents of another harness continue. The default is the option `installation_daily_budget_usd`. |
 | `agent_daily_budget_usd` | Harness setting. The default daily budget of an agent of the harness in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults?kind=<kind>`. |
 | `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. Only the operator changes it, so that an agent cannot turn off the warning. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
+| `spend_difference_usd` | TASK-293.12. HA shows the repair issue `spend_difference` when OpenRouter reports this amount in USD more for a day than the app recorded, 0 to 10000. 0 turns the check off. The default is 1. Only the operator changes it, so that an agent cannot turn off the check of its spend. See "Provider spend by day". |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `openrouter_anthropic_first_party` | `true` sends each OpenRouter call of an `anthropic/*` model to the first-party Anthropic API only (OpenRouter provider routing: order `["anthropic"]`, `allow_fallbacks` `false`). OpenRouter then uses no other upstream provider, such as Amazon Bedrock or Google Vertex. When the Anthropic API is not available, the call fails. `false` lets OpenRouter select the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. Other models and the OpenAI provider get no routing. The default is `true`. |
@@ -5013,7 +5113,7 @@ gives 404 `invocation_not_found`.
  "provider_calls": [{"id": 1, "started_at": "...", "finished_at": "...",
    "call_type": "chat", "purpose": "machine", "provider": "openai",
    "model": "...", "status": "ok", "error": null, "request_id": null,
-   "upstream": null,
+   "upstream": null, "web_searches": 0,
    "stream": {"streamed": true, "events": 52, "first_event_s": 1.2,
               "last_event_s": 4.8, "silent_s": 0.1,
               "parts": {"thinking": 1, "text": 1}, "bytes": 610,
@@ -5073,6 +5173,10 @@ gives 404 `invocation_not_found`.
   The value is a display name, for example `Anthropic` or `Amazon
   Bedrock`, not a routing slug. It is `null` for calls to other providers,
   for calls without a response, and for calls from before this field.
+- `web_searches` counts the web searches that the model provider made in the call
+  (TASK-293.5). Their fee is in `cost_usd` and in `computed_cost_usd`, and not in
+  `costs`. For an OpenRouter call with a search, `drift` is `null`: the app does not know
+  the fee of the search engine.
 - `stream` is the stream statistics of the call (TASK-110). It is `null`
   for calls outside the chat model and for calls from before this field.
   `{"streamed": false}` marks an unstreamed call, for example a native
@@ -5263,12 +5367,14 @@ denied calls of the agent (`limit`, default 100):
  "denied": [<audit entry>]}
 ```
 
-- `entities` lists each entity that the scope permits now, also each
-  entity of a permitted domain.
+- `entities` lists the permitted entity IDs, including the known entities
+  of a permitted domain. With exceptions, the app returns the resulting
+  list and leaves `domains` empty, even for a fully permitted domain.
+  A scope with `all` and exceptions returns `all: false` here.
 - `level` is `admin`, `control` (a control target), `read` (only read
   targets) or `none`. It is a summary of `tools.ha` (TASK-248).
 - `services` is `tools.ha.services`.
-- `all` is true for `admin`. Then `entities` is empty.
+- `all` is true for unrestricted access, including `admin`. Then `entities` and `domains` are empty.
 - The read scope includes the control scope and the inputs.
 - `registry_stale` is true when the app uses the last known HA registries.
   When the scope needs registries that the app never loaded, `ha` has
@@ -5426,6 +5532,50 @@ this one request.
   is below `threshold_usd` (the setting `low_credit_threshold_usd`). HA
   then shows a repair issue.
 
+### Provider spend by day
+
+TASK-293.12. `GET api/usage/providers?days=` compares two numbers for each
+budget day of the last `days` days (1 to 366, default 7), for all agents
+together. The **provider spend** is the amount that the provider reports for
+its account. The **recorded spend** is the cost of the calls that the app
+recorded.
+
+```json
+{"since": "2026-12-01", "threshold_usd": 1.0,
+ "providers": [
+   {"provider": "openai", "compared": false,
+    "days": [{"day": "2026-12-07", "provider_usd": null,
+              "recorded_usd": 0.5, "since": null, "until": null,
+              "differs": false}]},
+   {"provider": "openrouter", "compared": true,
+    "days": [{"day": "2026-12-07", "provider_usd": 3.0,
+              "recorded_usd": 1.5,
+              "since": "2026-12-07T00:00:01+00:00",
+              "until": "2026-12-07T14:15:03+00:00", "differs": true}]}]}
+```
+
+- `providers` has each provider with a spend in this time. `compared` is
+  true only for OpenRouter. OpenAI and Anthropic have no endpoint for the
+  spend: the UI shows "not compared".
+- `provider_usd` is the change of `total_usage` of the OpenRouter credits
+  between `since` and `until`, the times of two reads. The app reads it every
+  15 minutes and at the start of each budget day.
+- `recorded_usd` is the cost of the calls that the app recorded in the same
+  time. A call counts when it ends. So this number can differ from the cost of
+  the day in "Cost", which uses the start of a call.
+- `provider_usd`, `since` and `until` are `null` while a day has only one read
+  or none, and for a provider that is not compared. `recorded_usd` is then the
+  cost of the whole day.
+- If the app was off at midnight, the time from the last read counts for the
+  new day. After another key or a lower total, the app starts new totals on
+  both sides: the time before this read counts on no side.
+- `differs` is true when `provider_usd` is above `recorded_usd` by more than
+  `threshold_usd` (the setting `spend_difference_usd`). For today or
+  yesterday, HA then shows a repair issue.
+- Another program that uses the same OpenRouter account is in `provider_usd`,
+  but not in `recorded_usd`.
+- A bad `days` gives HTTP 400.
+
 ### Cost
 
 `GET api/inspect/cost?days=&agent_id=`
@@ -5469,7 +5619,7 @@ by local day of HA, with today included:
 ## Diagnostics
 
 The diagnostics routes help the operator to find a stall of the app or the
-cause of memory growth (TASK-180). They are for the operator only: no agent
+cause of memory or database growth. They are for the operator only. No agent
 tool reaches them. Terms:
 
 - **Event loop**: the asyncio loop of the app process. It runs every
@@ -5823,6 +5973,46 @@ tracemalloc costs memory (about 30 to 60 bytes for each live Python
 object) and CPU time (each allocation is slower). Turn it on for the time
 of an analysis only.
 
+### Read the storage report
+
+`GET api/diagnostics/storage` reads the main app database on request.
+A worker opens a read-only SQLite snapshot. Concurrent requests share
+one scan. The response has these fields.
+
+- `now` gives the snapshot time in UTC.
+- `tables` gives one entry per table, including the SQLite schema. Each
+  entry has a `name` and `used_bytes`. This size includes all pages of the
+  table and its indexes. It excludes free pages and the write-ahead log.
+  Measured sizes come first, largest first. A null size means the scan
+  could not count all the pages of this table.
+- `by_agent` is true for tables with an `agent_id` column and for
+  `room_messages`. The `agents` array gives up to five agents in order of
+  decreasing `bytes`, then by `agent_id`. Each entry gives the agent
+  `name` or null if unknown. `agent_source` gives the method.
+  - `counter` uses the chat and room allowances. These counters charge at
+    least 1 KiB per post. Room messages count toward the agent that created
+    the room. Rooms a person created do not count. Until the counters
+    include old messages after an upgrade, the affected list is null.
+  - `sample` gives an estimate. The worker probes up to 48 row IDs across
+    the table and scales the bytes of the sampled values to the ID range.
+    Gaps count as zero. The estimate excludes indexes and page overhead.
+    It can miss agents or large records. The page labels it “about”.
+  - For other tables, `agent_source` and `agents` are null.
+- `partial` is true if a size or an applicable agent list is unavailable.
+  Missing lists are null. An empty list means no agent data. One page
+  count can take up to 200 ms. The scan allows 1.7 seconds in all.
+  The route returns the available figures within two seconds or gives
+  503 `unavailable` if the worker cannot return a result in time.
+- `retention` gives the last completed run of each scheduled cleanup
+  of the main database. The radio store has its own cleanup.
+  The keys are `agent_retention`, `record_retention`, `files`, `traces`,
+  `scheduler`, `proposals` and `versions`. Each value is null until the
+  first run after the update. Then it holds `finished_at` in UTC and
+  `deleted`, a map of counts by table or kind of item. The counts cover
+  direct deletions, including orphan files and snapshots. A missing count
+  means zero. Each new run replaces the previous result, even if it
+  deleted nothing. The results survive a restart.
+
 ## Change events
 
 `GET api/events` opens a WebSocket. The app sends one JSON object for each
@@ -5855,6 +6045,7 @@ Each later message has this form:
 | `agents` | `deleted` | none |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `maintenance` | `updated` | none. `id` is `maintenance`. The app sends it after each change of a planned stop or of the maintenance mode, also when an agent is ready (TASK-288). |
+| `programs` | `updated` | none. `id` is `programs`. The access of a connected program or a proposal changed. |
 | `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |

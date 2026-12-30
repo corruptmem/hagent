@@ -210,3 +210,22 @@ async def test_the_load_parses_off_the_loop(
         await client.stop()
     assert threads
     assert threading.get_ident() not in threads
+
+
+def test_snapshot_indexes_managed_entities() -> None:
+    entities = [
+        {"entity_id": f"sensor.output_{i}", "platform": "hagent", "unique_id": str(i)}
+        for i in range(500)
+    ]
+    snapshot = parse_snapshot(
+        entities=[
+            *entities,
+            {"entity_id": "sensor.other", "platform": "other", "unique_id": "0"},
+        ],
+        devices=[],
+        areas=[],
+        floors=[],
+        labels=[],
+        services={},
+    )
+    assert snapshot.own_entities == {str(i): f"sensor.output_{i}" for i in range(500)}

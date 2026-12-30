@@ -3,7 +3,7 @@
 Status: accepted on 2026-12-09 (TASK-210.2). TASK-210.3 settled details of
 sections 3, 5, 6, 14 and decision D3. TASK-210.15 (2026-12-10) replaced
 AG-UI with messages, the inbox, harness requests and OTel traces
-(sections 5.7, 5.10, 5.11, 7, 13 and 18). The operator decided D4 to D11
+(sections 5.7, 5.10, 5.11, 7, 13 and 18). The operator decided D4 to D10
 on 2026-12-10 (section 17). The operator has not accepted the other
 TASK-210.15 parts yet.
 
@@ -353,7 +353,7 @@ them: the channel checks each call against the definition.
 | `brief.md` | The brief: the operator instructions, with no change. The file is empty when the agent has no brief. | `operator_instructions` |
 | `skills/<name>/` | One directory for each attached skill: `SKILL.md` and the other files of the skill (Agent Skills format). | `skills` and the skill library of the app |
 | `skills.json` | One entry for each attached skill that is on, also for a skill that the app left out. | as `skills/` |
-| `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `peers`, `machine.egress` |
+| `permissions.json` | The HA scope, the peer agents, the egress hosts and the provider tools. | `tools.ha`, `inputs`, `peers`, `machine.egress`, `machine.provider_tools` |
 | `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
 | `outputs.json` | The HA entities that the agent writes, and its managed outputs, inputs and devices. | `tools.ha.control.entities` and the output tables |
 | `budget.json` | The daily budget. | `budget.daily_usd`, else the default of the machine harness settings |
@@ -399,7 +399,8 @@ that it does not know. A later task can add fields.
         "inputs": {"entities": ["sensor.outdoor_temperature"], "devices": []},
         "live": "http://127.0.0.1:3180/self/scope"},
  "peers": {"send_to": [], "accept_from": [{"agent_id": "b4d5e6", "name": "Heating"}]},
- "egress": {"allow": ["deb.debian.org:443"]}}
+ "egress": {"allow": ["deb.debian.org:443"]},
+ "provider_tools": []}
 ```
 
 - The `ha` part is `tools.ha` as the definition states it (TASK-248,
@@ -582,10 +583,26 @@ no command, and when a command names a route that is gone.
   the variable `TRACEPARENT` as the header `traceparent` (section 5.11).
 - **No second try.** The program sends each request one time. After a cut
   connection, a call that can have an effect or a cost fails with the text
-  "The result is unknown", and the next step says how to find the result.
+  "The result is unknown", and the next step says how to find the result. The
+  one exception is `--reconnect` of the two radio streams, which only read.
 - **Errors.** An error goes to stderr as `error: <code>: <reason>`, then
   `next: <what to do>`. The exit status shows the class of the error, for
-  example 6 for a scope refusal and 7 for a spent budget.
+  example 6 for a scope refusal and 7 for a spent budget. With `--json`, the
+  error is one JSON object on one line: `code`, `message`, `retry_after` (a
+  number of seconds or `null`) and `next`. Also a usage error has this form.
+- **`--reconnect` (TASK-293.21).** `radio stream-records` and `radio
+  stream-events` connect again after a cut connection, a `rate_limited` answer
+  or a failure that can pass (`radio_unavailable`, `unavailable`,
+  `upstream_error`). The pause starts at 1 s and doubles up to 30 s. A longer
+  `retry_after` wins. After a connection of 30 s or more, the pause starts at
+  1 s again. Each other refusal, for example `agent_off`, and a failure of the
+  first connection end the program.
+  The caller of the record stream sees one long stream. The program sends the ID
+  of the last record as `Last-Event-ID`, or the seq of `Hagent-Radio-Seq` when no
+  record came (section 5.13). `--for` and `--limit` count over all connections.
+  The program applies `--min-interval` itself, and the later requests do not have
+  `min_interval`, because the app knows only the records of one connection. The
+  program does not print a `live` event that only the new connection caused.
 
 ## 4. Error model
 
@@ -836,12 +853,15 @@ The rules of this section apply, with these differences:
 - **Cost.** OpenAI does not charge the output of a decision. So the reservation has
   only the input. The input and the prompt cache have the normal rates of the model.
   The record of the call has the `call_type` `decision`.
-- **The answer.** The app sends the bytes of the answer as they came. One answer has at
+- **The answer.** For all model calls without a stream, the app sends the bytes
+  of the answer as they came. One answer has at
   most 16 MiB. The app reads the usage from it: in the JSON worker (section 18.6) when
   the answer has more than 16 KiB. A larger answer, or one with no place in the held
-  bytes, gets `too_large`. An answer that is not JSON gets `upstream_error`. The
-  provider did the work in these cases, so the call costs the estimate, and the text
-  of a `too_large` says so.
+  bytes, gets `too_large`. When the reader detects invalid JSON, it gives
+  `upstream_error`. In both cases the provider did the work and the call
+  costs the estimate. If the JSON exceeds the value, depth or number limits
+  of the reader, or the usage and provider fields exceed 64 KiB, the channel
+  sends the original bytes and the meter uses the estimate.
 
 **Budget rules.**
 
@@ -1004,13 +1024,17 @@ The rules of this section apply, with these differences:
 **Closed lists (TASK-292.1).** The provider reads each field of a request, and it
 adds new fields at any time. So the relay passes only what `json_fields.py` lists.
 It refuses each other request with HTTP 403 `request_not_allowed`, and the provider
-gets no request. The text names the field, for example `tools[0]`. The SDK of the
+gets no request. The operator can permit three kinds of provider tools for one agent
+(see "Provider tools of an agent" below), so the table shows the rules for an agent
+with no such permission. The text names the field, for example `tools[0]`. The SDK of the
 agent puts this text into its error. The default agent shows it in the span of the
 model call and as the cause of the item that waits.
 
 A **provider tool** is a tool that the provider runs, for example a web search. The
 provider can then connect to a host that the request names. The egress list of the
-machine does not see this connection.
+machine does not see this connection. For the permitted kinds `mcp` and `media_url`,
+the relay checks the host of the request against this list. For `web_search` it does
+not: the provider selects the pages.
 
 | Part of a request | What passes | What the relay refuses |
 |---|---|---|
@@ -1052,7 +1076,56 @@ machine does not see this connection.
 - **Coding programs in a machine.** Codex sends the tool `web_search` by default for
   some models. Set `web_search = "disabled"` in its `config.toml`. Do not use its
   fast mode: it sends `service_tier: priority`. In Claude Code, forbid the tool
-  `WebSearch`, and do not use the fast mode.
+  `WebSearch`, and do not use the fast mode. The web search of both works when the
+  operator permits `web_search` for the agent.
+
+**Provider tools of an agent (TASK-293.5).** The definition field
+`machine.provider_tools` lists the kinds of provider tools that the agent can use. It
+is empty by default, so each agent is closed. Only a person changes it, in the
+Permissions panel or in the management API. The relay reads the list and the egress
+list at each call. The refusal of a kind that is not in the list names the field of the
+request and the kind that the operator can permit. `GET /self` and `permissions.json`
+show the list. A change of it wakes the agent.
+
+| Kind | What the relay then passes | Condition | Cost |
+|---|---|---|---|
+| `web_search` | `web_search` on the Responses API of OpenAI, `web_search_*` of Anthropic, and `openrouter:web_search` | One time in the list `tools` of the request, at most 10 searches in one call | $0.01 for each search on OpenAI and Anthropic. OpenRouter reports the cost. |
+| `mcp` | A remote MCP server: the tool `mcp` with `server_url` on the Responses API of OpenAI, and `mcp_servers` of Anthropic with its `anthropic-beta` value | The host is on the egress list with the port 443, and the URL starts with `https://` | OpenAI documents no fee. The price list of Anthropic has none. The tokens count. |
+| `media_url` | An image or a file that the provider loads from a URL | As for `mcp` | The tokens count. |
+
+- **The egress proxy does not see these connections.** The provider makes them, from its
+  own network. The relay checks the host in the request. It cannot check a redirect of
+  that host. With `web_search`, the provider can open each public page that its search
+  finds, also when the page is not on the egress list.
+- **The limit of the searches.** The relay sets it in the request: `max_uses` for
+  Anthropic, and `max_tool_calls` for OpenAI and OpenRouter. A lower limit of the
+  program stays, and the reservation uses it. `max_tool_calls` counts each tool that the
+  provider runs. For OpenRouter the relay also sets `parameters.max_uses`.
+- **The engine of OpenRouter.** The relay passes `exa`, `parallel` and `perplexity`: they
+  stop at `max_uses`, and they have a known highest price. Without an engine, or with
+  `auto`, the relay sets `exa`, because OpenRouter can select a search with no limit.
+  It refuses `native`, `firecrawl`, `x_search`, `allow_uncapped_native` and each
+  parameter that it does not know.
+- **The reservation** has the fee of each search that the call can make. For OpenRouter
+  it uses $0.03, the highest fee of the permitted engines with 25 results. An image by URL counts
+  as the largest one of the model. The reservation does not have the tokens of the
+  search results, of an MCP server or of a file by URL: the app knows them only after
+  the call. So the cost of one call can pass its reservation by these tokens.
+- **The record of a call** has the count of the searches (`web_searches`), and its cost
+  has their fee. Anthropic and OpenRouter give the count. For OpenAI the relay counts the
+  search items of the answer. For a large answer without a stream, the JSON worker
+  counts the items and returns only their count with the usage and provider. An
+  item that opens a page or looks in a page has no
+  documented fee. When the usage is not known, the searches that the stream showed
+  count. With no stream, each search that the call could make counts. This also
+  applies when the answer exceeds 16 MiB. When OpenRouter
+  gives no cost for a call with searches, the call costs its reservation.
+- **What stays closed for each agent**, because the app does not know its price or
+  cannot count its use: each other provider tool, `web_search_preview` (it has two
+  prices), the web search with `gpt-4o-mini` and `gpt-4.1-mini` (the results have a
+  fixed price that the usage may not show), a model that searches in each call, the
+  engines `native` (some providers have no limit for the searches) and `firecrawl` (a
+  price for each result) of OpenRouter, an MCP server by connector or tunnel, and an MCP server on OpenRouter.
 
 ### 5.2 HA APIs: `/ha/api/...` and `/ha/api/websocket`
 
@@ -1427,10 +1500,10 @@ the rate and the room of the inbox before it takes a change. It then waits until
 the item is in the inbox. When the item does not get there, the old value comes
 back and HA shows an error to the person. This wait is at most 5 s. After it, the
 change waits in the queue of the router, which survives a restart of the app.
-The mode `restart` of `concurrency` cancels no such item.
+The rule `replace_oldest` of `concurrency` replaces no such item.
 
 The changes of inputs have a limit of their own: 200 changes wait for one agent, in all
-its inboxes together. They do not count against `concurrency.queue_size` or the limit
+its inboxes together. They do not count against `concurrency.max_unanswered` or the limit
 of 1000 items of an inbox. So a person can tick many items of a list before the agent
 reads, and other work does not take this room. At the limit, HA shows an error and
 keeps the old value. A change that merges into a waiting item needs no room.
@@ -1565,6 +1638,7 @@ budget day from the meter (TASK-210.4).
   "limits": {"memory_mib": 1024, "cpu_percent": 100, "processes": 1000, "disk_gib": 10},
   "ha": {"level": "control", "entities": 42},
   "egress": {"allow": ["deb.debian.org:443"]},
+  "provider_tools": ["web_search"],
   "ports": [<port>],
   "peers": {"send_to": ["b4d5e6"], "accept_from": ["b4d5e6"]},
   "routes": [{"path": "/messages", "methods": ["GET", "POST"], "doc": "GET: The chat. POST: Post a message."}]
@@ -1686,6 +1760,8 @@ Rules:
   a machine. So the channel does not count depth for A2A calls that a
   machine sends. The hourly limit for each pair and the budget of each
   receiver bound a loop.
+- **Cards.** The app can reuse a card for five seconds for the same
+  sender, receiver and port. It checks the link on each read.
 - **Receiver kinds.** A machine agent receives A2A on its `a2a` port
   (section 8). An agent of another kind receives a `SendMessage` as a
   peer message (design section 7.7): the text parts, at most 4000
@@ -2019,8 +2095,8 @@ an item to `default`, and the model gets a turn.
   to one inbox of one agent. An agent can reach only its own inboxes.
 - The cause of an item can name its inbox (below, "The inbox of each
   source").
-- An item of another inbox shows in the inbox panel only. It gives no divider
-  and no "working" in the chat, and it does not change the status sensor. It
+- An item of another inbox shows in the inbox panel only. It gives no
+  "working" in the chat, and it does not change the status sensor. It
   becomes a turn of the trace panel when a record or a span has its trace.
 
 **The inbox of each source (TASK-266.2).** A source either takes a name or
@@ -2048,7 +2124,7 @@ always uses `default`. With no name, the item goes to `default`.
 - When the operator changes the inbox of a trigger, the next items go to the new
   inbox. An item that waits stays where it is.
 - **An inbox does not block another one.** The router has one queue for each
-  inbox of an agent (`agent/inbox:<name>`). The mode and the size of
+  inbox of an agent (`agent/inbox:<name>`). The limit and the rule of
   `concurrency` apply to each queue. So items that nobody reads in one inbox
   refuse, delay or cancel nothing in another one. The chat also has one queue for
   each inbox. Ten answers that a service does not read do not stop the messages
@@ -2087,8 +2163,8 @@ Inbox item:
   install, so the agent can order items by it.
 - `inbox` is the name of the inbox of the item.
 - `cause` is the reason for the item, from the table below. `cause_text`
-  is a short text that the app writes for the chat divider (section
-  18.3), at most 120 characters. It can hold names from the definition,
+  is a short text that the app writes for the turn (section 18.2), at most
+  120 characters. It can hold names from the definition,
   for example a trigger name.
 - `state` is `queued`, `leased`, `acked`, `expired` or `failed`.
 - `traceparent` is a trace context that the app makes for the item: a
@@ -2257,7 +2333,9 @@ Delivery contract (each point is a test of TASK-210.16):
 
 So the agent gets each item at least once, and each acked item exactly
 once. "Delivery once" means this contract: the HTTP transport cannot give
-more.
+more. A trigger item has no deadline, so it can come back late and cost another
+turn: the agent checks the current state before it acts, and uses the item ID to do
+nothing twice.
 
 Merges and limits:
 
@@ -2486,7 +2564,7 @@ downloads.
 | `PUT /backup` | `{"exclude": [...]}` | `200` |
 
 `<version>` has `id`, `time`, `label`, `reason` (`agent`, `schedule`,
-`definition_change`, `before_revert`), `bytes` (the exclusive size) and
+`definition_change`, `before_revert`, `operator`), `bytes` (the exclusive size) and
 `broken` (true for the broken version of a revert).
 
 `disk_kept_bytes` is the disk use that the cap cannot remove (section 11.1,
@@ -2525,12 +2603,14 @@ read.
 | `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
 | `budget.daily_usd` | The meter, for each model call of the channel. `GET /self` gives it in `budget.daily_usd`. |
-| `concurrency.*` | The router: the queue of the agent. |
+| `concurrency.*` | The router: the limit of the unanswered items of each inbox, and the rule for one more (design section 9.6). |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
+| `machine.provider_tools` | The model relay (section 5.1), `GET /self` and `permissions.json`. The definition view does not show it: the permissions panel edits it (TASK-293.5). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 | `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
+| `guardrails.max_ha_changes` | The HA path (section 5.2). The executor limits service calls that can change HA and admin changes. |
 | `guardrails.max_outputs`, `guardrails.max_output_changes`, `guardrails.output_keys`, `guardrails.output_platforms` | The `/outputs` routes and the managed inputs (section 5.3). |
 
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
@@ -2549,7 +2629,8 @@ the agent can do nothing with the wake. Section 11.1 tells why the budget wakes
 nobody. The harness also reads `result.type`. Each
 `invocation` item carries it as `result_type`, so a change of it needs no
 wake. A change of `machine.egress` wakes the agent: it can then use the host.
-The wake names this field as `machine.egress`.
+The wake names this field as `machine.egress`. The same is true for
+`machine.provider_tools`.
 
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
@@ -3328,6 +3409,12 @@ client that resumes by time drops the records that it already has by
 `seq`. It must not drop them by `time`, because `time` is the advert time
 and does not follow the seq order.
 
+A stream with no resume point starts after the highest seq that the store gave
+before the subscribe. Its response has this seq in the header
+`Hagent-Radio-Seq`. A client that got no record yet resumes with this seq.
+`since` is not exact enough for this: an idle store writes no marks, so `since`
+can repeat old records.
+
 A resume point older than the oldest stored record (the raw window, 12
 hours by default) gives `missed` with `oldest_seq`, and the stream starts
 at the oldest record. A resume seq above the highest seq of the store (for
@@ -3374,7 +3461,8 @@ end at once.
 
 **Programs in the machine.** A reader connects again after a failure and after
 45 s with no data. For the record stream, it sends `Last-Event-ID` with its
-last seq, so it loses no record that the store still has. The event stream has
+last seq, or the seq of `Hagent-Radio-Seq` before its first record. So it loses no
+record that the store still has. The event stream has
 no resume: the events of an outage are lost.
 
 ### 5.14 Rooms: `/rooms/...` (TASK-268.2, TASK-276)
@@ -4040,7 +4128,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Open channel connections | 300 per agent. An idle connection closes after 60 s, also before the first request. | channel server | The server closes additional connections at once. |
 | Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
-| Answer to one decision call | 16 MiB | channel server | `too_large`. The call has a cost. |
+| Model answer without a stream | 16 MiB | channel server | `too_large`. The call has a cost. |
 | Values of one JSON body | 1,000,000 on `/llm/...`, 100,000 on each other JSON path; 100 levels; 400 characters for one number | channel server | `bad_request` |
 | Wait for the next part of a request body | 30 s | channel server | `bad_request` |
 | Held bodies of one agent (section 18.6) | Half of the limit for all agents, for all its requests and WebSockets together. Also half for the model calls, and a quarter for all other requests. With 512 MiB: 256, 256 and 128 MiB. One request alone always fits. | channel server, MCP client of the app | `rate_limited` |
@@ -4049,6 +4137,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Data and target of one HA service call | 262,144 text characters, 32,768 text parts and 6,144 JSON values. Each string counts as one part plus one per comma. The app counts keys as strings and containers as values. | tool executor | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
+| HA service changes and admin changes | `guardrails.max_ha_changes` in 60 s per agent, off by default. Reads do not count. | tool executor | `rate_limited` |
 | HA WebSocket connections | 16 | channel server | `rate_limited` |
 | HA WebSocket subscriptions | 200 for all connections of one agent together | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
@@ -4086,6 +4175,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
 | Radio streams (section 5.13) | 4 open for each agent, `/radio/stream` and `/radio/events` together | channel server | `rate_limited` |
+| Radio records waiting for filters | 10,000 across all record streams | channel server | ends the record streams with `upstream_error`. Resume by sequence number |
 | Radio stream buffer (section 5.13) | 5000 records or events for each stream, 10,000 for all streams of one agent | channel server | the oldest go first; the stream sends `dropped` with the count |
 | Radio stream heartbeat (section 5.13) | a comment line after 15 s with no data; the scope check runs at most 15 s after the last check, also while data flows | channel server | none |
 | Radio stream write (section 5.13) | 60 s for one write to a reader that does not read | channel server | the stream closes |
@@ -4114,6 +4204,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 
 | Store | One row or item | Per agent or stated scope | Retention and agent deletion | Code |
 |---|---|---|---|---|
+| `retention_runs` | Completion time and deletion counts | One row per cleanup job for the installation | Replace after each run. Keep across agent deletion | `storage/retention.py` |
 | `agents` | Identity and current version | One | Keep the identity for history | `agents/store.py` |
 | `agent_versions` | One validated definition | One per change, no count cap | Keep for history and references from the audit | `agents/store.py` |
 | `invocations` | One request and result, size varies by source | Chat rule for ended runs | Delete ended runs. Keep paid runs until the age limit for reports. Keep legacy history, active runs and the last row ID | `agents/record_retention.py` |
@@ -4158,7 +4249,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_holds` | Time | One | Remove on release. Delete | `machine/states.py` |
 | `machine_steps` | Action and time | One | Clear after the action or at restart. Delete | `machine/states.py` |
 | `Machine disk` | One root volume | 10 GiB plus image allowance | Delete the machine and its snapshots | `machine/config.py`, `machine/limits.py`, `machine/lifecycle.py` |
-| `machine_versions` | Snapshot reference and label of 200 characters | 60 agent saves per day, machine disk cap | Version policy. Keep removed references for two days. Delete | `machine/versions.py` |
+| `machine_versions` | Snapshot reference and label of 200 characters | 60 agent saves per day, machine disk cap | Version policy. Keep removed references for two days, and a failed save until the next save. Delete | `machine/versions.py` |
+| `machine_provisioned` | The time of the first start of the machine | One | Keep while the agent exists: it shows that the agent had a machine. Delete | `machine/evidence.py`, `agents/store.py` |
 | `machine_reverts` | Two version names, the time and the installation ID | One, only for an agent that exists | Remove at the end of the revert, also after a fault that ends it. A revert that the app did not finish keeps it until the next start or repair. Delete | `machine/versions.py`, `agents/store.py` |
 | `machine_backup` | 100 exclusion patterns | One list | Replace on change. Delete | `machine/export.py`, `machine/versions.py` |
 | `machine_repos` | Path 4,096 bytes | 16 registrations, 2 GiB per mirror and 8 GiB with quarantines per agent | Unregister releases sync and push state. Delete | `agents/definition.py`, `machine/repos.py`, `machine/mirror.py` |
@@ -4255,11 +4347,13 @@ Rules:
 - **Deadline.** An `invocation` item has the deadline of the machine
   harness setting `invocation_seconds` (default 60, 5 to 600; TASK-210.16
   adds it), counted
-  from the creation of the item. The time includes a start of the
+  from the time when the router takes the call. The time includes a start of the
   machine. At the deadline, the item becomes `expired`, a read no longer
   returns it, and the invocation ends with the fallback result of the
   definition (design section 9.7) and the code `machine_busy`. A result
-  after the deadline fails with `expired`.
+  after the deadline fails with `expired`. A restart of the app does
+  not change the deadline. The deadline ends the call, not the
+  turn that already read it: this turn can go on and can still act.
 - **Result.** `POST /inbox/<id>/result` takes one JSON value. A result
   type `text` needs a text. With a `result_schema`, the channel checks
   the value. The body has at most 4 MiB (`too_large`) and 100,000 values
@@ -4422,8 +4516,9 @@ between two parts of an answer, so a page can hold a stream open. When an
 answer of a port ends early, the app closes the connection of the client.
 
 **The network of the browser** (decision of the second review of TASK-210.6).
-The machine has no network interface, and its egress list is empty by
-default. A page of a `ui` port runs in the browser of the operator, at an
+The machine has no network interface. By default the egress proxy lets a new
+agent reach only the two Python Package Index (PyPI) hosts (section 10.1).
+A page of a `ui` port runs in the browser of the operator, at an
 address that the Ingress guard allows. Without a limit, one click on a `ui`
 link would give the machine the network of that browser: it could send data
 of the machine to any host, call devices on the LAN and call the webhooks of
@@ -4621,8 +4716,9 @@ TASK-210.39 built this section
 
 ### 10.1 The allowlist
 
-The list is the definition field `machine.egress`. The default is empty: the
-machine can reach no host. Only a person changes it.
+The list is the definition field `machine.egress`. For a new agent,
+the list contains `pypi.org:443` and `files.pythonhosted.org:443`. An empty
+list gives access to no host. Only a person changes it.
 
 - No channel route writes it. An agent can ask for hosts with a harness request
   of the kind `egress` (section 5.10). The list changes only when a person
@@ -4878,14 +4974,15 @@ The operator sees the records in the /report panel (`GET
 
 - **Saves.** The outer shell saves a version (an Incus snapshot):
   - when the agent asks (`POST /versions`);
+  - when the operator asks (the versions panel, TASK-293.9);
   - before each change of the definition that the operator saves, but not for a
     change of the budget alone (section 11.1);
   - on a schedule, by default once a day (`snapshots.schedule`).
 - **Retention.** Defaults, as machine harness settings: keep 14
   scheduled versions, the 20 newest agent versions and each
   definition-change version for 30 days, but at most the 50 newest ones
-  (TASK-237). The version disk cap (section 6)
-  applies on top: past the cap, the oldest scheduled version goes first,
+  (TASK-237), and the 10 newest versions of the operator. The version disk
+  cap (section 6) applies on top: past the cap, the oldest scheduled version goes first,
   then the oldest agent version. A broken version stays until the
   operator deletes it, or for 30 days.
 - **Disk use.** The disk use of a version is its exclusive size: the
@@ -4923,10 +5020,23 @@ The operator sees the records in the /report panel (`GET
 
 - **Version names.** The name of a snapshot holds the reason, the UTC
   time and a random part, for example `agent-20261209t120000z-a1b2c3`.
-  The prefixes are `agent`, `schedule`, `definition` and `broken`. So
+  The prefixes are `agent`, `schedule`, `definition`, `operator` and `broken`. So
   retention works also without a record in the database. The table
   `machine_versions` holds the label and the time of each agent save.
   Retention ignores a snapshot with another name.
+- **Order.** The order of the versions is the order of their records (`seq`). The
+  clock of the host can go back, and the end of a name is random. A version with no
+  record comes from after an older copy of the database. It is newer than the records,
+  and Incus knows its time. The next upkeep gives it a record.
+- **A save has three steps.** The app writes the record, takes the snapshot, and then
+  confirms the record (`confirmed`). When the app or the host stops in the middle, the
+  version stays unconfirmed. The list shows it, and a person can use it.
+- **What can go.** One function decides it (`retention_victims`), for each reason and
+  for each caller. Only a confirmed version takes the place of an older one, and the
+  older one goes only after that. So a save that fails removes no version, whatever its
+  reason is. Nothing removes these versions, also not the operator (409 `in_use`):
+  - the target and the broken version of a revert that did not end;
+  - a version that an export reads.
 - **Schedule.** An app task saves the daily version, not
   `snapshots.schedule`. Reason: a save past the cap must first run
   retention and can fail with `too_large` (section 5.8). Incus cannot do
@@ -4951,8 +5061,9 @@ The operator sees the records in the /report panel (`GET
   rule. The cap never removes the only good version:
   - The cap never removes the newest scheduled version or the newest
     agent version.
-  - The cap never removes a definition-change version, a broken version
-    or the version at `/mnt/broken`.
+  - The cap never removes a definition-change version, a version of the
+    operator, a broken version or the version at `/mnt/broken`. The agent
+    fills the cap, so it cannot push out a version of the operator.
   - When the versions that the cap cannot remove fill the cap alone, the
     cap removes nothing. The count and age rules still apply.
   - **Count of definition-change versions (TASK-237).** The cap never
@@ -4980,12 +5091,9 @@ The operator sees the records in the /report panel (`GET
     version, a broken version or the newest scheduled or agent version
     lowers the kept use. So the line names definition-change and broken
     versions.
-  - **Removal before the snapshot.** A save applies the plan, then makes the
-    snapshot. When the snapshot fails, the removed versions stay removed and
-    no new version exists. This order was already true for agent and
-    scheduled saves. With the count, a definition-change save can now remove
-    the oldest definition-change version in the same way. The loss of one of
-    50 versions is a small cost, so the order stays.
+  - **Removal after the save.** The old versions go after the new one is confirmed.
+    So the machine can have one more version than the count for a moment. When the
+    removal fails, the save is still good, and the hourly task tries again.
   - A save first computes the plan. When the save does not fit, it fails
     with `too_large` and removes no version. The message gives the use
     that the cap cannot remove. The hourly task logs a warning while the
@@ -5152,7 +5260,7 @@ shows them, but no cost, budget, audit or security value comes from them.
 | HA call | time, path or command, target entity IDs, scope decision, result status, trace ID and span ID | Report: turn trace; audit log (origin `machine`); trace view |
 | Output write | time, key, value, changed or not, trace ID and span ID | `/outputs` view |
 | Message | the message object (section 5.7.1) | Chat |
-| Inbox item | the item (section 5.7.6), each lease and the ack | Chat (dividers); Report: turns |
+| Inbox item | the item (section 5.7.6), each lease and the ack | Chat and report (turns) |
 | Harness request | the request object and its decision (section 5.10) | Chat; Report; audit log |
 | Span | the span data of section 5.11.2, with the model content in the message store of the agent | Trace view, labelled "reported by the agent" |
 | A2A call | time, sender, receiver, method, peer check result, task ID | Report; timelines of both agents |
@@ -5239,7 +5347,8 @@ Implementation (TASK-210.3):
   background task: each machine agent and each machine of the install.
   The machine of an agent that a person deleted goes. A machine that no agent
   ever had stops and stays (see "Unknown machines"). A machine of an agent that is off
-  stops. A machine of an agent that is on starts (machines have
+  stops. A machine of an agent whose definition does not load stops and stays
+  (TASK-292.20). A machine of an agent that is on starts (machines have
   `boot.autostart=false`), and an agent made while the harness was
   unavailable gets its machine.
 - Each change of one agent runs under one lock of that agent. The step
@@ -5365,7 +5474,7 @@ A later task can add a path when two agents need it.
 ## 17. Open decisions
 
 The operator decided each of these. The list records each decision. For
-D1, D2, D3, D6, D7, D10 and D11, the options stay, with the rules that
+D1, D2, D3, D6, D7 and D10, the options stay, with the rules that
 depend on each option.
 
 Decided on 2026-12-09:
@@ -5445,6 +5554,12 @@ Decided on 2026-12-09:
     (`machine/pool.py`). The System health page shows each fault and its
     next step: inconsistent qgroups, the switch off, quotas off, and a
     service that does not run or could not repair the pool.
+  - A host can hold the disk limits with other means than btrfs quotas, for
+    example with the size of a file system. Such a host writes the state
+    `other_limit` into the status file. The app then shows no fault for quotas
+    that it cannot see. The file must be fresh, as for each other state. Quotas
+    that the app can see still count. `hagent-qgroup-check.sh` never writes this
+    state. The playground uses it.
 - (b) LVM-thin on a second virtual disk. Hard size limit for each
   machine. `/mnt/broken` needs a host-side activation and mount outside
   the Incus API. Version disk use comes from the thin volume data. The
@@ -5452,8 +5567,7 @@ Decided on 2026-12-09:
   machines.
 
 Decided on 2026-12-10 (TASK-210.15). The operator decided D4, D5, D8
-and D9, and accepted the recommendation of this spec for D6, D7, D10 and
-D11:
+and D9, and accepted the recommendation of this spec for D6, D7 and D10.
 
 - D4: a per-agent opt-in, with no rate limits of its own.
 - D5: a separate task removes the MCP Apps view code, not TASK-210.16.
@@ -5463,8 +5577,6 @@ D11:
 - D9: the full model content, de-duplicated in a message store.
 - D10: option (a), the invocation ends at the ack. Accepted by the
   operator, 2026-12-10.
-- D11: option (a), a gap of 30 minutes. Accepted by the operator,
-  2026-12-10.
 
 **D4. Critical notices.** Decided.
 
@@ -5536,14 +5648,6 @@ operator, 2026-12-10.
 - (b) Not chosen. The invocation ends at the first answering message. An
   agent that answers with no `in_reply_to` then leaves the invocation
   open until the item fails.
-
-**D11. The gap before a cause divider.** Option (a), accepted by the
-operator, 2026-12-10.
-
-- (a) 30 minutes since the last entry of the chat (section 18.3).
-- (b) Not chosen. A divider before each turn that an operator message did
-  not cause. The chat then shows many lines for an agent with a frequent
-  schedule.
 
 ## 18. Management routes and the chat view (TASK-210.16, TASK-210.17, TASK-210.18)
 
@@ -5631,7 +5735,6 @@ A `<span>` has `span_id`, `parent_span_id`, `name`, `kind`, `start`,
 | `message` | the message object; `role` is `agent` or `operator`. An operator message has `options` (the full map) and `chips`: the options with a value that is not the default, each `{"key", "label", "value_label"}`. The app stores the chips with the item at the send, so a later declaration does not change them (TASK-292.13). The agent does not get them. It also has `inbox`, the inbox of its item (section 5.7.6). |
 | `step` | the step message: `text`, `at`, `trace` |
 | `request` | the request object in the UI form (section 18.1), with the message ID of its card, and `turn`. The card has no `message` entry of its own. |
-| `divider` | `cause`, `cause_text`, `at`, `item_id`: the start of a turn that an operator message did not cause. An item of an inbox other than `default` gives no divider |
 
 Each agent message and step of a turn has `turn`:
 
@@ -5662,12 +5765,6 @@ where a point says otherwise:
   at the span of the step.
 - **No turn header.** The time and the cost of a turn show on hover over
   its messages. A click opens the trace of the turn.
-- **Dividers.** When the agent wakes for a cause other than an operator
-  message (a schedule, an event, a trigger, a peer, a revert, the app), and
-  more than 30 minutes passed since the last entry, the chat shows a thin
-  divider with `cause_text` in small text. The operator accepted the gap
-  of 30 minutes on 2026-12-10 (decision D11). Without the gap, the chat
-  shows no divider.
 - **Drafts** show their text as it grows, at most one update each second.
   A cut draft shows the mark "cut".
 - **Agent text** (messages, steps, pin titles, the reason of a request)
@@ -5757,11 +5854,18 @@ notes on the decision, the transaction, the limits, the refused parts and
 - **Ack without a result.** The app refuses an ack of an open
   `invocation` item with the code `bad_request` (section 5.7.6). The item
   stays open, so the agent can still post the result before the deadline.
-- **Stop of the app.** A stop of the app keeps a waiting chat invocation.
+- **Stop of the app.** A stop of the app keeps each waiting invocation.
   Its item stays in the inbox. The next start resumes the wait, and the
-  reply of the agent reaches the invocation. The same applies after a
-  crash. Each other invocation ends with its fallback result.
-- **Cancel by the operator.** A cancel of an invocation ends its `queued`
+  reply or the result of the agent reaches the invocation. The same applies
+  after a crash. The deadline of an `invocation` item goes on while the app is
+  stopped. Two exceptions (TASK-292.24):
+  - A call whose caller waits for the result ends at the stop with its fallback
+    result, or at the next start after a crash. Its item expires before the machine
+    can read again, also when the agent has it. A call with `wait: false`, or one
+    that went on after a timeout, does not end.
+  - A peer message or an input change with no item yet ends with its fallback
+    result. The message can have gone to a port of the machine.
+- **Cancel by the operator or a newer invocation.** A cancel of an invocation ends its `queued`
   item as `expired`, with `"ended_by": "cancel"` in `data`. The agent
   never gets the item. A `leased` item stays, because the agent has it
   already.
@@ -6158,7 +6262,7 @@ option for each one:
     OpenRouter fallback fields and the refused parts. The app then checks the key,
     the model and these parts. The step `write` applies the
     changes of the app and writes the bytes. The step `answer` reads the usage from
-    the answer to a decision call (section 5.1). `json_body.py` has the code of the
+    a model answer without a stream (section 5.1). `json_body.py` has the code of the
     steps, and a small body uses the same code in the app.
   - **Buffers.** The app owns the body and the output. The worker gets a
     `memoryview` of each one. A `memoryview` gives access to the memory of
@@ -6609,7 +6713,8 @@ calls of this kind in one hour. The trace panel shows them so:
 #### Files
 
 The machine is hostile, and the app has the administrator socket of Incus. So
-one rule holds: no path of the machine ever becomes a path of the host.
+one rule holds: no path of the running machine ever becomes a path of the host.
+The files of a version have a rule of their own (see "Files of a version").
 
 - **Transport.** The app uses the SFTP call of the Incus API
   (`GET /1.0/instances/<name>/sftp`). SFTP is the file protocol of SSH. The
@@ -6619,8 +6724,8 @@ one rule holds: no path of the machine ever becomes a path of the host.
 - **Why not the file call of Incus.** The call `/files` gives no type for a
   device or a named pipe, and it opens them. It also has no limit for a
   directory.
-- **Why not the pool directory.** The export of a version reads the disk of
-  the host. A link in that tree could lead to the host.
+- **Why not the pool directory.** A link in that tree could lead to the host,
+  and the running machine can change the tree between a check and a read.
 - **Links.** The app follows each link itself, one part at a time, with at
   most 40 links. So the screen shows the real place, and the app knows the
   type of the target before it opens it.
@@ -6675,6 +6780,22 @@ The thread belongs to the files of this one machine.
 
 In the panel, nothing changes by itself. A change event reloads no file. The
 operator picks a file or uses "Read again".
+
+**Files of a version (TASK-293.18).** The operator can choose a version in the
+panel. The app then reads the snapshot from its read-only mount of the pool
+(`machine/snapshot_files.py`). So it works for a machine that is off. A stop of
+the machine does not end the read. The limits, the places and the rules for links,
+kernel files and special files are those of the running machine.
+
+- The app resolves each link itself, as text, inside the version. It never gives a
+  link to the kernel of the host.
+- The app opens a path one part at a time, from the folder of the snapshot, with
+  `O_NOFOLLOW`. A part that is a link ends the read. So no path leads out of the
+  snapshot.
+- The app gets the type of a file through an `O_PATH` handle. This handle does not
+  open the file. The app then opens only a regular file or a directory, through the
+  same handle. So a device or a named pipe never opens.
+- Each read opens and closes its own handles, so a stopped request leaves none.
 
 #### Brief
 
@@ -6805,6 +6926,9 @@ sends nothing for them.
 - **The state, the CPU, the memory and the disk** come from Incus and the kernel
   of the host. The machine cannot change them. CPU is a rate from two reads. A
   gauge shows its limit, or "no limit".
+- **The disk use** comes from the btrfs quota. When the app cannot see the quota,
+  it takes the use and the total of the root disk from the state in Incus. Without
+  both, the use is not known.
 - **Invalid PID.** Incus gives this error for a moment while a machine stops.
   The panel then shows the state "Stopping".
 - **Processes and ports** come from `/proc` of the machine, through the SFTP
@@ -7760,6 +7884,102 @@ installed skill. The metadata writer puts each skill into
 - The networks of the host come from the network namespace of the app.
   When the app runs in a container with its own network, the app sees only the networks of the container.
   A global IPv6 network of the home is then not refused.
+
+### 19.10 A machine from an export (TASK-293.20)
+
+`python -m hagent_app.backup export --machines` adds the root file system of one new
+snapshot of each machine to the export (`backup/machines.py`). On a new host, the app
+makes the machine from it. `deploy/standalone/README.md` gives the steps for the
+operator.
+
+**The export.** It is a process of its own beside the app. Only the app has the lock of
+an agent and writes to Incus. So the export sends the command `machine-export` through
+the control socket (`machine/export_control.py`): `check`, `save` and `delete`. The
+export reads the files from the read-only mount of the pool.
+
+**One app, one database.** Two installs on one host can have the same agents. So the
+export names its database in each request: the device and the inode of the file, and
+the installation ID (`backup/identity.py`). The app refuses the name of another
+database. The export asks this before it copies anything, also without `--machines`.
+After the copy, it compares the file and the ID of the copy.
+
+The machine agents of the copied database are the work list. So the list of the machines
+and the database are from the same moment. For each agent, `save` looks at the agent and
+its machine again, under the lock of the agent. It refuses these agents:
+
+- An agent that a person deleted since the copy.
+- A machine that Incus lost, or that belongs to another installation.
+- A machine with a revert that did not end.
+- A machine that waits for its first start after a restore.
+
+The snapshot has the name `export-<time>-<6 characters>`. It is no version: no list shows
+it, and retention does not count it. The export removes it after the copy. The hourly
+task removes one that the app saw first more than 6 hours ago, because its export
+ended. The clock of the host has no part in this time, and it begins again at a start
+of the app. An archive counts only when its snapshot is still there at its end.
+
+**An agent with no machine yet.** The table `machine_provisioned` has a row for each
+agent that has or had a machine. The app writes it before the first start of the
+machine. The saved versions, the reverts and the records of the state show the same for
+an older database (`machine/evidence.py`). When an agent has one of these traces and
+Incus has no machine for it, its files are lost or are somewhere else. The export then
+names the machine as failed. The restore looks for the traces in the database again.
+
+**The archive** (`export.write_whole`) is a gzip tar in the PAX format for GNU tar. It
+differs from the export of a version in section 11:
+
+- It has no exclusions.
+- It keeps the extended attributes `user.*`, `security.capability` and the POSIX access
+  lists. Without them, a program with a file capability does not work. An attribute with
+  a name that is not UTF-8 has no place in an archive: the machine fails, and the reason
+  names the file.
+- It keeps the holes of a sparse file. A file with more than 4,096 parts gets its last
+  holes as data. Only the data counts for the limit of 256 GiB.
+- It has no socket and no device. One exception is the character device 0/0: an overlay
+  file system uses it as the mark of a deleted file.
+
+The export process follows no link and opens only regular files. It has a memory limit.
+
+`machines.json` is the last member of the export file. It has the SHA-256 and the sizes
+of each archive, each machine that failed with its reason, and each agent with no
+machine yet. Each machine agent of the database is in exactly one of these three lists.
+The export file gets only an archive that is complete.
+
+**The restore** compares the lists with the database and with the archives. It refuses
+the export when an agent is in no list or in two, or when an archive is missing or has no
+entry. It checks each SHA-256 and writes the archives to `machine-restore/` in the
+data folder. For a machine that failed, it writes `<agent ID>.json` with the reason.
+Before the app makes a machine (section 19.4), it looks for the archive of
+the agent there (`machine/restores.py`):
+
+1. It checks the free space of the pool and the SHA-256.
+2. It imports the archive as an image. The app writes the metadata. It has no template,
+   so the machine keeps its own `/etc/hosts` and `/etc/hostname`.
+3. It makes the machine from this image, with a new range of user IDs.
+4. It starts the machine.
+5. It removes the archive and the image, because they hold private data. Before the first
+   good start, the machine can still go away: Incus can take back a create that fails
+   late. The next try then uses the archive again.
+
+A fault in steps 1 to 4 stops the start, and the archive stays for the next try. The app
+never takes the published image in its place, because the agent would lose its files with
+no word. The same applies in these cases:
+
+- The export names the machine and does not hold it.
+- One of the files of the agent is missing, is too large, or is not a regular file. The
+  app follows no link and does not wait for a pipe.
+- The app cannot look into the folder.
+
+A person then repairs the files, restores another export, or moves the files of the agent
+away to start with a new machine. When the agent has a machine already, the app keeps it and logs a warning.
+
+**Known gaps.**
+
+- The versions of a machine and their labels do not move.
+- The app refuses a machine whose files have the user IDs of the host on the disk. Incus
+  writes such IDs only when the kernel has no ID-mapped mounts for the pool.
+- A shared copy of data (a reflink) becomes a full copy. So a restored machine can need
+  more space than the old one.
 
 ## 20. Removed: the code-agent runner (TASK-241.1)
 

@@ -10,7 +10,9 @@ agent needs:
   so, and starts it again after a crash;
 - it copies a changed source of the agent into the machine and starts the agent
   again;
-- it opens the ports and the terminal, and it answers the log command of the app.
+- it opens the ports and the terminal, and it answers the log command of the app;
+- it gives the files of the machine to read (``files.py``), and the numbers of the
+  kernel for this container (``use.py``).
 
 It connects to the stand-in, never the other way round, and its folder of the
 control socket is read-only. So a program of the agent cannot put a file or a link
@@ -38,6 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from use import Use
 from wire import CONTROL, Commands, Journal, join
 
 # The source of the agent of the person: only the files that ``incus.Mirror`` takes.
@@ -62,9 +65,16 @@ BASE_ENV = {
 RESTART_SECONDS = 2.0
 # Less than the 20 s of the unit: the app waits 30 s for a stop.
 STOP_SECONDS = 10.0
+LAST_LINES_SECONDS = 1.0
 SCAN_SECONDS = 0.5
 CONNECT_SECONDS = 0.3
 MAX_LINE = 1024 * 1024
+# The log shows it below "system". So a person knows why nothing else is there.
+NO_SYSTEMD = (
+    "this machine has no systemd. So its log has only the output of the agent and of"
+    " the programs that the agent started with it. There is no log of another service"
+    " and no log of the system"
+)
 
 
 async def forward(port: int, name: str) -> asyncio.Server:
@@ -185,6 +195,7 @@ class Machine:
 
     def __init__(self) -> None:
         self.journal = Journal()
+        self.use = Use()
         self.source = Source()
         self.terminals: set[int] = set()
         self.left = asyncio.Event()
@@ -202,6 +213,8 @@ class Machine:
                     await asyncio.to_thread(fill)
                     self.source.begin()
                     self._filled = True
+                self.use.begin()
+                self.journal.explain(NO_SYSTEMD)
                 self._on = True
                 await asyncio.to_thread(self.source.copy)
                 self._keeper = asyncio.create_task(self._keep())
@@ -242,22 +255,44 @@ class Machine:
         """Run the agent, again and again."""
         while True:
             STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-            env = BASE_ENV | read_env(AGENT / "settings.env") | read_env(RUN_ENV)
-            self._agent = await asyncio.create_subprocess_exec(
-                *COMMAND,
-                cwd=AGENT,
-                env=env,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                start_new_session=True,
-                limit=MAX_LINE,
-            )
-            assert self._agent.stdout is not None  # noqa: S101 - a pipe
-            await self._log(self._agent.stdout)
-            code = await self._agent.wait()
+            code = await self._run()
             self.journal.note(f"the agent ended with {code}")
             await asyncio.sleep(RESTART_SECONDS)
+
+    async def _run(self) -> int:
+        """Run the agent once, and end what it leaves.
+
+        The pipe for the output is one of this program. The end of the agent counts,
+        not the end of its output: a child can hold the output open for ever."""
+        env = BASE_ENV | read_env(AGENT / "settings.env") | read_env(RUN_ENV)
+        read, write = os.pipe()
+        with os.fdopen(read, "rb", 0) as output:
+            try:
+                agent = self._agent = await asyncio.create_subprocess_exec(
+                    *COMMAND,
+                    cwd=AGENT,
+                    env=env,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=write,
+                    stderr=write,
+                    start_new_session=True,
+                )
+            finally:
+                os.close(write)
+            reader = asyncio.StreamReader(limit=MAX_LINE)
+            transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(reader), output
+            )
+            log = asyncio.create_task(self._log(reader))
+            try:
+                code = await agent.wait()
+                await self._kill(self.terminals)
+                # The last lines. A shell of a person can still hold the output.
+                await asyncio.wait({log}, timeout=LAST_LINES_SECONDS)
+            finally:
+                log.cancel()
+                transport.close()
+        return code
 
     async def _log(self, output: asyncio.StreamReader) -> None:
         while True:
@@ -270,20 +305,25 @@ class Machine:
             self.journal.add(line.decode("utf-8", "replace").rstrip("\n"))
 
     async def _end(self, spare: set[int]) -> None:
+        agent, self._agent = self._agent, None
+        if agent is not None and agent.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                agent.terminate()
+            # The keeper still reads the output, so the agent can write until its end.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(STOP_SECONDS):
+                    await agent.wait()
         if self._keeper is not None:
             self._keeper.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._keeper
             self._keeper = None
-        agent, self._agent = self._agent, None
-        if agent is not None and agent.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                agent.terminate()
-            with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(STOP_SECONDS):
-                    await agent.wait()
-        # systemd ends each process of a unit with it. A program can start another
-        # one during a pass, so the passes go on until nothing is left.
+        await self._kill(spare)
+
+    async def _kill(self, spare: set[int]) -> None:
+        """End each process of the machine but the sessions ``spare``, as systemd ends
+        each process of a unit with it. A program can start another one during a pass,
+        so the passes go on until nothing is left."""
         for _ in range(100):
             left = processes(spare)
             if not left:
@@ -318,7 +358,12 @@ async def serve(machine: Machine) -> None:
         try:
             reader, writer = await asyncio.open_unix_connection(CONTROL)
             slot = os.environ["PLAYGROUND_SLOT"]
-            hello = {"hello": slot, "image": contract, "start": start}
+            hello = {
+                "hello": slot,
+                "image": contract,
+                "start": start,
+                "limits": machine.use.limits(),
+            }
             writer.write(json.dumps(hello).encode() + b"\n")
             commands = Commands(machine, writer)
             while line := await reader.readline():

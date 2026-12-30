@@ -21,7 +21,7 @@ from hagent_app.agents.bounds import (
     MAX_TREE_SUB_AGENTS,
     ancestor_errors,
 )
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import AgentDefinition, refused_merge_fields
 from hagent_app.agents.models import (
     Agent,
     AgentNotFoundError,
@@ -31,18 +31,22 @@ from hagent_app.agents.models import (
     FieldChange,
     NameConflictError,
     ResetKeep,
+    StoredAgent,
     SubAgentLimitError,
+    UnsupportedAgent,
     VersionConflictError,
     VersionNotFoundError,
+    VersionRecord,
 )
 from hagent_app.common.people import Person, person_fields
 from hagent_app.harness.descriptor import DESCRIPTORS, Feature, has
 from hagent_app.json_schema import SchemaRefusedError, safe_validator
+from hagent_app.json_text import has_non_finite
 from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
-SELECT a.id, a.name, a.enabled, a.current_version, a.created_at, a.updated_at,
-       a.parent_agent_id,
+SELECT a.id, a.name, a.enabled, a.kind, a.current_version, a.created_at,
+       a.updated_at, a.parent_agent_id,
        v.definition
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
@@ -82,6 +86,11 @@ def validation_details(err: ValidationError) -> list[dict[str, Any]]:
     ]
 
 
+# What a stored definition can raise when it does not load. The rules of a
+# later release can refuse a definition that an earlier one saved.
+_LOAD_ERRORS = (ValueError, TypeError, LookupError, AttributeError, RecursionError)
+
+
 def parse_definition(text: str | bytes) -> AgentDefinition:
     """Parse and validate a definition. Raise ``DefinitionInvalidError``."""
     try:
@@ -89,13 +98,59 @@ def parse_definition(text: str | bytes) -> AgentDefinition:
     except ValidationError as err:
         msg = "the agent definition is not valid"
         raise DefinitionInvalidError(msg, validation_details(err)) from err
+    except _LOAD_ERRORS as err:
+        # The conversion of an old field failed on its value.
+        msg = f"the agent definition is not valid: {type(err).__name__}: {err}"
+        raise DefinitionInvalidError(msg) from err
+
+
+def parse_written(raw: Mapping[str, Any]) -> AgentDefinition:
+    """The definition ``raw`` that a client sends. As ``parse_definition``, but it
+    also refuses an old field that no longer has an effect. A stored definition
+    with such a field loads."""
+    if fields := refused_merge_fields(raw):
+        msg = "the agent definition is not valid"
+        why = "the app always merges a trigger into its item that waits"
+        raise DefinitionInvalidError(
+            msg,
+            [
+                {"loc": ["concurrency", f], "msg": why, "type": "removed_field"}
+                for f in fields
+            ],
+        )
+    return parse_definition(json.dumps(raw))
 
 
 # ----------------------------------------------------------------- reads
 
 
-def _agent(row: sqlite3.Row) -> Agent:
-    definition = AgentDefinition.from_json(row["definition"])
+def load_definition(text: str) -> AgentDefinition | None:
+    """The stored definition, or ``None`` when it does not load."""
+    try:
+        return AgentDefinition.from_json(text)
+    except _LOAD_ERRORS:
+        return None
+
+
+def _problem(text: str) -> str:
+    """Why the stored definition does not load."""
+    try:
+        AgentDefinition.from_json(text)
+    except ValidationError as err:
+        first = validation_details(err)[0]
+        where = ".".join(str(part) for part in first["loc"])
+        return f"{where}: {first['msg']}" if where else str(first["msg"])
+    except _LOAD_ERRORS as err:
+        return f"{type(err).__name__}: {err}"
+    return ""
+
+
+def _agent(row: sqlite3.Row) -> Agent | None:
+    """The agent of a row, or ``None`` when its definition does not load. One
+    such agent must not stop the reads of the others."""
+    definition = load_definition(row["definition"])
+    if definition is None:
+        return None
     return Agent(
         id=row["id"],
         name=row["name"],
@@ -108,31 +163,20 @@ def _agent(row: sqlite3.Row) -> Agent:
     )
 
 
-def _version(row: sqlite3.Row) -> AgentVersion:
-    return AgentVersion(
-        agent_id=row["agent_id"],
-        version=row["version"],
-        definition=AgentDefinition.from_json(row["definition"]),
-        change=row["change"],
-        source_agent_id=row["source_agent_id"],
-        source_version=row["source_version"],
-        created_at=row["created_at"],
-        note=row["note"],
-        request_id=row["request_id"],
-        user_id=row["user_id"],
-        user_name=row["user_name"],
-    )
+def _version_data(row: sqlite3.Row) -> dict[str, Any]:
+    return {key: row[key] for key in row.keys() if key != "definition"}  # noqa: SIM118 - a Row iterates over its values
 
 
 def list_agents(conn: sqlite3.Connection) -> list[Agent]:
-    """Every live agent of a registered harness, sorted by name."""
+    """Every live agent of a registered harness, sorted by name. An agent whose
+    definition does not load is not in the list: ``unsupported_agents`` has it."""
     kind, args = _kind_filter()
     rows = conn.execute(
         _AGENT_SELECT + f" WHERE a.deleted_at IS NULL AND {kind}"
         " ORDER BY a.name COLLATE NOCASE",
         args,
     ).fetchall()
-    return [_agent(r) for r in rows]
+    return [a for a in map(_agent, rows) if a is not None]
 
 
 def enabled(conn: sqlite3.Connection, agent_id: str) -> bool:
@@ -147,8 +191,9 @@ def enabled(conn: sqlite3.Connection, agent_id: str) -> bool:
 
 
 def find_agent(conn: sqlite3.Connection, agent_id: str) -> Agent | None:
-    """The live agent with this ID, or ``None``. An agent of a removed
-    kind reads as ``None``."""
+    """The live agent with this ID, or ``None``. An agent that the app cannot
+    run (``unsupported_agents``) reads as ``None``. So ``None`` does not say that
+    the agent is deleted: ``stored_agent`` does."""
     kind, args = _kind_filter()
     row = conn.execute(
         _AGENT_SELECT + f" WHERE a.id = ? AND a.deleted_at IS NULL AND {kind}",
@@ -157,23 +202,101 @@ def find_agent(conn: sqlite3.Connection, agent_id: str) -> Agent | None:
     return _agent(row) if row is not None else None
 
 
-def unsupported_agents(conn: sqlite3.Connection) -> list[dict[str, str]]:
-    """The live agents of a kind that no harness takes (TASK-255.3), sorted
-    by name: the ID, the name and the kind of each."""
-    kind, args = _kind_filter()
+def stored_agent(conn: sqlite3.Connection, agent_id: str) -> StoredAgent | None:
+    """The row of the live agent, also when the app cannot run it. ``None``: no
+    such agent, or a deleted one."""
+    row = conn.execute(
+        _AGENT_SELECT + " WHERE a.id = ? AND a.deleted_at IS NULL", (agent_id,)
+    ).fetchone()
+    return None if row is None else _stored(row)
+
+
+def get_stored(conn: sqlite3.Connection, agent_id: str) -> StoredAgent:
+    """``stored_agent``. Raise ``AgentNotFoundError``."""
+    found = stored_agent(conn, agent_id)
+    if found is None:
+        msg = f"no agent with ID {agent_id!r}"
+        raise AgentNotFoundError(msg)
+    return found
+
+
+def _stored(row: sqlite3.Row) -> StoredAgent:
+    return StoredAgent(
+        id=row["id"],
+        name=row["name"],
+        enabled=bool(row["enabled"]),
+        kind=row["kind"],
+        version=row["current_version"],
+        text=row["definition"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        parent_agent_id=row["parent_agent_id"],
+    )
+
+
+def _supported(conn: sqlite3.Connection, agent_id: str) -> StoredAgent:
+    """The row of a live agent of a registered harness, also when its definition
+    does not load. Raise ``AgentNotFoundError``."""
+    found = get_stored(conn, agent_id)
+    if found.kind not in DESCRIPTORS:
+        msg = f"no agent with ID {agent_id!r}"
+        raise AgentNotFoundError(msg)
+    return found
+
+
+def _last_good(conn: sqlite3.Connection, agent: StoredAgent) -> int | None:
+    """The newest version that loads and has the kind of the agent."""
     rows = conn.execute(
-        "SELECT a.id, a.name, a.kind FROM agents a WHERE a.deleted_at IS NULL "  # noqa: S608 - fixed clauses
-        f"AND NOT {kind} ORDER BY a.name COLLATE NOCASE",
-        args,
+        "SELECT version, definition FROM agent_versions"
+        " WHERE agent_id = ? AND version < ? ORDER BY version DESC",
+        (agent.id, agent.version),
+    )
+    for row in rows:
+        definition = load_definition(row["definition"])
+        if definition is not None and definition.kind == agent.kind:
+            return int(row["version"])
+    return None
+
+
+def unsupported_agents(conn: sqlite3.Connection) -> list[UnsupportedAgent]:
+    """The live agents that the app cannot run, sorted by name: the ones of a
+    kind that no harness takes (TASK-255.3), and the ones whose definition does
+    not load (TASK-292.20)."""
+    rows = conn.execute(
+        _AGENT_SELECT + " WHERE a.deleted_at IS NULL ORDER BY a.name COLLATE NOCASE"
     ).fetchall()
-    return [{"id": r["id"], "name": r["name"], "kind": r["kind"]} for r in rows]
+    found = []
+    for agent in map(_stored, rows):
+        if agent.kind not in DESCRIPTORS:
+            reason, version = "kind", None
+            problem = f"this release has no harness for the kind {agent.kind!r}"
+        elif problem := _problem(agent.text):
+            reason, version = "definition", _last_good(conn, agent)
+        else:
+            continue
+        found.append(
+            UnsupportedAgent(
+                agent.id,
+                agent.name,
+                agent.kind,
+                agent.version,
+                reason,  # type: ignore[arg-type]
+                problem,
+                version,
+            )
+        )
+    return found
 
 
 def get_agent(conn: sqlite3.Connection, agent_id: str) -> Agent:
     """The live agent with this ID. Raise ``AgentNotFoundError``."""
     agent = find_agent(conn, agent_id)
     if agent is None:
-        msg = f"no agent with ID {agent_id!r}"
+        _supported(conn, agent_id)
+        msg = (
+            f"the stored definition of agent {agent_id!r} does not load; restore "
+            "an earlier version, or delete the agent"
+        )
         raise AgentNotFoundError(msg)
     return agent
 
@@ -181,30 +304,52 @@ def get_agent(conn: sqlite3.Connection, agent_id: str) -> Agent:
 def find_version(
     conn: sqlite3.Connection, agent_id: str, version: int
 ) -> AgentVersion | None:
-    """One version, also of a deleted agent, or ``None``."""
+    """One version, also of a deleted agent, or ``None``. A version that does
+    not load reads as ``None``."""
     row = conn.execute(
         _VERSION_SELECT + " WHERE agent_id = ? AND version = ?", (agent_id, version)
     ).fetchone()
-    return _version(row) if row is not None else None
+    definition = None if row is None else load_definition(row["definition"])
+    if definition is None:
+        return None
+    return AgentVersion(**_version_data(row), definition=definition)
 
 
 def get_version(conn: sqlite3.Connection, agent_id: str, version: int) -> AgentVersion:
-    """One version of a live agent. Raise if it does not exist."""
-    get_agent(conn, agent_id)
+    """One version of a live agent, also when its current version does not load.
+    Raise if the version does not exist or does not load."""
+    _supported(conn, agent_id)
     found = find_version(conn, agent_id, version)
     if found is None:
-        msg = f"agent {agent_id!r} has no version {version}"
-        raise VersionNotFoundError(msg)
+        parse_definition(_version_text(conn, agent_id, version))
+        msg = f"version {version} of agent {agent_id!r} does not load"
+        raise DefinitionInvalidError(msg)
     return found
 
 
-def list_versions(conn: sqlite3.Connection, agent_id: str) -> list[AgentVersion]:
-    """Every version of a live agent, newest first."""
-    get_agent(conn, agent_id)
+def _version_text(conn: sqlite3.Connection, agent_id: str, version: int) -> str:
+    row = conn.execute(
+        "SELECT definition FROM agent_versions WHERE agent_id = ? AND version = ?",
+        (agent_id, version),
+    ).fetchone()
+    if row is None:
+        msg = f"agent {agent_id!r} has no version {version}"
+        raise VersionNotFoundError(msg)
+    return str(row["definition"])
+
+
+def list_versions(conn: sqlite3.Connection, agent_id: str) -> list[VersionRecord]:
+    """The record of every version of a live agent, newest first."""
+    _supported(conn, agent_id)
     rows = conn.execute(
         _VERSION_SELECT + " WHERE agent_id = ? ORDER BY version DESC", (agent_id,)
     ).fetchall()
-    return [_version(r) for r in rows]
+    return [
+        VersionRecord(
+            **_version_data(r), loads=load_definition(r["definition"]) is not None
+        )
+        for r in rows
+    ]
 
 
 def ancestors(conn: sqlite3.Connection, agent_id: str) -> list[Agent]:
@@ -241,7 +386,7 @@ def sub_agents(conn: sqlite3.Connection, parent_id: str) -> list[Agent]:
         f" AND {kind} ORDER BY a.name COLLATE NOCASE",
         (parent_id, *args),
     ).fetchall()
-    return [_agent(r) for r in rows]
+    return [a for a in map(_agent, rows) if a is not None]
 
 
 def descendant_ids(conn: sqlite3.Connection, agent_id: str) -> list[str]:
@@ -341,9 +486,9 @@ def _check_peers(
         raise DefinitionInvalidError(msg, errors)
 
 
-def _check_kind(current: Agent, definition: AgentDefinition) -> None:
+def _check_kind(current: StoredAgent, definition: AgentDefinition) -> None:
     """Raise ``DefinitionInvalidError`` if ``definition`` changes the kind."""
-    if definition.kind != current.definition.kind:
+    if definition.kind != current.kind:
         msg = "the kind of an agent cannot change"
         raise DefinitionInvalidError(
             msg, [{"loc": ["kind"], "msg": msg, "type": "kind_fixed"}]
@@ -361,6 +506,8 @@ def _insert_version(  # noqa: PLR0913, PLR0917 - one argument per column
     person: Person | None,
 ) -> None:
     who = person_fields(person)
+    text = definition.to_json()
+    _check_loads(definition, text)
     conn.execute(
         "INSERT INTO agent_versions (agent_id, version, definition, change, "
         "source_agent_id, source_version, created_at, user_id, user_name) "
@@ -368,7 +515,7 @@ def _insert_version(  # noqa: PLR0913, PLR0917 - one argument per column
         (
             agent_id,
             version,
-            definition.to_json(),
+            text,
             change,
             source[0] if source else None,
             source[1] if source else None,
@@ -377,6 +524,16 @@ def _insert_version(  # noqa: PLR0913, PLR0917 - one argument per column
             who["user_name"],
         ),
     )
+
+
+def _check_loads(definition: AgentDefinition, text: str) -> None:
+    """Refuse a definition whose stored ``text`` does not load again, or loads
+    with another value: JSON has no number that is not finite. The error rolls
+    the write back."""
+    if has_non_finite(definition.model_dump(by_alias=True)):
+        msg = "the agent definition holds a number that is not finite"
+        raise DefinitionInvalidError(msg)
+    parse_definition(text)
 
 
 def _check_result_schema(definition: AgentDefinition) -> None:
@@ -504,7 +661,7 @@ def save_version(  # noqa: PLR0913
     """``update_agent`` in the transaction of the caller. Return whether a
     version was added. ``note`` and ``request_id`` say why the version
     exists (TASK-210.17)."""
-    current = get_agent(conn, agent_id)
+    current = _supported(conn, agent_id)
     _check_base(current, base_version)
     # Every write path passes here: the API, the manage tools, restore,
     # reset and the approval of a harness request.
@@ -519,7 +676,9 @@ def save_version(  # noqa: PLR0913
             current.parent_agent_id,
             definition,
         )
-    if definition.to_json() == current.definition.to_json():
+    # A current definition that does not load is equal to none.
+    before = load_definition(current.text)
+    if before is not None and definition.to_json() == before.to_json():
         return False
     version, now = current.version + 1, _now()
     try:
@@ -550,20 +709,13 @@ def restore_version(
     base_version: int | None = None,
     person: Person | None = None,
 ) -> tuple[Agent, bool]:
-    """Add a new version with the content of an earlier version.
+    """Add a new version with the content of an earlier version, also when the
+    current version does not load.
 
     The stored definition is validated again, because the rules can
     have changed since the version was written.
     """
-    old = conn.execute(
-        "SELECT definition FROM agent_versions WHERE agent_id = ? AND version = ?",
-        (agent_id, version),
-    ).fetchone()
-    get_agent(conn, agent_id)
-    if old is None:
-        msg = f"agent {agent_id!r} has no version {version}"
-        raise VersionNotFoundError(msg)
-    definition = parse_definition(old["definition"])
+    definition = get_version(conn, agent_id, version).definition
     return update_agent(
         conn,
         agent_id,
@@ -612,7 +764,7 @@ def _copy_name(conn: sqlite3.Connection, name: str) -> str:
     return candidate
 
 
-def _check_base(agent: Agent, base_version: int | None) -> None:
+def _check_base(agent: Agent | StoredAgent, base_version: int | None) -> None:
     if base_version is not None and base_version != agent.version:
         msg = (
             f"the current version is {agent.version}, "
@@ -710,62 +862,63 @@ def delete_agent(
     *,
     base_version: int | None = None,
 ) -> list[str]:
-    """Delete an agent.
+    """Delete an agent, also one that the app cannot run.
 
     The agent row and its versions stay for history, marked as deleted.
     The live sub-agents below the agent go too (task-51.5). Return the IDs of
     every deleted agent, the agent first.
     """
     with transaction(conn):
-        agent = get_agent(conn, agent_id)
+        agent = get_stored(conn, agent_id)
         _check_base(agent, base_version)
-        doomed = [agent] + [
-            a
-            for a in (find_agent(conn, d) for d in descendant_ids(conn, agent_id))
-            if a is not None
+        doomed = [agent.id] + [
+            d
+            for d in descendant_ids(conn, agent_id)
+            if stored_agent(conn, d) is not None
         ]
         for one in doomed:
             _delete_one(conn, one)
-    return [a.id for a in doomed]
+    return doomed
 
 
-def _delete_one(conn: sqlite3.Connection, agent: Agent) -> None:
+def _delete_one(conn: sqlite3.Connection, agent_id: str) -> None:
     now = _now()
     conn.execute(
         "UPDATE agents SET enabled = 0, deleted_at = ?, updated_at = ? WHERE id = ?",
-        (now, now, agent.id),
+        (now, now, agent_id),
     )
     # Managed outputs (task-64) belong to the agent: the integration removes
     # the agent device, and so their entities.
-    conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent.id,))
-    conn.execute("DELETE FROM managed_inputs WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM managed_inputs WHERE agent_id = ?", (agent_id,))
     # Their devices (TASK-137) go with them.
-    conn.execute("DELETE FROM managed_devices WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM managed_devices WHERE agent_id = ?", (agent_id,))
     # Their write history (TASK-111) goes with them, in the background prune
     # of the rows of deleted agents (TASK-219, agents/retention.py): one
     # agent can have many writes.
     # The ports and the sandbox origin of a machine agent (TASK-210.5): the
     # machine goes with the agent. The agent retention deletes its runs
     # (agents/retention.py).
-    conn.execute("DELETE FROM machine_ports WHERE agent_id = ?", (agent.id,))
-    conn.execute("DELETE FROM machine_origins WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM machine_ports WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM machine_origins WHERE agent_id = ?", (agent_id,))
     # The webhook decisions of the operator (TASK-210.6). The agent
     # retention deletes the call records.
-    conn.execute("DELETE FROM machine_port_optins WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM machine_port_optins WHERE agent_id = ?", (agent_id,))
     # The version records and the backup exclusions (TASK-210.7): the
     # snapshots go with the machine.
-    conn.execute("DELETE FROM machine_versions WHERE agent_id = ?", (agent.id,))
-    conn.execute("DELETE FROM machine_reverts WHERE agent_id = ?", (agent.id,))
-    conn.execute("DELETE FROM machine_backup WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM machine_versions WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM machine_reverts WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM machine_provisioned WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM machine_backup WHERE agent_id = ?", (agent_id,))
     # The registered repositories (TASK-241.7). The machine component
     # deletes their mirrors.
-    conn.execute("DELETE FROM machine_repos WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM machine_repos WHERE agent_id = ?", (agent_id,))
     # The changes that programs proposed (TASK-274.4). Their stores go too.
-    conn.execute("DELETE FROM outside_proposals WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM outside_proposals WHERE agent_id = ?", (agent_id,))
     # The agent leaves its rooms (TASK-268.2). Its messages stay with its name.
-    conn.execute("DELETE FROM room_members WHERE agent_id = ?", (agent.id,))
-    conn.execute("DELETE FROM room_hearing WHERE agent_id = ?", (agent.id,))
-    conn.execute("DELETE FROM room_wakes WHERE agent_id = ?", (agent.id,))
+    conn.execute("DELETE FROM room_members WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM room_hearing WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM room_wakes WHERE agent_id = ?", (agent_id,))
 
 
 # ------------------------------------------------------------------ diff

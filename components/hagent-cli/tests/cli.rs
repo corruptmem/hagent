@@ -195,7 +195,7 @@ fn a_refusal_goes_to_stderr() {
         429,
         r#"{"error":{"code":"rate_limited","message":"too fast","retry_after":60}}"#,
     );
-    let found = channel.run(&["message", "post", "x", "--json"], b"");
+    let found = channel.run(&["message", "post", "x"], b"");
     assert_eq!((found.code, found.out.as_str()), (8, ""));
     let mut lines = found.err.lines();
     assert_eq!(lines.next(), Some("error: rate_limited: too fast"));
@@ -782,6 +782,319 @@ fn the_help_of_a_bundle_speaks_of_no_event() {
     let line = found.out.lines().find(|l| l.contains("not_ready")).unwrap();
     assert!(line.contains("not ready yet"), "{line}");
     assert!(!line.contains("event"), "{line}");
+}
+
+/// The one JSON object on stderr.
+fn error_of(found: &Done) -> Value {
+    assert_eq!(found.err.lines().count(), 1, "{}", found.err);
+    serde_json::from_str(&found.err).unwrap()
+}
+
+#[test]
+fn an_error_with_json_is_one_object() {
+    // Two codes with the same exit status, and the seconds of the body.
+    for (status, code, seconds, exit) in [
+        (409, "inbox_full", Value::Null, 9),
+        (409, "conflict", Value::Null, 9),
+        (429, "rate_limited", json!(60), 8),
+        (429, "rate_limited", json!(1.5), 8),
+    ] {
+        let body =
+            json!({"error": {"code": code, "message": "a\u{9b}\nb", "retry_after": seconds}});
+        let channel = fixed(status, &body.to_string());
+        let found = channel.run(&["inbox", "add", "x", "--json"], b"");
+        assert_eq!((found.code, found.out.as_str()), (exit, ""));
+        let error = error_of(&found);
+        assert_eq!(error["code"], code);
+        assert_eq!(error["message"], "a\u{9b}\nb");
+        assert_eq!(error["retry_after"], seconds);
+        assert!(error["next"].is_string(), "{error}");
+        assert!(!found.err.contains('\u{9b}'), "{:?}", found.err);
+        // The text stays without the flag.
+        let found = channel.run(&["inbox", "add", "x"], b"");
+        assert!(found.err.starts_with("error: "), "{}", found.err);
+    }
+    // The seconds of the header. A date there is no number of seconds.
+    for (value, seconds) in [("7", json!(7)), ("Wed, 30 Dec 2026", Value::Null)] {
+        let answer =
+            format!("HTTP/1.1 429 X\r\nRetry-After: {value}\r\nContent-Length: 2\r\n\r\n{{}}");
+        let channel = fake(move |_, _, mut s| s.write_all(answer.as_bytes()).unwrap());
+        let found = channel.run(&["self", "get", "--json"], b"");
+        assert_eq!(error_of(&found)["retry_after"], seconds, "{value}");
+    }
+}
+
+#[test]
+fn each_refusal_keeps_the_seconds_to_wait() {
+    let limited = r#"{"message":"rate_limited: x","code":"rate_limited"}"#;
+    let ping = r#"{"type":"ping"}"#;
+    let call = ["agent", "call", "b4d5e6", "data", "GET", "/rooms", "--json"];
+    for (args, head, code, exit) in [
+        // The handshake of the WebSocket.
+        (
+            &["ha", "send-commands", ping, "--json"][..],
+            "",
+            "rate_limited",
+            8,
+        ),
+        // The answer of the other agent.
+        (&call, "Hagent-Peer: b4d5e6\r\n", "peer_error", 11),
+    ] {
+        let answer = format!(
+            "HTTP/1.1 429 X\r\n{head}Retry-After: 12\r\nContent-Length: {}\r\n\r\n{limited}",
+            limited.len()
+        );
+        let channel = fake(move |_, _, mut s| s.write_all(answer.as_bytes()).unwrap());
+        let found = channel.run(args, b"");
+        let error = error_of(&found);
+        assert_eq!((found.code, &error["code"]), (exit, &json!(code)));
+        assert_eq!(error["retry_after"], 12, "{error}");
+        assert!(error["next"].as_str().unwrap().starts_with("wait 12 s; "));
+        assert_eq!(
+            found.out.trim_end(),
+            if head.is_empty() { "" } else { limited }
+        );
+    }
+}
+
+#[test]
+fn a_fault_of_the_program_with_json_is_one_object() {
+    let channel = fixed(200, "{}");
+    for (args, code) in [
+        (&["message", "pots", "--json"][..], "usage"),
+        (&["--json", "message"], "usage"),
+        (&["message", "post", "--json"], "usage"),
+        (&["message", "get", "--json", "x", "--nothing"], "usage"),
+        // A switch takes no value.
+        (&["self", "get", "--json=true"], "usage"),
+        (&["file", "upload", "/no/such/file", "--json"], "local"),
+    ] {
+        let found = channel.run(args, b"");
+        let error = error_of(&found);
+        assert_eq!(error["code"], code, "{args:?}");
+        assert_eq!(error["retry_after"], Value::Null);
+    }
+    // After "--", it is a text.
+    let found = channel.run(&["message", "pots", "--", "--json"], b"");
+    assert!(found.err.starts_with("error: usage: "), "{}", found.err);
+    assert!(channel.is_quiet());
+}
+
+const RECORDS: [&str; 4] = ["radio", "stream-records", "--reconnect", "--json"];
+
+fn last_id(seen: &Seen) -> Option<&str> {
+    let mut lines = seen.head.lines();
+    lines.find_map(|l| l.strip_prefix("Last-Event-ID: "))
+}
+
+fn record(id: u32) -> String {
+    format!("id: {id}\nevent: record\ndata: {{\"seq\":{id}}}\n\n")
+}
+
+#[test]
+fn a_stream_connects_again_after_the_last_event() {
+    let refusal = r#"{"error":{"code":"radio_unavailable","message":"not open"}}"#;
+    let channel = fake(move |count, _, mut stream| {
+        let text = match count {
+            // The cut comes inside the next event.
+            0 => format!("{STREAM}{}id: 5\nevent: record\nda", record(4)),
+            1 => reply(503, "application/json", refusal),
+            2 => format!("{STREAM}{}event: error\ndata: {refusal}\n\n", record(5)),
+            _ => format!("{STREAM}event: live\ndata: {{\"seq\":9}}\n\n{}", record(10)),
+        };
+        stream.write_all(text.as_bytes()).unwrap();
+    });
+    let start = Instant::now();
+    let line = [&RECORDS[..], &["--after", "3", "--limit", "3"]].concat();
+    let found = channel.run(&line, b"");
+    assert_eq!((found.code, found.err.as_str()), (0, ""));
+    let ids: Vec<Value> = found
+        .out
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["data"]["seq"].clone())
+        .collect();
+    assert_eq!(ids, [4, 5, 9, 10]);
+    let seen: Vec<Seen> = (0..4).map(|_| channel.next()).collect();
+    assert_eq!(
+        seen.iter().map(last_id).collect::<Vec<_>>(),
+        [None, Some("4"), Some("4"), Some("5")]
+    );
+    assert!(seen.iter().all(|s| s.line == "GET /radio/stream?after=3"));
+    // The pauses grow: 1, 2 and 4 seconds. A slow machine only adds time.
+    let took = start.elapsed();
+    assert!(took >= Duration::from_secs(7), "{took:?}");
+}
+
+/// The start of a live stream: the app names the seq before its first record.
+const LIVE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                    Hagent-Radio-Seq: 7\r\n\r\n";
+
+#[test]
+fn a_stream_with_no_event_yet_goes_on_from_its_place() {
+    let caught_up = "event: live\ndata: {\"seq\":9}\n\n";
+    let printed_live = "{\"event\":\"live\",\"id\":null,\"data\":{\"seq\":9}}\n";
+    for (more, first, place, printed) in [
+        // The seq of the app, and no event of the new connection itself.
+        (&[][..], format!("{LIVE}: ping\n\n"), Some("7"), ""),
+        // The query already has the place, and "live" comes one time.
+        (&["--after", "3"], STREAM.to_owned(), None, printed_live),
+        // The app read all up to this seq, and no record passed the filter.
+        (
+            &["--after", "3"],
+            format!("{STREAM}{caught_up}"),
+            Some("9"),
+            printed_live,
+        ),
+    ] {
+        let channel = fake(move |count, _, mut stream| {
+            let text = if count == 0 {
+                first.clone()
+            } else {
+                format!("{STREAM}{caught_up}{}", record(10))
+            };
+            stream.write_all(text.as_bytes()).unwrap();
+        });
+        let line = [&RECORDS[..], more, &["--limit", "1"]].concat();
+        let found = channel.run(&line, b"");
+        assert_eq!(found.code, 0, "{}", found.err);
+        let last = "{\"event\":\"record\",\"id\":\"10\",\"data\":{\"seq\":10}}\n";
+        assert_eq!(found.out, format!("{printed}{last}"), "{more:?}");
+        let (one, two) = (channel.next(), channel.next());
+        assert_eq!(one.line, two.line);
+        assert_eq!((last_id(&one), last_id(&two)), (None, place), "{more:?}");
+    }
+    // An app that names no place: a new connection could lose records.
+    let channel = fake(|_, _, mut s| s.write_all(STREAM.as_bytes()).unwrap());
+    let found = channel.run(&RECORDS, b"");
+    assert_eq!(
+        (found.code, &error_of(&found)["code"]),
+        (3, &json!("no_answer"))
+    );
+}
+
+#[test]
+fn the_minimum_interval_goes_on_after_a_cut() {
+    let row = |id: u32, scanner: &str, time: f64| {
+        format!(
+            "id: {id}\nevent: record\ndata: {{\"seq\":{id},\"scanner\":\"{scanner}\",\
+             \"address\":\"AA\",\"time\":{time:.1}}}\n\n"
+        )
+    };
+    let channel = fake(move |count, _, mut stream| {
+        let rows = match count {
+            0 => row(1, "a", 0.0),
+            1 => row(2, "a", 1.0),
+            _ => row(3, "b", 1.0) + &row(4, "a", 59.9) + &row(5, "a", 60.0) + &row(6, "a", 61.0),
+        };
+        stream
+            .write_all(format!("{STREAM}{rows}").as_bytes())
+            .unwrap();
+    });
+    let line = [
+        &RECORDS[..],
+        &["--address", "AA", "--min-interval", "60", "--limit", "3"],
+    ];
+    let found = channel.run(&line.concat(), b"");
+    assert_eq!(found.code, 0, "{}", found.err);
+    let ids: Vec<Value> = found
+        .out
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].clone())
+        .collect();
+    assert_eq!(ids, ["1", "3", "5"]);
+    // The app cannot know the records of an earlier connection.
+    let seen = [channel.next(), channel.next(), channel.next()];
+    assert_eq!(seen[0].line, "GET /radio/stream?address=AA&min_interval=60");
+    assert_eq!(seen[1].line, "GET /radio/stream?address=AA");
+    assert_eq!(seen[2].line, "GET /radio/stream?address=AA");
+    // A record that did not pass also moves the place.
+    assert_eq!(seen.each_ref().map(last_id), [None, Some("1"), Some("2")]);
+}
+
+#[test]
+fn a_stream_connects_again_only_when_it_can_help() {
+    // A refusal that cannot pass is final, before the stream and in it.
+    for (status, code, exit) in [
+        (403, "scope_denied", 6),
+        (403, "agent_off", 10),
+        (503, "maintenance", 10),
+        (404, "not_found", 5),
+    ] {
+        for inside in [false, true] {
+            let body = json!({"error": {"code": code, "message": "off"}}).to_string();
+            let channel = fake(move |count, _, mut stream| {
+                let text = match (count, inside) {
+                    (0, _) => format!("{STREAM}{}", record(4)),
+                    (_, false) => reply(status, "application/json", &body),
+                    (_, true) => format!("{STREAM}event: error\ndata: {body}\n\n"),
+                };
+                stream.write_all(text.as_bytes()).unwrap();
+            });
+            let found = channel.run(&[&RECORDS[..], &["--for", "20"]].concat(), b"");
+            assert_eq!(
+                (found.code, &error_of(&found)["code"]),
+                (exit, &json!(code))
+            );
+            channel.next();
+            assert_eq!(last_id(&channel.next()), Some("4"));
+            assert!(channel.is_quiet());
+        }
+    }
+
+    // So is a fault of the first connection.
+    let channel = fixed(
+        503,
+        r#"{"error":{"code":"radio_unavailable","message":"x"}}"#,
+    );
+    let found = channel.run(&RECORDS, b"");
+    assert_eq!(found.code, 10);
+    channel.next();
+    assert!(channel.is_quiet());
+
+    // A message must not go out two times.
+    let found = channel.run(&["agent", "stream", "b4", "x", "--reconnect"], b"");
+    assert_eq!(found.code, 2);
+}
+
+#[test]
+fn the_pause_of_a_stream_ends_with_its_time_or_a_signal() {
+    let slow = r#"{"error":{"code":"rate_limited","message":"x","retry_after":60}}"#;
+    let channel = fake(move |count, _, mut stream| {
+        let text = if count % 2 == 0 {
+            format!("{STREAM}event: present\ndata: {{}}\n\n")
+        } else {
+            reply(429, "application/json", slow)
+        };
+        stream.write_all(text.as_bytes()).unwrap();
+    });
+    let line = ["radio", "stream-events", "--reconnect"];
+    let start = Instant::now();
+    // Without the 60 s of the app, the next connection would come after 3 s.
+    let found = channel.run(&[&line[..], &["--for", "4"]].concat(), b"");
+    assert_eq!((found.code, found.out.as_str()), (0, "present\t{}\n"));
+    // Without --json, a note tells about each cut.
+    let notes: Vec<&str> = found.err.lines().collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].starts_with("note: ") && notes[0].ends_with(" in 1 s"));
+    assert!(notes[1].starts_with("note: ") && notes[1].ends_with(" in 60 s"));
+    assert!((4..50).contains(&start.elapsed().as_secs()));
+    for _ in 0..2 {
+        let seen = channel.next();
+        assert_eq!(
+            (seen.line.as_str(), last_id(&seen)),
+            ("GET /radio/events", None)
+        );
+    }
+    assert!(channel.is_quiet());
+
+    let child = channel.start(&line);
+    channel.next();
+    channel.next();
+    thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    signal(&child, "-TERM");
+    assert_eq!(done(child).code, 0);
+    assert!(start.elapsed() < Duration::from_secs(40));
 }
 
 #[test]

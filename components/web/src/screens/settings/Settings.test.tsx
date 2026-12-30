@@ -1016,6 +1016,13 @@ describe("fields that save themselves", () => {
       "2.5",
     ],
     [
+      "providers",
+      "Spend difference warning (USD)",
+      "spend_difference_usd",
+      1,
+      "0",
+    ],
+    [
       "system",
       "Warn when the database is larger than (MiB)",
       "database_warning_mb",
@@ -1026,6 +1033,7 @@ describe("fields that save themselves", () => {
   ];
   const defaults = {
     low_credit_threshold_usd: 5,
+    spend_difference_usd: 1,
     database_warning_mb: 4096,
     stall_threshold_ms: 500,
   };

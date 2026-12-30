@@ -158,12 +158,14 @@ async def test_triggers_of_two_inboxes_never_merge(chat_env: Env) -> None:
     ] == [("t1", 2), ("t2", 1)]
 
 
-@pytest.mark.parametrize("mode", ["queued", "single", "restart"])
-async def test_an_inbox_never_blocks_another_one(chat_env: Env, mode: str) -> None:
+@pytest.mark.parametrize("rule", ["refuse", "replace_oldest"])
+async def test_an_inbox_never_blocks_another_one(chat_env: Env, rule: str) -> None:
     """Items that nobody reads fill one inbox. The operator, a trigger and an
     invocation still reach the other one, and none of them ends."""
     env = chat_env
-    agent = await env.machine_agent(concurrency={"mode": mode, "queue_size": 1})
+    agent = await env.machine_agent(
+        concurrency={"max_unanswered": 1, "when_full": rule}
+    )
     held = await env.submit(InvocationRequest(agent.id, "invoke", inbox=BOX))
     await _waits(env, agent.id, BOX, 1)
     plain = await env.submit(InvocationRequest(agent.id, "invoke"))

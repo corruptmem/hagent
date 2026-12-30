@@ -418,6 +418,12 @@ async def test_run_once_reads_the_stored_setting(tmp_path: Path) -> None:
         await settings.service().update({SETTING: {"audit_read_days": 3}})
         # The stored value (3 days) deletes the reads of day 10 and day 5.
         assert (await component.run_once()).deleted == {"tool_audit": 2}
+        row = await db.run(
+            lambda c: c.execute(
+                "SELECT deleted FROM retention_runs WHERE job = 'record_retention'"
+            ).fetchone()
+        )
+        assert json.loads(row[0]) == {"tool_audit": 2}
     finally:
         await settings.stop()
         await db.close()

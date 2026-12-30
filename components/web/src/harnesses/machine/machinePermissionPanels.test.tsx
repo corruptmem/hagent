@@ -869,6 +869,29 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[1]?.definition.tools.radio).toBe(false);
   });
 
+  it("permits a tool of the model provider (TASK-293.5)", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    const list = within(
+      await panel.findByRole("list", { name: "Tools of the model provider" }),
+    );
+    const search = list.getByRole("switch", { name: "Web search" });
+    expect(search).not.toBeChecked();
+    expect(list.getAllByRole("switch")).toHaveLength(3);
+    await userEvent.click(search);
+    await waitFor(() => {
+      expect(search).toBeChecked();
+    });
+    expect(saves()[0]?.definition.machine.provider_tools).toEqual([
+      "web_search",
+    ]);
+    await userEvent.click(search);
+    await waitFor(() => {
+      expect(search).not.toBeChecked();
+    });
+    expect(saves()[1]?.definition.machine.provider_tools).toEqual([]);
+  });
+
   it("turns the right to change notes on (TASK-291)", async () => {
     const { saves } = app(machine());
     const panel = await open("permissions", "Permissions");
@@ -956,6 +979,112 @@ describe("/permissions (TASK-210.28)", () => {
     });
     // Heating stays removed, the deleted ID goes, Lights comes.
     expect(saves()[1]?.definition.peers.accept_from).toEqual([lights]);
+  });
+
+  it("confirms loss of independent Read before moving Control exceptions", async () => {
+    const agent = machine();
+    // Read all replaces the explicit list, but the input keeps its row.
+    agent.definition.inputs.entities = ["lock.front_door"];
+    agent.definition.tools.ha = ha({
+      read: { ...EMPTY, entities: ["lock.front_door"] },
+      control: { ...EMPTY, all: true, except: { domains: ["lock"] } },
+    });
+    const { saves } = app(agent);
+    const panel = await open("permissions", "Permissions");
+    const row = await panel.findByRole("group", {
+      name: "Access to All entities",
+    });
+    await userEvent.click(within(row).getByRole("button", { name: "Read" }));
+    const ask = await screen.findByRole("dialog", {
+      name: "Move All entities to Read?",
+    });
+    expect(ask).toHaveTextContent(/lose Read/);
+    expect(ask).toHaveTextContent("lock.front_door");
+    expect(saves()).toHaveLength(0);
+    await userEvent.click(
+      within(ask).getByRole("button", { name: "Move to Read" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha.read).toEqual({
+      ...EMPTY,
+      all: true,
+      except: { domains: ["lock"] },
+    });
+    expect(await panel.findByText("Blocked by an exception")).toBeVisible();
+  });
+
+  it("edits scope exceptions and asks before restoring access", async () => {
+    const agent = machine();
+    agent.definition.tools.ha = ha({
+      control: { ...EMPTY, domains: ["lock"] },
+    });
+    const { saves } = app(agent);
+    const panel = await open("permissions", "Permissions");
+    const edit = () =>
+      panel.findByRole("button", { name: "Exceptions for lock" });
+    await userEvent.click(await edit());
+    let dialog = within(
+      await screen.findByRole("dialog", { name: "Control exceptions" }),
+    );
+    await userEvent.type(
+      dialog.getByRole("combobox", { name: "Entity ID or domain" }),
+      "lock.front_door",
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Add exception" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.ha.control.except?.entities).toEqual([
+      "lock.front_door",
+    ]);
+    await userEvent.click(await edit());
+    dialog = within(
+      await screen.findByRole("dialog", { name: "Control exceptions" }),
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Remove exception lock.front_door" }),
+    );
+    expect(saves()).toHaveLength(1);
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Restore access" }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(2);
+    });
+    expect(saves()[1]?.definition.tools.ha.control.except).toBeUndefined();
+  });
+
+  it("shows the resolved scope after exceptions", async () => {
+    const agent = machine();
+    agent.definition.tools.ha = ha({
+      read: { ...EMPTY, except: { entities: ["sun.sun"] } },
+      control: { ...EMPTY, all: true, except: { domains: ["lock"] } },
+    });
+    app(agent, {
+      [`/api/inspect/agents/${AGENT_ID}/permissions`]: {
+        version: agent.version,
+        registry_stale: false,
+        ha: {
+          read: { all: false, entities: ["light.hall"] },
+          control: { all: false, entities: ["light.hall"] },
+        },
+      },
+    });
+    const panel = await open("permissions", "Permissions");
+    expect(await panel.findByText(/Read exceptions .*sun.sun/)).toBeVisible();
+    expect(panel.getByText(/Control exceptions .*lock/)).toBeVisible();
+    expect(
+      panel.queryByRole("group", { name: "Access to sun.sun" }),
+    ).toBeNull();
+    await userEvent
+      .setup()
+      .click(await panel.findByText("Entities after exceptions"));
+    expect(panel.getByText("Control · light.hall")).toBeVisible();
+    expect(panel.getByText("Read · light.hall")).toBeVisible();
   });
 
   it("shows Control of an old output and the services limit, with a switch", async () => {

@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, JsonValue, StringConstraints
 
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition
 from hagent_app.ha import paging
 from hagent_app.ha.client import HAClient
 from hagent_app.tools.admin import CHANGE_COMMANDS, READ_COMMANDS
@@ -56,6 +56,22 @@ Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]+$", max_length=100)
 def snapshot_or_none(env: ToolEnv) -> RegistrySnapshot | None:
     """The current registry snapshot, or ``None`` while it is stale."""
     return None if env.registry.stale else env.registry.current()
+
+
+def data_service(env: ToolEnv, prepared: Prepared) -> bool:
+    """Only current HA metadata can exempt a service from the change limit.
+
+    Admin and Control can both call data services. A request for a response
+    by itself says nothing about the effects of a call.
+    """
+    call = prepared.payload
+    if not isinstance(call, PreparedCall) or call.domain in INDIRECT_DOMAINS:
+        return False
+    reg = snapshot_or_none(env)
+    if reg is None or call.service_name in reg.doubt.services:
+        return False
+    info = reg.info(call.domain, call.service)
+    return info is not None and info.response_only
 
 
 def scope_of(ctx: ToolContext, env: ToolEnv) -> AgentScope:

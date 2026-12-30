@@ -5,7 +5,7 @@ Terms:
 - **Chat**: the chat messages to one agent. Each agent has one chat. Each
   message is one invocation with the source ``chat`` and the fixed
   conversation ID ``chat``. The router runs the messages of an agent one at
-  a time in one chat queue, outside the concurrency mode of the agent
+  a time in one chat queue, outside the limit of the definition
   (design section 9.6).
 
 A chat message goes to the harness of the agent: the inbox of a machine
@@ -40,7 +40,6 @@ if TYPE_CHECKING:
 _REFUSALS = {
     "agent_not_found": 404,
     AGENT_OFF: 409,
-    "busy": 409,
     "queue_full": 429,
     "not_running": 503,
     # A machine agent (TASK-210.16).

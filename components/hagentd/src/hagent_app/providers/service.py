@@ -76,6 +76,7 @@ from hagent_app.providers.reasoning import (
 )
 from hagent_app.providers.refresh import FIRST_CHECK_DELAY, ModelListRefresher
 from hagent_app.providers.relay import ModelRelay
+from hagent_app.providers.spend import DEFAULT_SPEND_DIFFERENCE_USD, SpendLedger
 from hagent_app.providers.usage import ModelUsage, UsageSnapshot, UsageWindow
 
 if TYPE_CHECKING:
@@ -140,6 +141,10 @@ class ProvidersComponent:
         self.gate = RunGate()
         # Runs when the low state of the credit balance changes (the link).
         self.on_credit_change: Callable[[], None] | None = None
+        # The provider spend next to the recorded spend (TASK-293.12). Set at start.
+        self.spend: SpendLedger | None = None
+        # Runs when the difference of the two changes (the link).
+        self.on_spend_change: Callable[[], None] | None = None
         self._config: ProvidersConfig | None = None
         self._meter: Meter | None = None
         # The measured use of each model (TASK-222). Set at start.
@@ -224,11 +229,19 @@ class ProvidersComponent:
             )
             self._refresher.start()
         self._set_auto_update(config.genai_prices_auto_update)
-        self._start_credits(config)
+        self.spend = SpendLedger(
+            ctx.db,
+            settings.spend_difference_usd
+            if settings is not None
+            else lambda: DEFAULT_SPEND_DIFFERENCE_USD,
+            clock=self._clock,
+        )
+        self.spend.on_change = self._spend_changed
+        self._start_credits(config, self.spend)
         if settings is not None:
             self._unsubscribe = settings.subscribe(self._on_settings)
 
-    def _start_credits(self, config: ProvidersConfig) -> None:
+    def _start_credits(self, config: ProvidersConfig, spend: SpendLedger) -> None:
         """Start the credit watcher of OpenRouter (TASK-186)."""
         assert self._client is not None  # noqa: S101 - set by start
         assert self._keys is not None  # noqa: S101
@@ -245,6 +258,7 @@ class ProvidersComponent:
             first_delay=self._refresh_delay,
         )
         watcher.on_change = self._credit_changed
+        watcher.on_read = spend.add
         self._meter.on_payment_required = self._payment_required
         self.credits = watcher
         watcher.start()
@@ -259,6 +273,18 @@ class ProvidersComponent:
     def _credit_changed(self) -> None:
         if self.on_credit_change is not None:
             self.on_credit_change()
+
+    def _spend_changed(self) -> None:
+        if self.on_spend_change is not None:
+            self.on_spend_change()
+
+    def spend_status(self) -> dict[str, Any] | None:
+        """The spend comparison for the link, or ``None`` with no OpenRouter key."""
+        if self.spend is None or self._keys is None:
+            return None
+        if self._keys.key("openrouter") is None:
+            return None
+        return self.spend.status()
 
     def _on_settings(self, names: frozenset[str]) -> None:
         """Apply the stored settings to the budgets, prices and models."""
@@ -282,8 +308,12 @@ class ProvidersComponent:
         if self.credits is None:
             return
         self.credits.recheck()
+        if self.spend is not None:
+            self.spend.recheck()
         if f"{_KEY_SETTING_PREFIX}openrouter" in names:
             self.credits.kick()
+            # With no key left, the repair issue of the spend goes.
+            self._spend_changed()
 
     def _set_cache(self, config: ProvidersConfig) -> None:
         """Apply the cache lifetime settings."""

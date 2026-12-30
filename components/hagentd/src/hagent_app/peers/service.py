@@ -328,7 +328,7 @@ class PeerService:
         """Check and send one message. Return at once; never wait for an answer.
 
         The result names the receiver and its invocation. When the router
-        refuses the invocation at once (``busy``, ``queue_full``), raise
+        refuses the invocation at once (``queue_full``), raise
         ``PeerError`` with its code.
         """
         async with self.lock:

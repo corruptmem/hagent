@@ -209,11 +209,6 @@ def check_agent(conn: sqlite3.Connection, agent_id: str) -> Any:
             "sub_agent",
             "a sub-agent has no HA entities, so it has no managed outputs",
         )
-    if agent.definition.concurrency.mode == "parallel":
-        raise StoreError(
-            "parallel_agent",
-            "concurrency 'parallel' is only for agents with no outputs",
-        )
     return agent
 
 
@@ -1271,15 +1266,13 @@ class OutputsComponent:
         size = changed.DEFAULT_PAGE if limit is None else min(limit, changed.MAX_PAGE)
         try:
             agent_id = await self._agent(request)
-            body = await self._db().run(
-                lambda c: changed.changed(
-                    c,
-                    agent_id,
-                    now=datetime.now(UTC),
-                    days=days or changed.DEFAULT_DAYS,
-                    limit=size,
-                    offset=offset or 0,
-                )
+            body = await changed.changed(
+                self._db(),
+                agent_id,
+                now=datetime.now(UTC),
+                days=days or changed.DEFAULT_DAYS,
+                limit=size,
+                offset=offset or 0,
             )
         except StoreError as err:
             raise ApiError(503, err.code, err.message) from err

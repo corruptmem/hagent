@@ -2,16 +2,19 @@ import { storeHarnesses, storedHarnesses } from "./harnessStore";
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { api } from "./client";
 import type {
+  AgentList,
   InvocationFilters,
   InvocationPage,
   InvocationSummaryParams,
   Provider,
+  UnsupportedAgent,
 } from "./types";
 
 export const keys = {
   agents: ["agents"] as const,
   agent: (id: string) => ["agents", id] as const,
   diagnostics: ["diagnostics"] as const,
+  storageReport: ["diagnostics-storage"] as const,
   memoryReport: ["diagnostics-memory"] as const,
   versions: (id: string) => ["agents", id, "versions"] as const,
   defaults: ["defaults"] as const,
@@ -47,8 +50,26 @@ export const keys = {
   agentOutputs: (agentId: string) => ["outputs", agentId] as const,
 };
 
+const runs = (list: AgentList) => list.agents;
+const NONE: UnsupportedAgent[] = [];
+const cannotRun = (list: AgentList) => list.unsupported ?? NONE;
+
+/** The agents. The cache holds the whole answer, so that this query and
+ * `unsupportedAgentsQuery` share one request. */
 export const agentsQuery = () =>
-  queryOptions({ queryKey: keys.agents, queryFn: api.listAgents });
+  queryOptions({
+    queryKey: keys.agents,
+    queryFn: api.listAgents,
+    select: runs,
+  });
+
+/** The stored agents that the app cannot run. */
+export const unsupportedAgentsQuery = () =>
+  queryOptions({
+    queryKey: keys.agents,
+    queryFn: api.listAgents,
+    select: cannotRun,
+  });
 
 export const agentQuery = (id: string) =>
   queryOptions({ queryKey: keys.agent(id), queryFn: () => api.getAgent(id) });
@@ -60,6 +81,14 @@ export const diagnosticsQuery = () =>
     queryKey: keys.diagnostics,
     queryFn: api.getDiagnostics,
     refetchInterval: 10_000,
+  });
+
+export const storageReportQuery = () =>
+  queryOptions({
+    queryKey: keys.storageReport,
+    queryFn: api.getStorageReport,
+    enabled: false,
+    retry: false,
   });
 
 /** The memory report. It reads /proc, so it loads only on request. */

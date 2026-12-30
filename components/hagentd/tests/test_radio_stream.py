@@ -22,6 +22,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.agents.service import AgentService
 from hagent_app.http.events import ChangeEvents
+from hagent_app.machine import radio_stream
 from hagent_app.machine.channel import AGENT, channel_error
 from hagent_app.machine.radio_stream import (
     RadioStreamRoutes,
@@ -36,6 +37,7 @@ from hagent_app.radio.store import RadioEvent, RadioStore, StoredBatch
 from hagent_app.storage import Database
 from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
+from helpers.cpu import measure
 from helpers.wait import WAIT_SECONDS, wait_until
 
 KITCHEN = Scanner("scanner-kitchen", "Kitchen proxy", None, "kitchen", True)
@@ -854,6 +856,35 @@ async def test_the_stream_of_a_real_store(tmp_path: Path) -> None:
         await store.stop()
 
 
+async def test_a_live_stream_names_the_seq_before_its_first_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-293.21: a client with no event yet resumes after this seq. A write
+    can reach the hub after the subscribe with a seq up to it: the stream does
+    not send it, or the resume would differ from the stream."""
+    feed = FakeFeed()
+    fill(feed, 3)
+    async with stream_env(tmp_path, feed) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+
+            async def ahead() -> int:
+                return 4
+
+            with monkeypatch.context() as patch:
+                patch.setattr(feed, "last_seq", ahead)
+                response = await client.get("/radio/stream")
+            assert response.headers["Hagent-Radio-Seq"] == "4"
+            fill(feed, 2)
+            sse = Sse(response)
+            assert (await sse.next())["id"] == "5"
+            resumed = await client.get("/radio/stream?after=4")
+            assert "Hagent-Radio-Seq" not in resumed.headers
+            assert (await Sse(resumed).next())["id"] == "5"
+            events = await client.get("/radio/events")
+            assert "Hagent-Radio-Seq" not in events.headers
+
+
 def store_record(address: str, t: float) -> dict[str, Any]:
     return {
         "address": address,
@@ -1040,3 +1071,85 @@ async def test_a_resume_seq_above_the_store_says_missed(
             fill(feed, 1)
             got = await sse.next()
             assert (got["event"], got["id"]) == ("record", str(stored + 1))
+
+
+async def test_live_batch_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    feed = FakeFeed()
+    batch = feed.commit([(HALL, record(PHONE, -60, float(n))) for n in range(2500)])
+    encoded = 0
+    original = radio_stream.frame
+
+    def count(event: str, data: Any, ident: int | None = None) -> bytes:
+        nonlocal encoded
+        encoded += 1
+        return original(event, data, ident)
+
+    monkeypatch.setattr(radio_stream, "frame", count)
+    async with stream_env(tmp_path, feed, LIVE_LIMITS) as env:
+        checks = 0
+        passes = radio_stream.RecordFilter.passes
+
+        def match(rule: radio_stream.RecordFilter, view: Any, area: str | None) -> bool:
+            nonlocal checks
+            checks += 1
+            return passes(rule, view, area)
+
+        monkeypatch.setattr(radio_stream.RecordFilter, "passes", match)
+
+        async def write(
+            stream: radio_stream._Stream, _response: web.StreamResponse, _data: bytes
+        ) -> None:
+            if stream.done_seq == 2500:
+                stream.stop()
+
+        monkeypatch.setattr(env.streams, "_write", write)
+        samples = []
+        for _ in range(3):
+            streams = [
+                radio_stream._Stream(
+                    str(n),
+                    "records",
+                    records=radio_stream.RecordFilter(
+                        addresses=frozenset((PHONE, str(n))),
+                        scanners=frozenset((HALL.source.upper(),)),
+                    ),
+                )
+                for n in range(50)
+            ]
+            for stream in streams:
+                env.streams._register(stream)
+            encoded = checks = 0
+            with measure() as cpu:
+                env.streams._on_batch(batch)
+                # Filtering the whole fan-out must not happen in the writer.
+                assert checks <= 2500
+                await asyncio.gather(
+                    *(env.streams._pump(s, web.StreamResponse()) for s in streams)
+                )
+            samples.append(cpu.loop)
+            assert encoded == 2500
+            for stream in streams:
+                assert stream.done_seq == 2500
+                env.streams._unregister(stream)
+        assert min(samples) < 0.050, samples
+
+
+async def test_live_dispatch_has_a_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feed = FakeFeed()
+    monkeypatch.setattr(radio_stream, "_FILTER_TURN", 1)
+    async with stream_env(tmp_path, feed, LIVE_LIMITS) as env:
+        streams = [
+            radio_stream._Stream(str(n), "records", records=radio_stream.RecordFilter())
+            for n in range(2)
+        ]
+        for stream in streams:
+            env.streams._register(stream)
+        batch = feed.commit([(HALL, record(PHONE, -60, float(n))) for n in range(2500)])
+        for _ in range(5):
+            env.streams._on_batch(batch)
+        for stream in streams:
+            assert stream.closed
+            assert stream.end and stream.end[0] == "upstream_error"
+            env.streams._unregister(stream)

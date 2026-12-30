@@ -23,6 +23,9 @@ buffer dropped in that time. Then it sends the buffer, without the seqs that
 it already read. So a resume by seq has no hole and no repeat. A resume by
 ``since`` starts at the last mark of the store at or before that time, so it
 can repeat records of up to a few seconds: the client drops them by seq. A
+stream with no resume point starts after the top seq of the store at the
+subscribe. The header ``Hagent-Radio-Seq`` names this seq, so a client can
+resume also when it got no record. A
 resume seq above the top seq of the store (a new store file) gives
 ``missed`` and starts at the live point. The store keeps no derived events,
 so the event stream has no resume: it sends the present devices and
@@ -46,7 +49,7 @@ import json
 import logging
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -78,7 +81,10 @@ PAGE = 1000
 # A write to a reader that does not read for this long ends the stream.
 WRITE_TIMEOUT = 60.0
 # The most bytes of one write: the events that wait are joined up to it.
-CHUNK_BYTES = 256 * 1024
+CHUNK_BYTES = 8 * 1024
+_CHUNK_RECORDS = 32
+_FILTER_TURN = 2500
+_DISPATCH_RECORDS = 10_000
 # The values of one filter, and the longest value.
 MAX_VALUES = 100
 MAX_VALUE_CHARS = 200
@@ -363,6 +369,22 @@ def error_frame(code: str, message: str) -> bytes:
 # ----------------------------------------------------------------- stream
 
 
+@dataclass(slots=True)
+class _Queued:
+    seq: int
+    view: dict[str, Any]
+    encoded: bytes | None = None
+
+    def data(self) -> bytes:
+        if self.encoded is None:
+            self.encoded = (
+                frame("record", self.view, self.seq)
+                if self.seq
+                else frame("radio", self.view)
+            )
+        return self.encoded
+
+
 @dataclass(eq=False)
 class _Stream:
     """One open stream. The loop changes it; no lock."""
@@ -372,7 +394,7 @@ class _Stream:
     records: RecordFilter | None = None
     events: EventFilter | None = None
     # (seq or 0, item) of each record or event that waits.
-    queue: deque[tuple[int, dict[str, Any]]] = field(default_factory=deque)
+    queue: deque[_Queued] = field(default_factory=deque)
     # Dropped since the last ``dropped`` event (live mode).
     dropped: int = 0
     # Before ``live``: the highest seq that the buffer dropped. The resume
@@ -462,6 +484,9 @@ class RadioStreams:
         self.limits = limits or StreamLimits()
         self._agents: dict[str, _Agent] = {}
         self._areas: dict[str, str | None] = {}
+        self._batches: deque[tuple[int, Iterator[None]]] = deque()
+        self._pending = 0
+        self._dispatch: asyncio.Handle | None = None
         self._unsubscribe: list[Callable[[], None]] = []
         self._subscribed: RadioFeed | None = None
         self._checks: set[asyncio.Task[None]] = set()
@@ -606,6 +631,14 @@ class RadioStreams:
                 undo()
         self._unsubscribe = []
         self._subscribed = None
+        self._clear_batches()
+
+    def _clear_batches(self) -> None:
+        self._batches.clear()
+        self._pending = 0
+        if self._dispatch is not None:
+            self._dispatch.cancel()
+            self._dispatch = None
 
     def _streams(self, kind: Kind) -> list[_Stream]:
         return [
@@ -619,20 +652,55 @@ class RadioStreams:
         streams = self._streams("records")
         if not streams or not batch.records:
             return
-        for _seq, scanner, _record in batch.records:
-            self._areas[scanner.source] = scanner.area_id
-        views = batch.views()
+        count = len(batch.records)
+        if self._pending + count > _DISPATCH_RECORDS:
+            # The store keeps the records. Readers can resume by sequence.
+            self._clear_batches()
+            for stream in streams:
+                stream.stop("upstream_error", "radio streams cannot keep up")
+            return
         first = int(batch.records[0][0])
         for stream in streams:
             if stream.first_live is None:
                 stream.first_live = first
+        self._pending += count
+        self._batches.append((count, self._distribute(batch, streams)))
+        if self._dispatch is None:
+            self._advance()
+
+    def _advance(self) -> None:
+        """Finish a batch before the next. Give other callbacks a turn."""
+        self._dispatch = None
+        count, batch = self._batches[0]
+        try:
+            next(batch)
+        except StopIteration:
+            self._batches.popleft()
+            self._pending -= count
+        if self._batches:
+            self._dispatch = asyncio.get_running_loop().call_soon(self._advance)
+
+    def _distribute(self, batch: Any, streams: list[_Stream]) -> Iterator[None]:
+        for _seq, scanner, _record in batch.records:
+            self._areas[scanner.source] = scanner.area_id
+        views = [_Queued(int(v["seq"]), v) for v in batch.views()]
+        work = 0
+        for stream in streams:
+            if work and work + len(views) > _FILTER_TURN:
+                yield
+                work = 0
+            if stream.closed:
+                continue
             assert stream.records is not None  # noqa: S101 - a record stream
             passed = [
-                (int(v["seq"]), v)
-                for v in views
-                if stream.records.passes(v, self._areas.get(str(v.get("scanner"))))
+                item
+                for item in views
+                if stream.records.passes(
+                    item.view, self._areas.get(str(item.view.get("scanner")))
+                )
             ]
             self._offer(stream, passed)
+            work += len(views)
 
     def _on_events(self, events: Sequence[Any]) -> None:
         streams = self._streams("events")
@@ -641,13 +709,23 @@ class RadioStreams:
         dicts = [e.as_dict() if hasattr(e, "as_dict") else dict(e) for e in events]
         for stream in streams:
             assert stream.events is not None  # noqa: S101 - an event stream
-            self._offer(stream, [(0, d) for d in dicts if stream.events.passes(d)])
+            self._offer(
+                stream, [_Queued(0, d) for d in dicts if stream.events.passes(d)]
+            )
 
-    def _offer(self, stream: _Stream, items: list[tuple[int, dict[str, Any]]]) -> None:
+    def _offer(self, stream: _Stream, items: list[_Queued]) -> None:
         if not items:
             return
         entry = self._agents[stream.agent_id]
         limits = self.limits
+        if (
+            len(stream.queue) + len(items) <= limits.stream_buffer
+            and entry.held + len(items) <= limits.agent_buffer
+        ):
+            stream.queue.extend(items)
+            entry.held += len(items)
+            stream.wake.set()
+            return
         for item in items:
             stream.queue.append(item)
             entry.held += 1
@@ -664,7 +742,7 @@ class RadioStreams:
     def _drop_oldest(entry: _Agent, stream: _Stream) -> None:
         if not stream.queue:
             return
-        seq, _ = stream.queue.popleft()
+        seq = stream.queue.popleft().seq
         entry.held -= 1
         if stream.live:
             stream.dropped += 1
@@ -672,7 +750,7 @@ class RadioStreams:
         else:
             stream.lost_upto = max(stream.lost_upto, seq)
 
-    def _take(self, stream: _Stream) -> tuple[int, dict[str, Any]]:
+    def _take(self, stream: _Stream) -> _Queued:
         item = stream.queue.popleft()
         self._agents[stream.agent_id].held -= 1
         return item
@@ -762,12 +840,22 @@ class RadioStreams:
         failure: str | None = None
         response: web.StreamResponse | None = None
         try:
+            if stream.kind == "records" and stream.live:
+                # No other task runs between the subscribe and this read. A write
+                # that the store gave a seq before it can still come to
+                # ``_on_batch``: the stream does not send it, so the stream and a
+                # resume after this seq have the same records.
+                stream.done_seq = await feed.last_seq()
+                place = {"Hagent-Radio-Seq": str(stream.done_seq)}
+            else:
+                place = {}
             start = await self._start(feed, stream)
             response = web.StreamResponse(
                 headers={
                     "Content-Type": "text/event-stream",
                     "Cache-Control": "no-cache",
                     "X-Accel-Buffering": "no",
+                    **place,
                 }
             )
             # The middleware sets this header only on an answer that is not
@@ -950,17 +1038,17 @@ class RadioStreams:
         if stream.dropped:
             parts.append(frame("dropped", {"count": stream.dropped}))
             stream.dropped = 0
-        while stream.queue and size < CHUNK_BYTES:
-            seq, item = self._take(stream)
-            if stream.kind == "events":
-                data = frame("radio", item)
-            else:
-                if seq <= stream.done_seq:
+        for _ in range(_CHUNK_RECORDS):
+            if not stream.queue or size >= CHUNK_BYTES:
+                break
+            item = self._take(stream)
+            if stream.kind == "records":
+                if item.seq <= stream.done_seq:
                     continue
-                stream.done_seq = seq
-                if not stream.min_interval_passes(item):
+                stream.done_seq = item.seq
+                if not stream.min_interval_passes(item.view):
                     continue
-                data = frame("record", item, seq)
+            data = item.data()
             parts.append(data)
             size += len(data)
         return b"".join(parts)
@@ -973,9 +1061,11 @@ class RadioStreams:
             chunk = self._next_chunk(stream)
             if chunk:
                 await self._write(stream, response, chunk)
+                await asyncio.sleep(0)
                 continue
             stream.wake.clear()
             if stream.queue or stream.dropped or stream.closed:
+                await asyncio.sleep(0)
                 continue
             try:
                 async with asyncio.timeout(self.limits.heartbeat):

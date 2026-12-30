@@ -32,8 +32,6 @@ from hagent_app.providers.service import _definition_budgets
 from hagent_app.router import InvocationRequest
 from hagent_app.router import store as router_store
 from hagent_app.router.component import (
-    _Lane,
-    _set_merge,
     fallback_result,
 )
 from hagent_app.router.models import InvocationResult
@@ -122,6 +120,18 @@ def _scope(key: str) -> Callable[[Env, Agent], Awaitable[Any]]:
     return read
 
 
+async def _control_status(env: Env, agent: Agent) -> int:
+    """A control call through the channel. A zero bound stops the first call."""
+    connector = aiohttp.UnixConnector(path=str(_sock(env, agent)))
+    url = "http://127.0.0.1:3180/ha/api/services/switch/turn_on"
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.post(url, json={"entity_id": "switch.kettle"}) as response,
+    ):
+        assert response.status in (200, 429)
+        return response.status
+
+
 async def _radio_status(env: Env, agent: Agent) -> int:
     """The status of ``GET /radio/scanners`` (TASK-254.3): 403 without the
     radio group. The test app has no radio store, so with the group the
@@ -182,30 +192,14 @@ def _request(agent: Agent) -> InvocationRequest:
 
 
 def _queue(**concurrency: Any) -> Probe:
-    """The concurrency mode and queue size of the router for the agent."""
+    """The limit of the router for the agent."""
 
     async def probe(env: Env) -> Pair:
         first = await env.h.agent(kind="machine")
         second = await env.h.agent(kind="machine", concurrency=concurrency)
         return tuple(  # type: ignore[return-value]
-            env.router._mode(a, _request(a)) for a in (first, second)
+            env.router._limit(a, _request(a)) for a in (first, second)
         )
-
-    return probe
-
-
-def _merge(**concurrency: Any) -> Probe:
-    """The merge settings of the lane of an event of the agent."""
-
-    def lane_of(agent: Agent) -> tuple[frozenset[str], int]:
-        lane = _Lane("k")
-        _set_merge(lane, agent, _request(agent), "queued")
-        return lane.coalesce, lane.max_changes
-
-    async def probe(env: Env) -> Pair:
-        first = await env.h.agent(kind="machine")
-        second = await env.h.agent(kind="machine", concurrency=concurrency)
-        return lane_of(first), lane_of(second)
 
     return probe
 
@@ -331,6 +325,9 @@ def _ha_probes() -> dict[str, Probe]:
             probes[f"tools.ha.{scope}.{target}"] = _pair(
                 base, {f"tools__ha__{scope}": changed}, _scope(scope)
             )
+        probes[f"tools.ha.{scope}.except"] = _pair(
+            base, {f"tools__ha__{scope}": {**_KETTLE, "except": _KETTLE}}, _scope(scope)
+        )
     control = {"tools__ha__control": _KETTLE}
     probes["tools.ha.services.any"] = _pair(
         {**control, "tools__ha__services": {"allow": ["switch.turn_on"]}},
@@ -468,6 +465,14 @@ PROBES: dict[str, Probe] = {
     "tools.radio": _pair({}, {"tools__radio": True}, _radio_status),
     "tools.notes": _pair({}, {"tools__notes": True}, _notes_status),
     "guardrails.max_outputs": _output_guardrail("max_outputs", 0, 1),
+    "guardrails.max_ha_changes": _pair(
+        {
+            "tools__ha": {"control": _KETTLE, "services": {"any": True}},
+            "guardrails__max_ha_changes": 0,
+        },
+        {"guardrails__max_ha_changes": 1},
+        _control_status,
+    ),
     "guardrails.max_output_changes": _output_changes,
     "guardrails.output_keys": _output_guardrail("output_keys", ["other_*"], ["power"]),
     "guardrails.output_platforms": _output_guardrail(
@@ -483,11 +488,8 @@ PROBES: dict[str, Probe] = {
         {"budget__daily_usd": 0.75},
         _facts("budget", "daily_usd"),
     ),
-    "concurrency.mode": _queue(mode="single"),
-    "concurrency.queue_size": _queue(queue_size=3),
-    "concurrency.coalesce": _merge(coalesce=False),
-    "concurrency.coalesce_sources": _merge(coalesce_sources=["schedule"]),
-    "concurrency.coalesce_max_changes": _merge(coalesce_max_changes=20),
+    "concurrency.max_unanswered": _queue(max_unanswered=3),
+    "concurrency.when_full": _queue(when_full="replace_oldest"),
     "machine.notify_critical": _notify_critical,
     "on_failure.mode": _on_failure({"mode": "no_change"}, {"mode": "error"}),
     "on_failure.value": _on_failure(

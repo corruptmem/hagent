@@ -425,3 +425,12 @@ async def test_a_link_cut_before_the_start_starts_no_machine(
     row = await _send_and_end(env, service, sender, receiver)
     assert row["error_code"] == "peer_not_accepted", row
     assert started == []
+
+
+async def test_peer_result_keeps_the_valid_fields(env: Env, slow_port: Slow) -> None:
+    sender, receiver, service = await _code_pair(env, port=slow_port.port)
+    task = {"id": "a\ud800b", "status": {"state": "working"}}
+    slow_port.body = json.dumps({"task": task}).encode()
+    row = await _send_and_end(env, service, sender, receiver)
+    assert row["status"] == "ok"
+    assert json.loads(row["result"]) == {"a2a": {"state": "working"}}

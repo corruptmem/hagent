@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.agents import AgentsComponent
 from hagent_app.agents.record_retention import RecordRetentionComponent
 from hagent_app.agents.retention import AgentRetentionComponent
-from hagent_app.backup import BackupComponent
+from hagent_app.backup import BackupComponent, machines
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.github import GitHubComponent
@@ -33,6 +33,7 @@ from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
+from hagent_app.health import HEALTH_PATH
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
@@ -114,6 +115,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.decisions import (  # noqa: PLC0415 - import cycle
         RequestDecisions,
     )
+    from hagent_app.machine.export_control import (  # noqa: PLC0415 - import cycle
+        ExportControl,
+    )
     from hagent_app.machine.hooks import (  # noqa: PLC0415 - import cycle
         ROUTES as HOOK_ROUTES,
     )
@@ -173,18 +177,20 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
 
     http = HttpServer()
     # The integration link connects from HA Core, which is not in the
-    # allowed addresses. The guard exempts only the link path; the link
-    # checks the shared secret.
-    guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
+    # allowed addresses. The guard exempts the link path; the link checks the
+    # shared secret. It also exempts the health route, which tells nothing:
+    # 127.0.0.1 of the health command is often not an allowed address.
+    guard = IngressGuard(exempt_paths=(*LinkComponent.exempt_paths, HEALTH_PATH))
     http.add_middleware(guard.middleware)
     # The Origin and Host check of the API (TASK-210.5): no cross-site
     # request and no DNS rebinding.
     origin = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
     http.add_middleware(origin.middleware)
     # The login (TASK-267.1). Each route needs a session, but not these: they
-    # check their caller themselves.
+    # check their caller themselves, or they tell nothing (the health route).
     login = LoginComponent(
         open_routes={
+            HEALTH_PATH,
             *LinkComponent.exempt_paths,
             *HOOK_ROUTES,
             *OutsideComponent.open_routes,
@@ -360,6 +366,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         providers.credits.status() if providers.credits is not None else None
     )
     providers.on_credit_change = link.credit_changed
+    # TASK-293.12: so does a provider spend above the recorded spend.
+    link.spend = providers.spend_status
+    providers.on_spend_change = link.spend_changed
 
     async def installation_budgets() -> list[dict[str, Any]]:
         # TASK-208.6: the spent budgets of the harnesses go to HA as repair
@@ -480,6 +489,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # stops late.
     backup = BackupComponent()
     backup.handlers[MAINTENANCE_COMMAND] = MaintenanceControl(maintenance)
+    backup.handlers[machines.COMMAND] = ExportControl(machine.export_parts)
     # The stall watch and the memory report (TASK-180). It starts first and
     # stops last, so that the watch sees the start and the stop of the
     # other components.
