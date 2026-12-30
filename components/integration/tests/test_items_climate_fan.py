@@ -4,6 +4,7 @@ These tests also run on HA Core 2026.11 (``tests/world.py``)."""
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import importlib.util
 import logging
@@ -18,10 +19,10 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from .world import (
     Json,
     World,
-    ha_state_update_timing_warning,
     item,
     problems,
     survives_garbage,
+    timing_warning,
 )
 
 CLIMATE = item(
@@ -84,6 +85,29 @@ async def test_a_bad_climate_or_fan_stops_no_entity(
     world: World, caplog: pytest.LogCaptureFixture, kind: str, good: Json
 ) -> None:
     await survives_garbage(world, caplog, kind, good)
+
+
+async def test_a_slow_host_is_no_problem(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``asyncio`` warns about each step here, as on a host with a high load.
+    Another warning about the integration still counts."""
+
+    async def hagent_step() -> None:
+        await asyncio.sleep(0)
+
+    loop = asyncio.get_running_loop()
+    loop.set_debug(True)
+    loop.slow_callback_duration = 0
+    await world.push(inputs=[CLIMATE])
+    await asyncio.create_task(hagent_step())
+    loop.slow_callback_duration = 60
+    slow = [r.getMessage() for r in caplog.records if r.name == "asyncio"]
+    assert any("hagent" in message for message in slow)
+    assert problems(caplog) == []
+    logging.getLogger("asyncio").warning("hagent: another warning")
+    logging.getLogger("custom_components.hagent").warning("took 1 second")
+    assert problems(caplog) == ["hagent: another warning", "took 1 second"]
 
 
 @pytest.mark.parametrize("good", [CLIMATE, FAN], ids=["climate", "fan"])
@@ -340,6 +364,5 @@ def test_a_platform_uses_nothing_deprecated(
     assert [
         record
         for record in caplog.records
-        if record.levelno >= logging.WARNING
-        and not ha_state_update_timing_warning(record)
+        if record.levelno >= logging.WARNING and not timing_warning(record)
     ] == []
