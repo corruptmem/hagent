@@ -5536,10 +5536,13 @@ notes on the decision, the transaction, the limits, the refused parts and
 - **Ack without a result.** The app refuses an ack of an open
   `invocation` item with the code `bad_request` (section 5.7.6). The item
   stays open, so the agent can still post the result before the deadline.
-- **Stop of the app.** A stop of the app keeps a waiting chat invocation.
+- **Stop of the app.** A stop of the app keeps each waiting invocation.
   Its item stays in the inbox. The next start resumes the wait, and the
-  reply of the agent reaches the invocation. The same applies after a
-  crash. Each other invocation ends with its fallback result.
+  reply or the result of the agent reaches the invocation. The same applies
+  after a crash. The deadline of an `invocation` item goes on while the app is
+  stopped. One exception: a peer message with no item yet ends with its
+  fallback result, because it can have gone to a port of the machine
+  (TASK-292.24).
 - **Cancel by the operator or a newer invocation.** A cancel of an invocation ends its `queued`
   item as `expired`, with `"ended_by": "cancel"` in `data`. The agent
   never gets the item. A `leased` item stays, because the agent has it

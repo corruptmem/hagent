@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.common.inboxes import ANSWERS
 from hagent_app.common.outside import outside_name, outside_note
 from hagent_app.common.people import stored_fields
-from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun
+from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun, Merged
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
@@ -388,11 +388,17 @@ class MachineHarness(BaseHarness):
             )
         return None
 
-    def resumes(self, request: InvocationRequest) -> bool:
-        """A chat message, a mention in a room and a message of a connected
-        program wait for their item across an app restart: the item is a
-        database row, so the run finds it again."""
-        return request.source in {"chat", "room", "outside"}
+    async def resumes(self, request: InvocationRequest, invocation_id: str) -> bool:
+        """An invocation waits for its item across an app restart: the item is a
+        database row, so the run finds it again, or adds it. A peer message with no
+        item can have gone to a port of the machine, so it never runs again."""
+        if request.source != "peer":
+            return True
+        delivery = self._runtime.delivery()
+        return (
+            delivery is not None
+            and await delivery.inbox.of_invocation(invocation_id) is not None
+        )
 
     def merge_key(self, agent: Agent, request: InvocationRequest) -> str | None:
         """The inbox and the merge key of the item of a trigger."""
@@ -401,19 +407,25 @@ class MachineHarness(BaseHarness):
             return None
         return f"{request.inbox}/{spec.merge_key}"
 
-    async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
-        """True for a trigger whose last item still waits in the inbox: the new
-        fire merges into it."""
+    async def merge(
+        self, agent: Agent, request: InvocationRequest, gone: Collection[str]
+    ) -> Merged | None:
+        """Merge a new fire of a trigger into its last item, if that one still
+        waits in the inbox."""
         spec = item_spec(request, agent.definition.result.type)
         delivery = self._runtime.delivery()
         if delivery is None or spec is None or spec.merge_key is None:
-            return False
-        return await delivery.inbox.merges(agent.id, request.inbox, spec.merge_key)
+            return None
+        item = await delivery.inbox.merge(
+            agent.id, spec.kind, spec.data, spec.merge_key, request.inbox, gone
+        )
+        return None if item is None else Merged(item.invocation_id, "machine")
 
     def keeps_on_stop(self, run: HarnessRun) -> bool:
         """The invocation stays running when the app stops: its item stays in
         the inbox, and the next start resumes the wait (``resumes``)."""
-        return self.resumes(run.request)
+        del run
+        return True
 
     async def cancelled(self, run: HarnessRun) -> None:
         """The operator cancelled the invocation: a queued item ends, so the
@@ -445,16 +457,6 @@ class MachineHarness(BaseHarness):
             sent = await self._to_port(run, delivery.peer_port)
             if sent is not None:
                 return sent
-        if item is None and run.joins and spec.merge_key is not None:
-            # The item that it joins has the place. The agent can read that item
-            # before the merge: then this one needs a place of its own.
-            if await delivery.inbox.merge(
-                agent.id, spec.kind, spec.data, spec.merge_key, request.inbox
-            ):
-                return await run.finish("ok", path=PATH, result=None)
-            refusal = await run.take_place()
-            if refusal is not None:
-                return await run.refuse(*refusal)
         if item is None:
             deadline = None
             if spec.deadline:
@@ -472,6 +474,8 @@ class MachineHarness(BaseHarness):
                     merge_key=spec.merge_key,
                     over_limit=spec.over_limit,
                     inbox=request.inbox,
+                    # The router merged each other trigger when it arrived.
+                    merge=request.source == INPUT_SOURCE,
                 )
             except InboxError as err:
                 if spec.kind == "invocation":

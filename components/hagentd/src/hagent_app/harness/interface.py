@@ -15,7 +15,7 @@ same surface services as before.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         FallbackReason,
         InvocationRequest,
         InvocationResult,
+        Path,
     )
 
 
@@ -82,17 +83,14 @@ class HarnessRun(Protocol):
         """Free the lane while the harness holds the invocation (TASK-151)."""
         ...
 
-    @property
-    def joins(self) -> bool:
-        """True if the invocation has no place of its own, because it joins
-        work that waits (``Harness.merges``). When that work is gone, call
-        ``take_place`` before you add work of its own."""
-        ...
 
-    async def take_place(self) -> tuple[str, str] | None:
-        """Give the invocation a place of its own. Return the refusal (code,
-        message) when the limit of the agent has no place."""
-        ...
+@dataclass(frozen=True, slots=True)
+class Merged:
+    """The work that an invocation merged into (``Harness.merge``)."""
+
+    # The invocation of the work, or ``None``.
+    invocation_id: str | None
+    path: Path
 
 
 class Harness(Protocol):
@@ -142,7 +140,7 @@ class Harness(Protocol):
         """The operator cancelled the running invocation: drop the work."""
         ...
 
-    def resumes(self, request: InvocationRequest) -> bool:
+    async def resumes(self, request: InvocationRequest, invocation_id: str) -> bool:
         """True if a running invocation of the last app run runs again on
         the start, instead of a fallback result."""
         ...
@@ -159,9 +157,12 @@ class Harness(Protocol):
         requests with the same key join."""
         ...
 
-    async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
-        """True if ``request`` joins work that already waits for ``agent``, so
-        that it needs no place of its own."""
+    async def merge(
+        self, agent: Agent, request: InvocationRequest, gone: Collection[str]
+    ) -> Merged | None:
+        """Merge ``request`` into the work with its key that waits for ``agent``.
+        ``None`` when no such work waits: nothing changed then. The work of the
+        invocations ``gone`` ends now, so it takes no merge."""
         ...
 
     def required_outputs(
@@ -192,8 +193,8 @@ class BaseHarness:
     async def cancelled(self, run: HarnessRun) -> None:
         del run
 
-    def resumes(self, request: InvocationRequest) -> bool:
-        del request
+    async def resumes(self, request: InvocationRequest, invocation_id: str) -> bool:
+        del request, invocation_id
         return False
 
     async def changed(self, change: AgentChange) -> None:
@@ -203,9 +204,11 @@ class BaseHarness:
         del agent, request
         return None
 
-    async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
-        del agent, request
-        return False
+    async def merge(
+        self, agent: Agent, request: InvocationRequest, gone: Collection[str]
+    ) -> Merged | None:
+        del agent, request, gone
+        return None
 
     def required_outputs(
         self, conn: sqlite3.Connection, agent: Agent

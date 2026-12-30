@@ -641,9 +641,8 @@ The rules of the router:
   key. It takes no place, so `concurrency.max_unanswered` never refuses it. The same
   is true for a merge in the inbox. Each merge key thus holds at most one waiting
   invocation.
-- When an invocation starts, every other waiting invocation with its merge
-  key merges into it. This finds the rows of the last app run after a
-  restart.
+- After a restart, the waiting invocations of the last app run with the same
+  merge key merge again.
 - The invocation that runs is the **head**. A merged invocation is a
   **part**. Its row stays `queued` until the head ends. Then:
   - The head ended (`ok`, `fallback` or `error`): the part ends with the
@@ -651,9 +650,8 @@ The rules of the router:
     (the ID of the head).
   - The head was cancelled: the part ends `cancelled` with
     `coalesced_into`.
-  - The app stopped while the head waited or ran: the part stays `queued`
-    and runs again after the next start. The parts of one merge key merge
-    again then.
+  - The app stopped while the head waited or ran: the part stays `queued`.
+    After the next start, it is a part of the head again.
 - No model call happens for a part, and the integration gets no result
   event for it.
 - Two triggers, or an event and a schedule, never merge.

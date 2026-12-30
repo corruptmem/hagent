@@ -193,14 +193,14 @@ async def test_a_burst_keeps_its_inbox(env: Env) -> None:
 
 
 async def test_a_burst_merges_into_one_waiting_invocation(env: Env) -> None:
-    agent = await env.agent(concurrency={"max_unanswered": 1})
+    agent = await env.agent(concurrency={"max_unanswered": 2})
     seen: list[InvocationResult] = []
     env.router.add_result_listener(seen.append)
     env.turns.gated = True
     first = await env.router.submit(ev(agent, "light.a", "on"))
     await started(env.turns, 1)
-    # 20 events of one subscription while the first one runs: the limit
-    # is 1, yet no event gets queue_full.
+    # 20 events of one subscription while the first one runs: one place is
+    # free, yet no event gets queue_full.
     handles = [
         await env.router.submit(ev(agent, f"light.{'ab'[n % 2]}", str(n)))
         for n in range(20)
@@ -338,9 +338,7 @@ async def test_peer_messages_never_merge(env: Env) -> None:
 
 
 async def test_a_part_needs_no_place(env: Env) -> None:
-    """Also when only the running invocation has the merge key: the new one waits
-    for it and does not fail."""
-    agent = await env.agent(concurrency={"max_unanswered": 1})
+    agent = await env.agent(concurrency={"max_unanswered": 2})
     env.turns.gated = True
     await env.router.submit(ev(agent, "light.a", "0"))
     await started(env.turns, 1)
@@ -475,6 +473,7 @@ async def test_recovery_merges_the_waiting_rows(env: Env) -> None:
                 invocation_id=invocation_id,
                 request=ev(agent, "light.a", str(n)),
                 status="queued",
+                arrival=n + 1,
             )
         )
     seen: list[InvocationResult] = []

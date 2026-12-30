@@ -46,7 +46,7 @@ import sqlite3
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -705,6 +705,7 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     merge_key: str | None = None,
     over_limit: bool = False,
     inbox: str = DEFAULT_INBOX,
+    merge: bool = True,
 ) -> Put:
     """Insert one item in the transaction of the caller (``Inbox.put``).
     ``over_limit`` puts the item also at the limit of waiting items: an
@@ -717,7 +718,7 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     body = dict(data)
     if kind == ROOM and (refusal := wake_refusal(conn, agent_id, body)) is not None:
         raise InboxError(*refusal)
-    if merge_key is not None:
+    if merge_key is not None and merge:
         merged = _merge(conn, agent_id, inbox, kind, merge_key, body, stamp)
         if merged is not None:
             return Put(merged, merged=True)
@@ -1091,9 +1092,11 @@ class Inbox:
         merge_key: str | None = None,
         over_limit: bool = False,
         inbox: str = DEFAULT_INBOX,
+        merge: bool = True,
     ) -> Put:
         """Add one item. ``over_limit``: as ``insert_item``. A ``trigger``
-        item with ``merge_key`` merges into a queued item with the same key.
+        item with ``merge_key`` merges into a queued item with the same key, but
+        not without ``merge``: later items can still merge into it.
         At the limit of waiting items, a trigger or peer item is dropped and
         counted (``Put.item`` is ``None``); each other kind raises
         ``InboxError`` ``inbox_full``."""
@@ -1114,6 +1117,7 @@ class Inbox:
                     merge_key=merge_key,
                     over_limit=over_limit,
                     inbox=inbox,
+                    merge=merge,
                 )
 
         put = await self._db.run(run)
@@ -1126,33 +1130,30 @@ class Inbox:
             self._room_item(put.item)
         return put
 
-    async def merge(
+    async def merge(  # noqa: PLR0913, PLR0917 - what names the waiting item
         self,
         agent_id: str,
         kind: str,
         data: Mapping[str, Any],
         merge_key: str,
         inbox: str = DEFAULT_INBOX,
-    ) -> bool:
-        """Merge ``data`` into the queued item with the same key. False when no
-        such item waits: nothing changed then."""
+        gone: Collection[str] = (),
+    ) -> Item | None:
+        """Merge ``data`` into the queued item with the same key, but not into one
+        of the invocations ``gone``. ``None`` when no such item waits: nothing
+        changed then."""
         stamp = iso(self.now())
 
         def run(conn: sqlite3.Connection) -> Item | None:
             with transaction(conn):
-                return _merge(conn, agent_id, inbox, kind, merge_key, dict(data), stamp)
+                return _merge(
+                    conn, agent_id, inbox, kind, merge_key, dict(data), stamp, gone
+                )
 
-        if await self._db.run(run) is None:
-            return False
-        self._changed(agent_id, "merged", (inbox,))
-        return True
-
-    async def merges(self, agent_id: str, inbox: str, merge_key: str) -> bool:
-        """True when a new trigger with ``merge_key`` merges into a queued one."""
-        found = await self._db.run(
-            lambda c: _merge_target(c, agent_id, inbox, "trigger", merge_key)
-        )
-        return found is not None
+        item = await self._db.run(run)
+        if item is not None:
+            self._changed(agent_id, "merged", (inbox,))
+        return item
 
     async def has_input_room(
         self, agent_id: str, inbox: str, merge_key: str | None
@@ -1677,16 +1678,22 @@ class Inbox:
             )
 
 
-def _merge_target(
-    conn: sqlite3.Connection, agent_id: str, inbox: str, kind: str, key: str
+def _merge_target(  # noqa: PLR0913, PLR0917 - what names the waiting item
+    conn: sqlite3.Connection,
+    agent_id: str,
+    inbox: str,
+    kind: str,
+    key: str,
+    gone: Collection[str] = (),
 ) -> Item | None:
     """The queued item that a new item with the merge key ``key`` merges into."""
-    row = conn.execute(
+    rows = conn.execute(
         "SELECT * FROM machine_inbox WHERE agent_id = ? AND inbox = ? AND kind = ?"
         " AND merge_key = ? AND state = 'queued' AND item_key IS NULL"
-        " ORDER BY id DESC LIMIT 1",
+        " ORDER BY id DESC",
         (agent_id, inbox, kind, key),
-    ).fetchone()
+    )
+    row = next((r for r in rows if r["invocation_id"] not in gone), None)
     return None if row is None else Item.from_row(row)
 
 
@@ -1723,11 +1730,12 @@ def _merge(  # noqa: PLR0913, PLR0917 - what names the waiting item
     key: str,
     body: Mapping[str, Any],
     now: str,
+    gone: Collection[str] = (),
 ) -> Item | None:
     """Merge a new trigger or event into the queued item of the same inbox and
     kind with the merge key ``key``. A leased item takes no merge. An item with
     a repeat key takes none too: its sender counts on its data."""
-    old = _merge_target(conn, agent_id, inbox, kind, key)
+    old = _merge_target(conn, agent_id, inbox, kind, key, gone)
     if old is None:
         return None
     data = dict(old.data)

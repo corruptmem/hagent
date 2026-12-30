@@ -1655,8 +1655,23 @@ limit of the unanswered items of each inbox, and the rule for one more item:
   count against `max_unanswered`. They have a limit of their own of 100.
 - The changes of managed inputs have a limit of their own with each rule
   (`design-machine.md` section 5.3.1).
-- The count is in the memory of the app. After a start of the app, an item whose
-  invocation ended with the last run does not count.
+- The items stay in the inbox when the app stops. After the start, their invocations
+  go on, so they still count, and each one gets its own end. The caller of the last
+  run got `not_running`.
+- An invocation can end while its item stays in the inbox, for example when the machine
+  does not start. Such an item does not count.
+
+**Order of arrival.** The router gives each invocation a number when it arrives. This
+number is the only thing that says which of two invocations is newer. The arrivals of
+one inbox take turns in the order of the calls. In one turn, the router merges the
+arrival, refuses it, or gives it a place and then cancels the oldest ones over the
+limit. Nothing of this inbox starts during the turn. Three rules follow:
+
+1. The newest arrival wins.
+2. An older arrival never replaces a newer one.
+3. The items that wait never pass the limit.
+
+The number is in the database (`invocations.arrival`), so a restart keeps the order.
 
 **Definitions from before TASK-292.24.** They have the fields `mode`, `queue_size`,
 `coalesce`, `coalesce_sources` and `coalesce_max_changes`. The app reads them as
@@ -1677,11 +1692,15 @@ before the upgrade.
 **Merged triggers.** An agent that subscribes to noisy entities can get more events
 than it can answer. So a new fire of a trigger merges into the item of the same
 trigger that still waits in the inbox (`design-machine.md` section 7.1). It needs no
-place, so the limit never refuses it. The agent can read the waiting item before the
-merge. Then the new fire is an item of its own, and the limit applies to it.
+place, so the limit never refuses it. The merge is a part of the arrival. The merged
+item takes the number of the new fire, so it is as new as this fire. If a newer
+invocation replaces the item later, all of its fires go with it. When the agent has the
+item already, the new fire is an item of its own, and the limit applies to it. When the
+item of the trigger goes into the inbox now, the new fire waits some milliseconds for
+it.
 
-A fire can also arrive while the router puts an item into the inbox. It then waits in
-the queue of the router for some milliseconds. Such invocations with the same **merge
+A fire can also arrive while the router puts another item into the inbox. It then waits
+in the queue of the router for some milliseconds. Such invocations with the same **merge
 key** become one invocation (task-57). The merge key is the source and the trigger ID
 (`event` or `schedule`). The same occurs at the start of the app with the queue of
 the last run.
@@ -1691,8 +1710,8 @@ the last run.
   `docs/api.md` ("Event and schedule data") gives the shape and the limits.
 - A merged invocation (a part) ends with its head: with the status `coalesced` and
   the ID of the head, no model call and no cost. A part of a cancelled head ends
-  `cancelled`. A part of a head that the app stop interrupts stays queued, and runs
-  after the next start.
+  `cancelled`. When the app stops, a part stays queued. After the start, it is a part
+  of its head again.
 
 Chat, Assist, `hagent.invoke`, AI Task, peer and parent invocations carry a request
 that a person or another agent waits for, so they never merge.

@@ -17,12 +17,7 @@ from hagent_app.agents import Agent
 from hagent_app.common.attachments import Attachment
 from hagent_app.harness.descriptor import DESCRIPTORS, HarnessDescriptor
 from hagent_app.harness.interface import BaseHarness, HarnessRun
-from hagent_app.router import (
-    InvocationRequest,
-    InvocationResult,
-    RouterComponent,
-    coalesce,
-)
+from hagent_app.router import InvocationResult, RouterComponent
 
 _REASONS = {
     "budget": "budget",
@@ -74,15 +69,7 @@ class TurnsHarness(BaseHarness):
         default_factory=lambda: DESCRIPTORS.get("machine")
     )
 
-    def merge_key(self, agent: Agent, request: InvocationRequest) -> str | None:
-        del agent
-        key = coalesce.merge_key(request)
-        return None if key is None else ":".join(key)
-
     async def run(self, run: HarnessRun) -> InvocationResult:
-        refusal = await run.take_place()
-        if refusal is not None:
-            return await run.refuse(*refusal)
         request = run.request
         text = {} if request.text is None else {"text": request.text}
         try:

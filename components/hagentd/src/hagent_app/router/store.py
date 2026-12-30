@@ -37,23 +37,26 @@ class PendingRow:
     status: str
     agent_version: int | None
     dry_run: bool
+    # The order number (``_Job.order``).
+    arrival: int
 
 
-def insert(
+def insert(  # noqa: PLR0913 - one value for each column
     conn: sqlite3.Connection,
     invocation_id: str,
     request: InvocationRequest,
     *,
     status: str,
     dry_run: bool = False,
+    arrival: int = 0,
 ) -> None:
     """Write a new invocation row."""
     parent = request.caller.get("parent_invocation_id")
     conn.execute(
         "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
         " conversation_id, dry_run, request, created_at, status,"
-        " parent_invocation_id)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " parent_invocation_id, arrival)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             invocation_id,
             request.agent_id,
@@ -68,17 +71,8 @@ def insert(
             # Only a message of a parent agent links to a parent invocation
             # (task-51.5).
             parent if request.source == "parent" and isinstance(parent, str) else None,
+            arrival,
         ),
-    )
-
-
-def set_request(
-    conn: sqlite3.Connection, invocation_id: str, request: InvocationRequest
-) -> None:
-    """Replace the request of an invocation (the review data, task-43)."""
-    conn.execute(
-        "UPDATE invocations SET request = ? WHERE id = ?",
-        (request.to_json(), invocation_id),
     )
 
 
@@ -108,14 +102,26 @@ def settle_parts(
 
 
 def mark_running(
-    conn: sqlite3.Connection, invocation_id: str, agent_version: int
+    conn: sqlite3.Connection,
+    invocation_id: str,
+    agent_version: int,
+    merged: tuple[InvocationRequest, int] | None = None,
 ) -> None:
-    """Set status ``running``, the start time and the definition version."""
-    conn.execute(
-        "UPDATE invocations SET status = 'running', started_at = ?,"
-        " agent_version = ? WHERE id = ?",
-        (now(), agent_version, invocation_id),
-    )
+    """Set status ``running``, the start time and the definition version. ``merged``
+    is the request with the data of the merged parts, and the number of the newest
+    part."""
+    with transaction(conn):
+        conn.execute(
+            "UPDATE invocations SET status = 'running', started_at = ?,"
+            " agent_version = ? WHERE id = ?",
+            (now(), agent_version, invocation_id),
+        )
+        if merged is not None:
+            request, arrival = merged
+            conn.execute(
+                "UPDATE invocations SET request = ?, arrival = ? WHERE id = ?",
+                (request.to_json(), arrival, invocation_id),
+            )
 
 
 # The path of the machine harness (TASK-210.5). The CHECK of
@@ -226,12 +232,13 @@ def last_result(
 
 
 def pending(conn: sqlite3.Connection) -> list[PendingRow]:
-    """Every queued or running invocation, oldest first. The turn
+    """Every running invocation and then every queued one, each in the order of
+    arrival. The turn
     rows of the removed code harness do not count (``harness/turns.py``)."""
     rows = conn.execute(
-        "SELECT id, request, status, agent_version, dry_run FROM invocations"
+        "SELECT id, request, status, agent_version, dry_run, arrival FROM invocations"
         " WHERE status IN ('queued', 'running') AND source NOT LIKE ?"
-        " ORDER BY created_at, rowid",
+        " ORDER BY status = 'queued', arrival, rowid",
         (TURN_SOURCE_LIKE,),
     ).fetchall()
     return [
@@ -241,6 +248,7 @@ def pending(conn: sqlite3.Connection) -> list[PendingRow]:
             status=row[2],
             agent_version=row[3],
             dry_run=bool(row[4]),
+            arrival=row[5],
         )
         for row in rows
     ]
@@ -272,3 +280,21 @@ def insert_finished(
     with transaction(conn):
         insert(conn, result.invocation_id, request, status="queued")
         finish(conn, result)
+
+
+def insert_merged(
+    conn: sqlite3.Connection,
+    request: InvocationRequest,
+    result: InvocationResult,
+    into: str | None,
+    arrival: int,
+) -> None:
+    """Write an invocation that merged into the waiting item of ``into``. That one
+    is as new as this one now."""
+    with transaction(conn):
+        insert(conn, result.invocation_id, request, status="queued", arrival=arrival)
+        finish(conn, result)
+        conn.execute(
+            "UPDATE invocations SET arrival = MAX(arrival, ?) WHERE id = ?",
+            (arrival, into),
+        )
