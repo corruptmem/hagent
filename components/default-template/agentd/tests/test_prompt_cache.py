@@ -221,6 +221,7 @@ async def test_a_change_of_the_instructions_waits_for_the_next_turn(
     original = chat.provider.handle
 
     def handle(request: Any) -> Any:
+        assert settings.instructions is not None
         settings.instructions.write_text("New text.")
         return original(request)
 

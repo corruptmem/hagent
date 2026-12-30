@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ from pydantic_ai_harness.compaction import (
 
 from agent_cli import metadata
 from agent_cli.answer import Answer, RoomAnswer, must_arrive
+from agent_cli.args import Reply
 from agent_cli.channel import (
     ROOM_KINDS,
     Channel,
@@ -61,10 +64,20 @@ from agent_cli.models import (
     run_settings,
 )
 from agent_cli.prompts import prompt
-from agent_cli.record import Listener, Record, Recorder, bring_files, nobody
+from agent_cli.record import Record, Recorder, bring_files
+from agent_cli.replies import (
+    PROMPT,
+    InboxAnswer,
+    OperatorAnswer,
+    StdoutAnswer,
+    default_applies,
+    person_waits,
+)
 from agent_cli.rooms import RoomView, look
 from agent_cli.settings import Settings
-from agent_cli.store import InboxFiles, Session
+from agent_cli.spending import MeteredModel, Spending, Used, price_of
+from agent_cli.store import DEFAULT_INBOX, InboxFiles, Session, TurnFolder
+from agent_cli.terminal import Front
 from agent_cli.tools import (
     QUIET_OUTPUT,
     REPLY_OUTPUT,
@@ -93,12 +106,16 @@ NO_OUTPUTS = (
     "The provider refused a later call of this turn, so this history does not"
     " have my tool calls and their results. I can have used tools before that."
 )
+# ``metadata.skills`` of a session that gets none.
+NO_SKILLS: tuple[list[Any], dict[str, Any], str] = ([], {}, "")
 SKILLS_HEAD = "# Skills from other sources"
 
 
-def starter_instructions(path: Path) -> str:
+def starter_instructions(path: Path | None) -> str:
     """The starter instructions: the file in the machine, else the
-    packaged text."""
+    packaged text. No text without a path."""
+    if path is None:
+        return ""
     try:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -230,14 +247,25 @@ class Turns:
         session: Session,
         inbox: InboxFiles,
         *,
-        listener: Listener = nobody,
+        front: Front | None = None,
+        default_reply: Reply | None = None,
     ) -> None:
         self._settings = settings
         self._channel = channel
         self._models = models
         self._agent = build_agent(settings)
         self._session = session
-        self._listener = listener
+        self._spending = Spending(session)
+        # The agent of the operator: it has the brief, the skills and the steps in the
+        # chat. Another session gets its orders from the one that started it.
+        self._main = inbox.name == DEFAULT_INBOX
+        self._front = front or Front(sys.stdout, terminal=False)
+        self._default = default_reply
+        # Why the last turn failed, or ``None``.
+        self.failure: str | None = None
+        # The items whose turn somebody stops, and who does it.
+        self.stops: dict[str, str] = {}
+        self.on_gone: Callable[[], None] = lambda: None
         self._history = session.history
         self._ready = inbox.ready
         self._briefs = Briefs(session.folder)
@@ -257,6 +285,8 @@ class Turns:
     async def _basis(self) -> Basis:
         """Read again for each run: the operator can change it at any time."""
         facts = await asyncio.to_thread(self._channel.facts)
+        if not self._main:
+            return Basis(facts, "")
         brief = await asyncio.to_thread(metadata.brief, self._settings.metadata, facts)
         return Basis(facts, brief)
 
@@ -314,15 +344,18 @@ class Turns:
         key = model_key(self._settings, basis.facts)
         model = self._models(key)
         effort = reasoning_effort(self._settings, basis.facts)
-        skills, levels, note = await asyncio.to_thread(
-            metadata.skills, self._settings.metadata
+        skills, levels, note = (
+            await asyncio.to_thread(metadata.skills, self._settings.metadata)
+            if self._main
+            else NO_SKILLS
         )
         place = self._settings.workspace
         await asyncio.to_thread(forget_jobs, place)
         # One text for the whole run. A change of the file applies from the next
         # turn, so it does not end the prompt cache inside a turn.
         path = self._settings.instructions
-        extra = [await asyncio.to_thread(starter_instructions, path)]
+        starter = await asyncio.to_thread(starter_instructions, path)
+        extra = [starter] if starter else []
         extra += [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
         extra += [f"{SKILLS_HEAD}\n\n{note}"] if note else []
 
@@ -342,7 +375,7 @@ class Turns:
                 pin(text).content,
                 output_type=output,
                 message_history=history,
-                model=model,
+                model=self._metered(basis, key, model, turn.record.used),
                 model_settings=run_settings(
                     key,
                     model,
@@ -355,7 +388,7 @@ class Turns:
                 instructions=extra,
                 capabilities=[
                     # The first one: it sees each result as the model gets it.
-                    Recorder(turn.record, self._session.folder),
+                    Recorder[Turn](turn.record, self._session.folder),
                     workspace(place, levels),
                     *skills,
                 ],
@@ -368,6 +401,12 @@ class Turns:
             )
         return result.output, result.all_messages()
 
+    def _metered(
+        self, basis: Basis, key: str, model: Model, used: Used | None = None
+    ) -> Model:
+        price = price_of(basis.facts, key, self._settings.cache)
+        return MeteredModel(model, key, price, self._spending, used)
+
     async def chat(self, item: Item, *, reply: bool) -> None:
         """A turn of the chat. With ``reply``, the operator waits: the whole
         text of the model is the answer, and a failure is an answer too.
@@ -375,13 +414,9 @@ class Turns:
         with nothing, and a failure raises. The answer to a room item goes into
         its room. The new messages of a room (``room_news``) get a turn only when
         the quick check says so. Else nothing of them gets into the history."""
+        self.failure = None
         room = item.kind in ROOM_KINDS
-        answer = (
-            RoomAnswer(self._channel, item)
-            if room
-            else Answer(self._channel, item.id, again=item.attempt > 1)
-        )
-        if await self._answered(answer, item):
+        if item.kind != PROMPT and await self._answered(item):
             return
         basis = await self._basis()
         view = None
@@ -395,8 +430,38 @@ class Turns:
             if not wakes:
                 return
         async with self._recorded(item) as record:
+            answer = self._answer(item, record.folder)
             turn = Turn(self._channel, item, record, answer, reply=reply, view=view)
+            turn.steps = self._main
             await self._chat(turn, answer, basis)
+
+    def waits(self, item: Item) -> bool:
+        """True when somebody waits for the answer to ``item``."""
+        return person_waits(item) or default_applies(item, self._default)
+
+    def _answer(self, item: Item, folder: TurnFolder) -> Answer:
+        """The place of the answer to ``item``."""
+        default = self._default
+        if item.kind in ROOM_KINDS:
+            return RoomAnswer(self._channel, item)
+        if default is not None and default_applies(item, default):
+            if default.kind == "stdout":
+                return StdoutAnswer(self._front, self._channel, item)
+            if default.kind == "inbox":
+                return InboxAnswer(
+                    self._channel, item, default.inbox, self._session.name, folder
+                )
+            if item.kind == PROMPT:
+                return OperatorAnswer(self._channel, item.id)
+        return Answer(self._channel, item.id, again=item.attempt > 1)
+
+    def unfinished(self, err: BaseException) -> None:
+        """Tell that a prompt got no turn, or no answer. No item brings it back."""
+        if self.failure is None:
+            self.failure = cause_of(err)
+            event = {"type": "turn_failed", "turn": None, "reason": self.failure}
+            self._front.event({**event, "destination": None})
+        log.error("the prompt failed: %s", self.failure)
 
     @asynccontextmanager
     async def _recorded(self, item: Item) -> AsyncIterator[Record]:
@@ -408,17 +473,20 @@ class Turns:
         folder = await asyncio.to_thread(
             self._session.begin, {**data, "data": item.data}
         )
-        record = Record(folder, self._listener)
+        record = Record(folder, self._front.event)
         path = str(folder.path / "input.json") if folder.path else None
         record.add("turn_started", item=item.id, kind=item.kind, input=path)
         try:
             yield record
         except BaseException as err:
             if not record.ended:
+                who = self.stops.get(item.id)
+                reason = f"the {who} stopped the turn" if who else "the agent stopped"
                 stopped = isinstance(err, asyncio.CancelledError)
-                record.failed("the agent stopped" if stopped else cause_of(err))
+                record.failed(reason if stopped else cause_of(err))
             raise
         finally:
+            self.failure = record.reason
             await asyncio.to_thread(self._session.end, folder, record.context)
 
     async def _chat(self, turn: Turn, answer: Answer, basis: Basis) -> None:
@@ -435,12 +503,23 @@ class Turns:
             before=before,
             brief=basis.brief,
             view=view,
+            place=answer.place if default_applies(item, self._default) else None,
         )
-        if item.kind == "wake" or before is None:
+        if self._main and (item.kind == "wake" or before is None):
             # Another turn can use a new brief before its wake, but it does not
             # check the change. So the wake must still show it.
             await asyncio.to_thread(self._briefs.show, item.id, basis.brief)
-        run = await self._tries(basis, turn, text, history)
+        try:
+            run = await self._tries(basis, turn, text, history)
+        except asyncio.CancelledError:
+            if who := self.stops.get(item.id):
+                # The next turn must know what this one did.
+                kept = turn.seen if turn.called else [*history, _asked(text)]
+                ending = f"The {who} stopped this turn."
+                if record.folder.path is not None:
+                    ending += f" Its steps are in {record.folder.path}/turn.jsonl."
+                await self._save(record, after_failure(list(kept), ending), "")
+            raise
         if run.error is not None:
             await self._failed(answer, turn, run, text, history)
             return
@@ -458,11 +537,9 @@ class Turns:
             answer.take(said or "")
         elif room and not answer.text:
             # A reaction can be the whole answer, and a room needs no filler.
-            record.finished("", _place(item))
+            record.finished("", answer.place)
             return
-        whole = answer.whole(note, lost)
-        await self._finish(answer, item, whole)
-        record.finished(whole, _place(item))
+        await self._finish(answer, turn, answer.whole(note, lost))
 
     async def _tries(
         self, basis: Basis, turn: Turn, text: str, history: list[ModelMessage]
@@ -477,6 +554,7 @@ class Turns:
         while True:
             # One capture holds the messages of one run only.
             with capture_run_messages() as seen:
+                turn.seen = seen
                 try:
                     said, messages = await self._run(
                         basis, turn, text, past, output=output, seen=seen
@@ -533,9 +611,10 @@ class Turns:
             raise err
         log.warning("the turn of %s failed: %r", turn.item.id, err)
         extra = () if turn.item.kind == "room" else (note, self._history.lost)
-        text = answer.whole(failure, *extra)
-        await self._finish(answer, turn.item, text)
-        turn.record.failed(cause_of(err), _place(turn.item))
+        answer.failed = True
+        await self._finish(
+            answer, turn, answer.whole(failure, *extra), reason=cause_of(err)
+        )
 
     async def settle(self, item: Item) -> None:
         """Call it when ``item`` ended: its turn checked the brief, and its
@@ -544,22 +623,44 @@ class Turns:
         await asyncio.to_thread(self._briefs.settle, item.id)
         await asyncio.to_thread(self._reads.settle, item.id)
 
-    async def _answered(self, answer: Answer, item: Item) -> bool:
-        """End the work of an earlier attempt. True when its answer is in the
-        chat now."""
+    async def _answered(self, item: Item) -> bool:
+        """End the work of an earlier attempt. True when its answer is at its place
+        now."""
+        answer = self._answer(item, TurnFolder(None))
         if not await answer.posted():
             ready = self._ready.get(item.id)
             if ready is None:
                 return False
             await self._post(answer, ready)
+            event = {"type": "turn_finished", "turn": None, "item": item.id}
+            self._front.event({**event, "answer": ready, "destination": answer.place})
+            self._arrived(answer)
         await self._sent(item)
         return True
 
-    async def _finish(self, answer: Answer, item: Item, text: str) -> None:
-        """Post the answer. Keep it until the channel took it."""
-        await asyncio.to_thread(self._ready.add, item.id, text)
+    async def _finish(
+        self, answer: Answer, turn: Turn, text: str, *, reason: str | None = None
+    ) -> None:
+        """Send the answer and end the turn. Keep the answer until its place has it.
+        With a ``reason``, the turn failed."""
+        item = turn.item
+        if item.kind != PROMPT:
+            await asyncio.to_thread(self._ready.add, item.id, text)
         await self._post(answer, text)
-        await self._sent(item)
+        if reason is None:
+            turn.record.finished(text, answer.place)
+        else:
+            turn.record.failed(reason, answer.place, text)
+        self._arrived(answer)
+        if item.kind != PROMPT:
+            await self._sent(item)
+
+    def _arrived(self, answer: Answer) -> None:
+        try:
+            answer.arrived()
+        except OSError:
+            self.on_gone()
+            raise
 
     async def _sent(self, item: Item) -> None:
         """Forget the ready answer of the chat. The one of a room stays until
@@ -675,6 +776,7 @@ class Turns:
             return await must_read(
                 self._settings,
                 self._models,
+                metered=partial(self._metered, basis),
                 facts=basis.facts,
                 brief=basis.brief,
                 view=view,
@@ -721,15 +823,8 @@ class Turns:
                 text = f"The caller refused the result: {err}. Send a correct one."
             else:
                 whole = result if isinstance(result, str) else json.dumps(result)
-                record.finished(whole, _place(item))
+                record.finished(whole, "caller")
                 return
-
-
-def _place(item: Item) -> str:
-    """Where the answer to ``item`` goes, as an event names it."""
-    if item.kind == "invocation":
-        return "caller"
-    return f"room:{item.room}" if item.kind in ROOM_KINDS else "operator"
 
 
 def _content_refused(err: Exception) -> bool:

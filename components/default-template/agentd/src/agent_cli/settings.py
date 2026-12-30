@@ -45,8 +45,9 @@ class Settings:
       (``AGENTD_SMALL_MODEL``). Empty: ``models.small_model`` finds one. ``off``:
       no check, so the chat model reads all new messages.
     - ``instructions``: the file of the starter instructions
-      (``AGENTD_INSTRUCTIONS``). The default is ``instructions.md`` in
-      this package. The agent can change it.
+      (``--instructions``), or ``None`` for none. ``agentd`` gives the main session
+      ``instructions.md`` of this package, or the file of ``AGENTD_INSTRUCTIONS``.
+      The agent can change it.
     - ``state``: the folder of the chat history and of the ended items.
     - ``metadata``: the directory that the app fills
       (``AGENTD_METADATA``).
@@ -68,7 +69,7 @@ class Settings:
     model: str = ""
     effort: str = ""
     small_model: str = ""
-    instructions: Path = INSTRUCTIONS
+    instructions: Path | None = INSTRUCTIONS
     state: Path = Path("/var/lib/agentd")
     metadata: Path = METADATA
     workspace: Path = field(default_factory=Path.cwd)
@@ -89,7 +90,7 @@ class Settings:
             model=env.get("AGENTD_MODEL", "").strip(),
             effort=env.get("AGENTD_EFFORT", "").strip(),
             small_model=env.get("AGENTD_SMALL_MODEL", "").strip(),
-            instructions=Path(env.get("AGENTD_INSTRUCTIONS", base.instructions)),
+            instructions=Path(env.get("AGENTD_INSTRUCTIONS") or INSTRUCTIONS),
             state=Path(env.get("AGENTD_STATE", base.state)),
             metadata=Path(env.get("AGENTD_METADATA") or base.metadata),
             openai_base_url=env.get("OPENAI_BASE_URL", base.openai_base_url),

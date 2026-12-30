@@ -85,6 +85,7 @@ async def must_read(  # noqa: PLR0913 - the facts of one check
     settings: Settings,
     models: Callable[[str], Model],
     *,
+    metered: Callable[[str, Model], Model],
     facts: Mapping[str, Any],
     brief: str,
     view: RoomView,
@@ -100,7 +101,7 @@ async def must_read(  # noqa: PLR0913 - the facts of one check
         async with asyncio.timeout(CHECK_SECONDS):
             result = await Agent(name="room-check", retries=0).run(
                 question(view, item_data, facts, brief),
-                model=model,
+                model=metered(key, model),
                 instructions=RULES,
                 model_settings=check_settings(
                     key, model, settings, capped=has_cap(facts, key)

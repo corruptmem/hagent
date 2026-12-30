@@ -28,6 +28,12 @@ NOBODY_WAITS = (
     " no text that you write in this turn.]"
 )
 
+# With ``--default-reply``, the text of the model goes to a program or a person.
+RESULT = (
+    "[Your text is the result of this item, and it goes to: {place}. Do the work that"
+    " the item needs, and then answer with the result.]"
+)
+
 # The operator decided a moment ago and can wait for the work that needed it.
 APPROVED = (
     "[The operator decided on your request and can wait for the result. Your"
@@ -221,6 +227,8 @@ def frame(source: str, data: Any) -> str:
 
 
 def _head(item: Item, now: datetime) -> str:
+    if item.kind == "prompt":
+        return f"[{item.id}; now: {now:%Y-%m-%dT%H:%M:%SZ}]"
     lines = [
         f"[inbox item {item.id}; kind: {item.kind}; cause: {item.cause};"
         f" made: {item.created_at}; now: {now:%Y-%m-%dT%H:%M:%SZ}]"
@@ -458,13 +466,16 @@ def _decision(item: Item) -> list[str]:
     return parts
 
 
-def _other(item: Item, before: str | None, brief: str | None) -> list[str]:
+def _other(
+    item: Item, before: str | None, brief: str | None, place: str | None
+) -> list[str]:
     data = item.data
-    parts = [NOBODY_WAITS, frame(item.kind, {"cause_text": item.cause_text, **data})]
+    note = NOBODY_WAITS if place is None else RESULT.format(place=place)
+    parts = [note, frame(item.kind, {"cause_text": item.cause_text, **data})]
     if item.kind == "peer" and (sender := (data.get("sender") or {}).get("agent_id")):
         parts.insert(1, PEER_ANSWER.format(sender=sender))
-    if item.kind == "shutdown" and (note := SHUTDOWN.get(str(data.get("event")))):
-        parts.append(note)
+    if item.kind == "shutdown" and (about := SHUTDOWN.get(str(data.get("event")))):
+        parts.append(about)
     changed = item.kind == "wake" and data.get("event") == "definition_changed"
     named = changed and "operator_instructions" in (data.get("fields") or ())
     if item.kind == "wake" and brief is not None:
@@ -488,12 +499,16 @@ def prompt(  # noqa: PLR0913 - the parts of one prompt
     before: str | None = None,
     brief: str | None = None,
     view: RoomView | None = None,
+    place: str | None = None,
 ) -> str:
     """The user prompt of ``item``. ``question`` is the message that an
     ``answer`` item answers. ``before`` is the brief of the last check, and
-    ``brief`` is the brief of this turn. ``view`` is the room of a room item."""
+    ``brief`` is the brief of this turn. ``view`` is the room of a room item.
+    ``place`` is where the answer goes when the item has no place of its own."""
     parts = [_head(item, now or datetime.now(UTC))]
     match item.kind:
+        case "prompt":
+            parts.append(str(item.data.get("text") or ""))
         case "message":
             parts += _outside(item) if item.cause == "outside" else _message(item)
         case "answer":
@@ -505,5 +520,5 @@ def prompt(  # noqa: PLR0913 - the parts of one prompt
         case "request_decision":
             parts += _decision(item)
         case _:
-            parts += _other(item, before, brief)
+            parts += _other(item, before, brief, place)
     return "\n\n".join(p for p in parts if p)

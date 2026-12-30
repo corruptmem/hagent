@@ -35,6 +35,11 @@
   call of the same run worked, or when the first call fails again after another
   turn of the chat worked. Then the item goes back to the inbox as after each
   other failure.
+- The operator can stop a turn. The app then ends the leased item with the mark
+  ``ended_by``. The agent looks for this mark while it works, ends the turn with no
+  answer and takes the next item.
+- A prompt from the command line or from stdin runs like an item of the chat, but the
+  inbox does not know it.
 """
 
 from __future__ import annotations
@@ -43,9 +48,10 @@ import asyncio
 import itertools
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from agent_cli.answer import must_arrive
@@ -55,8 +61,9 @@ from agent_cli.channel import (
     ChannelUnavailableError,
     Item,
 )
-from agent_cli.history import EndedItems
 from agent_cli.models import BlockedError, CallState
+from agent_cli.replies import PROMPT
+from agent_cli.store import DEFAULT_INBOX, InboxFiles
 from agent_cli.trace import trace_context
 from agent_cli.turns import Turns, cause_of
 
@@ -84,6 +91,10 @@ PARK_ROUNDS = 10
 REFUSED_SECONDS = 600.0
 FIRST_WAIT = 1.0
 LAST_WAIT = 30.0
+# The time between two looks at the item of a running turn: the operator can stop it.
+STOP_POLL_SECONDS = 3.0
+OPERATOR = "operator"
+CLIENT = "client"
 # The items with a refused call, or with a paid run, that the agent remembers.
 MAX_REFUSED = 100
 PAID_RESTARTS = 2
@@ -93,9 +104,6 @@ WAITS_FOR_BUDGET = (
     " on at the start of the next budget day. To let it go on now, raise my own"
     " daily budget or change my chat model."
 )
-# The kinds that the operator waits for. After a decision on a request, they
-# can wait for the work that needed it.
-REPLY_KINDS = frozenset({"message", "answer", "request_decision"})
 # The keys that name a trigger, as the app merges its queued triggers.
 TRIGGER_KEYS = ("trigger_id", "schedule_id", "subscription_id", "review", "input")
 
@@ -112,11 +120,6 @@ def _trigger_of(item: Item) -> tuple[str, str, str] | None:
         if trigger.get(key) is not None:
             return item.cause, key, repr(trigger[key])
     return None
-
-
-def _waits(item: Item) -> bool:
-    """True when a person waits for the answer to ``item``."""
-    return item.kind in REPLY_KINDS or item.from_person
 
 
 def _count(item: Item) -> int:
@@ -144,12 +147,31 @@ class Block:
 
 
 class Worker:
-    """Takes the items of the inbox and ends each one."""
+    """Takes the items of ``inbox`` and the prompts, and ends each one. ``None``: only
+    prompts. With ``one``, ``done`` is set after the first turn. Else it is set when no
+    prompt can come any more and there is no inbox."""
 
-    def __init__(self, channel: Channel, turns: Turns, ended: EndedItems) -> None:
+    def __init__(
+        self,
+        channel: Channel,
+        turns: Turns,
+        inbox: InboxFiles | None,
+        *,
+        one: bool = False,
+    ) -> None:
         self._channel = channel
         self._turns = turns
-        self._ended = ended
+        self._inbox = inbox
+        self._name = inbox.name if inbox else ""
+        self._ended = inbox.ended if inbox else ()
+        self._one = one
+        self.done = asyncio.Event()
+        # The number of the prompts so far, and of the ones that did not end.
+        self._prompts = 0
+        self._open_prompts = 0
+        self._last_prompt = False
+        # The turn of the chat that runs, with its item.
+        self._running: tuple[Item, asyncio.Task[None]] | None = None
         self._held: dict[str, Item] = {}
         # The items of ``_held`` that came past the limit.
         self._extra: set[str] = set()
@@ -187,11 +209,52 @@ class Worker:
         try:
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._chat_loop(group))
-                group.create_task(self._renew_loop())
-                group.create_task(self._park_loop())
-                await self._read_loop(group)
+                if self._inbox is not None:
+                    group.create_task(self._renew_loop())
+                    group.create_task(self._park_loop())
+                    await self._read_loop(group)
         finally:
             await self._give_back()
+
+    # ----------------------------------------------------------- prompts
+
+    def prompt(self, text: str, traceparent: str | None = None) -> None:
+        """Queue a prompt of the command line or of stdin."""
+        self._prompts += 1
+        self._open_prompts += 1
+        self._queue(
+            Item(
+                id=f"prompt-{self._prompts}",
+                kind=PROMPT,
+                cause=PROMPT,
+                cause_text="",
+                created_at=f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
+                attempt=1,
+                deadline=None,
+                traceparent=traceparent,
+                data={"text": text},
+                channel=self._channel,
+            )
+        )
+
+    def no_more_prompts(self) -> None:
+        self._last_prompt = True
+        self._look_for_end()
+
+    def _look_for_end(self) -> None:
+        if self._last_prompt and not self._open_prompts and self._inbox is None:
+            self.done.set()
+
+    def stop_running(self) -> None:
+        """Stop the turn of the chat that runs, for the program at stdin."""
+        if self._running is not None:
+            self._stop(*self._running, CLIENT)
+
+    def _stop(self, item: Item, task: asyncio.Task[None], who: str) -> None:
+        self._turns.stops[item.id] = who
+        task.cancel()
+
+    # ------------------------------------------------------------- inbox
 
     async def _give_back(self) -> None:
         """Make the open items come back soon after a restart."""
@@ -203,7 +266,8 @@ class Worker:
         while True:
             self._freed.clear()
             try:
-                if not self._hears:
+                # Only the inbox ``default`` gets the news of the rooms.
+                if not self._hears and self._name == DEFAULT_INBOX:
                     await self._hear()
                 async with self._reads:
                     room = self._room()
@@ -213,8 +277,10 @@ class Worker:
                         await self._read(0 if self._full else idle, room, group)
                         self._full = False
                     else:
-                        self._full = True
-                        if (more := MAX_EXTRA - len(self._extra)) > 0:
+                        self._full = not self._one
+                        if self._one:
+                            await self._freed.wait()
+                        elif (more := MAX_EXTRA - len(self._extra)) > 0:
                             await self._read(0, more, group, kind="invocation")
             except ChannelError as err:
                 if isinstance(err, ChannelUnavailableError):
@@ -233,7 +299,7 @@ class Worker:
         self, wait: int, room: int, group: asyncio.TaskGroup, *, kind: str | None = None
     ) -> None:
         for item in await asyncio.to_thread(
-            self._channel.read, wait, room, LEASE, kind=kind
+            self._channel.read, wait, room, LEASE, kind=kind, inbox=self._other_inbox()
         ):
             known = item.id in self._held
             self._take(item, group)
@@ -241,7 +307,13 @@ class Worker:
             if kind is not None and not known and item.id in self._held:
                 self._extra.add(item.id)
 
+    def _other_inbox(self) -> str | None:
+        """No name for ``default``: an older app does not know the parameter."""
+        return None if self._name == DEFAULT_INBOX else self._name
+
     def _room(self) -> int:
+        if self._one:
+            return 0 if self._held or self.done.is_set() else 1
         return MAX_HELD - (len(self._held) - len(self._extra))
 
     async def _look_first(self, group: asyncio.TaskGroup) -> None:
@@ -294,7 +366,7 @@ class Worker:
             if self._full:
                 await self._look_first(group)
             _, _, item = await self._chat.get()
-            if self._blocked is not None and not _waits(item):
+            if self._blocked is not None and not self._turns.waits(item):
                 await self._park(item, self._blocked)
             else:
                 await self._handle(item)
@@ -344,7 +416,7 @@ class Worker:
         self._drop(item.id)
         await self._lease(item.id, PARK_LEASE)
         for old in older:
-            await asyncio.to_thread(self._ended.add, old.id)
+            await self._end(old.id)
             try:
                 await asyncio.to_thread(self._channel.ack, old.id)
             except ChannelError as err:
@@ -410,12 +482,84 @@ class Worker:
     async def _handle(self, item: Item) -> None:
         """Do the work of ``item`` and end it. Never raise for one item. A
         cancel leaves the item in ``_held``, so ``_give_back`` returns it."""
+        if item.kind == PROMPT:
+            await self._handle_prompt(item)
+            return
+        old = item.id in self._ended
+        await self._handle_item(item)
+        if self._one and not old:
+            self.done.set()
+
+    async def _handle_prompt(self, item: Item) -> None:
+        try:
+            with trace_context(item):
+                await self._attempt(item, self._turns.chat(item, reply=True))
+        except Exception as err:
+            log.debug("the prompt failed", exc_info=err)
+            self._turns.unfinished(err)
+        self._open_prompts -= 1
+        if self._one:
+            self.done.set()
+        self._look_for_end()
+
+    async def _attempt(self, item: Item, work: Coroutine[Any, Any, None]) -> str | None:
+        """Run the turn of ``item``. Return who stopped it."""
+        task = asyncio.ensure_future(work)
+        watch = None
+        if item.kind != "invocation":
+            self._running = item, task
+        if item.kind != PROMPT:
+            watch = asyncio.ensure_future(self._watch(item, task))
+        try:
+            await task
+        except asyncio.CancelledError:
+            own = asyncio.current_task()
+            # A cancel of this task is the end of the agent.
+            if item.id not in self._turns.stops or (own and own.cancelling()):
+                raise
+            who = self._turns.stops[item.id]
+            log.info("%s: the %s stopped it", item.id, who)
+            return who
+        finally:
+            if item.kind != "invocation":
+                self._running = None
+            if watch is not None:
+                watch.cancel()
+            self._turns.stops.pop(item.id, None)
+        return None
+
+    async def _watch(self, item: Item, task: asyncio.Task[None]) -> None:
+        while True:
+            if await self._stopped_by_operator(item):
+                self._stop(item, task, OPERATOR)
+                return
+            await asyncio.sleep(STOP_POLL_SECONDS)
+
+    async def _stopped_by_operator(self, item: Item) -> bool:
+        """The app ends an item also for another reason, for example a reply to it that
+        the model posted. Then the turn goes on."""
+        try:
+            now = await asyncio.to_thread(self._channel.item, item.id)
+        except ChannelError as err:
+            log.info("cannot look at %s: %s", item.id, err)
+            return False
+        data = now.get("data")
+        return (
+            now.get("state") == "expired"
+            and isinstance(data, dict)
+            and data.get("ended_by") == OPERATOR
+        )
+
+    async def _handle_item(self, item: Item) -> None:
         try:
             with trace_context(item):
                 await self._work(item)
         except BlockedError as err:
             log.warning("%s (%s) cannot run: %s", item.id, item.kind, err)
-            if item.kind != "invocation":
+            if self._one:
+                self._turns.unfinished(err)
+                await self._lease(item.id, STOP_LEASE)
+            elif item.kind != "invocation":
                 if err.refused and self._own_fault(item):
                     await self._lease(item.id, RETRY_LEASE)
                     self._drop(item.id)
@@ -434,6 +578,8 @@ class Worker:
             log.warning(
                 "%s (%s) failed: %s", item.id, item.kind, cause_of(err), exc_info=err
             )
+            if self._one:
+                self._turns.unfinished(err)
             if item.kind != "invocation":
                 # The app was away: try soon. Each other failure: try later.
                 away = isinstance(err, ChannelUnavailableError)
@@ -463,21 +609,30 @@ class Worker:
 
     async def _work(self, item: Item) -> None:
         if item.kind == "invocation":
-            await self._turns.invocation(item)
+            await self._attempt(item, self._turns.invocation(item))
             return
         over = (
             item.kind == "shutdown"
             and item.data.get("event") == "planned"
             and str(item.data.get("shutdown_id")) in self._over
         )
+        stopped_by = None
         if item.id not in self._ended and not over:
-            await self._turns.chat(item, reply=_waits(item))
-            await asyncio.to_thread(self._ended.add, item.id)
+            stopped_by = await self._attempt(
+                item, self._turns.chat(item, reply=self._turns.waits(item))
+            )
+            await self._end(item.id)
         # After the mark of the end: a second attempt must show the same change.
         await self._turns.settle(item)
         self._refused.pop(item.id, None)
         self._paid.pop(item.id, None)
-        await self._ack(item.ack)
+        if stopped_by != OPERATOR:
+            await self._ack(item.ack)
+
+    async def _end(self, item_id: str) -> None:
+        """Note that the work of the item is done."""
+        if self._inbox is not None:
+            await asyncio.to_thread(self._inbox.ended.add, item_id)
 
     async def _ack(self, ack: Callable[[], None]) -> None:
         try:

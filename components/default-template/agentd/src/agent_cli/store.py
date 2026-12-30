@@ -34,6 +34,7 @@ import os
 import re
 import secrets
 import shutil
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -340,6 +341,7 @@ class Session:
         self.ephemeral = folder.name.startswith(".")
         self._lock = lock
         self._path = folder / "session.json"
+        self._saves = threading.Lock()
         found = read_json(self._path)
         self.facts: dict[str, Any] = found if isinstance(found, dict) else {}
         self.history = History(folder)
@@ -356,9 +358,11 @@ class Session:
         return TurnFolder.make(self.folder / "turns", self._last, data)
 
     def save(self) -> None:
-        """Write the facts. Its time is the last use of the session."""
-        self.facts["used_at"] = _now()
-        try_write(self._path, self.facts)
+        """Write the facts. Its time is the last use of the session. Turns that run
+        at the same time also save at the same time."""
+        with self._saves:
+            self.facts["used_at"] = _now()
+            try_write(self._path, self.facts)
 
     def end(self, turn: TurnFolder, context: Path | None) -> None:
         """Close the folder of a turn, and hold the limits of the store."""

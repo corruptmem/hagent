@@ -353,13 +353,20 @@ class Channel:
         lease: int = DEFAULT_LEASE,
         *,
         kind: str | None = None,
+        inbox: str | None = None,
     ) -> list[Item]:
         """Lease the oldest items. Wait at most ``wait`` seconds for one."""
         data = self.call(
             "GET",
             "/inbox",
             params=_without_none(
-                {"wait": wait, "limit": limit, "lease": lease, "kind": kind}
+                {
+                    "wait": wait,
+                    "limit": limit,
+                    "lease": lease,
+                    "kind": kind,
+                    "inbox": inbox,
+                }
             ),
             timeout=wait + _TIMEOUT,
         )
@@ -378,6 +385,14 @@ class Channel:
             )
             for i in data["items"]
         ]
+
+    def item(self, item_id: str) -> dict[str, Any]:
+        """The item as the app has it now, in any state."""
+        return dict(self.call("GET", f"/inbox/{item_id}"))
+
+    def add(self, body: Mapping[str, Any]) -> None:
+        """Add an item to an inbox of this agent."""
+        self.call("POST", "/inbox/items", body)
 
     def ack(self, item_id: str) -> None:
         data = self.call("POST", "/inbox/ack", {"ids": [item_id]})

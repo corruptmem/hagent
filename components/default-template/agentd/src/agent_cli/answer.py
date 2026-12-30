@@ -69,6 +69,10 @@ class Answer:
     ``again`` is true when an earlier attempt can have posted the answer."""
 
     limit = MAX_TEXT
+    # The place of the answer, as an event names it.
+    place = "operator"
+    # True when the text tells about a failure of the turn.
+    failed = False
 
     def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
         self._channel = channel
@@ -139,6 +143,9 @@ class Answer:
             return False
         return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
 
+    def arrived(self) -> None:
+        """Raise an error when the answer did not arrive after all."""
+
     async def finish(self, text: str) -> None:
         """Post ``text`` as the final answer, one time."""
         draft = self._draft
@@ -176,6 +183,7 @@ class RoomAnswer(Answer):
     def __init__(self, channel: Channel, item: Item) -> None:
         super().__init__(channel, item.id, again=item.attempt > 1)
         self._room = item.room
+        self.place = f"room:{item.room}"
         self._after = int(item.data.get("message_id") or 0)
 
     async def _grow(self) -> None:

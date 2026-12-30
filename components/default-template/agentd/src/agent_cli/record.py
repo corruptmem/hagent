@@ -7,8 +7,8 @@ An **event** is one JSON object with a ``type``. The same events go into
 - ``message``: a text of the model;
 - ``tool_call`` and ``tool_result``: with the same ``id``. A large result has its
   first and its last part and the ``path`` of the file with all of it;
-- ``turn_finished``: the answer and where it went;
-- ``turn_failed``: the reason.
+- ``turn_finished``: the answer, where it went, the tokens and the cost;
+- ``turn_failed``: the reason, and the same numbers.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import logging
 import re
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,12 +35,18 @@ from pydantic_ai.tools import ToolDefinition
 
 from agent_cli import store
 from agent_cli.channel import Channel, ChannelError, Item
+from agent_cli.spending import Used
 from agent_cli.store import TurnFolder
 
 log = logging.getLogger(__name__)
 
 type Event = Mapping[str, Any]
 type Listener = Callable[[Event], None]
+
+
+def nobody(_event: Event) -> None:
+    """The listener of an agent that shows no events."""
+
 
 # A larger result of a tool also becomes a file.
 MAX_RESULT = 8000
@@ -53,19 +59,18 @@ KEPT = "Kept in: "
 _LOG = re.compile(r"^Output: (/.+)$", re.MULTILINE)
 
 
-def nobody(_event: Event) -> None:
-    """The listener of an agent that shows no events."""
-
-
 @dataclass(slots=True)
 class Record:
     """The events of one turn. ``context`` is the file of the history after the
-    turn, when the turn saved one."""
+    turn, when the turn saved one. ``used`` has the tokens and the cost. ``reason``
+    tells why the turn failed."""
 
     folder: TurnFolder
     listener: Listener = nobody
     context: Path | None = None
+    used: Used = field(default_factory=Used)
     ended: bool = False
+    reason: str | None = None
 
     def add(self, kind: str, /, **data: Any) -> None:
         now = f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%S.%f}"[:-3] + "Z"
@@ -75,11 +80,23 @@ class Record:
 
     def finished(self, answer: str, destination: str | None) -> None:
         self.ended = True
-        self.add("turn_finished", answer=answer, destination=destination)
+        self.add(
+            "turn_finished", answer=answer, destination=destination, **self.used.data()
+        )
 
-    def failed(self, reason: str, destination: str | None = None) -> None:
+    def failed(
+        self, reason: str, destination: str | None = None, answer: str = ""
+    ) -> None:
+        """``answer`` is the text that the ``destination`` got."""
         self.ended = True
-        self.add("turn_failed", reason=reason, destination=destination)
+        self.reason = reason
+        self.add(
+            "turn_failed",
+            reason=reason,
+            answer=answer,
+            destination=destination,
+            **self.used.data(),
+        )
 
     def result(self, call: ToolCallPart, *, ok: bool, text: str, **data: Any) -> None:
         about = {"id": call.tool_call_id, "name": call.tool_name, "ok": ok}

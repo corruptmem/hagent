@@ -16,7 +16,7 @@ import re
 import shlex
 import shutil
 import time
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,7 @@ from pydantic_ai.capabilities import (
 )
 from pydantic_ai.messages import (
     Authority,
+    ModelMessage,
     ModelResponse,
     TextPart,
     ThinkingPart,
@@ -69,7 +70,8 @@ class Turn:
     the operator waits for it. ``called`` is true after the first model call
     that worked. ``view`` is the room of a room item. ``reminded`` is true after the
     one reminder for a turn that wants to end with nothing. ``held`` is true after
-    the one post that waited for newer messages."""
+    the one post that waited for newer messages. ``steps`` is true when the chat shows
+    the steps. ``seen`` has the messages of the run so far."""
 
     channel: Channel
     item: Item
@@ -80,6 +82,8 @@ class Turn:
     view: RoomView | None = None
     reminded: bool = False
     held: bool = False
+    steps: bool = True
+    seen: Sequence[ModelMessage] = ()
 
     async def late(self, command: str) -> str | None:
         """The notice for a ``command`` that posts in the room of this turn, when
@@ -445,7 +449,7 @@ class Steps(AbstractCapability[Turn]):
             late = await ctx.deps.late(str(args.get("command") or ""))
             if late is not None:
                 raise SkipToolExecution(late)
-        text = step_text(call.tool_name, args)
+        text = step_text(call.tool_name, args) if ctx.deps.steps else None
         if text is not None:
             try:
                 await asyncio.to_thread(ctx.deps.channel.step, text)

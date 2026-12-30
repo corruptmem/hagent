@@ -1,0 +1,151 @@
+"""One process of ``agent-cli``: it opens the session, takes the prompts and the items,
+and ends with an exit code."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
+
+from pydantic_ai.models import Model
+
+from agent_cli.args import STDOUT, Options
+from agent_cli.channel import Channel
+from agent_cli.settings import Settings
+from agent_cli.store import InboxFiles, Session, Store
+from agent_cli.terminal import Front, InputError, Prompt, Stop, parse_line
+from agent_cli.turns import Turns
+from agent_cli.worker import Worker
+
+log = logging.getLogger(__name__)
+
+WORKED, FAILED, REFUSED = 0, 1, 2
+
+
+def open_session(store: Store, options: Options) -> Session:
+    if options.resume is not None:
+        session = store.existing(options.resume)
+    elif options.open is not None:
+        session = store.session(options.open)
+    elif options.ephemeral:
+        session = store.ephemeral(options.fork)
+    else:
+        session = store.new(options.new, options.fork)
+    if options.max_cost is not None:
+        session.facts["max_cost_usd"] = options.max_cost
+        session.save()
+    return session
+
+
+def settings_for(settings: Settings, options: Options) -> Settings:
+    """``settings`` with the values of the command."""
+    return replace(
+        settings,
+        instructions=options.instructions,
+        model=options.model or settings.model,
+        effort=options.effort or settings.effort,
+        turn_seconds=options.max_time or settings.turn_seconds,
+        max_requests=options.max_requests or settings.max_requests,
+    )
+
+
+async def run(  # noqa: PLR0913 - the parts of the process
+    options: Options,
+    settings: Settings,
+    channel: Channel,
+    models: Callable[[str], Model],
+    front: Front,
+    *,
+    lines: AsyncIterator[str] | None = None,
+    traceparent: str | None = None,
+) -> int:
+    """Run the agent to its end. ``lines`` are the lines of stdin. Raise ``StoreError``
+    for a session or an inbox that this process cannot use."""
+    store = Store(settings.state)
+    session = open_session(store, options)
+    try:
+        if options.inbox is not None:
+            inbox = store.inbox(options.inbox)
+        else:
+            inbox = InboxFiles(session.folder / "no-inbox")
+        try:
+            front.event(
+                {
+                    "type": "session",
+                    "name": session.name,
+                    "folder": str(session.folder),
+                    "ephemeral": session.ephemeral,
+                }
+            )
+            turns = Turns(
+                settings_for(settings, options),
+                channel,
+                models,
+                session,
+                inbox,
+                front=front,
+                default_reply=options.default_reply,
+            )
+            worker = Worker(
+                channel, turns, inbox if options.inbox else None, one=options.one
+            )
+            return await _serve(
+                worker, turns, options, front, lines=lines, traceparent=traceparent
+            )
+        finally:
+            inbox.close()
+    finally:
+        await asyncio.to_thread(session.close)
+
+
+async def _serve(  # noqa: PLR0913 - the parts of the process
+    worker: Worker,
+    turns: Turns,
+    options: Options,
+    front: Front,
+    *,
+    lines: AsyncIterator[str] | None,
+    traceparent: str | None,
+) -> int:
+    if options.prompt is not None:
+        worker.prompt(options.prompt, traceparent)
+    if options.one or lines is None:
+        worker.no_more_prompts()
+        feed = None
+    else:
+        feed = asyncio.create_task(_feed(worker, front, lines, traceparent))
+    work = asyncio.create_task(worker.run())
+    if options.default_reply == STDOUT:
+        # Without a reader, no answer can arrive any more.
+        turns.on_gone = worker.done.set
+    done = asyncio.create_task(worker.done.wait())
+    tasks = [t for t in (feed, work, done) if t is not None]
+    try:
+        await asyncio.wait((work, done), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    if front.gone and options.default_reply == STDOUT:
+        return FAILED
+    return FAILED if options.one and turns.failure is not None else WORKED
+
+
+async def _feed(
+    worker: Worker, front: Front, lines: AsyncIterator[str], traceparent: str | None
+) -> None:
+    async for line in lines:
+        try:
+            found = parse_line(line, json_lines=front.json_lines)
+        except InputError as err:
+            front.event({"type": "error", "reason": str(err)})
+            continue
+        if isinstance(found, Prompt):
+            worker.prompt(found.text, traceparent)
+        elif isinstance(found, Stop):
+            worker.stop_running()
+    worker.no_more_prompts()

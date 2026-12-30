@@ -48,6 +48,7 @@ from pydantic_ai_harness.compaction import pin
 
 from agent_cli import __main__ as program
 from agent_cli import answer, metadata, telemetry, worker
+from agent_cli.args import parse
 from agent_cli.channel import ChannelError, Item
 from agent_cli.history import (
     NO_HISTORY,
@@ -85,6 +86,7 @@ from agent_cli.prompts import (
 )
 from agent_cli.rooms import look
 from agent_cli.settings import INSTRUCTIONS, Settings
+from agent_cli.store import InboxFiles
 from agent_cli.tools import JOBS, forget_jobs
 from agent_cli.turns import starter_instructions
 from agent_cli.worker import Worker
@@ -237,7 +239,7 @@ async def _running(
     agent = TestWorker(
         channel,
         main_turns(settings, channel, model.make),
-        EndedItems(inbox_folder(settings)),
+        InboxFiles(inbox_folder(settings)),
     )
     task = asyncio.create_task(agent.run())
     try:
@@ -416,8 +418,8 @@ async def test_an_item_that_comes_again_before_its_drop_gets_its_ack(
     again = threading.Event()
     read = fake._read
 
-    def read_again(limit: int, kind: str | None) -> list[dict[str, Any]]:
-        found = read(limit, kind)
+    def read_again(limit: int, kind: str | None, inbox: str) -> list[dict[str, Any]]:
+        found = read(limit, kind, inbox)
         if any(i["id"] == item and i["attempt"] == 2 for i in found):
             again.set()
         return found
@@ -2192,7 +2194,7 @@ def test_unpark_fills_only_the_available_slots(settings: Settings) -> None:
     agent = Worker(
         channel,
         main_turns(settings, channel, FakeModel(lambda *_: "").make),
-        EndedItems(inbox_folder(settings)),
+        InboxFiles(inbox_folder(settings)),
     )
     for n in range(worker.MAX_HELD + 3):
         fake.put("message", {"text": f"Chat {n}"})
@@ -2506,7 +2508,9 @@ async def test_the_stop_button_ends_the_command_of_a_chat_turn(
     monkeypatch.setattr(Settings, "from_env", lambda _env: settings)
     monkeypatch.setattr(program, "Channel", fake.channel)
     monkeypatch.setattr(program, "build_model", lambda key, *_: model.make(key))
-    serve = asyncio.create_task(program._serve())
+    options = parse(["--session", "main", "--inbox", "default"])
+    monkeypatch.setattr(program, "lines_of", lambda: None)
+    serve = asyncio.create_task(program._serve(options))
     await _until(lambda: shell.held.is_set() and family.runs())
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(serve, 20)
@@ -2843,6 +2847,7 @@ async def test_the_saved_history_has_no_copy_of_the_instructions(
     settings: Settings,
 ) -> None:
     text = "One rule of the instructions."
+    assert settings.instructions is not None
     settings.instructions.write_text(text)
     fake = FakeChannel()
     items = [fake.put("message", {"text": f"Hi {n}"}) for n in range(2)]
