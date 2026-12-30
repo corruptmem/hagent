@@ -45,6 +45,7 @@ from hagent_app.machine.allowlist import (
     port_key,
     port_socket_name,
 )
+from hagent_app.machine.hook_secrets import HookSecret
 
 # A port name has 1 to 32 characters [a-z0-9-] (section 8).
 NAME = re.compile(r"[a-z0-9-]{1,32}")
@@ -130,6 +131,8 @@ class OptIn:
     path: str
     open: bool
     decided_at: str
+    # A call needs it (TASK-293.17). It stays when the declaration changes.
+    secret: HookSecret | None = None
 
     def matches(self, port: Port) -> bool:
         return (
@@ -373,6 +376,9 @@ def opt_ins(conn: sqlite3.Connection, agent_id: str) -> dict[str, OptIn]:
             str(r["path"]),
             bool(r["open"]),
             str(r["decided_at"]),
+            None
+            if r["secret_way"] is None
+            else HookSecret(r["secret_way"], r["secret_header"], r["secret_key"]),
         )
         for r in conn.execute(
             "SELECT * FROM machine_port_optins WHERE agent_id = ?", (agent_id,)
@@ -381,16 +387,29 @@ def opt_ins(conn: sqlite3.Connection, agent_id: str) -> dict[str, OptIn]:
 
 
 def decide(
-    conn: sqlite3.Connection, agent_id: str, port: Port, *, open_port: bool
+    conn: sqlite3.Connection,
+    agent_id: str,
+    port: Port,
+    *,
+    open_port: bool,
+    secret: HookSecret | None = None,
 ) -> OptIn:
-    """Store the decision of the operator on the declaration ``port``."""
+    """Store the decision of the operator on the declaration ``port``. ``secret`` is
+    the whole secret of the port from now on."""
     now = datetime.now(UTC).isoformat()
+    parts = (
+        (None, None, None)
+        if secret is None
+        else (secret.way, secret.header, secret.key)
+    )
     conn.execute(
         "INSERT INTO machine_port_optins (agent_id, name, port, methods, path,"
-        " open, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        " open, decided_at, secret_way, secret_header, secret_key)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (agent_id, name) DO UPDATE SET port = excluded.port,"
         " methods = excluded.methods, path = excluded.path, open = excluded.open,"
-        " decided_at = excluded.decided_at",
+        " decided_at = excluded.decided_at, secret_way = excluded.secret_way,"
+        " secret_header = excluded.secret_header, secret_key = excluded.secret_key",
         (
             agent_id,
             port.name,
@@ -399,6 +418,7 @@ def decide(
             port.path,
             int(open_port),
             now,
+            *parts,
         ),
     )
-    return OptIn(port.port, port.methods, port.path, open_port, now)
+    return OptIn(port.port, port.methods, port.path, open_port, now, secret)

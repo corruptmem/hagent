@@ -17,6 +17,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from hagent_app.machine import hook_secrets
 from hagent_app.machine import ports as port_rows
 from hagent_app.storage.database import transaction
 
@@ -81,6 +82,12 @@ class MachineUi:
             ]
 
         return await self._db.run(read)
+
+    async def hook_secrets(self, agent_id: str) -> dict[str, dict[str, str]]:
+        """The way and the header of the secret of each webhook port that has one, by
+        port name. Only the management API calls this."""
+        found = await self._db.run(lambda c: port_rows.opt_ins(c, agent_id))
+        return {n: o.secret.to_json() for n, o in found.items() if o.secret is not None}
 
     async def put_port(self, agent_id: str, name: str, body: Any) -> tuple[bool, Any]:
         """Declare a port. Return (created, the port). Raise
@@ -147,7 +154,17 @@ class MachineUi:
         """The decision of the operator on a webhook port. ``seen`` holds the
         port, the methods and the path that the operator saw: a declaration
         that changed since then raises ``PortError`` with ``conflict``. Only
-        the management API calls this; the channel has no route to it."""
+        the management API calls this; the channel has no route to it.
+
+        The key ``secret`` of ``seen`` changes the secret (TASK-293.17): an object makes
+        a new one, and ``None`` removes it. Without the key, it stays. Only the answer
+        to the new one has its value."""
+        new = value = None
+        if isinstance(seen, dict) and seen.get("secret") is not None:
+            try:
+                new, value = hook_secrets.make(seen["secret"])
+            except hook_secrets.SecretError as err:
+                raise port_rows.PortError("bad_request", str(err)) from err
         async with self._locks.setdefault(agent_id, asyncio.Lock()):
 
             def run(conn: Any) -> dict[str, Any]:
@@ -161,8 +178,18 @@ class MachineUi:
                     if not _same(port, seen):
                         msg = "the agent changed the port; read it again"
                         raise port_rows.PortError("conflict", msg)
-                    opt_in = port_rows.decide(conn, agent_id, port, open_port=open_port)
-                return port.to_json(port_rows.state_of(port, opt_in))
+                    old = port_rows.opt_ins(conn, agent_id).get(name)
+                    secret = new
+                    if "secret" not in seen and old is not None:
+                        secret = old.secret
+                    opt_in = port_rows.decide(
+                        conn, agent_id, port, open_port=open_port, secret=secret
+                    )
+                shown = None if secret is None else secret.to_json()
+                if shown is not None and value is not None:
+                    shown["value"] = value
+                state = port_rows.state_of(port, opt_in)
+                return {**port.to_json(state), "secret": shown}
 
             found = await self._db.run(run)
         _LOG.info(

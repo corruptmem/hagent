@@ -2912,6 +2912,22 @@ the declaration. When the agent changes the port, the method list or the path
 later, the port is `waiting_opt_in` again. The channel of the agent has no
 route to this decision.
 
+The optional key `secret` changes the secret of the port (TASK-293.17):
+
+- `{"way": "header", "header": "Authorization"}` makes a new secret. A call then needs it
+  as the value of this header, or after `Bearer `.
+- `{"way": "hmac", "header": "X-Hub-Signature-256"}` makes a new secret. A call then needs
+  the HMAC-SHA256 of its body in this header, with the secret as the key. HMAC is a
+  signature with a shared key. The value is hex, hex after `sha256=`, or base64.
+- `null` removes the secret. Without the key, the secret stays, also after a change of the
+  declaration. A new secret ends the old one at once.
+
+`header` has 1 to 64 letters, digits and hyphens. A header that the app, a proxy or the
+connection uses is an error (400 `bad_request`), for example `Host` or `Content-Type`.
+The answer has `secret` with `way` and `header`, or null. Only the answer to a new secret
+also has `value`: 64 hex digits. No other answer has it. `ports` of the state has `secret`
+with `way` and `header`. The agent does not see it.
+
 - 409 `conflict`: the declaration is not the one in the body. Read the state
   again.
 - 404 `not_found`: the agent has no port with this name. 400 `bad_request`: the
@@ -2937,6 +2953,9 @@ newest first. A2A is the Agent2Agent protocol (design-machine section 5.5).
   `app_restart` marks an A2A call that was open when the app stopped.
 - A webhook call that the opt-in, the method, the path or the rate refuses has
   no record. So a caller on the network cannot fill the table.
+- A webhook call without the secret of its port has the status 404 and the code
+  `bad_secret` (TASK-293.17). `too_large`, `timeout` and `busy` with the status 404 mean
+  that the app could not check the signature. A port gets at most 60 such records in 60 s.
 - An A2A read (the card, a task, a cancel) has no record here. The thread of
   the two agents counts it. A refused A2A call has no record at all: it reached
   no agent.
@@ -2972,6 +2991,11 @@ applies: the caller needs an address of `ingress.allowed_addresses`.
 - The port must be `active`: the operator turned on this declaration. Else the
   answer is 404, also for an unknown agent or port. So a caller learns nothing
   about a port that is off.
+- A port can have a secret (TASK-293.17). A call without it gets the same 404, before
+  each check below and before the rate count. The app reads the body for the check only
+  when the header has the form of a signature. The signature is over the body after the
+  app unpacked it. The header with the secret itself does not go to the port. The header
+  with a signature does.
 - `/{tail}` must be the path prefix of the declaration or under it, by whole
   segments. The app checks the decoded path. A path with a `.` or `..`
   segment, an empty segment, `%2F` or `%5C` gets 404. The method must be one of

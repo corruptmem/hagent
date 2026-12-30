@@ -4262,7 +4262,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_origins` | Port | One from the configured range | Delete | `machine/origins.py` |
 | `machine_origin_freed` | Port and time | One per freed port across agents | Keep for port reuse order | `machine/origins.py` |
 | `machine_ports` | Title 120 and path 256 characters | 16 | Remove on unregister. Delete | `machine/ports.py` |
-| `machine_port_optins` | One webhook decision | One per port name | Remove on port removal or relevant change. Delete | `machine/ports.py` |
+| `machine_port_optins` | One webhook decision, with the secret of the port | One per port name | Remove on port removal or relevant change. Delete | `machine/ports.py` |
 | `machine_port_calls` | Call metadata | Peer limit for counted sends, no total row cap | 30 days. Delete for the receiving agent | `machine/a2a.py`, `agents/retention.py` |
 | `machine_api_calls` | Path 512 and query 4,096 characters | 250,000 calls, query shares the body allowance | 30 days or size limit. Delete for the receiving agent | `machine/traffic.py` |
 | `machine_call_bodies` | Stored text 65,536 characters | 64 MiB with queries per receiver | 30 days or size limit. Delete for the receiving agent | `machine/traffic_text.py`, `machine/traffic.py` |
@@ -4451,6 +4451,8 @@ Rules:
   port back to `waiting_opt_in`.
 - A port name has 1 to 32 characters `[a-z0-9-]`. A port number is 1024
   to 65535, and not 3128 or 3180.
+- The operator can give a `webhook` port a secret (TASK-293.17). It is off by default.
+  See "The secret of a webhook port" below.
 
 **Who can reach a `ui` or `api` port** (decisions of TASK-210.6 and
 TASK-268.4): the operator, through the sandbox origin of the agent. A linked
@@ -4574,6 +4576,26 @@ The cost and the limits:
 - The app accepts these limits (decision of the third review of
   TASK-210.6). The operator opens a `ui` page only of a machine that the
   operator trusts.
+
+**The secret of a webhook port** (TASK-293.17). A caller of the internet can find the
+address of a webhook. With a secret, the app forwards only the calls of a service that
+knows it. `machine/hook_secrets.py` has the check.
+
+- The app makes the secret (64 hex digits) and shows it one time, in the answer to the
+  operator. The operator picks the way and the name of the header: the header holds the
+  secret, or the HMAC-SHA256 of the body.
+- For the first way, the database holds only the SHA-256 of the secret. For the second
+  way it holds the secret, because the check needs it.
+- The check is the first one after the opt-in. A call without the secret gets the answer
+  of an unknown port, so it learns nothing. It does not count for the rate of the port, so
+  it cannot take the calls of the service. The signature check has its own 16 places.
+- Such a call makes a record, at most 60 in 60 s for each port.
+- The machine never gets the secret, and the channel does not tell that there is one. The
+  secret is not in the declaration of the agent, so a changed declaration keeps it. An
+  agent that removes the port, or that declares it with another mode, ends the opt-in and
+  the secret. The port then waits for the operator, and /status shows that it has none.
+- The older release does not check the secret. The revert file of the migration closes
+  each port that has one.
 
 ## 9. Agent content in the operator browser
 
@@ -7435,7 +7457,8 @@ declaration that changed (`conflict`). So the agent cannot change the port
 between the read of the operator and the switch. The rate of 60 calls in 60 s
 is in memory: a restart of the app starts it again. A call that the opt-in,
 the method, the path or the rate refuses has no record, so that a caller on
-the network cannot fill the table. The agent retention deletes old records.
+the network cannot fill the table. A call without the secret of the port has a record,
+with a limit (section 8). The agent retention deletes old records.
 
 After the review of TASK-210.6:
 

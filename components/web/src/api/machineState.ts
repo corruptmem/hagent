@@ -59,6 +59,18 @@ export interface MachineState {
   }[];
 }
 
+/** The way to send the secret of a webhook port: a header with the secret, or
+ * a header with the HMAC-SHA256 of the body. */
+export interface HookSecret {
+  way: "header" | "hmac";
+  header: string;
+}
+
+/** The answer to a decision. Only the answer to a new secret has `value`. */
+export type DecidedPort = Omit<MachinePort, "secret"> & {
+  secret?: (HookSecret & { value?: string }) | null;
+};
+
 /** A port that the agent declared (TASK-210.6, docs/api.md "Ports"). The
  * name, the title and the path are text of the machine. */
 export interface MachinePort {
@@ -73,6 +85,9 @@ export interface MachinePort {
   methods: string[] | null;
   /** True: linked agents can call the api port. Null for another mode. */
   peers: boolean | null;
+  /** How a call shows the secret of a webhook port (TASK-293.17). Null: the
+   * port has no secret. An app before this field sends none. */
+  secret?: HookSecret | null;
   /** The address of a ui or api port on the sandbox origin, else null. */
   url: string | null;
   listening: boolean | null;
@@ -131,16 +146,24 @@ export const machineStateQuery = (agentId: string) =>
 
 /** The operator turns a webhook port on or off. The body names the
  * declaration that the operator saw: the app refuses the change (409) when
- * the agent changed the port since then. */
+ * the agent changed the port since then. `secret` makes a new secret, or
+ * removes it (null). Without it, the secret stays. */
 export const setPortOptIn = (
   agentId: string,
   port: MachinePort,
   open: boolean,
+  secret?: HookSecret | null,
 ) =>
-  request<MachinePort>(
+  request<DecidedPort>(
     "PUT",
     `${base(agentId)}/ports/${encodeURIComponent(port.name)}/opt-in`,
-    { open, port: port.port, methods: port.methods ?? [], path: port.path },
+    {
+      open,
+      port: port.port,
+      methods: port.methods ?? [],
+      path: port.path,
+      ...(secret === undefined ? {} : { secret }),
+    },
   );
 
 export const stepMachine = (agentId: string, action: MachineAction) =>

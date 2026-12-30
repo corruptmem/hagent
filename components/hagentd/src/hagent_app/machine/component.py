@@ -1395,6 +1395,10 @@ class MachineComponent:
     async def open_ports(self, agent_id: str) -> list[dict[str, Any]]:
         return [] if self.ui is None else await self.ui.ports(agent_id)
 
+    async def hook_secrets(self, agent_id: str) -> dict[str, dict[str, str]]:
+        """How a call shows the secret of each webhook port that has one."""
+        return {} if self.ui is None else await self.ui.hook_secrets(agent_id)
+
     async def origin_port(self, agent_id: str) -> int | None:
         """The port of the sandbox origin of the agent, or ``None`` before the
         app gave one."""

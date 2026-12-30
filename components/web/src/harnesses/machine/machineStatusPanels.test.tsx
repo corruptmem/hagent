@@ -172,6 +172,7 @@ function app(logs: (query: URLSearchParams) => Reply = () => ok(page([]))) {
   const now = {
     state: ok(STATE),
     step: { status: 202, body: {} } as Reply,
+    optIn: ok({}),
   };
   const agent = {
     ...made,
@@ -182,6 +183,7 @@ function app(logs: (query: URLSearchParams) => Reply = () => ok(page([]))) {
     if (path === `${BASE}/machine/image`) return ok({ image });
     if (call.method === "POST" && path === `${BASE}/machine/state`)
       return now.step;
+    if (path.endsWith("/opt-in")) return now.optIn;
     if (call.method !== "GET") return ok({});
     switch (path) {
       case BASE:
@@ -342,6 +344,64 @@ describe("/status (TASK-210.25)", () => {
         )?.body,
       ).toEqual({ open: true, port: 8090, methods: ["POST"], path: "/events" });
     });
+  });
+
+  it("makes, shows one time and removes the secret of a webhook (TASK-293.17)", async () => {
+    const { now, calls } = app();
+    const hook = port({
+      name: "in",
+      mode: "webhook",
+      port: 8090,
+      path: "/events",
+      state: "active",
+      methods: ["POST"],
+    });
+    const url = `${BASE}/machine/ports/in/opt-in`;
+    const bodies = () => calls.filter((c) => c.path === url).map((c) => c.body);
+    const seen = { open: true, port: 8090, methods: ["POST"], path: "/events" };
+    const set = (secret: MachinePort["secret"]) => {
+      now.state = ok({ ...STATE, ports: [{ ...hook, secret }] });
+    };
+    set(null);
+    const { panel } = await open("status", "Status");
+    const box = within(
+      await panel.findByRole("group", { name: "Secret of in" }),
+    );
+    expect(box.getByText(/^No secret/)).toBeVisible();
+    await userEvent.click(box.getByRole("button", { name: "Add a secret" }));
+    const header = box.getByLabelText("in the header");
+    expect(header).toHaveValue("Authorization");
+    await userEvent.selectOptions(
+      box.getByLabelText("The call sends"),
+      "an HMAC-SHA256 signature of the body",
+    );
+    expect(header).toHaveValue("X-Hub-Signature-256");
+    const secret = { way: "hmac", header: "X-Hub-Signature-256" } as const;
+    now.optIn = ok({ ...hook, secret: { ...secret, value: "only-once" } });
+    set(secret);
+    await userEvent.click(box.getByRole("button", { name: "Make the secret" }));
+    expect(await box.findByText("only-once")).toBeVisible();
+    expect(bodies()).toEqual([{ ...seen, secret }]);
+    expect(
+      await box.findByText(/HMAC-SHA256 of its body in the header X-Hub/),
+    ).toBeVisible();
+    await userEvent.click(box.getByRole("button", { name: "Done" }));
+    expect(box.queryByText("only-once")).toBeNull();
+
+    // The switch sends no secret, so the app keeps it.
+    await userEvent.click(panel.getByRole("switch", { name: "Webhook in" }));
+    await waitFor(() => {
+      expect(bodies()[1]).toEqual({ ...seen, open: false });
+    });
+    now.optIn = ok({ ...hook, secret: null });
+    set(null);
+    await userEvent.click(
+      box.getByRole("button", { name: "Remove the secret" }),
+    );
+    await waitFor(() => {
+      expect(bodies()[2]).toEqual({ ...seen, secret: null });
+    });
+    expect(await box.findByText(/^No secret/)).toBeVisible();
   });
 
   it("reads again while it is open, and not after it closes", async () => {

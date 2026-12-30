@@ -8,6 +8,10 @@ the agent, with these rules:
   port, the methods and the path prefix that the operator saw. A changed
   declaration waits for a new decision. A port that is off, refused or
   unknown answers 404, so a caller learns nothing about it.
+- The operator can give a port a secret (``hook_secrets.py``, TASK-293.17). A call
+  without it answers 404 as an unknown port does, before each other check and before
+  the rate count. The record has the code ``bad_secret``. A port gets at most 60 such
+  records in 60 s, so a caller cannot fill the table.
 - The app forwards only the declared methods (else 405) and only paths
   under the declared prefix (else 404). The check uses the decoded path. A
   path with ``.`` or ``..`` segments, an empty segment or an encoded ``/``
@@ -44,9 +48,10 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from hagent_app.harness.kinds import MACHINE
-from hagent_app.machine import port_proxy
+from hagent_app.machine import hook_secrets, port_proxy
 from hagent_app.machine import ports as port_rows
 from hagent_app.machine.a2a import record_call
+from hagent_app.machine.hook_secrets import HookSecret
 
 if TYPE_CHECKING:
     from hagent_app.agents.service import AgentReader
@@ -118,6 +123,56 @@ def _from_sandbox(request: web.Request, ports: range) -> bool:
     return port is not None and port in ports
 
 
+class _Call:
+    """One call of an active port. The time of the call covers the read of the body and
+    the forward."""
+
+    def __init__(
+        self,
+        request: web.Request,
+        parts: HookParts,
+        port: port_rows.Port,
+        path: str,
+        start: float,
+    ) -> None:
+        self.request = request
+        self.parts = parts
+        self.port = port
+        self.path = path
+        self.key = (request.match_info["agent"], port.name)
+        self.deadline = start + CALL_SECONDS
+        self._body: bytes | None = None
+
+    async def read(self) -> bytes:
+        """The body. The check of a signature and the forward read it one time."""
+        if self._body is None:
+            self._body = await port_proxy.read_body(
+                self.request, MAX_BODY, deadline=self.deadline
+            )
+        return self._body
+
+    async def record(self, status: int, code: str | None) -> None:
+        await self.parts.db.run(
+            lambda c: record_call(
+                c,
+                agent_id=self.key[0],
+                kind="webhook",
+                port=self.port.name,
+                method=self.request.method,
+                path=self.path,
+                status=status,
+                code=code,
+            )
+        )
+
+
+def _hidden(secret: HookSecret | None) -> str | None:
+    """The header that holds the secret itself: the machine does not get it."""
+    if secret is None or secret.way != hook_secrets.HEADER:
+        return None
+    return secret.header
+
+
 class Hooks:
     """The webhook route of the main HTTP port."""
 
@@ -125,7 +180,12 @@ class Hooks:
         self._parts = parts
         # The times of the recent calls of each port, by (agent, name).
         self._calls: dict[tuple[str, str], collections.deque[float]] = {}
+        # The times of the recent records of calls with no right secret.
+        self._refused: dict[tuple[str, str], collections.deque[float]] = {}
         self.gate = port_proxy.Gate()
+        # The calls whose signature the app checks. A caller with no secret can hold
+        # these places, but not the ones of the forwards.
+        self.checks = port_proxy.Gate()
 
     def routes(self) -> list[web.RouteDef]:
         return [
@@ -133,10 +193,13 @@ class Hooks:
             web.route("*", PREFIX + "/{agent}/{name}/{tail:.*}", self._handle),
         ]
 
-    def _rate(self, key: tuple[str, str]) -> bool:
+    @staticmethod
+    def _rate(
+        times: dict[tuple[str, str], collections.deque[float]], key: tuple[str, str]
+    ) -> bool:
         """Count one call. False when the port had its 60 calls."""
         now = time.monotonic()
-        calls = self._calls.setdefault(key, collections.deque())
+        calls = times.setdefault(key, collections.deque())
         while calls and calls[0] <= now - WINDOW_SECONDS:
             calls.popleft()
         if len(calls) >= MAX_CALLS:
@@ -173,6 +236,10 @@ class Hooks:
         ):
             return _text(404, "not found")
         path = "/" + tail
+        call = _Call(request, parts, port, path, asyncio.get_running_loop().time())
+        secret = None if opt_in is None else opt_in.secret
+        if secret is not None and not await self._has_secret(call, secret):
+            return _text(404, "not found")
         if not under(path, port.path):
             return _text(404, "not found")
         if request.method not in port.methods:
@@ -185,53 +252,52 @@ class Hooks:
         # new window) carries no Origin, so a page could call a GET webhook.
         if request.headers.get("Sec-Fetch-Mode", "").strip().lower() == "navigate":
             return _text(403, "a browser navigation cannot call a webhook")
-        if not self._rate((agent_id, name)):
+        if not self._rate(self._calls, (agent_id, name)):
             response = _text(429, "too many calls")
             response.headers["Retry-After"] = str(int(WINDOW_SECONDS))
             return response
         try:
             with self.gate.hold((agent_id, name)):
                 return await self._forward(
-                    request, parts, agent.enabled, port, path, "/" + raw_tail
+                    call, agent.enabled, "/" + raw_tail, _hidden(secret)
                 )
         except port_proxy.PortBusyError:
             response = _text(429, "too many open calls")
             response.headers["Retry-After"] = "1"
             return response
 
-    async def _forward(  # noqa: PLR0913, PLR0917 - one call and its parts
-        self,
-        request: web.Request,
-        parts: HookParts,
-        enabled: bool,
-        port: port_rows.Port,
-        path: str,
-        raw_path: str,
+    async def _has_secret(self, call: _Call, secret: HookSecret) -> bool:
+        """The call shows the secret. Else make a record."""
+        value = hook_secrets.sent(secret, call.request.headers)
+        code = "bad_secret"
+        if value is not None and secret.way == hook_secrets.HEADER:
+            if hook_secrets.right_value(secret, value):
+                return True
+        elif value is not None and hook_secrets.may_sign(value):
+            try:
+                with self.checks.hold(call.key):
+                    body = await call.read()
+                if hook_secrets.right_signature(secret, value, body):
+                    return True
+            except port_proxy.BodyTooLargeError:
+                code = "too_large"
+            except port_proxy.BodyTimeoutError:
+                code = "timeout"
+            except port_proxy.PortBusyError:
+                code = "busy"
+        if self._rate(self._refused, call.key):
+            await call.record(404, code)
+        return False
+
+    async def _forward(
+        self, call: _Call, enabled: bool, raw_path: str, hidden: str | None
     ) -> web.StreamResponse:
-        agent_id = request.match_info["agent"]
-
-        async def record(status: int, code: str | None) -> None:
-            await parts.db.run(
-                lambda c: record_call(
-                    c,
-                    agent_id=agent_id,
-                    kind="webhook",
-                    port=port.name,
-                    method=request.method,
-                    path=path,
-                    status=status,
-                    code=code,
-                )
-            )
-
+        request, record = call.request, call.record
         if not enabled:
             await record(503, "agent_off")
             return _text(503, "the agent is off")
-        # The time of the call covers the read of the body and the forward.
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + CALL_SECONDS
         try:
-            body = await port_proxy.read_body(request, MAX_BODY, deadline=deadline)
+            body = await call.read()
         except port_proxy.BodyTooLargeError:
             await record(413, "too_large")
             return _text(413, "the body is larger than 1 MiB")
@@ -244,14 +310,15 @@ class Hooks:
         try:
             response = await port_proxy.forward(
                 request,
-                parts.socket_of(agent_id, port.key),
-                port.port,
+                call.parts.socket_of(call.key[0], call.port.key),
+                call.port.port,
                 f"{raw_path}?{query}" if query else raw_path,
                 body,
                 rule=port_proxy.WEBHOOK,
+                drop=hidden,
                 extra=HEADERS,
                 location=lambda v: v if port_proxy.same_origin_path(v) else None,
-                total=max(deadline - loop.time(), 0.001),
+                total=max(call.deadline - asyncio.get_running_loop().time(), 0.001),
             )
         except port_proxy.PortDownError:
             await record(502, "port_down")
