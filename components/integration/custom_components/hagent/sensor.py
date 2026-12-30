@@ -22,6 +22,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
 from .const import (
+    COST_DAY_START,
     LAST_INVOCATION,
     LAST_TURN,
     MAX_PIN_TITLES,
@@ -166,6 +167,15 @@ class AgentCostSensor(HagentAgentEntity, SensorEntity):
         """The spend of today."""
         value = self.agent.get("cost_today_usd")
         return None if value is None else float(value)
+
+    @property
+    def last_reset(self) -> datetime | None:
+        """The start of the budget day of the value. HA then starts a new cycle
+        each day, and the sum of its statistics grows by the spend of the day."""
+        return parse_datetime(self.agent.get(COST_DAY_START))
+
+    def _source(self) -> Any:
+        return (super()._source(), self.last_reset)
 
 
 class AgentDurationSensor(HagentAgentEntity, SensorEntity):

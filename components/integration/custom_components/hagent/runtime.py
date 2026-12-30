@@ -9,7 +9,7 @@ sends. It keeps HA in step with the app:
 - An ``agent`` message adds or updates one agent. An ``agent_removed``
   message removes its device, and so all its entities.
 - When an agent stops allowing Assist, the runtime removes its
-  conversation entity.
+  conversation entity, also when it stopped while the entry was not loaded.
 - A ``result`` message that no caller received as response data fires the
   ``hagent_result`` event (design section 9.2).
 - Managed outputs (link revision 2, task-64): each agent snapshot holds
@@ -606,8 +606,9 @@ class HagentRuntime:
         for agent_id in set(before) - set(agents):
             self._forget(agent_id)
         for agent_id, agent in agents.items():
-            old = before.get(agent_id)
-            if old is not None and old.get("assist") and not agent.get("assist"):
+            # Also for an agent that this run did not know: Assist can go off
+            # while the entry is not loaded.
+            if not agent.get("assist"):
                 self._remove_conversation(agent_id)
         self._remove_stale_devices()
         self._remove_stale_outputs()

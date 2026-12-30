@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 23.
+integration. It describes the link protocol, version 1, revision 24.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -42,7 +42,7 @@ default port is 8099.
 - The upgrade request must carry `Authorization: Bearer <secret>`.
 - Since revision 21, the upgrade request carries the header
   `X-Hagent-Integration-Revision` with the revision of the integration, for
-  example `23`. A missing or bad header means an older integration (see
+  example `24`. A missing or bad header means an older integration (see
   "Kinds of revision 21" and "The light of revision 22").
 - If the secret is wrong or missing, the app answers HTTP 401 with the
   error code `unauthorized`. The app does not open the WebSocket.
@@ -128,6 +128,7 @@ user deleted while the link was down.
 | `status` | `idle`, `running`, `budget_spent`, `off` or `error`. A machine agent also has `stopped` and `unavailable` (revision 16, see "Status of a machine agent"). |
 | `running` | The number of invocations of the agent that run now. An invocation for an inbox other than `default` does not count: a service of the machine has it, and `status` does not show it either (TASK-266.3). |
 | `cost_today_usd` | The spend of the agent today, or `null` if the app does not know it. |
+| `cost_day_start` | Revision 24. The start of the budget day of `cost_today_usd` (ISO 8601 with offset). It is the same during the whole budget day. The app leaves the field out when it does not know the spend. The integration gives it to HA as `last_reset` of the sensor "Cost today". |
 | `last_result` | The last finished invocation, or `null`. |
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
@@ -1342,7 +1343,9 @@ Error codes of the link:
 - The integration loads its config entry also when the app is down. The
   connectivity sensor on the hagent device is then off.
 - After a failure, the integration connects again with back-off: 1 second
-  at first, then twice as long each time, at most 60 seconds.
+  at first, then twice as long each time, at most 60 seconds. The back-off
+  starts again at 1 second only after a connection that stayed open for 60
+  seconds. A connection that drops sooner counts as a failure.
 - When the link drops, each command that waits for a response fails at
   once. The agent entities become unavailable. `hagent.invoke`, AI Task
   calls and Assist messages fail with an error until the link is open
@@ -1355,6 +1358,16 @@ Error codes of the link:
   can be a copy of the other (TASK-292.21).
 - The integration waits for an `invoke` response for `timeout` plus 10
   seconds. The app answers first with its own timeout result.
+- `hagent.invoke` sends `data` as JSON. A date, a time and a date with a time
+  become ISO 8601 texts. The action refuses a value or a key that JSON cannot
+  hold, before it sends a command.
+- The sensor "Cost today" has the state class `total` and starts at 0 each
+  budget day. With `cost_day_start` (revision 24) as `last_reset`, HA starts a
+  new cycle each day, so the sum of its long-term statistics grows by the spend
+  of each day. With an older app, the sensor has no `last_reset`.
+- The conversation entity of an agent goes when a snapshot does not allow
+  Assist. This also applies to an agent that stopped Assist while HA did not
+  have the entry loaded.
 - HA limits a state to 255 characters. The last-result sensor cuts its
   state. Its attributes hold the full `last_result` object.
 - Managed output entities follow the rules in "Managed outputs".
@@ -1540,3 +1553,4 @@ knows. A new protocol number therefore stops every older integration.
 | 21 | More kinds of outputs and inputs, and more options of each kind: the header `X-Hagent-Integration-Revision` (TASK-272). See "Kinds of revision 21". |
 | 22 | The input `light` (TASK-275). See "The light of revision 22". |
 | 23 | The field `unit` of the command `input` for a number and for the temperatures of a climate (TASK-279). |
+| 24 | The start of the budget day: the snapshot field `cost_day_start` (TASK-292.36). |

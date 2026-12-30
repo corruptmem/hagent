@@ -1,8 +1,9 @@
 """The client side of the integration link (see docs/link.md).
 
 ``LinkClient`` keeps one WebSocket connection to the hagent app. It
-connects again with back-off after each failure. When the connection drops,
-every command that waits for a response fails at once with
+connects again with back-off after each failure. The back-off starts again
+only after a connection that stayed open for ``const.STABLE_SECONDS``. When the
+connection drops, every command that waits for a response fails at once with
 ``LinkUnavailableError``.
 
 The client does not import HA. The integration gives it callbacks, so that
@@ -15,7 +16,9 @@ import asyncio
 import contextlib
 import json
 import logging
+from asyncio import sleep
 from collections.abc import Callable, Mapping
+from time import monotonic
 from typing import Any
 
 import aiohttp
@@ -193,11 +196,13 @@ class LinkClient:
                     self._on_connection(False)
             else:
                 self.last_error = None
-                delay = self._backoff_initial
+                opened = monotonic()
                 await self._serve(ws, hello)
+                if monotonic() - opened >= const.STABLE_SECONDS:
+                    delay = self._backoff_initial
             if self.stopped:
                 break
-            await asyncio.sleep(delay)
+            await sleep(delay)
             delay = min(delay * 2, self._backoff_max)
 
     async def _serve(self, ws: aiohttp.ClientWebSocketResponse, hello: Message) -> None:

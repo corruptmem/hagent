@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import mimetypes
 import os
 import stat
@@ -12,7 +13,13 @@ from typing import Any
 
 from homeassistant.components.conversation import Attachment
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+    UnknownUser,
+)
+from homeassistant.helpers.json import json_encoder_default
 
 from .const import MAX_ATTACHMENT_BYTES
 from .link import LinkCommandError, LinkError
@@ -52,6 +59,26 @@ async def async_check_admin(hass: HomeAssistant, context: Context | None) -> Non
         raise UnknownUser(context=context)
     if not user.is_admin:
         raise Unauthorized(context=context)
+
+
+def invoke_data(data: Mapping[Any, Any]) -> dict[str, Any]:
+    """The field ``data`` of ``hagent.invoke`` as JSON values.
+
+    YAML and templates can give a date or a time. It becomes an ISO 8601 text, as
+    in the other JSON of HA. Raise ``ServiceValidationError`` for a value that JSON
+    cannot hold.
+    """
+    try:
+        found: dict[str, Any] = json.loads(
+            json.dumps(data, default=json_encoder_default)
+        )
+    except (TypeError, ValueError, RecursionError) as err:
+        msg = (
+            "hagent.invoke: `data` holds a value or a key that JSON cannot hold. Use"
+            " texts, numbers, dates, lists and mappings, with texts as keys"
+        )
+        raise ServiceValidationError(msg) from err
+    return found
 
 
 def link_error(err: LinkError) -> HagentInvocationError:
