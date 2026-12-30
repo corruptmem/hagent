@@ -723,7 +723,6 @@ export const SKILL_FIELDS = {
 /** Labels and messages of the skills screen. */
 export const SKILL_TEXT = {
   shared: "Shared",
-  imported: "imported",
   readOnly: "Agents cannot change this skill.",
   agentOwned:
     "An agent wrote this skill. The agent and its sub-agents can load it. Promote it to share it with every agent.",
@@ -756,7 +755,6 @@ export const SKILL_FINDER = {
   nameTakenHelp: "The app has another skill with this name.",
   retry: "Search again after",
   update: "Update",
-  loading: "Loading the skill…",
   trust: "Read the text first: agents use it as guidance.",
   commitLink:
     "The link names a commit. It can come from a fork, not from this owner.",
@@ -881,26 +879,6 @@ export const TERMS = {
     name: "Outcome",
     text: "The result of each handler that the invocation reached, in order. answered: the handler gave the result, and no later handler ran. declined: the handler passed the invocation on to the next handler. failed: the handler had an error, and the invocation went on. no_match: the match condition was false. It does not count toward the chain depth. skipped: the chain reached the maximum chain depth of the core. When no handler answers, the fallback gets the invocation and the reasons of the steps.",
   },
-  "store.kind": {
-    name: "Kind",
-    text: "file: Markdown text that agents and you can write. document: a file that you uploaded. Agents can read and search a document, but cannot change it.",
-  },
-  "store.updated_by": {
-    name: "Changed by",
-    text: "Who made the last change of the item: an agent, with its name when the agent still exists, or a user in this UI. A folder shows no author. A sort by this column puts the changes of users before the changes of agents, then sorts each group by name.",
-  },
-  "store.size": {
-    name: "Size",
-    text: "The UTF-8 bytes of the text of the item. For a document, this is the extracted text, not the uploaded file. A folder shows the size of all items below it and their number. The size of all items counts towards the size limit of the store.",
-  },
-  "store.preview": {
-    name: "Item preview",
-    text: "The preview formats a Markdown file or document, and shows JSON and CSV files as a tree or a table. Plain text shows the text as it is. An item with more than 20,000 characters arrives in parts: select a part, or use Previous part and Next part. Section opens one heading or page from the outline of the item, and a document also has page buttons. Edit changes the whole file, so a part, a page or a section is always read-only. For a file in one part, Edit opens the whole text. For a file in parts, Load whole file to edit reads every part again, checks that all parts have the same version and join to the size of the file, and then opens the whole text. If the file changes during the load, the editor does not open. The editor opens files of at most 200,000 characters (10 parts), and a save sends at most 1,000,000 bytes. The editor uses LF line ends, so a save changes CRLF and CR line ends to LF. A save names the version that you read. If an agent saved a newer version first, the save stops and you can load the current version.",
-  },
-  "store.version": {
-    name: "Version",
-    text: "Each change of a file makes a new version. Open the history of a file to see or restore an earlier version.",
-  },
 } satisfies Record<string, TermText>;
 
 export type TermId = keyof typeof TERMS;
@@ -946,47 +924,6 @@ export const MACHINE_REPO_TEXT = {
 } as const;
 
 export const NOTES = {
-  refresh: "Load the data of this page again.",
-  explorerEmptyFolder: "This folder is empty.",
-  explorerShown: (shown: string) =>
-    `The table shows ${shown} entries. Load more shows the next entries.`,
-  explorerNoFile: "Select a file to see a preview.",
-  explorerJsonPartial:
-    "JSON formatting needs the whole file. Load more, or use plain text.",
-  explorerJsonInvalid:
-    "The file is not valid JSON, so the preview shows plain text.",
-  explorerCsvCap: (rows: string) =>
-    `The table shows the first ${rows} rows. Use plain text or download the file to see all rows.`,
-  explorerMarkdownLarge:
-    "The file is too large to format as Markdown, so the preview shows plain text.",
-  explorerCsvWide: (columns: string) =>
-    `The table shows the first ${columns} columns of each row.`,
-  storeEmpty: "The store has no items. Upload a document or create a file.",
-  storeNewFileFolder: (folder: string) =>
-    `The path starts with the open folder ${folder}/. Change it to put the file in another folder.`,
-  storeUpload: "Upload a PDF, Markdown, text or HTML file to the open folder.",
-  storeOpenPath:
-    "Open an item by its full path. This also opens the history of a deleted file, so you can restore it.",
-  storeMissing:
-    "This path has no item now. If it was a file, restore a version from the history below.",
-  storePart: (shown: string) =>
-    `This item arrives in parts. The preview shows part ${shown}.`,
-  storeSection: (name: string) =>
-    `The preview shows only ${name}. Select Whole item to see the whole item or to edit a file.`,
-  storeLargeFile:
-    "A part is read-only: a save sends the whole file, so a save of one part would delete the other parts. Load whole file to edit reads all parts and opens the whole text.",
-  storeWholeTooLarge: (parts: string) =>
-    `This file has ${parts} parts. The editor opens a file of at most 10 parts (200,000 characters), so this part stays read-only. Ask an agent to change the file, or to split it into smaller files.`,
-  storeDraftTooLarge: (chars: string) =>
-    `The text has ${chars} characters. A save permits at most 200,000 characters. Make the text shorter, or split it into smaller files.`,
-  storeDraftTooManyBytes: (bytes: string) =>
-    `A save of this text sends ${bytes} bytes. The app accepts at most 1,000,000 bytes in one save. Characters outside ASCII use 2 to 4 bytes, and control characters use up to 6. Make the text shorter, or split it into smaller files.`,
-  storeLineEnds:
-    "A save writes LF line ends in place of the CRLF or CR line ends of this file.",
-  storeWholeLoaded: (parts: string) =>
-    `The editor shows the whole file, joined from ${parts} parts. A save replaces the whole file.`,
-  storeChangedWhileEditing: (version: string) =>
-    `Another change saved version ${version} while you edit. A save of your draft fails with a version conflict. Copy your text, then load the current version.`,
   chatComposer:
     "The agent answers with its own tools and scopes. Enter sends. Shift+Enter or Alt+Enter starts a new line.",
   chatComposerTouch:

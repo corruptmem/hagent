@@ -92,7 +92,7 @@ To test the build with the app, run `npm run build`. The app serves
 - **Harnesses** (TASK-208.3, design section 6.3). `GET api/harnesses`
   gives the descriptor of each harness. A shared component asks the
   descriptor (`src/harnesses/descriptors.ts`): a feature (`hasFeature`) or a
-  definition field (`takesField`, `showsField`). It never compares the
+  definition field (`showsField`). It never compares the
   kind of an agent with a kind name. Only the components in the folder of
   one harness (`src/harnesses/<kind>/`) know their kind.
   `src/kindChecks.test.ts` fails on a kind check outside these folders.
@@ -151,8 +151,8 @@ To test the build with the app, run `npm run build`. The app serves
   setting (`settings-names.json`) has no help text, or when a settings
   control does not name its help text in `aria-describedby`. A Python test
   keeps both fixtures equal to the app. A new field or setting therefore
-  needs an entry in `src/help.ts`. Use `fieldProps` for a `Field`, and
-  `HelpText` with `helpId` for a plain control.
+  needs an entry in `src/help.ts`. Show it with `HelpText`, and give the
+  control `aria-describedby={helpId(path)}`.
 - An explanation (`Explain`) and a toggletip (`Toggletip`) are a button
   named "About <name>" and a status region. The text opens below the
   button with a fixed position, so a scroll container does not cut it.
@@ -428,16 +428,8 @@ shrink then.
   when they open. The side panel of a slash-command view slides in from
   the right, and the full-screen modal of a view fades in. They mount on
   open, so a keyframe is enough.
-- An open step bar, the calls of an open step group and the content of an
-  open `details` element fade in. The close is immediate.
-- A **fresh row** is a chat row that arrives at the end of the list after
-  the first load. Only a fresh row fades in (`useFreshKeys` in
-  `src/components/ui/`). The first load, an older page, a refetch, more
-  than three rows at once and a row that replaces a pending row do not
-  animate. The row loses its class at the end of its animation, so a
-  virtual row that mounts again after a scroll does not animate again.
-  A list from the cache becomes ready only after its background refetch
-  (`freshReady`), so the rows that the refetch adds do not animate.
+- The content of an open `details` element fades in. The close is
+  immediate.
 - When the path changes, the page under the top bar fades in
   (`src/theme/motion.ts`). A change of the search only does not fade.
   While a screen chunk loads (`PagePending`), the fade waits for the
