@@ -991,6 +991,34 @@ describe("/outputs limits (TASK-241.5)", () => {
   const limitInput = (panel: Awaited<ReturnType<typeof openPanel>>) =>
     panel.findByRole("spinbutton", { name: "Value changes per minute" });
 
+  it("edits the HA limit and asks before disabling it", async () => {
+    const { now } = setup({ guardrails: { max_output_changes: 120 } });
+    const panel = await openPanel();
+    const input = await panel.findByRole("spinbutton", {
+      name: "HA changes per minute",
+    });
+    const save = panel.getByRole("button", { name: "Save HA limit" });
+    expect(input).toHaveValue(null);
+    await userEvent.type(input, "601");
+    expect(save).toBeDisabled();
+    await userEvent.clear(input);
+    await userEvent.type(input, "0");
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(now.agent.definition.guardrails.max_ha_changes).toBe(0);
+    });
+    await userEvent.clear(input);
+    await userEvent.click(save);
+    expect(now.agent.definition.guardrails.max_ha_changes).toBe(0);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove limit" }),
+    );
+    await waitFor(() => {
+      expect(now.agent.definition.guardrails.max_ha_changes).toBeUndefined();
+    });
+    expect(now.agent.definition.guardrails.max_output_changes).toBe(120);
+  });
+
   it("shows and edits guardrails.max_output_changes and shows the other output guardrails read-only", async () => {
     const { now } = setup({
       guardrails: {

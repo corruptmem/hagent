@@ -120,6 +120,9 @@ LINGER_SECONDS = 2.0
 # them. aiohttp can wait for it twice. The default of aiohttp is 60 s, and the
 # whole app has only 5 s for the stop of all machines (TASK-292.31).
 SHUTDOWN_SECONDS = 0.5
+# How long ``cut`` waits for the requests that it cancelled.
+CUT_SECONDS = 5.0
+OFF_TEXT = "the operator turned this agent off"
 
 # The paths of later tasks, by prefix, with the task. None now: TASK-241.4
 # built ``/outputs``.
@@ -133,6 +136,8 @@ STATUS: Mapping[str, int] = {
     "person_not_found": 404,
     "not_supported": 404,
     "scope_denied": 403,
+    # The agent is turned off, or it is gone (TASK-292.12).
+    "agent_off": 403,
     "model_not_allowed": 403,
     "budget_spent": 402,
     "rate_limited": 429,
@@ -160,6 +165,7 @@ NO_RETRY = frozenset(
         "delivery_unknown",
         "entity_disabled",
         "scope_denied",
+        "agent_off",
         "model_not_allowed",
         "budget_spent",
         "too_large",
@@ -258,6 +264,8 @@ class ChannelServices:
     rooms: RoomService | None = None
     # The planned shutdown, and the gate of the maintenance mode (TASK-288).
     shutdown: ShutdownPort | None = None
+    # Whether the agent is on, for each request (TASK-292.12).
+    agent_on: Callable[[str], Awaitable[bool]] | None = None
     gate: RunGate = field(default_factory=RunGate)
 
 
@@ -285,6 +293,14 @@ def _maintenance_refusal(path: str) -> web.Response:
     if family is not None:
         return family_refusal(family, CODE, TEXT)
     return channel_error(CODE, TEXT, retry_after=60)
+
+
+def _off_refusal(path: str) -> web.Response:
+    """The agent is off, and its machine still stops."""
+    family = LLM_PATHS.get(path)
+    if family is not None:
+        return family_refusal(family, "agent_off", OFF_TEXT)
+    return channel_error("agent_off", OFF_TEXT)
 
 
 class _Writer(ChannelWriter):
@@ -423,6 +439,9 @@ class ChannelServer:
         # Two opens for one agent must not both pass the check: the second
         # would unlink the socket of the first and leak its runner.
         self._open_lock = asyncio.Lock()
+        # The tasks of the open requests of each agent, for ``cut``.
+        self._requests: dict[str, set[asyncio.Task[Any]]] = {}
+        self._cuts = 0
 
     def is_open(self, agent_id: str) -> bool:
         return agent_id in self._sites
@@ -570,7 +589,50 @@ class ChannelServer:
         await asyncio.gather(*(self.close(a) for a in list(self._sites)))
         await self._total.worker.close()
 
+    async def cut(self, agent_id: str) -> None:
+        """End each open request of the agent now: the HA WebSockets, the radio
+        streams, the model calls and the long polls. The channel stays open. A new
+        request meets the check of ``_admit``."""
+        self._cuts += 1
+        tasks = set(self._requests.get(agent_id, ())) - {asyncio.current_task()}
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            _LOG.info("ended %d open requests of agent %s", len(tasks), agent_id)
+            await asyncio.wait(tasks, timeout=CUT_SECONDS)
+
     # --------------------------------------------------------- handlers
+
+    async def _admit(
+        self,
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        """Serve the request of an agent that is on. A ``cut`` during the check
+        makes it check again, and a later one finds it in the list. So the off
+        switch either refuses a request or ends it.
+
+        An agent that is off can still send its traces: they only record what it
+        did."""
+        agent_on = self._services.agent_on
+        if agent_on is None or request.path.startswith(TRACE_PREFIX):
+            return await self._serve(request, handler)
+        agent_id = request.app[AGENT]
+        task = asyncio.current_task()
+        assert task is not None  # noqa: S101 - aiohttp runs a handler in a task
+        cuts = -1
+        while cuts != self._cuts:
+            cuts = self._cuts
+            if not await agent_on(agent_id):
+                return _off_refusal(request.path)
+        mine = self._requests.setdefault(agent_id, set())
+        mine.add(task)
+        try:
+            return await self._serve(request, handler)
+        finally:
+            mine.discard(task)
+            if not mine and self._requests.get(agent_id) is mine:
+                del self._requests[agent_id]
 
     @web.middleware
     async def _middleware(
@@ -588,7 +650,7 @@ class ChannelServer:
             # The gate counts the call until its end: the maintenance mode waits for
             # it (TASK-288).
             with self._services.gate.enter("channel"):
-                response = await self._serve(request, handler)
+                response = await self._admit(request, handler)
         except MaintenanceError:
             response = _maintenance_refusal(request.path)
         finally:

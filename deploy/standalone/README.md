@@ -274,7 +274,8 @@ HA does not find the app by itself. You add the integration by hand.
 
 Each install has its own installation ID, so HA can hold one entry for each
 install at the same time. Do not let
-two installs run the same agent: they then write the same HA entities.
+two installs run the same agent: they then write the same HA entities. A
+restored copy has the same agents: read "The entities of a copy" in section 10.
 
 ## 7. Update
 
@@ -317,15 +318,14 @@ time of `wait` is over, 5 when the app does not run or starts now, and 6 when th
 of the app is too large. The command needs root on the host, and no login.
 
 **Back to version 0.6.0 or older.** Such a version does not know the maintenance mode and
-does not have this command. It starts the agents, also when the mode was on. The database
-change of this feature only adds tables, so an older version can open the database after it.
-But one update can bring more than one change, and another change can need the copy of step
-1. So always make the copy, and put it back when you go back. The copy holds the state of
+does not have this command. It starts the agents, also when the mode was on. Such a version
+also does not check the database: it opens a database that it does not know, and can then
+write wrong data. So always make the copy, and put it back when you go back. The copy holds the state of
 its moment: when the mode was on, the new version is in the mode again after the next
 update. End it then.
 
-1. Stop the app and copy the data folder. An older image can often not open a
-   migrated database, so the copy is the safe way back:
+1. Stop the app and copy the data folder. An older version does not open a
+   database that a newer version changed, so the copy is the only way back:
 
    ```sh
    sudo systemctl stop hagent
@@ -342,7 +342,8 @@ update. End it then.
    ```
 
    To go back, stop the app, put the data folder and the unit back, and run
-   `sudo podman tag localhost/hagent:previous localhost/hagent:latest`.
+   `sudo podman tag localhost/hagent:previous localhost/hagent:latest`. See
+   "Back to the version before" below.
 2. Get the new version:
 
    ```sh
@@ -357,8 +358,25 @@ update. End it then.
 6. Remove old images: `sudo podman image prune -f`.
 
 Read `CHANGELOG.md` before an update. The app migrates its
-database at the start. Do not expect that an older image can open it: use the copy of
-step 1.
+database at the start: it changes the tables to the form that the new version needs.
+
+**Back to the version before.** The old image needs the copy of the data folder from step 1.
+When you start the old image on the database of the new version, the app ends at once with
+the exit status 3 and changes nothing. The log names the unknown migrations:
+
+```
+the app did not start: a newer version of hagent changed this database, so this
+version does not open it. Unknown migrations: 20261230120000_example. …
+```
+
+The unit starts the app again each 10 seconds, so the log repeats this line. There are two
+ways out:
+
+- Go forward: start the new image again. Nothing is lost.
+- Go back: stop the app, move `/var/lib/hagent` aside, and put the copy of step 1 back. The
+  changes after the copy are only in the folder that you moved. Then start the old image.
+
+An update that brings no migration changes nothing here: the old image opens its database.
 
 **Update from version 0.6.0 or older.** The unit does not name the AppArmor
 profile `hagent` and the seccomp profile `/etc/hagent/seccomp.json` any more.
@@ -452,6 +470,20 @@ The export holds:
 **The export does not hold the machines.** The files in the machine of an
 agent are in the Incus storage pool. Use the VM backup for them. No tool of
 hagent moves a machine to another host yet.
+
+You can restore an export on a host that still has machines. The app then
+compares them with the agents of the export:
+
+| Machine | What the app does |
+|---|---|
+| Its agent is in the export | The agent uses it again. |
+| Its agent is not in the export, for example because you made the agent after the export | The app stops it. The files and the saved versions stay. |
+| It belongs to another installation, for example after a restore with `--new-identity` or a start with an empty data folder | The app does not change it. It can still run. |
+
+The app never deletes a machine because its agent is missing. The page System
+health shows these machines under "Machines without an agent". **Adopt** makes a
+new agent for a machine, or gives the machine back to its agent. **Delete**
+deletes the machine with its files and saved versions.
 
 The export leaves out:
 
@@ -548,6 +580,25 @@ old one), add `--new-identity` to the restore command. The app then makes a
 new installation ID and a new link secret at the first start, and you add
 the integration as a new entry (step 6 of this guide). Turn off on one
 install each agent that runs on the other.
+
+**The entities of a copy.** The copy keeps the IDs of the agents, also with
+`--new-identity`. The ID of each HA entity holds the ID of its agent, and HA
+gives an entity to one entry only. The entity registry, the list of entities
+that HA stores, says which entry has it. When both installs are in the same HA,
+the entry that added an entity first keeps it. This also applies while the
+entity is disabled or the entry is not loaded. The other entry shows the
+agents as devices without these entities, and logs a warning for each one. It
+does not change the entities of the first entry. An agent that you create in the
+copy has a new ID, so it gets its entities. Select one of these:
+
+- **Another HA.** Connect the copy to another HA. Both installs then have all their
+  entities. This is the best way for a test.
+- **No entry.** Do not add the copy to HA (leave out step 6). Its agents run, but
+  they have no entities, no Assist and no AI Task in HA.
+- **The copy takes over.** In HA, delete the entry of the old install. HA then
+  removes its entities. Reload the entry of the copy, and it adds the entities.
+  To keep the entities with their history and your changes, do not use
+  `--new-identity`: do steps 1 to 8 above.
 
 ## Notices and warnings
 

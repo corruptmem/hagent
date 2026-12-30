@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.machine import grants
 from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.machine.request_kinds import parse_request
@@ -1106,3 +1107,21 @@ def test_a_read_grant_keeps_any_of_a_read_agent() -> None:
     grant, merged = grants.merge(asked, asked, current, 1, _view())
     assert merged.tools.ha.services == current.tools.ha.services
     assert grant.changes == ("Read: 1 entity",)
+
+
+def test_approved_domain_keeps_exceptions() -> None:
+    current = _def(tools__ha={"control": {"except": {"entities": ["light.hall"]}}})
+    asked = _access(control={"domains": ["light"]})
+    _, merged = grants.merge(asked, asked, current, 1, _view())
+    scope = agent_scope(merged, snapshot())
+    assert scope.control.contains("light.lounge")
+    assert not scope.control.contains("light.hall")
+    assert not scope.read.contains("light.hall")
+
+
+@pytest.mark.parametrize("path", ["read", "control"])
+def test_approval_cannot_override_an_exception(path: str) -> None:
+    current = _def(tools__ha={path: {"except": {"entities": ["light.hall"]}}})
+    asked = _access(path, **{path: {"entities": ["light.hall"]}})
+    with pytest.raises(DefinitionInvalidError, match="cannot give access"):
+        grants.merge(asked, asked, current, 1, _view())

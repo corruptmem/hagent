@@ -44,6 +44,19 @@ SNAPSHOT_NAME = re.compile(
     r"(agent|schedule|definition|broken)-[0-9]{8}t[0-9]{6}z-[a-z0-9]{6}"
 )
 AGENT_KEY = "user.hagent.agent_id"
+# The install that made or adopted the machine (TASK-292.8). A machine from
+# before this key has none.
+INSTALLATION_KEY = "user.hagent.installation_id"
+# The limits that the app wrote last (TASK-292.22). It tells a new limit of the
+# app from a limit that a person changed with Incus.
+LIMITS_KEY = "user.hagent.limits"
+_LIMITS = re.compile(r"\d+MiB \d+% \d+GiB \d+")
+# The settings of the root disk that a person can add with Incus. The app keeps them
+# when it writes another size.
+ROOT_SETTING = re.compile(
+    r"limits\.(read|write|max)|size\.state|boot\.priority", re.ASCII
+)
+_ROOT_VALUE = re.compile(r"[0-9A-Za-z.,/ ]{0,64}", re.ASCII)
 # A place in the journal of a machine (TASK-210.24).
 CURSOR = re.compile(r"s=[0-9a-f]{1,32}(;[a-z]=[0-9a-f]{1,32}){1,8}", re.ASCII)
 # The only command that the app runs in a machine: the read of its journal
@@ -234,13 +247,22 @@ CONFIG_KEYS: Mapping[str, Check] = {
     "security.guestapi": lambda v, _p, _c: v == "false",
     MANAGED_KEY: lambda v, _p, _c: v == "true",
     AGENT_KEY: lambda v, _p, _c: _AGENT_ID.fullmatch(v) is not None,
+    INSTALLATION_KEY: lambda v, _p, c: v == c.installation_id,
+    LIMITS_KEY: lambda v, _p, _c: _LIMITS.fullmatch(v) is not None,
 }
 
 
 def _root(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     size = device.get("size", "")
+    more = device.keys() - {"type", "path", "pool", "size"}
     return (
-        set(device) == {"type", "path", "pool", "size"}
+        device.keys() >= {"type", "path", "pool", "size"}
+        and all(
+            ROOT_SETTING.fullmatch(key) is not None
+            and isinstance(device[key], str)
+            and _ROOT_VALUE.fullmatch(device[key]) is not None
+            for key in more
+        )
         and device["type"] == "disk"
         and device["path"] == "/"
         and device["pool"] == paths.pool

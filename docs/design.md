@@ -1208,6 +1208,13 @@ fields:
 A **scope** lists entities, devices, areas, floors, labels or domains, or
 sets `all`. So one agent can read the whole home and control 4 entities.
 The read scope of the agent is `read`, `control` and its inputs together.
+Each scope can subtract `entities`, `devices`, `labels` and `domains` in
+`except` (TASK-293.3). Subtract the control exceptions before control gives
+read access. Apply the read exceptions to all sources of read access and
+to control. These rules also apply to `all` and to approved requests.
+If a registry change can affect an exception, wait for current data before
+granting access to the affected entity.
+
 An agent with no target and no `admin` has no HA access: it receives only
 its inputs.
 
@@ -2103,6 +2110,9 @@ of its config entry. So the entry, its entities and their history go on;
 the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
 new ones at the first start, and the operator adds the integration again.
+The agent IDs stay, and the unique ID of each entity holds the agent ID. So in
+one HA only one of the two entries has the entities of an agent. The integration
+never changes an entity of another entry (TASK-292.21).
 
 **Planned stop.** The operator can plan a stop of all agents before an update. The
 agents get time to prepare. Then no agent runs until the operator ends the maintenance

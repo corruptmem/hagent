@@ -61,6 +61,9 @@ BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine"
 MAX_INPUT = 64 * 1024
 # The time to open the shell.
 OPEN_SECONDS = 15.0
+# The time that one input can wait for the machine. A program that reads no input
+# fills the buffers, and the terminal would hold its slot.
+INPUT_SECONDS = 10.0
 DEFAULT_COLUMNS = 80
 DEFAULT_ROWS = 24
 
@@ -175,7 +178,11 @@ class TerminalApi:
             try:
                 async with _opened(parts, agent.id, columns, rows) as terminal:
                     error = None
-                    ended = await _pump(ws, terminal)
+                    try:
+                        ended = await _pump(ws, terminal)
+                    except TimeoutError as err:
+                        error = "the machine did not read the input in time"
+                        raise _RefusedError("timeout", error) from err
                     status = "ok"
                 if ended:
                     with contextlib.suppress(ConnectionError, RuntimeError):
@@ -213,7 +220,8 @@ async def _opened(
 
 
 async def _pump(ws: web.WebSocketResponse, terminal: Terminal) -> bool:
-    """Copy the bytes until one side ends. Return true when the shell ended."""
+    """Copy the bytes until one side ends. Return true when the shell ended. Raise
+    ``TimeoutError`` when an input waited too long for the machine."""
     to_machine = asyncio.create_task(_from_browser(ws, terminal))
     to_browser = asyncio.create_task(_from_machine(ws, terminal))
     try:
@@ -224,18 +232,22 @@ async def _pump(ws: web.WebSocketResponse, terminal: Terminal) -> bool:
         for task in (to_machine, to_browser):
             task.cancel()
         await asyncio.gather(to_machine, to_browser, return_exceptions=True)
+    if to_machine in done and isinstance(to_machine.exception(), TimeoutError):
+        raise TimeoutError
     return to_browser in done
 
 
 async def _from_browser(ws: web.WebSocketResponse, terminal: Terminal) -> None:
     async for message in ws:
         if message.type is WSMsgType.BINARY:
-            await terminal.data.send_bytes(message.data)
+            async with asyncio.timeout(INPUT_SECONDS):
+                await terminal.data.send_bytes(message.data)
         elif message.type is WSMsgType.TEXT:
             size = _resize(message.data)
             if size is not None:
                 with contextlib.suppress(ValueError):
-                    await terminal.resize(*size)
+                    async with asyncio.timeout(INPUT_SECONDS):
+                        await terminal.resize(*size)
         else:
             return
 

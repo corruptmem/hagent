@@ -1,0 +1,1 @@
+- In Permissions, use Except… to exclude entities, devices, labels or domains from HA read or control access. The panel shows the entities that remain.

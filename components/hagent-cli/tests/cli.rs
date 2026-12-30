@@ -218,6 +218,9 @@ fn a_usage_fault_sends_nothing() {
         &["message", "stream"],
         &["model", "decide", "x", "--model", "openai/m"],
         &["model", "decide", "x", "--question", "{}"],
+        &["radio", "stream-records", "--for", "1e19"],
+        &["message", "ask", "x", "--title", "T", "--expires-at", "59s"],
+        &["ha", "send-commands", r#"{"type":"ping"}"#, "--for", "1e19"],
     ] {
         let found = channel.run(args, b"");
         assert_eq!((found.code, found.out.as_str()), (2, ""), "{args:?}");
@@ -337,6 +340,93 @@ fn a_stream_prints_events_and_a_signal_ends_it_with_0() {
     );
     let found = channel.run(&["radio", "stream-records", "--for", "0.3"], b"");
     assert_eq!(found.code, 0, "{}", found.err);
+}
+
+#[test]
+fn a_quiet_stream_ends_while_heartbeats_continue() {
+    let channel = fake(|_, _, mut stream| {
+        stream.write_all(STREAM.as_bytes()).unwrap();
+        for _ in 0..13 {
+            if stream.write_all(b": ping\n\n").is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(300));
+        }
+    });
+    let start = Instant::now();
+    let found = channel.run(&["radio", "stream-records", "--for", "2"], b"");
+    assert_eq!(
+        (found.code, found.out.as_str(), found.err.as_str()),
+        (0, "", "")
+    );
+    assert!((Duration::from_millis(1900)..Duration::from_millis(3500)).contains(&start.elapsed()));
+}
+
+#[test]
+fn a_stream_ends_in_time_before_its_headers() {
+    // The server answers after the end, or it starts a refusal before the end.
+    let late = fake(|_, _, mut stream| {
+        thread::sleep(Duration::from_millis(2500));
+        let _ = stream.write_all(STREAM.as_bytes());
+    });
+    let start = Instant::now();
+    let found = late.run(&["radio", "stream-records", "--for", "1"], b"");
+    assert_eq!((found.code, found.err.as_str()), (0, ""));
+    assert!(start.elapsed() < Duration::from_millis(2200));
+
+    let refused = fake(|_, _, mut stream| {
+        let whole = reply(
+            404,
+            "application/json",
+            r#"{"error":{"code":"not_found","message":"no radio"}}"#,
+        );
+        let (head, body) = whole.split_at(whole.find("\r\n\r\n").unwrap() + 4);
+        stream.write_all(head.as_bytes()).unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        let _ = stream.write_all(body.as_bytes());
+    });
+    let found = refused.run(&["radio", "stream-records", "--for", "1"], b"");
+    assert!(
+        found.err.starts_with("error: not_found: no radio"),
+        "{}",
+        found.err
+    );
+    assert_ne!(found.code, 0);
+}
+
+#[test]
+fn a_draft_keeps_each_field_of_the_final_message_for_its_end() {
+    let channel = drafts(None);
+    let body = r#"{"to":["a1"],"choices":[{"id":"y","label":"Y"},{"id":"n","label":"N"}],
+        "expires_at":"2027-01-01T00:00:00Z","inbox":"box","in_reply_to":"inbox-1"}"#;
+    let line = [
+        "message", "stream", "--title", "T", "--notify", "normal", "--body", body,
+    ];
+    let mut child = channel.start(&line);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"one").unwrap();
+    let first = channel.next().json();
+    assert_eq!(first["in_reply_to"], "inbox-1");
+    let last = ["title", "notify", "to", "choices", "expires_at", "inbox"];
+    for name in last {
+        assert!(first.get(name).is_none(), "{name}: {first}");
+    }
+    drop(stdin);
+    assert_eq!(done(child).code, 0);
+    let mut end = channel.next().json();
+    while end.get("final").is_none() {
+        end = channel.next().json();
+    }
+    for name in last {
+        assert!(end.get(name).is_some(), "{name}: {end}");
+    }
+}
+
+#[test]
+fn message_stream_help_gives_the_text_limit() {
+    let channel = drafts(None);
+    let found = channel.run(&["message", "stream", "--help"], b"");
+    assert!(found.out.contains("64000 characters"), "{}", found.out);
 }
 
 #[test]
@@ -629,6 +719,69 @@ fn a_model_answer_is_the_text() {
     assert_eq!(seen.line, "POST /llm/anthropic/v1/messages");
     assert_eq!(seen.json()["system"], "s");
     assert_eq!(seen.json()["max_tokens"], 4096);
+}
+
+#[test]
+fn a_text_output_has_no_control_characters() {
+    // JSON allows DEL and the C1 characters with no escape.
+    let data = "{\"name\":\"a\u{9b}2J\u{7f}\"}";
+    let stream = format!("{STREAM}event: record\ndata: {data}\n\n");
+    let channel = fake(move |_, _, mut s| s.write_all(stream.as_bytes()).unwrap());
+    let line = ["radio", "stream-records", "--limit", "1"];
+    let found = channel.run(&line, b"");
+    assert_eq!(found.out, "record\t{\"name\":\"a\\u009b2J\\u007f\"}\n");
+    // --json gives the exact data.
+    let found = channel.run(&[&line[..], &["--json"]].concat(), b"");
+    assert!(found.out.contains(data), "{}", found.out);
+
+    let chat = r#"{"choices":[{"message":{"content":"Hi\u001b[2J\nthere"}}]}"#;
+    let channel = fixed(200, chat);
+    let found = channel.run(&["model", "ask", "x", "--model", "openai/m"], b"");
+    assert_eq!(found.out, "Hi\\u{1b}[2J\nthere\n");
+
+    let channel = fixed(200, "no JSON \u{1b}[2J");
+    let found = channel.run(&["self", "get"], b"");
+    assert_eq!(found.out, "no JSON \\u{1b}[2J\n");
+    let channel = fixed(400, r#"{"error":{"code":"a\u001b[2J","message":"b"}}"#);
+    let found = channel.run(&["self", "get"], b"");
+    assert_eq!(found.err.lines().next(), Some("error: a\\u{1b}[2J: b"));
+
+    // A list or an object in a cell is JSON.
+    let states = "[{\"entity_id\":\"a.b\",\"state\":\"on\",\"attributes\":\
+                  {\"friendly_name\":[\"x\u{9b}2J\u{7f}\"]}}]";
+    let channel = fixed(200, states);
+    let found = channel.run(&["ha", "list-states"], b"");
+    assert!(
+        found.out.contains(r#"["x\u009b2J\u007f"]"#),
+        "{:?}",
+        found.out
+    );
+    let found = channel.run(&["ha", "list-states", "--json"], b"");
+    assert!(found.out.contains("x\u{9b}2J\u{7f}"), "{:?}", found.out);
+
+    let channel = fixed(200, "bytes \u{1b}");
+    let path = channel.folder.join("a\u{1b}[2J");
+    let line = [
+        "file",
+        "get",
+        "file-0123456789abcdef0123456789abcdef",
+        "--output",
+        path.to_str().unwrap(),
+    ];
+    let found = channel.run(&line, b"");
+    assert!(found.out.starts_with("7 bytes in "), "{:?}", found.out);
+    assert!(found.out.ends_with("a\\u{1b}[2J\n"), "{:?}", found.out);
+    assert_eq!(fs::read(&path).unwrap(), b"bytes \x1b");
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_help_of_a_bundle_speaks_of_no_event() {
+    let channel = drafts(None);
+    let found = channel.run(&["proposal", "bundle", "--help"], b"");
+    let line = found.out.lines().find(|l| l.contains("not_ready")).unwrap();
+    assert!(line.contains("not ready yet"), "{line}");
+    assert!(!line.contains("event"), "{line}");
 }
 
 #[test]

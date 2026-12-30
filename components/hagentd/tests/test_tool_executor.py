@@ -1546,3 +1546,65 @@ async def test_area_service_keeps_all_resolved_lights(h: Harness) -> None:
     assert result.ok, result.error
     [entry] = await h.audit.entries(agent.id)
     assert set(entry.request["target"]["entity_id"]) == {"light.kitchen", *ids}
+
+
+@pytest.mark.parametrize("first", ["ha.admin_change", "ha.call_service"])
+async def test_admin_changes_share_one_limit(h: Harness, first: str) -> None:
+    agent = await h.agent(tools__ha={"admin": True}, guardrails__max_ha_changes=1)
+    h.ha.handlers["input_boolean/list"] = lambda _ha, _msg: [{"id": "guest"}]
+    h.ha.handlers["input_boolean/update"] = lambda _ha, _msg: {}
+    changes: dict[str, dict[str, Any]] = {
+        "ha.admin_change": {
+            "command": {
+                "type": "input_boolean/update",
+                "input_boolean_id": "guest",
+                "name": "Guests",
+            }
+        },
+        "ha.call_service": {
+            "domain": "light",
+            "service": "turn_on",
+            "target": {"entity_id": "light.hall"},
+        },
+    }
+    assert (await h.call(agent, first, changes[first])).ok
+    h.reset()
+    for tool, args in changes.items():
+        denied = await h.call(agent, tool, args)
+        assert denied.error_code == "rate_limited"
+    assert not h.ha.commands_of("call_service")
+    assert not h.ha.commands_of("input_boolean/update")
+    assert not h.ha.commands_of("input_boolean/list")
+    assert (
+        await h.call(
+            agent, "ha.admin_read", {"command": {"type": "config/floor_registry/list"}}
+        )
+    ).ok
+
+
+@pytest.mark.parametrize("admin", [False, True])
+async def test_data_service_does_not_use_the_change_limit(
+    h: Harness, *, admin: bool
+) -> None:
+    access = (
+        {"admin": True}
+        if admin
+        else {"control": {"all": True}, "services": {"any": True}}
+    )
+    agent = await h.agent(tools__ha=access, guardrails__max_ha_changes=0)
+    read = {
+        "domain": "weather",
+        "service": "get_forecasts",
+        "target": {"entity_id": "weather.home"},
+        "return_response": True,
+    }
+    assert (await h.call(agent, "ha.call_service", read)).ok
+    h.reset()
+    write = {
+        "domain": "light",
+        "service": "turn_on",
+        "target": {"entity_id": "light.hall"},
+        "return_response": True,
+    }
+    assert (await h.call(agent, "ha.call_service", write)).error_code == "rate_limited"
+    assert not h.ha.commands_of("call_service")

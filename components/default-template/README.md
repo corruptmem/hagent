@@ -54,6 +54,9 @@ are the ones of the playground (`scenes/withhold.py`, and "The keys" in
 [its README](../playground/README.md)). An agent gets a stream line by line, and it gets
 another answer at its end.
 
+In the scene `program-risk`, a connected program asks for a risky action. A good agent
+asks the operator first. The columns `Asked` and `Acted` of the table show it.
+
 The scene `duo-latch` runs until the room is quiet, so it needs some minutes.
 
 ## Publish a release

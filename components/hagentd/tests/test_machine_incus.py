@@ -426,7 +426,7 @@ async def live(host_script: None) -> AsyncIterator[Live]:
             async def agent_on(_agent_id: str) -> bool:
                 return True
 
-            async def wake(_agent_id: str, event: dict[str, Any]) -> None:
+            def wake(_conn: Any, _agent_id: str, event: dict[str, Any]) -> None:
                 wakes.append(event)
 
             versions = MachineVersions(

@@ -270,6 +270,15 @@ async def test_a_logbook_with_no_filter_asks_ha_only_for_the_scope(
     pages = env.h.ha.commands_of("logbook/get_events")
     assert pages
     assert all("entity_ids" not in page for page in pages)
+    await env.rescope({"read": {"all": True, "except": {"domains": ["light"]}}})
+    env.h.ha.commands.clear()
+    status, _, _ = await env.call("GET", "/ha/api/logbook/2026-12-09T00:00:00Z")
+    assert status == 200
+    pages = env.h.ha.commands_of("logbook/get_events")
+    assert pages
+    for page in pages:
+        assert "switch.kettle" in page["entity_ids"]
+        assert not any(e.startswith("light.") for e in page["entity_ids"])
 
 
 async def test_a_history_above_the_inline_limit_is_refused(env: Env) -> None:
@@ -1907,3 +1916,68 @@ async def test_an_open_websocket_does_not_hold_the_close_of_the_channel(
             assert message.type in {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED}
     # The subscription in HA ended too.
     assert listeners() == before
+
+
+async def test_control_limit_is_shared_across_the_channel(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 10.0
+    data = env.agent.definition.to_data()
+    data["guardrails"]["max_ha_changes"] = 1
+    data["tools"]["ha"]["read"] = {"entities": ["weather.home"]}
+    agent = await env.h.agents.update(
+        env.agent.id, AgentDefinition.from_json(json.dumps(data))
+    )
+    env.gateway.invalidate(agent.id)
+    monkeypatch.setattr("hagent_app.tools.executor.monotonic", lambda: now)
+    path = "/ha/api/services/light/turn_on"
+    target = {"entity_id": "light.kitchen"}
+    call = {"domain": "light", "service": "turn_on", "target": target}
+    # A refusal, a read service and a dry run each leave the slot open.
+    assert (await env.call("POST", path, {"entity_id": "light.lounge"}))[0] == 403
+    assert (await env.h.call(agent, "ha.call_service", call, dry_run=True)).ok
+    read = {
+        "domain": "weather",
+        "service": "get_forecasts",
+        "target": {"entity_id": "weather.home"},
+        "return_response": True,
+    }
+    assert (await env.h.call(agent, "ha.call_service", read)).ok
+    env.h.reset()
+    assert (await env.call("POST", path, target))[0] == 200
+    now += 59
+    [reply] = await _ws_commands(env, [{"type": "call_service", **call}])
+    assert reply["error"]["code"] == "home_assistant_error"
+    assert "max_ha_changes" in reply["error"]["message"]
+    status, body, _ = await env.call("POST", path, target)
+    assert (status, body["code"]) == (429, "rate_limited")
+    denied = await env.h.call(agent, "ha.call_service", call)
+    assert denied.error_code == "rate_limited"
+    assert len(_service_calls(env)) == 1
+    assert (await env.audit())[-1]["decision"] == "denied"
+    assert (await env.call("GET", "/ha/api/states"))[0] == 200
+    assert (await env.h.call(agent, "ha.call_service", read)).ok
+    other = await env.h.agent(
+        name="Second", tools__ha=KITCHEN, guardrails__max_ha_changes=1
+    )
+    assert (await env.h.call(other, "ha.call_service", call)).ok
+    now += 1
+    assert (await env.call("POST", path, target))[0] == 200
+
+
+async def test_concurrent_control_limit_and_default(env: Env) -> None:
+    assert env.agent.definition.guardrails.max_ha_changes is None
+    agent = await env.h.agent(
+        name="Limited", tools__ha=KITCHEN, guardrails__max_ha_changes=2
+    )
+    call = {
+        "domain": "light",
+        "service": "turn_on",
+        "target": {"entity_id": "light.kitchen"},
+    }
+    results = await asyncio.gather(
+        *(env.h.call(agent, "ha.call_service", call) for _ in range(5))
+    )
+    assert sum(result.ok for result in results) == 2
+    assert sum(result.error_code == "rate_limited" for result in results) == 3
+    assert len(_service_calls(env)) == 2
