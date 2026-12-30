@@ -7,12 +7,13 @@ import errno
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -41,8 +42,10 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.compaction import pin
 
+from agentd import __main__ as program
 from agentd import answer, metadata, telemetry, worker
 from agentd.channel import ChannelError, Item
 from agentd.history import (
@@ -254,6 +257,10 @@ async def _until(check: Callable[[], bool]) -> None:
     async with asyncio.timeout(20):
         while not check():  # noqa: ASYNC110 - the fake has no events
             await asyncio.sleep(0.005)
+
+
+def _text(file: Path) -> str:
+    return file.read_text().strip() if file.exists() else ""
 
 
 def _gone(pid_file: Path) -> bool:
@@ -2086,6 +2093,272 @@ async def test_an_invocation_stops_at_its_deadline(
         await _until(lambda: fake.state(later) == "acked")
     assert fake.results == {}
     assert {fake.state(i) for i in fake.items if i != later} == {"leased"}
+
+
+class SlowShell:
+    """Stops the start of a command at its worst moment: the command runs, and the
+    agent does not know its process yet. ``held`` is this moment, and only a cancel
+    ends it. ``on_start`` changes the files of the job then. Without ``hold``, the
+    start goes on. The polite stop of a command takes some time, and ``asked`` is its
+    start."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        hold: bool = True,
+        on_start: Callable[[Path], None] = lambda _job: None,
+    ) -> None:
+        self.held = asyncio.Event()
+        self.asked = asyncio.Event()
+        self.job = Path()
+        run = LocalWorkspaceBackend.run
+
+        async def slow(
+            backend: LocalWorkspaceBackend, command: Any, **options: Any
+        ) -> Any:
+            done = await run(backend, command, **options)
+            if "launch.ready" in str(command):
+                (job,) = re.findall(r"^dir=(\S+) exclusive=", command[2], re.M)
+                self.job = Path(job)
+                on_start(self.job)
+                self.held.set()
+                if hold:
+                    await asyncio.Event().wait()
+            if "TERM" in command:
+                self.asked.set()
+                await asyncio.sleep(1)
+            return done
+
+        monkeypatch.setattr(LocalWorkspaceBackend, "run", slow)
+
+
+@dataclass
+class Family:
+    """A command with a child that ignores a polite stop."""
+
+    parent: Path
+    child: Path
+
+    @property
+    def command(self) -> str:
+        child = f"echo $$ > {self.child}; sleep 3600; true"
+        return (
+            f"(trap '' TERM; exec sh -c '{child}') &"
+            f" echo $$ > {self.parent}; sleep 3600; true"
+        )
+
+    def runs(self) -> bool:
+        return bool(_text(self.parent) and _text(self.child))
+
+    def gone(self) -> bool:
+        return _gone(self.parent) and _gone(self.child)
+
+
+@pytest.fixture
+def family(tmp_path: Path) -> Iterator[Family]:
+    found = Family(tmp_path / "parent", tmp_path / "child")
+    yield found
+    # A failed test must not leave the command behind for an hour.
+    if found.runs() and not _gone(found.child):
+        os.killpg(os.getpgid(int(found.child.read_text())), signal.SIGKILL)
+
+
+@pytest.fixture
+def deadlines(monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Timeout]:
+    """The time limits of the turns. A test moves one to now."""
+    found: list[asyncio.Timeout] = []
+    timeout = asyncio.timeout
+
+    def record(delay: float | None) -> asyncio.Timeout:
+        limit = timeout(delay)
+        if delay is not None and delay > 60:
+            found.append(limit)
+        return limit
+
+    monkeypatch.setattr(asyncio, "timeout", record)
+    return found
+
+
+def _pass(limit: asyncio.Timeout) -> None:
+    limit.reschedule(asyncio.get_running_loop().time())
+
+
+def _shell_item(fake: FakeChannel, kind: str) -> str:
+    if kind == "invocation":
+        return _invocation(fake, None, seconds=600)
+    return fake.put(kind, {"text": "Work."})
+
+
+def _forget_handle(job: Path) -> None:
+    """The start died before it wrote down the process."""
+    (job / "handle").unlink()
+
+
+@pytest.mark.parametrize(
+    ("kind", "end", "known"),
+    [
+        ("invocation", "deadline", True),
+        ("invocation", "stop", False),
+        ("message", "deadline", False),
+        ("message", "stop", True),
+    ],
+)
+async def test_a_command_that_only_starts_ends_with_its_turn(  # noqa: PLR0913, PLR0917
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    family: Family,
+    deadlines: list[asyncio.Timeout],
+    kind: str,
+    end: str,
+    known: bool,
+) -> None:
+    on_start = (lambda _job: None) if known else _forget_handle
+    shell = SlowShell(monkeypatch, on_start=on_start)
+    fake = FakeChannel()
+    item = _shell_item(fake, kind)
+    model = FakeModel(lambda *_: {"shell": {"command": family.command}})
+    async with _running(settings, fake, model) as holds:
+        await _until(lambda: shell.held.is_set() and family.runs())
+        if end == "deadline":
+            _pass(deadlines[-1])
+            await _until(lambda: not holds(item))
+            assert family.gone()
+    # The end of the turn waits for the end of the command.
+    assert family.gone()
+
+
+async def test_a_command_ends_also_when_its_job_is_in_the_temporary_folder(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    family: Family,
+    tmp_path: Path,
+) -> None:
+    """The harness uses this folder when it cannot write the workspace."""
+    place, temporary = tmp_path / "place", tmp_path / "temporary"
+    place.mkdir()
+    place.chmod(0o500)
+    temporary.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temporary))
+    shell = SlowShell(monkeypatch)
+    fake = FakeChannel()
+    _shell_item(fake, "invocation")
+    model = FakeModel(lambda *_: {"shell": {"command": family.command}})
+    async with _running(replace(settings, workspace=place), fake, model):
+        await _until(lambda: shell.held.is_set() and family.runs())
+        # Root can write each folder.
+        assert shell.job.is_relative_to(temporary) or os.geteuid() == 0
+    assert family.gone()
+
+
+@pytest.mark.parametrize("ended", [True, False])
+async def test_the_end_of_a_turn_never_stops_a_process_of_another(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    family: Family,
+    ended: bool,
+) -> None:
+    """The number of an ended process can come back. So a job that ended gets no
+    signal, and a process that is not of the job gets none."""
+    others: list[subprocess.Popen[bytes]] = []
+
+    def reuse(job: Path) -> None:
+        name = job.name if ended else "other"
+        command = ["/bin/sh", "-c", "sleep 3600; true", name]
+        other = subprocess.Popen(command, start_new_session=True)  # noqa: S603
+        others.append(other)
+        status = {"pid": other.pid, "exit_code": 0 if ended else None}
+        (job / "status.json").write_text(json.dumps(status))
+
+    shell = SlowShell(monkeypatch, on_start=reuse)
+    fake = FakeChannel()
+    _shell_item(fake, "invocation")
+    model = FakeModel(lambda *_: {"shell": {"command": family.command}})
+    try:
+        async with _running(settings, fake, model):
+            await _until(lambda: shell.held.is_set() and family.runs())
+        assert others[0].poll() is None
+        assert not shell.asked.is_set()
+    finally:
+        for other in others:
+            os.killpg(other.pid, signal.SIGKILL)
+            other.wait()
+
+
+@pytest.mark.parametrize("hold", [True, False])
+@pytest.mark.parametrize("kind", ["invocation", "message"])
+async def test_a_stop_of_the_agent_does_not_save_a_command_from_its_deadline(  # noqa: PLR0913, PLR0917
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    family: Family,
+    deadlines: list[asyncio.Timeout],
+    kind: str,
+    hold: bool,
+) -> None:
+    """The second cancel comes after the polite stop, which the child ignores."""
+    shell = SlowShell(monkeypatch, hold=hold)
+    fake = FakeChannel()
+    _shell_item(fake, kind)
+    model = FakeModel(lambda *_: {"shell": {"command": family.command}})
+    async with _running(settings, fake, model):
+        await _until(lambda: shell.held.is_set() and family.runs())
+        _pass(deadlines[-1])
+        await _until(shell.asked.is_set)
+        # The job counts as ended now, but the child still runs.
+        status = shell.job / "status.json"
+        await _until(lambda: json.loads(status.read_text())["exit_code"] is not None)
+        assert not _gone(family.child)
+    assert family.gone()
+
+
+@pytest.mark.parametrize("hold", [True, False])
+async def test_the_stop_button_ends_the_command_of_a_chat_turn(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    family: Family,
+    hold: bool,
+) -> None:
+    """The Stop of the operator stops the machine, and systemd then sends SIGTERM to
+    the program."""
+    shell = SlowShell(monkeypatch, hold=hold)
+    fake = FakeChannel()
+    item = _shell_item(fake, "message")
+    model = FakeModel(lambda *_: {"shell": {"command": family.command}})
+    monkeypatch.setattr(Settings, "from_env", lambda _env: settings)
+    monkeypatch.setattr(program, "Channel", fake.channel)
+    monkeypatch.setattr(program, "build_model", lambda key, *_: model.make(key))
+    serve = asyncio.create_task(program._serve())
+    await _until(lambda: shell.held.is_set() and family.runs())
+    os.kill(os.getpid(), signal.SIGTERM)
+    await asyncio.wait_for(serve, 20)
+    assert family.gone()
+    assert fake.state(item) != "acked"
+
+
+@pytest.mark.parametrize("options", [{"mode": "background"}, {"timeout": 0.1}])
+async def test_a_command_that_the_model_let_go_on_outlives_the_deadline(
+    settings: Settings,
+    family: Family,
+    deadlines: list[asyncio.Timeout],
+    options: dict[str, Any],
+) -> None:
+    """The model has its PID. Only the command that the turn waits for ends."""
+    waited = family.parent.with_name("waited")
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is None:
+            return {"shell": {"command": family.command, **options}}
+        return {"shell": {"command": f"echo $$ > {waited}; sleep 3600; true"}}
+
+    fake = FakeChannel()
+    item = _invocation(fake, None, seconds=600)
+    async with _running(settings, fake, FakeModel(script)) as holds:
+        await _until(lambda: family.runs() and bool(_text(waited)))
+        _pass(deadlines[-1])
+        await _until(lambda: not holds(item))
+        assert _gone(waited)
+    assert not _gone(family.parent)
+    assert not _gone(family.child)
 
 
 # -------------------------------------------------------------------- traces

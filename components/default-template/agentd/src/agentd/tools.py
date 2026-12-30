@@ -16,11 +16,12 @@ import re
 import shlex
 import shutil
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import anyio
 from pydantic_ai import (
     ModelRetry,
     RunContext,
@@ -28,7 +29,11 @@ from pydantic_ai import (
     TextOutput,
     ToolOutput,
 )
-from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
+from pydantic_ai.capabilities import (
+    AbstractCapability,
+    LocalWorkspace,
+    WrapToolExecuteHandler,
+)
 from pydantic_ai.messages import (
     Authority,
     ModelResponse,
@@ -38,7 +43,11 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.workspaces import WorkspaceError
 from pydantic_ai_harness import Shell
+from pydantic_ai_harness._workspace import metadata_dir
+from pydantic_ai_harness.shell._jobs import Job
+from pydantic_ai_harness.shell._toolset import _job_id
 
 from agentd.answer import Answer
 from agentd.channel import Channel, ChannelError, Item
@@ -152,6 +161,27 @@ class PlainShell(Shell[Turn]):
         del ctx
         return self
 
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[Turn],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        handler: WrapToolExecuteHandler,
+    ) -> Any:
+        """End the command of a call that fails or that a cancel ends: the model
+        never gets its PID. The harness does this only for a command whose start it
+        saw to the end."""
+        del tool_def
+        if call.tool_name != "shell":
+            return await handler(args)
+        try:
+            return await _one_cancel(handler(args))
+        except BaseException:
+            await _one_cancel(_stop_lost(ctx), pass_on=False)
+            raise
+
 
 # The machine belongs to the agent, so no command is blocked and nothing is
 # hidden in the output.
@@ -165,6 +195,76 @@ SHELL = PlainShell(
 # The harness keeps a folder with the log of each command, and never deletes one.
 JOBS = Path(".pydantic-ai-harness/shell")
 JOB_DAYS = 1
+
+
+async def _stop_lost(ctx: RunContext[Turn]) -> None:
+    """End the command of the call ``ctx``, when it still runs.
+
+    The command waits until its starter saw ``status.json``. The starter is dead
+    now. So a command without this file never runs, and the file has the PID of each
+    other one."""
+    job_id = _job_id(ctx)
+    if job_id is None:
+        return
+    place = ctx.workspace
+    try:
+        # The harness uses a temporary folder when it cannot write the normal one.
+        base = await metadata_dir(place, JOBS.name, temp_fallback=True)
+        folder = place.paths.join(base, job_id)
+        status = json.loads(
+            await place.read_bytes(place.paths.join(folder, "status.json"))
+        )
+        pid = int(status["pid"])
+        if status["exit_code"] is not None or not _leads(pid, job_id):
+            return
+        job = Job(workspace=place, directory=folder, pid=pid, pgid=pid, combined=True)
+        await job.kill()
+        await job.cleanup()
+    except FileNotFoundError:
+        return
+    except (OSError, WorkspaceError, ValueError, KeyError, TypeError) as err:
+        log.warning("cannot stop the command of the call %s: %r", job_id, err)
+
+
+def _leads(pid: int, job_id: str) -> bool:
+    """True when ``pid`` is the supervisor of the job and leads a group and a session
+    of its own. Another process can have the number of an ended one."""
+    proc = Path(f"/proc/{pid}")
+    try:
+        # The name before the last ")" can hold each character.
+        _state, _parent, group, session, *_ = (
+            (proc / "stat").read_text().rpartition(")")[2].split()
+        )
+        # The folder of the job is an argument of its supervisor.
+        ours = job_id.encode() in (proc / "cmdline").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return ours and int(group) == int(session) == pid
+
+
+async def _one_cancel[T](work: Awaitable[T], *, pass_on: bool = True) -> T:
+    """Wait for ``work``. It gets at most the first cancel, or none without
+    ``pass_on``, and then it runs to its end. Raise the cancel after it.
+
+    The stop of the agent can come while a deadline already ends a command. In a
+    turn of the chat, such a second cancel goes through a shield of anyio, so
+    ``work`` has a task of its own."""
+    task = asyncio.ensure_future(work)
+    cancel: asyncio.CancelledError | None = None
+    while not task.done():
+        # Without the shield, a cancelled scope of anyio cancels each wait again.
+        with anyio.CancelScope(shield=cancel is not None or not pass_on):
+            try:
+                await asyncio.wait((task,))
+            except asyncio.CancelledError as err:
+                if cancel is None and pass_on:
+                    task.cancel()
+                cancel = err
+    if cancel is not None:
+        if not task.cancelled():
+            task.exception()
+        raise cancel
+    return task.result()
 
 
 def workspace(
