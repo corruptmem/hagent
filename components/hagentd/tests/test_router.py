@@ -578,6 +578,96 @@ async def test_last_result_without_an_earlier_result_is_an_error(env: Env) -> No
     assert again.error_code == "no_last_result"
 
 
+ROOM = {"type": "object", "properties": {"room": {"type": "string"}}}
+COUNT = {"type": "object", "properties": {"count": {"type": "integer"}}}
+
+
+@pytest.mark.parametrize(
+    ("asked", "earlier", "found"),
+    [
+        ({"result_key": "a"}, {"result_key": "a"}, True),
+        ({"result_key": "a"}, {"result_key": "b"}, False),
+        ({"result_key": "a"}, {}, False),
+        ({}, {"result_key": "a"}, False),
+        ({"result_schema": ROOM}, {"result_schema": ROOM}, True),
+        ({"result_schema": ROOM}, {"result_schema": COUNT}, False),
+        ({"result_schema": ROOM}, {}, False),
+        ({}, {"result_schema": ROOM}, False),
+        ({"result_key": "a", "source": "ai_task"}, {"result_key": "a"}, False),
+    ],
+)
+async def test_the_last_result_answers_only_the_same_question(
+    env: Env, asked: dict[str, Any], earlier: dict[str, Any], found: bool
+) -> None:
+    """TASK-293.4: the same agent, source, key and schema."""
+    agent, other = await env.agent(), await env.agent(name="other")
+    # The answers of other questions are newer.
+    for request in (
+        req(agent, "right", **earlier),
+        req(agent, "newer", result_key="z", result_schema=COUNT),
+        req(other, "other", **asked),
+    ):
+        assert (await env.router.invoke(request)).ok
+    env.turns.behaviour = failing("budget")
+    result = await env.router.invoke(req(agent, **asked))
+    if found:
+        assert (result.status, result.result) == ("fallback", "right")
+    else:
+        assert (result.status, result.error_code) == ("error", "no_last_result")
+
+
+@pytest.mark.parametrize("key", [None, "plan"])
+async def test_the_last_result_needs_the_same_source_in_a_conversation(
+    env: Env, key: str | None
+) -> None:
+    """The sources of one conversation have one label, but not one question."""
+    agent = await env.agent()
+
+    def ask(source: str) -> InvocationRequest:
+        return InvocationRequest(
+            agent.id,
+            source,
+            text="q",
+            conversation_id="c1",
+            result_key=key,
+            result_schema=ROOM,
+        )
+
+    assert (await env.router.invoke(ask("invoke"))).ok
+    env.turns.behaviour = failing("budget")
+    assert (await env.router.invoke(ask("ai_task"))).error_code == "no_last_result"
+    assert (await env.router.invoke(ask("invoke"))).status == "fallback"
+
+
+async def test_the_order_of_the_schema_keys_does_not_matter(env: Env) -> None:
+    agent = await env.agent()
+    one = {
+        "type": "object",
+        "properties": {"a": {"type": "string", "enum": ["x", "y"]}},
+    }
+    two = {
+        "properties": {"a": {"enum": ["x", "y"], "type": "string"}},
+        "type": "object",
+    }
+    # The order of a list has a meaning.
+    other = {
+        "type": "object",
+        "properties": {"a": {"type": "string", "enum": ["y", "x"]}},
+    }
+    assert (await env.router.invoke(req(agent, result_schema=one))).ok
+    env.turns.behaviour = failing("budget")
+    same = await env.router.invoke(req(agent, result_schema=two))
+    assert same.status == "fallback"
+    changed = await env.router.invoke(req(agent, result_schema=other))
+    assert changed.error_code == "no_last_result"
+
+
+@pytest.mark.parametrize("key", ["", "  ", "x" * 201])
+def test_a_bad_result_key_is_refused(key: str) -> None:
+    with pytest.raises(ValueError, match="result_key"):
+        InvocationRequest("a" * 32, "invoke", result_key=key)
+
+
 async def test_a_turn_that_cannot_start_returns_the_fallback(env: Env) -> None:
     agent = await env.agent(on_failure={"mode": "no_change"})
     env.turns.behaviour = raising

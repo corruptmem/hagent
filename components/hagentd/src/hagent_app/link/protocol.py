@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 25. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 26. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -55,9 +55,10 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # revision 23 adds the field ``unit`` of the command ``input`` for a number
 # and for the temperatures of a climate. TASK-292.36: revision 24 adds the
 # snapshot field ``cost_day_start``. TASK-293.12: revision 25 adds the spend
-# comparison ``spend`` in the ``hello`` and the message ``spend``.
+# comparison ``spend`` in the ``hello`` and the message ``spend``. TASK-293.4:
+# revision 26 adds the field ``result_key`` of the command ``invoke``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 25
+PROTOCOL_REVISION = 26
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
 # sends its own revision in this header of the upgrade request. No header means
 # an older integration: the app then leaves out what it cannot handle
@@ -162,7 +163,7 @@ def _old_agent(agent: Mapping[str, Any], revision: int) -> dict[str, Any]:
 def for_revision(message: dict[str, Any], revision: int) -> dict[str, Any]:
     """``message`` without the outputs and the inputs that an integration of
     ``revision`` cannot handle. The other entities of the agent stay."""
-    # The newest revision that added a kind: revisions 23 to 25 add none.
+    # The newest revision that added a kind: revisions 23 to 26 add none.
     if revision >= LIGHT_REVISION:
         return message
     if message.get("type") == "agent":
@@ -385,6 +386,13 @@ def parse_invoke(msg: Mapping[str, Any]) -> InvokeCommand:
     inbox = msg.get("inbox")
     if inbox is not None and source != "invoke":
         raise LinkError(INVALID_MESSAGE, "'inbox' needs the source 'invoke'")
+    result_key = msg.get("result_key")
+    if result_key is not None and (
+        not isinstance(result_key, str) or source == "assist"
+    ):
+        raise LinkError(
+            INVALID_MESSAGE, "'result_key' must be a text, and not for 'assist'"
+        )
     try:
         request = InvocationRequest(
             agent_id,
@@ -396,6 +404,7 @@ def parse_invoke(msg: Mapping[str, Any]) -> InvokeCommand:
             result_schema=result_schema,
             caller=_mapping(msg.get("caller"), "caller"),
             attachments=_attachments(msg.get("attachments")),
+            result_key=result_key,
         )
     except ValueError as err:
         raise LinkError(INVALID_MESSAGE, str(err)) from err

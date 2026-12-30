@@ -1359,9 +1359,7 @@ async def fallback_result(
     if base.error:
         message += f": {base.error}"
     if mode == "last_result":
-        found, value = await db.run(
-            lambda c: store.last_result(c, request.agent_id, request.source_key)
-        )
+        found, value = await db.run(lambda c: store.last_result(c, request))
         if found:
             return replace(base, status="fallback", result=value)
         return replace(

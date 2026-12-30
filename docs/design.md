@@ -1578,6 +1578,7 @@ The action targets the agent device, or any entity of that device.
 | `timeout` | Maximum wait in seconds. The default is 30. |
 | `on_timeout` | `cancel`: stop the invocation, write nothing, and return an error. `continue`: finish in the background. The default is `cancel` for agents that name control entities (`tools.ha.control.entities`), and `continue` for other agents. |
 | `inbox` | The inbox of the machine agent that gets the invocation (design-machine section 5.7.6). The default is `default`. The action refuses the field when the app has a link revision before 19. |
+| `result_key` | The name of the question, 1 to 200 characters. The on-failure result `last_result` then gives only a result with the same key (section 9.7). The action refuses the field when the app has a link revision before 26. |
 
 When `wait` is true, the action returns response data:
 
@@ -1762,13 +1763,24 @@ The definition sets the on-failure result (`on_failure.mode`):
 
 | Mode | Result |
 |---|---|
-| `last_result` (default) | The result of the last successful invocation from the same source. If no earlier result exists, the router returns an error. |
+| `last_result` (default) | The result of the last successful invocation that asked the same. If no such result exists, the router returns the error `no_last_result`. |
 | `fixed` | A value from the definition. |
 | `no_change` | No result and no writes. The caller receives an empty result. |
 | `error` | An error to the caller. |
 
 The response data and the history mark the path as `fallback`, with the
 reason. The status sensor shows the reason.
+
+An earlier invocation asked the same when these facts are equal (TASK-293.4):
+
+- the agent and the source, and the conversation if there is one;
+- the **result key**: a name that the caller gives to its question
+  (`result_key`). No key is equal only to no key. An AI Task uses its task name;
+- the result schema of the request. The order of the keys of an object does not
+  matter. No schema is equal only to no schema.
+
+The app does not compare the text or the data. So a caller with more than one
+question for an agent gives each question its own key.
 
 ### 9.8 Forks
 

@@ -5794,7 +5794,7 @@ where a point says otherwise:
 - **Pins.** The pinned bar shows the open pins, questions and requests of
   the agent, as for code agents.
 - **Failed items.** An operator message whose item failed shows "The
-  agent did not take this message".
+  agent did not take this message", with the button "Send again" (section 18.9).
 - **Attachments.** The composer has an attach button; each chosen file
   is a chip with name, size and remove. A sent message lists its files as
   downloads (section 5.7.8).
@@ -6587,6 +6587,34 @@ and nobody can remove it.
   item again and finds the end.
 - **Merge.** A trigger that comes after the remove makes a new item.
 - **Trace.** A removed item is no error of the turn.
+
+#### Send a failed item again (TASK-293.7)
+
+An item is `failed` after 5 leases with no ack (section 5.7.6). The operator can send
+it again, for example after a repair of the agent. The button "Send again" is below
+the message in the chat, and at the item in the /inbox panel.
+
+- **New item.** The app adds a new item with the same kind, cause, data and inbox. The
+  agent gets a new item ID, so it does not take the item for a repeat. The agent can
+  have done a part of the work in an earlier attempt.
+- **Record.** The old item stays `failed`. The columns `resent_from` and `resent_as`
+  link the two items. The app sends each item again one time. When the new item fails
+  too, the operator can send that one again.
+- **No invocation.** The invocation of the old item ended. The history shows its error,
+  and the new item has no invocation. The app asks for a start of the machine. While
+  a stop of the operator or the maintenance mode prevents it, the item waits. The
+  reply of the agent comes into the chat as usual.
+- **Limits.** The new item passes the limits of a new item of its kind: the waiting
+  items of the inbox, the events of the agent, or the changes of its inputs. At a
+  limit, the app adds nothing and says which limit it is. The operator can try again
+  later.
+- **No merge.** A later fire of the trigger makes an item of its own.
+- **Files.** The files stay with the old message, so the agent can still read them.
+  The new item lists them too. The app keeps a file while one of the two is there.
+- **Not possible.** An `invocation`: its caller has the fallback result. A `shutdown`:
+  its plan is old. A `room_news`: the next news of the room brings the same messages.
+  An item of an agent that is off. A mention in a room must pass the
+  checks of the room again.
 
 #### Pins
 

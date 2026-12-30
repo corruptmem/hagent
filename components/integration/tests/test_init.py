@@ -21,6 +21,7 @@ from custom_components.hagent import link as link_module
 from custom_components.hagent.ai_task import (
     EVALUATE,
     HagentAITaskEntity,
+    result_key,
     structure_schema,
 )
 from custom_components.hagent.const import DOMAIN, EVENT_RESULT
@@ -517,6 +518,45 @@ async def test_invoke_refuses_an_inbox_for_an_older_app(
     assert _invokes(fake_app) == 0
 
 
+async def test_invoke_names_the_result_key(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-293.4. An app before revision 26 would ignore the key, so the action
+    refuses it."""
+    fake_app.revision = 26
+    device = await _ready(hass, fake_app)
+    data = {"device_id": device.id, "result_key": "heating plan"}
+    await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
+    assert fake_app.commands[-1]["result_key"] == "heating plan"
+    sent = _invokes(fake_app)
+    for bad in ("", " ", "x" * 201):
+        with pytest.raises(probatio.Invalid):
+            await hass.services.async_call(
+                DOMAIN, "invoke", {**data, "result_key": bad}, blocking=True
+            )
+    assert _invokes(fake_app) == sent
+
+
+async def test_invoke_refuses_a_result_key_for_an_older_app(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 25
+    device = await _ready(hass, fake_app)
+    data = {"device_id": device.id, "result_key": "plan"}
+    with pytest.raises(ServiceValidationError, match="newer hagent app"):
+        await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
+    assert _invokes(fake_app) == 0
+
+
+def test_the_result_key_of_a_task_is_its_name() -> None:
+    assert result_key("count") == "count"
+    assert result_key(" ") is None
+    # Two long names with the same start keep two keys.
+    long = [result_key("x" * 300 + end) for end in "ab"]
+    assert long[0] != long[1]
+    assert {len(k or "") for k in long} == {64}
+
+
 # ------------------------------------------- admin rule (review M1)
 
 
@@ -876,6 +916,7 @@ async def test_ai_task_generate_data_with_structure(
     assert command["source"] == "ai_task"
     assert command["text"] == "How many?"
     assert command["data"] == {"task_name": "count"}
+    assert command["result_key"] == "count"
     assert command["result_schema"]["type"] == "object"
     assert command["result_schema"]["properties"] == {"answer": {"type": "integer"}}
     assert command["on_timeout"] == "cancel"

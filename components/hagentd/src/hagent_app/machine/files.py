@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import os
 import re
@@ -114,6 +115,23 @@ class Stored:
 
     ref: dict[str, Any]
     path: Path
+
+
+def _copy_with(conn: sqlite3.Connection, agent_id: str, ident: str) -> str | None:
+    """The ID of the oldest item that repeats a message with this file."""
+    rows = conn.execute(
+        "SELECT id, data FROM machine_inbox WHERE agent_id = ?"
+        " AND resent_from IS NOT NULL ORDER BY id",
+        (agent_id,),
+    )
+    for row in rows:
+        listed = json.loads(row["data"]).get("attachments") or []
+        if any(
+            (a.get("id") if isinstance(a, dict) else a) == f"file-{ident}"
+            for a in listed
+        ):
+            return f"inbox-{row['id']}"
+    return None
 
 
 class Files:
@@ -299,7 +317,8 @@ class Files:
 
     async def prune(self) -> int:
         """Delete the unused files older than ``UNUSED_FOR``, the files
-        whose message is gone, and the content with no row. Return the
+        whose message is gone, and the content with no row. A file of a message
+        that the operator sent again goes to the copy (TASK-293.7). Return the
         count."""
         before = iso(self.now() - UNUSED_FOR)
 
@@ -314,9 +333,18 @@ class Files:
                     " FROM machine_inbox i WHERE 'inbox-' || i.id = message_id))",
                     (before,),
                 ).fetchall()
-                for row in rows:
-                    conn.execute("DELETE FROM machine_files WHERE id = ?", (row[0],))
-                return [(r[1], r[0]) for r in rows]
+                gone = []
+                for ident, agent_id in rows:
+                    copy = _copy_with(conn, agent_id, ident)
+                    if copy is not None:
+                        conn.execute(
+                            "UPDATE machine_files SET message_id = ? WHERE id = ?",
+                            (copy, ident),
+                        )
+                        continue
+                    conn.execute("DELETE FROM machine_files WHERE id = ?", (ident,))
+                    gone.append((agent_id, ident))
+                return gone
 
         gone = await self._db.run(run)
         for agent_id, ident in gone:

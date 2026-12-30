@@ -7,6 +7,8 @@ TASK-210.16).
 - ``GET api/agents/{id}/machine/inbox``: the inbox items.
 - ``POST api/agents/{id}/machine/inbox/{item_id}/remove``: the operator
   removes a waiting item, and the agent never gets it (TASK-210.26).
+- ``POST api/agents/{id}/machine/inbox/{item_id}/resend``: the operator sends
+  a failed item again (TASK-293.7).
 - ``GET api/agents/{id}/machine/problems``: what stops the model calls of
   the agent, and the number of the waiting items (section 18.8).
 - ``GET api/agents/{id}/machine/options``: the message options.
@@ -115,6 +117,8 @@ def chat_entries(
     agent_id: str,
     before: tuple[str, str] | None,
     limit: int,
+    *,
+    agent_on: bool = True,
 ) -> dict[str, Any]:
     """One page of the chat entries, newest first (section 18.2)."""
     rows = message_rows.chat_rows(
@@ -160,6 +164,7 @@ def chat_entries(
             row["failed"] = row.get("item_state") == "failed"
             item = item_of(row["id"])
             row["removed"] = item is not None and item.removed
+            row["resendable"] = agent_on and item is not None and item.no_resend is None
             entries.append({"type": "message", "cursor": cursor, **row})
             continue
         item = item_of(row.get("started_by"))
@@ -237,6 +242,10 @@ class MachineChatApi:
                 f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/remove",
                 self.remove_item,
             ),
+            web.post(
+                f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/resend",
+                self.resend_item,
+            ),
             web.get(f"{_BASE}/models", self.models),
             web.get(f"{_BASE}/problems", self.problems),
             web.get(f"{_BASE}/options", self.options),
@@ -288,7 +297,7 @@ class MachineChatApi:
             at, _, ident = cursor.partition("~")
             before = (at, ident)
         page = await self._chat.db().run(
-            lambda c: chat_entries(c, agent_id, before, limit)
+            lambda c: chat_entries(c, agent_id, before, limit, agent_on=agent.enabled)
         )
         cards = [e for e in page["entries"] if e["type"] == "request"]
         if cards and self._decisions is not None:
@@ -508,7 +517,8 @@ class MachineChatApi:
     async def inbox(self, request: web.Request) -> web.Response:
         """GET: one page of the inbox items of the agent, newest first, and the
         waiting items of each inbox."""
-        agent_id = await self._agent(request)
+        agent = await self._machine_agent(request)
+        agent_id = agent.id
         self._parts()
         state = request.query.get("state")
         if state is not None and state not in ITEM_STATES:
@@ -534,7 +544,7 @@ class MachineChatApi:
         page = items[:limit]
         return self._json(
             {
-                "items": [i.for_operator() for i in page],
+                "items": [i.for_operator(agent_on=agent.enabled) for i in page],
                 "next_cursor": page[-1].id if len(items) > limit else None,
                 "inboxes": [{"inbox": name, "waiting": n} for name, n in counts],
                 "more_inboxes": more,
@@ -552,6 +562,20 @@ class MachineChatApi:
             )
         except InboxError as err:
             raise _error(err) from None
+        return self._json(item.for_operator())
+
+    async def resend_item(self, request: web.Request) -> web.Response:
+        """POST: send a failed item again. The answer is the new item."""
+        agent = await self._machine_agent(request)
+        machine = self._parts()
+        if not agent.enabled:
+            raise ApiError(409, "agent_off", "the agent is off: turn it on first")
+        try:
+            item = await machine.resend(agent.id, request.match_info["item_id"])
+        except InboxError as err:
+            # Each refusal but ``not_found`` is about the state of now.
+            status = 404 if err.code == "not_found" else 409
+            raise ApiError(status, err.code, err.message) from None
         return self._json(item.for_operator())
 
     async def models(self, request: web.Request) -> web.Response:
