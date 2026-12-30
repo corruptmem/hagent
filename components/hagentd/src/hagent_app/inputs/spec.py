@@ -502,7 +502,11 @@ def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
                 raise InputValueError(msg)
             return int(number) if number.is_integer() else number
         case TextSpec():
-            if not is_text(value) or not spec.min <= len(value) <= spec.max:
+            if (
+                not isinstance(value, str)
+                or not spec.min <= len(value) <= spec.max
+                or not is_text(value)
+            ):
                 msg = (
                     f"{spec.key}: the text must have from {spec.min} to "
                     f"{spec.max} characters"

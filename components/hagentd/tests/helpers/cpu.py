@@ -1,4 +1,7 @@
-"""Thread CPU time between event loop turns and inside SQLite jobs."""
+"""Thread CPU time between event loop turns and inside SQLite jobs.
+
+This excludes waits, including time blocked on another thread's GIL.
+"""
 
 from __future__ import annotations
 

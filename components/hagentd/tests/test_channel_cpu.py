@@ -2,30 +2,39 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
 import aiohttp
+import httpx2
 import pytest
-from hagent_app.machine import bodies, files, otlp
+from hagent_app.machine import a2a, bodies, files, otlp
 from hagent_app.machine.channel_index import TEXTS
 from hagent_app.outputs.images import MAX_IMAGE_BYTES
 from hagent_app.router import InvocationRequest
 from helpers.cpu import Cpu, measure
-from test_machine_a2a import Port, _pair, _send
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
+    ExportLogsServiceRequest,
+)
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
+    ExportMetricsServiceRequest,
+)
+from test_machine_a2a import CARD, Port, _pair, _send
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414
 from test_machine_apis import Machine, _open
 from test_machine_apis import machine as machine  # noqa: PLC0414
 from test_machine_chat import Env, chat_env
 from test_machine_decisions import BODY
 from test_machine_ha import _auth
-from test_machine_models import KEYS, URL, _json
+from test_machine_models import KEYS, URL
 from test_machine_models import Env as ModelEnv
 from test_machine_models import make_env as make_env  # noqa: PLC0414
+from test_machine_traces import export, span
 
 # The bodyless paths include commands whose arguments are all in the URL.
 EMPTY = {
@@ -99,58 +108,101 @@ EMPTY = {
     "GET /radio/events",
 }
 
-# JSON whitespace fills the last bytes without changing the command.
+# Put the bytes inside a field. Some routes limit the field itself, so
+# a refusal after the channel has read the body is an expected result.
+FILL = "FILL_HERE"
+
+
+def _many() -> list[str]:
+    return ["x" * 38] * 98_999 + [FILL]
+
+
+def _full(command: Any, size: int = bodies.MAX_COMMAND_BYTES) -> bytes:
+    raw = json.dumps(command, separators=(",", ":")).encode()
+    assert raw.count(FILL.encode()) == 1
+    assert len(raw) - len(FILL) < size
+    return raw.replace(FILL.encode(), b"x" * (size - len(raw) + len(FILL)))
+
+
+def _telemetry(path: str) -> bytes:
+    def encode(text: str) -> bytes:
+        if path.endswith("/traces"):
+            return export(span(1, name=text))
+        if path.endswith("/logs"):
+            logs = ExportLogsServiceRequest()
+            entry = logs.resource_logs.add().scope_logs.add().log_records.add()
+            entry.body.string_value = text
+            return logs.SerializeToString()
+        metrics = ExportMetricsServiceRequest()
+        group = metrics.resource_metrics.add().scope_metrics.add()
+        group.metrics.add(name=text).sum.data_points.add(as_int=1)
+        return metrics.SerializeToString()
+
+    # The length fields of both messages have the same four-byte width.
+    probe = "x" * (1 << 21)
+    overhead = len(encode(probe)) - len(probe)
+    data = encode("x" * (bodies.MAX_BODY_BYTES - overhead))
+    assert len(data) == bodies.MAX_BODY_BYTES
+    return data
+
+
 COMMANDS: dict[str, Any] = {
-    "PUT /self/repos/<name>": {"path": "/root/project"},
-    "POST /shutdown/ready": {},
-    "POST /proposals/<id>/decline": {"note": "Done"},
-    "POST /ha/api/services/<domain>/<service>": {"entity_id": "light.kitchen"},
-    "PUT /notes/<target>": {"text": "Read", "seen": ""},
-    "PUT /outputs/<key>": {"platform": "sensor", "name": "Test"},
-    "POST /outputs/<key>/value": {"value": "on"},
-    "POST /outputs/values": {"values": {"test": "on"}},
-    "PUT /outputs/devices/<key>": {"name": "Test"},
-    "PUT /inputs/<key>": {"platform": "switch", "name": "Test"},
-    "POST /inputs/<key>/value": {"value": True},
-    "POST /inputs/<key>/items": {"summary": "test"},
-    "PATCH /inputs/<key>/items/<uid>": {"summary": "change"},
-    "PUT /ports/<name>": {"port": 8000, "mode": "api"},
-    "POST /a2a/<agent>/<tail>": _send(),
-    "POST /rooms": {"name": "Test", "agents": []},
-    "POST /rooms/<id>/members": {"agent_id": "a" * 32},
-    "POST /rooms/<id>/messages": {"text": "Hello"},
-    "PUT /rooms/<id>/messages/<n>/reactions": {"emoji": "👍"},
-    "PUT /rooms/hearing": {"hears": True},
-    "POST /messages": {"text": "Hello"},
-    "PATCH /messages/<id>": {"append": "Hello"},
-    "POST /messages/<id>/pin": {"title": "Test"},
-    "PUT /messages/options": {"options": []},
-    "POST /inbox/items": {"name": "test", "text": "Test"},
-    "POST /inbox/ack": {"ids": ["inbox-1"]},
-    "POST /inbox/<id>/lease": {"seconds": 60},
+    "PUT /self/repos/<name>": {"path": "/root/" + FILL},
+    "POST /shutdown/ready": {"shutdown_id": FILL},
+    "POST /proposals/<id>/decline": {"note": FILL},
+    "POST /ha/api/services/<domain>/<service>": {"entity_id": _many()},
+    "PUT /notes/<target>": {"text": FILL, "seen": ""},
+    "PUT /outputs/<key>": {"platform": "sensor", "name": FILL},
+    "POST /outputs/<key>/value": {"value": FILL},
+    "POST /outputs/values": {"values": {"test": FILL}},
+    "PUT /outputs/devices/<key>": {"name": FILL},
+    "PUT /inputs/<key>": {"platform": "switch", "name": FILL},
+    "POST /inputs/<key>/value": {"value": FILL},
+    "POST /inputs/<key>/items": {"summary": FILL},
+    "PATCH /inputs/<key>/items/<uid>": {"summary": FILL},
+    "PUT /ports/<name>": {"port": 8000, "mode": FILL},
+    "POST /a2a/<agent>/<tail>": _send(FILL),
+    "POST /rooms": {"name": FILL, "agents": []},
+    "POST /rooms/<id>/members": {"agent_id": FILL},
+    "POST /rooms/<id>/messages": {"text": FILL},
+    "PUT /rooms/<id>/messages/<n>/reactions": {"emoji": FILL},
+    "PUT /rooms/hearing": {"hears": FILL},
+    "POST /messages": {"text": FILL},
+    "PATCH /messages/<id>": {"append": FILL},
+    "POST /messages/<id>/pin": {"title": FILL},
+    "PUT /messages/options": {"options": _many()},
+    "POST /inbox/items": {"name": "test", "text": FILL},
+    "POST /inbox/ack": {"ids": _many()},
+    "POST /inbox/<id>/lease": {"seconds": FILL},
     "POST /inbox/<id>/result": None,
-    "POST /requests": {"kind": "radio", "reason": "Read devices"},
-    "POST /automations": {"config": {"alias": "Test"}, "reason": "test"},
+    "POST /requests": {"kind": "radio", "reason": FILL},
+    "POST /automations": {
+        "config": {"alias": "Test", "actions": _many()},
+        "reason": "test",
+    },
     "PUT /automations/<entity_id>": {
-        "config": {"alias": "Test"},
+        "config": {"alias": "Test", "actions": _many()},
         "reason": "test",
         "base": "a" * 64,
     },
-    "POST /automations/<entity_id>/run": {"action": "trigger"},
-    "POST /versions": {"label": "Test"},
-    "PUT /backup": {"exclude": []},
+    "POST /automations/<entity_id>/run": {"action": _many()},
+    "POST /versions": {"label": FILL},
+    "PUT /backup": {"exclude": _many()},
 }
 MODELS = {
     "GET /llm/openai/v1/models": None,
-    "POST /llm/openai/v1/decisions": BODY,
+    "POST /llm/openai/v1/decisions": {
+        **BODY,
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": FILL}]}],
+    },
     "POST /llm/openai/v1/chat/completions": {
         "model": "openai/gpt-4o-mini",
-        "messages": [{"role": "user", "content": "test"}],
+        "messages": [{"role": "user", "content": FILL}],
     },
-    "POST /llm/openai/v1/responses": {"model": "openai/gpt-4o-mini", "input": "test"},
+    "POST /llm/openai/v1/responses": {"model": "openai/gpt-4o-mini", "input": FILL},
     "POST /llm/anthropic/v1/messages": {
         "model": "claude-opus-5-5",
-        "messages": [{"role": "user", "content": "test"}],
+        "messages": [{"role": "user", "content": FILL}],
         "max_tokens": 10,
     },
 }
@@ -180,7 +232,9 @@ def _check(samples: list[Cpu]) -> None:
 
 async def _room_path(env: Env, agent: str, route: str) -> str:
     path = route.split()[1]
-    status, room = await env.call(agent, "POST", "/rooms", COMMANDS["POST /rooms"])
+    status, room = await env.call(
+        agent, "POST", "/rooms", {"name": "Test", "agents": []}
+    )
     assert status == 201
     ident = room["id"]
     if path.endswith("/reactions"):
@@ -204,7 +258,7 @@ async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]
         )
         (item,) = await env.read(agent, wait=25)
         ident = item["id"]
-        command = {"result": [1] * 97999 + ["end"]}
+        command = {"result": [1] * 97999 + [FILL]}
     elif path.startswith("/inbox/<id>"):
         status, _ = await env.call(agent, "POST", "/inbox/items", {"name": "test"})
         assert status == 201
@@ -242,8 +296,7 @@ async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]
     elif path == "/files":
         return "/files?name=test.bin", bytes(files.Limits().file_bytes)
     elif path.startswith("/otel/"):
-        # Protobuf field 2, wire type 2, length 32 MiB minus its five-byte header.
-        return path, b"\x12\xfb\xff\xff\x0f" + bytes(bodies.MAX_BODY_BYTES - 5)
+        return path, _telemetry(path)
     path = path.replace("<id>", ident).replace("<domain>/<service>", "light/turn_on")
     entity = "automation.test" if path.startswith("/automations/") else "light.kitchen"
     path = path.replace("<entity_id>", entity).replace("<target>", "light.hall")
@@ -251,9 +304,7 @@ async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]
     path = re.sub("<[^>]+>", "test", path)
     if path.endswith("/image"):
         return path, b"\x89PNG\r\n\x1a\n".ljust(MAX_IMAGE_BYTES, b"\0")
-    return path, None if command is None else json.dumps(command).encode().ljust(
-        bodies.MAX_COMMAND_BYTES
-    )
+    return path, None if command is None else _full(command)
 
 
 async def _request(
@@ -276,8 +327,11 @@ async def _request(
         path = f"/a2a/{receiver.id}/"
         if method == "POST":
             path += "message:send"
-            data = json.dumps(COMMANDS[route]).encode().ljust(bodies.MAX_COMMAND_BYTES)
+            data = _full(COMMANDS[route])
         else:
+            monkeypatch.setitem(CARD, "skills", [{"name": "x"}] * 58000)
+            extra = a2a.MAX_CARD - len(json.dumps(CARD).encode())
+            monkeypatch.setitem(CARD, "description", "x" * (extra + 1))
             path += ".well-known/agent-card.json"
             data = None
     else:
@@ -321,13 +375,17 @@ async def test_channel_cpu(
         samples = []
         async with aiohttp.ClientSession(connector=connector) as session:
             for _ in range(3):
+                if path.endswith(a2a.CARD_PATH):
+                    assert env.machine.a2a is not None
+                    env.machine.a2a._cards.clear()
                 if path.endswith("/websocket"):
                     async with session.ws_connect(URL + path) as ws:
                         await _auth(ws)
                         # aiohttp refuses a frame at or above max_msg_size.
-                        frame = '{"id":1,"type":"get_states"}'.ljust(
-                            bodies.MAX_COMMAND_BYTES - 1
-                        )
+                        frame = _full(
+                            {"id": 1, "type": "get_states", "test": FILL},
+                            bodies.MAX_COMMAND_BYTES - 1,
+                        ).decode()
                         with measure() as cpu:
                             await ws.send_str(frame)
                             assert (await ws.receive_json())["id"] == 1
@@ -340,10 +398,15 @@ async def test_channel_cpu(
                             headers={"Content-Type": kind},
                         ) as response:
                             raw = await response.read()
-                            assert response.status < 500 and response.status not in {
-                                405,
-                                413,
-                            }, (
+                            if path.endswith(a2a.CARD_PATH) or "/otel/" in path:
+                                assert response.status == 200, raw[:200]
+                            # Application fields can have tighter limits than the wire.
+                            if response.status == 413:
+                                assert (
+                                    b"64000 characters" in raw
+                                    or b"too many service values" in raw
+                                ), (route, raw[:150])
+                            assert response.status < 500 and response.status != 405, (
                                 route,
                                 response.status,
                                 raw[:200],
@@ -356,22 +419,61 @@ async def test_channel_cpu(
         _check(samples)
 
 
+class _Peer(httpx2.AsyncByteStream):
+    """Transfer data like a socket. A mock that joins all parts in one
+    turn would charge the channel for the work of the test client."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        size = 64 * 1024
+        for start in range(0, len(self.data), size):
+            yield self.data[start : start + size]
+            await asyncio.sleep(0)
+
+
 @pytest.mark.parametrize("route", sorted(MODELS))
 async def test_model_cpu(
-    route: str, make_env: Callable[..., Awaitable[ModelEnv]]
+    route: str,
+    make_env: Callable[..., Awaitable[ModelEnv]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
-    env.upstream.reply = lambda _: _json(200, {"usage": {"prompt_tokens": 1}})
-    method, path = route.split()
-    data = (
-        None
-        if method == "GET"
-        else json.dumps(MODELS[route]).encode().ljust(bodies.MAX_BODY_BYTES)
+    answer = _full(
+        {"usage": {"prompt_tokens": 1}, "text": FILL}, bodies.MAX_ANSWER_BYTES
     )
+
+    async def handle(
+        _transport: httpx2.MockTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        assert isinstance(request.stream, httpx2.AsyncByteStream)
+        async for _ in request.stream:
+            await asyncio.sleep(0)
+        return httpx2.Response(200, stream=_Peer(answer))
+
+    monkeypatch.setattr(httpx2.MockTransport, "handle_async_request", handle)
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
+    method, path = route.split()
+    data = None if method == "GET" else _full(MODELS[route], bodies.MAX_BODY_BYTES)
     samples = []
-    for _ in range(3):
-        with measure() as cpu:
-            status, raw, _headers = await env.call(method, path, raw=data)
-        assert status == 200, (status, raw[:200])
-        samples.append(cpu)
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with aiohttp.ClientSession(connector=connector) as session:
+        for _ in range(3):
+            with measure() as cpu:
+                async with session.request(
+                    method,
+                    URL + path,
+                    data=_Peer(data) if data else None,
+                    headers={"Authorization": "Bearer hagent"},
+                ) as response:
+                    assert response.status == 200, await response.content.read(200)
+                    size = 0
+                    async for part in response.content.iter_chunked(64 * 1024):
+                        size += len(part)
+                    if data is None:
+                        # GET lists local models without a provider call.
+                        assert size > 0
+                    else:
+                        assert size == len(answer)
+            samples.append(cpu)
     _check(samples)
