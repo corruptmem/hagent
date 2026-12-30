@@ -20,6 +20,7 @@ import time
 from hagent_app.app import STOP_SECONDS, App, AppContext
 from hagent_app.config import ConfigError, load_config
 from hagent_app.logredact import redact_logs, scrub_environment
+from hagent_app.storage.migrate import NewerDatabaseError
 from hagent_app.storage.modes import set_umask
 
 _LOG = logging.getLogger("hagent_app")
@@ -164,6 +165,9 @@ def main() -> int:
     except ConfigError as err:
         _LOG.error("configuration error: %s", err)
         return 2
+    except NewerDatabaseError as err:
+        _LOG.error("the app did not start: %s", err)
+        return 3
     return 0
 
 

@@ -317,15 +317,14 @@ time of `wait` is over, 5 when the app does not run or starts now, and 6 when th
 of the app is too large. The command needs root on the host, and no login.
 
 **Back to version 0.6.0 or older.** Such a version does not know the maintenance mode and
-does not have this command. It starts the agents, also when the mode was on. The database
-change of this feature only adds tables, so an older version can open the database after it.
-But one update can bring more than one change, and another change can need the copy of step
-1. So always make the copy, and put it back when you go back. The copy holds the state of
+does not have this command. It starts the agents, also when the mode was on. Such a version
+also does not check the database: it opens a database that it does not know, and can then
+write wrong data. So always make the copy, and put it back when you go back. The copy holds the state of
 its moment: when the mode was on, the new version is in the mode again after the next
 update. End it then.
 
-1. Stop the app and copy the data folder. An older image can often not open a
-   migrated database, so the copy is the safe way back:
+1. Stop the app and copy the data folder. An older version does not open a
+   database that a newer version changed, so the copy is the only way back:
 
    ```sh
    sudo systemctl stop hagent
@@ -342,7 +341,8 @@ update. End it then.
    ```
 
    To go back, stop the app, put the data folder and the unit back, and run
-   `sudo podman tag localhost/hagent:previous localhost/hagent:latest`.
+   `sudo podman tag localhost/hagent:previous localhost/hagent:latest`. See
+   "Back to the version before" below.
 2. Get the new version:
 
    ```sh
@@ -357,8 +357,25 @@ update. End it then.
 6. Remove old images: `sudo podman image prune -f`.
 
 Read `CHANGELOG.md` before an update. The app migrates its
-database at the start. Do not expect that an older image can open it: use the copy of
-step 1.
+database at the start: it changes the tables to the form that the new version needs.
+
+**Back to the version before.** The old image needs the copy of the data folder from step 1.
+When you start the old image on the database of the new version, the app ends at once with
+the exit status 3 and changes nothing. The log names the unknown migrations:
+
+```
+the app did not start: a newer version of hagent changed this database, so this
+version does not open it. Unknown migrations: 20261230120000_example. …
+```
+
+The unit starts the app again each 10 seconds, so the log repeats this line. There are two
+ways out:
+
+- Go forward: start the new image again. Nothing is lost.
+- Go back: stop the app, move `/var/lib/hagent` aside, and put the copy of step 1 back. The
+  changes after the copy are only in the folder that you moved. Then start the old image.
+
+An update that brings no migration changes nothing here: the old image opens its database.
 
 **Update from version 0.6.0 or older.** The unit does not name the AppArmor
 profile `hagent` and the seccomp profile `/etc/hagent/seccomp.json` any more.
