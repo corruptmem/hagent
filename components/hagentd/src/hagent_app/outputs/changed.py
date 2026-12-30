@@ -35,7 +35,7 @@ Terms:
 - **Would change**: a call that reached no HA entity: a record write.
 
 Bounds: the list reads at most ``MAX_SCAN`` change rows and
-``MAX_SCAN`` record writes of each record output in the window, newest
+``MAX_SCAN`` record writes across all outputs in the window, newest
 first. Past that bound, the response has ``truncated: true``.
 ``output_writes`` keeps at most 2000 rows for each output, so the record
 history of an output is at most that long. The history reads at most
@@ -50,15 +50,20 @@ for example ``code`` of ``lock.unlock``.
 
 from __future__ import annotations
 
+import asyncio
+import heapq
 import json
 import re
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from itertools import batched, islice
 from typing import Any, Literal
 
 from hagent_app.outputs import history, store
+from hagent_app.storage import Database
 
 # The tools of a change row: ``inspection.api.HA_ACTION_TOOLS``. The tools
 # package imports this package, so this module names them literally; a
@@ -332,16 +337,6 @@ def _audit_sql(extra: str = "") -> tuple[str, list[Any]]:
     return sql, args
 
 
-def audit_calls(
-    conn: sqlite3.Connection, agent_id: str, since: str, limit: int = MAX_SCAN
-) -> list[Call]:
-    """The change rows of the agent since ``since``, newest first."""
-    sql, args = _audit_sql(" AND created_at >= ? ORDER BY created_at DESC, id DESC")
-    sql += " LIMIT ?"
-    rows = conn.execute(sql, [agent_id, *args, since, limit])
-    return [_audit_call(r) for r in rows]
-
-
 # ------------------------------------------------------------ record writes
 
 
@@ -370,11 +365,11 @@ def _json_text(value: Any) -> tuple[Any, bool]:
 def _utc(text: str) -> datetime | None:
     try:
         moment = datetime.fromisoformat(text)
-    except ValueError:
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return moment.astimezone(UTC)
+    except ValueError, OverflowError:
         return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    return moment.astimezone(UTC)
 
 
 def record_time(at: Any, written_at: str) -> str:
@@ -454,34 +449,34 @@ def _record_writes(
         cursor = writes[-1].id
 
 
-def record_calls(
-    conn: sqlite3.Connection, agent_id: str, since: str, limit: int = MAX_SCAN
-) -> tuple[list[Call], int, bool]:
-    """The record writes of the agent since ``since``, newest first; the
-    count of skipped values; and whether the bound cut the list.
+_BATCH = 128
 
-    The function reads at most ``limit`` writes of each record output in
-    the window. A write time is never before its call time
-    (``record_time``), so the window of ``written_at`` holds each call of
-    the window.
-    """
+
+async def record_calls(
+    db: Database, agent_id: str, since: str
+) -> tuple[list[Call], int, bool]:
+    """Read all record outputs with one budget, newest write first."""
+    keys = await db.run(lambda c: record_keys(c, agent_id))
+    pages = [
+        await db.run(
+            partial(history.recent_ids, agent_id=agent_id, key=key, since=since)
+        )
+        for key in keys
+    ]
+    ids = heapq.merge(*pages, reverse=True)
     calls: list[Call] = []
     skipped = 0
-    cut = False
-    for key in record_keys(conn, agent_id):
-        for read, write in enumerate(_record_writes(conn, agent_id, key, None)):
-            if write.written_at < since:
-                break
-            if read == limit:
-                cut = True
-                break
+    for batch in batched(islice(ids, MAX_SCAN), _BATCH, strict=False):
+        writes = await db.run(
+            partial(history.by_ids, agent_id=agent_id, ids=list(batch))
+        )
+        for write in writes:
             call = parse_record(write)
             if call is None:
                 skipped += 1
             elif call.at >= since:
                 calls.append(call)
-    calls.sort(key=lambda c: c.at, reverse=True)
-    return calls, skipped, cut
+    return calls, skipped, next(ids, None) is not None
 
 
 # -------------------------------------------------------------------- list
@@ -524,8 +519,8 @@ def _group(calls: Iterable[Call]) -> list[dict[str, Any]]:
     return sorted(items, key=lambda i: i["last_at"], reverse=True)
 
 
-def changed(  # noqa: PLR0913 - the window and the page
-    conn: sqlite3.Connection,
+async def changed(  # noqa: PLR0913 - the window and the page
+    db: Database,
     agent_id: str,
     *,
     now: datetime,
@@ -535,11 +530,33 @@ def changed(  # noqa: PLR0913 - the window and the page
 ) -> dict[str, Any]:
     """The changed targets of the agent in the window, newest first."""
     since = (now - timedelta(days=days)).isoformat()
-    audit = audit_calls(conn, agent_id, since, MAX_SCAN + 1)
+
+    def fetch(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+        return conn.execute(sql, values).fetchall()
+
+    audit: list[Call] = []
+    while len(audit) <= MAX_SCAN:
+        extra = " AND created_at >= ?"
+        cursor: list[Any] = []
+        if audit:
+            extra += " AND (created_at, id) < (?, ?)"
+            cursor = [audit[-1].at, audit[-1].id]
+        sql, args = _audit_sql(extra + " ORDER BY created_at DESC, id DESC LIMIT ?")
+        values = [
+            agent_id,
+            *args,
+            since,
+            *cursor,
+            min(_BATCH, MAX_SCAN + 1 - len(audit)),
+        ]
+        rows = await db.run(fetch)
+        audit.extend(_audit_call(r) for r in rows)
+        if len(rows) < _BATCH:
+            break
     cut = len(audit) > MAX_SCAN
-    records, skipped, records_cut = record_calls(conn, agent_id, since, MAX_SCAN)
+    records, skipped, records_cut = await record_calls(db, agent_id, since)
     kept = [*audit[:MAX_SCAN], *records]
-    items = _group(kept)
+    items = await asyncio.to_thread(_group, kept)
     skipped += sum(c.dropped for c in kept)
     page = items[offset : offset + limit]
     more = offset + limit < len(items)

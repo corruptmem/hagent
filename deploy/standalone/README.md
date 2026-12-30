@@ -329,16 +329,19 @@ update. End it then.
 
    ```sh
    sudo systemctl stop hagent
-   sudo cp -a /var/lib/hagent /var/lib/hagent.bak
+   backup=$(sudo mktemp -d /var/lib/hagent.bak.XXXXXXXX) &&
+     sudo cp -a /var/lib/hagent "$backup/data" &&
+     printf 'Backup folder: %s\n' "$backup"
    ```
 
-   Give the old image its own tag, and copy the unit. The build moves the
+   Keep the folder name that the command prints. If the copy fails, stop here.
+   Give the old image its own tag, and copy the unit in the same shell. The build moves the
    tags `<version>` and `latest` to the new image, and step 6 deletes an
    image with no tag:
 
    ```sh
    sudo podman tag localhost/hagent:latest localhost/hagent:previous
-   sudo cp /etc/containers/systemd/hagent.container /var/lib/hagent.container.bak
+   sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"
    ```
 
    To go back, do each step of "Back to the version before" below.
@@ -355,7 +358,8 @@ update. End it then.
 5. Start the app: `sudo systemctl start hagent`.
 6. Remove old images: `sudo podman image prune -f`.
 
-Read `CHANGELOG.md` before an update. The app migrates its
+Read `CHANGELOG.md` before an update. For changes on `main` since the last
+release, read the notes in `docs/changes/`. The app migrates its
 database at the start: it changes the tables to the form that the new version needs.
 This can take minutes. The health check does not end the app in this time (section 8).
 
@@ -373,13 +377,16 @@ ways out:
 
 - Go forward: start the new image again. Nothing is lost.
 - Go back: do all of these steps, in this order. They put back the data, the unit and the
-  image of step 1. The changes after the copy are then only in `/var/lib/hagent.new`.
+  image of step 1. Use the backup folder from the most recent update. If you opened
+  a new shell, set `backup` to the folder name that step 1 printed. Check that
+  `$backup/data` and `$backup/hagent.container` exist. The changes after the copy
+  stay in `/var/lib/hagent.new`. If that path already exists, move it aside first.
 
   ```sh
   sudo systemctl stop hagent
   sudo mv /var/lib/hagent /var/lib/hagent.new
-  sudo cp -a /var/lib/hagent.bak /var/lib/hagent
-  sudo cp /var/lib/hagent.container.bak /etc/containers/systemd/hagent.container
+  sudo cp -a "$backup/data" /var/lib/hagent
+  sudo cp "$backup/hagent.container" /etc/containers/systemd/hagent.container
   sudo podman tag localhost/hagent:previous localhost/hagent:latest
   sudo systemctl daemon-reload
   sudo systemctl start hagent
@@ -530,6 +537,8 @@ The export leaves out:
 | The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
 | The login sessions | Each person signs in again on the new host. |
+| Access of connected programs and their tokens | Give each program access again on the new host. |
+| `machine-proposals/` and the proposals of connected programs | Each program must send its proposed changes again. |
 | `web-push-key`, and the devices with Web Push | The key is private, and a device belongs to a login session. Each person turns the notices on again on the new host. |
 | The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
 | `machine-repos/` | Mirrors of repositories in the machines. The app copies them again. |

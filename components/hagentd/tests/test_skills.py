@@ -489,6 +489,7 @@ def test_definition_skill_refs() -> None:
         [{"name": "guide"}, {"name": "guide", "version": 1}],
         [{"name": "Bad"}],
         [{"name": "ok", "version": 0}],
+        [{"name": "ok", "version": 1_000_001}],
         [{"name": f"s{i}"} for i in range(21)],
     ):
         with pytest.raises(ValidationError):

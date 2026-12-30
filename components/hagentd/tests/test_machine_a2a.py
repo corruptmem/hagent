@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -20,7 +21,8 @@ import pytest
 from aiohttp import web
 from hagent_app import json_text
 from hagent_app.agents import Agent, AgentDefinition
-from hagent_app.machine import a2a, bodies
+from hagent_app.machine import a2a, bodies, port_proxy
+from hagent_app.machine.traffic import Tap
 from hagent_app.peers.rules import sender_refusal
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_chat import Env
@@ -653,6 +655,83 @@ async def test_a_large_a2a_body_parses_off_the_event_loop(
     assert dump_thread != loop_thread, (
         "the forwarded body serialized on the loop thread"
     )
+
+
+async def test_card_reads_share_the_encoded_bytes(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sender, receiver = await _pair(env, port=None)
+    service = env.machine.a2a
+    assert service is not None
+    calls = 0
+    data = (
+        json.dumps(dict(CARD, skills=[{"name": "x"}] * 58000))
+        .encode()
+        .ljust(a2a.MAX_CARD)
+    )
+    assert len(data) == a2a.MAX_CARD
+
+    async def fetch(*args: Any, **kwargs: Any) -> tuple[int, dict[str, str], bytes]:
+        nonlocal calls
+        calls += 1
+        return 200, {}, data
+
+    monkeypatch.setattr(port_proxy, "fetch", fetch)
+    samples = []
+    for n in range(3):
+        start = time.thread_time()
+        for _ in range(100):
+            response = await service._card(receiver, str(n), 8000, sender, Tap())
+            assert response.status == 200
+        samples.append(time.thread_time() - start)
+        assert calls == n + 1
+    assert min(samples) < 0.050, samples
+
+
+async def test_card_parse_error_status(
+    env: Env, a2a_port: Port, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+
+    async def fetch(*args: Any, **kwargs: Any) -> tuple[int, dict[str, str], bytes]:
+        return 200, {}, b"[" * 100000 + b"]" * 100000
+
+    monkeypatch.setattr(port_proxy, "fetch", fetch)
+    status, _ = await env.call(sender.id, "GET", f"/a2a/{receiver.id}/{a2a.CARD_PATH}")
+    assert status == 502
+
+
+async def test_card_readers_share_only_their_own_fetch(
+    env: Env, a2a_port: Port, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    service = env.machine.a2a
+    assert service is not None
+    started = []
+    release = asyncio.Event()
+
+    async def fetch(
+        socket: str, *_args: Any, **_kwargs: Any
+    ) -> tuple[int, dict[str, str], bytes]:
+        started.append(socket)
+        await release.wait()
+        return 503, {}, b""
+
+    monkeypatch.setattr(port_proxy, "fetch", fetch)
+    addresses = [str(i) for i in range(9)]
+    calls = [
+        asyncio.create_task(service._card(receiver, sock, 8000, sender, Tap()))
+        for sock in [*addresses, *addresses]
+    ]
+    # Each fetch has reached the same gate, even if other ports wait.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    concurrent = set(started)
+    release.set()
+    answers = await asyncio.gather(*calls, return_exceptions=True)
+    assert all(isinstance(err, a2a.A2aError) for err in answers)
+    assert concurrent == set(addresses)
+    assert sorted(started) == addresses
 
 
 # ---------------------------------------- the link during a call (TASK-292.32)

@@ -57,11 +57,13 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
 
 from aiohttp import web
 
+from hagent_app import json_text
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine import bodies, port_proxy
@@ -94,6 +96,8 @@ MAX_TEXT: Final = 4000
 # The body of a call, as each other command of the channel (section 6).
 MAX_BODY: Final = bodies.MAX_COMMAND_BYTES
 MAX_CARD: Final = 1024 * 1024
+_CARD_SLOTS = 8
+type _CardKey = tuple[str, str, str, int]
 RATE_WINDOW: Final = timedelta(hours=1)
 # A task ID in a path: one segment.
 _TASK = re.compile(r"tasks/([^/:\x00-\x1f\x7f]{1,200})(:cancel)?")
@@ -342,18 +346,22 @@ def _task_of(data: bytes) -> dict[str, str] | None:
     ``None``. The machine is not trusted: only two short strings stay."""
     try:
         found = json.loads(data)
-    except ValueError:
+    except ValueError, RecursionError:
         return None
     task = found.get("task") if isinstance(found, dict) else None
     if not isinstance(task, dict):
         return None
     out: dict[str, str] = {}
-    if isinstance(task.get("id"), str):
-        out["id"] = task["id"][:200]
     status = task.get("status")
     state = status.get("state") if isinstance(status, dict) else None
-    if isinstance(state, str):
-        out["state"] = state[:64]
+    for key, value, limit in (("id", task.get("id"), 200), ("state", state, 64)):
+        if isinstance(value, str):
+            short = value[:limit]
+            try:
+                short.encode()
+            except UnicodeEncodeError:
+                continue
+            out[key] = short
     return out or None
 
 
@@ -391,6 +399,9 @@ class A2a:
     def __init__(self, parts: A2aParts) -> None:
         self._parts = parts
         self._lock = parts.lock
+        # Concurrent readers of one address share its fetch and parse.
+        self._fetching: dict[_CardKey, asyncio.Task[bytes]] = {}
+        self._cards: dict[_CardKey, tuple[float, bytes]] = {}
         # The last peer message of each sender and receiver pair in
         # ``deliver``: each message waits for the one before it, so that the
         # messages of one sender reach the port in their order.
@@ -772,7 +783,7 @@ class A2a:
             sender, _ = await self.link(peer.sender_id, receiver.id)
             status, data = await self._post_send(socket, port.port, sender, body, tap)
             _check_status(status)
-            return Delivered(status, _task_of(data))
+            return Delivered(status, await asyncio.to_thread(_task_of, data))
         except A2aError as err:
             code = err.code
             raise
@@ -840,6 +851,42 @@ class A2a:
     async def _card(
         self, receiver: Agent, socket: str, port: int, sender: Agent, tap: Tap
     ) -> web.Response:
+        # The port can vary its card by sender. The caller has already
+        # checked the live link and port, including on a cache hit.
+        key = (sender.id, receiver.id, socket, port)
+        cached = self._cards.get(key)
+        if cached is not None and cached[0] > time.monotonic():
+            data = cached[1]
+        else:
+            task = self._fetching.get(key)
+            if task is None:
+                task = asyncio.create_task(
+                    self._read_card(receiver, socket, port, sender, tap)
+                )
+                self._fetching[key] = task
+                task.add_done_callback(partial(self._card_done, key))
+                data = await asyncio.shield(task)
+                return web.Response(body=data, content_type=MEDIA_TYPE)
+            # Losing one reader must not cancel the fetch for the others.
+            data = await asyncio.shield(task)
+        _tapped(tap, 200, {"Content-Type": MEDIA_TYPE}, data)
+        return web.Response(body=data, content_type=MEDIA_TYPE)
+
+    def _card_done(self, key: _CardKey, task: asyncio.Task[bytes]) -> None:
+        self._fetching.pop(key, None)
+        if task.cancelled() or task.exception() is not None:
+            return
+        data = task.result()
+        # At most eight rewritten cards of at most 2 MiB each.
+        if len(data) <= 2 * MAX_CARD:
+            self._cards.pop(key, None)
+            if len(self._cards) >= _CARD_SLOTS:
+                self._cards.pop(next(iter(self._cards)))
+            self._cards[key] = time.monotonic() + 5, data
+
+    async def _read_card(
+        self, receiver: Agent, socket: str, port: int, sender: Agent, tap: Tap
+    ) -> bytes:
         try:
             status, headers, data = await port_proxy.fetch(
                 socket,
@@ -855,11 +902,15 @@ class A2a:
         if status != 200:  # noqa: PLR2004
             msg = f"the a2a port answered the card with HTTP {status}"
             raise A2aError("upstream_error", msg)
-        try:
-            card = json.loads(data)
-        except ValueError as err:
-            raise A2aError("upstream_error", "the agent card is not JSON") from err
-        return _json(rewrite_card(card, receiver.id))
+
+        def encoded() -> bytes:
+            try:
+                card = json.loads(data)
+                return json_text.dumps(rewrite_card(card, receiver.id)).encode()
+            except (ValueError, RecursionError) as err:
+                raise A2aError("upstream_error", "the agent card is not JSON") from err
+
+        return await asyncio.to_thread(encoded)
 
 
 def _operation(method: str, tail: str) -> str | None:

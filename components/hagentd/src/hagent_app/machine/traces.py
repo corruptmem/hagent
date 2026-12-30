@@ -551,7 +551,7 @@ def _row(
 
 
 def decode(
-    body: bytes, encoding: Encoding, limit: int, now: datetime, oldest: datetime
+    body: json_text.Raw, encoding: Encoding, limit: int, now: datetime, oldest: datetime
 ) -> Decoded:
     """The rows of one request. It runs in a worker thread. Raise
     ``otlp.MalformedError``."""
@@ -937,7 +937,7 @@ class Traces:
         self._refused[agent_id] += 1
 
     async def ingest(
-        self, agent_id: str, body: bytes, encoding: Encoding
+        self, agent_id: str, body: json_text.Raw, encoding: Encoding
     ) -> Counter[str]:
         """Store the spans of one request. Return the dropped spans by
         reason. Raise ``otlp.MalformedError``: then the app stores
