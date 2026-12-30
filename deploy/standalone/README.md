@@ -289,7 +289,10 @@ $M wait --timeout 600
 ```
 
 `wait` ends when no agent runs. The mode comes earlier than the time to prepare when each
-agent is ready. Then do the steps below. After the new version runs and you looked at the
+agent is ready. When hagent cannot check that each machine is off, the state stays
+`stopping`, `wait` does not end, and `fault` says why. Do not update in this state.
+
+After `wait`, do the steps below. After the new version runs and you looked at the
 UI, start the agents again:
 
 ```sh
@@ -307,14 +310,19 @@ $M end
 
 Each command prints the state as JSON. The exit status is 0 when the command worked, 1 when
 the app refused it, 2 for a wrong argument, 3 when `wait` found no planned stop, 4 when the
-time of `wait` is over, and 5 when the app does not run or starts now. The command needs
-root on the host, and no login.
+time of `wait` is over, 5 when the app does not run or starts now, and 6 when the answer
+of the app is too large. The command needs root on the host, and no login.
 
-Version 0.6.0 and older do not have this command. If you go back to such a version, it
-starts the agents.
+**Back to version 0.6.0 or older.** Such a version does not know the maintenance mode and
+does not have this command. It starts the agents, also when the mode was on. The database
+change of this feature only adds tables, so an older version can open the database after it.
+But one update can bring more than one change, and another change can need the copy of step
+1. So always make the copy, and put it back when you go back. The copy holds the state of
+its moment: when the mode was on, the new version is in the mode again after the next
+update. End it then.
 
-1. Stop the app and copy the data folder. An older image cannot open a
-   migrated database, so the copy is the way back:
+1. Stop the app and copy the data folder. An older image can often not open a
+   migrated database, so the copy is the safe way back:
 
    ```sh
    sudo systemctl stop hagent
@@ -346,7 +354,8 @@ starts the agents.
 6. Remove old images: `sudo podman image prune -f`.
 
 Read `CHANGELOG.md` before an update. The app migrates its
-database at the start. An older image cannot open a migrated database.
+database at the start. Do not expect that an older image can open it: use the copy of
+step 1.
 
 **Update from version 0.6.0 or older.** The unit does not name the AppArmor
 profile `hagent` and the seccomp profile `/etc/hagent/seccomp.json` any more.

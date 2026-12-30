@@ -3445,13 +3445,18 @@ stop comes at its time in any case.
 | Request | Body | Response |
 |---|---|---|
 | `GET /shutdown` | none | `200` with the state for this agent |
-| `POST /shutdown/ready` | `{"note"?}` (at most 500 characters) | `200` with the same state |
+| `POST /shutdown/ready` | `{"shutdown_id", "note"?}` (the note has at most 500 characters) | `200` with the same state |
 
 The answer gives `state`: `none`, `planned`, `stopping` or `maintenance`. For an open stop,
 it also gives `shutdown_id`, `stops_at`, `seconds_left`, `expected_seconds`, `reason`, and
 `ready_at` and `note` of this agent. A
 second call replaces the note. The operator sees the note as text of the agent. With no
 planned stop, `POST /shutdown/ready` answers `conflict`.
+
+`shutdown_id` says which stop the agent prepared for. The app compares it in the
+transaction of the write. An answer for a stop that is over gets `conflict`, so a late
+answer never ends the time to prepare of the next stop. `hagent-cli shutdown ready` without
+`--shutdown` takes the ID of the stop that is planned at that moment.
 
 ## 6. Limits
 
@@ -7442,13 +7447,20 @@ each one can bring the things that it controls to a safe state.
 | State | Gate | Machines | Way out |
 |---|---|---|---|
 | `planned` | open | run, with all functions | a cancel, each agent is ready, or the time `stops_at` |
-| `stopping` | closed | the app stops them | no machine runs any more, or the end |
+| `stopping` | closed | the app stops them | the app saw that no machine runs and no call is open, or the end |
 | `maintenance` | closed | off | the end |
 
 - An agent that does not run counts as ready. An agent that never says "ready" gets the
   whole time.
 - An agent can say "ready" in the middle of a turn. The app then waits until the agent
   acked the notice, at most 30 s and never past `stops_at`.
+- Before an early stop, the app asks Incus which machines run. An agent whose machine it
+  finds then gets the notice and its time. A machine between two states, or a start in this
+  moment, holds the early stop back.
+- **The app never says "maintenance" without a check.** When Incus does not answer, or when
+  the machine harness does not run and the app knows a machine, the state stays `stopping`.
+  The field `fault` then says why, in the UI and for the host. The gate stays closed. An
+  installation that never had a machine needs no check.
 - Machines stop in the normal way: Incus gets 30 s for a clean stop, then it kills the
   machine (section 18.11).
 - Only an operator or a program on the host ends the mode. The app never does.
@@ -7457,11 +7469,14 @@ each one can bring the things that it controls to a safe state.
 
 The table `shutdowns` has one row for each shutdown. A unique index permits one open row.
 The table `shutdown_agents` has one row for each agent: its notice, its "ready" and its
-note, `ran` (the machine ran when the gate closed) and `wants` (something asked for a
-start while the gate was closed).
+note, `ran` (the machine ran when the gate closed), `was_on` and `version` (could the agent
+run at that moment, and its definition version), and `wants` (something asked for a start
+while the gate was closed).
 
 The app reads the open row before it starts a machine. So the mode stays through a
-restart and an update, and also through an export and a restore.
+restart and an update, and also through an export and a restore. When `stops_at` passed
+while the app was off, the app closes the gate at this moment too. The last known states
+then say which machines ran.
 
 An app from before TASK-288 ignores both tables, so a rollback needs no revert file. That
 app does not know the mode: **it starts the agents**. After the next update, the open row
@@ -7482,6 +7497,13 @@ code asks for the mode.
 - The gate has two steps. **Closed**: no machine start and no model call. **Sealed**: the
   channel refuses each call too, with the code `maintenance`. The gate seals after the
   first round of stops, so that a program in the machine can end in a clean way.
+- The gate counts what is inside: each machine start, each model call until its last byte,
+  each request on the channel and each command of an open HA WebSocket. A call can wait
+  between its check and its effect. So the state `maintenance` comes only when the count is
+  zero. The app gives the open calls 10 s, and then it cancels them. When a call does not
+  end, the state stays `stopping` with a `fault`.
+- A model call asks the gate again after its budget reservation. A refused call returns the
+  reservation and costs nothing.
 - The router, the scheduler, the rooms, the peers, a sub-agent, a connected program and
   `hagent.invoke` have no check of their own. Their work becomes an inbox item, and the
   machine does not start for it.
@@ -7502,8 +7524,12 @@ has `event`, `shutdown_id`, `reason`, `text` and more fields:
 - `text` is one sentence of the app, for a program that does not know the kind.
 - The item goes straight into the inbox. No minimum interval, no queue and no limit holds
   it back, and it never merges with another item. A read gives it before older items.
-- A `planned` item that no read took expires at the cancel. Each `planned` item expires
-  when the gate closes. So no agent prepares for a stop that is over.
+- Each `planned` item expires at the cancel and when the gate closes, also when the agent
+  has its lease. So the item never comes back after its lease, and no agent prepares for a
+  stop that is over. A late ack of such an item works and changes nothing.
+- The default agent reads the inbox before each turn when it is full, so an item of this
+  kind goes before the work that it holds. It gives a `planned` item no turn after it read
+  the end of this stop.
 
 ### 22.5 What happens to other work
 
@@ -7529,13 +7555,27 @@ as it is.
 
 `python -m hagent_app.maintenance` is the command: `start`, `cancel`, `status`, `wait` and
 `end`. `deploy/standalone/README.md` section 7 shows its use. `wait` also works through a
-restart of the app.
+restart of the app. It asks only for the state and the fault, which is a small answer for
+each number of agents. It prints a fault on the standard error.
 
 ### 22.7 The end
 
-The app stores the end, opens the gate, gives each agent with `ran` the item `ended`, and
-starts its machine. An agent with only `wants` starts by the normal rules and gets no item.
-An agent that the operator turned off, stopped or deleted in the meantime stays off.
+The app stores the end, opens the gate and starts the agents. It works out the list from
+stored facts, in the transaction of the end. So a crash of the app loses no start. An agent
+that is on, and that the operator did not stop, starts when one of these is true:
+
+- Its machine ran before the mode (`ran`). Only this agent gets the item `ended`.
+- It is new, somebody turned it on or let it run again, or its definition changed
+  (`was_on` and `version`).
+- An item came into its inbox in the mode.
+- Something else asked for a start (`wants`).
+
+Each other agent that was idle before stays off. A request that comes at the moment of the
+end waits for it. Then the machine starts as on each day.
+
+The list changes while the mode is on, for example when a person makes an agent. The app
+sends the event `maintenance` for each change of the list, and the UI loads the state again
+before it asks to end the mode.
 
 ### 22.8 Limits
 
@@ -7545,3 +7585,4 @@ An agent that the operator turned off, stopped or deleted in the meantime stays 
 | Expected length | 300 s | 0 to 604,800 s |
 | Reason, and note of an agent | none | 500 characters |
 | Machines that stop or start at the same time | | 6 |
+| Time of the open calls after the last machine stopped | 10 s | |

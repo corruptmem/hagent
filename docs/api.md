@@ -352,7 +352,7 @@ The two other `POST` routes take no body.
    "id": "<32 hex>", "state": "planned", "origin": "ui", "by": "<name or null>",
    "reason": "An update of hagent", "prepare_seconds": 300, "expected_seconds": 300,
    "created_at": "...", "stops_at": "...", "closed_at": null, "reached_at": null,
-   "ended_at": null, "seconds": null,
+   "ended_at": null, "seconds": null, "fault": null,
    "agents": [{"agent_id": "<32 hex>", "name": "Heating", "status": "ready",
                "ready_at": "...", "note": "The pump is off.", "starts_again": true}]},
  "last": null,
@@ -367,6 +367,8 @@ The two other `POST` routes take no body.
   the session.
 - `now` is the time of the app. Count down with it, because the clock of the browser can
   be wrong.
+- `fault` says why `stopping` does not go on: the app cannot check the machines, or a call
+  does not end. A machine can still run then. Else it is null.
 - `status` of an agent is `preparing`, `ready`, `stopping` or `off` (its machine does not
   run). `starts_again` says if the end starts it.
 - `note` is text of the agent. Show it as text.
@@ -380,7 +382,8 @@ The two other `POST` routes take no body.
 | 409 | `not_in_maintenance` | The stop did not begin yet. Use the cancel. |
 | 503 | `starting` | The app starts now |
 
-Each change sends the event topic `maintenance`. A start or a restart of a machine in the
+Each change sends the event topic `maintenance`, also when another set of agents
+`starts_again`. A start or a restart of a machine in the
 mode gives 409 `maintenance`.
 
 ## Web Push
