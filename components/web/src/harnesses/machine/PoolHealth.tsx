@@ -9,7 +9,7 @@ import { HealthCard, StatusLine } from "../../screens/health/HealthCard";
 
 const REFRESH_MS = 10_000;
 
-export default function PoolHealth() {
+export function PoolHealth() {
   const { data, error } = useQuery({
     queryKey: machineChatKeys.pool,
     queryFn: getMachinePool,

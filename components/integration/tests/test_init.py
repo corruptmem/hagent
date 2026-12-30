@@ -10,8 +10,9 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import os
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import probatio
 import pytest
@@ -164,6 +165,65 @@ async def test_link_recovers_from_a_connection_with_no_answer(
                     writer.close()
     await fake_app.start()  # the same port
     await wait_for(hass, lambda: state(hass, link) == STATE_ON)
+
+
+class _DroppingSocket:
+    """A link connection that the app closes after ``seconds``."""
+
+    closed = False
+
+    def __init__(self, clock: list[float], seconds: float) -> None:
+        self._clock = clock
+        self._seconds = seconds
+
+    def __aiter__(self) -> _DroppingSocket:
+        return self
+
+    async def __anext__(self) -> None:
+        self._clock[0] += self._seconds
+        raise StopAsyncIteration
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+async def test_the_back_off_starts_again_only_after_a_stable_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-292.36. ``None`` is a refused connection, and a number is the time
+    that a connection stayed open."""
+    stable = const.STABLE_SECONDS
+    script = [None, 0.0, 5.0, stable - 1, 0.0, stable, None, 0.0, stable * 9, 0.0]
+    clock = [1000.0]
+    delays: list[float] = []
+
+    async def open_link(*_args: Any) -> tuple[Any, dict[str, Any]]:
+        seconds = script[len(delays)]
+        if seconds is None:
+            msg = "no answer"
+            raise link_module.LinkUnavailableError(msg)
+        return _DroppingSocket(clock, seconds), {"type": "hello"}
+
+    async def sleep(seconds: float) -> None:
+        delays.append(seconds)
+        if len(delays) == len(script):
+            await client.stop()
+
+    monkeypatch.setattr(link_module, "open_link", open_link)
+    monkeypatch.setattr(link_module, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(link_module, "sleep", sleep)
+    client = link_module.LinkClient(
+        cast(Any, None),
+        "ws://127.0.0.1",
+        "secret",
+        on_hello=lambda _hello: None,
+        on_message=lambda _message: None,
+        on_connection=lambda _connected: None,
+        backoff_initial=1,
+        backoff_max=10,
+    )
+    await client.run()
+    assert delays == [1, 2, 4, 8, 10, 1, 2, 4, 1, 2]
 
 
 async def test_app_down_at_start_loads_the_entry_with_the_link_off(
@@ -382,6 +442,54 @@ async def test_invoke_returns_the_response_data(
     assert command["wait"] is True
     assert command["timeout"] == 12
     assert command["on_timeout"] == "cancel"
+
+
+async def test_invoke_sends_a_date_as_text(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """A template or a YAML automation can put a date into ``data``."""
+    device = await _ready(hass, fake_app)
+    data = {
+        "day": date(2026, 12, 30),
+        "at": datetime(2026, 12, 30, 8, 5, tzinfo=UTC),
+        "nested": [{"time": time(8, 5)}],
+        "large": 10**30,
+        3: "a number as a key",
+    }
+    await hass.services.async_call(
+        DOMAIN, "invoke", {"device_id": device.id, "data": data}, blocking=True
+    )
+    assert fake_app.commands[-1]["data"] == {
+        "day": "2026-12-30",
+        "at": "2026-12-30T08:05:00+00:00",
+        "nested": [{"time": "08:05:00"}],
+        "large": 10**30,
+        "3": "a number as a key",
+    }
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"a": [object()]},
+        {"a": timedelta(hours=1)},
+        {date(2026, 12, 30): 1},
+        {"a": float("nan")},
+        {"a": [{"b": float("-inf")}]},
+        {3: "x", "3": "y"},
+        {"a": [{True: 1, "true": 2}]},
+    ],
+    ids=["object", "duration", "date-key", "nan", "infinity", "key", "nested-key"],
+)
+async def test_invoke_refuses_data_that_is_not_json(
+    hass: HomeAssistant, fake_app: FakeApp, data: dict[Any, Any]
+) -> None:
+    device = await _ready(hass, fake_app)
+    with pytest.raises(ServiceValidationError, match="`data` holds a value"):
+        await hass.services.async_call(
+            DOMAIN, "invoke", {"device_id": device.id, "data": data}, blocking=True
+        )
+    assert fake_app.commands == []
 
 
 async def test_invoke_names_the_inbox(hass: HomeAssistant, fake_app: FakeApp) -> None:
@@ -898,6 +1006,26 @@ async def test_conversation_sends_assist_invocations(
     assert command["source"] == "assist"
     assert command["conversation_id"] == result.conversation_id
     assert command["data"]["language"] == "en"
+
+
+@pytest.mark.parametrize("assist", [False, True])
+async def test_assist_that_changed_while_the_entry_was_not_loaded(
+    hass: HomeAssistant, fake_app: FakeApp, assist: bool
+) -> None:
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: agent_device(hass) is not None)
+    old = entity_id(hass, "conversation", "conversation")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    fake_app.agents = [agent(assist=assist)]
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    status = entity_id(hass, "sensor", "status")
+    await wait_for(hass, lambda: hass.states.is_state(status, "idle"))
+    await hass.async_block_till_done()
+    found = er.async_get(hass).async_get_entity_id(
+        "conversation", DOMAIN, f"{AGENT}_conversation"
+    )
+    assert found == (old if assist else None)
+    assert (hass.states.get(old) is not None) is assist
 
 
 async def test_conversation_reports_an_unreachable_app(

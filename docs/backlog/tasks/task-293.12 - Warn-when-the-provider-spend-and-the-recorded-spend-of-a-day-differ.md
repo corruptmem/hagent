@@ -1,9 +1,11 @@
 ---
 id: TASK-293.12
 title: Warn when the provider spend and the recorded spend of a day differ
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:51'
+updated_date: '2026-12-30 18:15'
 labels:
   - review
   - idea
@@ -32,3 +34,9 @@ Source: code review of 2026-12-30, feature S12. The operator has not selected th
 - [ ] #2 When the change is above the recorded OpenRouter cost of that day by more than a setting, HA shows a repair issue with both numbers.
 - [ ] #3 The cost view shows both numbers for each day, and "not compared" for a provider with no balance endpoint.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "relay"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

@@ -24,7 +24,7 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
 | 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `not_editable`, `entity_disabled`, `room_full`, `peer_off` |
-| 10 | A part behind the channel failed: HA, a provider or a peer. | `maintenance`, `ha_unavailable`, `delivery_unknown`, `not_ready`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
+| 10 | A part behind the channel failed: HA, a provider or a peer. | `agent_off`, `maintenance`, `ha_unavailable`, `delivery_unknown`, `not_ready`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
 | 11 | The other agent answered with an HTTP error. | `peer_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
 

@@ -9,7 +9,7 @@ sends. It keeps HA in step with the app:
 - An ``agent`` message adds or updates one agent. An ``agent_removed``
   message removes its device, and so all its entities.
 - When an agent stops allowing Assist, the runtime removes its
-  conversation entity.
+  conversation entity, also when it stopped while the entry was not loaded.
 - A ``result`` message that no caller received as response data fires the
   ``hagent_result`` event (design section 9.2).
 - Managed outputs (link revision 2, task-64): each agent snapshot holds
@@ -20,7 +20,8 @@ sends. It keeps HA in step with the app:
   changes no output entity. An app of revision 2 leaves the field out when
   it cannot read the outputs or when the snapshot is too large. The
   runtime then keeps the last output list of the agent, so the entities
-  keep their values.
+  keep their values. A list from before the connection only keeps the
+  entities: they are not available until the app sends the list again.
 - Blocked fingerprints (link revision 3, TASK-66.8.1): the snapshot of a
   code agent lists the failures that the agent could not fix in its fix
   attempts. Since TASK-82.4 the list holds the failures that three issues
@@ -526,6 +527,9 @@ class HagentRuntime:
         # The index of the last snapshot of each agent, with that snapshot.
         # The cache holds the snapshot, so its identity stays unique.
         self._indexes: dict[str, tuple[Mapping[str, Any], AgentIndex]] = {}
+        # The lists (``outputs``, ``inputs``) that the app sent on this
+        # connection, by agent. See ``current``.
+        self._sent: set[tuple[str, str]] = set()
         self.events = EventInbox(self)
 
     # ------------------------------------------------------------ state
@@ -557,6 +561,18 @@ class HagentRuntime:
         index = index_agent(agent)
         self._indexes[key] = (agent, index)
         return index
+
+    def current(self, agent_id: str, items: str) -> bool:
+        """True if the app sent the list ``items`` of the agent on this
+        connection. Until then, the runtime can hold a list from before the
+        connection (``_keep_outputs``). It keeps the entities, but its values
+        can be old, so the entities are not available."""
+        return (agent_id, items) in self._sent
+
+    def _note_lists(self, agent: Mapping[str, Any]) -> None:
+        """Note the lists that a message of the app holds."""
+        agent_id = str(agent["id"])
+        self._sent |= {(agent_id, i) for i in ("outputs", "inputs") if i in agent}
 
     def event_output(self, agent_id: Any, key: Any) -> str | None:
         """The unique ID of an event output that the snapshot of the agent
@@ -597,21 +613,29 @@ class HagentRuntime:
         installation = hello.get(INSTALLATION_BUDGETS)
         self.installation_list = isinstance(installation, list)
         agents = {str(a["id"]): dict(a) for a in hello.get("agents") or []}
+        self._sent = set()
         for agent_id, agent in agents.items():
+            self._note_lists(agent)
             self._keep_outputs(self.agents.get(agent_id), agent)
             self._keep_inputs(self.agents.get(agent_id), agent)
-        for agent_id in set(self.agents) - set(agents):
+        # The new list first: each registry change below can write an entity,
+        # and the entities are available from here on.
+        before, self.agents = self.agents, agents
+        for agent_id in set(before) - set(agents):
             self._forget(agent_id)
         for agent_id, agent in agents.items():
-            old = self.agents.get(agent_id)
-            if old is not None and old.get("assist") and not agent.get("assist"):
+            # Also for an agent that this run did not know: Assist can go off
+            # while the entry is not loaded.
+            if not agent.get("assist"):
                 self._remove_conversation(agent_id)
-        self.agents = agents
         self._remove_stale_devices()
         self._remove_stale_outputs()
         self._remove_stale_inputs()
         self._remove_stale_issues()
-        for agent in agents.values():
+        for agent_id, agent in agents.items():
+            # The entities write the new values with their context before the
+            # devices change: a new name of a device also writes its entities.
+            self._signal_agent(agent_id)
             self._update_device(agent)
             self._sync_devices(agent)
             self._sync_issue(agent)
@@ -654,12 +678,15 @@ class HagentRuntime:
             old = self.agents.get(agent_id)
             if old is not None and old.get("assist") and not agent.get("assist"):
                 self._remove_conversation(agent_id)
+            self._note_lists(agent)
             self._keep_outputs(old, agent)
             self._keep_inputs(old, agent)
             self.agents[agent_id] = agent
             if old is not None:
                 self._remove_gone_outputs(old, agent)
                 self._remove_gone_inputs(old, agent)
+            # Before the devices change, as in ``on_hello``.
+            self._signal_agent(agent_id)
             self._update_device(agent)
             self._sync_devices(agent)
             self._sync_issue(agent)
@@ -727,6 +754,39 @@ class HagentRuntime:
 
     # ---------------------------------------------------------- registry
 
+    def own_entity(self, platform: str, unique_id: str) -> er.RegistryEntry | None:
+        """The registry entry of an entity of this config entry, or ``None``.
+
+        A unique ID holds the agent ID, not the installation. Two installs can
+        have the same agent IDs: one is then a copy of the other (a restore
+        with ``--new-identity``). HA gives the entity to the entry that added
+        it first, and the other entry must not change it.
+        """
+        found = self._registered(platform, unique_id)
+        if found is None or found.config_entry_id != self.entry.entry_id:
+            return None
+        return found
+
+    def is_foreign(self, platform: str, unique_id: str) -> bool:
+        """True if the entity belongs to another config entry. HA would give it
+        to this entry when it has no live state, for example when a person
+        disabled it or while the other entry is not loaded."""
+        found = self._registered(platform, unique_id)
+        return found is not None and found.config_entry_id not in {
+            None,
+            self.entry.entry_id,
+        }
+
+    def _registered(self, platform: str, unique_id: str) -> er.RegistryEntry | None:
+        entities = er.async_get(self.hass)
+        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
+        return None if entity_id is None else entities.async_get(entity_id)
+
+    def _remove_entity(self, platform: str, unique_id: str) -> None:
+        found = self.own_entity(platform, unique_id)
+        if found is not None:
+            er.async_get(self.hass).async_remove(found.entity_id)
+
     def _forget(self, agent_id: str) -> None:
         """Remove the device of ``agent_id``, all its entities and its
         repair issue."""
@@ -740,6 +800,7 @@ class HagentRuntime:
             self.hass, DOMAIN, repo_issue_id(self.entry.entry_id, agent_id)
         )
         self._indexes.pop(agent_id, None)
+        self._sent -= {(agent_id, "outputs"), (agent_id, "inputs")}
         for ids in self.added.values():
             ids.discard(agent_id)
             prefixes = (output_unique_id(agent_id, ""), input_unique_id(agent_id, ""))
@@ -1144,13 +1205,9 @@ class HagentRuntime:
             ):
                 names.append(room)
         area_id = None if device is None else device.area_id
-        entity_id = er.async_get(self.hass).async_get_entity_id(
-            str(output.get("platform")), DOMAIN, unique_id
-        )
-        if entity_id is not None:
-            entry = er.async_get(self.hass).async_get(entity_id)
-            if entry is not None and entry.area_id is not None:
-                area_id = entry.area_id
+        entry = self.own_entity(str(output.get("platform")), unique_id)
+        if entry is not None and entry.area_id is not None:
+            area_id = entry.area_id
         if device is not None:
             names += [device.name, device.name_by_user]
         area = self._area_name(area_id)
@@ -1184,10 +1241,7 @@ class HagentRuntime:
         entities = er.async_get(self.hass)
         for output_key, output in self.index(agent).outputs.items():
             unique_id = output_unique_id(agent_id, output_key)
-            entity_id = entities.async_get_entity_id(
-                str(output.get("platform")), DOMAIN, unique_id
-            )
-            entry = None if entity_id is None else entities.async_get(entity_id)
+            entry = self.own_entity(str(output.get("platform")), unique_id)
             if entry is None:
                 continue
             options = dict(entry.options.get(DOMAIN) or {})
@@ -1249,31 +1303,20 @@ class HagentRuntime:
             for key, item in found.items()
         ]
         for item, unique_id in items:
-            entity_id = entities.async_get_entity_id(
-                str(item.get("platform")), DOMAIN, unique_id
-            )
-            if entity_id is None:
+            entry = self.own_entity(str(item.get("platform")), unique_id)
+            if entry is None:
                 continue  # The platform adds it on its device.
             target = targets[output_device(devices, item)]
-            entry = entities.async_get(entity_id)
-            if entry is not None and entry.device_id != target:
-                entities.async_update_entity(entity_id, device_id=target)
+            if entry.device_id != target:
+                entities.async_update_entity(entry.entity_id, device_id=target)
 
     def _remove_conversation(self, agent_id: str) -> None:
         self.tracked("conversation").discard(agent_id)
-        entities = er.async_get(self.hass)
-        entity_id = entities.async_get_entity_id(
-            "conversation", DOMAIN, f"{agent_id}_conversation"
-        )
-        if entity_id is not None:
-            entities.async_remove(entity_id)
+        self._remove_entity("conversation", f"{agent_id}_conversation")
 
     def _remove_output_entity(self, platform: str, unique_id: str) -> None:
         self.tracked(f"output_{platform}").discard(unique_id)
-        entities = er.async_get(self.hass)
-        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
-        if entity_id is not None:
-            entities.async_remove(entity_id)
+        self._remove_entity(platform, unique_id)
 
     def _remove_gone_outputs(self, old: Agent, new: Agent) -> None:
         """Remove the entity of each output that the new snapshot dropped."""
@@ -1302,10 +1345,7 @@ class HagentRuntime:
 
     def _remove_input_entity(self, platform: str, unique_id: str) -> None:
         self.tracked(f"input_{platform}").discard(unique_id)
-        entities = er.async_get(self.hass)
-        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
-        if entity_id is not None:
-            entities.async_remove(entity_id)
+        self._remove_entity(platform, unique_id)
 
     def _remove_gone_inputs(self, old: Agent, new: Agent) -> None:
         """Remove the entity of each input that the new snapshot dropped."""

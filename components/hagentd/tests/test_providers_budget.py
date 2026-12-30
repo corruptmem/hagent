@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
@@ -436,6 +437,37 @@ def test_resets_at_uses_the_zone_offset_across_a_clock_change() -> None:
     reset = Meter.resets_at(fake)  # type: ignore[arg-type]
     assert reset.utcoffset() == timedelta(0)
     assert reset == datetime(2026, 10, 26, 0, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("hour", [0, 1, 3, 12, 23])
+@pytest.mark.parametrize(
+    ("day", "start"),
+    [
+        # The clocks go forward and back during these days.
+        (date(2026, 3, 29), datetime(2026, 3, 29, 0, 0, tzinfo=UTC)),
+        (date(2026, 10, 25), datetime(2026, 10, 24, 23, 0, tzinfo=UTC)),
+        (date(2026, 7, 1), datetime(2026, 6, 30, 23, 0, tzinfo=UTC)),
+    ],
+)
+@pytest.mark.parametrize("system", [False, True], ids=["zone", "system-clock"])
+def test_the_start_of_the_budget_day_stays_the_same_all_day(
+    monkeypatch: pytest.MonkeyPatch, system: bool, day: date, start: datetime, hour: int
+) -> None:
+    """HA takes another start for a new day (TASK-292.36). The system clock gives
+    a time with a fixed offset."""
+    zone = ZoneInfo("Europe/London")
+    now = datetime(day.year, day.month, day.day, hour, 30, tzinfo=zone)
+    if system:
+        monkeypatch.setenv("TZ", "Europe/London")
+        time.tzset()
+        now = now.astimezone(UTC).astimezone()
+    try:
+        fake = SimpleNamespace(_clock=lambda: now)
+        found = Meter.day_start(fake, day.isoformat())  # type: ignore[arg-type]
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert found == start
 
 
 async def test_a_refusal_names_the_budget_and_its_numbers(
