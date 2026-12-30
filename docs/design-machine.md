@@ -4002,7 +4002,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `provider_calls` | One metered call | No count cap | Keep for costs and budgets | `providers/meter.py` |
 | `budget_reservations` | One amount per pending call | Active reservations | Release on completion or startup. Keep pending charges through deletion | `providers/meter.py` |
 | `budget_holds` | Amount and day | By payer | Keep for the budget day or until reset at startup | `providers/meter.py` |
-| `tool_audit` | Request 4 KiB, 128 KiB for approved note history | Reads 100,000. Denials 1,000 plus one summary per UTC day | Reads 14 days and denials 30 days, then delete. Keep the last read ID and the permanent change history | `tools/audit.py`, `agents/record_retention.py` |
+| `tool_audit` | Request 4 KiB | Reads 100,000. Denials 1,000 plus one summary per UTC day | Reads 14 days and denials 30 days, then delete. Keep the last read ID and the permanent change history | `tools/audit.py`, `agents/record_retention.py` |
+| `audit_note_history` | Full request up to 128 KiB | One per long note change | Keep with the audit entry for note history and restores | `tools/audit.py`, `machine/note_api.py` |
 | `audit_denials` | Day, count and summary ID | One per active day | Delete. Prune previous days | `tools/audit.py` |
 | `audit_sequence` | One integer | One per installation | Keep to prevent ID reuse | `tools/audit.py` |
 | `tool_scope_snapshots` | Entity sets from the registry | One | Keep last comparison state with the agent identity | `tools/monitor.py` |

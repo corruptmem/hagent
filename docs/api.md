@@ -5144,7 +5144,8 @@ has `shadow`: `true` for an old would-be write of the removed code harness.
   `daily_summary`. It has no invocation or trace.
 - A request above 4 KiB keeps the target fields that fit, the full size
   (`request_bytes`) and the SHA-256 digest (`sha256`) of the sorted ASCII
-  JSON. Permitted note writes keep up to 128 KiB for note history.
+  JSON. The app keeps long note requests separately for note history
+  and restores, up to 128 KiB each.
 - `origin` is `machine` for an HA call from a machine through its channel.
   An old row can have `code` or `null`.
 - `previous` is the previous version of the item of an `admin` change.

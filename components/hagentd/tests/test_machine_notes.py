@@ -618,3 +618,16 @@ async def test_a_failed_change_has_nothing_to_put_back(
     answer = await api.post(path, json={"seen": body["note_version"]})
     assert (answer.status, _code(await answer.json())) == (409, "not_restorable")
     assert notes.ha.entities["light.lounge"] == "Good"
+
+
+async def test_long_note_has_compact_audit_and_full_history(
+    notes: Notes, api: TestClient[Any, Any]
+) -> None:
+    text = "🎵" * 10_000
+    await notes.put("light.lounge", text, SOFA)
+    base = f"/api/agents/{notes.env.agent.id}/notes/changes"
+    [change] = (await (await api.get(base)).json())["items"]
+    assert change["after"] == text
+    [row] = [r for r in await notes.env.audit() if r["tool"] == "notes.set"]
+    assert len(row["request"].encode()) <= 4096
+    assert json.loads(row["request"])["request_bytes"] > 100_000

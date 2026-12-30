@@ -121,14 +121,9 @@ _TARGET_FIELDS = (
 )
 
 
-def _request(call: AuditCall, *, permitted: bool) -> str:
-    raw = _json(call.request)
-    note = permitted and call.tool in ("notes.set", "notes.restore")
-    if len(raw) <= (NOTE_BYTES if note else REQUEST_BYTES):
+def _request(call: AuditCall, raw: str) -> str:
+    if len(raw) <= REQUEST_BYTES:
         return raw
-    if note:
-        msg = "the note exceeds the history limit"
-        raise ValueError(msg)
     # Keep structured fields so the normal redaction still applies. Never
     # embed a fragment of a JSON string that could hide a sensitive key.
     part: dict[str, Any] = {
@@ -208,7 +203,7 @@ class AuditLog:
                     call.invocation_id,
                     call.tool,
                     call.level,
-                    _request(call, permitted=False),
+                    _request(call, _json(call.request)),
                     code,
                     reason[:1024],
                     *_stored(call.origin),
@@ -230,6 +225,11 @@ class AuditLog:
         trace = current_trace.get()
 
         def run(conn: sqlite3.Connection) -> int:
+            raw = _json(call.request)
+            note = call.tool in ("notes.set", "notes.restore")
+            if note and len(raw) > NOTE_BYTES:
+                msg = "the note exceeds the history limit"
+                raise ValueError(msg)
             cur = conn.execute(
                 "INSERT INTO tool_audit (id,created_at, agent_id, agent_version,"
                 " invocation_id, tool, level, request, decision, status,"
@@ -244,7 +244,7 @@ class AuditLog:
                     call.invocation_id,
                     call.tool,
                     call.level,
-                    _request(call, permitted=True),
+                    _request(call, raw),
                     None if previous is None else _json(previous),
                     previous_note,
                     *_stored(call.origin),
@@ -252,6 +252,11 @@ class AuditLog:
                     *(trace or (None, None)),
                 ),
             )
+            if note and len(raw) > REQUEST_BYTES:
+                conn.execute(
+                    "INSERT INTO audit_note_history(audit_id,full_request) VALUES(?,?)",
+                    (cur.lastrowid, raw),
+                )
             return int(cur.lastrowid or 0)
 
         return await self._write(call, trace, run)
@@ -290,6 +295,9 @@ class AuditLog:
                 if _summary(conn, row[0], row[1], now) is not None:
                     conn.execute("DELETE FROM tool_audit WHERE id=?", (row_id,))
                     return
+                conn.execute(
+                    "DELETE FROM audit_note_history WHERE audit_id=?", (row_id,)
+                )
                 conn.execute(
                     "UPDATE tool_audit SET decision = 'denied', status = 'denied',"
                     " reason_code = ?, reason = ?, code_read = 0, finished_at = ?"

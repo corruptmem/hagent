@@ -419,7 +419,7 @@ _HOUR = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:00:00Z")
 # whole request. A history request also holds its times, so each call would
 # be a group of its own. A service call adds its service.
 _TARGET = (
-    # Large legacy rows and approved notes need no JSON walk here.
+    # Large legacy rows need no JSON walk here.
     "CASE WHEN octet_length(request) > 4096 THEN '' WHEN NOT"
     " json_valid(request) THEN ''"
     " WHEN tool = 'ha.call_service' THEN"
