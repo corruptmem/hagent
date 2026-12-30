@@ -14,6 +14,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
+from hagent_app.skills import service
 from hagent_app.skills.component import SkillsComponent
 from hagent_app.skills.fetch import Download, FetchError, GitTree
 from helpers.agents import definition
@@ -220,15 +221,15 @@ async def test_preview_scan_budget(api: Api, monkeypatch: pytest.MonkeyPatch) ->
         return Download(url, data)
 
     monkeypatch.setattr(FakeHttp, "get", get)
+    # The scan of SKILL.md takes less than 1 ms, and that of each large file more than
+    # 1 s. So the budget ends in the first large file on each machine.
+    monkeypatch.setattr(service, "SCAN_SECONDS", 0.05)
     with measure() as cpu:
         preview = await api.skills.library().preview(
             "url", "https://example.org/demo.zip"
         )
     assert cpu.loop < 0.050
     warnings = {w["file"]: w["threats"] for w in preview["warnings"]}
-    assert "injection" in warnings["SKILL.md"]
-    assert any(
-        "timeout" in threats
-        for path, threats in warnings.items()
-        if path.endswith(".md") and path != "SKILL.md"
-    )
+    assert "injection" in warnings.pop("SKILL.md")
+    # The scan of all files has one budget.
+    assert list(warnings.values()) == [["timeout"]]

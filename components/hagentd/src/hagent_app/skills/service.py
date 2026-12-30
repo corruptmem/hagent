@@ -69,6 +69,8 @@ GITHUB = "github"
 # the way of the import, because the two ways have other limits.
 _IMPORT_NOTE = "import from "
 MAX_QUERY = 500
+# The CPU time of the scan of one preview, for all its files.
+SCAN_SECONDS = 4.0
 
 type Lineage = Callable[[str], Awaitable[Sequence[str]]]
 
@@ -707,8 +709,8 @@ def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:
     texts = {SKILL_FILE: doc.text, **doc.files}
     failure: str | None
     try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-m", "hagent_app.skills.scan"],
+        result = subprocess.run(  # noqa: S603 - a fixed program and a number
+            [sys.executable, "-I", "-m", "hagent_app.skills.scan", str(SCAN_SECONDS)],
             env={},
             input=json.dumps(texts).encode(),
             stdout=subprocess.PIPE,
