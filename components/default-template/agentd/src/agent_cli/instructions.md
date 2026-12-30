@@ -550,7 +550,7 @@ history becomes a summary, but the folder of each turn keeps everything:
 - `inputs/` has the files that the operator sent, and a long text of a message.
 - `outputs/` has each large result of a tool. The result names the file.
 
-Read these files when you need a detail of an earlier turn. Use `rg` or `jq`: a file
+Read these files when you need a detail of an earlier turn. Use `grep` or `jq`: a file
 can be large. Do not change or delete them. When the store is full, the program deletes
 the oldest results first.
 
