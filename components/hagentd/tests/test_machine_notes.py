@@ -199,6 +199,31 @@ async def test_the_notes_load_again_after_the_source_was_away() -> None:
     assert (await book.read())[0].entities == {"a.b": "New"}
 
 
+@pytest.mark.parametrize(("changes", "current"), [(1, True), (2, False)])
+async def test_a_change_during_the_read_is_not_current(
+    changes: int, current: bool
+) -> None:
+    """Second review, SHOULD 2: the event comes after the source took the old notes."""
+    reads = 0
+
+    class Source:
+        def available(self) -> bool:
+            return True
+
+        async def read(self) -> Notes2:
+            nonlocal reads
+            reads += 1
+            if reads <= changes:
+                book._changed()
+            return Notes2({"a.b": "Old" if reads == 1 else "New"})
+
+    link = SimpleNamespace(connected=True, link=1)
+    book = NoteBook(cast("Any", Source()), cast("Any", link), lambda: 0.0)
+    found, good = await book.read()
+    assert (found.entities["a.b"], good) == ("New", current)
+    assert (await book.read())[1] is True
+
+
 async def test_a_failure_of_the_notes_gives_a_warning(notes: Notes) -> None:
     notes.ha.broken = True
     body = await notes.get("entities?q=lounge")

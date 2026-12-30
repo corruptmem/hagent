@@ -246,12 +246,12 @@ class NoteBook:
     def available(self) -> bool:
         return self._source.available()
 
+    def _unchanged(self) -> bool:
+        """No event and no new connection came since the start of the last load."""
+        return self._link == self._ha.link and self._loaded == self._changes
+
     def _fresh(self) -> bool:
-        return (
-            self._clock() < self._next
-            and self._link == self._ha.link
-            and self._loaded == self._changes
-        )
+        return self._clock() < self._next and self._unchanged()
 
     async def read(self) -> tuple[Notes, bool]:
         """All notes, and true when they are not old. With no source: no notes."""
@@ -260,9 +260,13 @@ class NoteBook:
             self._changed()
             return Notes(), True
         async with self._reading:
-            if self._ha.connected and not self._fresh():
-                await self._load()
-            return self._notes, self._good and self._ha.connected
+            # A change during the load needs one more. With a change in that one too,
+            # the caller gets the notes with a warning.
+            for _ in range(2):
+                if self._ha.connected and not self._fresh():
+                    await self._load()
+            good = self._good and self._ha.connected and self._unchanged()
+            return self._notes, good
 
     async def _load(self) -> None:
         self._link, self._loaded = self._ha.link, self._changes

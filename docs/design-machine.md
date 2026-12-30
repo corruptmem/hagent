@@ -3567,7 +3567,8 @@ permissions panel, or approves a request of the kind `notes` (section 5.10).
 - The thing is the entry in the registry of HA, not the entity ID. A person can give an
   entity another ID, and Entity Notes moves the note with it. When the old ID goes to
   another entity, the version of the first entity does not fit it. An entity with no entry
-  in the registry has only its ID, so the app cannot see such a change.
+  in the registry has only its ID. When another entity with no entry takes this ID, the
+  app cannot see it, and the version still fits: this limit is accepted.
 - The executor checks the right first. An agent without it gets `scope_denied`, and no
   call reaches HA.
 - The app then reads the note from HA. When `seen` names another text, the app writes
@@ -3600,7 +3601,7 @@ entity ID. The app refuses it with a reason in these cases:
 change something, for each agent, also with `tools.ha.admin` and when
 `tools.ha.services.allow` names it. The error names the command for notes. The four
 services that only read stay open under the usual rules. One way stays: an agent with
-`admin` can write an automation or a script in HA that calls such a service.
+`admin` can start a script or an automation that is in HA already and changes notes.
 
 **No integration.** The app looks for the services in its registry snapshot. When one of
 them is absent, it calls none of them. The directory then works with no notes and no
