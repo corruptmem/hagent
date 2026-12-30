@@ -80,6 +80,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum handler model calls per call",
     help: "The most model calls that the handlers make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
   },
+  "guardrails.max_ha_changes": {
+    label: "Maximum HA changes per minute",
+    help: "Limit HA service changes and admin changes across all calls of this agent in 60 seconds. Reads do not count. Set the limit in Outputs. Empty turns it off. Zero blocks each change. Choose a value well above normal use.",
+  },
   "guardrails.max_outputs": {
     label: "Maximum managed outputs and inputs",
     help: "The most managed outputs and inputs, counted together, that the agent defines itself. A managed output is an HA entity that shows a value of the agent, for example a sensor or an image. A managed input is an HA entity that a person changes, for example a button or a thermostat. hagent refuses a new one past the limit. 0 refuses every new one. 0 to 500.",
@@ -211,6 +215,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Read: domains",
     help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these domains: each entity of the domain. A change starts a new history epoch.",
     example: "light, sensor",
+  },
+  "tools.ha.read.except": {
+    label: "Read exceptions",
+    help: "These entities, devices, labels and domains block both Read and Control. The rules also apply to inputs and approved requests.",
+  },
+  "tools.ha.control.except": {
+    label: "Control exceptions",
+    help: "These entities, devices, labels and domains block Control. An independent Read target or input can still give Read.",
   },
   "tools.ha.control.all": {
     label: "Control: all of Home Assistant",
@@ -1031,6 +1043,11 @@ export const MACHINE_BUDGET_TEXT = {
 /** The labels and toggletips of the limits in the /outputs panel (TASK-241.5). */
 export const MACHINE_OUTPUTS_TEXT = {
   heading: "Limits",
+  maxHaChangesLabel: "HA changes per minute",
+  maxHaChanges:
+    "This limit counts HA service calls that can make changes and admin changes. Reads do not count. Leave empty for no extra limit. Set 0 to block changes or 1 to 600 to stop a runaway agent.",
+  invalidHaLimit: "Leave empty or enter a whole number from 0 to 600.",
+  zeroHaWarning: "0 blocks HA service changes and admin changes.",
   maxOutputChangesLabel: "Value changes per minute",
   maxOutputChanges:
     "The most managed output values that the agent changes in 60 seconds. A confirmation of an unchanged value does not count. Managed input changes have the same limit with counts of their own. 0 refuses every change. 0 to 2,000. Default: 120.",

@@ -24,6 +24,8 @@
 #   quota_off      quotas are not enabled on the pool: no disk limit holds;
 #   check_failed   "btrfs qgroup show" failed for another reason (for
 #                  example a wrong POOL_PATH).
+# The app knows one more state, "other_limit", for a host that holds the disk
+# limits with no btrfs quota. This script never writes it.
 #
 # The app container has no btrfs tools, a read-only mount of the pool and no
 # permission for a rescan or for the switch, so the host runs this script.

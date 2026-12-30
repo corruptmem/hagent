@@ -107,6 +107,7 @@ from hagent_app.machine.origins import OriginError, SandboxOrigins, admission
 from hagent_app.machine.pool import (
     QGROUP_STATUS,
     PoolProblem,
+    has_other_limit,
     pool_problems,
     status_problem,
 )
@@ -2507,8 +2508,11 @@ class MachineComponent:
         path = Path(config.root_dir) / QGROUP_STATUS
 
         def read() -> list[PoolProblem]:
+            now = time.time()
             return pool_problems(
-                machines.pool.state(), status_problem(path, time.time())
+                machines.pool.state(),
+                status_problem(path, now),
+                other_limit=has_other_limit(path, now),
             )
 
         return await asyncio.to_thread(read)

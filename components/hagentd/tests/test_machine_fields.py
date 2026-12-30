@@ -120,6 +120,18 @@ def _scope(key: str) -> Callable[[Env, Agent], Awaitable[Any]]:
     return read
 
 
+async def _control_status(env: Env, agent: Agent) -> int:
+    """A control call through the channel. A zero bound stops the first call."""
+    connector = aiohttp.UnixConnector(path=str(_sock(env, agent)))
+    url = "http://127.0.0.1:3180/ha/api/services/switch/turn_on"
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.post(url, json={"entity_id": "switch.kettle"}) as response,
+    ):
+        assert response.status in (200, 429)
+        return response.status
+
+
 async def _radio_status(env: Env, agent: Agent) -> int:
     """The status of ``GET /radio/scanners`` (TASK-254.3): 403 without the
     radio group. The test app has no radio store, so with the group the
@@ -313,6 +325,9 @@ def _ha_probes() -> dict[str, Probe]:
             probes[f"tools.ha.{scope}.{target}"] = _pair(
                 base, {f"tools__ha__{scope}": changed}, _scope(scope)
             )
+        probes[f"tools.ha.{scope}.except"] = _pair(
+            base, {f"tools__ha__{scope}": {**_KETTLE, "except": _KETTLE}}, _scope(scope)
+        )
     control = {"tools__ha__control": _KETTLE}
     probes["tools.ha.services.any"] = _pair(
         {**control, "tools__ha__services": {"allow": ["switch.turn_on"]}},
@@ -450,6 +465,14 @@ PROBES: dict[str, Probe] = {
     "tools.radio": _pair({}, {"tools__radio": True}, _radio_status),
     "tools.notes": _pair({}, {"tools__notes": True}, _notes_status),
     "guardrails.max_outputs": _output_guardrail("max_outputs", 0, 1),
+    "guardrails.max_ha_changes": _pair(
+        {
+            "tools__ha": {"control": _KETTLE, "services": {"any": True}},
+            "guardrails__max_ha_changes": 0,
+        },
+        {"guardrails__max_ha_changes": 1},
+        _control_status,
+    ),
     "guardrails.max_output_changes": _output_changes,
     "guardrails.output_keys": _output_guardrail("output_keys", ["other_*"], ["power"]),
     "guardrails.output_platforms": _output_guardrail(

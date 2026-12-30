@@ -1222,6 +1222,13 @@ fields:
 A **scope** lists entities, devices, areas, floors, labels or domains, or
 sets `all`. So one agent can read the whole home and control 4 entities.
 The read scope of the agent is `read`, `control` and its inputs together.
+Each scope can subtract `entities`, `devices`, `labels` and `domains` in
+`except` (TASK-293.3). Subtract the control exceptions before control gives
+read access. Apply the read exceptions to all sources of read access and
+to control. These rules also apply to `all` and to approved requests.
+If a registry change can affect an exception, wait for current data before
+granting access to the affected entity.
+
 An agent with no target and no `admin` has no HA access: it receives only
 its inputs.
 

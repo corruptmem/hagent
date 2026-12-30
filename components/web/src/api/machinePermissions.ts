@@ -114,3 +114,27 @@ export const haCatalogQuery = () =>
       request<Catalog>("GET", "api/ha/catalog", undefined, signal),
     staleTime: 30_000,
   });
+
+interface EffectiveScope {
+  all: boolean;
+  entities: string[];
+}
+
+interface EffectivePermissions {
+  version: number;
+  registry_stale: boolean;
+  ha: { read?: EffectiveScope; control?: EffectiveScope };
+}
+
+export const effectivePermissionsQuery = (agentId: string, version: number) =>
+  queryOptions({
+    queryKey: ["inspect", "permissions", agentId, version],
+    queryFn: ({ signal }) =>
+      request<EffectivePermissions>(
+        "GET",
+        `api/inspect/agents/${encodeURIComponent(agentId)}/permissions?limit=1`,
+        undefined,
+        signal,
+      ),
+    refetchInterval: 30_000,
+  });

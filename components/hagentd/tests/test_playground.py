@@ -55,8 +55,37 @@ net = load("net")
 door = load("door")
 way_out = load("way_out")
 
+MIB, GIB = 1024**2, 1024**3
+
 
 # ------------------------------------------------------------ the machines
+
+
+@dataclass
+class FakeUse:
+    """The numbers of a container. ``use.Use`` has its own test."""
+
+    held: Any = field(
+        default_factory=lambda: {
+            "memory": 2 * GIB,
+            "cpu": [100_000, 100_000],
+            "disk": 2 * GIB,
+        }
+    )
+    used: Any = field(
+        default_factory=lambda: {
+            "cpu": 7_000_000_000,
+            "memory": 300 * MIB,
+            "disk": 170 * MIB,
+            "oom_kills": 0,
+        }
+    )
+
+    def limits(self) -> Any:
+        return self.held
+
+    def now(self) -> Any:
+        return self.used
 
 
 @dataclass
@@ -69,6 +98,7 @@ class FakeMachine:
     terminals: set[int] = field(default_factory=set)
     left: asyncio.Event = field(default_factory=asyncio.Event)
     starts: int = 0
+    use: Any = field(default_factory=FakeUse)
 
     async def start(self) -> None:
         self.orders.append("start")
@@ -114,7 +144,12 @@ async def _container(control: Path, machine: FakeMachine) -> None:
 async def _serve(control: Path, machine: FakeMachine) -> None:
     """The loop of ``runner.serve`` with this machine."""
     reader, writer = await asyncio.open_unix_connection(str(control))
-    hello = {"hello": "1", "image": "IMAGE_VERSION=12\n", "start": machine.starts}
+    hello = {
+        "hello": "1",
+        "image": "IMAGE_VERSION=12\n",
+        "start": machine.starts,
+        "limits": machine.use.limits(),
+    }
     writer.write(json.dumps(hello).encode() + b"\n")
     commands = wire.Commands(machine, writer)
     tasks = set()
@@ -147,7 +182,8 @@ async def _playground(folder: Path, count: int = 2) -> AsyncIterator[Setup]:
     listeners = [await slot.listen() for slot in server.slots.values()]
     api = web.AppRunner(server.api())
     await api.setup()
-    await web.UnixSite(api, str(sock)).start()
+    await web.UnixSite(api, str(state / "api.sock")).start()
+    front = await server.front(str(sock), str(state / "api.sock"))
     containers = [FakeMachine() for _ in range(count)]
     loops = [
         asyncio.create_task(_container(root / "slots" / str(n) / "ctl/ctl.sock", m))
@@ -177,6 +213,7 @@ async def _playground(folder: Path, count: int = 2) -> AsyncIterator[Setup]:
             loop.cancel()
         await asyncio.gather(*loops, return_exceptions=True)
         await client.close()
+        front.close()
         await api.cleanup()
         for listener in listeners:
             listener.close()
@@ -456,7 +493,7 @@ async def test_the_answer_of_a_short_command_can_come_before_its_stream(
 
 
 async def test_what_is_missing_says_so(play: Setup) -> None:
-    machine = await play.machines.provision("one")
+    await play.machines.provision("one")
     await play.machines.start("one")
     assert await play.machines.snapshots("one") == []
     name = "agent-20270101t000000z-abcdef"
@@ -466,9 +503,6 @@ async def test_what_is_missing_says_so(play: Setup) -> None:
     for kind in ("definition", "schedule"):
         await play.machines.snapshot("one", name.replace("agent", kind))
     assert await play.machines.snapshots("one") == []
-    with pytest.raises(IncusError, match="The playground has no file view"):
-        async with play.client.files(machine.name, machine.paths):
-            pass
 
 
 async def test_a_restart_of_the_stand_in_keeps_the_machines(play: Setup) -> None:
@@ -749,7 +783,8 @@ def test_a_machine_keeps_nothing_and_sees_no_folder_of_a_person() -> None:
         for mount in machine["volumes"]:
             source, _, mode = mount.split(":")
             assert mode == "ro"
-            assert source in {"./runner.py", "./wire.py", *compose["volumes"]}
+            programs = {f"./{name}.py" for name in ("runner", "wire", "files", "use")}
+            assert source in programs | set(compose["volumes"])
 
 
 async def test_the_door_connects_only_to_its_fixed_places(

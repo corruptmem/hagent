@@ -53,12 +53,14 @@ type NextDue = Callable[[str | None], Awaitable[dict[str, str | None]]]
 
 
 def _scope_view(scope: ResolvedScope, known: list[str]) -> dict[str, Any]:
-    if scope.all:
+    if scope.unrestricted:
         return {"all": True, "entities": [], "domains": []}
     return {
         "all": False,
         "entities": sorted(scope.entity_set(known)),
-        "domains": sorted(scope.domains),
+        "domains": []
+        if scope.restricted or scope.alternative
+        else sorted(scope.domains),
     }
 
 
