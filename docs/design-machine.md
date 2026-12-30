@@ -5017,6 +5017,16 @@ The operator sees the records in the /report panel (`GET
 - When the machine stops, crashes or goes, or when the agent is off, the app
   closes all connections.
 
+### 10.7 Allow a refused host (TASK-293.8)
+
+A record of the web requests with the result `not_listed` and a host has the
+action "Allow". A confirmation shows the entry, always `host:port` and never
+`*.domain`. The UI adds it to `machine.egress` with the normal save of the
+definition. A record has no action when it has no host, when it has another
+result, or when the list already covers the host. For an IP address, the
+confirmation says that it can be a device of the home: an entry with an
+address also permits a private address (section 10.2).
+
 ## 11. Versions and revert
 
 - **Saves.** The outer shell saves a version (an Incus snapshot):
@@ -7839,6 +7849,11 @@ messages") gives the routes.
   numbers and its reads with it. The reads of a person who left HA stay: a row
   holds the ID of the person and a number.
 
+The UI also shows the number of unread chats in the tab title and on the icon
+of the installed app (TASK-293.22). It counts the chats and the rooms that
+the list of chats marks as unread, from the same two routes. An app that is
+closed keeps the last number on its icon.
+
 ### 18.20 Build notes of TASK-268.4: API calls between agents
 
 Section 5.15 has the rules of a call. This section has the record.
@@ -7897,6 +7912,37 @@ counts in memory, and counts in the database again before it removes.
 `machineTraffic.test.tsx`. A raw TCP server stands in for the machine. It proves
 for each check of the link, the field, the path and the limits that no connection
 reaches the machine.
+
+### 18.21 History of the definition and of the settings (TASK-293.6)
+
+A **restore** saves an earlier state again as a new state. It removes
+nothing from the history.
+
+The panel `/history` of the chat lists the versions of the definition with
+the time, the cause and the person. A version opens its comparison with
+another version: each field that differs, with a mark on each
+**permission**. A permission is a field that says what the agent can do or
+spend. Each field is a permission, except `name`, `kind`, `instructions`,
+`operator_instructions`, `skills`, `result`, `concurrency` and
+`on_failure` (`components/web/src/history/definitionChanges.ts`). So a new
+field counts as a permission until a person decides that it is none.
+
+A host of `machine.egress` can have an end time (`machine.egress_ends`).
+The comparison judges each host by how long it stays open from now. So a
+restore that keeps a host open for longer, or that opens an ended host
+again, names it under the permissions that come back.
+
+General > History of the settings lists each settings change. "Go back to
+before this change" restores the state before it. That state also takes
+back each later change. API keys never change.
+
+Both restores ask first. The dialog compares the earlier state with the
+state of now, and names each permission that comes back and each one that
+goes away. The restore names the state that the dialog showed
+(`base_version` of the agent, `base_id` of the settings history). When that
+state is old, the app changes nothing, and the dialog shows the new
+comparison and asks again. No history entry holds an API key, and a
+definition holds no secret.
 
 ## 19. New machine agent: image, skills and limits (TASK-210.30, TASK-264.2)
 

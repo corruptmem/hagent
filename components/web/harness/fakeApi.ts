@@ -45,6 +45,7 @@ import {
   DIAGNOSTICS,
   MEMORY_REPORT,
   SETTINGS,
+  SETTINGS_HISTORY,
   SKILLS,
   maintenanceOf,
   outputHistoryOf,
@@ -192,13 +193,21 @@ const GET: Route[] = [
       ok({
         from: Number(q.get("from")),
         to: Number(q.get("to")),
+        // TASK-293.6: what a restore gives and takes.
         changes: [
+          { path: "budget.daily_usd", old: 0.5, new: 2 },
+          { path: "machine.egress", old: ["pypi.org:443"], new: [] },
           {
-            path: "instructions",
+            path: "operator_instructions",
             old: "Keep the rooms warm.",
-            new: "Keep each room at its target temperature.",
+            new: "Keep each room at its target temperature.\nAsk before you heat an empty house.",
           },
-          { path: "budget.max_tool_calls", old: 20, new: 40 },
+          {
+            path: "tools.ha.control.domains",
+            old: ["climate"],
+            new: ["climate", "lock"],
+          },
+          { path: "tools.ha.services.any", old: false, new: true },
         ],
       }),
   ],
@@ -342,6 +351,11 @@ const GET: Route[] = [
   ],
   [/^api\/machine\/new$/, () => ok(MACHINE_NEW)],
   [/^api\/settings$/, () => ok(SETTINGS)],
+  [
+    /^api\/settings\/history$/,
+    (_m, q) =>
+      ok({ entries: SETTINGS_HISTORY.slice(0, Number(q.get("limit") ?? 50)) }),
+  ],
   [/^api\/harnesses$/, () => ok(harnessList())],
   [/^api\/machine\/pool$/, () => ok(machinePool(FAULT === "pool"))],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],

@@ -732,10 +732,26 @@ export interface VersionSummary {
   request_id?: string | null;
   /** False: this release refuses the stored definition (TASK-292.20). */
   loads?: boolean;
+  /** The person who made the version (TASK-267.2), or null. */
+  user_id?: string | null;
+  user_name?: string | null;
 }
 
 export interface Version extends VersionSummary {
   definition: AgentDefinition;
+}
+
+/** One settings change of GET api/settings/history (TASK-293.6). It holds no
+ * API key. */
+export interface SettingsHistoryEntry {
+  id: number;
+  changed_at: string;
+  actor: { kind: "person" | "app" | "agent"; id: string | null };
+  action: "change" | "reset" | "restore" | "key_set" | "key_delete";
+  names: string[];
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+  restored_from: number | null;
 }
 
 export interface FieldChange {

@@ -553,7 +553,7 @@ Classes for the other patterns:
 | `rooms/<id>`                      | `Room`                    | A room: a conversation of agents and people (see "Rooms").                                                                                                                                                                           |
 | `skills`, `skills/<id>`           | `SkillsList`, `SkillView` | The skills.                                                                                                                                                                                                                          |
 | `health`                          | `Health`                  | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the card of each harness (`health` in `src/harnesses/registry.ts`, for example the machine disks) and the stalls. |
-| `settings/<scope>/<page>`         | `Settings`                | The settings: General (Appearance, Providers, GitHub, Connected programs, Pricing, Notifications, System, Maintenance, Account) and the pages of each agent type. See "Settings pages".                                              |
+| `settings/<scope>/<page>`         | `Settings`                | The settings: General (Appearance, Providers, GitHub, Connected programs, Pricing, Notifications, System, Maintenance, History, Account) and the pages of each agent type. See "Settings pages".                                     |
 
 The routes of the removed tabs (TASK-161) redirect:
 
@@ -652,6 +652,33 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   come from the app records (`turn`), never from the agent.
 - The screen has no tab strip (TASK-231.10). `/versions` shows the versions with Revert, Export and Delete. `/report` shows
   the totals, the cost of each day and the runs. A run opens its trace page.
+
+### History and restore (TASK-293.6)
+
+`src/history/` compares two states: of a definition
+(`definitionChanges.ts`) and of the settings (`settingsChanges.ts`). Each
+gives the permissions that a change gives and takes, and each field that
+differs. The panel `/history` of a machine agent and General > History use
+them. `RestoreDialog` is the one confirmation of a restore: it names each
+permission that comes back, and it asks again when the state of now
+changed. A new definition field counts as a permission until
+`definitionChanges.ts` names it as none. Add its words to `PERMISSION_TEXT`
+in `src/help.ts`.
+
+### Allow a refused host (TASK-293.8)
+
+A web request of a host that the list did not have has the action "Allow" in
+`/report` (`harnesses/machine/WebRequests.tsx`). `allowlist.ts` says which
+record can have it. `AllowHost.tsx` asks first, and saves `host:port` with
+`changeDefinition`.
+
+### The unread count outside the page (TASK-293.22)
+
+`screens/useUnreadCount.ts` puts the number of unread chats and rooms in the
+tab title, and on the icon of the installed app where the browser supports
+it. `Shell` calls it, so it reads the two queries of the list of chats on
+each screen. The count of rooms covers the pages of the list that the page
+loaded.
 
 ### Rooms
 

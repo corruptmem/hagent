@@ -74,6 +74,13 @@ export const unsupportedAgentsQuery = () =>
 export const agentQuery = (id: string) =>
   queryOptions({ queryKey: keys.agent(id), queryFn: () => api.getAgent(id) });
 
+/** The fields that differ between two versions of a definition. */
+export const diffQuery = (id: string, from: number, to: number) =>
+  queryOptions({
+    queryKey: [...keys.agent(id), "diff", from, to] as const,
+    queryFn: () => api.diff(id, from, to),
+  });
+
 /** The loop figures. The query reads them again every 10 seconds: the
  * route reads no file. */
 export const diagnosticsQuery = () =>
@@ -168,6 +175,33 @@ export const skillVersionQuery = (id: string, version: number) =>
 
 export const settingsQuery = () =>
   queryOptions({ queryKey: keys.settings, queryFn: api.settings });
+
+/** The entries of one page of the settings history. */
+export const HISTORY_PAGE = 20;
+
+export const settingsHistoryQuery = () =>
+  infiniteQueryOptions({
+    queryKey: [...keys.settings, "history"] as const,
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) => api.settingsHistory(HISTORY_PAGE, pageParam),
+    getNextPageParam: (page) =>
+      page.length < HISTORY_PAGE ? undefined : page.at(-1)?.id,
+  });
+
+/** The settings as they are now, with the newest change that they hold. The
+ * history comes first: a change in between makes `baseId` old, and the app
+ * then refuses the restore. */
+export const settingsNowQuery = () =>
+  queryOptions({
+    queryKey: [...keys.settings, "now"] as const,
+    queryFn: async () => {
+      const [head] = await api.settingsHistory(1);
+      const { settings, defaults } = await api.settings();
+      return { baseId: head?.id ?? 0, settings, defaults };
+    },
+    gcTime: 0,
+    refetchOnMount: "always",
+  });
 
 export const haUsersQuery = () =>
   queryOptions({

@@ -103,6 +103,13 @@ export const PANELS: readonly PanelSpec[] = [
     content: load(() => import("./BriefPanel")),
   },
   {
+    name: "history",
+    title: "History",
+    hint: "Definition changes and restore",
+    icon: "M4 6h16M4 12h10M4 18h7M17 14v4l3 1",
+    content: load(() => import("./HistoryPanel")),
+  },
+  {
     name: "budget",
     title: "Budget",
     hint: "Spend and the daily limit",

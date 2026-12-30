@@ -789,13 +789,13 @@ describe("a room", () => {
     expect(
       api.calls.filter((c) => c.path.includes("/messages")).map((c) => c.path),
     ).toEqual([`/api/rooms/${ROOM}/messages?limit=200&after=250`]);
-    // The person saw them at the end.
+    // The person saw them at the end. The list of rooms reloads too, for the
+    // count in the tab title (TASK-293.22).
     await waitFor(() => {
-      expect(api.calls.at(-1)?.path).toMatch(/read$/);
+      expect(
+        api.calls.filter((c) => c.path.endsWith("/read")).at(-1)?.body,
+      ).toEqual({ message_id: 252 });
     });
-    expect(
-      api.calls.filter((c) => c.path.endsWith("/read")).at(-1)?.body,
-    ).toEqual({ message_id: 252 });
   });
 
   it("counts the messages below, and marks them as read at the end", async () => {

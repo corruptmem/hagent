@@ -25,6 +25,7 @@ import { formatUsd } from "./inspect/format";
 import { InspectAgentScope } from "./inspect/common";
 import { agentMode, initials, MODE_WORD } from "./agentMode";
 import { topBarPart } from "../harnesses/registry";
+import { useUnreadCount } from "./useUnreadCount";
 import {
   findHarness,
   useAgentHarness,
@@ -41,6 +42,7 @@ import {
  */
 export function Shell() {
   useChangeEvents();
+  useUnreadCount();
   const pathname = useLocation({ select: (l) => l.pathname });
   const chat = /\/(agents\/[^/]+\/chat|rooms\/[^/]+)\/?$/.test(pathname);
   return (
