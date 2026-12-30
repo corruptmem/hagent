@@ -103,6 +103,26 @@ def _check_tools(
         if getattr(child.peers, key)
     ]
     errors += _check_ha(child.tools.ha, parent.tools.ha, name)
+    # Compare the rules themselves. Membership of a label or device can change.
+    mine, top = child.tools.ha, parent.tools.ha
+    for key, scope in (("read", mine.read), ("control", mine.control)):
+        inputs = key == "read" and (child.inputs.entities or child.inputs.devices)
+        if scope.empty and not inputs:
+            continue
+        for field in ("entities", "devices", "labels", "domains"):
+            required = set(getattr(top.read.except_, field))
+            if key == "control" or not top.control.empty:
+                required.update(getattr(top.control.except_, field))
+            kept = set(getattr(mine.read.except_, field))
+            if key == "control":
+                kept.update(getattr(scope.except_, field))
+            if required - kept:
+                errors.append(
+                    _error(
+                        ["tools", "ha", key, "except", field],
+                        f"keep the HA exceptions of {name}",
+                    )
+                )
     return errors
 
 

@@ -212,6 +212,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these domains: each entity of the domain. A change starts a new history epoch.",
     example: "light, sensor",
   },
+  "tools.ha.read.except": {
+    label: "Read exceptions",
+    help: "These entities, devices, labels and domains block both Read and Control. The rules also apply to inputs and approved requests.",
+  },
+  "tools.ha.control.except": {
+    label: "Control exceptions",
+    help: "These entities, devices, labels and domains block Control. An independent Read target or input can still give Read.",
+  },
   "tools.ha.control.all": {
     label: "Control: all of Home Assistant",
     help: "On: the agent can call services on them. Control also gives read for every entity. Off: only for the targets below. The app checks each tool call against the scope before it acts. A change starts a new history epoch.",

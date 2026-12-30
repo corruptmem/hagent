@@ -268,6 +268,15 @@ async def test_a_logbook_with_no_filter_asks_ha_only_for_the_scope(
     pages = env.h.ha.commands_of("logbook/get_events")
     assert pages
     assert all("entity_ids" not in page for page in pages)
+    await env.rescope({"read": {"all": True, "except": {"domains": ["light"]}}})
+    env.h.ha.commands.clear()
+    status, _, _ = await env.call("GET", "/ha/api/logbook/2026-12-09T00:00:00Z")
+    assert status == 200
+    pages = env.h.ha.commands_of("logbook/get_events")
+    assert pages
+    for page in pages:
+        assert "switch.kettle" in page["entity_ids"]
+        assert not any(e.startswith("light.") for e in page["entity_ids"])
 
 
 async def test_a_history_above_the_inline_limit_is_refused(env: Env) -> None:

@@ -331,6 +331,9 @@ def _ha_probes() -> dict[str, Probe]:
             probes[f"tools.ha.{scope}.{target}"] = _pair(
                 base, {f"tools__ha__{scope}": changed}, _scope(scope)
             )
+        probes[f"tools.ha.{scope}.except"] = _pair(
+            base, {f"tools__ha__{scope}": {**_KETTLE, "except": _KETTLE}}, _scope(scope)
+        )
     control = {"tools__ha__control": _KETTLE}
     probes["tools.ha.services.any"] = _pair(
         {**control, "tools__ha__services": {"allow": ["switch.turn_on"]}},

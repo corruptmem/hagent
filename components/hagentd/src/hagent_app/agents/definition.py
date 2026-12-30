@@ -229,6 +229,23 @@ ScopeEntityList = Annotated[
 ]
 
 
+class HAExceptions(_Model):
+    """Targets to subtract from one HA scope."""
+
+    entities: ScopeEntityList = ()
+    devices: RegistryList = ()
+    labels: RegistryList = ()
+    domains: SlugList = ()
+
+    @property
+    def by_registry(self) -> bool:
+        return bool(self.devices or self.labels)
+
+    @property
+    def empty(self) -> bool:
+        return not (self.entities or self.domains or self.by_registry)
+
+
 class HAScope(_Model):
     """The targets of a ``read`` or ``control`` scope (design section 8)."""
 
@@ -239,6 +256,9 @@ class HAScope(_Model):
     floors: RegistryList = ()
     labels: RegistryList = ()
     domains: SlugList = ()
+    except_: HAExceptions = Field(
+        default=HAExceptions(), alias="except", exclude_if=lambda value: value.empty
+    )
 
     @property
     def empty(self) -> bool:
@@ -441,7 +461,13 @@ class HATools(_Model):
     @model_validator(mode="after")
     def _check(self) -> Self:
         if self.admin:
-            if not (self.read.empty and self.control.empty and self.services.empty):
+            if not (
+                self.read.empty
+                and self.control.empty
+                and self.services.empty
+                and self.read.except_.empty
+                and self.control.except_.empty
+            ):
                 msg = "admin takes no read scope, no control scope and no services"
                 raise ValueError(msg)
             if not self.automations.empty:

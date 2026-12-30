@@ -119,7 +119,12 @@ export interface CacheLifetimeEntry {
   default_needs_markers?: boolean;
 }
 
+export type HaExceptions = Partial<
+  Record<"entities" | "devices" | "labels" | "domains", string[]>
+>;
+
 export interface HaScope {
+  except?: HaExceptions;
   all: boolean;
   entities: string[];
   devices: string[];

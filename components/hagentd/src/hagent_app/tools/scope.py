@@ -109,6 +109,7 @@ from hagent_app.agents.definition import (
     INDIRECT_DOMAINS,
     READ_ALLOWLIST,
     AgentDefinition,
+    HAExceptions,
     HAScope,
     HAServices,
 )
@@ -181,30 +182,68 @@ class ResolvedScope:
     by_registry: bool = False
     touched: frozenset[str] = frozenset()
 
+    excluded: frozenset[str] = frozenset()
+    excluded_domains: frozenset[str] = frozenset()
+    registry_exceptions: bool = False
+    # Keep an independent grant separate when its exceptions differ.
+    alternative: ResolvedScope | None = None
+
+    @property
+    def restricted(self) -> bool:
+        return bool(self.excluded or self.excluded_domains or self.registry_exceptions)
+
+    @property
+    def unrestricted(self) -> bool:
+        return (self.all and not self.restricted) or (
+            self.alternative is not None and self.alternative.unrestricted
+        )
+
     @property
     def entities(self) -> frozenset[str]:
         """The entities that the scope permits by ID or by a target."""
-        return self.listed | (self.derived - self.touched)
+        ids = self.listed | (self.derived - self.touched)
+        if self.restricted:
+            ids = frozenset(e for e in ids if self.contains(e))
+        return ids | self.alternative.entities if self.alternative else ids
 
     def contains(self, entity_id: str) -> bool:
         """True if the scope permits the entity."""
+        if self.alternative is not None and self.alternative.contains(entity_id):
+            return True
+        if self.restricted and (
+            entity_id in self.excluded
+            or entity_id.split(".", 1)[0] in self.excluded_domains
+            or (self.registry_exceptions and entity_id in self.touched)
+        ):
+            return False
         if self.all or entity_id in self.listed:
             return True
         if entity_id in self.derived and entity_id not in self.touched:
             return True
         return entity_id.split(".", 1)[0] in self.domains
 
+    def has_domain(self, domain: str) -> bool:
+        """Whether a domain is granted, subject to individual exceptions."""
+        return (
+            (self.all or domain in self.domains) and domain not in self.excluded_domains
+        ) or (self.alternative is not None and self.alternative.has_domain(domain))
+
     def in_doubt(self, entity_id: str) -> bool:
         """True if the scope does not permit the entity now, but could do so
         after the next load."""
         return (
-            self.by_registry
-            and entity_id in self.touched
-            and not self.contains(entity_id)
-        )
+            entity_id in self.touched
+            or (self.alternative is not None and self.alternative.in_doubt(entity_id))
+        ) and not self.contains(entity_id)
 
     def with_touched(self, touched: frozenset[str]) -> ResolvedScope:
         """The same scope after other changes. It resolves nothing again."""
+        if self.alternative is not None:
+            return replace(
+                self,
+                touched=touched if self.by_registry else self.touched,
+                alternative=self.alternative.with_touched(touched),
+            )
         return replace(self, touched=touched) if self.by_registry else self
 
     def covers(self, entity_ids: Iterable[str]) -> bool:
@@ -217,8 +256,19 @@ class ResolvedScope:
 
     def union(self, other: ResolvedScope) -> ResolvedScope:
         """The entities and domains that either scope permits."""
-        if self.all or other.all:
+        if self.unrestricted or other.unrestricted:
             return EVERYTHING
+        if self == NOTHING:
+            return other
+        if other == NOTHING:
+            return self
+        if self.restricted or other.restricted or self.alternative or other.alternative:
+            return replace(
+                self,
+                alternative=self.alternative.union(other)
+                if self.alternative
+                else other,
+            )
         return ResolvedScope(
             listed=self.listed | other.listed,
             domains=self.domains | other.domains,
@@ -234,35 +284,71 @@ EVERYTHING = ResolvedScope(all=True)
 
 def scope_needs_registry(scope: HAScope) -> bool:
     """True if the scope uses devices, areas, floors or labels."""
-    return bool(scope.devices or scope.areas or scope.floors or scope.labels)
+    return bool(
+        scope.devices
+        or scope.areas
+        or scope.floors
+        or scope.labels
+        or scope.except_.by_registry
+    )
+
+
+def _subtract(
+    scope: ResolvedScope, exceptions: HAExceptions, reg: RegistrySnapshot | None
+) -> ResolvedScope:
+    """Subtract all matching entries, including hidden and diagnostic entities."""
+    if exceptions.empty:
+        return scope
+    excluded = set(exceptions.entities)
+    if exceptions.by_registry:
+        if reg is None:
+            msg = "the scope uses registry exceptions and the registry is not current"
+            raise RegistryUnavailableError(msg)
+        labels = set(exceptions.labels)
+        areas = {a.id for a in reg.areas.values() if a.labels & labels}
+        devices = set(exceptions.devices) | {
+            d.id for d in reg.devices.values() if d.labels & labels
+        }
+        excluded.update(
+            e.entity_id
+            for e in reg.entities.values()
+            if e.device_id in devices
+            or e.labels & labels
+            or reg.area_of(e.entity_id) in areas
+        )
+        scope = replace(
+            scope, by_registry=True, registry_exceptions=True, touched=reg.touched
+        )
+    return replace(
+        scope,
+        excluded=scope.excluded | excluded,
+        excluded_domains=scope.excluded_domains.union(exceptions.domains),
+    )
+
+
+def _targets(scope: HAScope, reg: RegistrySnapshot | None) -> ResolvedScope:
+    result = ResolvedScope(
+        all=scope.all,
+        listed=frozenset(scope.entities),
+        domains=frozenset(scope.domains),
+    )
+    if scope.devices or scope.areas or scope.floors or scope.labels:
+        if reg is None:
+            msg = "the scope uses registry targets and the registry is not current"
+            raise RegistryUnavailableError(msg)
+        derived = reg.entities_of_devices(scope.devices)
+        areas = set(scope.areas) | reg.areas_of_floors(scope.floors)
+        derived |= reg.entities_of_areas(areas)
+        derived |= reg.entities_of_labels(scope.labels)
+        result = replace(
+            result, derived=frozenset(derived), by_registry=True, touched=reg.touched
+        )
+    return result
 
 
 def resolve_scope(scope: HAScope, reg: RegistrySnapshot | None) -> ResolvedScope:
-    """Resolve a scope to entity IDs and domains.
-
-    Raise ``RegistryUnavailableError`` if the scope needs registry data and
-    ``reg`` is ``None``. Unknown devices, areas, floors and labels resolve
-    to nothing.
-    """
-    if scope.all:
-        return EVERYTHING
-    listed, domains = frozenset(scope.entities), frozenset(scope.domains)
-    if not scope_needs_registry(scope):
-        return ResolvedScope(listed=listed, domains=domains)
-    if reg is None:
-        msg = "the scope uses registry targets and the registry is not current"
-        raise RegistryUnavailableError(msg)
-    derived = reg.entities_of_devices(scope.devices)
-    areas = set(scope.areas) | reg.areas_of_floors(scope.floors)
-    derived |= reg.entities_of_areas(areas)
-    derived |= reg.entities_of_labels(scope.labels)
-    return ResolvedScope(
-        listed=listed,
-        domains=domains,
-        derived=frozenset(derived),
-        by_registry=True,
-        touched=reg.touched,
-    )
+    """Resolve the targets, then subtract exceptions using the same registry."""
+    return _subtract(_targets(scope, reg), scope.except_, reg)
 
 
 NO_SERVICES = HAServices()
@@ -360,10 +446,21 @@ def agent_scope(
     if ha.admin:
         return ADMIN
     extra = inputs_scope(definition, reg)
-    read = NOTHING if ha.read.empty else resolve_scope(ha.read, reg)
-    control = NOTHING if ha.control.empty else resolve_scope(ha.control, reg)
+    # An input is another read target. Control implies read, so each
+    # control target must also pass the read exceptions.
+    read = _subtract(_targets(ha.read, reg).union(extra), ha.read.except_, reg)
+    control = resolve_scope(ha.control, reg)
+    if read.restricted:
+        control = replace(
+            control,
+            excluded=control.excluded | read.excluded,
+            excluded_domains=control.excluded_domains | read.excluded_domains,
+            registry_exceptions=control.registry_exceptions or read.registry_exceptions,
+            by_registry=control.by_registry or read.registry_exceptions,
+            touched=read.touched if read.registry_exceptions else control.touched,
+        )
     return AgentScope(
-        read.union(control).union(extra),
+        read.union(control),
         control,
         ha.services,
         has_read=not (ha.read.empty and ha.control.empty),
@@ -529,6 +626,7 @@ class _DataRefs:
     entities: set[str] = field(default_factory=set)
     devices: set[str] = field(default_factory=set)
     special: bool = False
+    scope: ResolvedScope | None = None
 
 
 MAX_SERVICE_TEXT = 256 * 1024
@@ -581,7 +679,16 @@ def _scan_text(
     for piece in value.split(","):
         name = piece.strip().lower()
         if ENTITY_ID.fullmatch(name) and (
-            name in known or name in reg.entities or name in reg.doubt.entities
+            name in known
+            or name in reg.entities
+            or name in reg.doubt.entities
+            or (
+                refs.scope is not None
+                and (
+                    name in refs.scope.excluded
+                    or name.split(".", 1)[0] in refs.scope.excluded_domains
+                )
+            )
         ):
             refs.entities.add(name)
         if name in reg.devices or name in reg.doubt.devices:
@@ -896,7 +1003,7 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
         )
 
     # References inside the service data.
-    data_refs = _DataRefs()
+    data_refs = _DataRefs(scope=scope.control)
     _walk_data(data, reg, known_entities, data_refs)
     data_entities = set(data_refs.entities)
     if data_refs.devices and (
@@ -913,7 +1020,7 @@ def check_service_call(  # noqa: PLR0912, PLR0913, PLR0915
                 "out_of_scope", "the service data names a device with no entities"
             )
         data_entities |= device_entities
-    if (special or data_refs.special) and not scope.control.all:
+    if (special or data_refs.special) and not scope.control.unrestricted:
         raise ScopeDeniedError(
             "out_of_scope", "'all' and 'none' need a scope with all=true"
         )

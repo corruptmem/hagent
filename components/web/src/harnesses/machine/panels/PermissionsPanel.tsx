@@ -12,7 +12,10 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
-import { haCatalogQuery } from "../../../api/machinePermissions";
+import {
+  effectivePermissionsQuery,
+  haCatalogQuery,
+} from "../../../api/machinePermissions";
 import {
   agentQuery,
   agentsQuery,
@@ -176,6 +179,9 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
           definition.
         </p>
       ) : null}
+      {d.tools.ha.read.except || d.tools.ha.control.except ? (
+        <Exceptions agent={agent} />
+      ) : null}
       {rows.length ? (
         <ul className="machine-permission-rows" aria-label="Home Assistant">
           {rows.map((row) => (
@@ -226,6 +232,60 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
         />
       ) : null}
     </Section>
+  );
+}
+
+function Exceptions({ agent }: { agent: Agent }) {
+  const ha = agent.definition.tools.ha;
+  const resolved = useQuery(effectivePermissionsQuery(agent.id, agent.version));
+  const view = resolved.data;
+  return (
+    <div>
+      <p>
+        Exceptions apply to every target below. A Read exception also blocks
+        Control.
+      </p>
+      {(["read", "control"] as const).map((key) => {
+        const rules = Object.entries(ha[key].except ?? {}).filter(
+          ([, ids]) => ids.length,
+        );
+        if (!rules.length) return null;
+        return (
+          <p key={key}>
+            {key === "read" ? "Read" : "Control"} exceptions ·{" "}
+            {rules
+              .map(([kind, ids]) => kind + " " + ids.join(", "))
+              .join(" · ")}
+          </p>
+        );
+      })}
+      {resolved.error ? (
+        <ErrorMessage error={resolved.error} />
+      ) : !view ? (
+        <Loading />
+      ) : view.registry_stale ||
+        view.version !== agent.version ||
+        !view.ha.read ||
+        !view.ha.control ? (
+        <p role="status">The current scope is unavailable.</p>
+      ) : (
+        <details>
+          <summary>Entities after exceptions</summary>
+          <p>
+            Read ·{" "}
+            {view.ha.read.all
+              ? "All entities"
+              : view.ha.read.entities.join(", ") || "None"}
+          </p>
+          <p>
+            Control ·{" "}
+            {view.ha.control.all
+              ? "All entities"
+              : view.ha.control.entities.join(", ") || "None"}
+          </p>
+        </details>
+      )}
+    </div>
   );
 }
 

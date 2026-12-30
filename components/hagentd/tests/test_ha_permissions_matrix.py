@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.agents.bounds import bound_errors
 from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition
 from hagent_app.tools import scope as new
 from hagent_app.tools.registry import RegistryUnavailableError
@@ -526,3 +527,126 @@ async def test_each_group_member_needs_control(
         )
         assert result.error_code == "out_of_scope"
         assert not h.ha.commands_of("call_service")
+
+
+@pytest.mark.parametrize("path", ["read", "control"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"all": True},
+        {"entities": ["light.bedroom"]},
+        {"domains": ["light"]},
+        {"devices": [DEV_BEDROOM]},
+        {"areas": ["bedroom"]},
+        {"floors": ["upstairs"]},
+        {"labels": ["quiet"]},
+    ],
+)
+@pytest.mark.parametrize(
+    "exception",
+    [
+        {"entities": ["light.bedroom"]},
+        {"domains": ["light"]},
+        {"devices": [DEV_BEDROOM]},
+        {"labels": ["quiet"]},
+    ],
+)
+def test_exceptions_win_on_each_path(
+    path: str, target: dict[str, Any], exception: dict[str, Any]
+) -> None:
+    def load(scope: dict[str, Any]) -> new.AgentScope:
+        data = definition(tools__ha={path: scope})
+        agent = AgentDefinition.from_json(json.dumps(data))
+        assert AgentDefinition.from_json(agent.to_json()) == agent
+        return new.agent_scope(agent, REG)
+
+    assert load(target).read.contains("light.bedroom")
+    scope = load({**target, "except": exception})
+    for resolved in (scope.read, scope.control):
+        assert not resolved.contains("light.bedroom")
+        assert "light.bedroom" not in resolved.entity_set(KNOWN)
+
+
+def test_exceptions_on_inputs_and_control() -> None:
+    data = definition(
+        inputs__entities=["light.kitchen"],
+        tools__ha={
+            "read": {"entities": ["light.hall"], "except": {"devices": [DEV_KITCHEN]}},
+            "control": {"all": True, "except": {"entities": ["light.hall"]}},
+        },
+    )
+    agent = AgentDefinition.from_json(json.dumps(data))
+    with pytest.raises(RegistryUnavailableError):
+        new.agent_scope(agent, None)
+    scope = new.agent_scope(agent, REG)
+    for resolved in (scope.read, scope.control):
+        assert not resolved.contains("light.kitchen")
+        assert not resolved.contains("number.kitchen_level")
+        assert resolved.contains("light.lounge")
+        changed = resolved.with_touched(frozenset({"light.lounge"}))
+        assert changed.in_doubt("light.lounge")
+        assert not changed.contains("light.lounge")
+    assert scope.read.contains("light.hall")
+    assert not scope.control.contains("light.hall")
+
+
+async def test_exceptions_on_service_references(tmp_path: Path) -> None:
+    async with harness(tmp_path) as h:
+        agent = await h.agent(
+            tools__ha={
+                "control": {"all": True, "except": {"entities": ["light.kitchen"]}},
+                "services": {"any": True},
+            }
+        )
+        await h.ha.set_state("light.hall", "off", {"entity_id": ["light.kitchen"]})
+        await wait_until(
+            lambda: (
+                (state := h.states.get("light.hall")) is not None
+                and state.attributes.get("entity_id") == ["light.kitchen"]
+            )
+        )
+        h.reset()
+        for target, data in [
+            ({"entity_id": "light.kitchen"}, {}),
+            ({"entity_id": "light.lounge"}, {"effect": "light.kitchen"}),
+            ({"entity_id": "light.hall"}, {}),
+            ({"area_id": "kitchen"}, {}),
+            ({"entity_id": "all"}, {}),
+        ]:
+            result = await h.call(
+                agent,
+                "ha.call_service",
+                {
+                    "domain": "light",
+                    "service": "turn_on",
+                    "target": target,
+                    "data": data,
+                },
+            )
+            assert result.error_code == "out_of_scope"
+        assert not h.ha.commands_of("call_service")
+
+
+def test_sub_agent_keeps_parent_exceptions() -> None:
+    parent = AgentDefinition.from_json(
+        json.dumps(
+            definition(
+                tools__ha={
+                    "control": {"all": True, "except": {"labels": ["quiet"]}},
+                }
+            )
+        )
+    )
+    child = AgentDefinition.from_json(
+        json.dumps(
+            definition(
+                tools__ha={
+                    "read": {"all": True},
+                    "control": {"all": True},
+                }
+            )
+        )
+    )
+    errors = bound_errors(child, parent)
+    for key in ("read", "control"):
+        assert any(e["loc"] == ["tools", "ha", key, "except", "labels"] for e in errors)

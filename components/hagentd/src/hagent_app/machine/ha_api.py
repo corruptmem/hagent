@@ -304,7 +304,9 @@ def entity_fate(scope: AgentScope, entity_id: str) -> Fate:
 def control_domains(scope: AgentScope) -> set[str]:
     """The domains that the control scope names, itself or by an entity."""
     control = scope.control
-    return set(control.domains) | {e.split(".", 1)[0] for e in control.entities}
+    return set(control.domains - control.excluded_domains) | {
+        e.split(".", 1)[0] for e in control.entities
+    }
 
 
 def compressed_state(state: Any) -> dict[str, Any]:
@@ -513,7 +515,7 @@ class HAGateway:
         scoped = await self._readable(agent_id)
         read = scoped.scope.read
         self._certain(read, entity_ids or ())
-        if read.all if entity_ids is None else read.covers(entity_ids):
+        if read.unrestricted if entity_ids is None else read.covers(entity_ids):
             return scoped
         msg = "the access of the agent changed during the read; try again"
         raise HAFailure("ha_unavailable", msg)
@@ -709,7 +711,11 @@ class HAGateway:
             return True
         name = f"{domain}.{service}"
         permitted = service_permitted(scope.services, domain, service)
-        if permitted and scope.has_control and (scope.control.all or domain in domains):
+        if (
+            permitted
+            and scope.has_control
+            and (scope.control.has_domain(domain) or domain in domains)
+        ):
             return True
         if domain in INDIRECT_DOMAINS or not read_service_permitted(
             scope.services, domain, service, has_control=scope.has_control
@@ -853,7 +859,7 @@ class HAGateway:
             if entity_ids is not None:
                 self._certain(read, entity_ids)
                 ids = sorted({e for e in entity_ids if read.contains(e)})
-            elif not read.all:
+            elif not read.unrestricted:
                 # HA filters, so that the answer holds no entity outside the
                 # scope (TASK-188). The filter below stays for each row. A
                 # listed entity that HA no longer has stays in the filter: its

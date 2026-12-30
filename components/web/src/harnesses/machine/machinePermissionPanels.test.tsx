@@ -958,6 +958,35 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[1]?.definition.peers.accept_from).toEqual([lights]);
   });
 
+  it("shows the resolved scope after exceptions", async () => {
+    const agent = machine();
+    agent.definition.tools.ha = ha({
+      read: { ...EMPTY, except: { entities: ["sun.sun"] } },
+      control: { ...EMPTY, all: true, except: { domains: ["lock"] } },
+    });
+    app(agent, {
+      [`/api/inspect/agents/${AGENT_ID}/permissions`]: {
+        version: agent.version,
+        registry_stale: false,
+        ha: {
+          read: { all: false, entities: ["light.hall"] },
+          control: { all: false, entities: ["light.hall"] },
+        },
+      },
+    });
+    const panel = await open("permissions", "Permissions");
+    expect(await panel.findByText(/Read exceptions .*sun.sun/)).toBeVisible();
+    expect(panel.getByText(/Control exceptions .*lock/)).toBeVisible();
+    expect(
+      panel.queryByRole("group", { name: "Access to sun.sun" }),
+    ).toBeNull();
+    await userEvent
+      .setup()
+      .click(await panel.findByText("Entities after exceptions"));
+    expect(panel.getByText("Control · light.hall")).toBeVisible();
+    expect(panel.getByText("Read · light.hall")).toBeVisible();
+  });
+
   it("shows Control of an old output and the services limit, with a switch", async () => {
     // An old output is a control entity since TASK-248.1.
     app(

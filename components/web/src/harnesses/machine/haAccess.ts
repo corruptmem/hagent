@@ -29,7 +29,7 @@ import type {
 } from "../../api/types";
 
 export type Access = "read" | "control";
-export type TargetKind = keyof Omit<HaScope, "all"> | "all";
+export type TargetKind = keyof Omit<HaScope, "except">;
 type GroupKind = "devices" | "areas" | "floors" | "labels";
 
 /** The entities of a device, area, floor or label. */
@@ -157,6 +157,9 @@ export function needsRegistry(definition: AgentDefinition): boolean {
   const { read, control } = definition.tools.ha;
   return (
     GROUPS.some((k) => read[k].length > 0 || control[k].length > 0) ||
+    [read, control].some(
+      (scope) => scope.except?.devices?.length || scope.except?.labels?.length,
+    ) ||
     definition.inputs.devices.length > 0
   );
 }
@@ -187,6 +190,23 @@ function holders(
   return found;
 }
 
+function excluded(
+  scope: HaScope,
+  entity: string,
+  reg: Registry | null,
+): boolean {
+  const rule = scope.except;
+  if (!rule) return false;
+  return Boolean(
+    rule.entities?.includes(entity) ||
+    rule.domains?.includes(domainOf(entity)) ||
+    rule.devices?.some(
+      (id) => !reg || reg.members("devices", id).has(entity),
+    ) ||
+    rule.labels?.some((id) => !reg || reg.members("labels", id).has(entity)),
+  );
+}
+
 /** The sources of the Control and of the Read of one entity. */
 export function entitySources(
   definition: AgentDefinition,
@@ -198,8 +218,11 @@ export function entitySources(
     const all: Source[] = [{ kind: "all", name: "" }];
     return { control: all, read: all };
   }
-  if (!enabled(ha)) return { control: [], read: [] };
-  const control = holders(ha.control, entity, reg);
+  if (!enabled(ha) || excluded(ha.read, entity, reg))
+    return { control: [], read: [] };
+  const control = excluded(ha.control, entity, reg)
+    ? []
+    : holders(ha.control, entity, reg);
   const read = [...control, ...holders(ha.read, entity, reg)];
   if (definition.inputs.entities.includes(entity))
     read.push({ kind: "input", name: entity });
@@ -267,6 +290,19 @@ export function haRows(
   const rows: HaRow[] = [];
   const seen = new Set<string>();
   const push = (row: HaRow | null) => {
+    if (
+      row &&
+      (row.kind === "domains" ||
+        row.kind === "labels" ||
+        row.kind === "devices")
+    ) {
+      if (
+        ha.read.except?.[row.kind]?.includes(row.name) ||
+        (row.access === "control" &&
+          ha.control.except?.[row.kind]?.includes(row.name))
+      )
+        return;
+    }
     if (row === null || seen.has(`${row.kind} ${row.name}`)) return;
     seen.add(`${row.kind} ${row.name}`);
     rows.push(row);
@@ -363,8 +399,9 @@ function build(definition: AgentDefinition, p: Parts): AgentDefinition {
       ha: {
         // The other rights stay, for example the ones on automations.
         ...definition.tools.ha,
-        read: p.read,
-        control: p.control,
+        // Replacing a list with all or removing a target keeps its exceptions.
+        read: { ...definition.tools.ha.read, ...p.read },
+        control: { ...definition.tools.ha.control, ...p.control },
         services: p.services,
         admin: false,
       },
@@ -463,6 +500,14 @@ export function setAccess(
   reg: Registry | null = null,
 ): AgentDefinition {
   checkAdmin(definition);
+  const ha = definition.tools.ha;
+  if (
+    row.kind === "entities" &&
+    (excluded(ha.read, row.name, reg) ||
+      (access === "control" && excluded(ha.control, row.name, reg)))
+  ) {
+    throw new AccessError(`An exception blocks this access to ${row.name}.`);
+  }
   const now = ownAccess(definition, row, reg);
   if (now.access === access) return definition;
   const p = parts(definition);

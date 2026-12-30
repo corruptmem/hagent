@@ -11,6 +11,7 @@ import {
   addTarget,
   canRemove,
   canSwitch,
+  entitySources,
   firstControl,
   firstControlText,
   hasControl,
@@ -114,7 +115,7 @@ function oracle(d: AgentDefinition, e: string): 0 | 1 | 2 {
   const target = (scope: HaScope) =>
     scope.all ||
     ["entities", "domains", ...Object.keys(TABLE)].some(
-      (k) => scope[k as keyof Omit<HaScope, "all">].length > 0,
+      (k) => scope[k as keyof Omit<HaScope, "all" | "except">].length > 0,
     );
   // The inputs give read only to an agent with a read or control target.
   if (!target(read) && !target(control)) return 0;
@@ -602,4 +603,29 @@ describe("a first Control target (review M1 of TASK-248.2/248.3)", () => {
     const next = addTarget(none, "light.hall", "control");
     expect(firstControl(none, next)).toEqual({ any: true, closesRead: false });
   });
+});
+
+it("subtracts each kind of exception and keeps the rules across edits", () => {
+  const d = def("control", {
+    domains: ["light"],
+    except: { devices: ["dev1"], labels: ["night"] },
+  });
+  d.tools.ha.read = {
+    ...EMPTY,
+    entities: ["light.hall"],
+    except: { entities: ["light.kitchen"], domains: ["lock"] },
+  };
+  const all = addAll(d, "control");
+  expect(all.tools.ha.control.except).toEqual(d.tools.ha.control.except);
+  expect(all.tools.ha.read.except).toEqual(d.tools.ha.read.except);
+  for (const name of ["light.porch", "light.kitchen", "lock.garage"]) {
+    expect(entitySources(all, name, REG)).toEqual({ control: [], read: [] });
+  }
+  expect(entitySources(all, "light.garage", REG).control).toHaveLength(1);
+  expect(haRows(all, REG)).toContainEqual(
+    expect.objectContaining({ name: "light.hall", access: "read" }),
+  );
+  expect(() => addTarget(all, "light.kitchen", "control", REG)).toThrow(
+    /exception/,
+  );
 });

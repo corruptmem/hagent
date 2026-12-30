@@ -1,0 +1,1 @@
+- HA read and control scopes can exclude entities, devices, labels and domains. The permissions panel shows the entities that remain.

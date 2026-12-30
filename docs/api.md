@@ -718,7 +718,17 @@ TASK-248. `tools.ha` gives the HA access of the agent per target:
 
 The rules of the fields:
 
-- A scope with `all` set to true must have empty lists.
+- With `all: true`, leave the lists of targets empty. Each scope can also
+  have an `except` object (TASK-293.3). It takes `entities`, `devices`,
+  `labels` and `domains` with the same list limits. Omitted lists are empty.
+  For example, `{"all": true, "except": {"domains": ["lock"]}}` omits locks.
+- A read exception blocks read and control, including access from inputs.
+  A control exception removes control and the read access that comes with
+  it. An independent read target or input can still give read access.
+  Exceptions apply to direct and indirect targets, group members, service
+  data and approved requests. A device or label exception includes hidden,
+  disabled and diagnostic entities and entities for configuration. A label
+  can be on an entity, its device or its area.
 - With `admin`, `read`, `control` and `services` must be empty.
 - `services` needs a target in `read` or `control`.
 - `devices`, `areas`, `floors` and `labels` resolve with the HA target
@@ -3087,7 +3097,10 @@ save. The panel edits these fields:
 
 The panel shows the real access of each entity, with the rules of the scope
 check: a domain, a device, an area, a floor, a label or `all` of a scope
-covers its entities, and control implies read. The panel reads the members
+covers its entities, and control implies read. If the definition has
+exceptions, the panel lists the rules and shows the resulting entities
+from `GET api/inspect/agents/{id}/permissions`. Edits to targets keep the
+exceptions. The panel reads the members
 of devices, areas, floors and labels from `GET api/ha/catalog`. When the
 definition names such a target, the HA edits stay off while the catalogue
 loads, fails or is stale. A change gives or takes access only for the row
