@@ -333,26 +333,41 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
     leaves out the operator messages that the agent did not get from its
     inbox: the operator can still remove them."""
     order = "DESC" if newest_first else "ASC"
-    params: list[Any] = [agent_id, agent_id]
-    where = ""
-    if after is not None:
-        where += " AND (at > ? OR (at = ? AND ident > ?))"
-        params += [after[0], after[0], after[1]]
-    if before is not None:
-        where += " AND (at < ? OR (at = ? AND ident < ?))"
-        params += [before[0], before[0], before[1]]
-    params.append(limit)
-    rows = conn.execute(
-        "SELECT * FROM ("  # noqa: S608 - fixed text, the values are parameters
-        " SELECT 'post' AS source, created_at AS at, 'post-' || id AS ident, id AS"
-        " ref FROM machine_messages WHERE agent_id = ?"
-        " UNION ALL"
-        " SELECT 'item', created_at, printf('inbox-%020d', id), id FROM machine_inbox"
-        " WHERE agent_id = ? AND kind IN ('message', 'answer')"
-        f"{f' AND {inbox_rows.SEEN}' if for_agent else ''}"
-        f") WHERE 1 = 1{where} ORDER BY at {order}, ident {order} LIMIT ?",
-        params,
-    ).fetchall()
+
+    def page(*, posts: bool) -> list[sqlite3.Row]:
+        if posts:
+            sql = (
+                "SELECT 'post' AS source, created_at AS at, 'post-' || id AS ident,"
+                " id AS ref FROM machine_messages WHERE agent_id = ?"
+            )
+        else:
+            sql = (
+                "SELECT 'item' AS source, created_at AS at,"
+                " printf('inbox-%020d', id) AS ident, id AS ref FROM machine_inbox"
+                " WHERE agent_id = ? AND kind IN ('message', 'answer')"
+            )
+            if for_agent:
+                sql += f" AND {inbox_rows.SEEN}"
+        params: list[Any] = [agent_id]
+        for bound, op in ((after, ">"), (before, "<")):
+            if bound is None:
+                continue
+            at, ident = bound
+            prefix, _, ref = ident.partition("-")
+            if posts == (prefix == "post"):
+                sql += f" AND (created_at, id) {op} (?, ?)"
+                params.extend((at, ref if posts else min(int(ref), 2**63 - 1)))
+            else:
+                # At equal times every inbox ID sorts before every post ID.
+                equal = "=" if posts == (op == ">") else ""
+                sql += f" AND created_at {op}{equal} ?"
+                params.append(at)
+        sql += f" ORDER BY created_at {order}, id {order} LIMIT ?"
+        return conn.execute(sql, [*params, limit]).fetchall()
+
+    rows = page(posts=True) + page(posts=False)
+    rows.sort(key=lambda r: (r["at"], r["ident"]), reverse=newest_first)
+    del rows[limit:]
     item_ids = [int(r["ref"]) for r in rows if r["source"] == "item"]
     items = inbox_rows.operator_items(conn, agent_id, item_ids)
     found: list[dict[str, Any]] = []
@@ -607,6 +622,7 @@ class Messages:
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
         # The last change event of each draft: at most one each second.
         self._draft_events: dict[str, float] = {}
+        self._draft_timers: dict[str, asyncio.TimerHandle] = {}
 
     def _changed(self, agent_id: str, action: str) -> None:
         if self._publish is not None:
@@ -889,13 +905,27 @@ class Messages:
         5.7.2). The final change always goes out."""
         moment = self.now().timestamp()
         last = self._draft_events.get(ident)
-        if final:
-            self._draft_events.pop(ident, None)
-        elif last is not None and moment - last < 1.0:
+        if not final and last is not None and moment - last < 1.0:
+            if ident not in self._draft_timers:
+                delay = min(1.0, 1.0 - (moment - last))
+                self._draft_timers[ident] = asyncio.get_running_loop().call_later(
+                    delay, self._flush_draft, agent_id, ident
+                )
             return
-        else:
+        self._forget_draft(ident)
+        if not final:
             self._draft_events[ident] = moment
         self._changed(agent_id, "draft")
+
+    def _flush_draft(self, agent_id: str, ident: str) -> None:
+        self._draft_timers.pop(ident, None)
+        self._draft_events[ident] = self.now().timestamp()
+        self._changed(agent_id, "draft")
+
+    def _forget_draft(self, ident: str) -> None:
+        self._draft_events.pop(ident, None)
+        if timer := self._draft_timers.pop(ident, None):
+            timer.cancel()
 
     # ------------------------------------------------------------ reads
 
@@ -1301,7 +1331,7 @@ class Messages:
         rows = await self._db.run(run)
         for row in rows:
             # A cut draft takes no more PATCH: its rate entry goes.
-            self._draft_events.pop(post_id(row["id"]), None)
+            self._forget_draft(post_id(row["id"]))
         for found in {r["agent_id"] for r in rows}:
             self._changed(found, "cut")
         return len(rows)

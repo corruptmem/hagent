@@ -4,8 +4,8 @@ Pydantic AI supplies the chat models: ``OpenAIResponsesModel`` for OpenAI
 (``HagentResponsesModel`` here adds the ``input_transformations`` of each
 response to its provider details), ``OpenRouterModel`` for OpenRouter
 (``OpenRouterChatModel`` in
-``breakpoints.py`` moves the conversation cache breakpoint in a turn with
-collapsed tool results) and ``AnthropicModel`` for the direct Anthropic
+``breakpoints.py`` keeps the request ID when a stream fails to open)
+and ``AnthropicModel`` for the direct Anthropic
 API (``AnthropicChatModel`` in ``anthropic_model.py``, TASK-195).
 ``build_chat_model`` creates one with the key from the ``KeySource``.
 

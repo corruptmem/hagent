@@ -92,6 +92,7 @@ from hagent_app.json_fields import (
     searches_web,
 )
 from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
+from hagent_app.json_searches import SearchCalls
 from hagent_app.maintenance.gate import MaintenanceError
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
@@ -277,7 +278,7 @@ class ChannelWriter(Protocol):
 
     async def read(self, parts: AsyncIterable[bytes]) -> tuple[bytearray, Any]:
         """Read a whole answer that can be large, inside the limits of the
-        channel. Return its bytes and its field ``usage``."""
+        channel. Return its bytes and the fields used by the meter."""
 
     async def raw(
         self, status: int, data: bytearray, headers: Mapping[str, str]
@@ -419,21 +420,6 @@ def _counted(usage: Mapping[str, Any], *keys: str) -> int:
     return max(0, whole(_details(usage, *keys).get("web_search_requests")))
 
 
-def _search(item: Any) -> tuple[str, bool] | None:
-    """The ID of an output item or a block of a web search, and whether it has a fee.
-    ``None`` for another item. OpenAI also has an item for each page that the model
-    opens, and it documents a fee only for the searches."""
-    if not isinstance(item, Mapping):
-        return None
-    if item.get("type") == "web_search_call":
-        action = item.get("action")
-        kind = action.get("type") if isinstance(action, Mapping) else None
-        return str(item.get("id")), kind not in ("open_page", "find_in_page")
-    if item.get("type") == "server_tool_use" and item.get("name") == "web_search":
-        return str(item.get("id")), True
-    return None
-
-
 def _short_writes(usage: Mapping[str, Any]) -> Any:
     """The cache writes of 5 minutes in an Anthropic usage object."""
     split = usage.get("cache_creation")
@@ -464,10 +450,7 @@ class _Seen:
     first_event: float | None = None
     last_event: float | None = None
     parts: dict[str, int] = field(default_factory=dict)
-    # The finished web searches in the output, by ID.
-    searches: set[str] = field(default_factory=set)
-    # The items of OpenAI that only open a page, by ID.
-    _pages: set[str] = field(default_factory=set)
+    searches: SearchCalls = field(default_factory=SearchCalls)
     _part_keys: set[tuple[Any, ...]] = field(default_factory=set)
 
     def event(self, family: Family, event: Any) -> None:
@@ -484,7 +467,8 @@ class _Seen:
             # A later event can repeat an error with no cause.
             if found and (self.error is None or _more_exact(found, self.error)):
                 self.error = found
-        self.read(family, event)
+            self.searches.read(event)
+        self.read(family, event, len(self.searches))
 
     def stats(self) -> dict[str, Any]:
         """The stream statistics of the call (``chat.py``, TASK-110)."""
@@ -504,7 +488,7 @@ class _Seen:
     def _offset(self, value: float | None) -> float | None:
         return None if value is None else round(value - self.started, 3)
 
-    def read(self, family: Family, body: Any) -> None:
+    def read(self, family: Family, body: Any, search_count: int) -> None:
         """Read one JSON reply or one stream event."""
         if not isinstance(body, Mapping):
             return
@@ -512,7 +496,6 @@ class _Seen:
         if isinstance(provider, str) and provider:
             self.upstream = provider
         self.output_bytes += _delta_bytes(family, body)
-        self._search(body)
         if family == "anthropic_messages":
             self._anthropic(body)
             return
@@ -522,32 +505,9 @@ class _Seen:
         if isinstance(usage, Mapping):
             found = openai_usage(usage)
             # OpenAI has no count in the usage.
-            count = max(found.web_searches, len(self.searches))
+            count = max(found.web_searches, search_count)
             self.usage = replace(found, web_searches=count)
             self.cost = _cost(usage)
-
-    def _search(self, body: Mapping[str, Any]) -> None:
-        """Remember the web searches of an answer, or of one stream event. The first
-        event of an item can name its action, and the last one always does."""
-        kind = body.get("type")
-        if kind == "response.output_item.added":
-            found = _search(body.get("item"))
-            if found is not None and not found[1]:
-                self._pages.add(found[0])
-            return
-        if kind == "response.web_search_call.completed":
-            name = str(body.get("item_id"))
-            if name not in self._pages:
-                self.searches.add(name)
-            return
-        response = body.get("response")
-        output = (response if isinstance(response, Mapping) else body).get("output")
-        done = kind == "response.output_item.done"
-        items = [body.get("item") if done else None, body.get("content_block")]
-        for item in (*items, *(output if isinstance(output, list) else ())):
-            if (found := _search(item)) is not None:
-                name, searched = found
-                (self.searches.add if searched else self.searches.discard)(name)
 
     def _anthropic(self, body: Mapping[str, Any]) -> None:
         message = body.get("message")
@@ -1387,28 +1347,10 @@ class ModelRelay:
                     )
             else:
                 call.stream = {"streamed": False}
-                if family == "openai_decisions":
-                    data, usage = await writer.read(response.aiter_bytes())
-                    seen.read(family, {"usage": usage})
-                    self._complete(call, seen)
-                    await writer.raw(response.status_code, data, out_headers)
-                    return
-                raw = await response.aread()
-                try:
-                    body = json.loads(raw)
-                except ValueError:
-                    await writer.json(
-                        502,
-                        family_error(
-                            family, "upstream_error", "the provider reply is not JSON"
-                        ),
-                        NO_RETRY,
-                    )
-                    return
-                seen.read(family, body)
-                # Record the usage first: a send error must not lose it.
+                data, fields = await writer.read(response.aiter_bytes())
+                seen.read(family, fields, fields.get("web_searches", 0))
                 self._complete(call, seen)
-                await writer.json(response.status_code, body, out_headers)
+                await writer.raw(response.status_code, data, out_headers)
         finally:
             await response.aclose()
 
@@ -1422,7 +1364,10 @@ class ModelRelay:
         status = response.status_code
         raw = b""
         with contextlib.suppress(httpx2.HTTPError):  # the status is enough
-            raw = (await response.aread())[:MAX_ERROR_BYTES]
+            async for part in response.aiter_bytes():
+                raw += part[: MAX_ERROR_BYTES - len(raw)]
+                if len(raw) == MAX_ERROR_BYTES:
+                    break
         text = redact(raw.decode("utf-8", "replace"), self._keys)
         if status in _AUTH_STATUSES:
             # The body can hold a part of the key (for example "sk-...abcd").

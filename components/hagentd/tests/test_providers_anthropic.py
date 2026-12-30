@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 from hagent_app.providers.anthropic_model import AnthropicChatModel
-from hagent_app.providers.breakpoints import collapse_unverified
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import build_chat_model
 from hagent_app.providers.config import (
@@ -552,16 +551,6 @@ async def test_an_error_in_the_first_stream_event_keeps_the_request_id(
 
 
 # ------------------------------------------------------------ others
-
-
-async def test_the_collapse_is_not_verified_on_the_direct_provider(
-    providers_env: Any,
-) -> None:
-    env = await _env(providers_env)
-    metered = env.component.chat_model("anthropic", MODEL, agent_id=None)
-    reason = collapse_unverified(metered)
-    assert reason is not None
-    assert "direct Anthropic" in reason
 
 
 async def test_an_anthropic_key_gives_no_credit_read_and_no_warning(

@@ -498,7 +498,7 @@ every default value.
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
-| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 50. |
+| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 500. |
 | `tools.ha.admin` | true or false | `false` | TASK-248. Each entity and service, and the admin tools. Then `read`, `control` and `services` must be empty. |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
@@ -1419,9 +1419,6 @@ messages").
              "cost_usd": null, "model_calls": null}},
    {"type": "step", "cursor": "...", "id": "post-<32 hex>",
     "text": "Read 3 sensors", "at": "...", "trace": null, "turn": {...}},
-   {"type": "divider", "cause": "schedule",
-    "cause_text": "Schedule 'Morning check'", "at": "...",
-    "item_id": "inbox-1200"},
    {"type": "message", "cursor": "<time>~inbox-<20 digits>",
     "id": "inbox-1234", "role": "operator", "kind": "message",
     "text": "Check the hall.", "options": {"depth": "deep"},
@@ -1462,9 +1459,6 @@ messages").
 - An operator message has `role` `operator` and `kind` `message` or
   `answer`. `failed` is true when its item failed (the agent did not
   take it).
-- A `divider` marks the start of a turn that an operator message did not
-  cause, after a gap of more than 30 minutes. An item of an inbox other than
-  `default` gives no divider.
 - `turn.inbox` is the inbox of the item, or null with no item. A turn of
   another inbox than `default` is work of a service: the chat does not show it
   as "working".
@@ -1579,8 +1573,8 @@ machine agent (`GET api/inspect/invocations/{id}`) has the field
 
 The operator removes an item that waits (TASK-210.26). The request has no
 body. The agent never gets the item. The answer is the item, with the state
-`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
-user, or null). The row stays as the record.
+`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user`. This object
+holds `user_id` and `user_name` of the HA user. With the login off, it is null. The row stays as the record.
 
 - Only a `queued` item of the kind `message`, `trigger`, `peer`, `room`, `room_news`, `event` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.
@@ -3674,8 +3668,8 @@ targets of the calls of the agent in the last `days` days, newest first:
 - `days` is 1 to 90 (default 7). `limit` is 1 to 500 (default 100; a
   larger value counts as 500). `offset` is 0 or more. `next_offset` is the
   `offset` of the next page, or `null`.
-- The app reads at most 20000 change rows and 20000 record writes of each
-  record output in the window, newest first. Past that bound,
+- The app reads at most 20000 change rows and 20000 record writes across
+  all record outputs in the window, newest first. Past that bound,
   `truncated` is `true`.
 - `last_at` of a record write is the attribute `at` of the value when it
   is an ISO time that is not after the write time, in UTC. Else it is the
@@ -4060,7 +4054,8 @@ A dry run returns 200 with `{"dry_run": true, "name", "description",
 - `model_invocable`: false when the skill sets `disable-model-invocation`. No
   agent gets it by itself. An install works.
 - `warnings`: `[{"file", "threats"}]`, the files with text that looks like
-  an attack on an agent.
+  an attack on an agent. The scan has one second of CPU time for all files.
+  A warning of `timeout` or `scan_failed` means that the scan did not finish.
 - `changed`: false when an update has the content of the current version.
 
 A skill from GitHub gets `source.kind` `git`. The app sends its requests to
@@ -6023,6 +6018,7 @@ Each later message has this form:
 | `agents` | `deleted` | none |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `maintenance` | `updated` | none. `id` is `maintenance`. The app sends it after each change of a planned stop or of the maintenance mode, also when an agent is ready (TASK-288). |
+| `programs` | `updated` | none. `id` is `programs`. The access of a connected program or a proposal changed. |
 | `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
