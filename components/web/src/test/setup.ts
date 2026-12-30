@@ -5,6 +5,7 @@ import { LAYOUT, installLayout, layout } from "./layout";
 import { KINDS_KEY } from "../api/prefetch";
 import { HARNESSES_KEY } from "../api/harnessStore";
 import { contactBack } from "../connection";
+import { settle } from "../harnesses/machine/settled";
 import { resetPulse } from "../pulse";
 
 installLayout();
@@ -46,6 +47,9 @@ beforeEach(() => {
   resetPulse();
   contactBack();
   Object.assign(layout, LAYOUT);
+  // A test clicks at once. `settled.test.tsx` sets the real time.
+  settle.ms = 0;
+  settle.now = () => performance.now();
   vi.stubGlobal("WebSocket", FakeWebSocket);
 });
 
@@ -60,5 +64,6 @@ afterEach(() => {
   window.localStorage.removeItem(HARNESSES_KEY);
   // The draft of the message box (TASK-263).
   for (const key of Object.keys(window.localStorage))
-    if (key.startsWith("hagent.draft.")) window.localStorage.removeItem(key);
+    if (/^hagent\.(draft|options|send)\./.test(key))
+      window.localStorage.removeItem(key);
 });

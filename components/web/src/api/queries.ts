@@ -29,6 +29,7 @@ export const keys = {
   settings: ["settings"] as const,
   modelCatalogue: (provider: Provider) =>
     ["models", "catalogue", provider] as const,
+  listPrice: (model: string) => ["models", "list-price", model] as const,
   inspect: ["inspect"] as const,
   invocations: (filters: InvocationFilters) =>
     ["inspect", "invocations", filters] as const,
@@ -110,6 +111,9 @@ export const versionsQuery = (id: string) =>
  * They are stale at once, so the query loads them again; the loaded
  * descriptors stay fresh.
  */
+/** The screen loads such a query again on its own, not on an event. */
+const OWN_RELOAD = { ownReload: true } as const;
+
 export const harnessesQuery = () =>
   queryOptions({
     queryKey: keys.harnesses,
@@ -196,6 +200,7 @@ export const invocationSummaryQuery = (
 ) =>
   queryOptions({
     queryKey: keys.invocationSummary({ ...params, rangeMs }),
+    meta: OWN_RELOAD,
     queryFn: () =>
       api.invocationSummary(
         rangeMs === undefined
@@ -219,6 +224,7 @@ export const LOG_PAGE = 100;
 export const invocationLogQuery = (filters: InvocationFilters) =>
   infiniteQueryOptions({
     queryKey: keys.invocationLog(filters),
+    meta: OWN_RELOAD,
     queryFn: ({ pageParam }) =>
       api.invocationPage({ ...filters, before: pageParam, limit: LOG_PAGE }),
     initialPageParam: filters.before,

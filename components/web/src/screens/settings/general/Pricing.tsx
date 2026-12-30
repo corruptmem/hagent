@@ -1,4 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { api } from "../../../api/client";
+import { keys } from "../../../api/queries";
 import type {
   CacheLifetime,
   PriceOverride,
@@ -23,6 +26,9 @@ interface PriceRow {
   cache_write: string;
   /** "12h=5, 30m=2.5": cache-write rates for single lifetimes. */
   cache_write_lifetimes: string;
+  /** The model key whose list price the row shows: the typed key after the
+   * person left the box. */
+  looked: string;
   /** The row shows its inputs. A stored row shows text until Edit. */
   open: boolean;
 }
@@ -67,8 +73,15 @@ function validLifetimes(value: string): boolean {
     });
 }
 
+/** True for a number from 0 up. */
+function isRate(value: string): boolean {
+  const rate = Number(value);
+  return Number.isFinite(rate) && rate >= 0;
+}
+
 /** Why the rows cannot be saved, or undefined. A row with no text is not a
- * problem: the save leaves it out. */
+ * problem: the save leaves it out. A row with a model needs an input price:
+ * the app would price an empty one as 0, and no budget would stop the model. */
 function rowsProblem(rows: PriceRow[]): string | undefined {
   const keys = rows.map((r) => r.key.trim());
   for (const [index, row] of rows.entries()) {
@@ -78,6 +91,9 @@ function rowsProblem(rows: PriceRow[]): string | undefined {
       row.cache_write_lifetimes.trim();
     if (!key && rates) return NOTES.rowNoModel(String(index + 1));
     if (key && keys.indexOf(key) !== index) return NOTES.rowSameModel(key);
+    if (key && !row.input.trim()) return NOTES.rowNoInput(String(index + 1));
+    const wrong = RATE_FIELDS.find(([field]) => !isRate(row[field]));
+    if (wrong) return NOTES.rowRate(`Row ${String(index + 1)}: ${wrong[1]}`);
     if (!validLifetimes(row.cache_write_lifetimes))
       return NOTES.rowLifetime(String(index + 1));
   }
@@ -88,8 +104,10 @@ function toRows(overrides: Record<string, PriceOverride> | null): PriceRow[] {
   return Object.entries(overrides ?? {}).map(([key, p], id) => ({
     id,
     key,
+    looked: key,
     input: String(p.input),
-    output: p.output === undefined ? "" : String(p.output),
+    // The app prices an override with no output rate as 0.
+    output: String(p.output ?? 0),
     cache_read: p.cache_read == null ? "" : String(p.cache_read),
     cache_write: p.cache_write == null ? "" : String(p.cache_write),
     cache_write_lifetimes: lifetimeRatesText(p.cache_write_lifetimes),
@@ -102,10 +120,10 @@ function fromRows(rows: PriceRow[]): Record<string, PriceOverride> | null {
   const result: Record<string, PriceOverride> = {};
   for (const row of rows) {
     if (!row.key.trim()) continue;
-    const price: PriceOverride = { input: Number(row.input || "0") };
-    if (row.output) price.output = Number(row.output);
-    if (row.cache_read) price.cache_read = Number(row.cache_read);
-    if (row.cache_write) price.cache_write = Number(row.cache_write);
+    const price: PriceOverride = { input: Number(row.input) };
+    if (row.output.trim()) price.output = Number(row.output);
+    if (row.cache_read.trim()) price.cache_read = Number(row.cache_read);
+    if (row.cache_write.trim()) price.cache_write = Number(row.cache_write);
     const lifetimes = lifetimeRates(row.cache_write_lifetimes);
     if (Object.keys(lifetimes).length > 0)
       price.cache_write_lifetimes = lifetimes;
@@ -130,6 +148,33 @@ function emptyRow(row: PriceRow): boolean {
     !row.key.trim() &&
     RATE_FIELDS.every(([field]) => !row[field]) &&
     !row.cache_write_lifetimes.trim()
+  );
+}
+
+/** The price that the override of `model` replaces. */
+function Replaced({ model }: { model: string }) {
+  const found = useQuery({
+    queryKey: keys.listPrice(model),
+    queryFn: () => api.listPrice(model),
+    enabled: /^[^:]+:./.test(model),
+  });
+  if (!found.data) return null;
+  const { prices } = found.data;
+  const text = prices
+    ? [
+        [prices.input, "in"],
+        [prices.output, "out"],
+        [prices.cache_read, "cache read"],
+        [prices.cache_write, "cache write"],
+      ]
+        .filter(([rate]) => rate !== null)
+        .map(([rate, name]) => `$${String(rate)} ${String(name)}`)
+        .join(" · ")
+    : null;
+  return (
+    <span className="meta price-replaced">
+      {text ? `Replaces ${text}` : "No list price to replace"}
+    </span>
   );
 }
 
@@ -245,14 +290,19 @@ function Prices({ data }: { data: ScopedSettings }) {
                       onChange={(e) => {
                         update(row.id, { key: e.target.value });
                       }}
+                      onBlur={() => {
+                        update(row.id, { looked: row.key.trim() });
+                      }}
                     />
+                    {/* The price of another text is not the price of this one. */}
+                    {row.looked === row.key.trim() ? (
+                      <Replaced model={row.looked} />
+                    ) : null}
                   </td>
                   {RATE_FIELDS.map(([field, label]) => (
                     <td key={field} className="num" data-label={label}>
                       <input
-                        type="number"
-                        min={0}
-                        step="any"
+                        inputMode="decimal"
                         aria-label={`${label} ${index + 1}`}
                         aria-describedby={describedBy}
                         value={row[field]}
@@ -298,6 +348,7 @@ function Prices({ data }: { data: ScopedSettings }) {
                 <tr key={row.id}>
                   <td className="col-model" data-label="Model">
                     <code>{row.key}</code>
+                    <Replaced model={row.key.trim()} />
                   </td>
                   {RATE_FIELDS.map(([field, label]) => (
                     <td key={field} className="num" data-label={label}>
@@ -347,6 +398,7 @@ function Prices({ data }: { data: ScopedSettings }) {
                 {
                   id: Math.max(-1, ...rows.map((r) => r.id)) + 1,
                   key: "",
+                  looked: "",
                   input: "",
                   output: "",
                   cache_read: "",

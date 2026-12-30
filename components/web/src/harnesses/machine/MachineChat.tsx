@@ -9,7 +9,12 @@
  * address (`?view=`). A `/word` in agent text opens a panel and nothing
  * else.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   useEffect,
   useLayoutEffect,
@@ -44,11 +49,16 @@ import {
   OptionControls,
 } from "./ComposerTools";
 import { ChatBlock } from "./ChatBlock";
-import { readDraft, useDraft, writeDraft } from "./chatDraft";
+import { readDraft, useDraft } from "./chatDraft";
+import { changePending, readPending, writePending } from "./chatPending";
+import { useOptionValues } from "./chatOptions";
+import { OlderRequests } from "./OlderRequests";
+import { newSendId } from "./sendId";
 import { MachineProblems } from "./MachineProblems";
 import { PanelFrame } from "./PanelFrame";
 import { activityOf, blocksOf, entryKey, useMachinePages } from "./entries";
 import { MachineNavContext, type MachineNav } from "./nav";
+import { useHeldCard } from "./settled";
 import { useMarkRead } from "./useMarkRead";
 import { MACHINE_COMMANDS, PANEL_TITLES, panelOf } from "./panels/registry";
 
@@ -170,6 +180,14 @@ export default function MachineChat({
   );
 }
 
+/** A message of the composer, as it goes to the app. */
+interface Outgoing {
+  id: string;
+  text: string;
+  options: OptionValues;
+  files: MachineFile[];
+}
+
 /** The most pages that the chat loads to find a message. */
 const FIND_PAGES = 20;
 
@@ -238,13 +256,27 @@ function Conversation({
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const height = useFillHeight(sectionRef);
   const [text, setText] = useDraft(agentId);
-  const [files, setFiles] = useState<MachineFile[]>([]);
-  const [values, setValues] = useState<OptionValues>({});
+  // The newest text of the box, for the end of a send.
+  const textRef = useRef(text);
+  useEffect(() => {
+    textRef.current = text;
+  });
+  // The files of a message that came back stay with its text after a reload.
+  const [files, setFiles] = useState<MachineFile[]>(() => {
+    const left = readPending(agentId);
+    return left?.back ? left.files : [];
+  });
   const { pages, entries } = useMachinePages(agentId);
   const options = useQuery({
     queryKey: machineChatKeys.options(agentId),
     queryFn: () => machineChatApi.options(agentId),
   });
+  const [values, setValues, stored] = useOptionValues(
+    agentId,
+    options.data ?? [],
+  );
+  // With no declaration the stored values would not go with the message.
+  const unread = stored && options.data === undefined;
   const newest = entries.at(-1);
   const newestKey = newest
     ? `${entryKey(newest)}:${newest.type === "message" ? newest.text.length : 0}`
@@ -252,70 +284,120 @@ function Conversation({
   const activity = activityOf(entries);
 
   // The view follows a new entry or more draft text only while it is at
-  // the bottom. The ref holds the value for the effect, the state for the
+  // the bottom, and not while the pointer or a finger is on an open request
+  // card: a press must land where the operator aimed it. The ref holds the value for the effect, the state for the
   // jump button.
   const [atEnd, setAtEnd] = useState(true);
   const atEndRef = useRef(true);
+  // The newest entry that the view showed at its bottom.
+  const lastKey = newest ? entryKey(newest) : "";
+  const [seenKey, setSeenKey] = useState("");
   const toEnd = () => {
     atEndRef.current = true;
     setAtEnd(true);
+    setSeenKey(lastKey);
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
+  const { handlers: cardHandlers, held } = useHeldCard();
+  // The key of the row of each entry, for the life of this chat.
+  const [rowKeys] = useState(() => new Map<string, string>());
+  // The text of the message on its way.
+  const [sending, setSending] = useState<string | null>(null);
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && atEndRef.current) el.scrollTop = el.scrollHeight;
+    if (!el || !atEndRef.current) return;
+    if (held() && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      atEndRef.current = false;
+      setAtEnd(false);
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
+    setSeenKey(lastKey);
     // The on-screen keyboard changes the height.
-  }, [newestKey, activity, height]);
+  }, [newestKey, lastKey, activity, height, held, sending]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const end = el.scrollHeight - el.scrollTop - el.clientHeight <= END_SLACK;
     atEndRef.current = end;
     setAtEnd(end);
+    if (end) setSeenKey(lastKey);
   };
 
   // The messages below the newest entry that the operator saw at the
   // bottom. Older pages arrive above it, so they do not count.
-  const lastKey = newest ? entryKey(newest) : "";
-  const [seenKey, setSeenKey] = useState(lastKey);
-  if (atEnd && seenKey !== lastKey) setSeenKey(lastKey);
   const unseen = atEnd ? 0 : unseenMessages(entries, seenKey);
   const unseenText =
     unseen === 1 ? "1 new message" : unseen > 1 ? `${unseen} new messages` : "";
 
-  useMarkRead(agentId, pages.data?.pages[0]?.read_to, atEnd && !covered);
+  // A message is read when the view showed it.
+  useMarkRead(
+    agentId,
+    pages.data?.pages[0]?.read_to,
+    atEnd && !covered && seenKey === lastKey,
+  );
 
   const missing = useShowMessage(scrollRef, pages, target, onTarget);
 
   const send = useMutation({
-    mutationFn: (message: string) => {
-      // The agent can change its options: send only the known keys.
-      const known = new Set((options.data ?? []).map((o) => o.key));
-      const chosen = Object.fromEntries(
-        Object.entries(values).filter(([key]) => known.has(key)),
-      );
-      return machineChatApi.send(agentId, message, {
-        ...(Object.keys(chosen).length > 0 ? { options: chosen } : {}),
-        ...(files.length > 0 ? { attachments: files.map((f) => f.id) } : {}),
+    mutationKey: ["machine-chat-send", agentId],
+    mutationFn: async (sent: Outgoing) => {
+      await machineChatApi.send(agentId, sent.text, {
+        ...(Object.keys(sent.options).length > 0
+          ? { options: sent.options }
+          : {}),
+        ...(sent.files.length > 0
+          ? { attachments: sent.files.map((f) => f.id) }
+          : {}),
+        client_id: sent.id,
       });
-    },
-    // The draft goes at the send, not at its answer: a chat that opens in
-    // between must not offer the same message again.
-    onMutate: () => {
-      writeDraft(agentId, "");
-    },
-    onError: (_error, message) => {
-      if (!readDraft(agentId)) writeDraft(agentId, message);
-    },
-    onSuccess: async () => {
-      setText("");
-      setFiles([]);
+      if (readPending(agentId)?.id === sent.id) writePending(agentId, null);
       await client.invalidateQueries({
         queryKey: machineChatKeys.agent(agentId),
       });
     },
+    // The box is free at once, for the next message. The draft goes too: a
+    // chat that opens in between must not offer the same message again.
+    onMutate: (sent) => {
+      setText("");
+      setFiles([]);
+      setSending(sent.text);
+    },
+    onSettled: () => {
+      setSending(null);
+    },
   });
+  // The sends of this agent on their way, also of a chat that closed since.
+  const flying = useIsMutating({ mutationKey: ["machine-chat-send", agentId] });
+  // A message with no answer comes back into the box: after a failure, after
+  // a reload and in a chat that opened again during the send. Text that the
+  // operator typed since stays, below the message.
+  useEffect(() => {
+    const cache = client.getMutationCache();
+    const giveBack = () => {
+      const sends = cache.findAll({
+        mutationKey: ["machine-chat-send", agentId],
+      });
+      // A send that starts is "idle" for a moment.
+      if (sends.some((m) => ["idle", "pending"].includes(m.state.status)))
+        return;
+      const left = readPending(agentId);
+      if (!left || left.back) return;
+      const typed = readDraft(agentId) || textRef.current;
+      setText(typed ? `${left.text}\n${typed}` : left.text);
+      setFiles((now) => [...left.files, ...now]);
+      writePending(agentId, { ...left, back: true });
+    };
+    const first = window.setTimeout(giveBack);
+    const stop = cache.subscribe(giveBack);
+    return () => {
+      window.clearTimeout(first);
+      stop();
+    };
+  }, [agentId, client, setText]);
+  const busy = send.isPending || flying > 0;
+
   const upload = useMutation({
     mutationFn: async (chosen: File[]) => {
       for (const file of chosen) {
@@ -327,17 +409,20 @@ function Conversation({
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
-    if (
-      !text.trim() ||
-      send.isPending ||
-      upload.isPending ||
-      disabled ||
-      agentLoading
-    )
-      return;
+    const later = busy || upload.isPending || agentLoading || unread;
+    if (!text.trim() || disabled || later) return;
     // A send always goes to the bottom, and its message stays there.
     toEnd();
-    send.mutate(text);
+    const message = {
+      text,
+      options: values,
+      files,
+    };
+    const of = JSON.stringify([text, values, files.map((f) => f.id)]);
+    const left = readPending(agentId);
+    const id = left?.of === of ? left.id : newSendId();
+    writePending(agentId, { id, of, text, files, back: false });
+    send.mutate({ ...message, id });
   };
 
   return (
@@ -355,10 +440,18 @@ function Conversation({
           The message is older than the loaded chat.
         </p>
       ) : null}
-      {pages.data && entries.length === 0 ? (
+      {pages.data ? (
+        <OlderRequests agentId={agentId} entries={entries} />
+      ) : null}
+      {pages.data && entries.length === 0 && sending === null ? (
         <EmptyState>Write a message to start.</EmptyState>
       ) : null}
-      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+      <div
+        className="chat-scroll"
+        ref={scrollRef}
+        onScroll={onScroll}
+        {...cardHandlers}
+      >
         <div
           className="machine-chat-list"
           role="list"
@@ -381,7 +474,7 @@ function Conversation({
               )}
             </div>
           ) : null}
-          {blocksOf(entries).map((block) => (
+          {blocksOf(entries, rowKeys).map((block) => (
             // A tap gives the row the focus, and the row shows its details.
             <div
               key={block.key}
@@ -392,6 +485,17 @@ function Conversation({
               <ChatBlock agentId={agentId} block={block} />
             </div>
           ))}
+          {sending === null ? null : (
+            <div role="listitem" className="machine-row">
+              <div className="machine-operator">
+                <div className="machine-bubble">
+                  <span className="visually-hidden">You: </span>
+                  <span className="chat-user-text">{sending}</span>
+                </div>
+                <span className="meta">Sending…</span>
+              </div>
+            </div>
+          )}
           {activity ? (
             <div role="listitem" className="machine-row">
               <p className="machine-activity">
@@ -419,14 +523,34 @@ function Conversation({
       <p className="visually-hidden" role="status">
         {unseenText}
       </p>
+      {unread && options.isError ? (
+        <div className="machine-skills-failure">
+          <p>The message options of the agent did not load.</p>
+          <ErrorMessage error={options.error} />
+          <button
+            type="button"
+            className="small"
+            onClick={() => {
+              void options.refetch();
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      ) : null}
       <ChatComposer
         boxRef={boxRef}
         text={text}
-        setText={setText}
+        setText={(next) => {
+          setText(next);
+          // The operator removed the message: its ID goes with it.
+          if (!next && files.length === 0 && readPending(agentId)?.back)
+            writePending(agentId, null);
+        }}
         commands={MACHINE_COMMANDS}
         disabled={disabled}
-        agentLoading={agentLoading}
-        pending={send.isPending || upload.isPending}
+        agentLoading={agentLoading || unread}
+        pending={busy || upload.isPending}
         error={send.error ?? upload.error}
         onSubmit={submit}
         onCommand={onCommand}
@@ -434,7 +558,10 @@ function Conversation({
           <FileChips
             files={files}
             onRemove={(id) => {
-              setFiles(files.filter((f) => f.id !== id));
+              const rest = files.filter((f) => f.id !== id);
+              setFiles(rest);
+              if (readPending(agentId)?.back)
+                changePending(agentId, { files: rest });
             }}
           />
         }

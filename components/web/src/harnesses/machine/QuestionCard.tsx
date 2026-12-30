@@ -5,7 +5,7 @@
  * the reply closes the question. Decline closes it with no answer.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId } from "react";
 import {
   machineChatApi,
   machineChatKeys,
@@ -19,6 +19,7 @@ import { AgentCard } from "./AgentCard";
 import { expiresIn } from "./expiry";
 import { useMachineNav } from "./nav";
 import { Actor } from "./PersonName";
+import { useKept } from "./kept";
 
 type Answer = { choice: string } | { text: string } | { decline: true };
 
@@ -31,8 +32,11 @@ export function QuestionCard({
 }) {
   const client = useQueryClient();
   const id = useId();
-  const [picked, setPicked] = useState<string | null>(null);
-  const [text, setText] = useState("");
+  const [picked, setPicked] = useKept<string | null>(
+    `${message.id}:picked`,
+    null,
+  );
+  const [text, setText] = useKept(`${message.id}:text`, "");
   const pin = message.pin ?? null;
   const open = message.question?.state === "open";
   const decide = useMutation({

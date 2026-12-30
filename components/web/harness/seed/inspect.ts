@@ -464,7 +464,7 @@ function groupBy<K extends string>(
 export function costReport(params: URLSearchParams): CostReport {
   const days = Number(params.get("days") ?? "7");
   const agent = params.get("agent_id");
-  const since = NOW - days * DAY;
+  const since = NOW - (days - 1) * DAY;
   const rows = INVOCATIONS.filter(
     (i) =>
       Date.parse(i.created_at) >= since && (!agent || i.agent_id === agent),

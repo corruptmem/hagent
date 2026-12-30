@@ -350,6 +350,53 @@ describe("invocation activity log", () => {
     expect(pageCalls(api.calls)).toHaveLength(4);
   });
 
+  it("shows the end of a run that ended before the first ready (TASK-292.41)", async () => {
+    const run = makeInvocation({
+      id: "e".repeat(32),
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+      status: "running",
+      result_preview: "the run",
+    });
+    const state = { rows: [run] };
+    const { calls } = fakeApi(logApi(state));
+    // Hold the first page of the log. The app made it while the run ran.
+    const real = globalThis.fetch;
+    let release: (() => void) | undefined;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (release || !url.includes("/api/inspect/invocations?"))
+        return real(input, init);
+      const answer = real(input, init);
+      return new Promise<Response>((resolve) => {
+        release = () => {
+          resolve(answer);
+        };
+      });
+    });
+    renderApp(`/agents/${AGENT_ID}/chat?view=report`);
+    await waitFor(() => {
+      expect(release).toBeDefined();
+    });
+    state.rows = [{ ...run, status: "ok" }];
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("no socket");
+    act(() => {
+      socket.emit({ topic: "events", action: "ready", id: "" });
+    });
+    act(() => release?.());
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    await waitFor(
+      () => {
+        expect(within(list).getByText("ok")).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+    expect(within(list).queryByText("running")).toBeNull();
+    // One reload, and no more.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(pageCalls(calls)).toHaveLength(2);
+  });
+
   it("loads the next page with the Load more button", async () => {
     const api = fakeApi(logApi({ rows: makeLog(150) }));
     renderApp(`/agents/${AGENT_ID}/chat?view=report`);

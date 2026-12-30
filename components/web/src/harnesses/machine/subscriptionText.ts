@@ -55,9 +55,10 @@ export function describe(item: MachineSubscription): {
   };
 }
 
-function when(at: string, now = Date.now()): string {
+/** The time of an event, with its day when it is a day or more from now. */
+function when(at: string): string {
   const date = new Date(at);
-  return now - date.getTime() < 86_400_000
+  return Math.abs(Date.now() - date.getTime()) < 86_400_000
     ? formatDate(date, "clock")
     : `${formatDate(date, "dayMonth")} ${formatDate(date, "clock")}`;
 }
@@ -68,7 +69,7 @@ export function lastLine(item: MachineSubscription, on: boolean): string {
   const parts: string[] = [];
   parts.push(item.last_at ? `last ${when(item.last_at)}` : "never woke it");
   if (item.count_24h > 0) parts.push(`${String(item.count_24h)} in 24 h`);
-  if (item.next_due_at) parts.push(`next ${when(item.next_due_at, 0)}`);
+  if (item.next_due_at) parts.push(`next ${when(item.next_due_at)}`);
   return parts.join(" · ");
 }
 

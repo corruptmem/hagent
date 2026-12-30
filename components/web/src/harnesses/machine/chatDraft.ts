@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 /**
  * The unsent text of the message box, for each agent apart (TASK-263). The
@@ -36,11 +36,12 @@ export function writeDraft(agentId: string, text: string): void {
  */
 export function useDraft(agentId: string): [string, (text: string) => void] {
   const [text, setText] = useState(() => readDraft(agentId));
-  return [
-    text,
-    (next) => {
+  const set = useCallback(
+    (next: string) => {
       setText(next);
       writeDraft(agentId, next);
     },
-  ];
+    [agentId],
+  );
+  return [text, set];
 }

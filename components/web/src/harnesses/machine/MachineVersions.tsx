@@ -29,6 +29,7 @@ import {
   Loading,
   StatusChip,
 } from "../../components/ui";
+import { SettledButton } from "./SettledButton";
 
 interface RevertResult {
   version: string;
@@ -195,16 +196,15 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
                 </div>
                 <span className="actions">
                   {v.revert_error ? null : (
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <SettledButton
+                      onPress={() => {
                         revert.reset();
                         setMount(true);
                         setReverting(v);
                       }}
                     >
                       Revert
-                    </button>
+                    </SettledButton>
                   )}
                   <a
                     className="button"
@@ -215,18 +215,17 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
                   >
                     Export
                   </a>
-                  <button
-                    type="button"
+                  <SettledButton
                     className="ghost icon-only"
                     aria-label="Delete"
                     title="Delete"
-                    onClick={() => {
+                    onPress={() => {
                       remove.reset();
                       setDeleting(v);
                     }}
                   >
                     <Icon name="trash" size={16} />
-                  </button>
+                  </SettledButton>
                 </span>
               </li>
             ))}
@@ -250,16 +249,15 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
               >
                 Cancel
               </button>
-              <button
-                type="button"
+              <SettledButton
                 className="primary"
                 disabled={revert.isPending}
-                onClick={() => {
+                onPress={() => {
                   revert.mutate({ v: reverting, asked: mount });
                 }}
               >
                 Revert
-              </button>
+              </SettledButton>
             </>
           }
         >
@@ -298,16 +296,15 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
               >
                 Cancel
               </button>
-              <button
-                type="button"
+              <SettledButton
                 className="danger"
                 disabled={remove.isPending}
-                onClick={() => {
+                onPress={() => {
                   remove.mutate(deleting);
                 }}
               >
                 Delete
-              </button>
+              </SettledButton>
             </>
           }
         >

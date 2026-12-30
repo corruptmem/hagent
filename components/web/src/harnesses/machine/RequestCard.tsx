@@ -19,7 +19,6 @@
  * the write of one automation (`AutomationChange.tsx`).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import { ApiError } from "../../api/client";
 import {
   machineChatApi,
@@ -52,6 +51,8 @@ import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
 import { HOST_TIMES, type HostTime } from "./hostTime";
 import { Actor } from "./PersonName";
+import { SettledButton } from "./SettledButton";
+import { useKept } from "./kept";
 
 type Choice = "control" | "read" | "grant" | "none";
 
@@ -372,6 +373,7 @@ export function RequestCard({
       kind="request"
       // The app pins the card of each open request.
       pinned={open && !direct}
+      hold={open ? request.id : undefined}
       aside={
         open && !change?.change.writing ? expiresIn(request.expires_at) : null
       }
@@ -475,16 +477,15 @@ function DecidedResult({
         {undoable(request) && !writing ? (
           <>
             {" · "}
-            <button
-              type="button"
+            <SettledButton
               className="agent-card-undo"
               disabled={undo.isPending}
-              onClick={() => {
+              onPress={() => {
                 undo.mutate();
               }}
             >
               Undo
-            </button>
+            </SettledButton>
           </>
         ) : null}
         {request.decision?.note ? (
@@ -592,10 +593,13 @@ function OpenRequest({
   request: AccessRequest;
 }) {
   const client = useQueryClient();
-  const [note, setNote] = useState("");
-  const [time, setTime] = useState<HostTime>("always");
-  const [choosing, setChoosing] = useState(false);
-  const [choices, setChoices] = useState<Record<string, Choice>>({});
+  const [note, setNote] = useKept(`${request.id}:note`, "");
+  const [time, setTime] = useKept<HostTime>(`${request.id}:time`, "always");
+  const [choosing, setChoosing] = useKept(`${request.id}:choosing`, false);
+  const [choices, setChoices] = useKept<Record<string, Choice>>(
+    `${request.id}:choices`,
+    {},
+  );
   const access = accessOf(request);
   const subset = choosing ? subsetOf(access, choices) : null;
   const preview = useQuery({
@@ -612,14 +616,16 @@ function OpenRequest({
     retry: false,
   });
   // The operator approves only what the card shows: the grant of these
-  // parts on this version of the definition.
+  // parts on this version of the definition. A reload of the preview keeps
+  // the last one on the card (TASK-292.41): a change of the definition since
+  // then fails at `base_version`.
   const grant = choosing
-    ? subset && !preview.isFetching && !preview.error
+    ? subset && !preview.error
       ? (preview.data?.grant ?? null)
       : null
     : request.grant;
   const problem = choosing
-    ? subset && !preview.isFetching
+    ? subset
       ? preview.data?.grant_problem
       : null
     : request.grant_problem;
@@ -694,7 +700,7 @@ function OpenRequest({
         ) : (
           <PartList request={request} grant={grant} />
         )}
-        {choosing && preview.isFetching ? <Loading inline /> : null}
+        {choosing && subset && preview.isPending ? <Loading inline /> : null}
         {choosing ? <ErrorMessage error={preview.error} /> : null}
         {grant ? <GrantEffects grant={grant} /> : null}
         <Problem problem={problem} />
@@ -748,11 +754,12 @@ function OpenRequest({
         >
           Deny
         </button>
-        <button
-          type="button"
+        <SettledButton
           className="agent-card-primary"
+          // Another grant is another action: the button counts as new.
+          aim={JSON.stringify(grant)}
           disabled={decide.isPending || !grant}
-          onClick={() => {
+          onPress={() => {
             if (grant) decide.mutate(grant);
           }}
         >
@@ -761,7 +768,7 @@ function OpenRequest({
             : isSwitch(request.kind)
               ? "Approve"
               : "Approve all"}
-        </button>
+        </SettledButton>
       </div>
     </>
   );

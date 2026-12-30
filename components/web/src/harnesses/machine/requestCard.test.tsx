@@ -5,7 +5,8 @@
  * control and the services; the card shows the change lines of the app and
  * no level.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
@@ -20,6 +21,7 @@ import type {
 } from "../../api/machineChat";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { RequestCard } from "./RequestCard";
 
 const BASE = `/api/agents/${AGENT_ID}/machine`;
 const ID = `req-${"a".repeat(32)}`;
@@ -819,6 +821,20 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     await userEvent.click(view.getByRole("button", { name: "Approve all" }));
     const sent = calls.find((c) => c.path.endsWith("/approve"));
     expect(sent?.body).toEqual({ base_version: 3, duration: "1h" });
+  });
+
+  it("keeps the time when the card goes and comes back", async () => {
+    const client = new QueryClient();
+    const show = () =>
+      render(
+        <QueryClientProvider client={client}>
+          <RequestCard agentId={AGENT_ID} request={hostRequest()} />
+        </QueryClientProvider>,
+      );
+    const first = show();
+    await userEvent.selectOptions(first.getByLabelText("Allow for"), "1 hour");
+    first.unmount();
+    expect(show().getByLabelText("Allow for")).toHaveDisplayValue("1 hour");
   });
 
   it("offers no time for another permission", async () => {

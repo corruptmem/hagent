@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 _ID = "{agent_id:[a-f0-9]{32}}"
 _BASE = f"/api/agents/{_ID}/chat"
 MAX_TEXT = 8000
+_CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 30
 _LIMIT = re.compile(r"[0-9]{1,3}")
@@ -83,11 +84,18 @@ class ChatApi:
                 400, "invalid_body", f"text has more than {MAX_TEXT} characters"
             )
         refuse_model_choice(body)
+        # The ID that the sender gave the message (TASK-292.41): the app takes
+        # it once, so a send again after a lost answer is safe.
+        client_id = body.get("client_id")
+        if client_id is not None and not (
+            isinstance(client_id, str) and _CLIENT_ID.fullmatch(client_id)
+        ):
+            raise ApiError(400, "invalid_body", "client_id is not a short name")
         # The fields of a message to a machine agent (TASK-210.16). Another
         # kind ignores them.
         machine = {
             k: body[k]
-            for k in ("in_reply_to", "options", "attachments")
+            for k in ("in_reply_to", "options", "attachments", "client_id")
             if isinstance(body, dict) and body.get(k) is not None
         }
         sent = await self._component.send(
