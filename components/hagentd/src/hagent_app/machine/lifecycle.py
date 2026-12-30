@@ -1041,7 +1041,8 @@ class Machines:
         forward now: a restore brings back the devices of the version. A port
         that is there keeps its connections. Remove each port device that no
         declaration has: a restore can bring back a device of a port that the
-        agent deleted later. Return the keys that changed."""
+        agent deleted later. Skip a stored port that the allowlist refuses. Return
+        the keys that changed."""
         wanted = dict(ports)
         paths = self.paths(agent_id)
         devices = (await self._incus.instance(paths.machine)).get("devices") or {}
@@ -1056,11 +1057,20 @@ class Machines:
             if is_port_device(name)
             and name.removeprefix(PORT_DEVICE_PREFIX) not in wanted
         ]
+        changed = []
         for key, port in missing:
-            await self.forward_port(agent_id, key, port)
+            try:
+                await self.forward_port(agent_id, key, port)
+            except ForbiddenConfigError as err:
+                # An earlier version stored it. The other ports still come back.
+                _LOG.warning(
+                    "cannot forward the port %r of agent %s: %s", key, agent_id, err
+                )
+            else:
+                changed.append(key)
         for key in stale:
             await self.unforward_port(agent_id, key)
-        return [key for key, _ in missing] + stale
+        return changed + stale
 
     async def _prepare_channel_and_ports(
         self, paths: MachinePaths, data: Mapping[str, Any]

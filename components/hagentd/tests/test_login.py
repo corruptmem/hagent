@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import AsyncIterator
@@ -106,7 +107,9 @@ class Browser:
                 if morsel["max-age"] == "0":
                     self.cookies.pop(name, None)
                 else:
-                    self.cookies[name] = morsel.value
+                    # A browser keeps the field as it is, also its quotes.
+                    field = line.partition(";")[0].partition("=")[2]
+                    self.cookies[name] = field
         return response
 
     async def begin(self, next_path: str = "/agents/x") -> dict[str, str]:
@@ -520,6 +523,18 @@ async def test_an_attempt_does_not_outlive_the_app(env: Env) -> None:
     query = await browser.begin()
     env.login._attempts = type(env.login._attempts)()
     assert (await browser.back("c", query["state"])).status == 400
+
+
+@pytest.mark.parametrize("path", ["/", "/a", "/ab", "/agents", "/agents/x?view=files"])
+async def test_the_login_opens_each_path(env: Env, path: str) -> None:
+    """The length of the path changes nothing in the cookie: no character of it
+    needs quotes."""
+    browser = env.browser()
+    query = await browser.begin(path)
+    assert re.fullmatch(r"[A-Za-z0-9_.-]+", browser.cookies[ATTEMPT_COOKIE])
+    code = env.ha.new_code(query["client_id"], query["code_challenge"])
+    response = await browser.back(code, query["state"])
+    assert (response.status, response.headers.get("Location")) == (303, path)
 
 
 async def test_the_longest_return_path_fits_in_the_cookie(env: Env) -> None:

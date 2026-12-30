@@ -156,12 +156,21 @@ async def test_the_hash_alone_names_the_content_of_the_preview(api: Api) -> None
         status, found = await api.call("POST", path, {**body, **more})
         assert (status, found["error"]["code"]) == (409, "content_changed")
     assert (await api.call("GET", "/api/skills"))[1]["skills"] == []
+    # A client that lost the value of the preview.
+    for lost in ("", "x", "0" * 63, "A" * 64):
+        status, found = await api.call("POST", path, {**body, "sha256": lost})
+        assert (status, found["error"]["code"]) == (400, "invalid_body"), lost
+    assert (await api.call("GET", "/api/skills"))[1]["skills"] == []
     right = {"sha256": preview["sha256"]}
     status, result = await api.call("POST", path, {**body, **right})
     assert status == 201, result
     update = f"/api/skills/{result['skill']['id']}/update"
     status, found = await api.call("POST", update, other)
     assert (status, found["error"]["code"]) == (409, "content_changed")
+    before = await api.call("GET", f"/api/skills/{result['skill']['id']}")
+    status, found = await api.call("POST", update, {"sha256": ""})
+    assert (status, found["error"]["code"]) == (400, "invalid_body")
+    assert await api.call("GET", f"/api/skills/{result['skill']['id']}") == before
     assert (await api.call("POST", update, right))[0] == 200
 
 

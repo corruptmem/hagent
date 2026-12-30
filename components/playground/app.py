@@ -30,15 +30,19 @@ KEYS = (
 )
 TOKEN = Path("/playground/secrets/ha_token")
 TOKEN_SECONDS = 300
+# The address of HA for the browser. The test of the login writes this file: without it,
+# the playground has no login.
+LOGIN = Path("/data/login")
 
 
-def options(
+def options(  # noqa: PLR0913 - keyword-only parts
     *,
     scripted: bool,
     hosts: list[str],
     first_port: int,
     last_port: int,
     origin: str | None = None,
+    login: str | None = None,
 ) -> dict[str, object]:
     providers: dict[str, object] = {
         # This list comes from GitHub, and no container reaches it.
@@ -55,7 +59,9 @@ def options(
     }
     if origin:
         ingress["ui_origins"] = [origin]
+    more: dict[str, object] = {"login": {"ha_url": login}} if login else {}
     return {
+        **more,
         "log_level": os.environ.get("HAGENT_LOG_LEVEL") or "info",
         "ingress": ingress,
         "link": {"host": "app.playground.invalid"},
@@ -102,6 +108,7 @@ def main() -> None:
         first_port=int(os.environ["PLAYGROUND_PAGE_PORT_FIRST"]),
         last_port=int(os.environ["PLAYGROUND_PAGE_PORT_LAST"]),
         origin=ui_origin(dict(os.environ)),
+        login=LOGIN.read_text().strip() if LOGIN.exists() else None,
     )
     Path("/data/options.json").write_text(json.dumps(data, indent=2))
     end = time.monotonic() + TOKEN_SECONDS

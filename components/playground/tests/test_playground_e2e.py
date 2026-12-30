@@ -18,6 +18,7 @@ import http.server
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import ssl
@@ -36,7 +37,7 @@ from typing import IO, Any, cast
 
 import aiohttp
 import pytest
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, Route, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -191,8 +192,12 @@ class World:
 
     def registry(self, kind: str, **change: object) -> None:
         """Change an entry of a registry of HA, as a person does in the UI of HA."""
+        self.order(f"config/{kind}_registry/update", **change)
 
-        async def send() -> None:
+    def order(self, command: str, **fields: object) -> Any:
+        """The answer of HA to a command on its WebSocket."""
+
+        async def send() -> Any:
             async with (
                 aiohttp.ClientSession() as session,
                 session.ws_connect(f"{self.playground.ha_url}/api/websocket") as ws,
@@ -200,14 +205,14 @@ class World:
                 await ws.receive_json()
                 await ws.send_json({"type": "auth", "access_token": self.ha_token})
                 assert (await ws.receive_json())["type"] == "auth_ok"
-                command = {"id": 1, "type": f"config/{kind}_registry/update"}
-                await ws.send_json(command | change)
+                await ws.send_json({"id": 1, "type": command, **fields})
                 answer = await ws.receive_json()
-                assert answer["success"], answer
+                assert answer["success"], (command, answer.get("error"))
+                return answer["result"]
 
         # Playwright holds the event loop of this thread.
         with ThreadPoolExecutor(1) as pool:
-            pool.submit(lambda: asyncio.run(send())).result()
+            return pool.submit(lambda: asyncio.run(send())).result()
 
     def output_state(self, name: str) -> str | None:
         """The state in HA of the entity with this name."""
@@ -1185,6 +1190,68 @@ def test_two_agents_talk_in_a_room(world: World) -> None:
     )
     world.run(first, f"hagent-cli room post {room} {_quoted(order)} --mention {second}")
     until(lambda: world.output_state("Hall Heard") == "yes", "work for another agent")
+
+
+def _status(world: World, path: str) -> int:
+    try:
+        with urllib.request.urlopen(f"{world.playground.url}{path}") as answer:  # noqa: S310
+            return int(answer.status)
+    except urllib.error.HTTPError as err:
+        return err.code
+    except OSError:
+        return 0
+
+
+@pytest.fixture
+def login(world: World, proxy: None) -> Iterator[None]:
+    """The app starts again with the login on, and at the end with the login off."""
+    playground = world.playground
+    ha = playground.address(playground.ha_port)
+    world.inside("hagentd", f"printf %s '{ha}' > /data/login")
+    try:
+        playground.compose("restart", "hagentd", quiet=True)
+        until(lambda: _status(world, "/api/settings") == 401, "app with a login")
+        yield
+    finally:
+        world.inside("hagentd", "rm -f /data/login")
+        playground.compose("restart", "hagentd", quiet=True)
+        until(lambda: _answers(world), "app without a login")
+
+
+def _only_the_password(route: Route) -> None:
+    """The person selects the login with a password. HA lets a trusted network in with
+    no question, but it takes such a code from the address of the browser only."""
+    local = {"name": "Home Assistant Local", "id": None, "type": "homeassistant"}
+    route.fulfill(json={"providers": [local], "preselect_remember_me": False})
+
+
+@pytest.mark.usefixtures("login")
+def test_a_person_signs_in_with_home_assistant(world: World, page: Page) -> None:
+    """TASK-292.33: the browser, the cookies and HA are the real ones. The length of the
+    path changes the cookie of the attempt."""
+    ui = world.playground.address(world.playground.port)
+    password = secrets.token_urlsafe(16)
+    user = world.order("auth/current_user")
+    change = "config/auth_provider/homeassistant/admin_change_password"
+    world.order(change, user_id=user["id"], password=password)
+    page.route("**/auth/providers*", _only_the_password)
+    for path in ("/", "/agents", f"/agents/{world.agents[0]}/chat"):
+        page.context.clear_cookies()
+        page.goto(f"{ui}{path}")
+        page.get_by_role("button", name="Sign in with Home Assistant").click()
+        page.locator("input[name=username]").fill("playground")
+        page.locator("input[name=password]").fill(password)
+        with page.expect_response(
+            lambda r: r.url.startswith(f"{ui}/api/login/callback"), timeout=60_000
+        ) as back:
+            page.locator("input[name=password]").press("Enter")
+        assert (back.value.status, back.value.headers.get("location")) == (303, path)
+        page.wait_for_url(lambda u: u.startswith(ui) and "/api/login" not in u)
+        session = page.evaluate("async () => (await fetch('/api/session')).json()")
+        assert session["login"] is True
+        assert session["person"] == {"id": user["id"], "name": user["name"]}
+    page.unroute("**/auth/providers*")
+    page.context.clear_cookies()
 
 
 def test_the_agents_work_after_a_restart_of_the_app(world: World) -> None:

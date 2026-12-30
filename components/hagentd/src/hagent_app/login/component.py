@@ -153,7 +153,8 @@ class _Attempts:
 
     def new(self, next_path: str, ui_origin: str) -> tuple[str, _Attempt]:
         """The value of the cookie, and the attempt."""
-        path = urlsafe_b64encode(next_path.encode()).decode()
+        # No padding: a value with "=" gets quotes, and a browser sends them back.
+        path = urlsafe_b64encode(next_path.encode()).decode().rstrip("=")
         value = f"{secrets.token_urlsafe(32)}.{self._now() + ATTEMPT_SECONDS}.{path}"
         return value, self._attempt(value, next_path, ui_origin)
 
@@ -170,6 +171,7 @@ class _Attempts:
         self._used[value] = None
         if len(self._used) > MAX_USED:
             self._used.popitem(last=False)
+        path += "=" * (-len(path) % 4)
         return replace(attempt, next_path=urlsafe_b64decode(path).decode())
 
 
