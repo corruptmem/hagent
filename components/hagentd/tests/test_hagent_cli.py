@@ -343,26 +343,27 @@ async def test_an_agent_is_ready_for_a_planned_stop(
 ) -> None:
     agent = await chat_env.machine_agent()
     sock = chat_env.sock(agent.id)
-    none = await cli(sock, "shutdown", "ready")
-    assert none.code == 9
-    assert "conflict" in none.err
     await chat_env.maintenance.plan({"reason": "A new version"})
     (item,) = (await cli(sock, "inbox", "read", "--json")).json["items"]
     assert (item["kind"], item["data"]["event"]) == ("shutdown", "planned")
     found = (await cli(sock, "shutdown", "get", "--json")).json
     assert (found["state"], found["reason"]) == ("planned", "A new version")
+    named = ("shutdown", "ready", "--shutdown", item["data"]["shutdown_id"])
     # The note is optional.
-    assert (await cli(sock, "shutdown", "ready", "--json")).json["note"] is None
-    done = (await cli(sock, "shutdown", "ready", "All is safe", "--json")).json
+    assert (await cli(sock, *named, "--json")).json["note"] is None
+    done = (await cli(sock, *named, "All is safe", "--json")).json
     assert done["note"] == "All is safe"
     assert done["ready_at"]
-    # An answer that names its round never counts for the next one.
-    named = ("shutdown", "ready", "--shutdown", item["data"]["shutdown_id"])
-    assert (await cli(sock, *named, "Safe", "--json")).json["note"] == "Safe"
+    # An answer never counts for the next round: not with the ID of the last one, and
+    # not with no ID.
     await chat_env.maintenance.cancel()
+    late = await cli(sock, *named, "Safe")
+    assert (late.code, "conflict" in late.err) == (9, True)
     await chat_env.maintenance.plan({})
     late = await cli(sock, *named, "Safe")
     assert (late.code, "conflict" in late.err) == (9, True)
+    bare = await cli(sock, "shutdown", "ready", "Safe")
+    assert (bare.code, "--shutdown" in bare.err) == (2, True)
     assert (await cli(sock, "shutdown", "get", "--json")).json["ready_at"] is None
 
 

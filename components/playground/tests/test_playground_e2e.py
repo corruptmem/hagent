@@ -785,9 +785,11 @@ def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> N
     slots = [world.slot(agent) for agent in world.agents]
     mood = world.output_state("Kitchen Mood")
     assert mood
-    # The scripted agent runs the command of the reason, for each item. Only a planned
-    # stop takes a "ready", so the second command runs after the end.
-    order = "run: hagent-cli shutdown ready 'All is safe' || touch /srv/returned"
+    # The scripted agent runs the command of the reason, for each item, with the ID of
+    # this item. Only a planned stop takes a "ready", so the second command runs after
+    # the end.
+    ready = "hagent-cli shutdown ready --shutdown {shutdown_id} 'All is safe'"
+    order = f"run: {ready} || touch /srv/returned"
     prepare = 300
     began = time.monotonic()
     planned = json.loads(

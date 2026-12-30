@@ -2139,12 +2139,12 @@ hagent-cli shutdown get
 
 Say that you are ready for the planned stop.
 
-Route: `POST /shutdown/ready`, `GET /shutdown`
+Route: `POST /shutdown/ready`
 
 | Argument | Meaning |
 |---|---|
 | `NOTE` | What you prepared, at most 500 characters. The operator reads it. - reads stdin. |
-| `--shutdown ID` | The shutdown_id of the inbox item. With none, the program takes the shutdown that is planned now. |
+| `--shutdown ID` | The shutdown_id of the inbox item that told you of the stop. Required. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
@@ -2153,7 +2153,7 @@ Body fields with another name: `shutdown` sets `shutdown_id`.
 
 Errors: `bad_request`, `conflict`.
 
-Do your preparation first, and end your turn after this command: the stop can come soon. The app does not wait longer than stops_at for an agent that is not ready. A second call replaces the note. Give the ID: an answer with no ID can count for a later stop that you did not prepare for. conflict: this stop is over, or none is planned.
+Do your preparation first, and end your turn after this command: the stop can come soon. The app does not wait longer than stops_at for an agent that is not ready. A second call replaces the note. The ID says which stop you prepared for. conflict: this stop is over, or none is planned. Then read your inbox.
 
 ```sh
 hagent-cli shutdown ready --shutdown 5e0c 'The backup automation is on'

@@ -11,6 +11,9 @@ a few fixed answers, so a chat costs nothing and a test gets the same result eac
   work after the approval;
 - each other text gets a short help text.
 
+A command can hold ``{shutdown_id}``: the model puts in the ID of the item that it
+reads, as a real model does with the notice of a planned stop.
+
 A **decision call** asks typed questions about some values, and the answers are
 probabilities. The scripted answers do not depend on the values: yes has 0.9, and the
 first choice or the first level has 0.8.
@@ -55,6 +58,8 @@ APPROVED = "[The operator decided on your request and can wait for the result."
 CHECK = "Must the agent read the new messages now?"
 _FRAME = re.compile(r"<data source=\"[^\"]*\">\n(.*?)\n</data>", re.DOTALL)
 _RUN = re.compile(r"\brun: *(\S.*)")
+SHUTDOWN_ID = "{shutdown_id}"
+_SHUTDOWN = re.compile(r'"shutdown_id": *"([\w-]+)"')
 _PROCESS = re.compile(r"^PID: \d+ ", re.MULTILINE)
 _LIGHT = re.compile(r"\bturn (on|off) the kitchen lights?\b", re.IGNORECASE)
 
@@ -124,7 +129,8 @@ def command_of(prompt: str) -> str | None:
     """The command that a prompt asks for."""
     for text in texts(prompt):
         if found := _RUN.search(text):
-            return found[1].strip()
+            named = _SHUTDOWN.search(prompt)
+            return found[1].strip().replace(SHUTDOWN_ID, named[1] if named else "")
         if found := _LIGHT.search(text):
             return light_command(found[1].lower())
     return None
