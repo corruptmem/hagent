@@ -56,6 +56,8 @@ To test the build with the app, run `npm run build`. The app serves
   cancels a load. A topic must not call `invalidateQueries`: a test fails.
   After the first ready message each query loads once more (TASK-292.41),
   except a query with `meta.ownReload`: the invocation log and its summary.
+  Its screen reloads such a query. A change during its first load reloads it
+  once after that load.
 - The query defaults are in `src/queryDefaults.ts` (TASK-185). A query
   stays fresh for 10 seconds, so a screen that opens again sends no
   request. The cache keeps the data of a closed screen for 30 minutes, so
