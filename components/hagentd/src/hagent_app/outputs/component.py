@@ -279,8 +279,8 @@ def _own_row(
     return row
 
 
-# Enough to set up several complete devices in a minute.
-SPEC_CHANGES = 300
+# Set up the maximum 500 outputs and 50 devices, with 50 edits to spare.
+SPEC_CHANGES = 600
 
 
 class OutputsComponent:

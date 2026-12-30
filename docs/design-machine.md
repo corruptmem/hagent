@@ -3933,7 +3933,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | HA WebSocket subscriptions | 200 for each connection | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
-| Changes to output and device definitions | 300 in 60 s, enough to replace the default 100 outputs and 50 devices | output service | `rate_limited` |
+| Changes to output and device definitions | 600 in 60 s, enough to create 500 outputs and 50 devices and make 50 edits | output service | `rate_limited` |
 | Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |
 | Input changes | `guardrails.max_output_changes` in 60 s for the changes from HA, and the same number for the values that the agent sets | input service | `rate_limited`; HA shows an error for a change from HA |
 | Outputs and inputs | `guardrails.max_outputs` together (default 100) | output and input service | `bad_request` |
@@ -4050,8 +4050,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_call_reads` | Method, path and count | 200 paths per pair | 30 days. Delete for the receiving agent | `machine/traffic.py` |
 | `machine_egress` | Host, port, result and counts | 10,000 refused and 10,000 other records | 30 days. Delete | `machine/egress_log.py`, `machine/egress.py` |
 | `machine_egress_days` | Two byte counts | One per day | 30 days. Delete | `machine/egress_log.py`, `agents/retention.py` |
-| `managed_devices` | One device spec | 50 devices, 300 changes per minute with outputs | Remove on request. Delete | `outputs/component.py` |
-| `managed_outputs` | Spec and value, snapshot limit 1 MiB | 100 with inputs, 300 spec changes per minute with devices | Remove on request. Delete | `outputs/component.py`, `outputs/spec.py` |
+| `managed_devices` | One device spec | 50 devices, 600 changes per minute with outputs | Remove on request. Delete | `outputs/component.py` |
+| `managed_outputs` | Spec and value, snapshot limit 1 MiB | 100 with inputs, 600 spec changes per minute with devices | Remove on request. Delete | `outputs/component.py`, `outputs/spec.py` |
 | `managed_inputs` | One spec and value | 100 with outputs | Remove on request. Delete | `inputs/store.py`, `inputs/component.py` |
 | `Output images` | 4 MiB | 32 MiB | Keep only the latest image of each output. Delete | `outputs/images.py`, `outputs/component.py` |
 | `output_writes` | One value and attributes | 2,000 per key and shadow flag | Oldest go first. Delete | `outputs/history.py` |
