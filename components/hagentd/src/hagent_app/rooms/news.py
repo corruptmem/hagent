@@ -37,6 +37,9 @@ FIRST_WAKE: Final = timedelta(minutes=1)
 LONGEST_WAKE: Final = timedelta(minutes=30)
 # The members of one database call: other work runs between two calls.
 GROUP: Final = 20
+# One new notification per minute for a full hour, twice the quiet threshold.
+# This window is independent of mentions, which start invocations.
+NEWS_PER_HOUR = 60
 
 # A member that hears the room, with messages after its cursor.
 _BEHIND = (
@@ -156,6 +159,28 @@ def _unheard(
     return Unheard(row["name"], last, bool(row["hears"]), found)
 
 
+def _admit_news(
+    conn: sqlite3.Connection, recipient: str, messages: list[Heard], now: datetime
+) -> list[Heard]:
+    """Charge one new item to each participating agent. The savepoint
+    rolls this back if the inbox refuses the item."""
+    since = (now - timedelta(hours=1)).isoformat(timespec="microseconds")
+    accepted = set()
+    for sender in {m.sender for m in messages if m.sender is not None}:
+        count = conn.execute(
+            "SELECT count(*) FROM room_news_rate WHERE sender=? AND"
+            " recipient=? AND at>?",
+            (sender, recipient, since),
+        ).fetchone()[0]
+        if count < NEWS_PER_HOUR:
+            conn.execute(
+                "INSERT INTO room_news_rate(sender,recipient,at) VALUES(?,?,?)",
+                (sender, recipient, now.isoformat(timespec="microseconds")),
+            )
+            accepted.add(sender)
+    return [m for m in messages if m.sender is None or m.sender in accepted]
+
+
 def _hand_over(
     conn: sqlite3.Connection, room_id: str, agent_id: str, known: Known, now: datetime
 ) -> Handed | float | None:
@@ -170,11 +195,17 @@ def _hand_over(
         wait = 0.0 if waiting else _wait(news.found, now)
         if wait > 0:
             return wait
+        # A merge does not wake the agent a second time. Advance the cursor
+        # even if every sender has reached the limit.
+        found = news.found if waiting else _admit_news(conn, agent_id, news.found, now)
+    else:
+        found = []
+    if found:
         put_news(
             conn,
             agent_id,
             {"id": room_id, "name": news.room},
-            (news.found[0].id, news.found[-1].id, len(news.found)),
+            (found[0].id, found[-1].id, len(found)),
             now=now,
         )
         conn.execute(

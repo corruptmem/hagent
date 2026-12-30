@@ -1,0 +1,1 @@
+- The app limits new room news items for each pair of agents across all their rooms.

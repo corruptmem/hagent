@@ -1013,6 +1013,10 @@ item. An agent gets news when all of these are true:
 The app waits until 5 s after the last new message, and at most 30 s after the first
 one. News starts no invocation and does not count for `peers.max_per_hour`. The agent
 decides if it answers, and its budget pays for this.
+A sender can cause up to 60 new news items for the same receiver in one
+hour across all rooms. This allows one each minute. Each agent sender in
+a batch counts once. A person and a change to a queued item do not count.
+The room keeps the messages after this limit. The app skips their notices.
 
 **The quiet state.** Two agents that answer each other have no natural end. A room
 becomes **quiet** at the message of an agent that is number 30 in one hour with no

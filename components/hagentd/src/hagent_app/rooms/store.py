@@ -1118,6 +1118,11 @@ def prune_batch(
     go with their message."""
     before = (now - timedelta(days=RETENTION_DAYS)).astimezone(UTC).isoformat()
     with transaction(conn):
+        deliveries = conn.execute(
+            "DELETE FROM room_news_rate WHERE rowid IN"
+            " (SELECT rowid FROM room_news_rate WHERE at <= ? LIMIT ?)",
+            ((now - RATE_WINDOW).isoformat(timespec="microseconds"), limit),
+        ).rowcount
         rates = conn.execute(
             "DELETE FROM room_rate_history WHERE rowid IN"
             " (SELECT rowid FROM room_rate_history WHERE at<? LIMIT ?)",
@@ -1145,4 +1150,5 @@ def prune_batch(
         "room_messages": messages + trimmed,
         "rooms": rooms,
         "room_rate_history": rates,
+        "room_news_rate": deliveries,
     }
