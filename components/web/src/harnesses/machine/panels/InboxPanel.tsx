@@ -51,6 +51,7 @@ const KIND: Record<string, string> = {
   request_decision: "Decision",
   wake: "App",
   event: "Event",
+  shutdown: "Planned stop",
 };
 
 const kindOf = (item: MachineInboxItem) =>
@@ -65,6 +66,8 @@ const isProgram = (item: MachineInboxItem) => item.cause === "outside";
 
 /** Who sent the item. */
 function senderOf(item: MachineInboxItem): string {
+  // Each person who signs in, or a program on the host, can plan it (TASK-288).
+  if (item.kind === "shutdown") return "hagent";
   if (item.cause === "operator") return "You";
   // A program in the machine added it (TASK-266).
   if (item.kind === "event") return "The agent";

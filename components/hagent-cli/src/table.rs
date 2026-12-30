@@ -225,6 +225,10 @@ pub const NOUNS: &[(&str, &str)] = &[
         "The changes that programs outside hagent propose to your repositories",
     ),
     ("version", "The saved versions of this machine"),
+    (
+        "shutdown",
+        "The planned stop of all agents, for example for an update",
+    ),
     ("backup", "The paths that the backup skips"),
     ("radio", "The Bluetooth devices that the HA scanners hear"),
     ("api", "One request to any route of the channel"),
@@ -2162,6 +2166,50 @@ before each start of the machine. With off, you get only mentions.",
         wait: 300,
         ..DEFAULT
     },
+    // --------------------------------------------------------- shutdown
+    Command {
+        noun: "shutdown",
+        verb: "get",
+        about: "The planned stop of all agents, if one is planned.",
+        routes: &["GET /shutdown"],
+        example: "hagent-cli shutdown get",
+        notes: "state is none, planned or stopping. stops_at is the time of the stop, and \
+expected_seconds is the length that the operator expects. An inbox item shutdown tells you \
+the same.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "shutdown",
+        verb: "ready",
+        about: "Say that you are ready for the planned stop.",
+        routes: &["POST /shutdown/ready"],
+        args: &[
+            pos(
+                "note",
+                "NOTE",
+                To::Body("note"),
+                Ty::Text,
+                "What you prepared, at most 500 characters. The operator reads it.",
+            )
+            .opt(),
+            arg(
+                "shutdown",
+                "ID",
+                To::Body("shutdown_id"),
+                Ty::Word,
+                "The shutdown_id of the inbox item that told you of the stop.",
+            )
+            .req(),
+        ],
+        errors: &["bad_request", "conflict"],
+        example: "hagent-cli shutdown ready --shutdown 5e0c 'The backup automation is on'",
+        notes: "Do your preparation first, and end your turn after this command: the stop \
+can come soon. The app does not wait longer than stops_at for an agent that is not ready. \
+A second call replaces the note. The ID says which stop you prepared for. conflict: this \
+stop is over, or none is planned. Then read your inbox.",
+        check: "hagent-cli shutdown get shows ready_at.",
+        ..DEFAULT
+    },
     // ----------------------------------------------------------- backup
     Command {
         noun: "backup",
@@ -2482,6 +2530,12 @@ pub const CODES: &[Code] = &[
         9,
         "HA cannot edit the automation: it comes from a package or another file.",
         "tell the operator what to change in the file",
+    ),
+    code(
+        "maintenance",
+        10,
+        "The operator stopped all agents for some time.",
+        "stop: hagent stops this machine now, and starts it again later",
     ),
     code("ha_unavailable", 10, "HA does not answer the app.", LATER),
     code(

@@ -162,6 +162,20 @@ const SCREENS = [
   ["skill", `skills/${SKILL}`],
   ["settings-appearance", "settings/general/appearance"],
   ["settings-providers", "settings/general/providers"],
+  ["settings-maintenance", "settings/general/maintenance"],
+  ...[
+    "planned",
+    "stopping",
+    "stopping-fault",
+    "maintenance",
+    "maintenance-last",
+  ].map((f) => [
+    `settings-maintenance-${f}`,
+    `settings/general/maintenance?fault=${f}`,
+  ]),
+  ["agents-planned-stop", "agents?fault=planned"],
+  ["agents-maintenance", "agents?fault=maintenance"],
+  ["machine-chat-maintenance", `agents/${MACHINE}/chat?fault=maintenance`],
   ["settings-programs", "settings/general/programs"],
   ["settings-programs-off", "settings/general/programs?fault=programs-off"],
   [

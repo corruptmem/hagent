@@ -26,6 +26,7 @@ SIGINT.
 | `src/hagent_app/pins/`, `chat/`, `peers/`, `skills/` | The pins and their notices, the chat API, the peer messages, and the shared skills. |
 | `src/hagent_app/push/` | `PushComponent`: the Web Push devices of the people, the VAPID key and the send to a push service (TASK-267.4). `pins/notify.py` chooses between Web Push and HA, and keeps a notice to the people that a message names (TASK-267.5). |
 | `src/hagent_app/repos/`, `github/` | The push of a repository to GitHub, and the GitHub App that gives the token. |
+| `src/hagent_app/maintenance/` | The planned stop of all agents and the maintenance mode: the gate, the stored state, the API and the command for the host (TASK-288, `docs/design-machine.md` section 22). |
 | `src/hagent_app/backup/` | The export and the restore of the data folder, and the gate that pauses the git writes. |
 | `src/hagent_app/tools/` | The tool executor, the scope check, the HA registry snapshot, the audit log and the scope monitor (task-8). |
 | `src/hagent_app/settings/` | `SettingsComponent`: the settings store, the API keys and the settings API (task-20). See "Settings" below. |

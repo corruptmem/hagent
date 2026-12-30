@@ -54,6 +54,7 @@ from hagent_app.machine.ha_api import (
     split_target,
     state_data,
 )
+from hagent_app.maintenance.gate import CODE, TEXT, MaintenanceError, RunGate
 from hagent_app.scheduler.specs import UNFILTERED_EVENT_TYPES
 
 if TYPE_CHECKING:
@@ -82,6 +83,7 @@ WS_CODES: Mapping[str, str] = {
     "too_large": "invalid_format",
     "ha_unavailable": "home_assistant_error",
     "upstream_error": "home_assistant_error",
+    "maintenance": "home_assistant_error",
 }
 # Runaway limit of design-machine section 6.
 MAX_SUBSCRIPTIONS = 200
@@ -219,7 +221,10 @@ async def _send_large[T](
 class HARoutes:
     """The ``/ha/api/...`` routes of one channel."""
 
-    def __init__(self, gateway: HAGateway, ha: HAClient, agent_of: AgentOf) -> None:
+    def __init__(
+        self, gateway: HAGateway, ha: HAClient, agent_of: AgentOf, gate: RunGate
+    ) -> None:
+        self._gate = gate
         self._gateway = gateway
         self._ha = ha
         self._agent_of = agent_of
@@ -383,7 +388,7 @@ class HARoutes:
             decode_text=False,
         )
         await ws.prepare(request)
-        session = _Session(self._gateway, self._ha, agent_id, ws, bodies)
+        session = _Session(self._gateway, self._ha, agent_id, ws, bodies, self._gate)
         try:
             await session.run()
         finally:
@@ -394,14 +399,16 @@ class HARoutes:
 class _Session:
     """One HA WebSocket connection of a machine."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 - the parts of one connection
         self,
         gateway: HAGateway,
         ha: HAClient,
         agent_id: str,
         ws: web.WebSocketResponse,
         bodies: Bodies,
+        gate: RunGate,
     ) -> None:
+        self._gate = gate
         self._bodies = bodies
         self._gateway = gateway
         self._ha = ha
@@ -475,7 +482,12 @@ class _Session:
             if index % COMMANDS_PER_PAUSE == COMMANDS_PER_PAUSE - 1:
                 await asyncio.sleep(0)
             if isinstance(item, dict):
-                await self._handle(item)
+                try:
+                    # The connection can be older than the maintenance mode.
+                    with self._gate.enter("channel"):
+                        await self._handle(item)
+                except MaintenanceError:
+                    await self._error(item.get("id"), CODE, TEXT)
 
     async def close(self) -> None:
         streams = list(self._streams.values())

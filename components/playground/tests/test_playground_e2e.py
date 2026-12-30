@@ -924,6 +924,102 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     assert world.inside(slot, born) == container
 
 
+def _shutdown_items(world: World, agent: str) -> dict[str, Any]:
+    """The data of the items about a planned stop that the agent took, by event."""
+    page = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=50")
+    items = [i for i in page["items"] if i["kind"] == "shutdown"]
+    assert all(i["inbox"] == "default" for i in items)
+    return {i["data"]["event"]: i["data"] for i in items if i["state"] == "acked"}
+
+
+def _returned(world: World, agent: str, last: dict[str, Any]) -> None:
+    """The agent runs again, and it got the item with the real length."""
+
+    def item() -> dict[str, Any]:
+        return _shutdown_items(world, agent).get("ended") or {}
+
+    ended = until(item, "item after the end")
+    assert ended["seconds"] == last["seconds"] >= 5
+    assert ended["expected_seconds"] == 60
+    look = "ls /srv/returned 2>/dev/null || true"
+    until(lambda: world.inside(world.slot(agent), look), "work after the return")
+
+
+def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> None:
+    """TASK-288, the whole round: notice, ready, maintenance, restart of the app, end,
+    and an item with the length."""
+    host = "python -m hagent_app.maintenance"
+    first, second = world.agents
+    slots = [world.slot(agent) for agent in world.agents]
+    mood = world.output_state("Kitchen Mood")
+    assert mood
+    # The scripted agent runs the command of the reason, for each item, with the ID of
+    # this item. Only a planned stop takes a "ready", so the second command runs after
+    # the end.
+    ready = "hagent-cli shutdown ready --shutdown {shutdown_id} 'All is safe'"
+    order = f"run: {ready} || touch /srv/returned"
+    prepare = 300
+    began = time.monotonic()
+    planned = json.loads(
+        world.inside(
+            "hagentd",
+            f"{host} start --prepare {prepare} --expected 60 --reason {_quoted(order)}",
+        )
+    )
+    assert planned["state"] == "planned"
+    page.goto(f"{world.playground.url}/agents")
+    page.get_by_text("All agents stop at").wait_for(timeout=30_000)
+    shot(page, "maintenance-planned")
+
+    # Each agent says "ready", so the mode comes long before the time is over.
+    reached = json.loads(world.inside("hagentd", f"{host} wait --timeout 120"))
+    assert reached["state"] == "maintenance"
+    assert time.monotonic() - began < prepare / 2
+    notes = {a["agent_id"]: a["note"] for a in reached["current"]["agents"]}
+    assert notes == {first: "All is safe", second: "All is safe"}
+    for agent in world.agents:
+        assert _shutdown_items(world, agent)["planned"]["expected_seconds"] == 60
+        assert world.app(f"agents/{agent}/machine/state")["state"] == "stopped"
+    page.get_by_text("Maintenance mode since").wait_for(timeout=30_000)
+    shot(page, "maintenance-on")
+
+    # A message waits: no machine starts, and no model answers it.
+    answers = world.answers(first)
+    text = {"text": "run: echo after the stop"}
+    world.app(f"agents/{first}/chat/messages", "POST", text)
+    world.playground.compose("restart", "hagentd", quiet=True)
+    until(lambda: _answers(world), "app after its restart")
+    again = json.loads(world.inside("hagentd", f"{host} wait --timeout 60"))
+    assert again["state"] == "maintenance"
+    assert again["current"]["id"] == planned["current"]["id"]
+    time.sleep(5)
+    for agent in world.agents:
+        assert world.app(f"agents/{agent}/machine/state")["state"] == "stopped"
+    for slot in slots:
+        assert world.inside(slot, "pgrep -f '[p]ython -m agentd' || true") == ""
+    assert world.answers(first) == answers
+    until(lambda: world.output_state("Kitchen Mood") == mood, "last value in HA")
+
+    # The operator ends the mode in the UI.
+    page.goto(f"{world.playground.url}/settings/general/maintenance")
+    page.get_by_role("list", name="Agents").wait_for(timeout=30_000)
+    shot(page, "maintenance-page")
+    page.get_by_role("button", name="End maintenance").first.click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_text("2 agents start again.").wait_for()
+    shot(page, "maintenance-end")
+    dialog.get_by_role("button", name="End maintenance").click()
+    page.get_by_text("Last stop").wait_for(timeout=30_000)
+    last = world.app("maintenance")["last"]
+    for agent in world.agents:
+        _returned(world, agent, last)
+    until(
+        lambda: any("after the stop" in t for t in world.texts(first)),
+        "answer to the message that waited",
+    )
+    shot(page, "maintenance-last")
+
+
 def test_stop_start_and_delete(world: World) -> None:
     agent, other = world.agents
     route = f"agents/{agent}/machine/state"

@@ -330,6 +330,65 @@ A request of the HA integration can name an HA user in its `caller` data (the
 `invoke` message of `docs/link.md`). HA gives this value, not a session. The app keeps it in the
 stored request, and never copies it to the two fields.
 
+## Maintenance mode
+
+The operator plans a stop of all agents, and ends it (TASK-288). `design-machine.md`
+section 22 describes the states. Each route gives the same answer:
+
+| Route | Content |
+|---|---|
+| `GET api/maintenance` | The state |
+| `POST api/maintenance` | Plan a stop. The answer has the status 201. |
+| `POST api/maintenance/cancel` | Cancel a stop in the state `planned` |
+| `POST api/maintenance/end` | End the mode, also in the state `stopping` |
+
+The body of `POST api/maintenance` has three optional fields: `prepare_seconds` (0 to
+86,400), `expected_seconds` (0 to 604,800) and `reason` (at most 500 characters, one line).
+The two other `POST` routes take no body.
+
+```json
+{"state": "planned", "now": "2026-12-30T10:00:20+00:00",
+ "current": {
+   "id": "<32 hex>", "state": "planned", "origin": "ui", "by": "<name or null>",
+   "reason": "An update of hagent", "prepare_seconds": 300, "expected_seconds": 300,
+   "created_at": "...", "stops_at": "...", "closed_at": null, "reached_at": null,
+   "ended_at": null, "seconds": null, "fault": null,
+   "agents": [{"agent_id": "<32 hex>", "name": "Heating", "status": "ready",
+               "ready_at": "...", "note": "The pump is off.", "starts_again": true}]},
+ "last": null,
+ "defaults": {"prepare_seconds": 300, "expected_seconds": 300},
+ "limits": {"prepare_seconds": 86400, "expected_seconds": 604800, "reason": 500}}
+```
+
+- `state` is `off`, `planned`, `stopping` or `maintenance`. With `off`, `current` is null.
+  `maintenance` says that Incus showed no running machine. The state goes back to `stopping`
+  until a new check after a restart of the app, when a machine runs again, and when Incus
+  gives no list. `closed_at` and `reached_at` stay.
+- `last` is the newest stop that ended or that somebody cancelled, or null. It has no
+  `agents`. `seconds` is its real length, from `closed_at` to `ended_at`.
+- `origin` is `ui`, or `host` for a program on the host. `by` is the name of the person of
+  the session.
+- `now` is the time of the app. Count down with it, because the clock of the browser can
+  be wrong.
+- `fault` says why `stopping` does not go on: the app cannot check the machines, or a call
+  or a machine does not end. A machine can still run then. Else it is null.
+- `status` of an agent is `preparing`, `ready`, `stopping` or `off` (its machine does not
+  run). `starts_again` says if the end starts it.
+- `note` is text of the agent. Show it as text.
+
+| Status | Code | Reason |
+|---|---|---|
+| 400 | `invalid_request` | An unknown field, or a value outside its limits |
+| 409 | `maintenance_open` | A stop is planned already, or the mode is on |
+| 409 | `no_shutdown` | No stop is open |
+| 409 | `already_stopping` | It is too late for a cancel. Use the end. |
+| 409 | `not_in_maintenance` | The stop did not begin yet. Use the cancel. |
+| 503 | `starting` | The app starts now |
+
+Each change sends the event topic `maintenance`, also when another set of agents
+`starts_again`. A start or a restart of a machine in the
+mode gives 409 `maintenance`.
+
 ## Web Push
 
 A **device** is one browser that gets the notices of the agents through its push
@@ -1428,7 +1487,7 @@ page before. An operator cancel of an invocation ends its queued item as
 The channel of the agent does not send these three fields.
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `room`, `room_news`, `invocation`,
-`question_expired`, `request_decision`, `wake` or `event`. An `event` has the
+`question_expired`, `request_decision`, `wake`, `shutdown` or `event`. An `event` has the
 cause `machine`: a program in the machine added it. Its `data` has `name`,
 `text`, `data`, `count`, `first_at` and `last_at`. The Inspect trace of an invocation of a
 machine agent (`GET api/inspect/invocations/{id}`) has the field
@@ -5645,6 +5704,7 @@ Each later message has this form:
 | `agents` | `updated` | `version`, `enabled`. The app sends it for an edit, a restore and a change to `enabled`. |
 | `agents` | `deleted` | none |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
+| `maintenance` | `updated` | none. `id` is `maintenance`. The app sends it after each change of a planned stop or of the maintenance mode, also when an agent is ready (TASK-288). |
 | `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |

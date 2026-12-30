@@ -1,5 +1,5 @@
 """TASK-290: the automations of HA for a machine agent (design-machine section
-5.16).
+5.17).
 
 The test plays the agent over its UNIX socket and the operator over the
 management API. HA is the fake, with its REST API for automations. The safety
@@ -944,6 +944,55 @@ async def test_no_connection_is_no_pending_operation(
     assert status == 503
     _, listed = await home.manage(agent, "GET", "/requests")
     assert listed["requests"][0]["change"]["writing"] is False
+
+
+# --------------------------------------------------- the maintenance mode
+
+
+async def test_the_maintenance_mode_stops_the_agents_and_not_the_person(
+    home: Env,
+) -> None:
+    """TASK-288: no write of an agent reaches HA, also not of a call that was
+    open when the mode began. A person can approve and undo. The recovery of a
+    write with no answer only reads."""
+    agent = await _agent(home, {**DIRECT, "run": {"all": True}})
+    asker = await _agent(home, PROPOSE)
+    automations, gate = home.machine.automations, home.machine.gate
+    assert automations is not None
+    _, asked = await _edit(home, asker)
+    home.h.ha.config_calls.clear()
+    checks = len(home.h.ha.commands_of("validate_config"))
+    async with automations.writer.lock:
+        # The direct change waits for its turn when the mode begins.
+        waiting = asyncio.create_task(_edit(home, agent))
+        await wait_until(lambda: len(home.h.ha.commands_of("validate_config")) > checks)
+        await asyncio.sleep(0.05)
+        assert gate.inside("channel") == 1
+        gate.seal()
+        assert await gate.drain(0.05) == 0
+    with pytest.raises(aiohttp.ClientError):
+        await waiting
+    run = ("POST", f"/automations/{NIGHT}/run", {"action": "trigger"})
+    for status, found in (
+        await _edit(home, agent),
+        await _add(home, agent),
+        await home.call(agent, *run),
+    ):
+        assert (status, found["error"]["code"]) == (503, "maintenance")
+    assert (writes(home), home.ha_calls()) == ([], [])
+
+    status, done = await _approve(home, asker, asked)
+    assert (status, len(writes(home))) == (200, 1)
+    lost = Lost(home)
+    assert (await _undo(home, asker, done))[0] == 503
+    lost.heal()
+    await lost.late(CONFIG)
+    count = len(writes(home))
+    assert await _settle(home) == 1
+    assert len(writes(home)) == count
+    card = await _card(home, asker, asked["id"])
+    assert card["state"] == "revoked"
+    assert home.ha_calls() == []
 
 
 # --------------------------------------------- the findings of the review

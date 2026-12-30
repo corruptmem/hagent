@@ -1,4 +1,4 @@
-"""The channel routes of the automations (design-machine section 5.16,
+"""The channel routes of the automations (design-machine section 5.17,
 TASK-290).
 
 - ``GET /automations``: the tool ``automation.list``.

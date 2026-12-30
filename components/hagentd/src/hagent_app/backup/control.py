@@ -15,6 +15,9 @@ line back: ``{"ok": true}`` or ``{"ok": false, "error": "..."}``.
   the app stop, or after ``PAUSE_MAX_SECONDS`` (an export that ends
   without ``resume`` does not stop the git writes for good).
 - ``resume``: end the pause.
+- Another area of the app can add a command in ``handlers``. Its line is the
+  command, a space and a JSON object. ``maintenance`` (TASK-288,
+  ``hagent_app.maintenance.control``) is such a command.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import contextlib
 import json
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +37,9 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
 
 _LOG = logging.getLogger(__name__)
+
+# Runs a command of another area with its argument, and gives the answer.
+type Handler = Callable[[str], Awaitable[dict[str, Any]]]
 
 DEFAULT_SOCKET = "/run/hagent/control.sock"
 SOCKET_ENV = "HAGENT_CONTROL_SOCKET"
@@ -45,7 +52,10 @@ PAUSE_WAIT_SECONDS = 630.0
 PAUSE_MAX_SECONDS = 1800.0
 # The most seconds that the client waits for an answer.
 CLIENT_SECONDS = PAUSE_WAIT_SECONDS + 30.0
-_MAX_LINE = 1024
+_MAX_LINE = 16 * 1024
+# The largest answer that the client reads.
+MAX_ANSWER = 32 * 1024 * 1024
+_CHUNK = 64 * 1024
 
 
 def socket_path(env: dict[str, str] | None = None) -> Path:
@@ -53,6 +63,10 @@ def socket_path(env: dict[str, str] | None = None) -> Path:
     default in ``/run``."""
     env = dict(os.environ) if env is None else env
     return Path(env.get(SOCKET_ENV, DEFAULT_SOCKET))
+
+
+class AnswerTooLargeError(Exception):
+    """The app answers, but the answer is too large."""
 
 
 class BackupComponent:
@@ -74,6 +88,8 @@ class BackupComponent:
         self._server: asyncio.Server | None = None
         self._expiry: asyncio.Task[None] | None = None
         self._bound: Path | None = None
+        # The commands of other areas: the name and what gets its argument.
+        self.handlers: dict[str, Handler] = {}
 
     async def start(self, ctx: AppContext) -> None:
         """Listen on the control socket. A failure only disables the pause."""
@@ -85,7 +101,8 @@ class BackupComponent:
             path.chmod(0o600)
         except OSError as err:
             _LOG.warning(
-                "no control socket at %s (%s): an export cannot pause the git writes",
+                "no control socket at %s (%s): an export cannot pause the git writes,"
+                " and the host cannot plan a shutdown",
                 path,
                 err,
             )
@@ -120,6 +137,9 @@ class BackupComponent:
             if was:
                 _LOG.info("the export is over; the git writes run again")
             return {"ok": True}
+        word, _, argument = name.partition(" ")
+        if word in self.handlers:
+            return await self.handlers[word](argument)
         return {"ok": False, "error": f"unknown command {name[:40]!r}"}
 
     def _resume(self) -> None:
@@ -172,7 +192,14 @@ async def send(
         writer.write(name.encode() + b"\n")
         await writer.drain()
         async with asyncio.timeout(seconds):
-            line = await reader.readline()
+            # The app closes the connection after its answer. An answer has no small
+            # limit: the state of the maintenance mode has a note of each agent.
+            line = bytearray()
+            while part := await reader.read(_CHUNK):
+                line += part
+                if len(line) > MAX_ANSWER:
+                    msg = f"the answer of the app has more than {MAX_ANSWER} bytes"
+                    raise AnswerTooLargeError(msg)
     finally:
         writer.close()
         with contextlib.suppress(OSError):

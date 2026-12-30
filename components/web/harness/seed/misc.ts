@@ -1,4 +1,9 @@
 import type {
+  Maintenance,
+  Shutdown,
+  ShutdownAgent,
+} from "../../src/api/maintenance";
+import type {
   Catalog,
   HaUsers,
   NotifyServices,
@@ -503,3 +508,105 @@ export const CATALOG: Catalog = {
     "cover.open_cover",
   ],
 };
+
+/** GET api/maintenance (TASK-288): `?fault=planned`, `stopping`, `stopping-fault`,
+ * `maintenance` or `maintenance-last`. */
+export function maintenanceOf(fault: string | null): Maintenance {
+  const at = (seconds: number) =>
+    new Date(Date.now() + seconds * 1000).toISOString();
+  const base: Shutdown = {
+    id: "1".repeat(32),
+    state: "planned",
+    origin: "ui",
+    by: "Person A",
+    reason: "An update of hagent",
+    prepare_seconds: 300,
+    expected_seconds: 300,
+    created_at: at(-88),
+    stops_at: at(212),
+    closed_at: null,
+    reached_at: null,
+    ended_at: null,
+    seconds: null,
+  };
+  const agent = (
+    n: number,
+    name: string,
+    more: Partial<ShutdownAgent> = {},
+  ): ShutdownAgent => ({
+    agent_id: String(n).repeat(32),
+    name,
+    status: "off",
+    ready_at: null,
+    note: null,
+    starts_again: true,
+    ...more,
+  });
+  const note =
+    "The backup automation keeps the tank between 40 and 60 %. The daily report waits.";
+  const data: Maintenance = {
+    state: "off",
+    now: at(0),
+    current: null,
+    last: null,
+    defaults: { prepare_seconds: 300, expected_seconds: 300 },
+    limits: { prepare_seconds: 86400, expected_seconds: 604800, reason: 500 },
+  };
+  if (fault === "planned")
+    return {
+      ...data,
+      state: "planned",
+      current: {
+        ...base,
+        fault: null,
+        agents: [
+          agent(1, "Water agent", { status: "ready", note }),
+          agent(2, "Heating agent", { status: "preparing" }),
+          agent(3, "Garden agent", { starts_again: false }),
+        ],
+      },
+    };
+  if (
+    fault === "stopping" ||
+    fault === "stopping-fault" ||
+    fault === "maintenance"
+  ) {
+    const state = fault === "maintenance" ? fault : "stopping";
+    return {
+      ...data,
+      state,
+      current: {
+        ...base,
+        state,
+        fault:
+          fault === "stopping-fault"
+            ? "The machine harness does not run, so hagent cannot tell if a machine still runs. Look at the machine harness in Settings, repair it and restart hagent."
+            : null,
+        stops_at: at(-40),
+        closed_at: at(-40),
+        reached_at: fault === "maintenance" ? at(-30) : null,
+        agents: [
+          agent(1, "Water agent", { note }),
+          agent(2, "Heating agent", {
+            status: state === "stopping" ? "stopping" : "off",
+          }),
+          agent(3, "Garden agent", { starts_again: false }),
+        ],
+      },
+    };
+  }
+  if (fault === "maintenance-last")
+    return {
+      ...data,
+      last: {
+        ...base,
+        state: "ended",
+        origin: "host",
+        by: null,
+        closed_at: at(-7200),
+        ended_at: at(-6446),
+        seconds: 754,
+      },
+    };
+  return data;
+}

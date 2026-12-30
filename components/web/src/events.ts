@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { keys } from "./api/queries";
 import { githubKey } from "./api/github";
 import { chatsKey } from "./api/chats";
+import { maintenanceKey, type Maintenance } from "./api/maintenance";
 import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
 import { programsKey } from "./api/programs";
@@ -96,11 +97,18 @@ export function useChangeEvents(): void {
           void client.invalidateQueries({ queryKey: budgetsKey });
           // The name and the state of a member, and the end of a deleted one.
           reloader.changed(roomKeys.rooms);
+          // The agents that start at the end of the maintenance mode (TASK-288).
+          const mode = client.getQueryData<Maintenance>(maintenanceKey);
+          if (mode?.current)
+            void client.invalidateQueries({ queryKey: maintenanceKey });
         } else if (event.topic === "skills") {
           void client.invalidateQueries({ queryKey: keys.skills });
         } else if (event.topic === "github") {
           // The GitHub connection changed (TASK-66.11.1).
           void client.invalidateQueries({ queryKey: githubKey });
+        } else if (event.topic === "maintenance") {
+          // A planned shutdown or the maintenance mode changed (TASK-288).
+          void client.invalidateQueries({ queryKey: maintenanceKey });
         } else if (event.topic === "programs") {
           // A program connected, or its access changed (TASK-274).
           void client.invalidateQueries({ queryKey: programsKey });

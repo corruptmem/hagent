@@ -1,6 +1,6 @@
 /**
  * The new or changed automation of a request (TASK-290, design-machine section
- * 5.16). The operator sees the difference in YAML and what the new content
+ * 5.17). The operator sees the difference in YAML and what the new content
  * names, then approves or denies it.
  *
  * HA runs an automation with full rights, so the scope of the agent is no limit

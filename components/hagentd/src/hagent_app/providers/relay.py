@@ -83,6 +83,7 @@ from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
 from hagent_app.json_effort import refusal
 from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
+from hagent_app.maintenance.gate import MaintenanceError
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
@@ -251,6 +252,7 @@ _SHAPES: Mapping[str, tuple[str, str]] = {
     "rate_limited": ("rate_limit_error", "rate_limit_error"),
     "too_large": ("invalid_request_error", "request_too_large"),
     "upstream_error": ("api_error", "api_error"),
+    "maintenance": ("api_error", "overloaded_error"),
 }
 
 
@@ -931,6 +933,8 @@ class ModelRelay:
         except PriceUnknownError:
             msg = f"no price is known for {spec.provider}/{spec.model}"
             raise RelayRefusal("model_not_allowed", msg) from None
+        except MaintenanceError as err:
+            raise RelayRefusal(err.code, str(err)) from None
         except UpstreamError:
             pass  # the reply went to the agent; the meter has the record
         finally:

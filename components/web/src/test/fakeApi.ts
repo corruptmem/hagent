@@ -9,6 +9,7 @@ import type {
   VersionSummary,
 } from "../api/types";
 import type { MachineNew } from "../api/machineNew";
+import type { Maintenance } from "../api/maintenance";
 import defaults from "./fixtures/defaults.json";
 import harnesses from "./fixtures/harnesses.json";
 
@@ -71,6 +72,15 @@ export const MACHINE_NEW: MachineNew = {
   skills: [{ name: "tariff-math", description: "Tariffs.", source: null }],
   image:
     "https://github.com/example/image/releases/download/default-template-v1.2.1/machine.tar.xz",
+};
+/** GET api/maintenance in the normal mode (TASK-288). */
+export const MAINTENANCE_OFF: Maintenance = {
+  state: "off",
+  now: "2026-12-30T10:00:00+00:00",
+  current: null,
+  last: null,
+  defaults: { prepare_seconds: 300, expected_seconds: 300 },
+  limits: { prepare_seconds: 86400, expected_seconds: 604800, reason: 500 },
 };
 /** GET api/github with no connection (TASK-66.11.1). */
 export const GITHUB_OFF = {
@@ -262,6 +272,8 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: { available: false, programs: [] } };
       case "GET /api/programs/proposals":
         return { status: 200, body: { proposals: [] } };
+      case "GET /api/maintenance":
+        return { status: 200, body: MAINTENANCE_OFF };
       // No GitHub connection (TASK-66.11.1).
       case "GET /api/github":
         return { status: 200, body: GITHUB_OFF };
