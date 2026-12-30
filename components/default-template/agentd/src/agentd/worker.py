@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -175,6 +176,11 @@ class Worker:
         # the reader and the chat both read then.
         self._full = False
         self._reads = asyncio.Lock()
+        # The items of a read, from its thread until the worker takes them. A cancel
+        # does not stop the thread, so after the stop, the thread gives them back.
+        self._arrived: list[Item] = []
+        self._closed = False
+        self._handover = threading.Lock()
         # The planned stops that are over: cancelled, or the agents run again.
         self._over: set[str] = set()
         # The next items: the rank, the number of the arrival, and the item.
@@ -196,7 +202,10 @@ class Worker:
 
     async def _give_back(self) -> None:
         """Make the open items come back soon after a restart."""
-        for item_id in [*self._held, *self._parked]:
+        with self._handover:
+            self._closed = True
+            late = [i.id for i in self._arrived]
+        for item_id in dict.fromkeys([*self._held, *self._parked, *late]):
             await self._lease(item_id, STOP_LEASE)
 
     async def _read_loop(self, group: asyncio.TaskGroup) -> None:
@@ -233,14 +242,28 @@ class Worker:
     async def _read(
         self, wait: int, room: int, group: asyncio.TaskGroup, *, kind: str | None = None
     ) -> None:
-        for item in await asyncio.to_thread(
-            self._channel.read, wait, room, LEASE, kind=kind
-        ):
+        await asyncio.to_thread(self._fetch, wait, room, kind)
+        with self._handover:
+            found, self._arrived = self._arrived, []
+        for item in found:
             known = item.id in self._held
             self._take(item, group)
             # An older app does not know ``kind`` and gives any item. It counts too.
             if kind is not None and not known and item.id in self._held:
                 self._extra.add(item.id)
+
+    def _fetch(self, wait: int, room: int, kind: str | None) -> None:
+        """Read the inbox, in a thread."""
+        found = self._channel.read(wait, room, LEASE, kind=kind)
+        with self._handover:
+            if not self._closed:
+                self._arrived = found
+                return
+        for item in found:
+            try:
+                self._channel.renew(item.id, STOP_LEASE)
+            except ChannelError as err:
+                log.info("cannot give %s back: %s", item.id, err)
 
     def _room(self) -> int:
         return MAX_HELD - (len(self._held) - len(self._extra))

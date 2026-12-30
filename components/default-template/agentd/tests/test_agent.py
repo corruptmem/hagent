@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -220,7 +221,10 @@ def settings(tmp_path: Path) -> Settings:
 async def _running(
     settings: Settings, fake: FakeChannel, model: FakeModel
 ) -> AsyncIterator[Callable[[str], bool]]:
-    """Yield a check: does the agent hold an item?"""
+    """Yield a check: does the agent hold an item?
+
+    A cancel does not stop a read that runs in a thread. After the stop, this waits for
+    the threads of the agent, or such a read can take the next item of the test."""
 
     class TestWorker(Worker):
         def holds(self, item_id: str) -> bool:
@@ -234,6 +238,9 @@ async def _running(
 
     channel = fake.channel()
     agent = TestWorker(settings, channel, Turns(settings, channel, model.make))
+    loop = asyncio.get_running_loop()
+    threads = ThreadPoolExecutor()
+    loop.set_default_executor(threads)
     task = asyncio.create_task(agent.run())
     try:
         yield agent.holds
@@ -241,6 +248,8 @@ async def _running(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        loop.set_default_executor(ThreadPoolExecutor())
+        threads.shutdown()
 
 
 def _posts(fake: FakeChannel) -> list[Call]:
@@ -2213,6 +2222,47 @@ def test_unpark_fills_only_the_available_slots(settings: Settings) -> None:
     agent._unpark(state)
     assert items[worker.MAX_HELD].id in agent._held
     assert len(agent._held) == worker.MAX_HELD
+
+
+@pytest.mark.parametrize("arrives", ["before the stop", "after the stop"])
+async def test_an_item_that_arrives_at_the_stop_comes_back_soon(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, arrives: str
+) -> None:
+    """A thread does the read, and a cancel does not stop a thread. No worker takes
+    the items of this read, so they must not wait for the end of a long lease."""
+    fake = FakeChannel()
+    channel = fake.channel()
+    agent = Worker(
+        settings, channel, Turns(settings, channel, FakeModel(lambda *_: "").make)
+    )
+    asked, go, done = threading.Event(), threading.Event(), threading.Event()
+    read = channel.read
+
+    def slow(*args: Any, **options: Any) -> list[Item]:
+        asked.set()
+        assert go.wait(20)
+        try:
+            return read(*args, **options)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(channel, "read", slow)
+    task = asyncio.create_task(agent.run())
+    await _until(asked.is_set)
+    item = fake.put("message", {"text": "Hi"})
+    if arrives == "before the stop":
+        # The loop is blocked here, so the worker does not see the items.
+        go.set()
+        assert done.wait(20)
+        time.sleep(0.05)  # noqa: ASYNC251
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    go.set()
+    path = f"/inbox/{item}/lease"
+    await _until(lambda: any(c.path == path for c in fake.calls))
+    leases = [c.body["seconds"] for c in fake.calls if c.path == path]
+    assert leases == [worker.STOP_LEASE]
 
 
 async def test_a_new_block_during_the_wait_for_the_reader_stays(
