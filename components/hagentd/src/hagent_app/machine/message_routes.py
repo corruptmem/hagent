@@ -143,12 +143,12 @@ class MessageRoutes:
     async def _post(self, request: web.Request) -> web.Response:
         body = await read_json(request)
         try:
-            message = await self._messages.post(
+            message, created = await self._messages.post_once(
                 self._agent_of(request), body, request.headers.get("traceparent")
             )
         except MessageError as err:
             return self._refused(err)
-        return json_response(message, status=201)
+        return json_response(message, status=201 if created else 200)
 
     async def _patch(self, request: web.Request) -> web.Response:
         body = await read_json(request)

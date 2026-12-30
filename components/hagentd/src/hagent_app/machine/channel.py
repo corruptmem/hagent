@@ -139,6 +139,8 @@ STATUS: Mapping[str, int] = {
     "rate_limited": 429,
     "too_large": 413,
     "conflict": 409,
+    # The operator stopped the turn that the message belongs to (TASK-293.1).
+    "stopped": 409,
     "inbox_full": 409,
     "expired": 409,
     "request_not_allowed": 403,

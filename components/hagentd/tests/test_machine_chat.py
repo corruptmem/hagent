@@ -2034,9 +2034,105 @@ async def test_a_stopped_item_names_the_person(env: Env) -> None:
     agent = await env.machine_agent()
     inbox = env.machine.inbox
     assert inbox is not None
+    assert env.machine.messages is not None
     put = await inbox.put(agent.id, "peer", "peer", "x", {"text": "Hi"})
     assert put.item is not None
     await env.read(agent.id)
-    await inbox.stop(agent.id, put.item.id, Person("user-1", "Ada"))
+    await env.machine.messages.stop_turn(agent.id, put.item.id, Person("user-1", "Ada"))
     _, seen = await env.call(agent.id, "GET", f"/inbox/{put.item.id}")
     assert seen["data"]["ended_by_user"] == {"id": "user-1", "name": "Ada"}
+
+
+# --------------------------------------------- a stop and an answer together
+
+
+async def test_after_a_stop_no_linked_message_arrives(env: Env) -> None:
+    """The agent did not see the stop yet: its draft and its answer are too late."""
+    agent = await env.machine_agent()
+    handle = await env.submit(_chat(agent.id, "long work"))
+    (item,) = await env.read(agent.id, wait=5, lease=30)
+    draft = await env.post(
+        agent.id, {"text": "I start", "draft": True, "in_reply_to": item["id"]}
+    )
+    _, body = await _stop(env, agent.id, item["id"])
+    assert body["answered"] is False
+    await _result(handle)
+    for late in (
+        {"text": "Late", "in_reply_to": item["id"]},
+        {"text": "Late", "started_by": item["id"]},
+        {"text": "Late", "draft": True, "in_reply_to": item["id"]},
+    ):
+        status, refused = await env.call(agent.id, "POST", "/messages", late)
+        assert (status, refused["error"]["code"]) == (409, "stopped")
+    path = f"/messages/{draft['id']}"
+    end = {"text": "Late", "final": True}
+    status, refused = await env.call(agent.id, "PATCH", path, end)
+    assert (status, refused["error"]["code"]) == (409, "conflict")
+    _, listed = await env.call(agent.id, "GET", "/messages")
+    assert "Late" not in str(listed)
+    # A message that names no item is not of the turn.
+    status, _ = await env.call(agent.id, "POST", "/messages", {"text": "Other"})
+    assert status == 201
+
+
+async def test_a_stop_after_the_answer_says_so(env: Env) -> None:
+    """The model can answer in the middle of its turn, so the rest can still stop."""
+    agent = await env.machine_agent()
+    await env.submit(_chat(agent.id, "long work"))
+    (item,) = await env.read(agent.id, wait=5, lease=30)
+    await env.post(agent.id, {"text": "It is on.", "in_reply_to": item["id"]})
+    status, body = await _stop(env, agent.id, item["id"])
+    assert (status, body["stopped"], body["answered"]) == (200, True, True)
+    (entry,) = [e for e in await _entries(env, agent.id) if e.get("id") == item["id"]]
+    assert (entry["stopped"], entry["answered"]) == (True, True)
+
+
+async def test_a_stop_and_an_answer_at_the_same_time(env: Env) -> None:
+    """Each order is right, but never a stop without a word about an answer."""
+    agent = await env.machine_agent()
+    for _ in range(8):
+        await env.submit(_chat(agent.id, "work"))
+        (item,) = await env.read(agent.id, wait=5, lease=30)
+        answer = {"text": "Yes.", "in_reply_to": item["id"]}
+        (_, stopped), (status, _) = await asyncio.gather(
+            _stop(env, agent.id, item["id"]),
+            env.call(agent.id, "POST", "/messages", answer),
+        )
+        assert status in {201, 409}
+        assert stopped["answered"] is (status == 201)
+
+
+async def test_the_ack_of_a_stopped_item_confirms_the_end(env: Env) -> None:
+    """An older program does not look for a stop. So the app knows about the end of
+    the turn only from the agent."""
+    agent = await env.machine_agent()
+    await env.submit(_chat(agent.id, "long work"))
+    (item,) = await env.read(agent.id, wait=5, lease=30)
+    _, body = await _stop(env, agent.id, item["id"])
+    assert (body["stopped"], body["stop_confirmed"]) == (True, False)
+    _, acked = await env.call(agent.id, "POST", "/inbox/ack", {"ids": [item["id"]]})
+    assert (acked["acked"], acked["refused"]) == ([item["id"]], [])
+    (shown,) = await _items(env, agent.id, "?state=ended")
+    assert (shown["state"], shown["stop_confirmed"]) == ("expired", True)
+    (entry,) = [e for e in await _entries(env, agent.id) if e.get("id") == item["id"]]
+    assert entry["stop_confirmed"] is True
+
+
+async def test_a_message_with_the_same_key_arrives_once(env: Env) -> None:
+    """The response of the first post got lost, so the agent posts again."""
+    agent = await env.machine_agent()
+    other = await env.machine_agent(name="Other")
+    body = {"text": "Done.", "key": "work:0001-aa"}
+    first = await env.post(agent.id, body)
+    status, again = await env.call(agent.id, "POST", "/messages", body)
+    assert (status, again["id"]) == (200, first["id"])
+    assert (await env.post(other.id, body))["id"] != first["id"]
+    _, listed = await env.call(agent.id, "GET", "/messages")
+    assert len(listed["messages"]) == 1
+    for wrong in ({"key": ""}, {"key": 5}, {"key": "x" * 201}):
+        status, _ = await env.call(
+            agent.id, "POST", "/messages", {"text": "a", **wrong}
+        )
+        assert status == 400
+    draft = {"text": "a", "draft": True, "key": "k"}
+    assert (await env.call(agent.id, "POST", "/messages", draft))[0] == 400

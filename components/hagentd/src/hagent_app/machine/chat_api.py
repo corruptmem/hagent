@@ -173,7 +173,8 @@ def chat_entries(
             row["failed"] = row.get("item_state") == "failed"
             item = item_of(row["id"])
             row["removed"] = item is not None and item.removed
-            row["stopped"] = item is not None and item.stopped
+            stop = inbox_rows.NO_STOP if item is None else item.stop_json()
+            row.update(stop)
             entries.append({"type": "message", "cursor": cursor, **row})
             last_at = row["created_at"]
             continue
@@ -611,15 +612,13 @@ class MachineChatApi:
         """POST: stop the turn of an item that the agent has."""
         agent_id = await self._agent(request)
         machine = self._parts()
-        assert machine.inbox is not None  # noqa: S101 - _parts checks it
         assert machine.messages is not None  # noqa: S101 - _parts checks it
         try:
-            item = await machine.inbox.stop(
+            item = await machine.messages.stop_turn(
                 agent_id, request.match_info["item_id"], person_of(request)
             )
         except InboxError as err:
             raise _error(err) from None
-        await machine.messages.cut_drafts_of(agent_id, item.id)
         return self._json(item.for_operator())
 
     async def models(self, request: web.Request) -> web.Response:
