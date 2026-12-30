@@ -1010,6 +1010,8 @@ export const NOTES = {
     `Two rows have the model ${model}. Remove one.`,
   rowNoLabel: (row: string) => `Row ${row} needs a tier or a note.`,
   rowLifetime: (row: string) => `Row ${row}: write each lifetime as 12h=5.`,
+  rowNoInput: (row: string) => `Row ${row} has no input price.`,
+  rowRate: (rate: string) => `${rate} is not a price.`,
 } as const;
 
 /** Sub-agents (task-51.5): agents that a parent agent created. */

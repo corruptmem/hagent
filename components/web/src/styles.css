@@ -8665,6 +8665,12 @@ i.theme-window-card {
   font-size: var(--hg-font-size-s);
 }
 
+/* The price that an override replaces (TASK-292.18). */
+.price-replaced {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .price-table th:first-child {
   width: 26%;
 }

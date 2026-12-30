@@ -26,6 +26,7 @@ export const keys = {
   settings: ["settings"] as const,
   modelCatalogue: (provider: Provider) =>
     ["models", "catalogue", provider] as const,
+  listPrice: (model: string) => ["models", "list-price", model] as const,
   inspect: ["inspect"] as const,
   invocations: (filters: InvocationFilters) =>
     ["inspect", "invocations", filters] as const,

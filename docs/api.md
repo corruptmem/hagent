@@ -4176,6 +4176,23 @@ stored copy.
 | 409 | `refresh_disabled` | The option `refresh_openrouter_prices` is off. |
 | 502 | `refresh_failed` | The fetch failed. The message gives the reason. |
 
+### The price that an override replaces
+
+`GET api/models/list-price?model=<price provider>:<model>` gives the price of
+a model without its price override (TASK-292.18). It is the price that the
+meter uses when the setting `price_overrides` has no row for the model.
+
+```json
+{"model": "openai:gpt-6.2-sol", "source": "genai-prices:openai",
+ "prices": {"input": 2.0, "output": 10.0, "cache_read": 0.1,
+            "cache_write": 2.5}}
+```
+
+The rates are in USD per million tokens, for the lowest price tier. A rate
+that the source does not give is `null`. `source` and `prices` are `null`
+when no source has a fixed price for the model. A `model` with no provider
+or no model ID gives 400 `invalid_query`.
+
 ## Settings
 
 These routes manage the settings of the installation (design section 7.2).

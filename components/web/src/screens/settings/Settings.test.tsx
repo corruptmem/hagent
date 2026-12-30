@@ -712,20 +712,19 @@ describe("general settings", () => {
     const table = within(prices.getByRole("table"));
     // A read row has no input.
     expect(table.queryAllByRole("textbox")).toEqual([]);
-    expect(table.queryAllByRole("spinbutton")).toEqual([]);
     const row = table.getByText("openai:m1").closest("tr");
     expect(row).toHaveTextContent("openai:m1315––5m 18.75 · 1h 30");
     await userEvent.click(
       prices.getByRole("button", { name: "Change the override for openai:m1" }),
     );
     const input = prices.getByLabelText("Input 1");
-    expect(input).toHaveValue(3);
+    expect(input).toHaveValue("3");
     await userEvent.clear(input);
     await userEvent.type(input, "4");
     await userEvent.click(
       prices.getByRole("button", { name: "Close the override for openai:m1" }),
     );
-    expect(table.queryAllByRole("spinbutton")).toEqual([]);
+    expect(table.queryAllByRole("textbox")).toEqual([]);
     expect(table.getByText("openai:m1").closest("tr")).toHaveTextContent(
       "openai:m1415",
     );
@@ -840,6 +839,79 @@ describe("general settings", () => {
           },
         },
       ]);
+    });
+  });
+
+  it("cannot save a row with no input price or a rate that is no number", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    await openSettings("general", "pricing");
+    const prices = card("Prices");
+    const save = prices.getByRole("button", { name: "Save: Prices" });
+    const reason = () =>
+      document.querySelector(".setting-card-foot [role=status]")?.textContent;
+    await userEvent.click(prices.getByRole("button", { name: "Add override" }));
+    await userEvent.type(prices.getByLabelText("Model 1"), "openai:m1");
+    expect(reason()).toBe("Row 1 has no input price.");
+    expect(save).toBeDisabled();
+    await userEvent.type(prices.getByLabelText("Cache write 1"), "3.75");
+    expect(reason()).toBe("Row 1 has no input price.");
+    await userEvent.type(prices.getByLabelText("Input 1"), "0");
+    expect(reason()).toBe("");
+    expect(save).toBeEnabled();
+    // A decimal comma and a negative rate are not prices.
+    for (const [label, wrong] of [
+      ["Input", "2,5"],
+      ["Output", "-1"],
+    ] as const) {
+      const field = prices.getByLabelText(`${label} 1`);
+      await userEvent.clear(field);
+      await userEvent.type(field, wrong);
+      expect(reason()).toBe(`Row 1: ${label} is not a price.`);
+      expect(save).toBeDisabled();
+      await userEvent.clear(field);
+      await userEvent.type(field, "0");
+    }
+    expect(patches(api)).toEqual([]);
+  });
+
+  it("shows a rate of 0 and the price that the override replaces", async () => {
+    settingsApi((call) => {
+      if (call.path === "/api/settings")
+        return ok(
+          makeSettings({
+            settings: {
+              price_overrides: {
+                "openai:m1": { input: 0 },
+                "openai:m2": { input: 1, output: 2 },
+              },
+            },
+          }),
+        );
+      if (call.path === "/api/models/list-price?model=openai%3Am1")
+        return ok({
+          model: "openai:m1",
+          source: "genai-prices:openai",
+          prices: { input: 2, output: 10, cache_read: 0.1, cache_write: null },
+        });
+      if (call.path === "/api/models/list-price?model=openai%3Am2")
+        return ok({ model: "openai:m2", source: null, prices: null });
+      return undefined;
+    });
+    await openSettings("general", "pricing");
+    const table = within(card("Prices").getByRole("table"));
+    const row = (model: string) => table.getByText(model).closest("tr");
+    // An output price that the override does not give is a price of 0.
+    expect(row("openai:m1")?.querySelectorAll(".price-rate")).toHaveLength(2);
+    expect(row("openai:m1")).toHaveTextContent("openai:m1");
+    await waitFor(() => {
+      expect(row("openai:m1")).toHaveTextContent(
+        "Replaces $2 in · $10 out · $0.1 cache read",
+      );
+    });
+    await waitFor(() => {
+      expect(row("openai:m2")).toHaveTextContent("No list price to replace");
     });
   });
 

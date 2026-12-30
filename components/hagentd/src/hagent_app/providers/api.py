@@ -135,7 +135,34 @@ class CatalogueApi:
         return [
             web.get("/api/models/catalogue", self.index),
             web.post("/api/models/catalogue/refresh", self.refresh),
+            web.get("/api/models/list-price", self.list_price),
         ]
+
+    async def list_price(self, request: web.Request) -> web.Response:
+        """GET: the price that a price override of ``model`` replaces."""
+        key = request.query.get("model", "")
+        provider, _, model = key.partition(":")
+        if not provider or not model or len(key) > MAX_QUERY:
+            raise ApiError(400, "invalid_query", "model must be '<provider>:<model>'")
+        priced = self._providers.list_price(provider, model)
+        rates = None if priced is None else priced.rates
+        return json_response(
+            {
+                "model": key,
+                "source": None if priced is None else priced.source,
+                "prices": None
+                if rates is None
+                else {
+                    name: None if value is None else float(value)
+                    for name, value in (
+                        ("input", rates.input),
+                        ("output", rates.output),
+                        ("cache_read", rates.cache_read),
+                        ("cache_write", rates.cache_write),
+                    )
+                },
+            }
+        )
 
     async def index(self, request: web.Request) -> web.Response:
         """GET: the catalogue, filtered by the query parameters."""
