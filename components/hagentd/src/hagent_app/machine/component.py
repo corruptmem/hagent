@@ -315,7 +315,7 @@ class MachineComponent:
         # them.
         self.gate = RunGate()
         self.shutdown: ShutdownPort | None = None
-        self.wanted: Callable[[str], Awaitable[None]] | None = None
+        self.wanted: Callable[[str], Awaitable[bool]] | None = None
         self.rooms: RoomService | None = None
         self.secrets: Callable[[], Iterable[str]] = tuple
         # The webhook route of the main HTTP port (TASK-210.6). It keeps the
@@ -833,18 +833,22 @@ class MachineComponent:
 
     # ----------------------------------------- maintenance mode (TASK-288)
 
-    async def running(self, *, look: bool = False) -> set[str]:
-        """The agents whose machine runs or starts now. ``look``: ask Incus first,
-        else use the last look."""
-        if self._db is None or self.records is None:
-            return set()
-        starting = {
+    def starting(self) -> set[str]:
+        """The agents whose machine starts now."""
+        return {
             a for a, move in self._moves.items() if move in {"starting", "restarting"}
         }
-        if look and not await self.records.look():
+
+    async def look(self) -> set[str] | None:
+        """Ask Incus for each machine and write the marks. Return the agents whose
+        state is not settled, or ``None`` when the harness does not run. Raise
+        ``MachineError`` when Incus does not answer."""
+        if self.records is None:
+            return None
+        if not await self.records.look():
             msg = "the app cannot read the states of the machines"
             raise MachineError(msg)
-        return starting | set(await self._db.run(states.running_marks))
+        return self.records.unsettled()
 
     def item_added(self, agent_id: str) -> None:
         """An item went into the inbox in the transaction of another area."""
@@ -866,20 +870,19 @@ class MachineComponent:
 
     async def _may_start(self, agent_id: str) -> bool:
         """``_may_run`` for a caller that starts the machine now."""
-        if await self._may_run(agent_id):
-            return True
-        await self._want(agent_id)
-        return False
+        while not await self._may_run(agent_id):
+            if not await self._want(agent_id):
+                return False
+        return True
 
-    async def _want(self, agent_id: str) -> None:
-        """Note that the machine must start after the maintenance mode."""
-        if (
-            self.gate.closed
-            and self.wanted is not None
-            and await self._agent_on(agent_id)
-            and not await self.held(agent_id)
-        ):
-            await self.wanted(agent_id)
+    async def _want(self, agent_id: str) -> bool:
+        """Note that the machine must start after the maintenance mode. True: the mode
+        ended meanwhile, so the end does not know this wish. Start now."""
+        if not await self._agent_on(agent_id) or await self.held(agent_id):
+            return False
+        if not self.gate.closed:
+            return True
+        return self.wanted is not None and not await self.wanted(agent_id)
 
     def delivery(self) -> Delivery | None:
         """The inbox and the messages of the harness (section 7.1)."""
@@ -1326,7 +1329,12 @@ class MachineComponent:
         return 30 if self.traces is None else self.traces.limits().retention_days
 
     async def converge(
-        self, agent_id: str, *, updated: bool = False, at_start: bool = False
+        self,
+        agent_id: str,
+        *,
+        updated: bool = False,
+        at_start: bool = False,
+        resting: bool = False,
     ) -> None:
         """Make the machine of ``agent_id`` match the agent as it is now:
         no agent, no machine; agent off, machine stopped; agent on, machine
@@ -1340,7 +1348,8 @@ class MachineComponent:
 
         In the maintenance mode, the machine stays off. A change of the agent
         starts it after the mode, but the start of the app (``at_start``) does
-        not."""
+        not. ``resting``: the app started in this mode. When the mode ends
+        meanwhile, its end alone starts the machines."""
         if self.ha is not None:
             # A definition change can change the HA scope at once.
             self.ha.invalidate(agent_id)
@@ -1372,23 +1381,30 @@ class MachineComponent:
             held = await self.held(agent_id)
             if held and not agent.enabled and self._db is not None:
                 await self._db.run(lambda c: states.end_hold(c, agent_id))
-            if agent.enabled and not held and not self.gate.closed:
-                with caused("app", "The agent is on"):
-                    await self._run_machine(agent_id)
-            else:
-                await self._keep_off(agent, held=held, want=not at_start)
+            await self._match(agent, held=held, at_start=at_start, resting=resting)
         # Also at the app start: a change just before a stop has no wake yet.
         await self._wake_changed(agent_id, agent.version)
 
     # ---------------------------------------------------------- helpers
 
-    async def _keep_off(self, agent: Agent, *, held: bool, want: bool) -> None:
-        """Stop the machine of an agent that must not run now. ``want``: the
-        maintenance mode is not the wish of the operator for this agent, so its end
-        starts the machine."""
+    async def _match(
+        self, agent: Agent, *, held: bool, at_start: bool, resting: bool
+    ) -> None:
+        """Start or stop the machine, as ``converge`` says."""
+        on = agent.enabled and not held
+        if on and at_start:
+            start = not self.gate.closed and not resting
+        else:
+            start = on and await self._may_start(agent.id)
+        if start:
+            with caused("app", "The agent is on"):
+                await self._run_machine(agent.id)
+        elif not on or self.gate.closed:
+            await self._keep_off(agent, held=held)
+
+    async def _keep_off(self, agent: Agent, *, held: bool) -> None:
+        """Stop the machine of an agent that must not run now."""
         agent_id = agent.id
-        if want:
-            await self._want(agent_id)
         if await self._machines().get(agent_id) is None:
             return
         await self._open_channel(agent_id)
@@ -1642,7 +1658,8 @@ class MachineComponent:
                 await self._make_run(agent_id)
         except MaintenanceError:
             # The mode began after the caller asked: the start waits for its end.
-            await self._want(agent_id)
+            if await self._want(agent_id):
+                await self._run_machine(agent_id)
         except OSError, aiohttp.ClientError, IncusError, MachineError, TimeoutError:
             self._failed[agent_id] = "start"
             # A start that fails gives no record, so nothing else tells the
@@ -1710,12 +1727,8 @@ class MachineComponent:
         ]
         resting = self.gate.closed
         for agent_id in dict.fromkeys([*agents, *managed.values()]):
-            if resting and not self.gate.closed:
-                # The maintenance mode ended meanwhile, and its end starts exactly
-                # the agents that ran before it.
-                break
             try:
-                await self.converge(agent_id, at_start=True)
+                await self.converge(agent_id, at_start=True, resting=resting)
             except Exception:
                 _LOG.exception("cannot converge the machine of agent %s", agent_id)
         await self._clean_images()

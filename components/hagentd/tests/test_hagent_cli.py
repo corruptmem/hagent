@@ -356,6 +356,14 @@ async def test_an_agent_is_ready_for_a_planned_stop(
     done = (await cli(sock, "shutdown", "ready", "All is safe", "--json")).json
     assert done["note"] == "All is safe"
     assert done["ready_at"]
+    # An answer that names its round never counts for the next one.
+    named = ("shutdown", "ready", "--shutdown", item["data"]["shutdown_id"])
+    assert (await cli(sock, *named, "Safe", "--json")).json["note"] == "Safe"
+    await chat_env.maintenance.cancel()
+    await chat_env.maintenance.plan({})
+    late = await cli(sock, *named, "Safe")
+    assert (late.code, "conflict" in late.err) == (9, True)
+    assert (await cli(sock, "shutdown", "get", "--json")).json["ready_at"] is None
 
 
 async def test_an_agent_hears_a_room_and_reacts(chat_env: ChatEnv) -> None:  # noqa: F811

@@ -755,18 +755,17 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
 
 
 def expire_items(
-    conn: sqlite3.Connection, row_ids: Sequence[int], now: datetime, *, unseen: bool
+    conn: sqlite3.Connection, row_ids: Sequence[int], now: datetime
 ) -> list[str]:
     """End waiting items whose text is no longer true, in the transaction of the
-    caller. ``unseen``: only the items that no read gave to the agent. Return the
+    caller. A leased item ends too: else it comes back after its lease. Return the
     agents of these items. Such an item has no invocation."""
     stamp = iso(now)
     agents = []
     for row_id in row_ids:
         found = conn.execute(
-            "UPDATE machine_inbox SET state = 'expired', updated_at = ?, ended_at = ?"  # noqa: S608 - fixed text
-            " WHERE id = ? AND state IN ('queued', 'leased')"
-            f"{' AND attempt = 0' if unseen else ''} RETURNING agent_id",
+            "UPDATE machine_inbox SET state = 'expired', updated_at = ?, ended_at = ?"
+            " WHERE id = ? AND state IN ('queued', 'leased') RETURNING agent_id",
             (stamp, stamp, row_id),
         ).fetchone()
         if found is not None:
@@ -1413,6 +1412,8 @@ class Inbox:
         - An item that is acked already is in ``acked`` again.
         - A ``failed`` or ``expired`` item is refused with ``conflict``. An
           item that the agent never got is in ``not_found``.
+        - An expired ``shutdown`` item is in ``acked``, and the ack changes nothing:
+          the app ends such a notice while the agent works on it.
         - An open ``invocation`` item is refused with ``bad_request``: the
           agent posts its result (``POST /inbox/<id>/result``).
 
@@ -1429,6 +1430,9 @@ class Inbox:
                     item = item_for_agent(conn, agent_id, raw)
                     if item is None:
                         missing.append(str(raw))
+                        continue
+                    if item.kind == SHUTDOWN and item.state == "expired":
+                        acked.append(item.id)
                         continue
                     if item.state in ("failed", "expired"):
                         refused.append(Refused(item.id, item.state, "conflict"))

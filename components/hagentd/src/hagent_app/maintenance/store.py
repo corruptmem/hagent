@@ -59,6 +59,10 @@ class Part:
     note: str | None
     ran: bool
     wants: bool
+    # The agent at ``closed_at``: could it run, and its definition version. No
+    # version: the row, or the agent, is newer.
+    was_on: bool
+    version: int | None
 
 
 def moment(text: str) -> datetime:
@@ -132,7 +136,7 @@ def move(
 def parts(conn: sqlite3.Connection, shutdown_id: str) -> dict[str, Part]:
     rows = conn.execute(
         "SELECT p.agent_id, p.notice, i.state AS notice_state, p.ready_at, p.note,"
-        " p.ran, p.wants FROM shutdown_agents p"
+        " p.ran, p.wants, p.was_on, p.version FROM shutdown_agents p"
         " LEFT JOIN machine_inbox i ON i.id = p.notice WHERE p.shutdown_id = ?",
         (shutdown_id,),
     )
@@ -145,6 +149,8 @@ def parts(conn: sqlite3.Connection, shutdown_id: str) -> dict[str, Part]:
             r["note"],
             bool(r["ran"]),
             bool(r["wants"]),
+            bool(r["was_on"]),
+            r["version"],
         )
         for r in rows
     }

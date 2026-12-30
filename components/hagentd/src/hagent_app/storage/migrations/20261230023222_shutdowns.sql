@@ -15,7 +15,11 @@
 -- shutdown_agents holds what the app knows about each agent.
 --   notice   the row ID of the item in machine_inbox that told the agent.
 --   ran      1: the machine ran at closed_at, so it starts again at the end.
---   wants    1: work or a change asked for a start of the machine after closed_at.
+--   wants    1: a start of the machine was asked for after closed_at.
+--   was_on   1: the agent could run at closed_at: on, and not stopped by a person.
+--   version  the definition version at closed_at. NULL: the agent, or this row, is
+--            newer. The end compares was_on and version with the agent, so a crash
+--            of the app loses no start.
 --
 -- Cost: an older release ignores both tables. It does not know the mode, so it
 -- runs the agents. After the next update, the mode is on again until somebody
@@ -51,5 +55,7 @@ CREATE TABLE shutdown_agents (
     note TEXT,
     ran INTEGER NOT NULL DEFAULT 0 CHECK (ran IN (0, 1)),
     wants INTEGER NOT NULL DEFAULT 0 CHECK (wants IN (0, 1)),
+    was_on INTEGER NOT NULL DEFAULT 0 CHECK (was_on IN (0, 1)),
+    version INTEGER,
     PRIMARY KEY (shutdown_id, agent_id)
 ) STRICT;

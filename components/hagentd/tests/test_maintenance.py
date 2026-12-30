@@ -123,10 +123,21 @@ class Mode:
             await self.env.ack(agent.id, *[i["id"] for i in found])
         return found
 
-    async def ready(self, agent: Agent, body: Any = None, status: int = 200) -> Any:
-        got, found = await self.env.call(
-            agent.id, "POST", "/shutdown/ready", {} if body is None else body
-        )
+    async def ready(
+        self,
+        agent: Agent,
+        note: Any = None,
+        *,
+        status: int = 200,
+        shutdown: Any = None,
+        **more: Any,
+    ) -> Any:
+        """The agent is ready for the open shutdown, or for ``shutdown``."""
+        if shutdown is None:
+            _, seen = await self.env.call(agent.id, "GET", "/shutdown")
+            shutdown = seen.get("shutdown_id", "none")
+        body = {"shutdown_id": shutdown, "note": note, **more}
+        got, found = await self.env.call(agent.id, "POST", "/shutdown/ready", body)
         assert got == status, found
         return found
 
@@ -193,7 +204,7 @@ async def test_each_running_agent_gets_the_notice(mode: Mode) -> None:
         assert (item["inbox"], item["cause"]) == ("default", "operator")
         data = item["data"]
         text = data.pop("text")
-        assert "hagent-cli shutdown ready" in text
+        assert f"hagent-cli shutdown ready --shutdown {current['id']}" in text
         assert data == {
             "event": "planned",
             "shutdown_id": current["id"],
@@ -307,7 +318,7 @@ async def test_the_defaults_and_one_open_shutdown(mode: Mode) -> None:
 async def test_the_mode_begins_when_each_agent_is_ready(mode: Mode) -> None:
     ada, ben = [await mode.env.machine_agent(name=n) for n in ("Ada", "Ben")]
     await mode.plan()
-    found = await mode.ready(ada, {"note": f" The lamp is\nsafe {SECRET}"})
+    found = await mode.ready(ada, f" The lamp is\nsafe {SECRET}")
     assert found["note"] == f"The lamp is safe {SECRET}"
     await mode.step()
     assert await mode.state() == "planned"
@@ -317,7 +328,7 @@ async def test_the_mode_begins_when_each_agent_is_ready(mode: Mode) -> None:
     assert row["note"].startswith("The lamp is safe")
     assert SECRET not in row["note"]
     # A second call replaces the note.
-    await mode.ready(ada, {"note": "All saved"})
+    await mode.ready(ada, "All saved")
     assert (await mode.row(ada))["note"] == "All saved"
     await mode.ready(ben)
     await mode.step()
@@ -368,11 +379,13 @@ async def test_with_no_running_agent_the_mode_begins_at_once(mode: Mode) -> None
     assert await mode.state() == "maintenance"
 
 
-@pytest.mark.parametrize("body", [{"note": 5}, {"note": "x" * 501}, {"other": 1}, []])
+@pytest.mark.parametrize(
+    "body", [{"note": 5}, {"note": "x" * 501}, {"other": 1}, {"shutdown": 5}]
+)
 async def test_a_bad_ready_call(mode: Mode, body: Any) -> None:
     agent = await mode.env.machine_agent()
     await mode.plan()
-    found = await mode.ready(agent, body, status=400)
+    found = await mode.ready(agent, status=400, **body)
     assert found["error"]["code"] == "bad_request"
     assert (await mode.row(agent))["status"] == "preparing"
 
@@ -575,7 +588,8 @@ async def test_a_machine_that_the_host_starts_stops_again(mode: Mode) -> None:
     assert (status, found["type"]) == (503, "error")
     assert env.machine.records is not None
     assert await env.machine.records.look()
-    await wait_until(lambda: not mode.runs(agent))
+    # The step ends with a look, which writes the mark.
+    await wait_until(lambda: not mode.runs(agent) and not env.machine._moves)
     # The loop finds it too, for example when the event of Incus is lost.
     env.fake.started(name)
     await env.db("UPDATE machine_state_marks SET running = 1")
@@ -586,13 +600,14 @@ async def test_a_machine_that_the_host_starts_stops_again(mode: Mode) -> None:
 # ------------------------------------------------------- restart and update
 
 
-async def _restart(mode: Mode) -> None:
+async def _restart(mode: Mode, down: Callable[[], None] = lambda: None) -> None:
     """Stop the machine harness and the maintenance mode, and start them again as
-    ``app.py`` does: the gate first."""
+    ``app.py`` does: the gate first. ``down`` runs while the app is off."""
     env = mode.env
     await env.machine.stop()
     await env.maintenance.stop()
     env.maintenance.gate.open()
+    down()
     await env.maintenance.start(env.ctx)
     old = env.machine
     env.machine = machine = MachineComponent(env.router.harnesses)
@@ -603,8 +618,8 @@ async def _restart(mode: Mode) -> None:
     env.maintenance._machine = machine
     env.maintenance.added = machine.item_added
     await machine.start(env.ctx)
-    assert machine.inbox is not None
-    machine.inbox.now = env.clock
+    if machine.inbox is not None:
+        machine.inbox.now = env.clock
 
 
 async def test_the_mode_stays_through_a_restart(mode: Mode) -> None:

@@ -32,7 +32,8 @@ TEXTS: Mapping[str, str] = {
         "The planned stop of all agents, if one is planned, and what you said about it."
     ),
     "POST /shutdown/ready": (
-        "You are ready for the planned stop: {note}. Optional, and your last step."
+        "You are ready for the planned stop: {shutdown_id, note}. Optional, and your"
+        " last step."
     ),
     "GET /proposals": "The changes that programs propose to your repositories. ?state=",
     "GET /proposals/<id>": "One proposal.",

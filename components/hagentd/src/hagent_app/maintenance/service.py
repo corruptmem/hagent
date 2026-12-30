@@ -55,11 +55,24 @@ REST_SECONDS = 5.0
 RETRY_SECONDS = 2.0
 # The machines that stop or start at the same time.
 PARALLEL = 6
+# The time that the open calls get to end after the last machine stopped. Then the
+# app cancels them.
+DRAIN_SECONDS = 10.0
+
+FAULT_HARNESS = (
+    "The machine harness does not run, so hagent cannot tell if a machine still runs."
+    " Look at the machine harness in Settings, repair it and restart hagent."
+)
+FAULT_LOOK = (
+    "Incus does not answer, so hagent cannot tell if a machine still runs. hagent"
+    " tries again."
+)
+FAULT_CALLS = "{count} calls of agents do not end. hagent tries again."
 
 _READY = (
     "hagent stops all agents at {stops_at}. Bring your work to a safe state before"
-    " then. When you are ready, you can run `hagent-cli shutdown ready` with a short"
-    " note as your last step."
+    " then. When you are ready, you can run `hagent-cli shutdown ready --shutdown"
+    " {shutdown_id} 'NOTE'` as your last step."
 )
 _CANCELLED = "The planned stop of all agents is cancelled. No stop comes."
 _ENDED = (
@@ -68,10 +81,16 @@ _ENDED = (
 )
 
 
+class CannotLookError(RuntimeError):
+    """The app cannot tell which machines run. The text is for the operator."""
+
+
 class MachinePort(Protocol):
     """The part of ``MachineComponent`` that this module uses."""
 
-    async def running(self, *, look: bool = False) -> set[str]: ...
+    def starting(self) -> set[str]: ...
+
+    async def look(self) -> set[str] | None: ...
 
     async def rest(self, agent_id: str) -> None: ...
 
@@ -110,6 +129,34 @@ def _on(conn: sqlite3.Connection) -> dict[str, Agent]:
     }
 
 
+def _starts(conn: sqlite3.Connection, found: Shutdown) -> set[str]:
+    """The agents that start at the end. The app works them out from the stored facts,
+    so no crash and no late request loses one: the agent ran before, a start was asked
+    for, the agent is new, a person turned it on or changed it, or it got work."""
+    parts = store.parts(conn, found.id)
+    worked = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT DISTINCT agent_id FROM machine_inbox WHERE state = 'queued'"
+            " AND kind != ? AND max(created_at, updated_at) >= ?",
+            (SHUTDOWN, found.closed_at),
+        )
+    }
+
+    def again(agent: Agent) -> bool:
+        part = parts.get(agent.id)
+        return (
+            part is None
+            or part.ran
+            or part.wants
+            or not part.was_on
+            or part.version != agent.version
+            or agent.id in worked
+        )
+
+    return {a.id for a in _on(conn).values() if again(a)}
+
+
 class Maintenance:
     """The state, its changes and what each side reads of it."""
 
@@ -133,14 +180,28 @@ class Maintenance:
         self._lock = asyncio.Lock()
         self._poke = asyncio.Event()
         self._running: frozenset[str] = frozenset()
+        # The agents that start at the end, as the last step saw them.
+        self._again: frozenset[str] = frozenset()
+        # Why ``stopping`` does not go on.
+        self.fault: str | None = None
+        self.drain_seconds = DRAIN_SECONDS
         self._resumes: set[asyncio.Task[None]] = set()
         self.active = False
 
     async def start(self, ctx: AppContext) -> None:
-        """Close the gate again when the app stopped in the maintenance mode."""
+        """Close the gate again when the app stopped in the maintenance mode, and
+        also when the time to prepare ended while the app was off."""
         self._db = ctx.db
         found = await ctx.db.run(store.open_shutdown)
-        if found is not None and found.closed:
+        now = self.clock()
+        if (
+            found is not None
+            and found.state == "planned"
+            and now >= moment(found.stops_at)
+        ):
+            # The machine harness does not run yet: the marks say what ran.
+            await self._close(found, set(await ctx.db.run(states.running_marks)), now)
+        elif found is not None and found.closed:
             self.gate.seal() if found.state == "maintenance" else self.gate.close()
             _LOG.warning("the maintenance mode is on: no agent runs")
 
@@ -178,7 +239,7 @@ class Maintenance:
         except ValueError as err:
             raise ApiError(400, "invalid_request", f"reason {err}") from None
         async with self._lock:
-            running = await self._machine.running()
+            running = await self._inventory()
             now = self.clock()
             shutdown = Shutdown(
                 id=uuid.uuid4().hex,
@@ -205,7 +266,7 @@ class Maintenance:
                     return _notify(conn, shutdown, running, now)
 
             told = await self._run(write)
-            self._running = frozenset(running)
+            self._running, self.fault = frozenset(running), None
         _LOG.info("a planned shutdown began: %d agents got the notice", len(told))
         self._changed(told)
 
@@ -229,7 +290,7 @@ class Maintenance:
                         for a, p in store.parts(conn, found.id).items()
                         if p.notice is not None
                     }
-                    ended = expire_items(conn, list(told.values()), now, unseen=True)
+                    ended = expire_items(conn, list(told.values()), now)
                     here = [a.id for a in agent_store.list_agents(conn) if a.id in told]
                     data = {
                         "event": "cancelled",
@@ -250,18 +311,15 @@ class Maintenance:
         async with self._lock:
             now = self.clock()
 
-            def write(conn: sqlite3.Connection) -> tuple[list[str], list[str]]:
+            def write(conn: sqlite3.Connection) -> tuple[list[str], set[str]]:
                 with transaction(conn):
                     found = store.open_shutdown(conn)
+                    starts = _starts(conn, found) if found and found.closed else set()
                     if found is None or not store.move(
                         conn, found.id, ["stopping", "maintenance"], "ended", iso(now)
                     ):
                         msg = "the app is not in the maintenance mode"
                         raise ApiError(409, "not_in_maintenance", msg)
-                    on = _on(conn)
-                    here = {
-                        a: p for a, p in store.parts(conn, found.id).items() if a in on
-                    }
                     stopped = found.closed_at or iso(now)
                     data = {
                         "event": "ended",
@@ -277,17 +335,19 @@ class Maintenance:
                             stopped_at=_short(stopped), ended_at=_short(iso(now))
                         ),
                     }
-                    ran = [a for a, p in here.items() if p.ran]
+                    known = store.parts(conn, found.id)
+                    ran = [a for a in known if a in starts and known[a].ran]
                     for agent_id in ran:
                         _put(conn, agent_id, "The agents run again", data, now)
-                    return ran, [a for a, p in here.items() if p.wants and not p.ran]
+                    return ran, starts.difference(ran)
 
-            ran, wanted = await self._run(write)
+            ran, others = await self._run(write)
             self.gate.open()
+            self.fault = None
         _LOG.info("the maintenance mode ended: %d agents start again", len(ran))
         self._changed(ran)
         task = asyncio.create_task(
-            self._each([*ran, *wanted], self._machine.resume, "start"),
+            self._each([*ran, *others], self._machine.resume, "start"),
             name="maintenance-resume",
         )
         self._resumes.add(task)
@@ -319,8 +379,12 @@ class Maintenance:
             "note": None if part is None else part.note,
         }
 
-    async def ready(self, agent_id: str, note: Any) -> dict[str, Any]:
-        """``ShutdownPort.ready``. A second call replaces the note."""
+    async def ready(self, agent_id: str, shutdown_id: Any, note: Any) -> dict[str, Any]:
+        """``ShutdownPort.ready``. A second call replaces the note. An answer to an
+        earlier shutdown says nothing about this one."""
+        if not isinstance(shutdown_id, str) or not shutdown_id:
+            msg = "shutdown_id is missing: GET /shutdown and the inbox item give it"
+            raise ShutdownError("bad_request", msg)
         try:
             text = _text(note, MAX_NOTE)
         except ValueError as err:
@@ -332,28 +396,39 @@ class Maintenance:
                 found = store.open_shutdown(conn)
                 if found is None or found.state != "planned":
                     raise ShutdownError("conflict", "no shutdown is planned")
+                if found.id != shutdown_id:
+                    msg = "this shutdown is over, and another one is planned"
+                    raise ShutdownError("conflict", msg)
                 store.put(conn, found.id, agent_id, {"ready_at": now, "note": text})
 
         await self._run(write)
         self._changed([])
         return await self.for_agent(agent_id)
 
-    async def wanted(self, agent_id: str) -> None:
-        """Work or a change needs the machine: start it after the mode."""
+    async def wanted(self, agent_id: str) -> bool:
+        """A caller needs the machine: start it after the mode. False when the mode is
+        over: the caller starts the machine now. The lock makes the answer sure: the
+        end of the mode writes its list and opens the gate under it."""
 
-        def write(conn: sqlite3.Connection) -> None:
+        def write(conn: sqlite3.Connection) -> bool:
             with transaction(conn):
                 found = store.open_shutdown(conn)
-                if found is not None and found.closed:
-                    store.put(conn, found.id, agent_id, {"wants": 1})
+                if found is None or not found.closed:
+                    return False
+                store.put(conn, found.id, agent_id, {"wants": 1})
+                return True
 
-        await self._run(write)
+        async with self._lock:
+            noted = await self._run(write)
+        if noted:
+            self._changed([])
+        return noted
 
     # ------------------------------------------------------ the operator
 
     async def view(self) -> dict[str, Any]:
         """``GET /api/maintenance``."""
-        running = await self._machine.running()
+        running = await self._inventory()
 
         def read(conn: sqlite3.Connection) -> dict[str, Any]:
             found = store.open_shutdown(conn)
@@ -374,16 +449,26 @@ class Maintenance:
                 },
             }
             if found is not None:
-                on, known = _on(conn), store.parts(conn, found.id)
+                known = store.parts(conn, found.id)
+                again = (
+                    _starts(conn, found) if found.closed else running & _on(conn).keys()
+                )
                 answer["current"] = _shown(found) | {
+                    "fault": self.fault if found.state == "stopping" else None,
                     "agents": [
-                        _agent_row(a, found, known.get(a.id), a.id in on, running)
+                        _agent_row(a, found, known.get(a.id), a.id in again, running)
                         for a in agent_store.list_agents(conn)
-                    ]
+                    ],
                 }
             return answer
 
         return await self._run(read)
+
+    async def short(self) -> dict[str, Any]:
+        """The state alone, for a program that waits."""
+        found = await self._run(store.open_shutdown)
+        state = "off" if found is None else found.state
+        return {"state": state, "fault": self.fault if state == "stopping" else None}
 
     # ---------------------------------------------------------- the loop
 
@@ -411,77 +496,159 @@ class Maintenance:
             return None
         if found.state == "planned":
             return TICK_SECONDS
-        running = await self._machine.running(look=found.state == "stopping")
-        await self._each(running, self._machine.rest, "stop")
         if found.state == "maintenance":
+            await self._each(await self._inventory(), self._machine.rest, "stop")
+            await self._tell_starts(found)
             return REST_SECONDS
-        # The machines had their time to end in a clean way.
+        wait = await self._stop(found)
+        await self._tell_starts(found)
+        return wait
+
+    async def _inventory(self, *, look: bool = False) -> set[str]:
+        """The agents whose machine runs, starts, or has no settled state. ``look``:
+        ask Incus first, else use the last look. Raise ``CannotLookError``."""
+        unsettled: set[str] | None = set()
+        if look:
+            try:
+                unsettled = await self._machine.look()
+            except Exception as err:
+                raise CannotLookError(FAULT_LOOK) from err
+            if unsettled is None and await self._run(states.known_machine):
+                raise CannotLookError(FAULT_HARNESS)
+        marks = await self._run(states.running_marks)
+        return {*marks, *(unsettled or ()), *self._machine.starting()}
+
+    async def _stop(self, found: Shutdown) -> float:
+        """``stopping``: stop the machines, end the open calls, and only then say that
+        no agent runs. What the app cannot check stays in this state with a fault."""
+        try:
+            running = await self._inventory(look=True)
+            await self._run(lambda c: _note_ran(c, found.id, running))
+            await self._each(running, self._machine.rest, "stop")
+            # The machines had their time to end in a clean way.
+            async with self._lock:
+                if not await self._is_stopping(found):
+                    return TICK_SECONDS
+                self.gate.seal()
+                left = await self._inventory(look=True)
+        except CannotLookError as err:
+            self._say(str(err))
+            return RETRY_SECONDS
+        if left:
+            # A machine that does not stop: try again.
+            self._changed([], poke=False)
+            return RETRY_SECONDS
+        # A call can be open after its machine stopped, for example a model answer.
+        count = await self.gate.drain(self.drain_seconds)
         async with self._lock:
-            now_open = await self._run(store.open_shutdown)
-            if now_open is None or now_open.state != "stopping":
+            if not await self._is_stopping(found):
                 return TICK_SECONDS
-            self.gate.seal()
-            if await self._machine.running(look=True):
-                # A machine that does not stop: try again.
-                self._changed([], poke=False)
+            if count:
+                self._say(FAULT_CALLS.format(count=count))
                 return RETRY_SECONDS
+            now = iso(self.clock())
             await self._run(
-                lambda c: store.move(
-                    c, found.id, ["stopping"], "maintenance", iso(self.clock())
-                )
+                lambda c: store.move(c, found.id, ["stopping"], "maintenance", now)
             )
+            self.fault = None
         _LOG.info("the maintenance mode is on: no machine runs")
         self._changed([], poke=False)
         return REST_SECONDS
 
+    async def _is_stopping(self, found: Shutdown) -> bool:
+        now_open = await self._run(store.open_shutdown)
+        return (
+            now_open is not None
+            and now_open.id == found.id
+            and now_open.state == "stopping"
+        )
+
+    def _say(self, fault: str) -> None:
+        if fault != self.fault:
+            self.fault = fault
+            _LOG.warning("the maintenance mode waits: %s", fault)
+            self._changed([], poke=False)
+
+    async def _tell_starts(self, found: Shutdown) -> None:
+        """Tell the readers when another set of agents starts at the end."""
+        again = frozenset(await self._run(lambda c: _starts(c, found)))
+        if again != self._again:
+            self._again = again
+            self._changed([], poke=False)
+
     async def _prepare(self, found: Shutdown) -> Shutdown:
         """The time to prepare: tell the agents that started meanwhile, and close
         the gate when each agent is ready or the time is over."""
-        running, now = await self._machine.running(), self.clock()
+        running, now = await self._inventory(), self.clock()
         if running != self._running:
             self._running = frozenset(running)
             self._changed([], poke=False)
-
         over = now >= moment(found.stops_at)
+        if not over and not await self._all_ready(found, running, now):
+            return found
+        starts = self.gate.starts
+        try:
+            running = await self._inventory(look=True)
+        except CannotLookError as err:
+            if not over:
+                # An agent that the app does not see can still prepare.
+                return found
+            _LOG.warning("the last look says which machines ran: %s", err)
+        if not over:
+            # A machine can run since the last look: its agent prepares too.
+            if not await self._all_ready(found, running, now):
+                return found
+            if self.gate.starts != starts or self._machine.starting() - running:
+                return found
+        ended = await self._close(found, running, now)
+        self._changed(ended, poke=False)
+        return await self._run(store.open_shutdown) or found
+
+    async def _all_ready(
+        self, found: Shutdown, running: set[str], now: datetime
+    ) -> bool:
+        """Give the notice to each agent that has none, and ask if all are ready."""
 
         def read(conn: sqlite3.Connection) -> tuple[list[str], bool]:
             with transaction(conn):
-                told = [] if over else _notify(conn, found, running, now)
+                told = _notify(conn, found, running, now)
                 known, on = store.parts(conn, found.id), _on(conn)
                 mine = [known.get(a) for a in running if a in on]
                 return told, all(p is not None and _settled(p, now) for p in mine)
 
-        told, done = await self._run(read)
+        told, ready = await self._run(read)
         if told:
             self._changed(told, poke=False)
-        if not done and not over:
-            return found
-        try:
-            running = await self._machine.running(look=True)
-        except Exception as err:
-            # The last look is good enough.
-            _LOG.warning("cannot read the machines before the stop: %r", err)
+        return ready
 
-        def close(conn: sqlite3.Connection) -> list[str]:
+    async def _close(
+        self, found: Shutdown, running: set[str], now: datetime
+    ) -> list[str]:
+        """Close the gate and store what is true now. Return the agents whose notice
+        ended."""
+
+        def write(conn: sqlite3.Connection) -> list[str]:
             with transaction(conn):
                 store.move(conn, found.id, ["planned"], "stopping", iso(now))
-                known, on = store.parts(conn, found.id), _on(conn)
-                for agent_id in running & on.keys():
-                    store.put(conn, found.id, agent_id, {"ran": 1})
-                notices = [p.notice for p in known.values() if p.notice is not None]
-                return expire_items(conn, notices, now, unseen=False)
+                on = _on(conn)
+                for agent in agent_store.list_agents(conn):
+                    facts = {"was_on": agent.id in on, "version": agent.version}
+                    store.put(conn, found.id, agent.id, facts)
+                _note_ran(conn, found.id, running)
+                known = store.parts(conn, found.id).values()
+                notices = [p.notice for p in known if p.notice is not None]
+                return expire_items(conn, notices, now)
 
         # First the gate: no machine starts between the list and the stops.
         self.gate.close()
         try:
-            ended = await self._run(close)
+            ended = await self._run(write)
         except BaseException:
             self.gate.open()
             raise
+        self.fault, self._again = None, frozenset()
         _LOG.info("the maintenance mode begins: %d machines stop", len(running))
-        self._changed(ended, poke=False)
-        closed = await self._run(store.open_shutdown)
-        return closed or found
+        return ended
 
     async def _each(
         self, agents: Iterable[str], act: Callable[[str], Awaitable[None]], what: str
@@ -594,13 +761,21 @@ def _notify(
             "prepare_seconds": shutdown.prepare_seconds,
             "expected_seconds": shutdown.expected_seconds,
             "reason": shutdown.reason,
-            "text": _READY.format(stops_at=_short(shutdown.stops_at)),
+            "text": _READY.format(
+                stops_at=_short(shutdown.stops_at), shutdown_id=shutdown.id
+            ),
         }
         cause = "The operator plans a stop of all agents"
         notice = _put(conn, agent_id, cause, data, now, stops)
         store.put(conn, shutdown.id, agent_id, {"notice": notice})
         told.append(agent_id)
     return told
+
+
+def _note_ran(conn: sqlite3.Connection, shutdown_id: str, running: set[str]) -> None:
+    """These machines ran before the mode, so they start again at its end."""
+    for agent_id in running & _on(conn).keys():
+        store.put(conn, shutdown_id, agent_id, {"ran": 1})
 
 
 def _settled(part: Part, now: datetime) -> bool:
@@ -629,7 +804,7 @@ def _shown(shutdown: Shutdown) -> dict[str, Any]:
 
 
 def _agent_row(
-    agent: Agent, shutdown: Shutdown, part: Part | None, on: bool, running: set[str]
+    agent: Agent, shutdown: Shutdown, part: Part | None, again: bool, running: set[str]
 ) -> dict[str, Any]:
     """One agent for the operator. ``status``: ``preparing``, ``ready``,
     ``stopping`` or ``off``. ``starts_again``: the end of the mode starts it."""
@@ -639,16 +814,11 @@ def _agent_row(
         status = "stopping"
     else:
         status = "ready" if part and part.ready_at else "preparing"
-    again = (
-        part is not None and (part.ran or part.wants)
-        if shutdown.closed
-        else agent.id in running
-    )
     return {
         "agent_id": agent.id,
         "name": agent.name,
         "status": status,
         "ready_at": part.ready_at if part else None,
         "note": part.note if part else None,
-        "starts_again": bool(on and again),
+        "starts_again": again,
     }

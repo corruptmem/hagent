@@ -2,7 +2,8 @@
 5.15). ``maintenance/service.py`` holds the service.
 
 - ``GET /shutdown``: the planned shutdown, or the state ``none``.
-- ``POST /shutdown/ready``: the agent finished its preparation. Optional.
+- ``POST /shutdown/ready``: the agent finished its preparation for the shutdown
+  ``shutdown_id``. Optional.
 """
 
 from __future__ import annotations
@@ -32,8 +33,8 @@ class ShutdownPort(Protocol):
         """The planned shutdown and what the agent said about it."""
         ...
 
-    async def ready(self, agent_id: str, note: Any) -> dict[str, Any]:
-        """The agent is ready. Raise ``ShutdownError``."""
+    async def ready(self, agent_id: str, shutdown_id: Any, note: Any) -> dict[str, Any]:
+        """The agent is ready for this shutdown. Raise ``ShutdownError``."""
         ...
 
 
@@ -59,11 +60,11 @@ class ShutdownRoutes:
 
     async def _ready(self, request: web.Request) -> web.Response:
         body = await read_json(request)
-        if not isinstance(body, dict) or set(body) - {"note"}:
-            return self._error("bad_request", "the body is {note}")
+        if not isinstance(body, dict) or set(body) - {"shutdown_id", "note"}:
+            return self._error("bad_request", "the body is {shutdown_id, note}")
         try:
             found = await self._shutdown.ready(
-                self._agent_of(request), body.get("note")
+                self._agent_of(request), body.get("shutdown_id"), body.get("note")
             )
         except ShutdownError as err:
             return self._error(err.code, err.message)
