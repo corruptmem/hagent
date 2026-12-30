@@ -1023,17 +1023,30 @@ def proxy(world: World, tmp_path: Path) -> Iterator[None]:
         await asyncio.gather(copy(reader, inner_writer), copy(inner_reader, writer))
 
     async def serve() -> None:
-        for port in range(first, first + 3 + play.PAGE_PORTS):
-            await asyncio.start_server(connected, PROXY, port, ssl=tls)
-        ready.set()
-        await asyncio.to_thread(ends.wait)
+        servers: list[asyncio.Server] = []
+        try:
+            for port in range(first, first + 3 + play.PAGE_PORTS):
+                server = await asyncio.start_server(connected, PROXY, port, ssl=tls)
+                # One by one: after an error, the clean-up closes the ones before.
+                servers.append(server)
+            ready.set()
+            await asyncio.to_thread(ends.wait)
+        finally:
+            # The next test needs the same ports. The browser can still have a
+            # connection.
+            for server in servers:
+                server.close()
+                server.abort_clients()
 
     thread = Thread(target=lambda: asyncio.run(serve()), daemon=True)
     thread.start()
-    assert ready.wait(10)
-    yield
-    ends.set()
-    thread.join(10)
+    try:
+        assert ready.wait(10)
+        yield
+    finally:
+        ends.set()
+        thread.join(10)
+    assert not thread.is_alive()
 
 
 @pytest.mark.usefixtures("proxy")
