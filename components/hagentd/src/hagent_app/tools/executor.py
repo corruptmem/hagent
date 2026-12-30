@@ -66,6 +66,7 @@ from hagent_app.tools.base import (
 )
 from hagent_app.tools.basis import Basis, CheckedHA
 from hagent_app.tools.ha_tools import HA_TOOLS
+from hagent_app.tools.notes import NOTE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pin_tools import PIN_TOOLS
@@ -102,7 +103,7 @@ def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
 
 
 _AFTER_HARNESS: tuple[Tool, ...] = (
-    PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS + AUTOMATION_TOOLS
+    PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS + NOTE_TOOLS + AUTOMATION_TOOLS
 )
 # The tools of the surface: each executor has them. The harness tools come
 # from the app (``ToolsComponent.harness_tools``).
@@ -293,16 +294,17 @@ class ToolExecutor:
                 )
             except ScopeDeniedError as err:
                 return await self._refuse(call, audit_id, err)
-            env = self._env
+            check = partial(self._again, ctx, tool, args, prepared, basis)
+            env = replace(self._env, check=check)
             if tool.paged:
-                check = partial(self._again, ctx, tool, args, prepared, basis)
                 env = replace(env, ha=cast("HAClient", CheckedHA(env.ha, check)))
             # Nothing waits between this point and the start of ``run``.
             data = await tool.run(ctx, env, prepared)
             if tool.checks_answer:
                 await self._again(ctx, tool, args, prepared, basis)
         except ScopeDeniedError as err:
-            # The permission ended between two pages. HA got the first ones.
+            # The permission ended between two pages, and HA got the first ones. Or it
+            # ended while the tool waited for its change, and HA got none.
             await self._finish(audit_id, "error", err.message)
             return ToolResult(False, error_code=err.code, error=err.message)
         except asyncio.CancelledError:

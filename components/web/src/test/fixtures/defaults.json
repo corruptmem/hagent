@@ -49,7 +49,8 @@
         "admin": false
       },
       "peer": false,
-      "radio": false
+      "radio": false,
+      "notes": false
     },
     "assist": {
       "enabled": false

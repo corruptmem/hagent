@@ -41,6 +41,7 @@ api:
 automation: !include automations.yaml
 config:
 demo:
+entity_notes:
 frontend:
 history:
 logbook:

@@ -27,7 +27,8 @@ from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
 from helpers.fake_providers import fixture
-from helpers.wait import WAIT_SECONDS
+from helpers.home import DEV_KITCHEN
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_a2a import Port, _pair
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env as ChatEnv
@@ -40,6 +41,7 @@ from test_machine_ha import env as ha_env  # noqa: F401 - the fixture
 from test_machine_models import AGENT, _chat_reply, _json
 from test_machine_models import Env as ModelEnv
 from test_machine_models import make_env as model_env  # noqa: F401 - the fixture
+from test_machine_notes import start_notes
 from test_machine_outputs import Env as OutputEnv
 from test_machine_outputs import env as output_env  # noqa: F401 - the fixture
 from test_machine_requests import Env as RequestEnv
@@ -113,6 +115,60 @@ async def test_home_assistant_reads_hold_the_scope(ha_env: HAEnv) -> None:  # no
     refused(await cli(sock, "ha", "get-state", "lock.front_door"), "not_found", 5)
     assert (await cli(sock, "ha", "get-config", "--json")).json["version"]
     assert "light.turn_on" in (await cli(sock, "ha", "list-services")).out
+
+
+async def test_the_directory_is_short_and_whole(ha_env: HAEnv) -> None:  # noqa: F811
+    """TASK-289: the shell of an agent shows 16 KB of an output."""
+    ha, sock = ha_env.h.ha, ha_env.sock
+    for n in range(400):
+        name = {"friendly_name": f"Long name of the sensor for the test, number {n}"}
+        ha.set_state(f"sensor.long_name_of_the_sensor_{n}", "1", name)
+    await wait_until(lambda: len(list(ha_env.h.states)) > 400)
+    done = await cli(sock, "ha", "find-entities", "LONG sensor", "--limit", "200")
+    assert done.code == 0, done.err
+    head = ["entity_id", "name", "device", "area", "hidden", "readable", "note"]
+    assert done.out.splitlines()[0].split("\t") == head
+    assert len(done.out.encode()) < 16_000
+    assert "\nnext_offset: " in done.out
+    assert "\ntotal: 400\n" in done.out
+    one = (await cli(sock, "ha", "get-entity", "light.lounge", "--json")).json
+    assert (one["name"], one["readable"]) == ("lounge", False)
+    refused(await cli(sock, "ha", "get-entity", "light.nothing"), "not_found", 5)
+    assert DEV_KITCHEN in (await cli(sock, "ha", "find-devices")).out
+    device = (await cli(sock, "ha", "get-device", DEV_KITCHEN, "--json")).json
+    assert "light.kitchen" in device["entities"]
+    assert (await cli(sock, "ha", "find-integrations")).code == 0
+
+
+async def test_an_agent_changes_a_note(
+    ha_env: HAEnv,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-291: read the note, change it, meet a change of a person, delete it."""
+    notes = await start_notes(ha_env, monkeypatch)
+    sock, home = notes.env.sock, notes.ha
+
+    async def seen() -> str:
+        done = await cli(sock, "ha", "get-entity", "light.lounge", "--json")
+        return str(done.json["note_version"])
+
+    first = ("ha", "set-note", "light.lounge", "On the table", "--seen", await seen())
+    denied = await cli(sock, *first)
+    refused(denied, "scope_denied", 6)
+    assert "request create-notes" in denied.err
+    assert notes.writes == []
+    await notes.allow()
+    done = await cli(sock, *first)
+    assert (done.code, home.entities["light.lounge"]) == (0, "On the table"), done.err
+    # A person changes it. The old version is then refused with the new text.
+    old = await seen()
+    await home.write("light.lounge", "In the hall")
+    drop = ("ha", "delete-note", "light.lounge", "--seen")
+    late = await cli(sock, *drop, old)
+    assert (late.code != 0, "In the hall" in late.err) == (True, True), late.err
+    assert home.entities["light.lounge"] == "In the hall"
+    done = await cli(sock, *drop, await seen())
+    assert (done.code, home.entities) == (0, {}), done.err
 
 
 async def test_an_out_of_scope_call_never_reaches_ha(ha_env: HAEnv) -> None:  # noqa: F811
@@ -338,6 +394,8 @@ async def test_a_question_and_a_request_name_the_inbox(
     )
     made = (await cli(sock, "request", "create-radio", *want[:2], *box)).json
     assert (made["inbox"], made["radio"]) == ("sensors", True)
+    made = (await cli(sock, "request", "create-notes", *want[:2], *box)).json
+    assert (made["inbox"], made["notes"]) == ("sensors", True)
 
 
 async def test_an_agent_is_ready_for_a_planned_stop(

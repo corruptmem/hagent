@@ -685,6 +685,8 @@ which check applies. "Budget" says whether the call pays.
 |---|---|---|---|
 | `/llm/openai/v1/...`, `/llm/anthropic/v1/...` | native | `allowed_models`, harness model settings | yes: reserve, meter, settle |
 | `/ha/api/...`, `/ha/api/websocket` | native | HA level and scope of design section 8 | no |
+| `/directory/...` | hagent | none: each agent, names and notes only (section 5.18) | no |
+| `/notes/...` | hagent | the right `tools.notes` of the definition (section 5.19) | no |
 | `/outputs/...` | hagent | the agent's own outputs and devices | no |
 | `/inputs/...` | hagent | the agent's own managed inputs | no |
 | `/self` | hagent | the agent itself | no |
@@ -1205,7 +1207,7 @@ new value to HA (`docs/link.md`, "Managed outputs").
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /outputs` | none | `{"outputs": [<output>], "devices": [<device>]}` |
+| `GET /outputs` | none | `{"outputs": [<output>], "devices": [<device>], "names_can_be_old": false}` |
 | `PUT /outputs/<key>` | the output spec: `name`, `platform`, `icon`, `device` and the options of the platform (`docs/ha-entities.md`) | `201` or `200` with `<output>` |
 | `DELETE /outputs/<key>` | none | `204` |
 | `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}, "last_reset": "<time>"}`, or `{"available": false}` (an `event` and an `image` also take `true`) | `200` with `{"changed": true or false, "value_at": "<time>", "context_id": "<id>"}` |
@@ -1217,6 +1219,11 @@ new value to HA (`docs/link.md`, "Managed outputs").
 - `<output>` has the fields of `docs/link.md`, "Managed outputs".
   `<device>` has the fields of `docs/link.md`, "Managed devices": `key`,
   `name`, `suggested_area` and `model`, and the other fields that the agent set.
+- In the list, each output also has `entity_id` and `friendly_name`: the ID and
+  the name that HA uses now (TASK-289). A person can change both in HA. Both are
+  `null` until HA has the entity. A disabled output has its ID. `names_can_be_old`
+  is `true` when the app cannot know if they are current, for example in an HA
+  outage. The list of the inputs has the same fields.
 - The path holds the key. A body may leave out `key`. A body `key` that
   is not the key of the path fails.
 - `PUT` makes the output or the device (`201`), or changes it (`200`).
@@ -1263,7 +1270,7 @@ an item in an inbox of the agent (section 5.7.6).
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /inputs` | none | `{"inputs": [<input>]}` |
+| `GET /inputs` | none | `{"inputs": [<input>], "names_can_be_old": false}` |
 | `PUT /inputs/<key>` | the input spec (below) | `201` or `200` with `<input>` |
 | `DELETE /inputs/<key>` | none | `204` |
 | `POST /inputs/<key>/value` | `{"value": <value>, "expected_value_at": "<time or null>"}` | `200` with `{"changed": true or false, "value": <value>, "value_at": "<time>", "context_id": "<id>"}` |
@@ -2422,6 +2429,7 @@ read.
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
+| `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
 | `guardrails.max_outputs`, `guardrails.max_output_changes`, `guardrails.output_keys`, `guardrails.output_platforms` | The `/outputs` routes and the managed inputs (section 5.3). |
 
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
@@ -2471,13 +2479,14 @@ field in the body, in the request object and in the decision (TASK-260):
 | `ha_scope` | `ha`: an object with the HA read scope, the control scope and the services (below) | `tools.ha` |
 | `egress` | `egress`: a list of 1 to 20 hosts, for example `["api.example.com:443"]` | `machine.egress` (section 10.1) |
 | `radio` | `radio`: `true`. The body can leave it out. | `tools.radio` (section 5.12) |
+| `notes` | `notes`: `true`. The body can leave it out. | `tools.notes` (section 5.19) |
 | `automations` | `automations`: an object with `view: true`, `run` (`true`, or a list of 1 to 50 automations) and `propose: true`. At least one of them. | `tools.ha.automations` (section 5.17) |
 | `automation_change` | `change`: the facts of a new or changed automation | HA, not the definition (section 5.17). `POST /requests` does not take this kind. |
 
 The rules of this section apply to each kind: the routes, the limits, the
 card, the decision, the expiry and the undo. The rules that name `ha` or HA
-apply to `ha_scope` only. "Requests for hosts and for the radio data" below
-gives the rules of `egress`, `radio` and `automations`. Section 5.17 gives the
+apply to `ha_scope` only. "Requests for hosts, the radio data and notes" below
+gives the rules of `egress`, `radio`, `notes` and `automations`. Section 5.17 gives the
 rules of `automation_change`.
 
 Request object:
@@ -2500,7 +2509,7 @@ Request object:
   operator undid a grant after the expiry (below, "Undo").
 - `reason` is model text, 1 to 2000 characters.
 - `ha` is there only for the kind `ha_scope`. A request of another kind has
-  `egress` or `radio` in its place.
+  `egress`, `radio` or `notes` in its place.
 - `ha.read` holds what the agent wants to read, `ha.control` what it
   wants to control. Each holds `entities` and `domains`: at most 200
   entity IDs and 20 domains in the request. The first version takes no
@@ -2521,7 +2530,7 @@ Request object:
   or null>", "user_name": "<name or null>", "at": "<time>", "note": "<text or null>", "version": <definition version or
   null>, "granted": <ha or null>, "not_granted": <ha or null>}`.
   `granted` and `not_granted` have the shape of the field of the kind. For
-  `egress`, both are lists. For `radio`, both are `true` or `false`. For
+  `egress`, both are lists. For `radio` and `notes`, both are `true` or `false`. For
   `ha_scope`, both have the shape of `ha`. For `approved`,
   `granted` is the whole request, and `not_granted` has empty lists and
   `any` false. For `partially_approved`, `granted` is the part that the
@@ -2779,11 +2788,11 @@ The chat and the decision:
     `GET /requests/<id>`. An undo puts no `request_decision` item into the
     inbox.
 
-**Requests for hosts and for the radio data** (TASK-260). A **part** is one
-host of `machine.egress`, or the switch `tools.radio`. For `automations`
-(TASK-290), a part is `view`, `run` (each automation), `run:<entity ID>` or
-`propose`. An agent cannot ask for `change`: the app refuses it with
-`request_not_allowed`.
+**Requests for hosts, the radio data and notes** (TASK-260, TASK-291). A **part**
+is one host of `machine.egress`, or one of the switches `tools.radio` and
+`tools.notes`. For `automations` (TASK-290), a part is `view`, `run` (each
+automation), `run:<entity ID>` or `propose`. An agent cannot ask for `change`:
+the app refuses it with `request_not_allowed`.
 
 - A host has the form of an entry of the allowlist (section 10.1): `host:port`
   or `*.domain:port`. The app writes each host in its one form and removes a
@@ -2808,7 +2817,7 @@ host of `machine.egress`, or the switch `tools.radio`. For `automations`
   names no host.
 - `subset` is a list of hosts of the request. A subset that leaves out a host
   which an approved wildcard covers fails with `bad_request`, unless the agent
-  had that host before. A radio request has one part, so the card has no
+  had that host before. A request for a switch has one part, so the card has no
   choice of parts.
 - The undo removes a part only when the version of the grant added it, each
   version since the grant lists it, and no later grant of another request names
@@ -2825,7 +2834,7 @@ host of `machine.egress`, or the switch `tools.radio`. For `automations`
   HA is not connected.
 
 `machine/request_kinds.py` holds the list of the kinds, and
-`machine/part_grants.py` the rules of `egress` and `radio`.
+`machine/part_grants.py` the rules of `egress`, `radio` and `notes`.
 `machine/automation_grants.py` has the rules of `automations`.
 
 Later kinds: the daily budget, the machine limits. Each new kind is a change of
@@ -3597,6 +3606,192 @@ and before it gives private content. So a call stops when the right ends.
 `tools/automation_tools.py` holds the three reads and starts.
 `machine/automations.py` is the only code that writes an automation. Scripts and
 scenes have the same API in HA, so a later task can add them.
+
+### 5.18 Directory: `/directory/...` (TASK-289)
+
+A person speaks about a thing by the name that HA shows. The **directory** gives
+an agent these names and the current IDs, so that both speak about the same thing.
+It covers all of HA: the entities, the devices and the integrations. Each agent has
+it, also an agent with the HA level `none`.
+
+The directory gives names, places and notes only (section 5.19 describes the notes).
+It gives no right. Each other route keeps its scope check.
+
+| Request | Query | Response |
+|---|---|---|
+| `GET /directory/entities` | `q`, `domain`, `area`, `device`, `limit`, `offset` | `{"entities": [<entity>], "total", "next_offset", "warning"}` |
+| `GET /directory/entities/<entity_id>` | none | `<entity>` with `warning` |
+| `GET /directory/devices` | `q`, `area`, `integration`, `limit`, `offset` | `{"devices": [<device>], "total", "next_offset", "warning"}` |
+| `GET /directory/devices/<device_id>` | none | `<device>` with `warning` |
+| `GET /directory/integrations` | `q`, `limit`, `offset` | `{"integrations": [<integration>], "total", "next_offset", "warning"}` |
+
+- `<entity>`: `entity_id`, `name`, `domain`, `device` (its name), `device_id`,
+  `area` (its name), `hidden`, `readable`, `note` and `note_cut`.
+- `<device>`: `device_id`, `name`, `manufacturer`, `model`, `area`, `integration`
+  (the domain of its main config entry), `entity_count`, `entities`,
+  `note` and `note_cut`. A list has at most 10 entity IDs for each device. The answer
+  for one device has at most 200.
+- `note` is the text of the note, or `null`. A list has the first 160 characters of a
+  longer note, with `…` at the end and `note_cut: true`. The answer for one thing has
+  the whole text and `note_version`, which a change needs. `note_version` is `null`
+  while the app does not know which entity has this ID, for some seconds after a change
+  in the registry.
+- `<integration>`: `domain`, `title` (with no address, see below), `state`, and the numbers `devices` and
+  `entities`. `state` is the word of HA, for example `loaded` or `setup_retry`, or
+  `disabled`. The app leaves out the entries that a person ignored.
+
+**What it never gives.** The code names each field that goes out. These things stay
+out:
+
+- a state, and each attribute other than the name;
+- the serial number, the connections, the identifiers and the configuration URL of a
+  device. The registry snapshot of the app does not keep them;
+- the data and the options of an integration, which hold secrets. HA does not send
+  them for the command that the app uses. The app also drops the texts of errors,
+  because such a text can hold an address;
+- an address in the title of an integration. Some integrations use the address of the
+  thing as the title, for example Ping. The app puts `…` in the place of each IP or MAC
+  address, URL and email address, before it keeps the title. So a search does not find
+  the address (`machine/public_title.py`). It looks at the first 500 characters of a title
+  and keeps at most 200 of the result. A name such as `cam.example.com` with no
+  `://` stays, and each title and device name that a person chose stays too;
+- diagnostics.
+
+**The name.** `name` is the attribute `friendly_name` of the state. HA makes it from
+the name that a person gave, the name of the entity and the name of the device. The
+rule changes between versions of HA, so the app takes the result of HA. An entity
+with no state has the name of the registry, else the name of its device, else its ID
+as words.
+
+**The entities.** The list has each entity that has a state or an entry in the
+registry. A disabled entity and a disabled device stay out. A hidden entity has
+`hidden: true`. The answer has no aliases: HA sends them only with a command for
+named entities, so a search would need one more load of all entities.
+
+**`readable`** is `true` when the agent can read the state of the entity now. It is
+`null` when the app cannot know it, for example during a change in the registries.
+
+**The search.** Each word of `q` must be a part of the ID, the name, the name of the
+device or the name of the area. For a device, the texts are the ID, the name, the
+maker, the model, the area and the domain. For an integration, they are the domain
+and the title. The case of the letters does not matter. `area` is the ID or the full
+name of an area. The search of entities and devices also covers the whole text of the
+note. An unknown query key is a `bad_request`, so a typing error does not
+look like an empty answer.
+
+**The pages.** The order is fixed: by entity ID, by device name, or by domain.
+`limit` is 1 to 200 (default 50). A page also ends before 14,000 bytes of JSON, so
+that the text of hagent-cli stays below the 16 KB that the shell of an agent shows.
+`next_offset` is the `offset` of the next page, or `null`. A change between two pages
+can move an item to another page.
+
+**Old data.** The names come from the state cache and the registry snapshot, which
+follow the events of HA. A new name shows after the event. So the app loads nothing
+for a call. The app reads the integrations again at most each 30 s. HA has a
+subscription for their changes (`config_entries/subscribe`), but the app does not use it.
+So a new title or state can show up to 30 s late, with no warning. `warning` is `null` or a text that says why the answer can be old:
+
+- the app has no connection to HA, or its data is stale;
+- HA changed a registry some seconds ago, and the new list is not there yet;
+- the app cannot read the integrations or the notes.
+
+**Limits and record.** Each call counts in the 600 HA calls in 60 s of the agent and
+has a row in the audit log (`ha.directory_entities` and the others), which goes by
+the retention rule for reads. A search with 5,000 entities stops the event loop for
+about 10 ms at a time, because it works in parts of 250.
+
+The errors are `bad_request`, `not_found`, `rate_limited` and `ha_unavailable` (the
+app has no states yet).
+
+### 5.19 Notes: `/notes/...` (TASK-291)
+
+A **note** is a short text of a person about one entity or one device, for example
+"This valve is for the garden". HA has no notes of its own. The custom integration
+**Entity Notes** (domain `entity_notes`) keeps them. The app reads and changes them with
+the services of the integration, so a person sees the same notes in HA.
+
+**Read.** Each agent reads the notes in the directory (section 5.18). The notes need no
+right.
+
+**Change.** The right is `tools.notes`. It is off by default. It has no narrower form: it
+covers the note of each entity and each device. The operator turns it on in the
+permissions panel, or approves a request of the kind `notes` (section 5.10).
+
+| Request | Body or query | Response |
+|---|---|---|
+| `PUT /notes/<target>` | `{"text", "seen"}` | `{"note_version", "context_id"}` |
+| `DELETE /notes/<target>` | `seen` | the same |
+
+- `<target>` is an entity ID or a device ID.
+- The answer has the version of the new text and the HA context ID of the call, or
+  `null`.
+- `seen` is the `note_version` that the agent read. It is a short name for exactly this
+  text of exactly this thing: the first 12 characters of a SHA-256 hash of both. A thing
+  with no note has a version too.
+- The thing is the entry in the registry of HA, not the entity ID. A person can give an
+  entity another ID, and Entity Notes moves the note with it. When the old ID goes to
+  another entity, the version of the first entity does not fit it. An entity with no entry
+  in the registry has only its ID. When another entity with no entry takes this ID, the
+  app cannot see it, and the version still fits: this limit is accepted.
+- The executor checks the right first. An agent without it gets `scope_denied`, and no
+  call reaches HA.
+- The app then reads the note from HA. When `seen` names another text, the app writes
+  nothing and answers `conflict`. The message has the text of now, but no version: the
+  agent must read the thing again. A text of more than 1,000 characters is cut there.
+- The app does one write at a time, and compares again directly before it. So two agents
+  do not overwrite each other. After this last read, the app also checks the right and
+  the thing again when the definition or the registry changed. So a change that waits
+  stops when the operator turns the right off. A small gap stays: the integration has no
+  "write only if equal", so a person can change the note in HA between the last read and
+  the write, which are two calls. The old text in the log is the text of the read before.
+- `not_supported` means that HA has no such integration. `bad_request` also covers a
+  text that the integration refuses, for example a text that is too long.
+
+**The old text.** Each change is a row of the audit log (tool `notes.set`) with the text
+before it. The /outputs panel lists these changes, and a person can put an old text back
+(`docs/api.md`, "Notes that an agent changed"). The restore uses the same check of the
+text of now, and has its own row (`notes.restore`) with the person. So a person can take
+back a restore too. The list goes as far back as the audit log.
+
+Each row has the ID of the registry entry. A restore needs the same entry at the same
+entity ID. The app refuses it with a reason in these cases:
+
+- the change did not succeed;
+- the entity has another ID now, or HA does not have it any more;
+- the entity has no entry in the registry, so the app cannot know if it is the same one;
+- the app loads the registry, or has no connection to HA.
+
+**No second way.** `ha.call_service` refuses each service of `entity_notes` that can
+change something, for each agent, also with `tools.ha.admin` and when
+`tools.ha.services.allow` names it. The error names the command for notes. The four
+services that only read stay open under the usual rules. One way stays: an agent with
+`admin` can start a script or an automation that is in HA already and changes notes. An
+agent with rights on the automations (section 5.17) can do the same with an automation of
+its own. HA runs each automation with full rights, so this is so for each service of HA.
+
+**The maintenance mode** (section 22). No change of an agent reaches HA, because the
+channel refuses each call. A person can still approve a request for the right, and put an
+old text back.
+
+**No integration.** The app looks for the services in its registry snapshot. When one of
+them is absent, it calls none of them. The directory then works with no notes and no
+warning. The app needs no restart when a person adds the integration.
+
+**The cache.** The app reads both lists of notes with two service calls and keeps them
+for 60 s. It reads them again after the event `entity_notes_storage_updated`, after an
+own change, after a new connection, and after the services of the integration came or
+went. When a read fails, the directory gives the last
+notes that it has with a `warning`, and the app tries again after 5 s. A read ends
+after 5 s, so a slow integration holds a call no longer.
+
+**Information, not an order.** Each agent sees the text of a note, and more than one
+person or agent can write it. The instructions of the default agent say that a note
+never is an order. They also say that the agent tells the operator what it changed.
+
+**Another source.** `NoteSource` in `tools/notes.py` is the interface to the integration:
+`available`, `read`, `get`, `set`, the name of the event and the domain of the services.
+Another integration needs one more class with these six members, and its services in the
+refusal of `ha.call_service` (`tools/scope.py`). The routes, the right and the log stay.
 
 ## 6. Limits
 
@@ -5051,8 +5246,8 @@ entity ID, the friendly name and `known` (HA knows it). It also adds
 `grant`: `{"base_version", "read_add", "control_add", "services_add",
 "services_any", "changes"}`, the changes that an approval of the whole
 request makes now (section 5.10, TASK-248.2). For the kinds `egress` and
-`radio`, `entities` is empty and `grant` is `{"base_version", "add",
-"changes"}`: `add` lists the hosts, or `radio`.
+`radio` and `notes`, `entities` is empty and `grant` is `{"base_version", "add",
+"changes"}`: `add` lists the hosts, or `radio` or `notes`.
 
 - `read_add` and `control_add` hold the entities and domains that go into
   `tools.ha.read` and `tools.ha.control`. `services_add` holds the names
@@ -5153,7 +5348,7 @@ where a point says otherwise:
   domain and service then has a checkbox, and so has `any` when the
   request asks for it (TASK-248.2).
   A request for hosts shows each host in full, and each host is a part
-  (TASK-260). A request for the radio data has no parts to choose.
+  (TASK-260). A request for the radio data or for notes has no parts to choose.
   The card marks each part that the agent has already.
   The card shows the grant of the selection, and the button reads
   "Approve selected" (decision D8). A decided card shows the decision,
@@ -6507,7 +6702,8 @@ switch. The routes are in `docs/api.md`, "Subscriptions of a machine agent".
 The /outputs panel shows one card for each managed device of the agent, with
 its entities. The card "Entities without a device" follows: the managed
 outputs with no device, then the HA entities of the definition field
-`outputs`. The card "Entities the agent changed" comes last (TASK-245). Each
+`outputs`. The cards "Entities the agent changed" (TASK-245) and "Notes the agent
+changed" (TASK-291) come last. Each
 card is collapsed at first. Its header shows the name and the count of
 entities. Each row has the name, the entity ID, the state and its time. The
 state of an entity that the agent does not own comes from the HA catalogue.
@@ -6537,6 +6733,11 @@ admin changes of the agent in the last 7 days
 mode (section 20.6) reaches no HA entity. The app reads it from the testing
 output and marks it "would change". The code-agent Outputs tab shows the
 same card.
+
+"Notes the agent changed" lists each change of a note with the text before and after
+(TASK-291, section 5.19). When the note has a third text now, the row shows it too. A
+button puts the old text back. The row has no button when the change failed, when HA has
+the old text already, or when the app cannot read the notes now.
 
 Below the cards, the section "Limits" edits `guardrails.max_output_changes`
 through `changeDefinition.ts` (TASK-241.5). It also shows

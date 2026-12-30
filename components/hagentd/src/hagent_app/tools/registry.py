@@ -67,11 +67,11 @@ _REGISTRY_IDS: Mapping[str, tuple[DoubtKind, str]] = {
     "floor_registry_updated": ("floors", "floor_id"),
     "label_registry_updated": ("labels", "label_id"),
 }
-_SERVICE_EVENTS = ("service_registered", "service_removed")
+SERVICE_EVENTS = ("service_registered", "service_removed")
 _ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 _ACTIONS = frozenset({"create", "remove", "update"})
 # The events that change the data in a snapshot.
-REGISTRY_EVENTS = (*_REGISTRY_IDS, *_SERVICE_EVENTS)
+REGISTRY_EVENTS = (*_REGISTRY_IDS, *SERVICE_EVENTS)
 
 type RegistryState = Literal[
     "current", "changing", "disconnected", "loading", "failed", "refused"
@@ -109,6 +109,11 @@ class EntityEntry:
     # output (TASK-111). The scope check does not use them.
     platform: str | None = None
     unique_id: str | None = None
+    # The config entry, for the directory (TASK-289).
+    config_entry_id: str | None = None
+    # The ID of the registry entry. It stays when a person changes the entity ID
+    # (TASK-291).
+    id: str | None = None
 
     @property
     def indirect_target(self) -> bool:
@@ -129,6 +134,13 @@ class DeviceEntry:
     area_id: str | None = None
     labels: frozenset[str] = frozenset()
     name: str | None = None
+    # The next fields are for the directory (TASK-289). HA also sends the serial
+    # number, the addresses and the URL of a device: the app does not keep them.
+    manufacturer: str | None = None
+    model: str | None = None
+    disabled: bool = False
+    # The config entries, the primary one first.
+    config_entries: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +231,10 @@ class RegistrySnapshot:
         default_factory=lambda: MappingProxyType({})
     )
     service_info: Mapping[str, ServiceInfo] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    # The entity ID of each managed output and input of hagent, by its unique ID.
+    own_entities: Mapping[str, str] = field(
         default_factory=lambda: MappingProxyType({})
     )
     # Set both only with ``doubting``.
@@ -359,6 +375,15 @@ def _aliases(value: Any) -> tuple[str, ...]:
     return tuple(sorted(str(v) for v in value if isinstance(v, str) and v))
 
 
+def _config_entries(item: Mapping[str, Any]) -> tuple[str, ...]:
+    """The config entries of a device, the primary one first. HA Core 2027 drops
+    the older fields ``primary_config_entry`` and ``config_entries``."""
+    listed = item.get("config_entries")
+    found = [item.get("config_entry_id"), item.get("primary_config_entry")]
+    found += listed if isinstance(listed, list) else []
+    return tuple(dict.fromkeys(e for e in found if isinstance(e, str) and e))
+
+
 def _opt(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
@@ -461,6 +486,8 @@ def parse_snapshot(  # noqa: PLR0913
             aliases=_aliases(item.get("aliases")),
             platform=_opt(item.get("platform")),
             unique_id=_opt(item.get("unique_id")),
+            config_entry_id=_opt(item.get("config_entry_id")),
+            id=_opt(item.get("id")),
         )
     device_map = {}
     for item in devices:
@@ -471,6 +498,10 @@ def parse_snapshot(  # noqa: PLR0913
                 area_id=_opt(item.get("area_id")),
                 labels=_labels(item.get("labels")),
                 name=_opt(item.get("name_by_user")) or _opt(item.get("name")),
+                manufacturer=_opt(item.get("manufacturer")),
+                model=_opt(item.get("model")),
+                disabled=item.get("disabled_by") is not None,
+                config_entries=_config_entries(item),
             )
     area_map = {}
     for item in areas:
@@ -511,6 +542,13 @@ def parse_snapshot(  # noqa: PLR0913
         label_names=MappingProxyType(label_names),
         services=MappingProxyType(service_map),
         service_info=MappingProxyType(info_map),
+        own_entities=MappingProxyType(
+            {
+                e.unique_id: e.entity_id
+                for e in entity_map.values()
+                if e.platform == "hagent" and e.unique_id is not None
+            }
+        ),
     )
 
 
@@ -556,7 +594,7 @@ def changed_entries(event: Event) -> tuple[DoubtKind, tuple[str, ...]] | None:
     data = event.get("data")
     if not isinstance(kind, str) or not isinstance(data, Mapping):
         return None
-    if kind in _SERVICE_EVENTS:
+    if kind in SERVICE_EVENTS:
         domain, service = _opt(data.get("domain")), _opt(data.get("service"))
         name = f"{domain}.{service}"
         if domain is None or service is None or not _ENTITY_ID.fullmatch(name):

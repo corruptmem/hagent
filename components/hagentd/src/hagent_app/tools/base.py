@@ -14,7 +14,7 @@ changed during the audit write, the executor runs ``authorize`` again.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from hagent_app.ha import HAClient, State
     from hagent_app.ha.config_api import HAConfigApi
     from hagent_app.tools.basis import Grounds
+    from hagent_app.tools.notes import NoteBook
     from hagent_app.tools.registry import HARegistry
     from hagent_app.tools.stores import (
         OutputAccess,
@@ -132,6 +133,12 @@ class ToolEnv:
     outputs: OutputAccess | None = None
     # The reads of the radio store (TASK-254.3): only the radio tools use it.
     radio: RadioAccess | None = None
+    # The notes of entities and devices (TASK-291).
+    notes: NoteBook | None = None
+    # For ``Tool.run`` only: check the permission of this call again when it can
+    # have changed. It raises ``ScopeDeniedError``. A tool that waits before it changes
+    # something calls it directly before the change.
+    check: Callable[[], Awaitable[object]] | None = None
     # The automations in the files of HA (TASK-290): only the automation tools
     # use it, and only to read.
     config: HAConfigApi | None = None

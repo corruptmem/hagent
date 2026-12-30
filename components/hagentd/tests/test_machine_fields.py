@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
+import aiohttp
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.harness.descriptor import DESCRIPTORS, HarnessDescriptor
@@ -127,6 +128,18 @@ async def _radio_status(env: Env, agent: Agent) -> int:
     executor reaches the tool, which answers ``radio_unavailable`` (503)."""
     status, _ = await _get(_sock(env, agent), "/radio/scanners")
     return status
+
+
+async def _notes_status(env: Env, agent: Agent) -> int:
+    """The status of ``DELETE /notes/<target>`` (TASK-291): 403 without the right.
+    The test HA has no notes, so with the right the tool answers 501."""
+    connector = aiohttp.UnixConnector(path=str(_sock(env, agent)))
+    url = "http://127.0.0.1:3180/notes/light.hall?seen=0123456789ab"
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.delete(url) as response,
+    ):
+        return response.status
 
 
 def _pair(
@@ -453,6 +466,7 @@ PROBES: dict[str, Probe] = {
     "inputs.entities": _pair({}, {"inputs__entities": ["light.hall"]}, _scope("read")),
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
     "tools.radio": _pair({}, {"tools__radio": True}, _radio_status),
+    "tools.notes": _pair({}, {"tools__notes": True}, _notes_status),
     "guardrails.max_outputs": _output_guardrail("max_outputs", 0, 1),
     "guardrails.max_output_changes": _output_changes,
     "guardrails.output_keys": _output_guardrail("output_keys", ["other_*"], ["power"]),

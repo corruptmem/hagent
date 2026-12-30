@@ -41,6 +41,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import play  # the path above
 
 LIGHT = "light.kitchen_lights"
+# The page of the light in HA. From "/", HA goes on to the overview at the first visit,
+# and that can close the dialog of the light again.
+LIGHT_PAGE = f"home/overview?more-info-entity-id={LIGHT}"
 # Not a real key. It stands in the environment of the start, as a key of a person
 # does, and it must not reach any container of the scripted mode.
 CANARY = "sk-canary-of-the-playground-test"
@@ -179,6 +182,26 @@ class World:
         agent = str(made["id"])
         self.agents.append(agent)
         return agent
+
+    def registry(self, kind: str, **change: object) -> None:
+        """Change an entry of a registry of HA, as a person does in the UI of HA."""
+
+        async def send() -> None:
+            async with (
+                aiohttp.ClientSession() as session,
+                session.ws_connect(f"{self.playground.ha_url}/api/websocket") as ws,
+            ):
+                await ws.receive_json()
+                await ws.send_json({"type": "auth", "access_token": self.ha_token})
+                assert (await ws.receive_json())["type"] == "auth_ok"
+                command = {"id": 1, "type": f"config/{kind}_registry/update"}
+                await ws.send_json(command | change)
+                answer = await ws.receive_json()
+                assert answer["success"], answer
+
+        # Playwright holds the event loop of this thread.
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(lambda: asyncio.run(send())).result()
 
     def output_state(self, name: str) -> str | None:
         """The state in HA of the entity with this name."""
@@ -339,9 +362,16 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
     assert wide <= PHONE["width"]
     shot(page, "chat")
     # Home Assistant lets the person in with no login.
-    page.goto(f"{world.playground.ha_url}/?more-info-entity-id={LIGHT}")
+    page.goto(f"{world.playground.ha_url}/{LIGHT_PAGE}")
     page.get_by_text("Kitchen Lights").first.wait_for(timeout=60_000)
     shot(page, "light")
+    # The other tests use this agent too. Together, their scripted calls cost more than
+    # the default budget of a day, and an agent with no budget does no work.
+    current = world.app(f"agents/{agent}")
+    definition = current["definition"]
+    definition["budget"]["daily_usd"] = 5
+    body = {"definition": definition, "base_version": current["version"]}
+    world.app(f"agents/{agent}", "PUT", body)
 
 
 def test_the_agent_uses_the_real_client(world: World) -> None:
@@ -392,6 +422,131 @@ def test_an_entity_of_the_agent_shows_in_home_assistant(world: World) -> None:
         " && hagent-cli output set-value mood calm",
     )
     until(lambda: world.output_state("Kitchen Mood") == "calm", "entity in HA")
+
+
+def test_an_agent_finds_an_entity_that_a_person_renamed(world: World) -> None:
+    """TASK-289, with the real rules of HA for a name. The scope of the agent has only
+    the kitchen light."""
+    agent = world.agents[0]
+
+    def find(words: str) -> Any:
+        command = f"hagent-cli ha find-entities '{words}' --json"
+        return json.loads(world.run(agent, command))["entities"]
+
+    # No other test uses this light: the tests share one HA.
+    old = "light.ceiling_lights"
+    assert [e["entity_id"] for e in find("ceiling light")] == [old]
+    change = {"name": "Night Lamp", "new_entity_id": "light.night_lamp"}
+    world.registry("entity", entity_id=old, **change)
+    found = until(lambda: find("night lamp"), "new name")
+    # HA decides if the name of the device comes first.
+    shown = world.ha("states/light.night_lamp")["attributes"]["friendly_name"]
+    assert "Night Lamp" in shown
+    assert [(e["entity_id"], e["name"], e["readable"]) for e in found] == [
+        ("light.night_lamp", shown, False)
+    ]
+    assert find("ceiling_lights") == []
+    # The names give no right to the state.
+    state = world.run(agent, "hagent-cli ha get-state light.night_lamp 2>&1; true")
+    assert "not_found" in state
+    # The own output has the name that HA made from the device and the output.
+    outputs = json.loads(world.run(agent, "hagent-cli output list --json"))["outputs"]
+    [mood] = [o for o in outputs if o["key"] == "mood"]
+    names = {s["entity_id"]: s["attributes"] for s in world.ha("states")}
+    assert mood["friendly_name"] == names[mood["entity_id"]]["friendly_name"]
+    assert "demo" in world.run(agent, "hagent-cli ha find-integrations")
+    assert "light.night_lamp" in world.run(
+        agent, "hagent-cli ha get-entity light.night_lamp"
+    )
+
+
+def _fits(page: Page) -> None:
+    """Nothing is wider than the phone."""
+    wide = page.evaluate("document.documentElement.scrollWidth")
+    assert wide <= PHONE["width"]
+
+
+def _allow_notes(world: World, page: Page, agent: str) -> None:
+    """The agent asks for the right to change notes, and a person approves it."""
+    chat = f"{world.playground.url}/agents/{agent}/chat"
+    reason = "To write down where the light is."
+    world.run(agent, f"hagent-cli request create-notes --reason '{reason}'")
+    page.goto(chat)
+    approve = page.get_by_role("button", name="Approve", exact=True)
+    approve.wait_for(timeout=30_000)
+    page.get_by_text("the notes of all entities and devices").wait_for()
+    _fits(page)
+    shot(page, "notes-request")
+    approve.click()
+    until(
+        lambda: world.app(f"agents/{agent}")["definition"]["tools"]["notes"],
+        "right for notes",
+    )
+    # The decision wakes the agent. The scripted model then runs its last command again,
+    # and the next command must not take the answer of this turn.
+    held = "already has the right to change notes"
+    until(lambda: held in world.texts(agent)[0], "turn after the approval")
+    page.goto(f"{chat}?view=permissions")
+    switch = page.get_by_role("switch", name="Change notes")
+    switch.wait_for()
+    assert switch.is_checked()
+    switch.scroll_into_view_if_needed()
+    _fits(page)
+    shot(page, "notes-switch")
+
+
+def test_an_agent_reads_and_changes_a_note(world: World, page: Page) -> None:
+    """TASK-291, with the service calls and the event of the real HA. A person writes
+    a note, approves the request for the right, and puts the old text back, in the UI at
+    the width of a phone."""
+    agent = world.agents[0]
+    chat = f"{world.playground.url}/agents/{agent}/chat"
+
+    def light() -> Any:
+        command = f"hagent-cli ha get-entity {LIGHT} --json"
+        return json.loads(world.run(agent, command))
+
+    def change(text: str, seen: str) -> str:
+        command = f"hagent-cli ha set-note {LIGHT} '{text}' --seen {seen}"
+        return world.run(agent, f"{command} 2>&1; true")
+
+    empty = light()
+    assert empty["note"] is None
+    note = {"entity_id": LIGHT, "note": "Behind the door"}
+    world.ha("services/entity_notes/set_note", "POST", note)
+    until(lambda: light()["note"] == "Behind the door", "note in the directory")
+    assert LIGHT in world.run(agent, "hagent-cli ha find-entities 'behind the door'")
+
+    assert "scope_denied" in change("On the wall", light()["note_version"])
+    _allow_notes(world, page, agent)
+
+    # The general service call is no second way.
+    service = "entity_notes.set_note"
+    data = json.dumps({"entity_id": LIGHT, "note": "Mine"})
+    call = f"hagent-cli ha call-service {service} --body '{data}' 2>&1; true"
+    assert "ha set-note" in world.run(agent, call)
+
+    assert "conflict" in change("On the wall", empty["note_version"])
+    assert light()["note"] == "Behind the door"
+    change("On the wall", light()["note_version"])
+    assert light()["note"] == "On the wall"
+
+    changes = f"agents/{agent}/notes/changes"
+    done = [c for c in world.app(changes)["items"] if c["status"] == "ok"]
+    assert [(c["before"], c["after"]) for c in done] == [
+        ("Behind the door", "On the wall")
+    ]
+    page.goto(f"{chat}?view=outputs")
+    page.locator("summary", has_text="Notes the agent changed").click()
+    back = page.get_by_role("button", name=f"Put the old note of {LIGHT} back")
+    back.wait_for()
+    back.scroll_into_view_if_needed()
+    _fits(page)
+    shot(page, "notes-list")
+    back.click()
+    until(lambda: light()["note"] == "Behind the door", "old text of the note")
+    page.get_by_text("The note has the old text now.").first.wait_for()
+    shot(page, "notes-restored")
 
 
 def test_a_change_of_a_demo_entity_wakes_the_agent(world: World) -> None:
@@ -709,7 +864,7 @@ def test_another_computer_uses_https_and_the_name(world: World, page: Page) -> N
     page.get_by_text("own-page").wait_for()
     page.goto(f"{playground.address(playground.calls_port)}/#agent={agent}&chat=1")
     page.locator("#chat").get_by_text("turn off the kitchen light").first.wait_for()
-    page.goto(f"{playground.address(playground.ha_port)}/?more-info-entity-id={LIGHT}")
+    page.goto(f"{playground.address(playground.ha_port)}/{LIGHT_PAGE}")
     page.get_by_text("Kitchen Lights").first.wait_for(timeout=60_000)
     for port, path in (
         (playground.port, "/api/events"),

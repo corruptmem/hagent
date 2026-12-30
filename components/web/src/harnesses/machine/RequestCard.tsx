@@ -68,12 +68,11 @@ interface HostPart {
   name: string;
 }
 
-/** The radio data (TASK-260). */
-interface RadioPart {
-  key: string;
-  group: "radio";
-  name: string;
-}
+/** A permission with no parts: the radio data (TASK-260), or the right to change
+ * notes (TASK-291). */
+type SwitchPart =
+  | { key: string; group: "radio"; name: string }
+  | { key: string; group: "notes"; name: string };
 
 /** A right on the automations (TASK-290): `view`, `run`, `run:<entity ID>` or
  * `propose`, as the grant names it. */
@@ -83,9 +82,14 @@ interface RightPart {
   name: string;
 }
 
-type Part = HaPart | HostPart | RadioPart | RightPart;
+type Part = HaPart | HostPart | SwitchPart | RightPart;
 
 const RUN_ONE = "run:";
+
+/** The request asks for one switch, so the operator has no parts to choose. */
+function isSwitch(kind: HarnessRequest["kind"]): kind is SwitchPart["group"] {
+  return kind === "radio" || kind === "notes";
+}
 
 const STATE: Record<HarnessRequest["state"], string> = {
   open: "Open",
@@ -111,6 +115,7 @@ const VERB = {
   any: "Call",
   host: "Connect to",
   radio: "Read",
+  notes: "Change",
   right: "",
 } as const;
 
@@ -119,6 +124,7 @@ function accessOf(request: AccessRequest): RequestAccess {
   if (request.kind === "automations") return request.automations;
   if (request.kind === "egress") return request.egress;
   if (request.kind === "radio") return request.radio;
+  if (request.kind === "notes") return request.notes;
   return request.ha;
 }
 
@@ -147,9 +153,11 @@ function Problem({ problem }: { problem: GrantProblem | null | undefined }) {
   return <p role="alert">{problem.message}</p>;
 }
 
-function partsOf(access: RequestAccess): Part[] {
+function partsOf(access: RequestAccess, kind: HarnessRequest["kind"]): Part[] {
   if (typeof access === "boolean")
-    return access ? [{ key: "radio", group: "radio", name: "" }] : [];
+    return access && isSwitch(kind)
+      ? [{ key: kind, group: kind, name: "" }]
+      : [];
   if (Array.isArray(access))
     return access.map((name) => ({ key: `host:${name}`, group: "host", name }));
   return isHa(access) ? haPartsOf(access) : rightPartsOf(access);
@@ -255,10 +263,10 @@ function isHeld(
   choice: Choice = defaultChoice(part),
 ): boolean {
   if (!grant) return false;
-  if (part.group === "host" || part.group === "radio" || part.group === "right")
-    return !(grant as PartGrant).add.includes(
-      part.group === "radio" ? "radio" : part.name,
-    );
+  if (part.group === "host" || part.group === "right")
+    return !(grant as PartGrant).add.includes(part.name);
+  if (part.group === "radio" || part.group === "notes")
+    return !(grant as PartGrant).add.includes(part.group);
   // An app before TASK-248.2 sends another grant.
   const { read_add, control_add, services_add, services_any } =
     grant as Partial<HaGrant>;
@@ -286,13 +294,15 @@ function HeldMark({
   const has =
     part.group === "host"
       ? "the allowlist has this already"
-      : part.group === "right"
-        ? "the agent has this right already"
-        : part.group === "radio" || part.group === "read" || choice === "read"
-          ? "the agent can read this already"
-          : part.group === "control"
-            ? "the agent can control this already"
-            : "the agent can call this already";
+      : part.group === "notes"
+        ? "the agent can change notes already"
+        : part.group === "right"
+          ? "the agent has this right already"
+          : part.group === "radio" || part.group === "read" || choice === "read"
+            ? "the agent can read this already"
+            : part.group === "control"
+              ? "the agent can control this already"
+              : "the agent can call this already";
   return <span className="agent-card-held"> ({has})</span>;
 }
 
@@ -328,6 +338,8 @@ function partName(part: Part, request: AccessRequest): string {
   if (part.group === "right") return rightName(part.name, request);
   if (part.group === "radio")
     return "the Bluetooth radio data (devices that the scanners hear)";
+  if (part.group === "notes")
+    return "the notes of all entities and devices (also delete them)";
   if (part.group === "host") return hostName(part.name);
   if (part.group === "any") return "any service (not the indirect ones)";
   // An exact indirect name permits a call with no target (review L5).
@@ -534,7 +546,7 @@ function PartList({
 }) {
   return (
     <ul aria-label={label}>
-      {partsOf(access).map((p) => (
+      {partsOf(access, request.kind).map((p) => (
         <li key={p.key}>
           {partText(p, request)}
           {isHeld(p, grant) ? <HeldMark part={p} /> : null}
@@ -554,7 +566,7 @@ function DecidedParts({ request }: { request: AccessRequest }) {
     <>
       <p>Granted:</p>
       <PartList request={request} access={granted} label="Granted access" />
-      {rest && partsOf(rest).length > 0 ? (
+      {rest && partsOf(rest, request.kind).length > 0 ? (
         <>
           <p>Not granted:</p>
           <PartList
@@ -625,7 +637,7 @@ function OpenRequest({
       await client.invalidateQueries({ queryKey: pinKeys.all });
     },
   });
-  const parts = partsOf(access);
+  const parts = partsOf(access, request.kind);
   const kept = parts.filter(
     (p) => (choices[p.key] ?? defaultChoice(p)) !== "none",
   ).length;
@@ -693,8 +705,7 @@ function OpenRequest({
       </div>
       <ErrorMessage error={decide.error} />
       <div className="agent-card-actions" role="group" aria-label="Decision">
-        {/* The radio data is one switch: it has no parts to choose. */}
-        {request.kind === "radio" ? null : (
+        {isSwitch(request.kind) ? null : (
           <button
             type="button"
             aria-pressed={choosing}
@@ -724,7 +735,7 @@ function OpenRequest({
         >
           {choosing
             ? `Approve ${String(kept)} of ${String(parts.length)}`
-            : request.kind === "radio"
+            : isSwitch(request.kind)
               ? "Approve"
               : "Approve all"}
         </button>

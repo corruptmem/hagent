@@ -286,8 +286,8 @@ export interface HaGrant extends RequestGrant {
 }
 
 /** The grant of a request for hosts or for the radio data (TASK-260): `add`
- * names the hosts that go into `machine.egress`, or `radio`. For the rights on
- * automations it names `view`, `run`, `run:<entity ID>` and `propose`. */
+ * names the hosts that go into `machine.egress`, or `radio` or `notes`. For the
+ * rights on automations it names `view`, `run`, `run:<entity ID>` and `propose`. */
 export interface PartGrant extends RequestGrant {
   add: string[];
 }
@@ -315,8 +315,8 @@ export interface AutomationAccess {
 }
 
 /** What a request asks for, and what a decision granted: the HA access, the
- * hosts (`api.example.com:443`), `true` for the radio data, or the rights on
- * the automations. */
+ * hosts (`api.example.com:443`), `true` for the radio data or the notes, or
+ * the rights on the automations. */
 export type RequestAccess = HaAccess | string[] | boolean | AutomationAccess;
 
 interface RequestOf<
@@ -376,6 +376,12 @@ export interface RadioRequest extends RequestOf<boolean, PartGrant> {
   radio: boolean;
 }
 
+/** A request for the right to change notes (TASK-291). */
+export interface NotesRequest extends RequestOf<boolean, PartGrant> {
+  kind: "notes";
+  notes: boolean;
+}
+
 /** A request for rights on the automations of HA (TASK-290). */
 export interface AutomationsRequest extends RequestOf<
   AutomationAccess,
@@ -387,7 +393,11 @@ export interface AutomationsRequest extends RequestOf<
 
 /** A request for a permission. */
 export type AccessRequest =
-  HaScopeRequest | EgressRequest | RadioRequest | AutomationsRequest;
+  | HaScopeRequest
+  | EgressRequest
+  | RadioRequest
+  | NotesRequest
+  | AutomationsRequest;
 
 /** The facts of a new or changed automation. The content is not here: the card
  * reads it on its own (`AutomationContent`). */

@@ -67,6 +67,7 @@ from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_tools
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.definition_wake import put_wake
+from hagent_app.machine.directory import Directory
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
@@ -98,6 +99,7 @@ from hagent_app.machine.metadata import Metadata
 from hagent_app.machine.mirror import Mirror
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.new_agent_api import NewAgentApi, NewAgentParts
+from hagent_app.machine.note_api import NoteApi
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origins import OriginError, SandboxOrigins, admission
 from hagent_app.machine.pool import (
@@ -347,6 +349,7 @@ class MachineComponent:
         # The definition version that each machine agent had at its last
         # converge: a higher one is a definition change (TASK-210.7).
         self._reader: AgentReader | None = None
+        self._ha_services: HAServices | None = None
         self._db: Database | None = None
         self._config: MachineConfig | None = None
         self._app_config: Config | None = None
@@ -406,17 +409,17 @@ class MachineComponent:
 
         definitions = Definitions(self._reader, self._events)
         grounds = Grounds(definitions, ctx.ha, registry)
-        self.ha = HAGateway(
-            HAServices(
-                reader=self._reader,
-                ha=ctx.ha,
-                states=ctx.states,
-                grounds=grounds,
-                executor=self._executor,
-                registry=registry,
-                audit=lambda: None if self._tools is None else self._tools.audit,
-            )
+        services = self._ha_services = HAServices(
+            reader=self._reader,
+            ha=ctx.ha,
+            states=ctx.states,
+            grounds=grounds,
+            executor=self._executor,
+            registry=registry,
+            audit=lambda: None if self._tools is None else self._tools.audit,
         )
+        self.ha = HAGateway(services)
+        directory = Directory(services, self.ha)
         machines = self.machines
         self.browse = MachineFiles(self._incus, machines, self._starting)
         # Each stop and restart ends the reads of the file browser first.
@@ -549,6 +552,7 @@ class MachineComponent:
                 relay=self._model_relay,
                 ha=self.ha if self._tools is not None else None,
                 ha_client=ctx.ha,
+                directory=directory if self._tools is not None else None,
                 scope=self._scope,
                 ui=self.ui,
                 traces=self.traces,
@@ -724,11 +728,17 @@ class MachineComponent:
             *StatusApi(self._status_parts).routes(),
             *self.terminals.routes(),
             *RepoApi(self._repo_parts).routes(),
+            *NoteApi(self._note_parts).routes(),
             web.get("/api/machine/pool", self._pool_route),
             # The webhook ports (TASK-210.6): on the main HTTP port, outside
             # /api/.
             *self.hooks.routes(),
         ]
+
+    def _note_parts(self) -> tuple[HAServices, Database] | None:
+        if self._ha_services is None or self._db is None:
+            return None
+        return self._ha_services, self._db
 
     def _repo_parts(self) -> tuple[AgentReader, MachineRepos] | None:
         if self._reader is None or self.repos is None:

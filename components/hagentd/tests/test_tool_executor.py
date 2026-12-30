@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.tools.notes import NOTE_TOOLS
 from hagent_app.tools.radio_tools import RADIO_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.home import DEV_BEDROOM, DEV_THERMO
@@ -304,6 +305,7 @@ SELF = {"tools__self": True}
 
 ROOM_OUTPUT = {"key": "room", "name": "Room", "platform": "sensor"}
 SELF_ONLY = {"tools__self": True}
+NOTE = {"target": "light.hall", "text": "Behind the door", "seen": "0" * 12}
 
 CASES = [
     # output.set (task-64): only the outputs of the invocation agent
@@ -569,6 +571,10 @@ CASES = [
     ),
     # TASK-254.3: the radio tools have the group as their whole scope.
     *(Case(tool.name, {}, "tool_off") for tool in RADIO_TOOLS),
+    # TASK-291: the right to change notes covers all notes, so the group is the
+    # whole scope. test_machine_notes.py proves that no call reaches HA.
+    Case("notes.set", NOTE, "tool_off"),
+    Case("notes.set", NOTE, "tool_off", {"tools__ha": {"level": "admin"}}),
     # TASK-290: the scope of HA gives no right on the automations.
     Case("automation.list", {}, "tool_off", READ_ALL),
     Case(
@@ -614,7 +620,7 @@ OTHER_TEST_TOOLS = {
 }
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
 GROUP_SCOPE_TOOLS = {
-    *(tool.name for tool in RADIO_TOOLS),
+    *(tool.name for tool in (*RADIO_TOOLS, *NOTE_TOOLS)),
     "automation.list",
     "automation.get",
 }

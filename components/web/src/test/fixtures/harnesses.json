@@ -43,6 +43,7 @@
         "inputs.entities",
         "inputs.devices",
         "tools.radio",
+        "tools.notes",
         "guardrails.max_outputs",
         "guardrails.max_output_changes",
         "guardrails.output_keys",

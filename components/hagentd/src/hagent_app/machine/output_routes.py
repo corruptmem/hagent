@@ -43,10 +43,11 @@ from hagent_app.link.protocol import old_warning
 from hagent_app.machine.bodies import Bodies, BodyError, read_body, read_json
 from hagent_app.outputs.images import MAX_IMAGE_BYTES
 from hagent_app.outputs.spec import KEY_PATTERN, DeviceSpec, parse_spec
-from hagent_app.outputs.store import new_context_id
+from hagent_app.outputs.store import new_context_id, unique_id
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
+    from hagent_app.machine.directory import Directory
     from hagent_app.outputs.component import OutputsComponent
     from hagent_app.outputs.spec import OutputBase
     from hagent_app.outputs.store import DeviceRow, OutputRow
@@ -172,6 +173,19 @@ def with_warning(
     return item if warning is None else {**item, "warning": warning}
 
 
+def own_names(directory: Directory | None, unique: str) -> dict[str, str | None]:
+    """The entity ID and the friendly name that HA uses now for an own output or
+    input (TASK-289), or ``None`` when HA does not have it yet."""
+    if directory is None:
+        return {"entity_id": None, "friendly_name": None}
+    return directory.own_names(unique)
+
+
+def names_can_be_old(directory: Directory | None) -> bool:
+    """True when the app cannot know if ``own_names`` is right now."""
+    return directory is None or directory.warning() is not None
+
+
 def _attributes(value: Any) -> dict[str, Any] | None:
     if value is not None and not isinstance(value, dict):
         raise RefusedError("bad_request", "attributes is a JSON object")
@@ -188,8 +202,10 @@ class OutputRoutes:
         error: Callable[..., web.Response],
         agent_of: Callable[[web.Request], str],
         bodies: Bodies,
+        directory: Directory | None = None,
     ) -> None:
         self._outputs = outputs
+        self._directory = directory
         self._bodies = bodies
         self._error = error
         self._agent_of = agent_of
@@ -214,10 +230,17 @@ class OutputRoutes:
 
     async def _list(self, request: web.Request) -> web.Response:
         agent_id = self._agent_of(request)
+        rows = await self._outputs.link_outputs(agent_id)
+        devices = await self._outputs.link_devices(agent_id)
+        outputs = [
+            row | own_names(self._directory, unique_id(agent_id, row["key"]))
+            for row in rows
+        ]
         return json_response(
             {
-                "outputs": await self._outputs.link_outputs(agent_id),
-                "devices": await self._outputs.link_devices(agent_id),
+                "outputs": outputs,
+                "devices": devices,
+                "names_can_be_old": names_can_be_old(self._directory),
             }
         )
 

@@ -17,6 +17,7 @@ from hagent_app.tools.base import (
 from hagent_app.tools.basis import Definitions, Grounds
 from hagent_app.tools.executor import ToolExecutor, tools_with
 from hagent_app.tools.monitor import ScopeMonitor
+from hagent_app.tools.notes import EntityNotes, NoteBook
 from hagent_app.tools.registry import HARegistry, RegistryHandle
 from hagent_app.tools.stores import (
     OutputAccess,
@@ -58,6 +59,8 @@ class ToolsComponent:
         self.outputs: OutputAccess | None = None
         # The reads of the radio store (TASK-254.3).
         self.radio: RadioAccess | None = None
+        # The notes of entities and devices (TASK-291).
+        self.notes: NoteBook | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -87,6 +90,8 @@ class ToolsComponent:
             known_entities=_StateIds(ctx),
         )
         self.registry.add_reload_listener(self.monitor.on_reload)
+        self.notes = NoteBook(EntityNotes(ctx.ha, lambda: self.registry), ctx.ha)
+        await self.notes.start()
         env = ToolEnv(
             ha=ctx.ha,
             states=ctx.states,
@@ -101,6 +106,7 @@ class ToolsComponent:
             pins=self.pins,
             outputs=self.outputs,
             radio=self.radio,
+            notes=self.notes,
             config=HAConfigApi(ctx.config.ha_url, ctx.config.ha_token),
         )
         self._executor = ToolExecutor(

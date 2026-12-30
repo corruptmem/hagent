@@ -25,10 +25,13 @@ from pydantic import ValidationError
 from hagent_app.http.errors import json_response
 from hagent_app.inputs.component import ANY_TIME
 from hagent_app.inputs.spec import InputSpec, parse_spec
+from hagent_app.inputs.store import unique_id
 from hagent_app.machine.bodies import read_json
 from hagent_app.machine.output_routes import (
     RefusedError,
     checked_key,
+    names_can_be_old,
+    own_names,
     spec_problem,
     with_warning,
     wrapped,
@@ -36,6 +39,7 @@ from hagent_app.machine.output_routes import (
 
 if TYPE_CHECKING:
     from hagent_app.inputs.component import InputsComponent
+    from hagent_app.machine.directory import Directory
 
 
 def _spec(key: str, body: Any) -> InputSpec:
@@ -61,8 +65,10 @@ class InputRoutes:
         inputs: InputsComponent,
         error: Callable[..., web.Response],
         agent_of: Callable[[web.Request], str],
+        directory: Directory | None = None,
     ) -> None:
         self._inputs = inputs
+        self._directory = directory
         self._error = error
         self._agent_of = agent_of
 
@@ -79,8 +85,14 @@ class InputRoutes:
         app.router.add_delete("/inputs/{key}/items/{uid}", wrap(self._delete_item))
 
     async def _list(self, request: web.Request) -> web.Response:
-        rows = await self._inputs.rows(self._agent_of(request))
-        return json_response({"inputs": [r.public() for r in rows]})
+        agent_id = self._agent_of(request)
+        rows = await self._inputs.rows(agent_id)
+        inputs = [
+            row.public() | own_names(self._directory, unique_id(agent_id, row.key))
+            for row in rows
+        ]
+        old = names_can_be_old(self._directory)
+        return json_response({"inputs": inputs, "names_can_be_old": old})
 
     async def _put(self, request: web.Request) -> web.Response:
         spec = _spec(checked_key(request), await read_json(request))

@@ -49,11 +49,13 @@ from hagent_app.machine.bodies import (
     read_body,
 )
 from hagent_app.machine.channel_index import route_list
+from hagent_app.machine.directory_routes import DirectoryRoutes
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.input_routes import InputRoutes
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
+from hagent_app.machine.note_routes import NoteRoutes
 from hagent_app.machine.output_routes import OutputRoutes
 from hagent_app.machine.proposal_routes import AgentProposals, ProposalRoutes
 from hagent_app.machine.radio_routes import RadioChannel, RadioRoutes
@@ -84,6 +86,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.a2a import A2a
     from hagent_app.machine.apis import PeerApis
     from hagent_app.machine.automations import Automations
+    from hagent_app.machine.directory import Directory
     from hagent_app.machine.files import Files
     from hagent_app.machine.ha_api import HAGateway
     from hagent_app.machine.inbox import Inbox
@@ -193,6 +196,8 @@ class ChannelServices:
     relay: Callable[[], ModelRelay | None] = lambda: None
     ha: HAGateway | None = None
     ha_client: HAClient | None = None
+    # The names of everything in HA (TASK-289).
+    directory: Directory | None = None
     scope: Scope | None = None
     # The ports (TASK-210.5).
     ui: MachineUi | None = None
@@ -407,6 +412,16 @@ class ChannelServer:
             HARoutes(
                 services.ha, services.ha_client, lambda r: r.app[AGENT], services.gate
             ).add(app)
+        if services.directory is not None:
+            DirectoryRoutes(
+                services.directory, channel_error, lambda r: r.app[AGENT]
+            ).add(app)
+            NoteRoutes(
+                services.directory.services,
+                services.directory.gateway,
+                channel_error,
+                lambda r: r.app[AGENT],
+            ).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.traces is not None:
@@ -443,10 +458,19 @@ class ChannelServer:
             )
         if services.outputs is not None:
             OutputRoutes(
-                services.outputs, channel_error, lambda r: r.app[AGENT], Bodies(share)
+                services.outputs,
+                channel_error,
+                lambda r: r.app[AGENT],
+                Bodies(share),
+                services.directory,
             ).add(app)
         if services.inputs is not None:
-            InputRoutes(services.inputs, channel_error, lambda r: r.app[AGENT]).add(app)
+            InputRoutes(
+                services.inputs,
+                channel_error,
+                lambda r: r.app[AGENT],
+                services.directory,
+            ).add(app)
         if services.repos is not None:
             RepoRoutes(services.repos, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.proposals is not None:

@@ -72,8 +72,15 @@ mypy_path = [
 # googleapis-common-protos ships stubs but no py.typed marker.
 # http-ece (the encryption of Web Push) ships no type information.
 # Only the task playground:test installs playwright.
+# HA itself loads the stand-in for notes of the playground, so HA is not installed here.
 [[tool.mypy.overrides]]
-module = ["apscheduler.*", "google.rpc.*", "http_ece", "playwright.*"]
+module = [
+  "apscheduler.*",
+  "google.rpc.*",
+  "homeassistant.*",
+  "http_ece",
+  "playwright.*",
+]
 ignore_missing_imports = true
 
 # ty runs in the pre-commit hook (TASK-212); strict mypy stays in
