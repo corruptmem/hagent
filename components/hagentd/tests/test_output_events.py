@@ -14,6 +14,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.outputs.spec import parse_spec
 from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.stores import StoreError
+from helpers.wait import WAIT_SECONDS
 from pydantic import ValidationError
 from test_link import Env, receive, receive_type
 from test_link import env as env  # noqa: PLC0414 - the fixture
@@ -219,10 +220,12 @@ async def test_no_answer_is_an_unknown_delivery(env: Env) -> None:
 async def test_a_lost_connection_ends_the_wait_at_once(env: Env) -> None:
     ws = await _connect(env)
     agent = await _agent(env)
+    # The end of this time cannot be the end of the wait.
+    env.link.event_seconds = 10 * WAIT_SECONDS
     task = _fire(env, agent)
     await receive_type(ws, "output_event")
     await ws.close()
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(WAIT_SECONDS):
         assert await _code(task) == "delivery_unknown"
 
 
