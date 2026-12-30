@@ -1,5 +1,5 @@
 """TASK-290: the automations of HA for a machine agent (design-machine section
-5.13).
+5.16).
 
 The test plays the agent over its UNIX socket and the operator over the
 management API. HA is the fake, with its REST API for automations. The safety

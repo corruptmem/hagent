@@ -235,6 +235,7 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
             f"{kind.label} {_CAUSE_TEXT[state]}",
             {
                 "request_id": request_id(row["id"]),
+                "kind": row["kind"],
                 "decision": state,
                 **who,
                 "note": note,

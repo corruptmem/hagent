@@ -1,5 +1,5 @@
 """New and changed automations of machine agents (TASK-290, design-machine
-section 5.13).
+section 5.16).
 
 ``Automations`` serves the channel. An agent with the right ``propose`` sends an
 automation, and a person decides (``automation_decisions.py``). An agent with
