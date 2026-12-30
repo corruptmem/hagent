@@ -11,6 +11,7 @@ import {
   addTarget,
   canRemove,
   canSwitch,
+  entitySources,
   firstControl,
   firstControlText,
   hasControl,
@@ -114,7 +115,7 @@ function oracle(d: AgentDefinition, e: string): 0 | 1 | 2 {
   const target = (scope: HaScope) =>
     scope.all ||
     ["entities", "domains", ...Object.keys(TABLE)].some(
-      (k) => scope[k as keyof Omit<HaScope, "all">].length > 0,
+      (k) => scope[k as keyof Omit<HaScope, "all" | "except">].length > 0,
     );
   // The inputs give read only to an agent with a read or control target.
   if (!target(read) && !target(control)) return 0;
@@ -603,3 +604,105 @@ describe("a first Control target (review M1 of TASK-248.2/248.3)", () => {
     expect(firstControl(none, next)).toEqual({ any: true, closesRead: false });
   });
 });
+
+it("subtracts each kind of exception and keeps the rules across edits", () => {
+  const d = def("control", {
+    domains: ["light"],
+    except: { devices: ["dev1"], labels: ["night"] },
+  });
+  d.tools.ha.read = {
+    ...EMPTY,
+    entities: ["light.hall"],
+    except: { entities: ["light.kitchen"], domains: ["lock"] },
+  };
+  const all = addAll(d, "control");
+  expect(all.tools.ha.control.except).toEqual(d.tools.ha.control.except);
+  expect(all.tools.ha.read.except).toEqual(d.tools.ha.read.except);
+  for (const name of ["light.porch", "light.kitchen", "lock.garage"]) {
+    expect(entitySources(all, name, REG)).toEqual({ control: [], read: [] });
+  }
+  expect(entitySources(all, "light.garage", REG).control).toHaveLength(1);
+  expect(haRows(all, REG)).toContainEqual(
+    expect.objectContaining({ name: "light.hall", access: "read" }),
+  );
+  expect(() => addTarget(all, "light.kitchen", "control", REG)).toThrow(
+    /exception/,
+  );
+});
+
+it.each(["all", "domains", "areas", "floors", "devices", "labels"] as const)(
+  "keeps Control exceptions on a move to Read for %s",
+  (kind) => {
+    const name = {
+      all: "",
+      domains: "light",
+      areas: "kitchen",
+      floors: "ground",
+      devices: "dev1",
+      labels: "night",
+    }[kind];
+    const before = def(
+      "control",
+      {
+        [kind]: kind === "all" ? true : [name],
+        except: { entities: ["light.kitchen", "light.hall", "light.porch"] },
+      },
+      [],
+      [],
+      { outputs: [] },
+    );
+    before.tools.ha.read = { ...EMPTY, except: { entities: ["light.other"] } };
+    const after = setAccess(before, { kind, name }, "read", REG);
+    expect(after.tools.ha.read.except?.entities).toEqual([
+      "light.other",
+      "light.kitchen",
+      "light.hall",
+      "light.porch",
+    ]);
+    expect(after.tools.ha.control.except).toEqual(
+      before.tools.ha.control.except,
+    );
+    for (const entity of ["light.kitchen", "light.hall", "light.porch"]) {
+      expect(entitySources(after, entity, REG).read).toEqual([]);
+    }
+  },
+);
+
+it("can read a domain outside Control and refuses a blocked grant", () => {
+  const d = def(
+    "control",
+    { all: true, except: { domains: ["lock"] } },
+    [],
+    [],
+    { outputs: [] },
+  );
+  const next = addTarget(d, "lock", "read", REG);
+  expect(next.tools.ha.read.domains).toEqual(["lock"]);
+  expect(entitySources(next, "lock.garage", REG).control).toEqual([]);
+  expect(entitySources(next, "lock.garage", REG).read).toHaveLength(1);
+  expect(() => addTarget(d, "lock", "control", REG)).toThrow(/exception/);
+  const blocked = def("read", { all: true, except: { domains: ["lock"] } });
+  expect(() => addTarget(blocked, "lock", "control", REG)).toThrow(/exception/);
+});
+
+it.each(["devices", "labels", "domains"] as const)(
+  "keeps blocked %s rows removable",
+  (kind) => {
+    const d = def(
+      "control",
+      { [kind]: ["x"], except: { [kind]: ["x"] } },
+      [],
+      [],
+      { outputs: [] },
+    );
+    expect(haRows(d, REG)).toContainEqual(
+      expect.objectContaining({ kind, name: "x", blocked: true }),
+    );
+    expect(
+      removeTarget(d, { kind, name: "x" }, REG).tools.ha.control[kind],
+    ).toEqual([]);
+    expect(() => setAccess(d, { kind, name: "x" }, "control", REG)).toThrow(
+      /exception/,
+    );
+  },
+);
