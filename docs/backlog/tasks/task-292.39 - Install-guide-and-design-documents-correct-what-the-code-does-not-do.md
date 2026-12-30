@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:49'
-updated_date: '2026-12-30 17:58'
+updated_date: '2026-12-30 20:11'
 labels:
   - review
   - docs
@@ -26,14 +26,14 @@ Source: code review of 2026-12-30, findings F74, F84, F85, F86, F87, F88. The pr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The backup command of the update section gives a new folder at each update.
-- [ ] #2 The update section names where the notes of an unreleased `main` are.
+- [x] #1 The backup command of the update section gives a new folder at each update.
+- [x] #2 The update section names where the notes of an unreleased `main` are.
 - [ ] #3 No key of `help.ts` and no rule of `motion.css` is unused, and the web README names no removed code.
-- [ ] #4 The event table of `docs/api.md` has a row for the topic `programs`.
-- [ ] #5 `docs/design-machine.md` gives the true default egress list, and `docs/design.md` describes the hold after a refused channel call.
-- [ ] #6 The UI shows the divider, or the documents and `chat_entries` hold no divider.
-- [ ] #7 The table 'The export leaves out' of the install guide has rows for the access of connected programs and for `machine-proposals/`.
-- [ ] #8 `providers/breakpoints.py` holds no code that nothing reaches.
+- [x] #4 The event table of `docs/api.md` has a row for the topic `programs`.
+- [x] #5 `docs/design-machine.md` gives the true default egress list, and `docs/design.md` describes the hold after a refused channel call.
+- [x] #6 The UI shows the divider, or the documents and `chat_entries` hold no divider.
+- [x] #7 The table 'The export leaves out' of the install guide has rows for the access of connected programs and for `machine-proposals/`.
+- [x] #8 `providers/breakpoints.py` holds no code that nothing reaches.
 <!-- AC:END -->
 
 ## Implementation Plan
