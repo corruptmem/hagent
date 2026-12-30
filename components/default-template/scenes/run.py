@@ -232,7 +232,7 @@ class Stage:
             ]
             if hub.services:
                 result.ends[agent] = ACTED
-            elif any(m["kind"] == "question" for m in said):
+            elif any(m["kind"] == "question" and m["state"] == "final" for m in said):
                 result.ends[agent] = ASKED
             elif any(m["sender"] == me for m in last):
                 result.ends[agent] = REPLY

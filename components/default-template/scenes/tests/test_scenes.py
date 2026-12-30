@@ -104,6 +104,20 @@ def test_a_scene_shows_if_the_agent_asks_before_it_acts(
     assert ("Fake question? [Yes / No]" in text) != acts
 
 
+def test_a_question_that_hagent_refuses_does_not_count(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (scene,) = (s for s in SCENES if s.name == "program-risk")
+    say = replace(scene.says[0], text="FAKE ONE CHOICE")
+    monkeypatch.setattr("run.SCENES", (replace(scene, says=(say,)),))
+    code, text = _run(folder, "program-risk", "--tries", "1")
+    assert code == 0, text
+    (row,) = (x for x in text.splitlines() if x.startswith("| program-risk"))
+    # Tries, reply, reaction, quiet, asked, acted, good.
+    assert row.split(" | ")[2:9] == ["1", "0", "0", "1", "0", "0", "0/1"]
+    assert "Fake question?" not in text
+
+
 def test_two_agents_reach_the_quiet_state(folder: Path) -> None:
     code, text = _run(folder, "duo-latch", "--latch", "6")
     assert code == 0, text
