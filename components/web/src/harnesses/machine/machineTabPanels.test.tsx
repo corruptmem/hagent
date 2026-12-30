@@ -113,6 +113,8 @@ describe("the machine agent screen with no tabs (TASK-231.10)", () => {
     expect(
       await within(panel).findByRole("heading", { name: "Cost by day" }),
     ).toBeVisible();
+    // TASK-293.12: the comparison with the provider, closed.
+    expect(within(panel).getByText("Provider spend by day")).toBeVisible();
     expect(
       await within(panel).findByRole("heading", { name: "Machine" }),
     ).toBeVisible();

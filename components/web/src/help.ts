@@ -369,6 +369,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Low credit warning (USD)",
     help: "HA shows a repair issue when the credit balance of the OpenRouter account is below this amount. The app reads the balance every 15 minutes. The issue clears after a top-up. 0 turns the warning off.",
   },
+  spend_difference_usd: {
+    label: "Spend difference warning (USD)",
+    help: "HA shows a repair issue when the OpenRouter account spent this amount more than the app recorded in the same time of one day. Other programs that use the same account count too. 0 turns the warning off.",
+  },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent of this harness whose definition sets no budget. Empty: the value of the app options.",
@@ -608,6 +612,11 @@ export const SETTINGS_SECTIONS = {
     title: "Credit warning",
     intro:
       "The app reads the credit balance of the OpenRouter account. A low balance gives a repair issue in HA.",
+  },
+  providerSpend: {
+    title: "Provider spend",
+    intro:
+      "The spend that the provider reports, next to the cost that the app recorded for all agents in the same time. Only OpenRouter reports its spend.",
   },
   models: {
     title: "Models",

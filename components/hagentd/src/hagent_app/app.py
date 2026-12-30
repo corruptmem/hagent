@@ -363,6 +363,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         providers.credits.status() if providers.credits is not None else None
     )
     providers.on_credit_change = link.credit_changed
+    # TASK-293.12: so does a provider spend above the recorded spend.
+    link.spend = providers.spend_status
+    providers.on_spend_change = link.spend_changed
 
     async def installation_budgets() -> list[dict[str, Any]]:
         # TASK-208.6: the spent budgets of the harnesses go to HA as repair

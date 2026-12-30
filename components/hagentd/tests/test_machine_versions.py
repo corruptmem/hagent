@@ -34,6 +34,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import AppContext
+from hagent_app.common.egress_hosts import parse_entry
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
@@ -68,6 +69,7 @@ from hagent_app.machine.versions import (
     retention_victims,
     snapshot_name,
 )
+from hagent_app.providers.provider_tools import ProviderAccess
 from hagent_app.storage import Database
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.no_machines import NO_MACHINES
@@ -1761,6 +1763,25 @@ async def test_a_field_that_the_agent_cannot_see_wakes_nobody(
     assert (await env.h.agents.get(agent.id)).version == 2
     assert await seen() == before
     assert await _wakes(env, agent.id) == []
+
+
+async def test_the_agent_sees_its_provider_tools(env: Env) -> None:
+    """TASK-293.5: a change wakes the agent, and the relay reads the new list and the
+    egress list."""
+    agent = await env.machine_agent()
+    _, facts = await env.channel(agent.id, "GET", "/self")
+    assert facts["provider_tools"] == []
+    assert await env.machine._provider_access(agent.id) == ProviderAccess()
+    changed = {"provider_tools": ["web_search", "mcp"], "egress": ["a.example:443"]}
+    await env.h.agents.update(agent.id, _with(agent, machine=changed))
+    await _settled(env, agent, 2)
+    [(version, fields)] = await _wakes(env, agent.id)
+    assert (version, set(fields)) == (2, {"machine.egress", "machine.provider_tools"})
+    _, facts = await env.channel(agent.id, "GET", "/self")
+    assert facts["provider_tools"] == ["web_search", "mcp"]
+    assert await env.machine._provider_access(agent.id) == ProviderAccess(
+        frozenset({"web_search", "mcp"}), (parse_entry("a.example:443"),)
+    )
 
 
 async def test_a_change_of_the_egress_list_wakes_the_agent(env: Env) -> None:

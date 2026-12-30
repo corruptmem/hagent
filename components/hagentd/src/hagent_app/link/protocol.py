@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 24. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 25. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -54,9 +54,10 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # managed inputs of machine agents use the messages of revision 4. TASK-279:
 # revision 23 adds the field ``unit`` of the command ``input`` for a number
 # and for the temperatures of a climate. TASK-292.36: revision 24 adds the
-# snapshot field ``cost_day_start``.
+# snapshot field ``cost_day_start``. TASK-293.12: revision 25 adds the spend
+# comparison ``spend`` in the ``hello`` and the message ``spend``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 24
+PROTOCOL_REVISION = 25
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
 # sends its own revision in this header of the upgrade request. No header means
 # an older integration: the app then leaves out what it cannot handle
@@ -161,7 +162,7 @@ def _old_agent(agent: Mapping[str, Any], revision: int) -> dict[str, Any]:
 def for_revision(message: dict[str, Any], revision: int) -> dict[str, Any]:
     """``message`` without the outputs and the inputs that an integration of
     ``revision`` cannot handle. The other entities of the agent stay."""
-    # The newest revision that added a kind: revisions 23 and 24 add none.
+    # The newest revision that added a kind: revisions 23 to 25 add none.
     if revision >= LIGHT_REVISION:
         return message
     if message.get("type") == "agent":
@@ -211,6 +212,24 @@ def credit_state(status: dict[str, Any] | None) -> dict[str, Any]:
         "balance_usd": status.get("balance_usd"),
         "threshold_usd": status.get("threshold_usd"),
     }
+
+
+# The ``hello`` field and the message type of the spend comparison (revision 25,
+# TASK-293.12).
+SPEND = "spend"
+_SPEND_FIELDS = ("day", "provider_usd", "recorded_usd", "threshold_usd")
+
+
+def spend_state(status: dict[str, Any] | None) -> dict[str, Any]:
+    """The ``spend`` object of the ``hello`` and the ``spend`` message.
+
+    ``differs`` is true while the spend that OpenRouter reports for a day is above the
+    recorded spend by more than the setting. The integration then shows one repair
+    issue. False removes the issue. ``None`` (a key, but no read since the app start)
+    changes no issue. ``status`` is ``ProvidersComponent.spend_status()``, or ``None``
+    without an OpenRouter key."""
+    found = status or {"differs": False}
+    return {name: found.get(name) for name in ("differs", *_SPEND_FIELDS)}
 
 
 # The snapshot field of the open pins of an agent (revision 11).

@@ -353,7 +353,7 @@ them: the channel checks each call against the definition.
 | `brief.md` | The brief: the operator instructions, with no change. The file is empty when the agent has no brief. | `operator_instructions` |
 | `skills/<name>/` | One directory for each attached skill: `SKILL.md` and the other files of the skill (Agent Skills format). | `skills` and the skill library of the app |
 | `skills.json` | One entry for each attached skill that is on, also for a skill that the app left out. | as `skills/` |
-| `permissions.json` | The HA scope, the peer agents and the egress hosts. | `tools.ha`, `inputs`, `peers`, `machine.egress` |
+| `permissions.json` | The HA scope, the peer agents, the egress hosts and the provider tools. | `tools.ha`, `inputs`, `peers`, `machine.egress`, `machine.provider_tools` |
 | `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
 | `outputs.json` | The HA entities that the agent writes, and its managed outputs, inputs and devices. | `tools.ha.control.entities` and the output tables |
 | `budget.json` | The daily budget. | `budget.daily_usd`, else the default of the machine harness settings |
@@ -399,7 +399,8 @@ that it does not know. A later task can add fields.
         "inputs": {"entities": ["sensor.outdoor_temperature"], "devices": []},
         "live": "http://127.0.0.1:3180/self/scope"},
  "peers": {"send_to": [], "accept_from": [{"agent_id": "b4d5e6", "name": "Heating"}]},
- "egress": {"allow": ["deb.debian.org:443"]}}
+ "egress": {"allow": ["deb.debian.org:443"]},
+ "provider_tools": []}
 ```
 
 - The `ha` part is `tools.ha` as the definition states it (TASK-248,
@@ -1020,13 +1021,17 @@ The rules of this section apply, with these differences:
 **Closed lists (TASK-292.1).** The provider reads each field of a request, and it
 adds new fields at any time. So the relay passes only what `json_fields.py` lists.
 It refuses each other request with HTTP 403 `request_not_allowed`, and the provider
-gets no request. The text names the field, for example `tools[0]`. The SDK of the
+gets no request. The operator can permit three kinds of provider tools for one agent
+(see "Provider tools of an agent" below), so the table shows the rules for an agent
+with no such permission. The text names the field, for example `tools[0]`. The SDK of the
 agent puts this text into its error. The default agent shows it in the span of the
 model call and as the cause of the item that waits.
 
 A **provider tool** is a tool that the provider runs, for example a web search. The
 provider can then connect to a host that the request names. The egress list of the
-machine does not see this connection.
+machine does not see this connection. For the permitted kinds `mcp` and `media_url`,
+the relay checks the host of the request against this list. For `web_search` it does
+not: the provider selects the pages.
 
 | Part of a request | What passes | What the relay refuses |
 |---|---|---|
@@ -1068,7 +1073,53 @@ machine does not see this connection.
 - **Coding programs in a machine.** Codex sends the tool `web_search` by default for
   some models. Set `web_search = "disabled"` in its `config.toml`. Do not use its
   fast mode: it sends `service_tier: priority`. In Claude Code, forbid the tool
-  `WebSearch`, and do not use the fast mode.
+  `WebSearch`, and do not use the fast mode. The web search of both works when the
+  operator permits `web_search` for the agent.
+
+**Provider tools of an agent (TASK-293.5).** The definition field
+`machine.provider_tools` lists the kinds of provider tools that the agent can use. It
+is empty by default, so each agent is closed. Only a person changes it, in the
+Permissions panel or in the management API. The relay reads the list and the egress
+list at each call. The refusal of a kind that is not in the list names the field of the
+request and the kind that the operator can permit. `GET /self` and `permissions.json`
+show the list. A change of it wakes the agent.
+
+| Kind | What the relay then passes | Condition | Cost |
+|---|---|---|---|
+| `web_search` | `web_search` on the Responses API of OpenAI, `web_search_*` of Anthropic, and `openrouter:web_search` | One time in the list `tools` of the request, at most 10 searches in one call | $0.01 for each search on OpenAI and Anthropic. OpenRouter reports the cost. |
+| `mcp` | A remote MCP server: the tool `mcp` with `server_url` on the Responses API of OpenAI, and `mcp_servers` of Anthropic with its `anthropic-beta` value | The host is on the egress list with the port 443, and the URL starts with `https://` | OpenAI documents no fee. The price list of Anthropic has none. The tokens count. |
+| `media_url` | An image or a file that the provider loads from a URL | As for `mcp` | The tokens count. |
+
+- **The egress proxy does not see these connections.** The provider makes them, from its
+  own network. The relay checks the host in the request. It cannot check a redirect of
+  that host. With `web_search`, the provider can open each public page that its search
+  finds, also when the page is not on the egress list.
+- **The limit of the searches.** The relay sets it in the request: `max_uses` for
+  Anthropic, and `max_tool_calls` for OpenAI and OpenRouter. A lower limit of the
+  program stays, and the reservation uses it. `max_tool_calls` counts each tool that the
+  provider runs. For OpenRouter the relay also sets `parameters.max_uses`.
+- **The engine of OpenRouter.** The relay passes `exa`, `parallel` and `perplexity`: they
+  stop at `max_uses`, and they have a known highest price. Without an engine, or with
+  `auto`, the relay sets `exa`, because OpenRouter can select a search with no limit.
+  It refuses `native`, `firecrawl`, `x_search`, `allow_uncapped_native` and each
+  parameter that it does not know.
+- **The reservation** has the fee of each search that the call can make. For OpenRouter
+  it uses $0.03, the highest fee of the permitted engines with 25 results. An image by URL counts
+  as the largest one of the model. The reservation does not have the tokens of the
+  search results, of an MCP server or of a file by URL: the app knows them only after
+  the call. So the cost of one call can pass its reservation by these tokens.
+- **The record of a call** has the count of the searches (`web_searches`), and its cost
+  has their fee. Anthropic and OpenRouter give the count. For OpenAI the relay counts the
+  search items of the answer. An item that opens a page or looks in a page has no
+  documented fee. When the usage is not known, the searches that the stream showed
+  count. With no stream, each search that the call could make counts. When OpenRouter
+  gives no cost for a call with searches, the call costs its reservation.
+- **What stays closed for each agent**, because the app does not know its price or
+  cannot count its use: each other provider tool, `web_search_preview` (it has two
+  prices), the web search with `gpt-4o-mini` and `gpt-4.1-mini` (the results have a
+  fixed price that the usage may not show), a model that searches in each call, the
+  engines `native` (some providers have no limit for the searches) and `firecrawl` (a
+  price for each result) of OpenRouter, an MCP server by connector or tunnel, and an MCP server on OpenRouter.
 
 ### 5.2 HA APIs: `/ha/api/...` and `/ha/api/websocket`
 
@@ -1581,6 +1632,7 @@ budget day from the meter (TASK-210.4).
   "limits": {"memory_mib": 1024, "cpu_percent": 100, "processes": 1000, "disk_gib": 10},
   "ha": {"level": "control", "entities": 42},
   "egress": {"allow": ["deb.debian.org:443"]},
+  "provider_tools": ["web_search"],
   "ports": [<port>],
   "peers": {"send_to": ["b4d5e6"], "accept_from": ["b4d5e6"]},
   "routes": [{"path": "/messages", "methods": ["GET", "POST"], "doc": "GET: The chat. POST: Post a message."}]
@@ -2572,6 +2624,7 @@ read.
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
+| `machine.provider_tools` | The model relay (section 5.1), `GET /self` and `permissions.json`. The definition view does not show it: the permissions panel edits it (TASK-293.5). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 | `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
 | `guardrails.max_ha_changes` | The HA path (section 5.2). The executor limits service calls that can change HA and admin changes. |
@@ -2593,7 +2646,8 @@ the agent can do nothing with the wake. Section 11.1 tells why the budget wakes
 nobody. The harness also reads `result.type`. Each
 `invocation` item carries it as `result_type`, so a change of it needs no
 wake. A change of `machine.egress` wakes the agent: it can then use the host.
-The wake names this field as `machine.egress`.
+The wake names this field as `machine.egress`. The same is true for
+`machine.provider_tools`.
 
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
