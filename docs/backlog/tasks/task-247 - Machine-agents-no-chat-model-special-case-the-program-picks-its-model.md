@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:33'
-updated_date: '2026-12-30 01:48'
+updated_date: '2026-12-30 03:07'
 labels:
   - machine
   - frontend
@@ -37,4 +37,6 @@ A machine agent's definition has models.chat and reasoning_effort, GET /self has
 Landed 5f223417 (2026-12-29). The names of the present agent are AGENTD_MODEL and AGENTD_EFFORT in /srv/agent/settings.env. Criterion 2 is open on purpose: GET /self has the new list allowed_models, but keeps chat_model and models, because the programs of the live machines Climate and Occupancy and the older images read them. The fields can go when both agents read their own setting. A rollback of the app needs the file storage/revert/20261229173537_machine_legacy_models.sql first, else the old app lists no agents. Only the API sets caps; a wrong key in a cap gives no error and limits nothing. openai/gpt-5-mini is still the built-in first offer; Pydantic AI lists its retirement as 2026-12-11 (not checked with OpenAI).
 
 Live since 2026-12-30 00:59 UTC. Side effect found after the deployment: allowed_models made the text of hagent-cli self get about 200 KB on the live machines, so an agent saw only its end. Fixed in 683632aa (docs/changes/TASK-247-2.md), not live yet.
+
+The short self get is live since 2026-12-30 03:06 UTC.
 <!-- SECTION:NOTES:END -->

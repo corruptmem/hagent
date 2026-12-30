@@ -5,6 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-30 02:29'
+updated_date: '2026-12-30 02:31'
 labels:
   - machine
 dependencies: []
@@ -26,4 +27,11 @@ A person talks about things by the name that they see in Home Assistant, and can
 - [ ] #3 The lists of the own outputs and inputs of an agent show the entity ID and the friendly name that Home Assistant uses now, also after a person changed them
 - [ ] #4 A renamed entity shows its new name and entity ID with no restart, and an answer during an outage of Home Assistant says that it can be old
 - [ ] #5 hagent-cli has a command for the search, the output stays short with 5,000 entities, and the instructions of the default agent tell it to use the names that the person sees
+- [ ] #6 Each agent, also one with no access to Home Assistant, can also list the devices and the integrations: name, maker, model, area and the entities of a device; the name, domain and state of an integration entry; no agent sees a secret or the settings of an integration
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-30: the operator widened the scope: all agents see all devices, entities and integrations by default.
+<!-- SECTION:NOTES:END -->
