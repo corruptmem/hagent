@@ -22,10 +22,11 @@ from hagent_app.tools.scope import (
     AgentScope,
     ScopeDeniedError,
     agent_scope,
+    check_read,
     check_service_call,
 )
 from helpers.agents import definition
-from helpers.home import ENTITIES, snapshot
+from helpers.home import DEV_KITCHEN, ENTITIES, snapshot
 
 KNOWN = frozenset(e["entity_id"] for e in ENTITIES)
 SNAPSHOT = snapshot()
@@ -392,6 +393,29 @@ def test_the_last_scope_target_makes_the_inputs_the_scope() -> None:
     assert (after.tools.ha.access_level, after.inputs.entities) == ("read", ())
 
 
+def test_undo_preserves_disabled_ha_and_inputs() -> None:
+    before = _def("read", ("light.hall",))
+    grant = _def("read", ("light.hall", "light.lounge"))
+    current = _def("none", inputs=("sensor.lounge_temp",))
+    found = _plan(before, grant, current)
+    assert found.definition == current
+    assert _access(found.definition)[0] == frozenset()
+    wider = _def("read", ("sensor.lounge_temp",))
+    assert _problem(before, grant, current, result=wider) == (
+        "it would give read of sensor.lounge_temp"
+    )
+
+
+def test_last_target_preserves_device_input_reads() -> None:
+    before = _def("read", ("light.hall",))
+    grant = _def("read", ("light.hall", "light.lounge"))
+    data = _def("read", ("light.lounge",)).to_data()
+    data["inputs"]["devices"] = [DEV_KITCHEN]
+    current = AgentDefinition.from_json(json.dumps(data))
+    found = _plan(before, grant, current)
+    assert _access(found.definition)[0] == _access(current)[0] - {"light.lounge"}
+
+
 def test_no_registry_refuses_the_undo() -> None:
     before = _def("control", ("light.kitchen",))
     grant = _def("control", ("light.kitchen", "light.hall"))
@@ -448,7 +472,14 @@ def _access(
     d: AgentDefinition,
 ) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     scope = agent_scope(d, SNAPSHOT)
-    read = frozenset(e for e in ENTS if scope.read.contains(e))
+    permitted = set()
+    for entity in ENTS:
+        try:
+            check_read(scope, [entity])
+        except ScopeDeniedError:
+            continue
+        permitted.add(entity)
+    read = frozenset(permitted)
     control = frozenset(e for e in ENTS if scope.control.contains(e))
     return read, control, _calls(scope, SNAPSHOT)
 
@@ -537,13 +568,20 @@ def _sequence(
     return versions, granted
 
 
-def _broken(seed: int) -> str | None:
+def _broken(seed: int, edit: str) -> str | None:
     """The first rule that the undo of one random grant breaks."""
     rng = random.Random(seed)  # noqa: S311 - a test with a fixed seed
     found = _sequence(rng)
     if found is None or not found[1]:
         return None
     versions, granted = found
+    if edit != "original":
+        data = versions[-1].to_data()
+        data["inputs"]["devices"] = [DEV_KITCHEN]
+        if edit == "none":
+            data["tools"]["ha"] = {}
+            data["inputs"]["entities"] = ["sensor.lounge_temp"]
+        versions.append(AgentDefinition.from_json(json.dumps(data)))
     number, _, _ = rng.choice(granted)
     later = [
         undo.LaterGrant(i, a, needs_any=bool(a.control or a.any_))
@@ -574,9 +612,12 @@ def _broken(seed: int) -> str | None:
     return None
 
 
-def test_random_grants_edits_and_undos_keep_the_rules() -> None:
+@pytest.mark.parametrize("edit", ["original", "none", "device"])
+def test_random_grants_edits_and_undos_keep_the_rules(edit: str) -> None:
     """The undo never widens the access (entities and calls), keeps each
     entity that the grant did not change, and keeps the entities of the
     later grants."""
-    broken = [found for seed in range(SEEDS) if (found := _broken(seed)) is not None]
+    broken = [
+        found for seed in range(SEEDS) if (found := _broken(seed, edit)) is not None
+    ]
     assert broken == []

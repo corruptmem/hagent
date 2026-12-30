@@ -1,0 +1,1 @@
+- The app shares HA event subscriptions. Each agent can have 200 subscriptions across its WebSockets. Each open subscription needs its own ID on that connection.

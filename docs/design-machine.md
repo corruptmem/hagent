@@ -1134,6 +1134,10 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   seconds".
 - A read of one entity in doubt returns 503 `ha_unavailable` with "try again
   in a few seconds", not `not_found`. A list leaves the entity out.
+- The app shares one HA subscription for each event type. Each channel
+  connection has its own event queue and access checks. Each subscription
+  ID must be free on that connection. The channel returns `invalid_format`
+  if the ID is in use.
 - A machine whose reader is too slow loses its subscriptions when more
   than 2000 events wait on one connection. The channel ends each
   subscription of the connection with a result message with `success:
@@ -2768,10 +2772,10 @@ The chat and the decision:
     breaks it, the app keeps these services and says why. When the result
     still breaks the rule, or the undo would take nothing back, the undo
     fails with `conflict` and the reason.
-  - When the last target of the read and the control scope goes, the
-    inputs become the read scope. With no input either, the agent has no
-    HA access and no services. This is the rule of /permissions (section
-    18.14).
+  - When the undo removes the last read or control target, the input
+    entities and devices become the read scope. With no input either,
+    the agent has no HA access and no services. If HA access was already
+    off, the inputs stay inputs and give no HA read access.
   - The version has a note and no `request_id`. So the agent sees the
     change as each other definition change: `/hagent/permissions.json`
     and a `definition_changed` wake. A call outside the new scope never
@@ -3922,6 +3926,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Processes | 2000 | `limits.processes` | A fork fails. |
 | Root disk | 10 GiB | root disk size | A write fails with "no space". |
 | Version disk | 10 GiB of exclusive snapshot data | outer shell | Retention removes old versions. |
+| Open channel connections | 300 per agent. An idle connection closes after 60 s, also before the first request. | channel server | The server closes additional connections at once. |
 | Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
 | Answer to one decision call | 16 MiB | channel server | `too_large`. The call has a cost. |
@@ -3930,10 +3935,11 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Held bodies of one agent (section 18.6) | Half of the limit for all agents, for all its requests and WebSockets together. Also half for the model calls, and a quarter for all other requests. With 512 MiB: 256, 256 and 128 MiB. One request alone always fits. | channel server, MCP client of the app | `rate_limited` |
 | Held bodies of all agents together (section 18.6) | 128 to 512 MiB, from the memory of the host (`machine.held_mib` sets another value). A request that holds at most 64 KiB always fits, and so does one that is alone in the app. | channel server, MCP client of the app | `rate_limited`; `agent_error` for an `mcp` answer; a trace request is dropped with a `200` |
 | One command to HA | less than 4 MiB of UTF-8 JSON, for each harness | HA client of the app | `too_large` |
+| Data and target of one HA service call | 262,144 text characters, 32,768 text parts and 6,144 JSON values. Each string counts as one part plus one per comma. The app counts keys as strings and containers as values. | tool executor | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
 | HA WebSocket connections | 16 | channel server | `rate_limited` |
-| HA WebSocket subscriptions | 200 for each connection | channel server | `rate_limited` |
+| HA WebSocket subscriptions | 200 for all connections of one agent together | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
 | Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |

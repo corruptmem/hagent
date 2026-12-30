@@ -1,0 +1,1 @@
+- The app limits the size of service data and targets before it checks HA access.
