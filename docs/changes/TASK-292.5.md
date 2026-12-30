@@ -1,0 +1,1 @@
+- Each machine channel accepts up to 300 connections. Idle connections close after 60 seconds.

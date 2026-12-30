@@ -219,6 +219,7 @@ fn a_usage_fault_sends_nothing() {
         &["model", "decide", "x", "--model", "openai/m"],
         &["model", "decide", "x", "--question", "{}"],
         &["radio", "stream-records", "--for", "1e19"],
+        &["message", "ask", "x", "--title", "T", "--expires-at", "59s"],
         &["ha", "send-commands", r#"{"type":"ping"}"#, "--for", "1e19"],
     ] {
         let found = channel.run(args, b"");
@@ -359,6 +360,66 @@ fn a_quiet_stream_ends_while_heartbeats_continue() {
         (0, "", "")
     );
     assert!((Duration::from_millis(1900)..Duration::from_millis(3500)).contains(&start.elapsed()));
+}
+
+#[test]
+fn a_stream_ends_in_time_before_its_headers() {
+    // The server answers after the end, or it starts a refusal before the end.
+    let late = fake(|_, _, mut stream| {
+        thread::sleep(Duration::from_millis(2500));
+        let _ = stream.write_all(STREAM.as_bytes());
+    });
+    let start = Instant::now();
+    let found = late.run(&["radio", "stream-records", "--for", "1"], b"");
+    assert_eq!((found.code, found.err.as_str()), (0, ""));
+    assert!(start.elapsed() < Duration::from_millis(2200));
+
+    let refused = fake(|_, _, mut stream| {
+        let whole = reply(
+            404,
+            "application/json",
+            r#"{"error":{"code":"not_found","message":"no radio"}}"#,
+        );
+        let (head, body) = whole.split_at(whole.find("\r\n\r\n").unwrap() + 4);
+        stream.write_all(head.as_bytes()).unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        let _ = stream.write_all(body.as_bytes());
+    });
+    let found = refused.run(&["radio", "stream-records", "--for", "1"], b"");
+    assert!(
+        found.err.starts_with("error: not_found: no radio"),
+        "{}",
+        found.err
+    );
+    assert_ne!(found.code, 0);
+}
+
+#[test]
+fn a_draft_keeps_each_field_of_the_final_message_for_its_end() {
+    let channel = drafts(None);
+    let body = r#"{"to":["a1"],"choices":[{"id":"y","label":"Y"},{"id":"n","label":"N"}],
+        "expires_at":"2027-01-01T00:00:00Z","inbox":"box","in_reply_to":"inbox-1"}"#;
+    let line = [
+        "message", "stream", "--title", "T", "--notify", "normal", "--body", body,
+    ];
+    let mut child = channel.start(&line);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"one").unwrap();
+    let first = channel.next().json();
+    assert_eq!(first["in_reply_to"], "inbox-1");
+    let last = ["title", "notify", "to", "choices", "expires_at", "inbox"];
+    for name in last {
+        assert!(first.get(name).is_none(), "{name}: {first}");
+    }
+    drop(stdin);
+    assert_eq!(done(child).code, 0);
+    let mut end = channel.next().json();
+    while end.get("final").is_none() {
+        end = channel.next().json();
+    }
+    for name in last {
+        assert!(end.get(name).is_some(), "{name}: {end}");
+    }
 }
 
 #[test]
@@ -684,6 +745,34 @@ fn a_text_output_has_no_control_characters() {
     let channel = fixed(400, r#"{"error":{"code":"a\u001b[2J","message":"b"}}"#);
     let found = channel.run(&["self", "get"], b"");
     assert_eq!(found.err.lines().next(), Some("error: a\\u{1b}[2J: b"));
+
+    // A list or an object in a cell is JSON.
+    let states = "[{\"entity_id\":\"a.b\",\"state\":\"on\",\"attributes\":\
+                  {\"friendly_name\":[\"x\u{9b}2J\u{7f}\"]}}]";
+    let channel = fixed(200, states);
+    let found = channel.run(&["ha", "list-states"], b"");
+    assert!(
+        found.out.contains(r#"["x\u009b2J\u007f"]"#),
+        "{:?}",
+        found.out
+    );
+    let found = channel.run(&["ha", "list-states", "--json"], b"");
+    assert!(found.out.contains("x\u{9b}2J\u{7f}"), "{:?}", found.out);
+
+    let channel = fixed(200, "bytes \u{1b}");
+    let path = channel.folder.join("a\u{1b}[2J");
+    let line = [
+        "file",
+        "get",
+        "file-0123456789abcdef0123456789abcdef",
+        "--output",
+        path.to_str().unwrap(),
+    ];
+    let found = channel.run(&line, b"");
+    assert!(found.out.starts_with("7 bytes in "), "{:?}", found.out);
+    assert!(found.out.ends_with("a\\u{1b}[2J\n"), "{:?}", found.out);
+    assert_eq!(fs::read(&path).unwrap(), b"bytes \x1b");
+    fs::remove_file(path).unwrap();
 }
 
 #[test]

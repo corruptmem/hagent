@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import threading
 import time
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
@@ -81,6 +82,9 @@ LEASE = 120
 RENEW_SECONDS = 30.0
 # The lease of an item at a stop of the agent, and of a failed item.
 STOP_LEASE = 30
+# The end of the program stops its threads. It waits this long for a read that just got
+# an item. The app gives no item to a read whose program is gone.
+STOP_GRACE = 1.0
 RETRY_LEASE = 600
 # The lease of an item that waits for the budget or a model, and the number
 # of renew rounds between two renewals.
@@ -196,6 +200,14 @@ class Worker:
         # the reader and the chat both read then.
         self._full = False
         self._reads = asyncio.Lock()
+        # The items of a read, from its thread until the worker takes them. A cancel
+        # does not stop the thread, so after the stop, the thread gives them back.
+        self._arrived: list[Item] = []
+        self._closed = False
+        self._handover = threading.Lock()
+        # Set while no thread reads the inbox.
+        self._quiet = threading.Event()
+        self._quiet.set()
         # The planned stops that are over: cancelled, or the agents run again.
         self._over: set[str] = set()
         # The next items: the rank, the number of the arrival, and the item.
@@ -258,8 +270,13 @@ class Worker:
 
     async def _give_back(self) -> None:
         """Make the open items come back soon after a restart."""
-        for item_id in [*self._held, *self._parked]:
+        with self._handover:
+            self._closed = True
+            late = [i.id for i in self._arrived]
+        for item_id in dict.fromkeys([*self._held, *self._parked, *late]):
             await self._lease(item_id, STOP_LEASE)
+        if not self._quiet.is_set():
+            await asyncio.to_thread(self._quiet.wait, STOP_GRACE)
 
     async def _read_loop(self, group: asyncio.TaskGroup) -> None:
         wait = FIRST_WAIT
@@ -298,9 +315,11 @@ class Worker:
     async def _read(
         self, wait: int, room: int, group: asyncio.TaskGroup, *, kind: str | None = None
     ) -> None:
-        for item in await asyncio.to_thread(
-            self._channel.read, wait, room, LEASE, kind=kind, inbox=self._other_inbox()
-        ):
+        self._quiet.clear()
+        await asyncio.to_thread(self._fetch, wait, room, kind)
+        with self._handover:
+            found, self._arrived = self._arrived, []
+        for item in found:
             known = item.id in self._held
             self._take(item, group)
             # An older app does not know ``kind`` and gives any item. It counts too.
@@ -310,6 +329,24 @@ class Worker:
     def _other_inbox(self) -> str | None:
         """No name for ``default``: an older app does not know the parameter."""
         return None if self._name == DEFAULT_INBOX else self._name
+
+    def _fetch(self, wait: int, room: int, kind: str | None) -> None:
+        """Read the inbox, in a thread."""
+        try:
+            found = self._channel.read(
+                wait, room, LEASE, kind=kind, inbox=self._other_inbox()
+            )
+            with self._handover:
+                if not self._closed:
+                    self._arrived = found
+                    return
+            for item in found:
+                try:
+                    self._channel.renew(item.id, STOP_LEASE)
+                except ChannelError as err:
+                    log.info("cannot give %s back: %s", item.id, err)
+        finally:
+            self._quiet.set()
 
     def _room(self) -> int:
         if self._one:
@@ -431,14 +468,18 @@ class Worker:
                 self._told = False
             if self._blocked is None and not self._parked:
                 continue
+            block = self._blocked
             try:
                 now = await self._turns.state()
             except ChannelError as err:
                 log.info("cannot read the budget: %s", err)
                 continue
-            if self._blocked is None or self._blocked.ended(now, self._turns.worked):
+            if block is None or block.ended(now, self._turns.worked):
                 async with self._reads:
-                    self._unpark(now)
+                    # The wait can be long. ``now`` says nothing about a block that
+                    # came in this time, so the next round looks at it.
+                    if self._blocked is block:
+                        self._unpark(now)
             if self._stopped and not self._told:
                 await self._tell()
             rounds += 1

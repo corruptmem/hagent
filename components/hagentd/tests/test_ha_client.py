@@ -116,6 +116,31 @@ async def test_pending_command_fails_on_disconnect(
     fake_ha.up()
 
 
+async def test_one_subscription_per_event_type(
+    fake_ha: FakeHA, client: HAClient
+) -> None:
+    first: list[dict[str, Any]] = []
+    second: list[dict[str, Any]] = []
+    a, b = await asyncio.gather(
+        client.subscribe_events(first.append, "custom"),
+        client.subscribe_events(second.append, "custom"),
+    )
+    assert len(fake_ha.commands_of("subscribe_events")) == 1
+    await fake_ha.fire_event("custom", {})
+    await wait_until(lambda: len(first) == len(second) == 1)
+    await a.unsubscribe()
+    assert not fake_ha.commands_of("unsubscribe_events")
+    await fake_ha.restart()
+    fake_ha.up()
+    await wait_until(lambda: client.connect_count == 2)
+    assert len(fake_ha.commands_of("subscribe_events")) == 2
+    await fake_ha.fire_event("custom", {})
+    await wait_until(lambda: len(second) == 2)
+    assert len(first) == 1
+    await b.unsubscribe()
+    assert len(fake_ha.commands_of("unsubscribe_events")) == 1
+
+
 async def test_reconnects_and_resubscribes(fake_ha: FakeHA, client: HAClient) -> None:
     events: list[str] = []
     disconnects = 0
@@ -236,7 +261,7 @@ async def test_a_command_too_large_for_ha_keeps_the_connection(
             await client.call_service("light", "turn_on", {"text": text})
     with pytest.raises(HATooLargeError):
         await client.subscribe_events(lambda _event: None, "a" * limit)
-    assert client._subs == []
+    assert client._subs == {}
     assert fake_ha.commands_of("call_service") == []
     go.set()
     assert await open_command == "done"
@@ -298,7 +323,8 @@ async def test_a_refusal_after_a_connect_drops_only_that_subscription(
         await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
         assert [sub for sub, _ in refused] == [bad, large]
         assert "Event filter is required" in refused[0][1]
-        assert ha._subs == [good]
+        assert list(ha._subs) == ["custom"]
+        assert ha._subs["custom"].listeners == [good]
         assert silent.ha_id is None
         await fake_ha.fire_event("custom", {})
         await wait_until(lambda: seen == ["custom"])
@@ -334,7 +360,7 @@ async def test_a_subscribe_that_raises_leaves_nothing(
             task.cancel()
         with pytest.raises(asyncio.CancelledError if cancel else TimeoutError):
             await task
-        assert ha._subs == []
+        assert ha._subs == {}
         go.set()
         await fake_ha.restart()
         fake_ha.up()
@@ -368,7 +394,8 @@ async def test_a_setup_that_fails_waits_longer_each_time(fake_ha: FakeHA) -> Non
         assert not ha.connected
         del fake_ha.handlers["subscribe_events"]
         await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
-        assert ha._subs == [sub]
+        assert list(ha._subs) == ["x"]
+        assert ha._subs["x"].listeners == [sub]
         assert sub.ha_id is not None
     finally:
         await ha.stop()
@@ -392,7 +419,8 @@ async def test_a_setup_with_no_answer_connects_again(fake_ha: FakeHA) -> None:
         await wait_until(lambda: fake_ha.connections_accepted >= 2)
         del fake_ha.handlers["subscribe_events"]
         await asyncio.wait_for(ha.wait_connected(), WAIT_SECONDS)
-        assert (ha._subs, refused) == ([sub], [])
+        assert list(ha._subs) == ["x"]
+        assert (ha._subs["x"].listeners, refused) == ([sub], [])
     finally:
         await ha.stop()
 
@@ -423,7 +451,7 @@ async def test_the_loop_runs_in_a_burst_of_events() -> None:
             await asyncio.sleep(0)
 
     await ha.subscribe_events(handler, "state_changed")
-    ha._by_ha_id[1] = ha._subs[0]
+    ha._by_ha_id[1] = ha._subs["state_changed"]
     task = asyncio.create_task(other())
     await ha._read(cast("Any", Burst()))
     task.cancel()

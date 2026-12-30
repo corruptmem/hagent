@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -89,7 +90,7 @@ from agent_cli.settings import INSTRUCTIONS, Settings
 from agent_cli.store import InboxFiles
 from agent_cli.tools import JOBS, forget_jobs
 from agent_cli.turns import starter_instructions
-from agent_cli.worker import Worker
+from agent_cli.worker import Block, Worker
 
 type Reply = str | list[str] | dict[str, Any] | Exception
 type Script = Callable[[list[ModelMessage], AgentInfo], Reply]
@@ -223,7 +224,10 @@ def settings(tmp_path: Path) -> Settings:
 async def _running(
     settings: Settings, fake: FakeChannel, model: FakeModel
 ) -> AsyncIterator[Callable[[str], bool]]:
-    """Yield a check: does the agent hold an item?"""
+    """Yield a check: does the agent hold an item?
+
+    A cancel does not stop a read that runs in a thread. After the stop, this waits for
+    the threads of the agent, or such a read can take the next item of the test."""
 
     class TestWorker(Worker):
         def holds(self, item_id: str) -> bool:
@@ -241,6 +245,9 @@ async def _running(
         main_turns(settings, channel, model.make),
         InboxFiles(inbox_folder(settings)),
     )
+    loop = asyncio.get_running_loop()
+    threads = ThreadPoolExecutor()
+    loop.set_default_executor(threads)
     task = asyncio.create_task(agent.run())
     try:
         yield agent.holds
@@ -248,6 +255,8 @@ async def _running(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        loop.set_default_executor(ThreadPoolExecutor())
+        threads.shutdown()
 
 
 def _posts(fake: FakeChannel) -> list[Call]:
@@ -265,7 +274,8 @@ def _bodies(calls: list[Call]) -> str:
 
 
 async def _until(check: Callable[[], bool]) -> None:
-    async with asyncio.timeout(20):
+    # Only a guard against a hang: a busy computer can need much of it.
+    async with asyncio.timeout(60):
         while not check():  # noqa: ASYNC110 - the fake has no events
             await asyncio.sleep(0.005)
 
@@ -281,6 +291,18 @@ def _gone(pid_file: Path) -> bool:
     except ProcessLookupError:
         return True
     return False
+
+
+def _ends(pid_file: Path, limit: float = 20) -> bool:
+    """True when somebody killed the process of ``pid_file`` before this call.
+
+    After a SIGKILL, the number of a process stays until its new parent collects it. So
+    this waits. The wait blocks the event loop: the agent cannot use it for a kill that
+    it forgot, and a process that nobody killed gives False."""
+    end = time.monotonic() + limit
+    while not (gone := _gone(pid_file)) and time.monotonic() < end:
+        time.sleep(0.005)
+    return gone
 
 
 async def _do(
@@ -2211,6 +2233,84 @@ def test_unpark_fills_only_the_available_slots(settings: Settings) -> None:
     assert len(agent._held) == worker.MAX_HELD
 
 
+@pytest.mark.parametrize("arrives", ["before the stop", "after the stop"])
+async def test_an_item_that_arrives_at_the_stop_comes_back_soon(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, arrives: str
+) -> None:
+    """A thread does the read, and a cancel does not stop a thread. No worker takes
+    the items of this read, so they must not wait for the end of a long lease."""
+    fake = FakeChannel()
+    channel = fake.channel()
+    agent = Worker(
+        channel,
+        main_turns(settings, channel, FakeModel(lambda *_: "").make),
+        InboxFiles(inbox_folder(settings)),
+    )
+    asked, go, done = threading.Event(), threading.Event(), threading.Event()
+    read = channel.read
+
+    def slow(*args: Any, **options: Any) -> list[Item]:
+        asked.set()
+        assert go.wait(20)
+        try:
+            return read(*args, **options)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(channel, "read", slow)
+    task = asyncio.create_task(agent.run())
+    await _until(asked.is_set)
+    item = fake.put("message", {"text": "Hi"})
+    if arrives == "before the stop":
+        # The loop is blocked here, so the worker does not see the items.
+        go.set()
+        assert done.wait(20)
+        time.sleep(0.05)  # noqa: ASYNC251
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    go.set()
+    path = f"/inbox/{item}/lease"
+    await _until(lambda: any(c.path == path for c in fake.calls))
+    leases = [c.body["seconds"] for c in fake.calls if c.path == path]
+    assert leases == [worker.STOP_LEASE]
+
+
+async def test_a_new_block_during_the_wait_for_the_reader_stays(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The round of the parked items waits for a read. A refusal that comes in this
+    time keeps all items parked until its next try."""
+    monkeypatch.setattr(worker, "RENEW_SECONDS", 0.01)
+    fake = FakeChannel()
+    channel = fake.channel()
+    turns = main_turns(settings, channel, FakeModel(lambda *_: "").make)
+    agent = Worker(channel, turns, InboxFiles(inbox_folder(settings)))
+    for n in range(2):
+        fake.put("message", {"text": f"Chat {n}"})
+    first, second = channel.read()
+    agent._parked[first.id] = first
+    state = await turns.state()
+    asked = asyncio.Event()
+
+    async def facts() -> CallState:
+        asked.set()
+        return state
+
+    monkeypatch.setattr(turns, "state", facts)
+    async with agent._reads:
+        loop = asyncio.create_task(agent._park_loop())
+        await asyncio.wait_for(asked.wait(), 10)
+        await asyncio.sleep(0.05)
+        block = Block(state, retry_at=time.monotonic() + 3600)
+        await agent._park(second, block)
+    await asyncio.sleep(0.2)
+    loop.cancel()
+    assert agent._blocked is block
+    assert set(agent._parked) == {first.id, second.id}
+    assert agent._chat.empty()
+
+
 async def test_a_refused_result_gets_a_second_try(settings: Settings) -> None:
     fake = FakeChannel()
     item = _invocation(fake, None)
@@ -2333,7 +2433,7 @@ class Family:
         return bool(_text(self.parent) and _text(self.child))
 
     def gone(self) -> bool:
-        return _gone(self.parent) and _gone(self.child)
+        return _ends(self.parent) and _ends(self.child)
 
 
 @pytest.fixture
@@ -2343,6 +2443,30 @@ def family(tmp_path: Path) -> Iterator[Family]:
     # A failed test must not leave the command behind for an hour.
     if found.runs() and not _gone(found.child):
         os.killpg(os.getpgid(int(found.child.read_text())), signal.SIGKILL)
+
+
+async def test_only_a_killed_process_counts_as_ended(
+    family: Family, tmp_path: Path
+) -> None:
+    """The check of the tests below. A kill that comes during the check is too late."""
+    log = (tmp_path / "log").open("wb")
+    # The starter ends at once, so the command has a new parent, as in a turn.
+    command = ["/bin/sh", "-c", 'sh -c "$1" &', "sh", family.command]
+    with log:
+        start = subprocess.Popen(  # noqa: S603, ASYNC220
+            command, start_new_session=True, stdout=log
+        )
+    start.wait()
+    await _until(family.runs)
+
+    async def late() -> None:
+        os.killpg(start.pid, signal.SIGKILL)
+
+    kill = asyncio.create_task(late())
+    assert not _ends(family.parent, 0.2)
+    assert not _ends(family.child, 0.2)
+    await kill
+    assert family.gone()
 
 
 @pytest.fixture
@@ -2539,7 +2663,7 @@ async def test_a_command_that_the_model_let_go_on_outlives_the_deadline(
         await _until(lambda: family.runs() and bool(_text(waited)))
         _pass(deadlines[-1])
         await _until(lambda: not holds(item))
-        assert _gone(waited)
+        assert _ends(waited)
     assert not _gone(family.parent)
     assert not _gone(family.child)
 
@@ -2868,6 +2992,52 @@ async def test_the_operator_reads_that_the_history_did_not_parse(
     await _do(settings, fake, _hello, *items)
     assert [m["text"] for m in fake.posted()] == [f"Hello.\n\n{NO_HISTORY}", "Hello."]
     assert file.with_suffix(".bad").read_text() == "{"
+
+
+@pytest.mark.parametrize("fails", ["context.lost.tmp", "context.bad.tmp"])
+async def test_the_operator_reads_of_the_loss_also_when_its_note_fails(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    file = _talk(settings)
+    file.write_text("{")
+    write, link = Path.write_bytes, Path.hardlink_to
+
+    def full(path: Path) -> None:
+        if path.name == fails:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+
+    def write_bytes(path: Path, data: bytes) -> int:
+        full(path)
+        return write(path, data)
+
+    def hardlink_to(path: Path, target: Path) -> None:
+        full(path)
+        link(path, target)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    monkeypatch.setattr(Path, "hardlink_to", hardlink_to)
+    fake = FakeChannel()
+    items = [fake.put("message", {"text": f"Hi {n}"}) for n in range(2)]
+    await _do(settings, fake, _hello, *items)
+    assert [m["text"] for m in fake.posted()] == [f"Hello.\n\n{NO_HISTORY}", "Hello."]
+
+
+def test_a_later_save_writes_the_note_that_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(tmp_path)
+    history.save(_turns(1))
+    (tmp_path / "context.json").write_text("{")
+    with monkeypatch.context() as patch:
+        _no_space(patch)
+        assert history.load() == []
+    assert history.lost == NO_HISTORY
+    assert History(tmp_path).lost == ""
+    history.save(_turns(1))
+    # A restart before the answer loses nothing.
+    assert History(tmp_path).lost == NO_HISTORY
+    history.told()
+    assert (history.lost, History(tmp_path).lost) == ("", "")
 
 
 def test_a_full_disk_does_not_stop_a_turn_without_its_history(

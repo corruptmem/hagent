@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from test_agent import (
 from agent_cli import worker
 from agent_cli.app import run
 from agent_cli.args import Options, parse
+from agent_cli.channel import Item
 from agent_cli.settings import Settings
 from agent_cli.store import Store, StoreError, turn_folders
 from agent_cli.terminal import Front
@@ -470,6 +472,46 @@ async def test_the_cost_limit_holds_after_a_restart(program: Program) -> None:
         program.out.getvalue()
     )
     assert await program.run(*argv, "--continue", "work", "--max-cost", "999999") == 0
+
+
+# ------------------------------------------------------------- the end
+
+
+@pytest.mark.parametrize("one", [[], ["--one"]])
+async def test_the_end_gives_back_an_item_that_arrives_now(
+    program: Program, monkeypatch: pytest.MonkeyPatch, one: list[str]
+) -> None:
+    """The program ends with no wait for its threads. An item that a thread just got
+    must go back before that, or it waits for the end of a long lease."""
+    channel = program.fake.channel()
+    monkeypatch.setattr(program.fake, "channel", lambda: channel)
+    asked, go = threading.Event(), threading.Event()
+    read = channel.read
+
+    def slow(*args: Any, **options: Any) -> list[Item]:
+        asked.set()
+        assert go.wait(20)
+        return read(*args, **options)
+
+    monkeypatch.setattr(channel, "read", slow)
+    monkeypatch.setattr(worker, "STOP_GRACE", 20)
+    task = asyncio.create_task(program.run("--inbox", "jobs", *one))
+    await _until(asked.is_set)
+    item = program.fake.event("jobs", "Do it")
+    task.cancel()
+    asyncio.get_running_loop().call_later(0.2, go.set)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    path = f"/inbox/{item}/lease"
+    leases = [c.body["seconds"] for c in program.fake.calls if c.path == path]
+    assert leases == [worker.STOP_LEASE]
+
+
+async def test_one_leases_no_second_item(program: Program) -> None:
+    fake = program.fake
+    items = [fake.event("jobs", f"Do {n}") for n in range(3)]
+    await program.run("--one", "--inbox", "jobs")
+    assert [fake.items[i]["attempt"] for i in items] == [1, 0, 0]
 
 
 # ------------------------------------------------- the stop of the operator

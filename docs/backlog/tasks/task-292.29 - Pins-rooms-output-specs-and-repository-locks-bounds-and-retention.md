@@ -1,9 +1,11 @@
 ---
 id: TASK-292.29
 title: 'Pins, rooms, output specs and repository locks: bounds and retention'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:48'
+updated_date: '2026-12-30 16:20'
 labels:
   - review
   - security
@@ -35,3 +37,9 @@ Source: code review of 2026-12-30, findings F33, F34, F36, F37. The private revi
 - [ ] #9 `GET api/rooms` with 4,500 rooms takes less than 50 ms on the database thread.
 - [ ] #10 More than N spec changes of one agent in 60 s get `rate_limited`, and HA gets no snapshot for them.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "stores"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

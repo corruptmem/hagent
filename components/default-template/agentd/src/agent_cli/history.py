@@ -104,12 +104,17 @@ class History:
     def __init__(self, folder: Path) -> None:
         self._path = folder / "context.json"
         self._note = folder / "context.lost"
+        # A loss that is not in the file ``_note`` yet, or an empty text.
+        self._unwritten = ""
 
     @property
     def lost(self) -> str:
         """What the operator must still read about a lost history, or an
         empty text. It is in a file, so it also arrives after a turn that
-        fails and after a restart."""
+        fails and after a restart. When the file cannot be written, the
+        process still knows it."""
+        if self._unwritten:
+            return self._unwritten
         try:
             return self._note.read_text()
         except OSError:
@@ -117,6 +122,7 @@ class History:
 
     def told(self) -> None:
         """The operator has the text of ``lost``."""
+        self._unwritten = ""
         with contextlib.suppress(OSError):
             self._note.unlink(missing_ok=True)
 
@@ -132,12 +138,25 @@ class History:
         except ValidationError:
             # A file that does not parse must not stop each later turn.
             log.exception("the chat history does not parse; the agent starts a new one")
+            self._unwritten = NO_HISTORY
             try:
                 self._keep()
-                write_file(self._note, NO_HISTORY.encode())
             except OSError as err:
-                log.warning("cannot note the lost chat history: %s", err)
+                log.warning("cannot keep the chat history that is not valid: %s", err)
+            self._write_loss()
             return []
+
+    def _write_loss(self) -> None:
+        """Write the loss that only the memory has. A failure: the next save
+        tries again."""
+        if not self._unwritten:
+            return
+        try:
+            write_file(self._note, self._unwritten.encode())
+        except OSError as err:
+            log.warning("cannot note the lost chat history: %s", err)
+        else:
+            self._unwritten = ""
 
     def save(self, messages: Sequence[ModelMessage], lost: str = "") -> None:
         """Save ``messages`` with no pinned prompt: only the prompt of the
@@ -152,6 +171,7 @@ class History:
             messages = messages[:-1]
         plain = [without_files(_plain(m)) for m in messages]
         with replacing(self._path, ModelMessagesTypeAdapter.dump_json(plain)):
+            self._write_loss()
             if lost:
                 self._keep()
                 # The operator did not read the old note yet: the larger loss

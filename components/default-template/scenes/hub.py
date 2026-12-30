@@ -29,6 +29,8 @@ INBOX = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_WAITING = 1000  # In one inbox.
 MAX_ATTEMPTS = 5
 MAX_DATA = 64 * 1024
+MAX_TITLE = 120
+MAX_CHOICE_LABEL = 80
 # The small models that `GET /self` offers. The agent takes the one with the provider
 # of its chat model for the quick check of a room.
 SMALL = (
@@ -75,6 +77,27 @@ def event_of(body: Any) -> tuple[str, str | None, bool, dict[str, Any]]:
     return inbox, key, merge, {"name": name, "text": text, "data": data}
 
 
+def check_question(body: dict[str, Any]) -> None:
+    """Refuse a question that hagent refuses, so that no scene counts it."""
+    title = body.get("title")
+    if not isinstance(title, str) or not 1 <= len(" ".join(title.split())) <= MAX_TITLE:
+        refuse(f"title must have 1 to {MAX_TITLE} characters")
+    if body.get("draft"):
+        refuse("a draft takes choices in its final PATCH")
+    if not str(body.get("text") or "").strip():
+        refuse("text must have 1 to 64000 characters")
+    choices = body["choices"]
+    if not isinstance(choices, list) or not 2 <= len(choices) <= 6:  # noqa: PLR2004
+        refuse("choices must be a list of 2 to 6 choices")
+    for choice in choices:
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", str(choice.get("id"))):
+            refuse("a choice id has 1 to 32 characters [a-z0-9_-]")
+        if not 1 <= len(str(choice.get("label") or "")) <= MAX_CHOICE_LABEL:
+            refuse(f"a choice label has 1 to {MAX_CHOICE_LABEL} characters")
+    if len({choice["id"] for choice in choices}) != len(choices):
+        refuse("the choice ids must be unique")
+
+
 class Hub:
     """The channel of one agent. The agents of one ``room`` also share ``changed``, its
     lock."""
@@ -103,6 +126,12 @@ class Hub:
     def ident(self, kind: str) -> str:
         self.number += 1
         return f"{kind}-{self.number}"
+
+    def post(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A message of the agent. A question needs the same parts as in hagent."""
+        if body.get("choices") is not None:
+            check_question(body)
+        return self.say("agent", body)
 
     def say(self, role: str, body: dict[str, Any]) -> dict[str, Any]:
         ident = self.ident("message")
@@ -345,7 +374,7 @@ class Hub:
             case "GET", ["messages"]:
                 return self.page(query.get("after", [None])[0])
             case "POST", ["messages"]:
-                return self.say("agent", body)
+                return self.post(body)
             case "GET", ["messages", ident] if ident in self.messages:
                 return self.messages[ident]
             case "PATCH", ["messages", ident] if ident in self.messages:

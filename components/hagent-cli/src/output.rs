@@ -7,7 +7,7 @@ use std::process;
 
 use serde_json::{Value, json};
 
-use crate::error::{Failure, Result, printable};
+use crate::error::{Failure, Result, printable, printable_json};
 use crate::table::Show;
 
 /// The most characters of one cell of a row.
@@ -109,7 +109,7 @@ fn is_plain(value: &Value) -> bool {
 fn scalar(value: &Value) -> String {
     match value {
         Value::String(text) => printable(text),
-        other => other.to_string(),
+        other => printable_json(&other.to_string()),
     }
 }
 
@@ -156,7 +156,7 @@ fn entry(out: &mut String, pad: &str, key: &str, field: &Value, depth: usize) {
             }
         }
         Value::Array(items) if items.iter().all(is_plain) => {
-            let _ = writeln!(out, "{pad}{key}: {}", printable(&field.to_string()));
+            let _ = writeln!(out, "{pad}{key}: {}", printable_json(&field.to_string()));
         }
         Value::Object(map) if map.is_empty() => {
             let _ = writeln!(out, "{pad}{key}: {{}}");

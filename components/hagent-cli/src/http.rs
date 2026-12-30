@@ -178,6 +178,8 @@ pub struct Request<'a> {
     pub body: Option<&'a [u8]>,
     pub wait: Duration,
     pub watch: Watch,
+    /// The time when the program stops to wait for the answer.
+    pub end: Option<Instant>,
 }
 
 /// What a signal does to a request (`signals`).
@@ -214,6 +216,8 @@ impl Response {
 
     /// The failure of a status of 400 or above.
     pub fn refusal(mut self) -> Failure {
+        // The refusal came in time, so the program reads the whole of it.
+        self.body.clear_deadline();
         let retry = self.header("retry-after").map(str::to_owned);
         match self.read() {
             Ok(body) => Failure::refusal(self.status, &body, retry.as_deref()),
@@ -271,6 +275,7 @@ pub fn send(conn: Conn, request: &Request) -> Result<Response> {
     }
     head.push_str("\r\n");
     let mut conn = conn;
+    conn.deadline = request.end.map(|end| (end, request.wait));
     // The channel can refuse a body before it read the whole of it. So a
     // failed write still reads the answer.
     let wrote = conn
@@ -408,6 +413,13 @@ impl Body {
         self.reader.get_mut().deadline = Some((end, idle));
     }
 
+    fn clear_deadline(&mut self) {
+        let conn = self.reader.get_mut();
+        if let Some((_, idle)) = conn.deadline.take() {
+            let _ = conn.set_wait(idle);
+        }
+    }
+
     fn line(&mut self) -> io::Result<String> {
         let mut line = Vec::new();
         self.reader
@@ -503,6 +515,7 @@ mod tests {
             body: None,
             wait: Duration::from_secs(5),
             watch: Watch::No,
+            end: None,
         };
         let found = send(Conn::new(Transport::Unix(ours)), &request);
         server.join().unwrap();

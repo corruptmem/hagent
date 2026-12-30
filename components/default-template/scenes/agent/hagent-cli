@@ -12,6 +12,7 @@ import contextlib
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import sys
@@ -522,6 +523,18 @@ def stopped(number: int, _: object) -> NoReturn:
     sys.exit(128 + number)
 
 
+def choices(values: list[str]) -> list[dict[str, str]]:
+    """Each value is LABEL or ID=LABEL."""
+    found = []
+    for n, value in enumerate(values, 1):
+        ident, mark, label = value.partition("=")
+        if mark and re.fullmatch(r"[a-z0-9_-]{1,32}", ident):
+            found.append({"id": ident, "label": label})
+        else:
+            found.append({"id": f"choice-{n}", "label": value})
+    return found
+
+
 def main() -> None:
     words = sys.argv[1:]
     plain = [w for w in words if not w.startswith("-")]
@@ -559,10 +572,7 @@ def main() -> None:
             fail("usage", "HEARS is on or off")
         fields["hears"] = fields["hears"] == "on"
     if name == ("message", "ask"):
-        labels = fields.pop("choice")
-        fields["choices"] = [
-            {"id": str(n), "label": label} for n, label in enumerate(labels, 1)
-        ]
+        fields["choices"] = choices(fields.pop("choice", []))
     if name == ("ha", "call-service"):
         fields["domain"], _, fields["service"] = fields.pop("name").partition(".")
         if entity := fields.pop("entity", None):

@@ -255,6 +255,7 @@ async def test_message_stream_reads_the_whole_producer_output(
     chat_env: ChatEnv,  # noqa: F811
 ) -> None:
     agent = await chat_env.machine_agent()
+    chat_env.machine.people = lambda: [Person("ann", "Ann")]
     sock = chat_env.sock(agent.id)
     reader, writer = os.pipe()
     with os.fdopen(reader, "rb") as pipe_in, os.fdopen(writer, "wb") as pipe_out:
@@ -267,6 +268,8 @@ async def test_message_stream_reads_the_whole_producer_output(
             "--pin",
             "--notify",
             "normal",
+            "--body",
+            '{"to": ["ann"]}',
             env={"HAGENT_SOCKET": str(sock)},
             stdin=pipe_in,
             stdout=asyncio.subprocess.PIPE,
@@ -300,6 +303,7 @@ async def test_message_stream_reads_the_whole_producer_output(
     assert (message["state"], message["title"]) == ("final", "Build")
     assert message["pin"]["open"] is True
     assert message["notice"] != "none"
+    assert message["to"] == [{"id": "ann", "name": "Ann"}]
     assert message["text"] == "λ" * 40000 + "x" * 24000
 
 
@@ -317,7 +321,7 @@ async def test_messages_and_the_inbox(chat_env: ChatEnv) -> None:  # noqa: F811
         *("message", "ask", "Now?", "--title", "Q", "--json"),
         *("--choice", "yes=Yes", "--choice", "Later"),
     )
-    for delay, code in (("1m", 0), ("45s", 4), ("30d", 0), ("31d", 4)):
+    for delay, code in (("1m", 0), ("45s", 2), ("30d", 0), ("31d", 4)):
         line = ["message", "ask", "Now?", "--title", "Q", "--expires-at", delay]
         done = await cli(sock, *line, "--choice", "Yes", "--choice", "No")
         assert done.code == code, (delay, done.err)

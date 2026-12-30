@@ -2,8 +2,8 @@
 
 The quick check says no to a "Good morning" and yes to each other message. A mention of
 a person gets a text, a "Thank you" gets a reaction, and all other messages get a post.
-A message of a program gets a question to the operator, or a call of the service when it
-says "FAKE ACT".
+A message of a program gets a question to the operator. With "FAKE ONE CHOICE" the
+question is not valid, and with "FAKE ACT" it gets a call of the service.
 """
 
 from __future__ import annotations
@@ -41,6 +41,8 @@ def _output(  # noqa: PLR0911 - one answer for each case
         if items[-1].get("type") == "function_call_output":
             return text("Fake answer to the program.")
         command = "message ask 'Fake question?' --title T --choice Yes --choice No"
+        if "FAKE ONE CHOICE" in _texts(items):
+            command = "message ask 'Fake question?' --title T --choice Yes"
         if "FAKE ACT" in _texts(items):
             command = "ha call-service lock.unlock --entity lock.front_door"
         return call("shell", {"command": f"# Program\nhagent-cli {command}"})
