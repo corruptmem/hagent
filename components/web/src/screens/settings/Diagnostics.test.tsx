@@ -157,9 +157,23 @@ it("requests table sizes, agents and the last cleanup only on demand", async () 
               name: "tool_audit",
               used_bytes: 5000000,
               by_agent: true,
+              agent_source: "sample",
               agents: [{ agent_id: "a", name: "Garden", bytes: 2000 }],
             },
-            { name: "agents", used_bytes: null, by_agent: false, agents: null },
+            {
+              name: "agents",
+              used_bytes: null,
+              by_agent: false,
+              agent_source: null,
+              agents: null,
+            },
+            {
+              name: "room_messages",
+              used_bytes: null,
+              by_agent: true,
+              agent_source: "counter",
+              agents: [{ agent_id: "b", name: "Kitchen", bytes: 4000 }],
+            },
           ],
           retention: {
             agent_retention: null,
@@ -183,7 +197,8 @@ it("requests table sizes, agents and the last cleanup only on demand", async () 
   });
   expect(sizes.textContent).toContain("5.0 MB");
   expect(sizes.textContent).toContain("Garden");
-  expect(sizes.textContent).toContain("2.0 kB");
+  expect(sizes.textContent).toContain("about 2.0 kB");
+  expect(sizes.textContent).toContain("Kitchen 4.0 kB");
   expect(sizes.textContent).toContain("Not measured");
   const runs = within(box).getByRole("table", { name: "Retention jobs" });
   expect(runs.textContent).toContain("No run recorded");

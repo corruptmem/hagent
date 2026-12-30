@@ -28,11 +28,17 @@ type Client = TestClient[Any, Any]
 
 
 @pytest.fixture
-async def app(tmp_path: Path) -> AsyncIterator[tuple[AppContext, Client]]:
+def component() -> DiagnosticsComponent:
+    return DiagnosticsComponent(watch=LoopWatch(fallback_seconds=None))
+
+
+@pytest.fixture
+async def app(
+    tmp_path: Path, component: DiagnosticsComponent
+) -> AsyncIterator[tuple[AppContext, Client]]:
     config = Config(ha_url="http://ha.invalid", ha_token="t", data_dir=tmp_path)  # noqa: S106
     db = await Database.open(config.database_path)
     ctx = AppContext(config, db, None, None, "test")  # type: ignore[arg-type]
-    component = DiagnosticsComponent(watch=LoopWatch(fallback_seconds=None))
     server = HttpServer()
     server.add_routes(component.routes())
     await component.start(ctx)
@@ -119,7 +125,36 @@ async def test_deadline_keeps_the_job_results(
     assert all(table["used_bytes"] is None for table in result["tables"])
 
 
-async def test_sqlite_interrupt_during_a_ranking(
+async def test_message_counters_including_room_creators(
+    app: tuple[AppContext, Client],
+) -> None:
+    ctx, client = app
+    await ctx.db.run(
+        lambda c: c.executescript("""
+        INSERT INTO message_usage VALUES
+          ('chat','a',3000),('chat','b',4000),('room','a',5000);
+    """)
+    )
+    tables = {r["name"]: r for r in (await report(client))["tables"]}
+    for name, agent, size in (
+        ("code_chat_posts", "b", 4000),
+        ("room_messages", "a", 5000),
+    ):
+        row = tables[name]
+        assert row["by_agent"] and row["agent_source"] == "counter"
+        assert row["agents"][0] == {"agent_id": agent, "name": None, "bytes": size}
+    await ctx.db.run(
+        lambda c: c.execute("INSERT INTO message_backfill VALUES ('room', 42)")
+    )
+    result = await report(client)
+    assert result["partial"]
+    assert (
+        next(r for r in result["tables"] if r["name"] == "room_messages")["agents"]
+        is None
+    )
+
+
+async def test_only_a_bounded_sample_of_values(
     app: tuple[AppContext, Client], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ctx, client = app
@@ -127,36 +162,112 @@ async def test_sqlite_interrupt_during_a_ranking(
         lambda c: c.executescript("""
         CREATE TABLE ranked(agent_id TEXT, data BLOB);
         WITH RECURSIVE ids(i) AS (
-          VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<2000
+          VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<10000
         ) INSERT INTO ranked SELECT 'a', zeroblob(100) FROM ids;
     """)
     )
-
-    # Advance only the scanner's clock, after the page scan and before
-    # SQLite runs the largest ranking. The handler must stop this query.
-    class Timer:
-        now = 0
-
-        def monotonic(self) -> int:
-            return self.now
-
-    timer = Timer()
+    seen = 0
     original = storage._agents
 
     def rank(
         conn: sqlite3.Connection, table: str, columns: list[str]
-    ) -> list[dict[str, Any]]:
-        timer.now = 10**12
+    ) -> list[dict[str, Any]] | None:
+        def length(value: str | bytes) -> int:
+            nonlocal seen
+            seen += 1
+            return len(value)
+
+        if table == "ranked":
+            conn.create_function("octet_length", 1, length)
         return original(conn, table, columns)
 
-    monkeypatch.setattr(storage, "time", timer)
     monkeypatch.setattr(storage, "_agents", rank)
     result = await report(client)
+    row = next(r for r in result["tables"] if r["name"] == "ranked")
+    assert 0 < seen <= 256
+    assert row["agents"][0]["bytes"] == 1010000
+    assert row["agent_source"] == "sample"
+    assert storage.SCAN_SECONDS < 2
+
+
+async def test_interrupt_one_page_count_and_keep_rankings(
+    app: tuple[AppContext, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, client = app
+    await ctx.db.run(
+        lambda c: c.executescript("""
+        CREATE TABLE ranked(agent_id TEXT, data BLOB);
+        INSERT INTO ranked VALUES('a',zeroblob(1048576));
+        CREATE TABLE later(x);
+    """)
+    )
+    original = storage._pages
+
+    class Timer:
+        now = 0.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+    timer = Timer()
+
+    def pages(conn: sqlite3.Connection, names: list[str]) -> int:
+        if "ranked" in names:
+            timer.now += 1
+        return original(conn, names)
+
+    monkeypatch.setattr(storage, "time", timer)
+    monkeypatch.setattr(storage, "_pages", pages)
+    result = await report(client)
     assert result["partial"]
-    biggest = result["tables"][0]
-    assert biggest["name"] == "ranked"
-    assert biggest["used_bytes"] > 200000
-    assert biggest["agents"] is None
+    rows = result["tables"]
+    assert rows[-1]["name"] == "ranked"
+    assert rows[-1]["used_bytes"] is None
+    assert rows[-1]["agents"][0]["agent_id"] == "a"
+    assert next(r for r in rows if r["name"] == "later")["used_bytes"] > 0
+    sizes = [r["used_bytes"] for r in rows[:-1]]
+    assert sizes == sorted(sizes, reverse=True)
+
+
+async def test_stop_interrupts_sqlite_and_releases_snapshot(
+    app: tuple[AppContext, Client],
+    component: DiagnosticsComponent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, client = app
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    exited = threading.Event()
+    release = threading.Event()
+
+    def rank(
+        conn: sqlite3.Connection, table: str, columns: list[str]
+    ) -> list[dict[str, Any]]:
+        conn.create_function("done", 0, release.is_set)
+        loop.call_soon_threadsafe(entered.set)
+        try:
+            conn.execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1"
+                " FROM n WHERE NOT done()) SELECT max(i) FROM n"
+            ).fetchone()
+        finally:
+            exited.set()
+        return []
+
+    monkeypatch.setattr(storage, "_agents", rank)
+    request = asyncio.create_task(report(client))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await ctx.db.run(lambda c: c.execute("CREATE TABLE last_write(x)"))
+        await asyncio.wait_for(component.stop(), 0.75)
+        assert exited.is_set()
+        busy = await ctx.db.run(
+            lambda c: c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        )
+        assert not busy
+    finally:
+        release.set()
+        await request
 
 
 async def test_overlapping_requests_share_one_worker(
@@ -168,7 +279,9 @@ async def test_overlapping_requests_share_one_worker(
     release = threading.Event()
     calls = 0
 
-    def scan(path: Path, deadline: float) -> dict[str, Any]:
+    def scan(
+        path: Path, deadline: float, stop: threading.Event | None = None
+    ) -> dict[str, Any]:
         nonlocal calls
         calls += 1
         loop.call_soon_threadsafe(entered.set)

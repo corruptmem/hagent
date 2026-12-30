@@ -2041,7 +2041,9 @@ The app reports the database size in the diagnostics. Above the setting
 issue through the link (`docs/link.md`, "Database size").
 From System health or Troubleshooting, the operator can request the size of
 each table, its largest agents and the last results of the cleanup jobs.
-A worker reads a separate snapshot for up to ten seconds. The periodic
+A worker reads the SQLite page statistics and the chat and room byte
+counters. It estimates other agent figures from a small sample. The
+report marks missing figures and has a two-second limit. The periodic
 size check does no scan. See "Read the storage report" in `docs/api.md`.
 
 TASK-255 removed sections 13.1 to 13.4 and 13.6: context compaction, caching

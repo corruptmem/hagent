@@ -5845,20 +5845,28 @@ one scan. The response has these fields.
 - `tables` gives one entry per table, including the SQLite schema. Each
   entry has a `name` and `used_bytes`. This size includes all pages of the
   table and its indexes. It excludes free pages and the write-ahead log.
-  The largest tables come first when the size scan completes.
-- `by_agent` is true for a table with an `agent_id` column. Its `agents`
-  array gives up to five agents in order of decreasing `bytes`, then by
-  `agent_id`. Each entry also gives the agent `name` or null if unknown.
-  Rows with a null agent ID do not count. Agents can share a page. Thus
-  `bytes` measures the column values, including the ID. SQLite counts the
-  bytes of text and binary values and the text form of numbers. Null
-  values count as zero. This measure excludes indexes and page overhead.
-  For a table without an agent column, `agents` is null.
-- `partial` is true if the scan reached its ten-second limit. Unfinished
-  sizes and lists are null. An empty list means that no agent has data.
-  If the worker cannot read the database or return a result within one
-  more second, the route gives 503 `unavailable`.
-- `retention` gives the last completed run of each scheduled cleanup.
+  Measured sizes come first, largest first. A null size means the scan
+  could not count all the pages of this table.
+- `by_agent` is true for tables with an `agent_id` column and for
+  `room_messages`. The `agents` array gives up to five agents in order of
+  decreasing `bytes`, then by `agent_id`. Each entry gives the agent
+  `name` or null if unknown. `agent_source` gives the method.
+  - `counter` uses the chat and room allowances. These counters charge at
+    least 1 KiB per post. Room messages count toward the agent that created
+    the room. Rooms a person created do not count. Until the counters
+    include old messages after an upgrade, the affected list is null.
+  - `sample` gives an estimate. The worker probes up to 48 row IDs across
+    the table and scales the bytes of the sampled values to the ID range.
+    Gaps count as zero. The estimate excludes indexes and page overhead.
+    It can miss agents or large records. The page labels it “about”.
+  - For other tables, `agent_source` and `agents` are null.
+- `partial` is true if a size or an applicable agent list is unavailable.
+  Missing lists are null. An empty list means no agent data. One page
+  count can take up to 200 ms. The scan allows 1.7 seconds in all.
+  The route returns the available figures within two seconds or gives
+  503 `unavailable` if the worker cannot return a result in time.
+- `retention` gives the last completed run of each scheduled cleanup
+  of the main database. The radio store has its own cleanup.
   The keys are `agent_retention`, `record_retention`, `files`, `traces`,
   `scheduler`, `proposals` and `versions`. Each value is null until the
   first run after the update. Then it holds `finished_at` in UTC and

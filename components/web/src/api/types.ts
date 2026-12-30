@@ -642,6 +642,7 @@ export interface StorageReport {
     name: string;
     used_bytes: number | null;
     by_agent: boolean;
+    agent_source: "sample" | "counter" | null;
     agents: { agent_id: string; name: string | null; bytes: number }[] | null;
   }[];
   retention: Record<

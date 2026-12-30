@@ -22,13 +22,15 @@ function StorageView({ report }: { report: Report }) {
   return (
     <>
       <p>
-        Database at {formatDate(report.now)}. Table sizes include indexes.
-        Agents share pages, so the five largest agents in each table show only
-        the size of their values.
+        Database at {formatDate(report.now)}. Table sizes include indexes. Chat
+        and room figures use byte counters. Room messages count toward the agent
+        that created the room. Other agent figures use a sample that can miss
+        some agents.
       </p>
       {report.partial ? (
         <p role="status">
-          The scan reached its time limit. Some measurements are missing.
+          Some measurements are missing. The scan can reach its time limit, find
+          too few records or find counters that are still updating.
         </p>
       ) : null}
       <TableWrap>
@@ -95,6 +97,7 @@ function StorageView({ report }: { report: Report }) {
                           <bdi title={agent.agent_id}>
                             {nameText(agent.name ?? agent.agent_id)}
                           </bdi>{" "}
+                          {table.agent_source === "sample" ? "about " : ""}
                           {formatBytes(agent.bytes)}
                         </div>
                       ))

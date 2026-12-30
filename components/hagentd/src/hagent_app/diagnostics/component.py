@@ -28,6 +28,7 @@ import contextlib
 import logging
 import os
 import sqlite3
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -112,6 +113,7 @@ class DiagnosticsComponent:
         self.trace = AllocationTrace()
         self._proc = proc_root
         self._cgroup = cgroup_root
+        self._scan_stop = threading.Event()
         self._scan: asyncio.Task[dict[str, Any]] | None = None
         self._ctx: AppContext | None = None
 
@@ -127,12 +129,15 @@ class DiagnosticsComponent:
     async def start(self, ctx: AppContext) -> None:
         """Start the stall watch."""
         self._ctx = ctx
+        self._scan_stop.clear()
         self.apply_stall_threshold()
         self.watch.start()
         self._db_task = asyncio.create_task(self._database_loop(), name="db-size")
 
     async def stop(self) -> None:
         """Stop the stall watch, the allocation trace and the size reads."""
+        self._ctx = None
+        self._scan_stop.set()
         task, self._db_task = self._db_task, None
         if task is not None:
             task.cancel()
@@ -140,7 +145,12 @@ class DiagnosticsComponent:
                 await task
         self.watch.stop()
         self.trace.disable()
-        self._ctx = None
+        # Cancelling to_thread would leave the reader holding the WAL.
+        # Wait for SQLite to release the snapshot before Database.close.
+        scan, self._scan = self._scan, None
+        if scan is not None:
+            with contextlib.suppress(sqlite3.Error):
+                await asyncio.shield(scan)
 
     # ------------------------------------------------------------ data
 
@@ -268,13 +278,16 @@ class DiagnosticsComponent:
             deadline = time.monotonic() + storage.SCAN_SECONDS
             self._scan = asyncio.create_task(
                 asyncio.to_thread(
-                    storage.scan, self._ctx.config.database_path, deadline
+                    storage.scan,
+                    self._ctx.config.database_path,
+                    deadline,
+                    self._scan_stop,
                 )
             )
         try:
             # Let SQLite interrupt the scan and return partial results. Bound
             # the HTTP wait separately in case a file read stalls.
-            async with asyncio.timeout(storage.SCAN_SECONDS + 1):
+            async with asyncio.timeout(1.95):
                 return json_response(await asyncio.shield(self._scan))
         except (TimeoutError, sqlite3.Error) as exc:
             _LOG.warning("cannot measure storage: %s", exc)
