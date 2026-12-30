@@ -2832,6 +2832,41 @@ async def test_a_long_chat_stays_below_the_history_size(settings: Settings) -> N
     assert saved < 60_000
 
 
+async def test_the_saved_history_has_no_copy_of_the_instructions(
+    settings: Settings,
+) -> None:
+    text = "One rule of the instructions."
+    settings.instructions.write_text(text)
+    fake = FakeChannel()
+    items = [fake.put("message", {"text": f"Hi {n}"}) for n in range(2)]
+    model = await _do(settings, fake, _hello, *items)
+    assert all(text in (info.instructions or "") for info in model.info)
+    saved = (settings.state / "threads" / "chat.json").read_text()
+    assert "Hi 1" in saved
+    assert text not in saved
+
+
+async def test_the_operator_reads_that_the_history_did_not_parse(
+    settings: Settings,
+) -> None:
+    file = _talk(settings)
+    file.write_text("{")
+    fake = FakeChannel()
+    items = [fake.put("message", {"text": f"Hi {n}"}) for n in range(2)]
+    await _do(settings, fake, _hello, *items)
+    assert [m["text"] for m in fake.posted()] == [f"Hello.\n\n{NO_HISTORY}", "Hello."]
+    assert file.with_suffix(".bad").read_text() == "{"
+
+
+def test_a_full_disk_does_not_stop_a_turn_without_its_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    History(tmp_path).save(_turns(1))
+    (tmp_path / "threads" / "chat.json").write_text("{")
+    _no_space(monkeypatch)
+    assert History(tmp_path).load() == []
+
+
 def test_a_history_that_does_not_parse_never_stops_the_agent(tmp_path: Path) -> None:
     history = History(tmp_path)
     assert history.load() == []
@@ -3252,6 +3287,18 @@ def test_settings_from_the_environment() -> None:
     assert settings.cache == "5m"
     assert Settings.from_env({"AGENTD_CACHE": "2h"}).cache == "1h"
     assert Settings.from_env({}) == Settings()
+
+
+@pytest.mark.parametrize("value", ["", "60k", "4096.5", "0", "-1"])
+def test_a_wrong_number_in_the_settings_gives_the_default(
+    value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    names = ("AGENTD_MAX_TOKENS", "AGENTD_HISTORY_TOKENS")
+    assert Settings.from_env(dict.fromkeys(names, value)) == Settings()
+    assert [r.levelname for r in caplog.records] == ["WARNING"] * 2
+    for name, line in zip(names, caplog.messages, strict=True):
+        assert name in line
+        assert repr(value) in line
 
 
 def test_the_packaged_instructions_apply_without_the_file(tmp_path: Path) -> None:
