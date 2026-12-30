@@ -92,6 +92,9 @@ ISSUE_LOW_CREDIT: Final = "low_credit"
 SPEND_REVISION: Final = 25
 SPEND: Final = "spend"
 ISSUE_SPEND_DIFFERENCE: Final = "spend_difference"
+# The repair issue when another installation of the app answers at the address of
+# the entry (TASK-293.15): the translation key and the issue ID prefix.
+ISSUE_ANOTHER_APP: Final = "another_app"
 # The link revision that added the database size (TASK-219): the ``hello``
 # field and the message ``database``. ``large`` raises one repair issue (the
 # translation key and the issue ID prefix ``database_size``). An app before

@@ -137,6 +137,7 @@ from dataclasses import dataclass
 from typing import Any, TypedDict
 
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
+from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -157,6 +158,7 @@ from .const import (
     INPUTS_REVISION,
     INSTALLATION_BUDGETS,
     ISSUE_AGENT_BUDGET,
+    ISSUE_ANOTHER_APP,
     ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
     ISSUE_DATABASE_SIZE,
@@ -254,11 +256,6 @@ def device_fields(item: Mapping[str, Any]) -> DeviceFields:
         "serial_number": text(item.get("serial_number")),
         "configuration_url": web_url(item.get("configuration_url")),
     }
-
-
-def hub_identifier(entry_id: str) -> tuple[str, str]:
-    """The identifier of the device of the app."""
-    return (DOMAIN, f"app_{entry_id}")
 
 
 def agent_of(ident: str) -> str:
@@ -412,6 +409,11 @@ def spend_issue_id(entry_id: str) -> str:
     return f"{ISSUE_SPEND_DIFFERENCE}_{entry_id}"
 
 
+def another_app_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of another app at the address (TASK-293.15)."""
+    return f"{ISSUE_ANOTHER_APP}_{entry_id}"
+
+
 def database_issue_id(entry_id: str) -> str:
     """The ID of the repair issue of a large database (TASK-219)."""
     return f"{ISSUE_DATABASE_SIZE}_{entry_id}"
@@ -429,6 +431,7 @@ def issue_prefixes(entry_id: str) -> tuple[str, ...]:
         delivery_issue_id(entry_id),
         credit_issue_id(entry_id),
         spend_issue_id(entry_id),
+        another_app_issue_id(entry_id),
         database_issue_id(entry_id),
     )
 
@@ -560,7 +563,7 @@ class HagentRuntime:
     @property
     def hub_identifier(self) -> tuple[str, str]:
         """The device registry identifier of the hagent device."""
-        return hub_identifier(self.entry.entry_id)
+        return (DOMAIN, f"app_{self.entry.entry_id}")
 
     def tracked(self, platform: str) -> set[str]:
         """The agent IDs that ``platform`` added entities for."""
@@ -613,7 +616,9 @@ class HagentRuntime:
 
     @callback
     def on_connection(self, connected: bool) -> None:
-        """The link opened or closed."""
+        """The link opened or closed, or it stays down for a new reason."""
+        ident = another_app_issue_id(self.entry.entry_id)
+        ir.async_delete_issue(self.hass, DOMAIN, ident)
         if not connected and self.radio is not None:
             self.radio.apply(None)
         if not connected:
@@ -624,12 +629,31 @@ class HagentRuntime:
 
     @callback
     def on_refused(self) -> None:
-        """The app refused the secret, or it is another app: HA asks the user. HA
-        keeps one flow for each entry."""
+        """The app refused the secret: HA asks the user for the new one. HA keeps
+        one flow for each entry."""
         self.entry.async_start_reauth(self.hass)
 
+    @callback
+    def on_another_app(self) -> None:
+        """Another installation answers. It took the secret, so a new secret does
+        not help. Nothing changes until the user removes the entry."""
+        self._end_reauth()
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            another_app_issue_id(self.entry.entry_id),
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_ANOTHER_APP,
+            translation_placeholders={
+                "host": str(self.entry.data[CONF_HOST]),
+                "port": str(self.entry.data[CONF_PORT]),
+            },
+        )
+
     def _end_reauth(self) -> None:
-        """End the flow that asks the user: the link is open again."""
+        """End the flow that asks for the secret: the app took the old one."""
         for flow in list(self.entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})):
             self.hass.config_entries.flow.async_abort(flow["flow_id"])
 

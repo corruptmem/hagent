@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
+import json
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -13,14 +16,15 @@ from custom_components.hagent.link import link_url, open_link
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from .conftest import FakeApp, agent, make_entry, setup_entry, wait_for
+from .conftest import FakeApp, make_entry, setup_entry, wait_for
 
-REPLACE = "reauth_replace"
+PACKAGE = Path(config_flow.__file__).parent
 NEW = "new-secret-0123456789abcdefghijklmnopqrstuvwxyz"
 
 
@@ -94,30 +98,27 @@ async def test_the_new_secret_opens_the_link_again(
     assert "has an update listener" not in caplog.text
 
 
-async def replace(hass: HomeAssistant, yes: bool = True) -> Any:
-    [flow] = flows(hass)
-    return await hass.config_entries.flow.async_configure(
-        flow["flow_id"], {"replace": yes}
+def registry(hass: HomeAssistant, entry: MockConfigEntry) -> tuple[Any, ...]:
+    """All that HA keeps for the entry."""
+    return (
+        entry.unique_id,
+        dict(entry.data),
+        dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id),
+        er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id),
     )
 
 
-async def test_the_entry_follows_a_new_installation_id(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """A restore with a new identity has the same agents: nothing goes."""
-    entry = await refused(hass, fake_app)
-    before = unique_ids(hass, entry)
-    fake_app.installation_id = "installation-2"
-    result = await submit(hass, NEW)
-    assert (result["type"], result["step_id"]) == (FlowResultType.FORM, REPLACE)
-    assert result["description_placeholders"]["old"] == "installation-1"
-    assert result["description_placeholders"]["new"] == "installation-2"
-    assert result["description_placeholders"]["goes"] == "- Nothing"
-    assert entry.unique_id == "installation-1"
-    assert (await replace(hass))["reason"] == "reauth_successful"
-    await wait_for(hass, lambda: entry.runtime_data.connected)
-    assert entry.unique_id == "installation-2"
-    assert unique_ids(hass, entry) == before
+def notice(hass: HomeAssistant, entry: MockConfigEntry) -> ir.IssueEntry | None:
+    return ir.async_get(hass).async_get_issue(DOMAIN, f"another_app_{entry.entry_id}")
+
+
+async def add(hass: HomeAssistant, app: FakeApp, secret: str = NEW) -> Any:
+    """Add integration, by hand."""
+    return await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={"host": "127.0.0.1", "port": app.port, CONF_SECRET: secret},
+    )
 
 
 # aiohttp starts its heartbeat timer again when a frame comes during ``close``. The
@@ -125,66 +126,90 @@ async def test_the_entry_follows_a_new_installation_id(
 LATE_FRAME = pytest.mark.parametrize("expected_lingering_timers", [True])
 
 
+ANOTHER = (
+    "Another hagent answers at this address. "
+    "To use it, remove this entry and add hagent again."
+)
+
+
+def test_the_texts_say_what_to_do_with_another_app() -> None:
+    texts = json.loads((PACKAGE / "strings.json").read_text())
+    assert texts["config"]["abort"]["another_app"] == ANOTHER
+    assert ANOTHER in texts["issues"]["another_app"]["description"]
+
+
 @LATE_FRAME
-@pytest.mark.parametrize("secret", [NEW, None], ids=["new-secret", "same-secret"])
-async def test_another_app_removes_nothing_without_a_confirmation(
-    hass: HomeAssistant, fake_app: FakeApp, secret: str | None
+async def test_another_app_with_the_same_secret_changes_nothing(
+    hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
-    fake_app.agents = [agent(), agent(id="agent-2", name="Garden")]
     entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(entry.runtime_data.agents) == 2)
+    await wait_for(hass, lambda: bool(entry.runtime_data.agents))
     await hass.async_block_till_done()
-    before = unique_ids(hass, entry)
-    of_first = [i for i in before.values() if i.startswith("agent-1_")]
-    of_second = [i for i in before.values() if i.startswith("agent-2_")]
-    lost = "agent-1_output_room"
-    assert lost in of_first
-    fake_app.installation_id = "installation-2"
-    # The first agent has one output less, and the second one is gone.
-    kept = [o for o in agent()["outputs"] if o["key"] != "room"]
-    fake_app.agents = [agent(outputs=kept)]
-    if secret is not None:
-        fake_app.secret = secret
+    before, agents = registry(hass, entry), fake_app.agents
+    fake_app.installation_id, fake_app.agents = "installation-2", []
+    count = fake_app.connects
     await fake_app.drop()
-    await wait_for(hass, lambda: bool(flows(hass)))
-    if secret is not None:
-        await submit(hass, secret)
-    [flow] = flows(hass)
-    assert flow["step_id"] == REPLACE
-    # More tries of the link change nothing either.
-    count = fake_app.connects + fake_app.refused
-    await wait_for(hass, lambda: fake_app.connects + fake_app.refused >= count + 2)
+    await wait_for(hass, lambda: fake_app.connects >= count + 3)
     assert not entry.runtime_data.connected
-
-    result = await replace(hass, yes=False)
-    assert result["errors"] == {"base": "not_confirmed"}
-    assert result["description_placeholders"]["goes"] == (
-        f"- Garden: the device and {len(of_second)} entities\n- Heating: 1 entity"
-    )
-    assert unique_ids(hass, entry) == before
-    assert entry.unique_id == "installation-1"
-
-    assert (await replace(hass))["reason"] == "reauth_successful"
-    await wait_for(hass, lambda: entry.runtime_data.connected)
-    await hass.async_block_till_done()
-    left = set(unique_ids(hass, entry).values())
-    assert left == set(before.values()) - {*of_second, lost}
+    assert notice(hass, entry) is not None
+    # A new secret does not help, so HA does not ask for one.
     assert flows(hass) == []
+    assert registry(hass, entry) == before
+
+    # The first app comes back.
+    fake_app.installation_id, fake_app.agents = "installation-1", agents
+    await wait_for(hass, lambda: entry.runtime_data.connected)
+    assert notice(hass, entry) is None
+    assert registry(hass, entry) == before
 
 
-async def test_the_warning_comes_again_when_more_goes(
+@LATE_FRAME
+async def test_the_notice_goes_with_the_entry_and_with_another_error(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: entry.runtime_data.connected)
+    fake_app.installation_id = "installation-2"
+    await fake_app.drop()
+    await wait_for(hass, lambda: notice(hass, entry) is not None)
+    fake_app.secret = NEW
+    await wait_for(hass, lambda: bool(flows(hass)))
+    assert notice(hass, entry) is None
+    fake_app.secret = entry.data[CONF_SECRET]
+    await wait_for(hass, lambda: notice(hass, entry) is not None)
+    await wait_for(hass, lambda: flows(hass) == [])
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert notice(hass, entry) is None
+
+
+async def test_the_repair_refuses_another_app(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
     entry = await refused(hass, fake_app)
-    before = unique_ids(hass, entry)
-    fake_app.installation_id = "installation-2"
-    assert (await submit(hass, NEW))["step_id"] == REPLACE
-    fake_app.agents = []
-    result = await replace(hass)
-    assert result["type"] is FlowResultType.FORM
-    assert "- Heating: the device and" in result["description_placeholders"]["goes"]
-    assert unique_ids(hass, entry) == before
-    assert (await replace(hass))["reason"] == "reauth_successful"
+    before = registry(hass, entry)
+    fake_app.installation_id, fake_app.agents = "installation-2", []
+    result = await submit(hass, NEW)
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "another_app")
+    await hass.async_block_till_done()
+    assert registry(hass, entry) == before
+
+
+@LATE_FRAME
+@pytest.mark.parametrize("ident", [None, "", 5], ids=["none", "empty", "number"])
+async def test_a_hello_without_an_installation_id_is_a_protocol_error(
+    hass: HomeAssistant, fake_app: FakeApp, ident: Any
+) -> None:
+    entry = await refused(hass, fake_app)
+    before = registry(hass, entry)
+    fake_app.hello_extra, fake_app.agents = {"installation_id": ident}, []
+    # The repair, Add integration and the link itself.
+    assert (await submit(hass, NEW))["errors"] == {"base": "protocol"}
+    assert (await add(hass, fake_app))["errors"] == {"base": "protocol"}
+    fake_app.secret = entry.data[CONF_SECRET]
+    count = fake_app.connects
+    await wait_for(hass, lambda: fake_app.connects >= count + 2)
+    assert not entry.runtime_data.connected
+    assert registry(hass, entry) == before
 
 
 @pytest.fixture
@@ -204,16 +229,25 @@ def held(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]
     return done, go
 
 
-@pytest.mark.parametrize("change", ["secret", "host", "removed", "old-secret"])
+@pytest.mark.parametrize(
+    ("step", "change"),
+    [
+        *itertools.product(["repair", "add"], ["secret", "host", "removed"]),
+        # The app takes the old secret again: the repair is over.
+        ("repair", "old-secret"),
+    ],
+)
 async def test_a_late_step_does_not_write_over_a_newer_change(
     hass: HomeAssistant,
     fake_app: FakeApp,
     held: tuple[asyncio.Event, asyncio.Event],
+    step: str,
     change: str,
 ) -> None:
     done, go = held
     entry = await refused(hass, fake_app)
-    first = asyncio.create_task(submit(hass, NEW))
+    late = submit(hass, NEW) if step == "repair" else add(hass, fake_app)
+    first = asyncio.create_task(late)
     await done.wait()
     newest = "newest-secret-0123456789abcdefghijklmnopqrst"
     old = dict(entry.data)
@@ -226,7 +260,6 @@ async def test_a_late_step_does_not_write_over_a_newer_change(
     elif change == "removed":
         await hass.config_entries.async_remove(entry.entry_id)
     else:
-        # The app takes the old secret again: the link is open.
         fake_app.secret = old[CONF_SECRET]
         await wait_for(hass, lambda: entry.runtime_data.connected)
     data = dict(entry.data)
@@ -235,39 +268,30 @@ async def test_a_late_step_does_not_write_over_a_newer_change(
     assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "entry_changed")
     await hass.async_block_till_done()
     assert dict(entry.data) == data
+    left = [] if change == "removed" else [entry]
+    assert hass.config_entries.async_entries(DOMAIN) == left
     if change == "secret":
         assert data[CONF_SECRET] == newest
         assert entry.runtime_data.connected
 
 
-async def test_a_second_entry_for_the_same_address_is_refused(
-    hass: HomeAssistant, fake_app: FakeApp
+@pytest.mark.parametrize("known", [False, True], ids=["new-app", "known-app"])
+async def test_no_two_entries_have_the_same_address(
+    hass: HomeAssistant, fake_app: FakeApp, known: bool
 ) -> None:
-    """The link of the first entry then has another app: the user repairs it."""
+    """Another app now answers at the address of the first entry."""
     entry = await refused(hass, fake_app)
     fake_app.installation_id = "installation-2"
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN,
-        context={"source": SOURCE_USER},
-        data={"host": "127.0.0.1", "port": fake_app.port, CONF_SECRET: NEW},
-    )
+    if known:
+        make_entry(fake_app, port=1).add_to_hass(hass)
+    entries = hass.config_entries.async_entries(DOMAIN)
+    before = [registry(hass, found) for found in entries]
+    result = await add(hass, fake_app)
     assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "same_address")
-    assert hass.config_entries.async_entries(DOMAIN) == [entry]
-    assert len(flows(hass)) == 1
-
-
-async def test_two_entries_never_have_the_same_app(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    entry = await refused(hass, fake_app)
-    other = MockConfigEntry(domain=DOMAIN, unique_id="installation-2")
-    other.add_to_hass(hass)
-    data = dict(entry.data)
-    fake_app.installation_id = "installation-2"
-    result = await submit(hass, NEW)
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
-    assert (dict(entry.data), entry.unique_id) == (data, "installation-1")
+    await hass.async_block_till_done()
+    assert hass.config_entries.async_entries(DOMAIN) == entries
+    assert [registry(hass, found) for found in entries] == before
+    assert entry in entries
 
 
 async def test_the_flow_goes_when_the_app_takes_the_secret_again(
@@ -285,11 +309,7 @@ async def test_a_second_set_up_by_hand_also_takes_the_new_secret(
 ) -> None:
     entry = await refused(hass, fake_app)
     old = entry.runtime_data
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN,
-        context={"source": SOURCE_USER},
-        data={"host": "127.0.0.1", "port": fake_app.port, CONF_SECRET: NEW},
-    )
+    result = await add(hass, fake_app)
     assert result["reason"] == "already_configured"
     await wait_for(hass, lambda: entry.runtime_data is not old)
     await wait_for(hass, lambda: entry.runtime_data.connected)

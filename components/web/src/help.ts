@@ -594,7 +594,7 @@ export const INTEGRATION = {
   secret: "Link secret",
   make: "Make a new secret",
   confirm:
-    "The link to Home Assistant closes at once, and the entities of the agents are unavailable. Home Assistant asks for the new secret in the hagent entry. The link opens again when you enter it there.",
+    "The link to Home Assistant closes at once, and the entities of the agents are unavailable. Home Assistant asks for the new secret in the hagent entry. The link opens again when you enter it there. If Home Assistant does not ask, its hagent integration is older: add the integration again with the same address and the new secret.",
   once: "Copy the secret now and enter it in Home Assistant. This page does not show it again.",
 } as const;
 

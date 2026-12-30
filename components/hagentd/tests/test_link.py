@@ -477,9 +477,11 @@ async def test_a_new_secret_also_ends_a_link_that_still_starts(
     ws = await env.connect()
     await asyncio.wait_for(reads.wait(), WAIT_SECONDS)
     await env.link.renew_secret()
-    go.set()
+    # The app does not wait for the read.
     msg = await ws.receive(timeout=WAIT_SECONDS)
     assert msg.type in {WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED}
+    go.set()
+    await wait_until(lambda: not env.link._starting)
     assert env.link.integration_revision() is None
 
 

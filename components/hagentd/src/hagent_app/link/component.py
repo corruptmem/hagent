@@ -245,6 +245,9 @@ class _Connection:
         and the sender waits for it."""
         with contextlib.suppress(Exception):
             async with asyncio.timeout(CLOSE_SECONDS):
+                if self.sender is not None:
+                    # The sender ends the socket after the last message.
+                    await asyncio.wait({self.sender})
                 await self.ws.close()
         if self.sender is not None:
             self.sender.cancel()
@@ -313,6 +316,8 @@ class LinkComponent:
         # Only the on/off switch: the link changes no definition.
         self._service: AgentSwitch | None = None
         self._connections: set[_Connection] = set()
+        # The connections that wait for their hello. The app does not use them.
+        self._starting: set[_Connection] = set()
         # A snapshot leaves in the order in which the app read it.
         self._sending = asyncio.Lock()
         # Counts the connections: the newest one gets the events.
@@ -375,7 +380,7 @@ class LinkComponent:
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
-        for conn in list(self._connections):
+        for conn in [*self._connections, *self._starting]:
             conn.close()
         for handle in self._deferred.values():
             handle.cancel()
@@ -460,7 +465,7 @@ class LinkComponent:
                 _LOG.exception("cannot write the new link secret")
                 msg = "the app cannot write the new link secret; the old one stays"
                 raise ApiError(500, "secret_not_saved", msg) from err
-            open_now = list(self._connections)
+            open_now = [*self._connections, *self._starting]
             for conn in open_now:
                 # Not at the end of the queue: the sender can wait for a client
                 # that reads nothing.
@@ -500,14 +505,18 @@ class LinkComponent:
         revision = integration_revision(request.headers.get(REVISION_HEADER))
         conn = _Connection(ws, revision, request.transport)
         sender = conn.sender = asyncio.create_task(self._sender(conn))
+        self._starting.add(conn)
         try:
-            hello = await self._hello(revision)
             if secret != self._secret:
                 # A new secret came after the check above.
+                return ws
+            hello = await self._hello(revision)
+            if conn.closed:
                 return ws
             conn.send(hello)
             self._count += 1
             conn.opened = self._count
+            self._starting.discard(conn)
             self._connections.add(conn)
             if len(self._connections) == 1 and self.radio_sink is not None:
                 self.radio_sink.link_state(True)
@@ -520,6 +529,7 @@ class LinkComponent:
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
+            self._starting.discard(conn)
             self._retire(conn)
             for task in list(conn.tasks):
                 task.cancel()

@@ -282,6 +282,10 @@ the old one:
 3. In HA, open Settings > Devices & services. The `hagent` entry asks for the new secret.
    Enter it. The entities keep their history.
 
+An older hagent integration does not ask for the new secret. Then select Add integration >
+`hagent` in HA, and enter the same host and port and the new secret. HA finds the entry that
+you have and updates it. The entities keep their history.
+
 Each install has its own installation ID, so HA can hold one entry for each
 install at the same time. Do not let
 two installs run the same agent: they then write the same HA entities. A
@@ -694,17 +698,18 @@ To start the new install as a separate install, add `--new-identity` to the rest
 command. The app then makes a new installation ID and a new link secret at the first
 start. Turn off on one install each agent that runs on the other. Then select one case:
 
-- **The new install takes the address of the old one.** Do not add the integration again.
-  In HA, open Settings > Devices & services. The `hagent` entry asks for the new secret.
-  Enter it. HA then shows that another app answers, and which devices and entities it
-  removes. With the same agents, the list is "Nothing". Confirm it, and the entry keeps its
-  entities. If the list names agents that you want to keep, close the window: nothing changes.
+- **The new install takes the address of the old one.** First update the hagent integration
+  in HA: an older one can remove entities without a question. The integration then changes
+  nothing, and a repair issue in HA says: "Another hagent answers at this address. To use it,
+  remove this entry and add hagent again." When you delete the entry, HA removes its devices and
+  entities. Then add the integration again (step 6 of this guide). To keep the entities with
+  their history and your changes, do not use `--new-identity`.
 - **The new install has its own address,** for example next to the old one. Add the
   integration as a new entry (step 6 of this guide).
 
-If HA has two `hagent` entries for one address, one of them has the entities of the agents
-and shows them as unavailable. The other one has only the entity "App link". Delete only
-this other one. Then enter the secret in the first one.
+HA has at most one `hagent` entry for one address. If you have two from an older version, one of
+them has the entities of the agents. The other one has only the entity "App link". Delete only
+this other one.
 
 **The entities of a copy.** The copy keeps the IDs of the agents, also with
 `--new-identity`. The ID of each HA entity holds the ID of its agent, and HA
