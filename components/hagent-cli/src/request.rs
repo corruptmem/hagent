@@ -365,6 +365,19 @@ mod tests {
         );
     }
 
+    /// HA renders `variables` in their order. A comparison of two objects does
+    /// not see the order, so the test compares the text.
+    #[test]
+    fn the_keys_of_a_body_keep_their_order() {
+        let config = r#"{"variables":{"z":2,"a":"{{ z + 1 }}"},"alias":"A"}"#;
+        let line = ["automation", "create", "--reason", "r", "--config", config];
+        assert!(built(&line).1.to_string().contains(config));
+        let whole = format!(r#"{{"reason":"r","config":{config}}}"#);
+        let line = ["api", "POST", "/automations", "--body", &whole];
+        let body = parse_line(&line).unwrap().body_object().unwrap();
+        assert_eq!(serde_json::Value::Object(body).to_string(), whole);
+    }
+
     #[test]
     fn bodies() {
         let line = [

@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 # The reasons are in README.md, "Dependencies".
 httparse = "=1.10.1"
-serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "preserve_order", "raw_value"] }
 signal-hook = { version = "=0.4.6", default-features = false, features = ["iterator"] }
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 

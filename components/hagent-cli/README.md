@@ -52,6 +52,6 @@ local.
 | Crate | Reason |
 |---|---|
 | `httparse` | It parses the head of an HTTP answer. A full HTTP client is larger and has proxy and retry rules of its own. |
-| `serde_json` | JSON. `arbitrary_precision` keeps the digits of a number. `raw_value` keeps the bytes of an answer. |
+| `serde_json` | JSON. `arbitrary_precision` keeps the digits of a number. `preserve_order` keeps the order of the keys, because the order of `variables` in an automation has a meaning. `raw_value` keeps the bytes of an answer. |
 | `signal-hook` | SIGINT and SIGTERM in a thread, with no unsafe code here. |
 | `tungstenite` | The WebSocket protocol for the HA commands. |
