@@ -61,6 +61,16 @@ async def async_check_admin(hass: HomeAssistant, context: Context | None) -> Non
         raise Unauthorized(context=context)
 
 
+def _distinct(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object of JSON. Raise ``ValueError`` for two equal keys: the number 3
+    and the text "3" are the same key in JSON, and one value would go."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        msg = "two keys are equal"
+        raise ValueError(msg)
+    return found
+
+
 def invoke_data(data: Mapping[Any, Any]) -> dict[str, Any]:
     """The field ``data`` of ``hagent.invoke`` as JSON values.
 
@@ -69,13 +79,12 @@ def invoke_data(data: Mapping[Any, Any]) -> dict[str, Any]:
     cannot hold.
     """
     try:
-        found: dict[str, Any] = json.loads(
-            json.dumps(data, default=json_encoder_default)
-        )
+        encoded = json.dumps(data, default=json_encoder_default, allow_nan=False)
+        found: dict[str, Any] = json.loads(encoded, object_pairs_hook=_distinct)
     except (TypeError, ValueError, RecursionError) as err:
         msg = (
             "hagent.invoke: `data` holds a value or a key that JSON cannot hold. Use"
-            " texts, numbers, dates, lists and mappings, with texts as keys"
+            " texts, numbers, dates, lists and mappings, with different texts as keys"
         )
         raise ServiceValidationError(msg) from err
     return found

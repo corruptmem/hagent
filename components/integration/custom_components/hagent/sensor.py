@@ -16,10 +16,12 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import UnitOfTime
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.helpers.typing import StateType
+from homeassistant.util import dt as dt_util
 
 from .const import (
     COST_DAY_START,
@@ -150,8 +152,19 @@ class AgentLastResultSensor(HagentAgentEntity, SensorEntity):
         return dict(self.agent.get("last_result") or {})
 
 
-class AgentCostSensor(HagentAgentEntity, SensorEntity):
-    """The cost of the agent today, in USD."""
+class AgentCostSensor(HagentAgentEntity, RestoreEntity, SensorEntity):
+    """The cost of the agent today, in USD.
+
+    ``last_reset`` is the start of the budget day. HA then starts a new cycle
+    each day, and the sum of its statistics grows by the spend of the day.
+
+    HA also takes the first ``last_reset`` after a state without one for a new
+    cycle, and adds the whole value of the day again. So a day never gets a
+    ``last_reset`` after it showed a value without one: the sensor waits for the
+    next budget day. HA keeps the day of the last value over a restart. Without
+    it (a new entity, or an older integration ran in between), an older value of
+    this day can be there, so the sensor waits too.
+    """
 
     _attr_translation_key = "cost_today"
     _attr_device_class = SensorDeviceClass.MONETARY
@@ -161,6 +174,10 @@ class AgentCostSensor(HagentAgentEntity, SensorEntity):
 
     def __init__(self, runtime: HagentRuntime, agent_id: str) -> None:
         super().__init__(runtime, agent_id, "cost_today")
+        # The start of the budget day of the last value, and whether that day has
+        # a ``last_reset``. For a value with no day, the time of the value.
+        self._day = dt_util.utcnow()
+        self._has_reset = False
 
     @property
     def native_value(self) -> float | None:
@@ -170,9 +187,43 @@ class AgentCostSensor(HagentAgentEntity, SensorEntity):
 
     @property
     def last_reset(self) -> datetime | None:
-        """The start of the budget day of the value. HA then starts a new cycle
-        each day, and the sum of its statistics grows by the spend of the day."""
-        return parse_datetime(self.agent.get(COST_DAY_START))
+        """The start of the budget day, if the whole day has it."""
+        return self._day if self._has_reset else None
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """The day of the last value, for the next start of HA."""
+        return RestoredExtraData(
+            {"day": self._day.isoformat(), "has_reset": self._has_reset}
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Take the day of the last value before HA writes the first state."""
+        stored = await self.async_get_last_extra_data()
+        found = {} if stored is None else stored.as_dict()
+        day = parse_datetime(found.get("day"))
+        if day is not None:
+            self._day, self._has_reset = day, found.get("has_reset") is True
+        self._follow_day()
+        await super().async_added_to_hass()
+
+    @callback
+    def _async_changed(self, _agent_id: str | None = None) -> None:
+        self._follow_day()
+        super()._async_changed(_agent_id)
+
+    def _follow_day(self) -> None:
+        """Take the budget day of a new value."""
+        if not self.available or self.native_value is None:
+            return
+        start = parse_datetime(self.agent.get(COST_DAY_START))
+        if start is None:
+            # An app before revision 24.
+            self._day, self._has_reset = dt_util.utcnow(), False
+        elif start > self._day:
+            self._day, self._has_reset = start, True
+        elif start < self._day:
+            self._has_reset = False
 
     def _source(self) -> Any:
         return (super()._source(), self.last_reset)

@@ -470,8 +470,16 @@ async def test_invoke_sends_a_date_as_text(
 
 @pytest.mark.parametrize(
     "data",
-    [{"a": [object()]}, {"a": timedelta(hours=1)}, {date(2026, 12, 30): 1}],
-    ids=["object", "duration", "date-key"],
+    [
+        {"a": [object()]},
+        {"a": timedelta(hours=1)},
+        {date(2026, 12, 30): 1},
+        {"a": float("nan")},
+        {"a": [{"b": float("-inf")}]},
+        {3: "x", "3": "y"},
+        {"a": [{True: 1, "true": 2}]},
+    ],
+    ids=["object", "duration", "date-key", "nan", "infinity", "key", "nested-key"],
 )
 async def test_invoke_refuses_data_that_is_not_json(
     hass: HomeAssistant, fake_app: FakeApp, data: dict[Any, Any]
