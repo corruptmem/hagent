@@ -37,6 +37,7 @@ from hagent_app.agents import store as agent_store
 from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.people import Person
+from hagent_app.ha.config_api import HAConfigApi
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
@@ -47,6 +48,7 @@ from hagent_app.login import SessionCheck, check_without_login
 from hagent_app.machine import egress_log, ports, states
 from hagent_app.machine.a2a import A2a, A2aParts, Submit
 from hagent_app.machine.apis import ApiParts, PeerApis
+from hagent_app.machine.automations import AutomationParts, Automations
 from hagent_app.machine.bodies import Total
 from hagent_app.machine.browse import BrowseError, MachineFiles
 from hagent_app.machine.browse_api import BrowseApi
@@ -58,6 +60,7 @@ from hagent_app.machine.definition_wake import put_wake
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
+from hagent_app.machine.grants import RequestError
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import INBOX_FULL, Delivery, MachineHarness, item_spec
 from hagent_app.machine.hooks import HookParts, Hooks
@@ -149,6 +152,7 @@ if TYPE_CHECKING:
     from hagent_app.router.models import InvocationRequest
     from hagent_app.skills.service import SkillLibrary
     from hagent_app.storage import Database
+    from hagent_app.tools.audit import AuditLog
     from hagent_app.tools.component import ToolsComponent
     from hagent_app.tools.executor import ToolExecutor
     from hagent_app.tools.registry import HARegistry
@@ -257,6 +261,8 @@ class MachineComponent:
         # The harness requests of the agents (TASK-210.17). Their decisions
         # are in ``decisions.py``, which only the management API holds.
         self.requests: Requests | None = None
+        # The automations of HA (TASK-290). ``RequestDecisions`` approves them.
+        self.automations: Automations | None = None
         # The pin notices and the pin change events (``PinsComponent``).
         # The app binds it; without it a message sends no notice.
         self.pins: PinHooks | None = None
@@ -372,12 +378,13 @@ class MachineComponent:
             return None if self._tools is None else self._tools.registry
 
         definitions = Definitions(self._reader, self._events)
+        grounds = Grounds(definitions, ctx.ha, registry)
         self.ha = HAGateway(
             HAServices(
                 reader=self._reader,
                 ha=ctx.ha,
                 states=ctx.states,
-                grounds=Grounds(definitions, ctx.ha, registry),
+                grounds=grounds,
                 executor=self._executor,
                 registry=registry,
                 audit=lambda: None if self._tools is None else self._tools.audit,
@@ -439,6 +446,20 @@ class MachineComponent:
         self.requests = Requests(
             ctx.db, self._reader, self.messages, self.inbox, self.ha.view
         )
+        if self._tools is not None:
+            self.automations = Automations(
+                AutomationParts(
+                    reader=self._reader,
+                    ha=ctx.ha,
+                    states=ctx.states,
+                    config=HAConfigApi(ctx.config.ha_url, ctx.config.ha_token),
+                    grounds=grounds,
+                    audit=self._audit,
+                    messages=self.messages,
+                    requests=self.requests,
+                    count=self._count_ha,
+                )
+            )
         ingress = ctx.config.section("ingress", IngressConfig)
         self.origins = SandboxOrigins(
             ctx.db,
@@ -511,6 +532,8 @@ class MachineComponent:
                 files=self.files,
                 requests=self.requests,
                 a2a=self.a2a,
+                automations=self.automations,
+                executor=self._executor,
                 apis=self.apis,
                 outputs=self.outputs,
                 inputs=self.inputs,
@@ -546,7 +569,7 @@ class MachineComponent:
             self.traces = None
             self.versions = None
             self.inbox = self.messages = self.options = None
-            self.files = self.requests = None
+            self.files = self.requests = self.automations = None
             self.repos = None
             return
         await self.origins.start()
@@ -1404,6 +1427,18 @@ class MachineComponent:
         if self.messages is not None:
             await self.messages.cut_drafts(agent_id)
 
+    def _audit(self) -> AuditLog | None:
+        return None if self._tools is None else self._tools.audit
+
+    def _count_ha(self, agent_id: str) -> None:
+        """Count one HA call of the automation paths, with the other ones."""
+        if self.ha is None:
+            raise RequestError("ha_unavailable", "the machine harness does not run")
+        try:
+            self.ha.count(agent_id)
+        except HAFailure as err:
+            raise RequestError(err.code, err.message) from None
+
     async def _inbox_upkeep(self) -> None:
         """The deadlines, the failed items, the idle drafts, and the expired
         questions and requests, at once and then every ``UPKEEP_SECONDS``."""
@@ -1418,6 +1453,8 @@ class MachineComponent:
                 await self.messages.expire_questions()
                 if self.requests is not None:
                     await self.requests.expire()
+                if self.automations is not None:
+                    await self.automations.settle()
                 if (
                     self.files is not None
                     and loop.time() - pruned >= FILE_PRUNE_SECONDS

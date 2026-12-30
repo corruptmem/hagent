@@ -151,7 +151,31 @@ def _check_ha(child: HATools, parent: HATools, name: str) -> list[dict[str, Any]
         return [_error(["tools", "ha", "admin"], f"{name} does not have admin access")]
     errors = _scope_errors(child.read, (parent.read, parent.control), "read", name)
     errors += _scope_errors(child.control, (parent.control,), "control", name)
-    return errors + _check_services(child, parent, name)
+    errors += _check_services(child, parent, name)
+    return errors + _check_automations(child, parent, name)
+
+
+def _check_automations(
+    child: HATools, parent: HATools, name: str
+) -> list[dict[str, Any]]:
+    """The child has only rights on the automations that the parent has
+    (TASK-290)."""
+    mine, theirs = child.automations, parent.automations
+    loc: list[Any] = ["tools", "ha", "automations"]
+    errors = [
+        _error([*loc, right], f"{name} does not have the right {right!r}")
+        for right in ("view", "propose", "change")
+        if getattr(mine, right) and not getattr(theirs, right)
+    ]
+    if mine.run.all and not theirs.run.all:
+        errors.append(
+            _error([*loc, "run", "all"], f"{name} cannot run each automation")
+        )
+    return errors + [
+        _error([*loc, "run", "entities", i], f"{name} cannot run {entity_id}")
+        for i, entity_id in enumerate(mine.run.entities)
+        if not theirs.run.covers(entity_id)
+    ]
 
 
 def _parent_permits(parent: HATools, service: str) -> bool:

@@ -23,7 +23,7 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `mention_all_not_allowed`, `port_closed`, `unauthorized` |
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
-| 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `entity_disabled`, `room_full`, `peer_off` |
+| 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `not_editable`, `entity_disabled`, `room_full`, `peer_off` |
 | 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `delivery_unknown`, `not_ready`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
 | 11 | The other agent answered with an HTTP error. | `peer_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
@@ -649,7 +649,7 @@ hagent-cli file get file-0123456789abcdef0123456789abcdef --output /tmp/plot.png
 
 ## request
 
-Requests for more access: HA, network hosts, radio.
+Requests for more access: HA, network, radio, automations.
 
 ### hagent-cli request list
 
@@ -758,6 +758,32 @@ It opens the radio commands and the triggers on radio events. The decision comes
 
 ```sh
 hagent-cli request create-radio --reason 'To see which tags are at home'
+```
+
+### hagent-cli request create-automations
+
+Ask the operator for rights on the HA automations.
+
+Route: `POST /requests`
+
+| Argument | Meaning |
+|---|---|
+| `--reason TEXT` | Why you need them. - reads stdin. Required. |
+| `--view` | Read each automation and its last runs. |
+| `--run ENTITY_ID` | Start, switch on and switch off this automation. Repeat the flag for more. |
+| `--run-all` | Start, switch on and switch off each automation. |
+| `--propose` | Send a new or changed automation. A person approves each one. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `conflict`, `request_not_allowed`, `rate_limited`.
+
+To change an automation, you need --view and --propose. To add one, --propose is enough. You cannot ask for the right to change with no question: only the operator gives it. The decision comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that you have each right already.
+
+```sh
+hagent-cli request create-automations --reason 'To fix the night light' --view --propose
 ```
 
 ### hagent-cli request withdraw
@@ -972,6 +998,157 @@ The program does the handshake. Each line is one JSON message of the channel, al
 
 ```sh
 hagent-cli ha send-commands '{"type": "subscribe_events", "event_type": "state_changed"}' --for 60
+```
+
+## automation
+
+The automations of HA: view, run, propose.
+
+### hagent-cli automation list
+
+The automations that you may view or run.
+
+Route: `GET /automations`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+```sh
+hagent-cli automation list
+```
+
+### hagent-cli automation get
+
+The content of an automation and its last runs.
+
+Route: `GET /automations/<entity_id>`
+
+| Argument | Meaning |
+|---|---|
+| `ENTITY_ID` | For example automation.night. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 60. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+config is the content. digest names it: automation update needs it as --base. With editable false, HA cannot edit the automation, and problem says why. runs is null when HA keeps no runs of it.
+
+```sh
+hagent-cli automation get automation.night --json
+```
+
+### hagent-cli automation trigger
+
+Start an automation now.
+
+Route: `POST /automations/<entity_id>/run`
+
+| Argument | Meaning |
+|---|---|
+| `ENTITY_ID` | For example automation.night. |
+| `--skip-conditions on|off` | on (the default): start it also when its conditions are not true. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 60. |
+
+Body fields with another name: `skip-conditions` sets `skip_condition`.
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+HA runs an automation with full rights, so it can change entities outside your scope.
+
+```sh
+hagent-cli automation trigger automation.night --skip-conditions off
+```
+
+### hagent-cli automation turn-on
+
+Switch an automation on.
+
+Route: `POST /automations/<entity_id>/run`
+
+| Argument | Meaning |
+|---|---|
+| `ENTITY_ID` | For example automation.night. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 60. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+```sh
+hagent-cli automation turn-on automation.night
+```
+
+### hagent-cli automation turn-off
+
+Switch an automation off.
+
+Route: `POST /automations/<entity_id>/run`
+
+| Argument | Meaning |
+|---|---|
+| `ENTITY_ID` | For example automation.night. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 60. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+```sh
+hagent-cli automation turn-off automation.night
+```
+
+### hagent-cli automation create
+
+Propose a new automation to the operator.
+
+Route: `POST /automations`
+
+| Argument | Meaning |
+|---|---|
+| `--config JSON` | The content in the form of HA: alias, triggers, conditions, actions. - reads stdin. - reads stdin. Required. |
+| `--reason TEXT` | Why. The operator reads it. - reads stdin. Required. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 90. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `conflict`, `not_editable`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+HA checks the content first. Then a person sees it in the chat and approves or denies it. The answer is a request: state open means that it waits. The decision comes later as an inbox item of the kind request_decision, with the entity_id of the new automation. Do not wait for it. With the right to change, the state is approved and HA has the automation. alias is the name. Leave out id. No command deletes an automation: ask the operator.
+
+```sh
+hagent-cli automation create --reason 'You asked for a night light' --config '{"alias": "Night light", "triggers": [{"trigger": "sun", "event": "sunset"}], "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.hall"}}]}'
+```
+
+### hagent-cli automation update
+
+Propose a change of an automation to the operator.
+
+Route: `PUT /automations/<entity_id>`
+
+| Argument | Meaning |
+|---|---|
+| `ENTITY_ID` | For example automation.night. |
+| `--config JSON` | The content in the form of HA: alias, triggers, conditions, actions. - reads stdin. - reads stdin. Required. |
+| `--base DIGEST` | The digest of the content that you read with automation get. Required. |
+| `--reason TEXT` | Why. The operator reads it. - reads stdin. Required. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 90. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `conflict`, `not_editable`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+It also needs the right to view. --config is the whole new content, not only the changed fields. It goes on as automation create does. conflict means that the automation changed after you read it: read it again, and make your change again. not_editable means that it comes from a package or another file.
+
+```sh
+hagent-cli automation update automation.night --base 9f2c --reason 'The light was too bright' --config '{"alias": "Night light", "triggers": [{"trigger": "sun", "event": "sunset"}], "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.hall"}, "data": {"brightness_pct": 20}}]}'
 ```
 
 ## output

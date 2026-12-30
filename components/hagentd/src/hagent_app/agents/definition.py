@@ -305,6 +305,65 @@ class HAServices(_Model):
         return self
 
 
+_AUTOMATION = "automation."
+
+
+def _automations_only(values: tuple[str, ...]) -> tuple[str, ...]:
+    for value in values:
+        if not value.startswith(_AUTOMATION):
+            msg = f"not an automation: {value!r}"
+            raise ValueError(msg)
+    return values
+
+
+class AutomationRun(_Model):
+    """The automations that the agent can start, switch on and switch off:
+    ``all``, or each one by its entity ID."""
+
+    all: bool = False
+    entities: Annotated[EntityList, AfterValidator(_automations_only)] = ()
+
+    @property
+    def empty(self) -> bool:
+        """True if the agent can run no automation."""
+        return not (self.all or self.entities)
+
+    def covers(self, entity_id: str) -> bool:
+        """True if the agent can run this automation."""
+        return self.all or entity_id in self.entities
+
+
+class Automations(_Model):
+    """The rights on the automations of HA (design section 8, TASK-290).
+
+    - ``view``: read each automation and its last runs.
+    - ``run``: start, switch on and switch off.
+    - ``propose``: send a new or changed automation. A person approves each
+      one.
+    - ``change``: write a new or changed automation with no question.
+
+    HA runs an automation with full rights. So ``run``, ``propose`` and
+    ``change`` can reach entities outside the scope of the agent. The app
+    does not compare the content with the scope: that would be a false limit
+    (docs/decisions, TASK-290).
+    """
+
+    view: bool = False
+    run: AutomationRun = AutomationRun()
+    propose: bool = False
+    change: bool = False
+
+    @property
+    def empty(self) -> bool:
+        """True if the agent has no right."""
+        return not (self.view or self.propose or self.change) and self.run.empty
+
+
+ALL_AUTOMATIONS = Automations(
+    view=True, run=AutomationRun(all=True), propose=True, change=True
+)
+
+
 class HATools(_Model):
     """The ``ha`` tool group (design section 8, TASK-248).
 
@@ -313,7 +372,9 @@ class HATools(_Model):
       read.
     - ``services``: the services that a call can name.
     - ``admin``: blanket access to HA with no scope check. It takes no
-      scope and no services.
+      scope, no services and no ``automations``.
+    - ``automations``: the rights on the automations (TASK-290). They need no
+      scope, and they give none.
 
     Old data (``level``, ``scope``, a services list, and the top-level
     ``outputs`` of the definition) converts on load
@@ -324,10 +385,26 @@ class HATools(_Model):
     control: HAScope = HAScope()
     services: HAServices = HAServices()
     admin: bool = False
+    automations: Automations = Automations()
+
+    @model_serializer(mode="wrap")
+    def _leave_out_automations(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """Leave out ``automations`` with no right: the data of a definition
+        from before the field stays the same."""
+        data = handler(self)
+        if isinstance(data, dict) and self.automations.empty:
+            data.pop("automations", None)
+        return data
+
+    @property
+    def automation_rights(self) -> Automations:
+        """The rights on the automations. ``admin`` has each one."""
+        return ALL_AUTOMATIONS if self.admin else self.automations
 
     @property
     def enabled(self) -> bool:
-        """True if the agent has HA access."""
+        """True if the agent has a read or control scope, or ``admin``. The
+        rights on the automations do not count."""
         return self.admin or not (self.read.empty and self.control.empty)
 
     @property
@@ -366,6 +443,9 @@ class HATools(_Model):
             if not (self.read.empty and self.control.empty and self.services.empty):
                 msg = "admin takes no read scope, no control scope and no services"
                 raise ValueError(msg)
+            if not self.automations.empty:
+                msg = "admin takes no automations: it has each right already"
+                raise ValueError(msg)
             return self
         if self.read.empty and self.control.empty and not self.services.empty:
             msg = "the services need a read or control scope"
@@ -374,7 +454,7 @@ class HATools(_Model):
 
 
 _LEGACY_HA_KEYS = frozenset({"level", "scope"})
-_NEW_HA_KEYS = frozenset({"read", "control", "admin"})
+_NEW_HA_KEYS = frozenset({"read", "control", "admin", "automations"})
 
 
 def _with_entities(scope: dict[str, Any], entities: Iterable[str]) -> dict[str, Any]:
@@ -463,7 +543,7 @@ def convert_legacy_ha(data: Any) -> Any:
         return {k: v for k, v in data.items() if k != "outputs"}
     if ha is not None and _NEW_HA_KEYS & set(ha):
         msg = (
-            "tools.ha in the new form (read, control, admin) takes no old "
+            "tools.ha in the new form (read, control, admin, automations) takes no old "
             "field: level, scope, a services list or the top-level outputs. "
             "Put the outputs into tools.ha.control.entities"
         )

@@ -33,7 +33,12 @@ from hagent_app.common.people import Person, person_fields, stored_fields
 from hagent_app.machine.grants import HAView, RequestError
 from hagent_app.machine.inbox import Inbox, InboxError, inbox_name, insert_item, iso
 from hagent_app.machine.messages import APP_UNPIN, Messages, post_id
-from hagent_app.machine.request_kinds import KINDS, RequestKind, parse_request
+from hagent_app.machine.request_kinds import (
+    CARD_KINDS,
+    CHANGE_KIND,
+    CardKind,
+    parse_request,
+)
 from hagent_app.pins import store as pin_store
 from hagent_app.storage.database import Database, transaction
 
@@ -70,9 +75,9 @@ def parse_id(value: Any) -> str | None:
     return None if found is None else found[1]
 
 
-def kind_of(row: sqlite3.Row) -> RequestKind[Any]:
+def kind_of(row: sqlite3.Row) -> CardKind[Any]:
     """The kind of a stored request."""
-    return KINDS[row["kind"]]
+    return CARD_KINDS[row["kind"]]
 
 
 def access_of(row: sqlite3.Row) -> Any:
@@ -81,7 +86,7 @@ def access_of(row: sqlite3.Row) -> Any:
 
 
 def _decision_json(
-    kind: RequestKind[Any], decision: Mapping[str, Any] | None
+    kind: CardKind[Any], decision: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
     """A stored decision with ``granted`` and ``not_granted`` in the current
     shape (``RequestKind.normal``)."""
@@ -97,7 +102,8 @@ def _decision_json(
 
 def request_json(row: sqlite3.Row) -> dict[str, Any]:
     """The request object of section 5.10. The field of the kind (``ha``,
-    ``egress`` or ``radio``) holds what the agent asks for. An HA request
+    ``egress``, ``radio``, ``automations`` or ``change``) holds what the agent
+    asks for. An HA request
     from before TASK-248.2 has ``level`` and a list of services; it comes
     back in the current shape."""
     kind = kind_of(row)
@@ -143,7 +149,18 @@ def find_open(
         raise RequestError("conflict", f"the request {ident} is {row['state']}")
     if row["expires_at"] <= now:
         raise RequestError("conflict", f"the request {ident} expired")
+    not_writing(row)
     return row
+
+
+def not_writing(row: sqlite3.Row) -> None:
+    """Raise ``conflict`` while the app writes the change to HA (TASK-290)."""
+    if row["kind"] == CHANGE_KIND.name and access_of(row).started is not None:
+        msg = (
+            f"hagent writes the change {request_id(row['id'])} to Home Assistant, or "
+            "it waits for an answer about it; look again in two minutes"
+        )
+        raise RequestError("conflict", msg)
 
 
 def of_card(
@@ -181,6 +198,8 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
     granted: Any = None,
     rest: Any = None,
     seen_version: int | None = None,
+    extra: Mapping[str, Any] | None = None,
+    item: bool = True,
 ) -> dict[str, Any]:
     """Write the decision or the expiry of an open request, in the
     transaction of the caller: the state, the unpin of the card and the
@@ -188,43 +207,47 @@ def end(  # noqa: PLR0913 - one value for each part of the decision
     waiting items never drops the item. ``granted`` and ``rest`` are accesses
     of the kind. ``seen_version`` is the definition version that an approval
     changed or left as it was. It orders an approval that saved no version
-    (``version``). The caller then calls ``Requests.ended``."""
+    (``version``). ``extra`` holds more facts for the decision and the item.
+    With ``item`` false, the agent gets no item: it knows the result. The
+    caller then calls ``Requests.ended``."""
     kind = kind_of(row)
     stamp = iso(now)
     agent_id = row["agent_id"]
-    parts = {
+    parts: dict[str, Any] = {
         "version": version,
         "granted": None if granted is None else kind.dump(granted),
         "not_granted": None if rest is None else kind.dump(rest),
     }
     who = person_fields(person)
+    parts |= extra or {}
     decision = {"by": by, **who, "at": stamp, "note": note, **parts}
-    _close(conn, row, state, by, stamp, decision)
+    close(conn, row, state, by, stamp, decision)
     conn.execute(
         "UPDATE machine_requests SET seen_version = ? WHERE id = ? AND agent_id = ?",
         (seen_version, row["id"], agent_id),
     )
-    insert_item(
-        conn,
-        agent_id,
-        "request_decision",
-        "request",
-        f"{kind.label} {_CAUSE_TEXT[state]}",
-        {
-            "request_id": request_id(row["id"]),
-            "decision": state,
-            **who,
-            "note": note,
-            **parts,
-        },
-        now=now,
-        over_limit=True,
-        inbox=row["inbox"],
-    )
+    if item:
+        insert_item(
+            conn,
+            agent_id,
+            "request_decision",
+            "request",
+            f"{kind.label} {_CAUSE_TEXT[state]}",
+            {
+                "request_id": request_id(row["id"]),
+                "decision": state,
+                **who,
+                "note": note,
+                **parts,
+            },
+            now=now,
+            over_limit=True,
+            inbox=row["inbox"],
+        )
     return request_json(find(conn, agent_id, request_id(row["id"])))
 
 
-def _close(  # noqa: PLR0913, PLR0917 - one value for each column
+def close(  # noqa: PLR0913, PLR0917 - one value for each column
     conn: sqlite3.Connection,
     row: sqlite3.Row,
     state: str,
@@ -257,7 +280,7 @@ def open_twin(  # noqa: PLR0913 - one value for each part of the search
     conn: sqlite3.Connection,
     agent_id: str,
     now: str,
-    kind: RequestKind[Any],
+    kind: CardKind[Any],
     access: Any,
     *,
     not_id: str | None = None,
@@ -273,7 +296,7 @@ def open_twin(  # noqa: PLR0913 - one value for each part of the search
         (agent_id, kind.name, now, not_id or ""),
     ).fetchall()
     for found in rows:
-        if access_of(found) == access:
+        if kind.same(access_of(found), access):
             return found
     return None
 
@@ -287,18 +310,19 @@ def undo_row(  # noqa: PLR0913 - one value for each part of the undo
     now: datetime,
     version: int | None,
     taken: Mapping[str, Any] | None,
+    again: bool = True,
 ) -> dict[str, Any]:
     """Write the undo of the decision of ``row``, in the transaction of the
     caller. Before ``expires_at``, the request is open again: no decision,
     and a pin of the card. After it, an undone grant is ``revoked``, and an
     undone denial raises ``RequestError`` ``conflict``. ``taken`` holds what
     the undo took back and kept (``undo.Plan.to_json``), or ``None`` for a
-    denial."""
+    denial. With ``again`` false, the request does not open again."""
     stamp = iso(now)
     agent_id, ident = row["agent_id"], request_id(row["id"])
     kind, access = kind_of(row), access_of(row)
     same = open_twin(conn, agent_id, stamp, kind, access, not_id=row["id"])
-    reopen = row["expires_at"] > stamp and same is None
+    reopen = again and row["expires_at"] > stamp and same is None
     if not reopen and row["state"] == "denied":
         why = (
             "it expired"
@@ -340,6 +364,68 @@ def undo_row(  # noqa: PLR0913 - one value for each part of the undo
     return request_json(find(conn, agent_id, ident))
 
 
+def insert_request(  # noqa: PLR0913 - one value for each part of the row
+    conn: sqlite3.Connection,
+    messages: Messages,
+    agent_id: str,
+    kind: CardKind[Any],
+    access: Any,
+    *,
+    reason: str,
+    inbox: str,
+    text: str,
+    traceparent: str | None,
+    now: datetime,
+) -> tuple[sqlite3.Row, str]:
+    """Insert an open request with its card, in the transaction of the caller.
+    Return the row and the pin ID. The caller checks the limits first, and
+    then calls ``Messages.card_posted`` or ``card_changed``."""
+    stamp, ident = iso(now), pin_store.new_id()
+    post, pin_id = messages.insert_card(
+        conn,
+        agent_id,
+        request_id(ident),
+        text=text,
+        title=kind.title(access),
+        traceparent=traceparent,
+        now=stamp,
+    )
+    conn.execute(
+        "INSERT INTO machine_requests (id, agent_id, kind, state,"
+        " reason, access, message_id, created_at, expires_at, updated_at,"
+        " inbox) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
+        (
+            ident,
+            agent_id,
+            kind.name,
+            reason,
+            json_text.dumps(kind.dump(access)),
+            post,
+            stamp,
+            iso(now + EXPIRY),
+            stamp,
+            inbox,
+        ),
+    )
+    return find(conn, agent_id, request_id(ident)), pin_id
+
+
+def set_access(conn: sqlite3.Connection, row: sqlite3.Row, access: Any) -> None:
+    """Write the access of a request again, for example with ``started``."""
+    conn.execute(
+        "UPDATE machine_requests SET access = ? WHERE id = ? AND agent_id = ?",
+        (json_text.dumps(kind_of(row).dump(access)), row["id"], row["agent_id"]),
+    )
+
+
+def parse_inbox(value: Any) -> str:
+    """The inbox of the decision. Raise ``RequestError``."""
+    try:
+        return inbox_name(value)
+    except InboxError as err:
+        raise RequestError(err.code, err.message) from None
+
+
 class Requests:
     """The request service of the channel. ``view`` gives what the app
     knows about HA now (``HAGateway.view``)."""
@@ -371,13 +457,9 @@ class Requests:
         inserts the new one. So a repeat during an approval finds the open
         request or the new access, never neither of them."""
         kind, reason, wanted = parse_request(body)
-        try:
-            inbox = inbox_name(body.get("inbox"))
-        except InboxError as err:
-            raise RequestError(err.code, err.message) from None
+        inbox = parse_inbox(body.get("inbox"))
         view, now_dt = self.view(), self.now()
         now = iso(now_dt)
-        ident = pin_store.new_id()
 
         def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], str | None, str]:
             with transaction(conn):
@@ -387,39 +469,23 @@ class Requests:
                 access = kind.to_ask(wanted, agent.definition, view)
                 if access is None:
                     raise RequestError("conflict", kind.held_text)
-                title = kind.title(access)
                 same = open_twin(conn, agent_id, now, kind, access)
                 if same is not None:
                     return request_json(same), None, ""
-                _limits(conn, agent_id, now_dt)
-                post, pin_id = self._messages.insert_card(
+                check_limits(conn, agent_id, now_dt)
+                row, pin_id = insert_request(
                     conn,
+                    self._messages,
                     agent_id,
-                    request_id(ident),
+                    kind,
+                    access,
+                    reason=reason,
+                    inbox=inbox,
                     text=kind.card_text,
-                    title=title,
                     traceparent=traceparent,
-                    now=now,
+                    now=now_dt,
                 )
-                conn.execute(
-                    "INSERT INTO machine_requests (id, agent_id, kind, state,"
-                    " reason, access, message_id, created_at, expires_at, updated_at,"
-                    " inbox) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        ident,
-                        agent_id,
-                        kind.name,
-                        reason,
-                        json_text.dumps(kind.dump(access)),
-                        post,
-                        now,
-                        iso(now_dt + EXPIRY),
-                        now,
-                        inbox,
-                    ),
-                )
-                found = request_json(find(conn, agent_id, request_id(ident)))
-                return found, pin_id, kind.notice_title(access)
+                return request_json(row), pin_id, kind.notice_title(access)
 
         found, pin_id, notice = await self.db.run(run)
         if pin_id is None:
@@ -441,7 +507,7 @@ class Requests:
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
                 row = find_open(conn, agent_id, ident, now)
-                _close(conn, row, "withdrawn", pin_store.AGENT_UNPIN, now, None)
+                close(conn, row, "withdrawn", pin_store.AGENT_UNPIN, now, None)
                 return request_json(find(conn, agent_id, ident))
 
         found = await self.db.run(run)
@@ -462,7 +528,9 @@ class Requests:
             with transaction(conn):
                 rows = conn.execute(
                     "SELECT * FROM machine_requests WHERE state = 'open'"
-                    " AND expires_at <= ?",
+                    " AND expires_at <= ?"
+                    # The app writes this change to HA now (TASK-290).
+                    " AND json_extract(access, '$.started') IS NULL",
                     (iso(now_dt),),
                 ).fetchall()
                 for row in rows:
@@ -475,7 +543,9 @@ class Requests:
         return len(expired)
 
 
-def _limits(conn: sqlite3.Connection, agent_id: str, now: datetime) -> None:
+def check_limits(conn: sqlite3.Connection, agent_id: str, now: datetime) -> None:
+    """The runaway limits of the requests that a person decides. Raise
+    ``rate_limited``."""
     count = conn.execute(
         "SELECT COUNT(*) FROM machine_requests WHERE agent_id = ? AND state = 'open'",
         (agent_id,),
@@ -484,7 +554,9 @@ def _limits(conn: sqlite3.Connection, agent_id: str, now: datetime) -> None:
         msg = f"the agent has {MAX_OPEN} open requests, the limit"
         raise RequestError("rate_limited", msg)
     count = conn.execute(
-        "SELECT COUNT(*) FROM machine_requests WHERE agent_id = ? AND created_at > ?",
+        "SELECT COUNT(*) FROM machine_requests WHERE agent_id = ? AND created_at > ?"
+        # A direct change of an automation has its own limit (TASK-290).
+        " AND coalesce(json_extract(access, '$.direct'), 0) = 0",
         (agent_id, iso(now - NEW_WINDOW)),
     ).fetchone()[0]
     if count >= MAX_NEW:

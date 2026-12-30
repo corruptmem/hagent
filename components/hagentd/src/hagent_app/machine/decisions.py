@@ -10,6 +10,9 @@ path to a decision (``components/hagentd/tests/test_machine_requests.py`` proves
 One transaction holds the new version, the state of the request, the unpin
 of the card and the inbox item. A failure of the save leaves the request
 open. No step calls HA.
+
+A request of the kind ``automation_change`` changes no definition:
+``automation_decisions.py`` writes the automation into HA (TASK-290).
 """
 
 from __future__ import annotations
@@ -24,9 +27,11 @@ from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent, Amendment, DefinitionInvalidError
 from hagent_app.common.people import Person
 from hagent_app.machine import undo
+from hagent_app.machine.automation_change import title_of
+from hagent_app.machine.automation_decisions import AutomationDecisions, is_change
 from hagent_app.machine.grants import HAView, RequestError
 from hagent_app.machine.inbox import iso
-from hagent_app.machine.request_kinds import KINDS, RequestKind
+from hagent_app.machine.request_kinds import CHANGE_KIND, KINDS, RequestKind
 from hagent_app.machine.requests import (
     OPERATOR,
     UNDOABLE,
@@ -35,7 +40,6 @@ from hagent_app.machine.requests import (
     end,
     find,
     find_open,
-    kind_of,
     request_id,
     undo_row,
 )
@@ -65,6 +69,14 @@ def _problem(err: RequestError | DefinitionInvalidError) -> dict[str, Any]:
     return problem
 
 
+def _kind(row: sqlite3.Row) -> RequestKind[Any]:
+    """The kind of a request whose approval changes the definition."""
+    if is_change(row):
+        msg = "approve an automation with the digest of the content that you saw"
+        raise RequestError("bad_request", msg)
+    return KINDS[row["kind"]]
+
+
 class RequestDecisions:
     """Approve and deny. ``service`` gives the writer of definitions."""
 
@@ -79,14 +91,39 @@ class RequestDecisions:
             raise RequestError("ha_unavailable", "the machine harness does not run")
         return self._machine.requests
 
+    def _automations(self) -> AutomationDecisions:
+        if self._machine.automations is None:
+            raise RequestError("ha_unavailable", "the tools do not run")
+        return AutomationDecisions(self._machine.automations)
+
+    async def content(self, agent_id: str, ident: str) -> dict[str, Any]:
+        """The difference and the names of a new or changed automation."""
+        return await self._automations().shown(agent_id, ident)
+
+    async def approve_automation(
+        self,
+        agent_id: str,
+        ident: str,
+        *,
+        person: Person | None,
+        note: str | None,
+        digest: str,
+    ) -> dict[str, Any]:
+        """Write the automation of the request into HA. ``digest`` names the
+        content that the person saw. Raise ``RequestError``."""
+        agent = await self._service().get(agent_id)
+        return await self._automations().approve(
+            agent, ident, person=person, note=note, seen=digest
+        )
+
     @staticmethod
     def _granted(row: sqlite3.Row, subset: Any) -> tuple[Any, Any]:
         """The request and the part that the operator approves: two accesses
         of the kind."""
-        asked = access_of(row)
+        kind, asked = _kind(row), access_of(row)
         if subset is WHOLE:
             return asked, asked
-        return asked, kind_of(row).subset(subset, asked)
+        return asked, kind.subset(subset, asked)
 
     def _grant(
         self,
@@ -117,7 +154,7 @@ class RequestDecisions:
             row = find_open(conn, agent_id, ident, now)
             asked, granted = self._granted(row, subset)
             try:
-                grant = self._grant(kind_of(row), asked, granted, agent, view)
+                grant = self._grant(_kind(row), asked, granted, agent, view)
             except DefinitionInvalidError as err:
                 return {"grant": None, "grant_problem": _problem(err)}
             return {"grant": grant, "grant_problem": None}
@@ -144,7 +181,7 @@ class RequestDecisions:
         def change(conn: sqlite3.Connection, agent: Agent) -> Amendment:
             row = find_open(conn, agent_id, ident, iso(now))
             asked, granted = self._granted(row, subset)
-            kind = kind_of(row)
+            kind = _kind(row)
             _, definition = kind.merge(
                 asked, granted, agent.definition, agent.version, view
             )
@@ -239,6 +276,11 @@ class RequestDecisions:
         # the one of ``decided_at``. So its version, and the path below,
         # stay right.
         row = await requests.db.run(decided)
+        if is_change(row) and row["state"] != "denied":
+            agent = await self._service().get(agent_id)
+            found = await self._automations().undo(agent, decided, person=person)
+            requests.ended(agent_id, "undone", found["inbox"])
+            return found
         if json.loads(row["decision"]).get("version") is None:
             # A denial, or an approval that changed no definition.
             def run(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -292,7 +334,7 @@ class RequestDecisions:
                 undo.Version(n, agent_store.get_version(conn, agent_id, n).definition)
                 for n in range(number - 1, agent.version + 1)
             ]
-            found = kind_of(row).undo_plan(
+            found = _kind(row).undo_plan(
                 history, decision["granted"], _later_grants(conn, row), view
             )
             parts.update(row=row, plan=found)
@@ -323,6 +365,9 @@ class RequestDecisions:
         ha = self._machine.ha
         found = []
         for request in requests:
+            if request["kind"] == CHANGE_KIND.name:
+                found.append(self._change_for_ui(request))
+                continue
             kind = KINDS[request["kind"]]
             asked = kind.load(request[kind.field])
             names = kind.entities(asked)
@@ -342,6 +387,19 @@ class RequestDecisions:
                 }
             )
         return found
+
+    def _change_for_ui(self, request: dict[str, Any]) -> dict[str, Any]:
+        """A new or changed automation. The card reads the content on its own
+        (``content``), so a page of the chat stays small."""
+        facts, ha = request[CHANGE_KIND.field], self._machine.ha
+        named = [facts["entity_id"]] if facts["entity_id"] else []
+        return {
+            **request,
+            "title": title_of(facts),
+            "entities": [] if ha is None else ha.describe(named),
+            "grant": None,
+            "grant_problem": None,
+        }
 
 
 _NOTHING: dict[str, Any] = {"taken_back": [], "kept": []}

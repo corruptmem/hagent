@@ -84,6 +84,7 @@ _STATUS = {
     "too_large": 413,
     "rate_limited": 429,
     "ha_unavailable": 503,
+    "upstream_error": 502,
     # The codes of a definition save (``AgentError``, TASK-210.17).
     "agent_not_found": 404,
     "version_conflict": 409,
@@ -271,6 +272,7 @@ class MachineChatApi:
                 self.answer,
             ),
             web.get(f"{_BASE}/requests", self.requests),
+            web.get(f"{_REQUEST}/content", self.content),
             web.post(f"{_REQUEST}/approve", self.approve),
             web.post(f"{_REQUEST}/deny", self.deny),
             web.post(f"{_REQUEST}/undo", self.undo),
@@ -378,8 +380,10 @@ class MachineChatApi:
         agent = await self._machine_agent(request)
         decisions = self._decider()
         body = await self._decision_body(
-            request, {"note", "subset", "dry_run", "base_version"}
+            request, {"note", "subset", "dry_run", "base_version", "digest"}
         )
+        if "digest" in body:
+            return await self._approve_automation(request, agent, body)
         dry_run, base = body.get("dry_run", False), body.get("base_version")
         if not isinstance(dry_run, bool):
             raise ApiError(400, "bad_request", "dry_run must be true or false")
@@ -410,6 +414,38 @@ class MachineChatApi:
         except (RequestError, AgentError) as err:
             raise _error(err) from None
         return self._json((await decisions.for_ui(agent, [found]))[0])
+
+    async def _approve_automation(
+        self, request: web.Request, agent: Agent, body: dict[str, Any]
+    ) -> web.Response:
+        """Approve a new or changed automation. ``digest`` names the content
+        that the person saw (TASK-290)."""
+        decisions, seen = self._decider(), body["digest"]
+        if not isinstance(seen, str) or not seen or set(body) - {"note", "digest"}:
+            msg = "an automation takes the fields digest and note"
+            raise ApiError(400, "bad_request", msg)
+        try:
+            found = await decisions.approve_automation(
+                agent.id,
+                request.match_info["request_id"],
+                person=person_of(request),
+                note=grants.parse_note(body.get("note")),
+                digest=seen,
+            )
+        except (RequestError, AgentError) as err:
+            raise _error(err) from None
+        return self._json((await decisions.for_ui(agent, [found]))[0])
+
+    async def content(self, request: web.Request) -> web.Response:
+        """GET: the difference and the names of a new or changed automation."""
+        agent = await self._machine_agent(request)
+        try:
+            found = await self._decider().content(
+                agent.id, request.match_info["request_id"]
+            )
+        except RequestError as err:
+            raise _error(err) from None
+        return self._json(found)
 
     async def deny(self, request: web.Request) -> web.Response:
         """POST: deny a request. The definition does not change."""

@@ -10,10 +10,10 @@ accept only commands from two allowlists:
   new item has no previous version.
 
 A command outside both lists is denied. HA changes automation, script and
-scene configuration only through its REST API. The app has no REST client
-yet, so the admin tools cannot change those files. An agent can still call
-the services of those domains, for example ``automation.reload``, through
-``ha.call_service``.
+scene configuration only through its REST API, so the admin tools cannot change
+those files. ``machine/automations.py`` changes automations (TASK-290). An
+agent can still call the services of those domains, for example
+``automation.reload``, through ``ha.call_service``.
 """
 
 from __future__ import annotations

@@ -52,6 +52,7 @@ from hagent_app import json_text
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha.client import HAError, HATooLargeError
 from hagent_app.tools.audit import AuditCall, AuditLog
+from hagent_app.tools.automation_tools import AUTOMATION_TOOLS, AUTOMATION_WRITES
 from hagent_app.tools.base import (
     Prepared,
     Tool,
@@ -100,7 +101,9 @@ def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
     return HA_TOOLS + tuple(harness_tools) + _AFTER_HARNESS
 
 
-_AFTER_HARNESS: tuple[Tool, ...] = PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS
+_AFTER_HARNESS: tuple[Tool, ...] = (
+    PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS + AUTOMATION_TOOLS
+)
 # The tools of the surface: each executor has them. The harness tools come
 # from the app (``ToolsComponent.harness_tools``).
 SURFACE_TOOLS: tuple[Tool, ...] = tools_with()
@@ -115,9 +118,10 @@ NON_FINITE_MESSAGE = (
 )
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
-# No harness tool changes HA (``tests/test_tool_executor.py`` checks it).
-HA_CHANGE_TOOLS: frozenset[str] = frozenset(
-    t.name for t in SURFACE_TOOLS if t.changes_ha
+# No harness tool changes HA (``tests/test_tool_executor.py`` checks it). The
+# writes of automations are no tools, but they have audit rows (TASK-290).
+HA_CHANGE_TOOLS: frozenset[str] = (
+    frozenset(t.name for t in SURFACE_TOOLS if t.changes_ha) | AUTOMATION_WRITES
 )
 
 
