@@ -4138,6 +4138,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_options` | 8 options, 8 choices each | One set, 60 changes per hour | Replace on change. Delete | `machine/options.py` |
 | `machine_files` | 25 MiB per file | 1 GiB, 120 uploads per hour, 10 GiB in all | Prune unused files after 24 hours and attachments after their messages go. Delete | `machine/files.py` |
 | `machine_inbox` | By kind, event data 64 KiB | 1,000 waiting per inbox, 10,000 waiting events in all, 1 GiB of ended events | Keep waiting items. Chat rule for messages and answers, 30 days for other ended items. Delete. Preserve the last chat ID | `machine/inbox.py`, `agents/retention.py` |
+| `machine_chat_sends` | One client ID of a chat message, the IDs and the option values | One per message with a client ID | Remove after the inbox item and its invocation go. Delete | `machine/chat_sends.py`, `agents/retention.py` |
 | `machine_inbox_drops` | One drop and reason | No separate count cap | 24 hours. Delete | `machine/inbox.py`, `agents/retention.py` |
 | `message_sizes` | One size and lookup key | One per chat post or message of an agent-created room | Remove with the source. Shared room history survives deletion | `storage/message_limits.py` and SQL triggers |
 | `message_usage` | One byte count | One per store kind | Remove at zero. Shared rooms retain their count | `storage/message_limits.py` and SQL triggers |
@@ -5709,7 +5710,9 @@ where a point says otherwise:
   shows with "Sending…". Text that the operator types during the send stays.
   After a failure, the message goes back into the box, above that text. Each
   message has a `client_id`. A send again of the same message keeps the ID,
-  so it makes no second inbox item.
+  so it makes no second inbox item. The server decides: the table
+  `machine_chat_sends` has one key for each agent and ID. The app writes it
+  in the transaction that writes the invocation.
 - **A reload of the chat** (TASK-292.41). A customised request card keeps its
   changes and its Approve button while the app reads the grant again. A new
   grant restarts the 500 ms of the button.

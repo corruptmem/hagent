@@ -55,6 +55,7 @@ from typing import Any
 from hagent_app import json_text
 from hagent_app.common.inboxes import ANSWERS, DEFAULT_INBOX, checked_inbox
 from hagent_app.common.traces import touch
+from hagent_app.machine import chat_sends
 from hagent_app.rooms.hearing import news_refusal
 from hagent_app.rooms.store import wake_refusal
 from hagent_app.router.models import INPUT_SOURCE, MAX_WAITING_INPUTS
@@ -640,19 +641,6 @@ def item_of_invocation(conn: sqlite3.Connection, invocation_id: str) -> Item | N
     return None if row is None else Item.from_row(row)
 
 
-def item_of_client(
-    conn: sqlite3.Connection, agent_id: str, client_id: str
-) -> Item | None:
-    """The message of the operator with this client ID, or ``None``."""
-    row = conn.execute(
-        "SELECT * FROM machine_inbox WHERE agent_id = ?"
-        " AND kind IN ('message', 'answer') AND data ->> '$.client_id' = ?"
-        " ORDER BY id LIMIT 1",
-        (agent_id, client_id),
-    ).fetchone()
-    return None if row is None else Item.from_row(row)
-
-
 def item_of_trace(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> str | None:
     """The ID of the item of the agent with this trace ID, or ``None``."""
     row = conn.execute(
@@ -767,6 +755,8 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
         body,
         now,
     )
+    if kind in ("message", "answer") and (client_id := body.get("client_id")):
+        chat_sends.delivered(conn, agent_id, client_id, item.row_id)
     return Put(item)
 
 
@@ -1624,9 +1614,6 @@ class Inbox:
 
     async def get_for_agent(self, agent_id: str, ident: str) -> Item | None:
         return await self._db.run(lambda c: item_for_agent(c, agent_id, ident))
-
-    async def of_client(self, agent_id: str, client_id: str) -> Item | None:
-        return await self._db.run(lambda c: item_of_client(c, agent_id, client_id))
 
     async def of_invocation(self, invocation_id: str) -> Item | None:
         return await self._db.run(lambda c: item_of_invocation(c, invocation_id))

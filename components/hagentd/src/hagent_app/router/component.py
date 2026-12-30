@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -65,7 +66,7 @@ from hagent_app.providers.prices import from_pusd
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.router import coalesce, store
 from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
-from hagent_app.router.errors import RouterNotRunningError
+from hagent_app.router.errors import AlreadySentError, RouterNotRunningError
 from hagent_app.router.models import (
     AGENT_NOT_FOUND,
     AGENT_OFF,
@@ -93,6 +94,7 @@ from hagent_app.router.models import (
     InvocationRequest,
     InvocationResult,
 )
+from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -207,6 +209,22 @@ type ResultListener = Callable[[InvocationResult], None]
 
 
 type ActivityListener = Callable[[str, int], None]
+#: The write that goes with a new invocation (``submit``).
+Claim = Callable[[sqlite3.Connection, str], bool]
+
+
+def _write_queued(
+    conn: sqlite3.Connection,
+    invocation_id: str,
+    request: InvocationRequest,
+    claim: Claim,
+) -> bool:
+    """The row of a new invocation, with its claim in one transaction."""
+    with transaction(conn):
+        if not claim(conn, invocation_id):
+            return False
+        store.insert(conn, invocation_id, request, status="queued")
+    return True
 
 
 @dataclass(eq=False, slots=True)
@@ -534,6 +552,7 @@ class RouterComponent:
         *,
         parent_guard: InvocationGuard | None = None,
         invocation_id: str | None = None,
+        claim: Claim | None = None,
     ) -> InvocationHandle:
         """Accept one invocation and return its handle at once.
 
@@ -544,9 +563,17 @@ class RouterComponent:
         ``invocation_id`` is an ID that the caller stored before the call
         (TASK-268.2), so that it can find the invocation after a crash. It must
         be new.
+
+        ``claim`` runs with the new invocation ID in the transaction that writes
+        the invocation (TASK-292.41). When it returns ``False``, the router
+        writes nothing and raises ``AlreadySentError``. A refused invocation
+        does not call it.
         """
         return await self._submit(
-            request, parent_guard=parent_guard, invocation_id=invocation_id
+            request,
+            parent_guard=parent_guard,
+            invocation_id=invocation_id,
+            claim=claim,
         )
 
     def _waiting_trigger_turn(self, request: InvocationRequest) -> _Job | None:
@@ -578,12 +605,34 @@ class RouterComponent:
                     return job
         return None
 
+    async def _insert_queued(
+        self,
+        db: Database,
+        invocation_id: str,
+        lane: _Lane,
+        request: InvocationRequest,
+        claim: Claim | None,
+    ) -> None:
+        """Write the new invocation. A claim that fails leaves nothing."""
+        if claim is None:
+            await db.run(
+                lambda c: store.insert(c, invocation_id, request, status="queued")
+            )
+            return
+        if await db.run(lambda c: _write_queued(c, invocation_id, request, claim)):
+            return
+        if not lane.running and not lane.waiting:
+            self._lanes.pop(request.queue_key, None)
+        msg = "another invocation has this message"
+        raise AlreadySentError(msg)
+
     async def _submit(
         self,
         request: InvocationRequest,
         *,
         parent_guard: InvocationGuard | None = None,
         invocation_id: str | None = None,
+        claim: Claim | None = None,
     ) -> InvocationHandle:
         if self._ctx is None:
             msg = "the router is not running"
@@ -639,7 +688,7 @@ class RouterComponent:
             if refusal is not None:
                 await self._refuse(job, *refusal)
                 return handle
-            await db.run(lambda c: store.insert(c, job.id, request, status="queued"))
+            await self._insert_queued(db, job.id, lane, request, claim)
             # A job of this lane can end during the insert, and its done
             # callback then removes the empty lane. Only ``submit`` creates
             # lanes, under the lock, so the same lane object goes back.

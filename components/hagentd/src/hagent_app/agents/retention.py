@@ -114,6 +114,7 @@ MACHINE_TABLES = (
     "machine_api_calls",
     "machine_port_optins",
     "machine_call_reads",
+    "machine_chat_sends",
 )
 # The content of the calls between two agents (TASK-268.1). A row can hold
 # 128 KB, so it has its own small batches.
@@ -335,6 +336,16 @@ def prune_machine_ended_batch(
             " WHERE p.id = r.message_id) LIMIT ?",
             (limit,),
         )
+        # A client ID goes with its message: the item and the invocation.
+        sends = _delete_rowids(
+            conn,
+            "machine_chat_sends",
+            "SELECT s.rowid FROM machine_chat_sends s WHERE NOT EXISTS"
+            " (SELECT 1 FROM machine_inbox i WHERE i.id = s.item_id)"
+            " AND NOT EXISTS (SELECT 1 FROM invocations v"
+            " WHERE v.id = s.invocation_id) LIMIT ?",
+            (limit,),
+        )
         states = _delete_rowids(
             conn,
             "machine_states",
@@ -372,6 +383,7 @@ def prune_machine_ended_batch(
             (before, limit),
         )
     return {
+        "machine_chat_sends": sends,
         "machine_inbox": items,
         "machine_states": states,
         "machine_egress": egress,

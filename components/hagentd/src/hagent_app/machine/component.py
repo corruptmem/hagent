@@ -56,7 +56,7 @@ from hagent_app.ingress.config import IngressConfig
 from hagent_app.ingress.guard import parse_networks
 from hagent_app.ingress.origin import origin_ports, ui_hosts
 from hagent_app.login import SessionCheck, check_without_login
-from hagent_app.machine import egress_log, ports, states
+from hagent_app.machine import chat_sends, egress_log, ports, states
 from hagent_app.machine.a2a import A2a, A2aParts, Submit
 from hagent_app.machine.apis import ApiParts, PeerApis
 from hagent_app.machine.automations import AutomationParts, Automations
@@ -82,6 +82,8 @@ from hagent_app.machine.inbox import (
     InboxError,
     Load,
     insert_item,
+    iso,
+    item_id,
     leased,
     limit_hits,
     loads,
@@ -1101,16 +1103,37 @@ class MachineComponent:
         self, agent_id: str, client_id: str
     ) -> dict[str, Any] | None:
         """The answer of the send that made a message with this client ID."""
-        if self.inbox is None:
+        if self.inbox is None or self._db is None:
             return None
-        item = await self.inbox.of_client(agent_id, client_id)
-        if item is None:
+        db = self._db
+        found = await db.run(lambda c: chat_sends.find(c, agent_id, client_id))
+        if found is None:
+            return None
+        ident = None if found.item is None else item_id(found.item)
+        if ident is None and found.pending:
+            ident = await self.chat_item(found.invocation_id, lambda: False)
+        elif ident is None:
+            # The delivery ended with no item: the ID is free for a new send.
+            await db.run(
+                lambda c: chat_sends.release(
+                    c, agent_id, client_id, found.invocation_id
+                )
+            )
             return None
         return {
-            "invocation_id": item.invocation_id,
-            "item_id": item.id,
-            "options": item.data.get("options", {}),
+            "invocation_id": found.invocation_id,
+            "item_id": ident,
+            "options": found.options,
         }
+
+    def claim_send(
+        self, agent_id: str, client_id: str, options: dict[str, Any]
+    ) -> Callable[[sqlite3.Connection, str], bool]:
+        """The claim of the client ID, for ``RouterComponent.submit``."""
+        now = iso(datetime.now(UTC))
+        return lambda conn, invocation_id: chat_sends.claim(
+            conn, agent_id, client_id, invocation_id, options, now
+        )
 
     def _publish(self, agent_id: str, action: str) -> None:
         """A change of the chat or the inbox: the chat and Inspect read
