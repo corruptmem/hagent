@@ -33,7 +33,7 @@ from hagent_app.machine.directory import Directory
 from hagent_app.machine.ha_api import HAGateway, HAServices, event_fate
 from hagent_app.maintenance import RunGate
 from hagent_app.tools import registry as registry_module
-from hagent_app.tools.scope import agent_scope
+from hagent_app.tools.scope import ENTITY_ID, agent_scope
 from helpers.agents import definition
 from helpers.answers import taken
 from helpers.fake_ha import FakeCommandError
@@ -1133,6 +1133,15 @@ async def test_the_event_filter_rules(env: Env) -> None:
     assert not passes({"event_type": "call_service", "data": {}})
 
 
+def _reference_seconds() -> float:
+    """The CPU time of a fixed work of the same kind as a scope check: about
+    5 ms."""
+    start = time.thread_time()
+    for _ in range(6_000):
+        ENTITY_ID.fullmatch("light.kitchen".strip().lower())
+    return time.thread_time() - start
+
+
 @pytest.mark.parametrize(
     ("shape", "size", "status"),
     [
@@ -1161,10 +1170,11 @@ async def test_service_data_work_on_the_channel(
         effect = "x" * (size - len("entity_id" + target + "effect"))
     raw = json.dumps({"entity_id": target, "effect": effect}).encode()
     connector = aiohttp.UnixConnector(path=str(env.sock))
-    pauses = []
+    pauses, references = [], []
     async with aiohttp.ClientSession(connector=connector) as session:
         for _ in range(3):
             env.h.reset()
+            references.append(_reference_seconds())
             post = asyncio.create_task(
                 session.post(URL + "/ha/api/services/light/turn_on", data=raw)
             )
@@ -1184,9 +1194,16 @@ async def test_service_data_work_on_the_channel(
                     [command] = _service_calls(env)
                     assert command["service_data"]["effect"] == effect
     logging.getLogger(__name__).info(
-        "Longest pauses in seconds for %s %d: %s", shape, size, pauses
+        "Longest pauses in seconds for %s %d: %s, references: %s",
+        shape,
+        size,
+        pauses,
+        references,
     )
-    assert min(pauses) < 0.050
+    # The same run gives the speed of the machine, so a slow one has more time.
+    # The largest accepted call takes about 4 references, and a call with no
+    # bound more than 200.
+    assert min(pauses) < 20 * max(references)
 
 
 @pytest.mark.parametrize("limit", [4096, 4 * 1024 * 1024])

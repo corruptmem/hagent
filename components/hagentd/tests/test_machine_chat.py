@@ -21,7 +21,6 @@ import asyncio
 import contextlib
 import json
 import sqlite3
-import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -70,6 +69,7 @@ from helpers.images import TEST_IMAGE
 from helpers.no_machines import NO_MACHINES
 from helpers.other_kind import other_kind
 from helpers.router import make_router
+from helpers.sqlite_steps import count_steps
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
 
@@ -1908,18 +1908,21 @@ async def test_chat_page_with_pin_history(env: Env) -> None:
             " SELECT CAST(i AS TEXT),?,?,'note','2025','2026' FROM n",
             (agent.id, post["id"]),
         )
-        start = time.thread_time()
-        page = messages.chat_rows(
+        page, steps = count_steps(
             c,
-            agent.id,
-            after=None,
-            before=None,
-            limit=20,
-            newest_first=True,
-            for_agent=False,
+            lambda: messages.chat_rows(
+                c,
+                agent.id,
+                after=None,
+                before=None,
+                limit=20,
+                newest_first=True,
+                for_agent=False,
+            ),
         )
-        assert time.thread_time() - start < 0.05
         assert len(page) == 20
+        # This page takes about 1,800. A walk over the pins takes over 100,000.
+        assert steps < 10_000, steps
         assert not page[0]["pin"]["open"]
 
     await env.h.db.run(run)

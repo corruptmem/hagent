@@ -29,6 +29,7 @@ from helpers.answers import taken
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.gate import LISTS, Gate
 from helpers.home import DEV_KITCHEN, DEV_THERMO
+from helpers.jump_clock import jump_clock
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -351,7 +352,9 @@ async def test_a_change_during_each_command_of_a_load(h: Harness, command: str) 
 # ------------------------------------------------------- criterion 3
 
 
-async def test_the_loads_pause_and_the_last_one_is_a_full_load(h: Harness) -> None:
+async def test_the_loads_pause_and_the_last_one_is_a_full_load(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """While changes come, at least ``LOAD_PAUSE_SECONDS`` lie between two
     loads. The last change is in the snapshot after one pause and one load."""
     pause = registry_module.LOAD_PAUSE_SECONDS
@@ -363,23 +366,25 @@ async def test_the_loads_pause_and_the_last_one_is_a_full_load(h: Harness) -> No
         return list(ha.registry["entity"])
 
     h.ha.handlers[LISTS[0]] = listed
-    for n in range(40):
-        h.ha.entry("entity", "light.hall")["area_id"] = ("kitchen", None)[n % 2]
+    # Only a wait takes time on this clock, not the work of a busy machine.
+    with jump_clock(monkeypatch):
+        for n in range(40):
+            h.ha.entry("entity", "light.hall")["area_id"] = ("kitchen", None)[n % 2]
+            await h.ha.registry_changed("entity", "light.hall")
+            await asyncio.sleep(0.05)
+        last = time.monotonic()
+        await _settled(h)
+        assert h.registry.current() == _full_load(h.ha)
+        gaps = [b - a for a, b in itertools.pairwise(starts)]
+        assert gaps
+        assert min(gaps) >= pause * 0.95
+        assert starts[-1] - last <= pause + 0.5
+        # After a quiet time, the first change loads at once.
+        await asyncio.sleep(pause)
+        now = time.monotonic()
         await h.ha.registry_changed("entity", "light.hall")
-        await asyncio.sleep(0.05)
-    last = time.monotonic()
-    await _settled(h)
-    assert h.registry.current() == _full_load(h.ha)
-    gaps = [b - a for a, b in itertools.pairwise(starts)]
-    assert gaps
-    assert min(gaps) >= pause * 0.95
-    assert starts[-1] - last <= pause + 0.5
-    # After a quiet time, the first change loads at once.
-    await asyncio.sleep(pause)
-    now = time.monotonic()
-    await h.ha.registry_changed("entity", "light.hall")
-    await _settled(h)
-    assert time.monotonic() - now < pause / 2
+        await _settled(h)
+        assert time.monotonic() - now < pause / 2
 
 
 # ------------------------------------------------------- criterion 4 and 5

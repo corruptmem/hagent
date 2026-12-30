@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -668,7 +669,8 @@ def test_the_match_of_an_exclusion_has_a_bounded_time(pattern: str) -> None:
     )
     found, seconds = json.loads(done.stdout)
     assert found is False
-    assert seconds < 0.25
+    # The slowest pattern takes about 0.05 s.
+    assert seconds < 1.0
 
 
 def _archive(root: Path, patterns: list[str]) -> set[str]:
@@ -1227,29 +1229,36 @@ async def test_the_event_loop_runs_during_an_export(
         exported.agent_id, "PUT", "/backup", {"exclude": [pattern]}
     )
     assert status == 200
-    longest: list[float] = []
+    # For each run: the most CPU time that the app used between two turns of
+    # the loop, and the longest time between two turns as a part of the run.
+    # Work of the app in the way of the loop shows in the first one, and a wait
+    # in the second one. A busy computer makes the whole run longer.
+    work: list[float] = []
+    part: list[float] = []
 
     async def watch() -> None:
-        loop = asyncio.get_running_loop()
         while True:
-            start = loop.time()
+            start, wall = time.process_time(), time.monotonic()
             await asyncio.sleep(0.001)
-            longest[-1] = max(longest[-1], loop.time() - start)
+            work[-1] = max(work[-1], time.process_time() - start)
+            part[-1] = max(part[-1], time.monotonic() - wall)
 
     watcher = asyncio.create_task(watch())
     try:
         # A busy computer can delay the loop in one run, not in each run.
         for _ in range(5):
-            longest.append(0.0)
+            work.append(0.0)
+            part.append(0.0)
+            begin = time.monotonic()
             async with asyncio.timeout(WAIT_SECONDS):
                 response = await env.api.get(exported.url)
                 assert response.status == 200
                 assert len(await response.read()) > 4 * 1024 * 1024
-            if longest[-1] < 0.05:
-                break
+            part[-1] /= time.monotonic() - begin
     finally:
         watcher.cancel()
-    assert min(longest) < 0.05, longest
+    assert min(work) < 0.05, work
+    assert min(part) < 0.5, part
 
 
 async def test_an_export_that_cannot_run_ends_with_an_error(

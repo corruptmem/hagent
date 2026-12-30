@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -33,6 +32,7 @@ from hagent_app.rooms.api import RoomsApi
 from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router.models import SOURCES
 from helpers.agents import definition
+from helpers.sqlite_steps import count_steps
 from test_machine_a2a import Port, _peers, _send
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env
@@ -1007,9 +1007,10 @@ async def test_rooms_page_cost(rooms: Rooms) -> None:
             " INSERT INTO rooms(id,name,creator_kind,created_at,changed_at)"
             " SELECT printf('room-%032d',i),'Work','person','2025','2025' FROM n"
         )
-        start = time.thread_time()
-        store.rooms_for_person(c, "")
-        assert time.thread_time() - start < 0.05
+        found, steps = count_steps(c, lambda: store.rooms_for_person(c, ""))
+        assert len(found["items"]) == store.DEFAULT_LIMIT
+        # A page of 50 takes about 8,000. All rooms take more than 60 times that.
+        assert steps < 20_000, steps
 
     await rooms.env.h.db.run(run)
     first = await rooms.person("GET", "")
