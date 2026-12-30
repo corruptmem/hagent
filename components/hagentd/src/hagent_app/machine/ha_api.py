@@ -916,8 +916,16 @@ class HAGateway:
                 ids = _registry_permits(now, which, {e.get(key) for e in entries})
                 kept = [e for e in entries if e.get(key) in ids]
             held = {e.get(key) for e in kept}
+            named: set[str] = set()
+            if which == "area":
+                kept, named = _area_entities(kept, now.scope.read)
             return Answer(
-                kept, now, lambda s: _registry_permits(s, which, held) == held
+                kept,
+                now,
+                lambda s: (
+                    _registry_permits(s, which, held) == held
+                    and s.scope.read.covers(named)
+                ),
             )
 
         return make
@@ -1050,6 +1058,26 @@ class HAGateway:
         if not states.ready or states.stale:
             return None
         return scoped, list(states)
+
+
+def _area_entities(
+    areas: list[dict[str, Any]], read: ResolvedScope
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """The area entries with ``None`` for each entity outside the read scope, and
+    the entities that they still name. HA has fields such as
+    ``temperature_entity_id`` in an entry. A later field of this form counts
+    too."""
+    named: set[str] = set()
+
+    def field(key: str, value: Any) -> Any:
+        if not key.endswith("_entity_id") or value is None:
+            return value
+        if not isinstance(value, str) or not read.contains(value):
+            return None
+        named.add(value)
+        return value
+
+    return [{k: field(k, v) for k, v in area.items()} for area in areas], named
 
 
 def _registry_permits(scoped: Scoped, which: str, ids: set[Any]) -> set[Any]:

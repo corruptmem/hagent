@@ -96,7 +96,7 @@ MAX_BODY: Final = bodies.MAX_COMMAND_BYTES
 MAX_CARD: Final = 1024 * 1024
 RATE_WINDOW: Final = timedelta(hours=1)
 # A task ID in a path: one segment.
-_TASK = re.compile(r"^tasks/([^/:]{1,200})(:cancel)?$")
+_TASK = re.compile(r"tasks/([^/:\x00-\x1f\x7f]{1,200})(:cancel)?")
 # The header with the sender of a forwarded call. The app sets it after the
 # drop of each ``Hagent-*`` header of the sender, so the receiver can trust it.
 SENDER_HEADER: Final = "Hagent-Sender"
@@ -869,7 +869,7 @@ def _operation(method: str, tail: str) -> str | None:
         return "send"
     if method == "POST" and tail == "message:stream":
         return "stream"
-    found = _TASK.match(tail)
+    found = _TASK.fullmatch(tail)
     # ``.`` and ``..`` are no task IDs: a URL library would make another path
     # of them.
     if found is not None and found.group(1) not in {".", ".."}:

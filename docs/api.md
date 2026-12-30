@@ -276,6 +276,8 @@ their handshake. It holds no state between requests.
 - `send_message` and `get_reply` give `{"message_id", "agent_id", "status", "replies"}`.
   `status` is `waiting`, `working`, `done` or `failed`.
 - A program can send 120 messages in an hour. A git push counts as one.
+- A program can make 300 tool calls in 60 s. Each program has its own count
+  (TASK-292.33). A call above a limit fails with `rate_limited`.
 - A file can have at most 512 KiB, and it must be UTF-8 text.
 - A tool that fails gives `isError: true` with the text `<code>: <message>`. The codes
   include `agent_not_found`, `no_permission`, `access_ended`, `agent_off`,
@@ -3907,7 +3909,7 @@ shorter than 3 characters. `q` with more than 500 characters fails with 422
 | `ref` | A branch, a tag or a commit. Needed for `git`. Optional for `github`: the default branch. |
 | `path` | Optional. The folder of the skill in the archive or the repository. Empty for `url` and `git`: the folder of the only `SKILL.md`. Empty for `github`: the top folder. |
 | `dry_run` | Optional. `true` fetches and checks the skill and saves nothing. |
-| `commit`, `sha256` | `source.pin` and `sha256` of the dry run. Needed for `github`, else 422 `preview_needed`. The import then saves this content only, or it fails with 409 `content_changed`. |
+| `commit`, `sha256` | `source.pin` and `sha256` of the dry run. `github` needs both, else 422 `preview_needed`. Another kind can have `sha256` alone. With `sha256`, the import saves this content only, or it fails with 409 `content_changed`. |
 
 It returns 201 with `{"skill": skill, "changed": true, "skipped": [path,
 ...]}`. `skipped` lists the files that the import did not keep: links,

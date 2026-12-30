@@ -23,7 +23,7 @@ from hagent_app.skills.fetch import FetchError, parse_origin
 
 # A host path that goes into a ``raw.lxc`` mount entry and into device
 # values. Only these characters, so that no value can add an entry.
-SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.-]+$")
+SAFE_PATH = re.compile(r"/[A-Za-z0-9/_.-]+")
 # The size of the isolated user ID range of one machine (Incus default).
 IDMAP_SIZE = 65536
 
@@ -165,7 +165,7 @@ class MachineConfig:
             raise ValueError(msg)
         if not self.held_mib:
             object.__setattr__(self, "held_mib", default_held_mib(memory_limit()))
-        if not SAFE_PATH.match(self.root_dir):
+        if not SAFE_PATH.fullmatch(self.root_dir):
             msg = f"machine.root_dir is not a safe absolute path: {self.root_dir!r}"
             raise ValueError(msg)
         if isinstance(self.image_origins, str):
@@ -182,7 +182,7 @@ class MachineConfig:
             object.__setattr__(
                 self, "pool_dir", f"/var/lib/incus/storage-pools/{self.pool}"
             )
-        if not SAFE_PATH.match(self.pool_dir):
+        if not SAFE_PATH.fullmatch(self.pool_dir):
             msg = f"machine.pool_dir is not a safe absolute path: {self.pool_dir!r}"
             raise ValueError(msg)
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", self.name_prefix):

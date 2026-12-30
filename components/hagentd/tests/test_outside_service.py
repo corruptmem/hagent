@@ -285,6 +285,31 @@ async def test_a_program_reads_only_the_replies_to_its_own_messages(
         assert str(answer).startswith("not_found"), wrong
 
 
+async def test_each_program_has_its_own_call_limit(
+    out: Outside, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-292.33."""
+    now = 1000.0
+    out.service._clock = lambda: now
+    monkeypatch.setattr(service_module, "MAX_CALLS", 3)
+    agent = await out.env.machine_agent(name="Garden")
+    one, two = await out.program(agent), await out.program(agent, name="Other")
+    # A call that fails counts too.
+    assert str(await one.tool("get_reply", message_id="x")).startswith("not_found")
+    for _ in range(2):
+        assert "agents" in await one.tool("list_agents")
+    assert str(await one.tool("list_agents")).startswith("rate_limited")
+    # Another program goes on, and the first one still sees its tools.
+    assert "agents" in await two.tool("list_agents")
+    assert (await one.rpc("tools/list"))[0] == 200
+    now += service_module.CALL_SECONDS
+    assert "agents" in await one.tool("list_agents")
+    # The count ends with the access.
+    await out.accesses.end([one.access.id])
+    await out.service.drop_waiting()
+    assert set(out.service._calls) == {two.access.id}
+
+
 async def test_the_limits_of_a_message(
     out: Outside, monkeypatch: pytest.MonkeyPatch
 ) -> None:

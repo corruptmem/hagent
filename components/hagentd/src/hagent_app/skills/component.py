@@ -223,9 +223,10 @@ def _text(body: Mapping[str, Any], key: str) -> str:
 
 
 def _expected(body: Mapping[str, Any]) -> Expected | None:
-    """The content of the preview that the operator accepted."""
+    """The content of the preview that the operator accepted. The hash alone
+    names it: only a source with commits has a ``commit``."""
     commit, sha256 = _opt_str(body, "commit"), _opt_str(body, "sha256")
-    return Expected(commit, sha256) if commit and sha256 else None
+    return Expected(commit or None, sha256) if sha256 else None
 
 
 def _files(body: Mapping[str, Any]) -> dict[str, str] | None:

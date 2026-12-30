@@ -155,7 +155,7 @@ class Hooks:
         tail = request.match_info.get("tail", "")
         raw = request.rel_url.raw_path
         raw_tail = raw.split("/", 4)[4] if raw.count("/") >= 4 else ""  # noqa: PLR2004
-        if not port_rows.NAME.match(name) or not clean_tail(raw_tail, tail):
+        if not port_rows.NAME.fullmatch(name) or not clean_tail(raw_tail, tail):
             return _text(404, "not found")
         agent = await parts.reader.get(agent_id)
         if agent is None or not MACHINE.owns(agent.definition):

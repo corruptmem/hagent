@@ -471,6 +471,7 @@ async def _call(
     if tool is None:
         raise _RpcError(INVALID_PARAMS, "there is no tool with this name")
     try:
+        service.count_call(access.id)
         found = await tool.call(
             service, access, _arguments(tool, params.get("arguments") or {})
         )

@@ -1189,6 +1189,8 @@ export const ROOMS_TEXT = {
   resume: "Resume",
   pausedLine: "This room is paused. No message wakes an agent.",
   missing: "The room does not exist.",
+  agent: "Agent",
+  agentTitle: "An agent wrote this message.",
   back: "All agents and rooms",
   start: "Write a message to start.",
   older: "Load older messages",

@@ -649,7 +649,7 @@ class IncusClient:
 
     def _snapshot(self, name: str, snapshot: str, paths: MachinePaths) -> str:
         self._target(name, paths, "snapshot")
-        if not SNAPSHOT_NAME.match(snapshot):
+        if not SNAPSHOT_NAME.fullmatch(snapshot):
             msg = f"not a version name: {snapshot!r}"
             raise ValueError(msg)
         return f"/1.0/instances/{quote(name)}/snapshots"

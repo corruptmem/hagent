@@ -380,6 +380,35 @@ async def test_the_registry_lists_hold_the_scope_and_its_devices(env: Env) -> No
         assert [a["area_id"] for a in areas] == ["kitchen"]
 
 
+async def test_an_area_names_no_entity_outside_the_scope(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-292.33."""
+    fields = {
+        "temperature_entity_id": "switch.kettle",
+        "humidity_entity_id": "light.kitchen_spot",
+        "later_entity_id": "light.kitchen_spot",
+        "none_entity_id": None,
+    }
+    env.h.ha.registry["area"][0].update(fields)
+    make = await env.gateway.registry_list(env.agent.id, "area")
+    answer = await make()
+    (area,) = answer.data
+    assert area["name"] == "Kitchen"
+    assert {k: area[k] for k in fields} == {
+        **dict.fromkeys(fields),
+        "temperature_entity_id": "switch.kettle",
+    }
+    assert answer.permitted(answer.scoped)
+    # The scope changes after the read, and again after the answer was made.
+    await env.rescope({"level": "control", "scope": {"entities": ["light.kitchen"]}})
+    now = await make()
+    assert [a["temperature_entity_id"] for a in now.data] == [None]
+    assert not answer.permitted(now.scoped)
+    # A session of the UI sees them, because the raw list did not change.
+    assert env.h.ha.registry["area"][0]["humidity_entity_id"] == "light.kitchen_spot"
+
+
 async def test_the_runaway_limit_refuses_with_429(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

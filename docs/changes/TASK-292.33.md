@@ -1,0 +1,7 @@
+- Integration: only an administrator of Home Assistant can use the Enabled switch of an agent. An action with no user, for example of an automation, works as before (TASK-292.33).
+- Machine: an entry of the area registry names no entity outside the read scope of the agent. Such a field is `null` (TASK-292.33).
+- Login: the app keeps no list of the open sign-in attempts. So many attempts of one client no longer end the attempt of another one (TASK-292.33).
+- Machine: the name of a port, a version or an output cannot end with a newline. The app answers 400 `bad_request` (TASK-292.33).
+- Skills: an import or an update with `sha256` and no `commit` compares the content, and it fails with 409 `content_changed` when the content differs (TASK-292.33).
+- Rooms: each message of an agent has the mark "Agent" beside the name (TASK-292.33).
+- Connected programs: each program can make 300 tool calls in 60 s. Above this limit, a call fails with `rate_limited` (TASK-292.33).

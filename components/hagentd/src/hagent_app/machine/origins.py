@@ -79,7 +79,7 @@ PROXY_PATH = "/view-proxy"
 TOKEN_SECONDS = 3600
 # A UI origin: a scheme, a host and an optional port. Nothing else, so that
 # it can go into a header and a script.
-_ORIGIN = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]{1,255}$")
+_ORIGIN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]{1,255}")
 
 # The policy of the proxy page and of each view. A view runs its own
 # scripts and styles (inline), and shows images from data URLs. It makes no
@@ -218,7 +218,7 @@ class Tokens:
             return None
         if expires < (time.time() if now is None else now):
             return None
-        if not _ORIGIN.match(ui_origin):
+        if not _ORIGIN.fullmatch(ui_origin):
             return None
         return Token(agent_id, ui_origin, expires)
 
@@ -239,7 +239,7 @@ def _unb64(text: str) -> str:
 
 
 def valid_ui_origin(origin: str) -> bool:
-    return bool(_ORIGIN.match(origin))
+    return bool(_ORIGIN.fullmatch(origin))
 
 
 def proxy_page(ui_origin: str) -> str:
@@ -385,7 +385,7 @@ class SandboxOrigins:
         """Forward a request of ``/<name>/...`` to the ui or api port
         ``<name>`` of the agent."""
         name = request.path.removeprefix("/").partition("/")[0]
-        found = await self.port_of(agent_id, name) if NAME.match(name) else None
+        found = await self.port_of(agent_id, name) if NAME.fullmatch(name) else None
         if found is None:
             return web.Response(status=404, text="not found", headers=_NOT_FOUND)
         sock, port = found
