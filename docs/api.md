@@ -3127,8 +3127,9 @@ Returns `{"allowed_models": [...], "model_problem": null}`. The list has
 the same order and checks as `GET /self` on the channel (design-machine
 section 5.4). Each row has a model `key`, a boolean `callable`, a
 `problem` if a call cannot start, its `problem_code` (`model_not_callable` or
-`budget_spent`) and an optional limit in `effort_cap`.
-The last three fields are null when they do not apply. A previous choice
+`budget_spent`), an optional limit in `effort_cap` and the `price` (USD for one
+million tokens: `input`, `cache_read`, `cache_write`, `output`).
+The last four fields are null when they do not apply. A previous choice
 that the settings now exclude gives a message in `model_problem`.
 The route makes no provider call. A provider can still reject a request.
 

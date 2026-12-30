@@ -1464,8 +1464,8 @@ budget day from the meter (TASK-210.4).
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
   "allowed_models": [
-    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low"},
-    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null}
+    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}},
+    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null}
   ],
   "model_problem": null,
   "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
@@ -1512,6 +1512,11 @@ budget day from the meter (TASK-210.4).
   no action. So a program must not take it as a change of the model: the
   default agent uses `budget.spent` for it.
   `effort_cap` gives the maximum effort, or null for no cap.
+  `price` gives the USD for one million tokens: `input`, `cache_read`,
+  `cache_write` and `output`. It is the price of a small request, because some
+  models cost more above a size of the input. It is null when the app knows no
+  price. With it, a program can hold a cost limit of its own. The budget of
+  hagent uses the exact cost of each call.
 - If the previous choice is no longer permitted, `model_problem` gives
   the cause. A program with no local choice must report the problem.
   It must also report a problem on the first row. Never switch to a
