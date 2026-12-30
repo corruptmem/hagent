@@ -1350,6 +1350,9 @@ Error codes of the link:
 - After a connect, the integration applies the `hello` first. Only then do
   the entities become available, so no entity shows a value from before the
   drop as a live state. The connectivity sensor turns on after them.
+- The integration changes, moves and removes only the entities of its own
+  config entry. Two entries can have the same agent IDs, because one install
+  can be a copy of the other (TASK-292.21).
 - The integration waits for an `invoke` response for `timeout` plus 10
   seconds. The app answers first with its own timeout result.
 - HA limits a state to 255 characters. The last-result sensor cuts its

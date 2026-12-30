@@ -274,7 +274,8 @@ HA does not find the app by itself. You add the integration by hand.
 
 Each install has its own installation ID, so HA can hold one entry for each
 install at the same time. Do not let
-two installs run the same agent: they then write the same HA entities.
+two installs run the same agent: they then write the same HA entities. A
+restored copy has the same agents: read "The entities of a copy" in section 10.
 
 ## 7. Update
 
@@ -548,6 +549,23 @@ old one), add `--new-identity` to the restore command. The app then makes a
 new installation ID and a new link secret at the first start, and you add
 the integration as a new entry (step 6 of this guide). Turn off on one
 install each agent that runs on the other.
+
+**The entities of a copy.** The copy keeps the IDs of the agents, also with
+`--new-identity`. The ID of each HA entity holds the ID of its agent, and HA
+gives an entity to one entry only. When both installs are in the same HA, the
+entry that HA loaded first has the entities of these agents. The other entry shows the
+agents as devices without entities, and HA logs an error for each entity. It
+does not change the entities of the first entry. An agent that you create in the
+copy has a new ID, so it gets its entities. Select one of these:
+
+- **Another HA.** Connect the copy to another HA. Both installs then have all their
+  entities. This is the best way for a test.
+- **No entry.** Do not add the copy to HA (leave out step 6). Its agents run, but
+  they have no entities, no Assist and no AI Task in HA.
+- **The copy takes over.** In HA, delete the entry of the old install. HA then
+  removes its entities. Reload the entry of the copy, and it adds the entities.
+  To keep the entities with their history and your changes, do not use
+  `--new-identity`: do steps 1 to 8 above.
 
 ## Notices and warnings
 

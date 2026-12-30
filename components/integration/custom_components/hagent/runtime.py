@@ -729,6 +729,26 @@ class HagentRuntime:
 
     # ---------------------------------------------------------- registry
 
+    def own_entity(self, platform: str, unique_id: str) -> er.RegistryEntry | None:
+        """The registry entry of an entity of this config entry, or ``None``.
+
+        A unique ID holds the agent ID, not the installation. Two installs can
+        have the same agent IDs: one is then a copy of the other (a restore
+        with ``--new-identity``). HA gives the entity to the entry that added
+        it first, and the other entry must not change it.
+        """
+        entities = er.async_get(self.hass)
+        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
+        found = None if entity_id is None else entities.async_get(entity_id)
+        if found is None or found.config_entry_id != self.entry.entry_id:
+            return None
+        return found
+
+    def _remove_entity(self, platform: str, unique_id: str) -> None:
+        found = self.own_entity(platform, unique_id)
+        if found is not None:
+            er.async_get(self.hass).async_remove(found.entity_id)
+
     def _forget(self, agent_id: str) -> None:
         """Remove the device of ``agent_id``, all its entities and its
         repair issue."""
@@ -1146,13 +1166,9 @@ class HagentRuntime:
             ):
                 names.append(room)
         area_id = None if device is None else device.area_id
-        entity_id = er.async_get(self.hass).async_get_entity_id(
-            str(output.get("platform")), DOMAIN, unique_id
-        )
-        if entity_id is not None:
-            entry = er.async_get(self.hass).async_get(entity_id)
-            if entry is not None and entry.area_id is not None:
-                area_id = entry.area_id
+        entry = self.own_entity(str(output.get("platform")), unique_id)
+        if entry is not None and entry.area_id is not None:
+            area_id = entry.area_id
         if device is not None:
             names += [device.name, device.name_by_user]
         area = self._area_name(area_id)
@@ -1186,10 +1202,7 @@ class HagentRuntime:
         entities = er.async_get(self.hass)
         for output_key, output in self.index(agent).outputs.items():
             unique_id = output_unique_id(agent_id, output_key)
-            entity_id = entities.async_get_entity_id(
-                str(output.get("platform")), DOMAIN, unique_id
-            )
-            entry = None if entity_id is None else entities.async_get(entity_id)
+            entry = self.own_entity(str(output.get("platform")), unique_id)
             if entry is None:
                 continue
             options = dict(entry.options.get(DOMAIN) or {})
@@ -1251,31 +1264,20 @@ class HagentRuntime:
             for key, item in found.items()
         ]
         for item, unique_id in items:
-            entity_id = entities.async_get_entity_id(
-                str(item.get("platform")), DOMAIN, unique_id
-            )
-            if entity_id is None:
+            entry = self.own_entity(str(item.get("platform")), unique_id)
+            if entry is None:
                 continue  # The platform adds it on its device.
             target = targets[output_device(devices, item)]
-            entry = entities.async_get(entity_id)
-            if entry is not None and entry.device_id != target:
-                entities.async_update_entity(entity_id, device_id=target)
+            if entry.device_id != target:
+                entities.async_update_entity(entry.entity_id, device_id=target)
 
     def _remove_conversation(self, agent_id: str) -> None:
         self.tracked("conversation").discard(agent_id)
-        entities = er.async_get(self.hass)
-        entity_id = entities.async_get_entity_id(
-            "conversation", DOMAIN, f"{agent_id}_conversation"
-        )
-        if entity_id is not None:
-            entities.async_remove(entity_id)
+        self._remove_entity("conversation", f"{agent_id}_conversation")
 
     def _remove_output_entity(self, platform: str, unique_id: str) -> None:
         self.tracked(f"output_{platform}").discard(unique_id)
-        entities = er.async_get(self.hass)
-        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
-        if entity_id is not None:
-            entities.async_remove(entity_id)
+        self._remove_entity(platform, unique_id)
 
     def _remove_gone_outputs(self, old: Agent, new: Agent) -> None:
         """Remove the entity of each output that the new snapshot dropped."""
@@ -1304,10 +1306,7 @@ class HagentRuntime:
 
     def _remove_input_entity(self, platform: str, unique_id: str) -> None:
         self.tracked(f"input_{platform}").discard(unique_id)
-        entities = er.async_get(self.hass)
-        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
-        if entity_id is not None:
-            entities.async_remove(entity_id)
+        self._remove_entity(platform, unique_id)
 
     def _remove_gone_inputs(self, old: Agent, new: Agent) -> None:
         """Remove the entity of each input that the new snapshot dropped."""

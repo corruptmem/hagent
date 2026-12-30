@@ -2079,6 +2079,9 @@ of its config entry. So the entry, its entities and their history go on;
 the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
 new ones at the first start, and the operator adds the integration again.
+The agent IDs stay, and the unique ID of each entity holds the agent ID. So in
+one HA only one of the two entries has the entities of an agent. The integration
+never changes an entity of another entry (TASK-292.21).
 
 **Planned stop.** The operator can plan a stop of all agents before an update. The
 agents get time to prepare. Then no agent runs until the operator ends the maintenance
