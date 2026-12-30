@@ -53,8 +53,8 @@ from hagent_app.ha.config_api import HAConfigApi
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.ingress.client import Clients, parse_networks
 from hagent_app.ingress.config import IngressConfig
-from hagent_app.ingress.guard import parse_networks
 from hagent_app.ingress.origin import origin_ports, ui_hosts
 from hagent_app.login import SessionCheck, check_without_login
 from hagent_app.machine import egress_log, ports, states
@@ -546,7 +546,11 @@ class MachineComponent:
         self.origins = SandboxOrigins(
             ctx.db,
             config,
-            admit=admission(parse_networks(ingress.allowed_addresses), ui_hosts(ctx)),
+            admit=admission(
+                Clients.of(ingress),
+                parse_networks(ingress.allowed_addresses),
+                ui_hosts(ctx),
+            ),
             session=self.login or check_without_login(ctx.config),
             port_of=self._origin_target,
         )

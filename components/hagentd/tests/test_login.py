@@ -403,6 +403,26 @@ async def test_a_person_signs_in(env: Env, caplog: pytest.LogCaptureFixture) -> 
         assert secret not in caplog.text
 
 
+async def test_a_person_signs_in_behind_a_trusted_proxy(
+    fake_ha: FakeHA, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TASK-293.13: the address of the person counts, not the one of the proxy."""
+    caplog.set_level(logging.INFO)
+    options = _options(ha_url=HA_URL)
+    options["ingress"] |= {
+        "allowed_addresses": ["198.51.100.0/24"],
+        "trusted_proxies": ["127.0.0.1"],
+    }
+    async with _running(fake_ha, tmp_path, options) as env:
+        env.session.headers["X-Forwarded-For"] = "203.0.113.9, 198.51.100.7"
+        browser = await env.signed_in()
+        assert (await browser.send("GET", "/api/session")).status == 200
+        env.session.headers["X-Forwarded-For"] = "198.51.100.7, 203.0.113.9"
+        assert (await browser.send("GET", "/api/session")).status == 403
+    assert f"the HA user {PERSON_ID} signed in from 198.51.100.7" in caplog.text
+    assert "refused a connection from 203.0.113.9" in caplog.text
+
+
 async def test_no_file_of_the_app_holds_the_cookie_or_a_token(env: Env) -> None:
     browser = env.browser()
     seen: list[str] = []

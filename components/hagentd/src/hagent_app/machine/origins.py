@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING, Final
 
 from aiohttp import web
 
-from hagent_app.ingress.guard import Network, address_allowed
+from hagent_app.ingress.client import Clients, Network, address_allowed
 from hagent_app.ingress.origin import (
     LOOPBACK_NAMES,
     UiHosts,
@@ -468,13 +468,13 @@ def _port_refusal(request: web.Request) -> str | None:
     return None
 
 
-def admission(networks: Sequence[Network], hosts: UiHosts) -> Admit:
+def admission(clients: Clients, networks: Sequence[Network], hosts: UiHosts) -> Admit:
     """The checks of each request to a sandbox origin: the address check of
     the Ingress guard, and the host name of a UI host."""
     names = {host_name(h) for h in hosts.hosts}
 
     def admit(request: web.Request) -> str | None:
-        if not address_allowed(request.remote, networks):
+        if not address_allowed(clients.address(request), networks):
             return "the address is not allowed"
         name = host_name(request.headers.get("Host", ""))
         if name not in names and name not in LOOPBACK_NAMES:

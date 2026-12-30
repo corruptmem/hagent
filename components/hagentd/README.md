@@ -1131,9 +1131,11 @@ fixtures come from `docs/spikes/task-9/record_fixtures.py`. Decision fixtures
 come from `docs/spikes/task-5/samples/`.
 ## Ingress options
 
-The `ingress` section of `options.json` has three keys (see
+The `ingress` section of `options.json` has four keys (see
 `docs/api.md`, "Ingress options"):
 
+- `trusted_proxies`: the proxies that can give the address of the client
+  (`ingress/client.py`). The default is the empty list.
 - `allowed_addresses`: the addresses and CIDR networks that can connect.
   The default is the empty list: the app then refuses each UI and API
   request and logs a warning. For local development, set it to

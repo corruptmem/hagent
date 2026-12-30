@@ -289,6 +289,9 @@ The app decides by address, by origin and by session:
   `ingress.allowed_addresses`. An empty list refuses each request, and the
   app logs a warning at the start. The name `ingress` comes from the
   removed HA app install.
+- The address is the one of the TCP peer. An HTTP proxy in front of the app can give
+  the address of the client, but only when the operator names the proxy in
+  `ingress.trusted_proxies`. With no such proxy, the app reads no forwarded header.
 - The Origin check refuses a request for a host name that the app does not
   know, and a write from another origin. `ingress.ui_origins` adds the
   origins at which the operator opens the UI. This check stops a hostile web

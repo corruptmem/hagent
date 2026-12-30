@@ -59,6 +59,7 @@ from hagent_app.build_info import BuildInfo, read_build_info
 from hagent_app.common.people import PERSON, Person, person_of
 from hagent_app.ha.client import HAError
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.ingress.client import client_of
 from hagent_app.ingress.origin import from_origins
 from hagent_app.login import pages
 from hagent_app.login.config import LoginOptions, login_options
@@ -440,7 +441,7 @@ class LoginComponent:
         try:
             person = await auth.person(code, ui_origin, attempt.verifier)
         except HaLoginError as err:
-            _LOG.warning("a login failed: %s", err)
+            _LOG.warning("a login from %s failed: %s", client_of(request), err)
             refused = isinstance(err, HaRefusedError)
             response = pages.login_page(
                 attempt.next_path,
@@ -458,7 +459,7 @@ class LoginComponent:
         value = await sessions.create(person)
         if old is not None:
             await sessions.end([old], keep=request)
-        _LOG.info("the HA user %s signed in", person.id)
+        _LOG.info("the HA user %s signed in from %s", person.id, client_of(request))
         response = _redirect(attempt.next_path)
         _set_cookie(response, SESSION_COOKIE, value, int(MAX_SECONDS))
         _drop_cookie(response, ATTEMPT_COOKIE)

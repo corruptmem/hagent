@@ -4458,7 +4458,8 @@ agent can also call an `api` port with `peers: true`, through its own channel.
   the host directory of its own machine, and a machine sees only its own
   directory.
 - The sandbox origin checks the address of each request with
-  `ingress.allowed_addresses`, as the Ingress guard does. It also checks that
+  `ingress.allowed_addresses`, as the Ingress guard does. Both use the address that a
+  proxy of `ingress.trusted_proxies` gives. It also checks that
   the host name in `Host` is a host of the UI or a loopback name. So a page on
   a rebound host name cannot read the port.
 - A page of a `ui` port can call the `api` ports of its agent: they are on the
@@ -7321,7 +7322,7 @@ one of four rules and cannot give headers of its own choice.
 - *The request.* A service names its own headers, for example the one of its
   signature. So the app cannot list them. Each header passes, except the ones that
   the paragraph above names, `Expect`, and each one that only a proxy may set: who the
-  client is, how it came and who signed in. The app trusts no proxy for that. A rule
+  client is, how it came and who signed in. A port never gets them, also not from a trusted proxy. A rule
   for the names finds them (`_FROM_PROXY`), for example `X-Forwarded-*` and each name
   that ends with `-IP`.
 - *The encoding of the body.* The app unpacks an encoding that aiohttp knows, and then

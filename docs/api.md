@@ -25,7 +25,8 @@ sets the UI stack. Design section 7 sets the data that the API manages.
 - The app accepts connections only from the addresses of the option
   `ingress.allowed_addresses` (see "Ingress options"). The default is an
   empty list, which admits nobody. The app refuses other addresses with 403
-  `forbidden`. It uses the address of the TCP peer, not a header. Before the
+  `forbidden`. It uses the address of the TCP peer. Only a proxy of the option
+  `ingress.trusted_proxies` can give another address of the client. Before the
   app is ready, it refuses all requests with 503 `not_ready`. Two paths are
   exempt. HA Core connects directly to the integration link, `api/link/ws`, and the
   link checks a shared secret instead (see "Integration link"). The health route,
@@ -4744,8 +4745,22 @@ change.
 | Key | Default | Content |
 |---|---|---|
 | `allowed_addresses` | `[]` | The addresses and CIDR networks that can connect. With an empty list, the app refuses every request and logs a warning at start. For local development, use `["127.0.0.1", "::1"]`. |
+| `trusted_proxies` | `[]` | The addresses and CIDR networks of the HTTP proxies in front of the app. See below. |
 | `ui_dir` | `""` | The directory of the UI build. An empty value selects `components/web/dist` in the source checkout. |
 | `ui_origins` | `[]` | The origins (`scheme://host[:port]`) at which the operator opens the UI, for the Origin check. `link.host` with the app port and with no port, and loopback names, are always allowed. Add an origin when you open the UI by another name or port, for example `["http://hagent.lan"]`. |
+
+A **trusted proxy** can give the address of the client in `X-Forwarded-For`
+(TASK-293.13). `allowed_addresses`, the sandbox origins and the log then use the address
+of the client, so `allowed_addresses` lists the clients and not the proxy.
+
+- The client is the last address of the list that is no trusted proxy. The start of the
+  list proves nothing, because a client can send the header too.
+- A list with no valid address at this place gets 403 `forbidden`. With no header, the
+  proxy itself is the client.
+- For a connection from each other address, the header has no effect. With an empty
+  `trusted_proxies`, the app reads no forwarded header at all. It never reads `Forwarded`,
+  `X-Real-IP`, `X-Forwarded-Proto` or `X-Forwarded-Host`.
+- A network with each address, such as `0.0.0.0/0`, stops the start.
 
 ### Login options
 

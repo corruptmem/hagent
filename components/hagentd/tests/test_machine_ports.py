@@ -25,7 +25,7 @@ from hagent_app.agents import Agent
 from hagent_app.config import ConfigError
 from hagent_app.http.server import HttpServer
 from hagent_app.ingress import IngressGuard
-from hagent_app.ingress.guard import parse_networks
+from hagent_app.ingress.client import Clients, parse_networks
 from hagent_app.ingress.origin import (
     API_PREFIX,
     UiHosts,
@@ -649,12 +649,21 @@ async def test_the_sandbox_origin_checks_the_host_and_the_address(
         ) as response:
             assert response.status == 403
         assert env.machine.origins is not None
-        env.machine.origins.admit = admission(
-            parse_networks(["192.0.2.0/24"]), UiHosts(frozenset())
-        )
+        allowed, hosts = parse_networks(["192.0.2.0/24"]), UiHosts(frozenset())
+        env.machine.origins.admit = admission(Clients(), allowed, hosts)
+        client = {"X-Forwarded-For": "192.0.2.7"}
+        for headers in ({}, client):
+            async with session.get(f"{origin}/graph/", headers=headers) as response:
+                assert response.status == 403
+        assert upstream.requests == []
+        # A trusted proxy in front of the port gives the address (TASK-293.13).
+        proxy = Clients(parse_networks(["127.0.0.1", "::1"]))
+        env.machine.origins.admit = admission(proxy, allowed, hosts)
         async with session.get(f"{origin}/graph/") as response:
             assert response.status == 403
-    assert upstream.requests == []
+        async with session.get(f"{origin}/graph/", headers=client) as response:
+            assert response.status == 200
+    assert len(upstream.requests) == 1
 
 
 async def test_a_port_cannot_take_the_name_of_the_proxy_page(env: Env) -> None:

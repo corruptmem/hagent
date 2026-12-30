@@ -59,6 +59,7 @@ from hagent_app.harness.descriptor import Feature, has
 from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
+from hagent_app.ingress.client import client_of
 from hagent_app.link import durations as duration_rows
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
@@ -407,7 +408,7 @@ class LinkComponent:
         if self._ctx is None:
             raise ApiError(503, "not_ready", "the link is not running")
         if not secret_matches(self._secret, request.headers.get("Authorization")):
-            _LOG.warning("refused an integration link from %s", request.remote)
+            _LOG.warning("refused an integration link from %s", client_of(request))
             raise ApiError(401, "unauthorized", "the link secret is not valid")
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_MESSAGE_BYTES)
         await ws.prepare(request)
@@ -426,7 +427,7 @@ class LinkComponent:
             self._connections.add(conn)
             if len(self._connections) == 1 and self.radio_sink is not None:
                 self.radio_sink.link_state(True)
-            _LOG.info("the integration link connected from %s", request.remote)
+            _LOG.info("the integration link connected from %s", client_of(request))
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
                     await self._dispatch(conn, msg.data)
