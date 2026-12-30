@@ -2578,7 +2578,8 @@ good for 1.5 seconds.
 - `cpu` is in CPUs: 0.5 is half of one CPU. It is a rate from two reads, so the
   first read gives `used: null`. `memory` and `disk` are in bytes. The use of the
   disk counts the base system too. It comes from the btrfs quota, or from the state
-  in Incus when the app cannot see the quota. `limit` is
+  in Incus when the app cannot see the quota. The limit of the disk is also `null`
+  when Incus says that it is not known (a `total` of `null`). `limit` is
   `null` when the machine has no limit. `cpu`, `memory`, `disk` and `image` are
   `null` when the agent has no machine.
 - `processes` has the 50 processes with the most use, from at most 400. `count`

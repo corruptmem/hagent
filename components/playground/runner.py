@@ -214,7 +214,7 @@ class Machine:
                     self.source.begin()
                     self._filled = True
                 self.use.begin()
-                self.journal.note(NO_SYSTEMD)
+                self.journal.explain(NO_SYSTEMD)
                 self._on = True
                 await asyncio.to_thread(self.source.copy)
                 self._keeper = asyncio.create_task(self._keep())

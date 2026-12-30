@@ -419,15 +419,20 @@ def _disk(
     limit of the kernel does. The kernel gives a small reserve above ``limit``.
 
     When the app cannot see the quota of the pool, the state of Incus counts. Its
-    ``total`` is the whole limit of the root disk, so it goes with that use. Incus
-    gives 0 for a value that it does not know."""
+    ``total`` is the whole limit of the root disk. Incus gives 0 for a value that it
+    does not know, and then ``limit`` counts. A total of ``null`` says that the disk
+    has no known limit."""
     if use is not None:
         return {"used": min(use.used, limit), "limit": limit}
     disks = (live or {}).get("disk")
     root = disks.get("root") if isinstance(disks, Mapping) else None
-    if used := _number(root, "usage"):
-        return {"used": used, "limit": _number(root, "total") or limit}
-    return {"used": None, "limit": limit}
+    if not isinstance(root, Mapping):
+        return {"used": None, "limit": limit}
+    unknown = "total" in root and root["total"] is None
+    return {
+        "used": _number(root, "usage") or None,
+        "limit": None if unknown else _number(root, "total") or limit,
+    }
 
 
 def _number(part: Any, key: str) -> int | None:

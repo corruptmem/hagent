@@ -9,6 +9,8 @@ Incus, and the real ``wire.py``, ``files.py`` and ``use.py`` of a container. The
 from __future__ import annotations
 
 import asyncio
+import gc
+import json
 import os
 import socket
 import struct
@@ -23,6 +25,7 @@ import yaml
 from hagent_app.machine.browse import BrowseError, MachineFiles, path_token
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.incus import IncusError
+from hagent_app.machine.journal import LogLimits, MachineLogs
 from hagent_app.machine.limits import Limits
 from hagent_app.machine.monitor import MachineMonitor, MonitorLimits
 from hagent_app.machine.pool import (
@@ -338,18 +341,35 @@ async def test_the_state_of_a_machine(play: Setup) -> None:
     await monitor.close()
 
 
-async def test_a_limit_with_no_effect_does_not_show(play: Setup) -> None:
-    """Only Docker can change the limits of a container, and nothing here has it."""
-    await _run(play)
-    play.machines.limits_of = lambda _agent: Limits(512, 50, 1)
-    assert await play.machines.apply_limits("one")
+async def _limits(play: Setup) -> list[Any]:
+    """The limits that the panel shows, from a new reader."""
     monitor = MachineMonitor(
         play.client, play.machines, lambda _agent: None, MonitorLimits(processes=1)
     )
     found = await monitor.read("one")
-    limits = [found[name]["limit"] for name in ("cpu", "memory", "disk")]
-    assert limits == [1.0, 2 * GIB, 2 * GIB]
     await monitor.close()
+    return [found[name]["limit"] for name in ("cpu", "memory", "disk")]
+
+
+async def test_a_limit_with_no_effect_does_not_show(play: Setup) -> None:
+    """Only Docker can change the limits of a container, and nothing here has it."""
+    container = await _run(play)
+    play.machines.limits_of = lambda _agent: Limits(512, 50, 1)
+    assert await play.machines.apply_limits("one")
+    real = [1.0, 2 * GIB, 2 * GIB]
+    assert await _limits(play) == real
+    # The same with no sample of the use, and for a machine that is off.
+    del container.use.used["disk"]
+    assert await _limits(play) == real
+    await play.machines.stop("one")
+    assert await _limits(play) == real
+    # The container has no limit for its files: the setting of the app is none either.
+    await play.machines.start("one")
+    container.use.used["disk"] = 170 * MIB
+    play.server.slots["1"].limits = incus.Limits(
+        {"memory": 2 * GIB, "cpu": [100_000, 100_000], "disk": None}
+    )
+    assert await _limits(play) == [1.0, 2 * GIB, None]
 
 
 @pytest.mark.parametrize("value", [None, -1, 1.5, "7", True, [1], {"a": 1}, 2**60])
@@ -365,6 +385,7 @@ async def test_a_hostile_number_is_no_number(
             machine = await play.machines.provision("one")
             await play.machines.start("one")
             state = await play.client.state(machine.name)
+            assert state.pop("disk") == {"root": {"total": None}}
             assert set(state) == {"status", "status_code"}
             assert await play.client.metrics() == ""
             config = (await play.client.instance(machine.name))["config"]
@@ -390,6 +411,8 @@ async def test_a_container_that_does_not_answer_has_a_state(
     monkeypatch.setattr(wire.Commands, "_use", silent)
     monkeypatch.setattr(incus, "USE_SECONDS", 0.1)
     state = await play.client.state(machine.name)
+    # The limit is no part of the answer that did not come.
+    assert state.pop("disk") == {"root": {"total": 2 * GIB}}
     assert state == {"status": "Running", "status_code": 103}
     assert not slot._answers
 
@@ -420,6 +443,123 @@ async def test_a_new_container_is_a_new_start(play: Setup) -> None:
     assert container.orders == ["start", "start"]
 
 
+def _saved(play: Setup) -> Any:
+    return json.loads(play.server._file.read_text())
+
+
+async def test_a_new_stand_in_knows_the_last_container(play: Setup) -> None:
+    """The stand-in and a container can start again at the same time."""
+    await _run(play)
+    name = (await play.machines.provision("one")).name
+    before = play.server.instances[name]["last_used_at"]
+    root, state = play.root, play.server._file.parent
+
+    async def again(start: str) -> str:
+        """A new stand-in, and then a runner with this start."""
+        server = incus.Server(root, state)
+        # Before a container is there: the last limits, and no proof that they hold.
+        assert server.slots["1"].limits.disk == 2 * GIB
+        server.tell_limits()
+        assert _pool_codes(play) == ["pool_unknown", "service"]
+        listener = await server.slots["1"].listen()
+        reader, writer = await asyncio.open_unix_connection(
+            str(root / "slots/1/ctl/ctl.sock")
+        )
+        hello = {"hello": "1", "start": start, "limits": FakeUse().limits()}
+        writer.write(json.dumps(hello).encode() + b"\n")
+        order = json.loads(await asyncio.wait_for(reader.readline(), 5))
+        assert order["op"] == "start"
+        writer.write(json.dumps({"id": order["id"], "ok": True}).encode() + b"\n")
+        async with asyncio.timeout(5):
+            while _pool_codes(play):
+                await asyncio.sleep(0.01)
+            while _saved(play)["slots"]["1"]["runner"] != start:
+                await asyncio.sleep(0.01)
+        writer.close()
+        listener.close()
+        return str(_saved(play)["instances"][name]["last_used_at"])
+
+    same = str(play.server.slots["1"].facts()["runner"])
+    assert await again(same) == before
+    assert await again("another") != before
+
+
+async def test_an_order_with_no_answer_leaves_nothing(
+    play: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _run(play)
+    name = (await play.machines.provision("one")).name
+    slot = play.server.slots["1"]
+    failed: list[Any] = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda _loop, context: failed.append(context)
+    )
+
+    async def silent(_self: Any, _order: Any) -> Any:
+        await asyncio.sleep(60)
+
+    # A view that works: its connection goes on, and nobody waits for the answer.
+    stream = await play.server.open_files(name)
+    assert not slot._answers
+    stream.writer.close()
+    monkeypatch.setattr(wire.Commands, "_files", silent)
+    monkeypatch.setattr(incus, "CONNECT_SECONDS", 0.05)
+    for _ in range(4):
+        with pytest.raises(TimeoutError):
+            await play.server.open_files(name)
+    assert not slot._answers
+    assert not slot._streams
+    slot._writer.close()
+    async with asyncio.timeout(5):
+        while slot.ready:
+            await asyncio.sleep(0.01)
+    gc.collect()
+    await asyncio.sleep(0)
+    assert not failed
+
+
+# --------------------------------------------------------------- the log
+
+
+async def test_the_log_always_says_what_it_does_not_have(play: Setup) -> None:
+    container = await _run(play)
+    journal = container.journal
+    logs = MachineLogs(play.client, play.machines.provision, lambda: 7)
+    journal.add("before")
+    journal.explain("no systemd here")
+    note = "playground: no systemd here"
+
+    async def texts(source: str | None = None, after: str | None = None) -> list[str]:
+        found = await logs.read("one", after=after, source=source)
+        return [line["text"] for line in found["lines"]]
+
+    # In its place while the read reaches it.
+    journal.add("0")
+    assert await texts() == ["before", note, "0"]
+    for number in range(1, 700):
+        journal.add(str(number))
+    assert await texts("system") == [note]
+    assert await texts("agent") == [str(n) for n in range(200, 700)]
+    assert await texts() == [note, *(str(n) for n in range(201, 700))]
+    # The next lines do not repeat it.
+    place = (await logs.read("one"))["next"]
+    journal.add("new")
+    assert await texts(after=place) == ["new"]
+    # The limit of the bytes cuts only older lines.
+    for number in range(20):
+        journal.add(f"{number} {'x' * 100_000}")
+    found = await logs.read("one")
+    assert found["more"]
+    assert found["lines"][0]["text"] == note
+    assert found["lines"][-1]["text"].startswith("19 ")
+    assert len(found["lines"]) > 5
+    # Also when the note is older than the time of the read, or gone from the lines.
+    journal._about["__REALTIME_TIMESTAMP"] = "946684800000001"
+    journal._lines.clear()
+    assert await texts("system") == [note]
+    assert LogLimits().out_bytes == wire.READ_BYTES
+
+
 # ------------------------------------------------------- the limits hold
 
 
@@ -439,9 +579,37 @@ async def test_system_health_knows_that_the_limits_hold(play: Setup) -> None:
     assert _pool_codes(play) == []
     # One container with no limit: then the page says that they do not hold.
     slot = play.server.slots["1"]
-    slot.limits = incus.Limits({"memory": GIB})
+    held, slot.limits = slot.limits, incus.Limits({"memory": GIB})
     play.server.tell_limits()
     assert _pool_codes(play) == ["pool_unknown", "service"]
+    slot.limits = held
+    play.server.tell_limits()
+    assert _pool_codes(play) == []
+
+
+async def test_a_machine_with_no_container_proves_nothing(
+    play: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _run(play, "one")
+    await _run(play, "two")
+    assert _pool_codes(play) == []
+    codes: list[list[str]] = []
+    tell = play.server.tell_limits
+
+    def seen() -> None:
+        tell()
+        codes.append(_pool_codes(play))
+
+    slot = play.server.slots["2"]
+    monkeypatch.setattr(slot, "lost", seen)
+    slot._writer.close()
+    async with asyncio.timeout(5):
+        while not codes:
+            await asyncio.sleep(0.01)
+        # The other container is there, and that is not enough.
+        assert codes == [["pool_unknown", "service"]]
+        while _pool_codes(play):
+            await asyncio.sleep(0.01)
 
 
 def test_the_limits_of_the_containers_are_those_of_the_app(

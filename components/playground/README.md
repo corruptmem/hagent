@@ -306,7 +306,8 @@ part of `mise run check`.
   together, with no swap. A change of a limit has no effect. The page shows the limits
   that the kernel holds, not the ones that you set.
 - **The numbers** come from the kernel, but from inside the container. So a hostile agent
-  can make its own numbers and its own list of files wrong. The app of a real machine
+  can make its own numbers and its own list of files wrong. It can also cause a false
+  fault below "Machine disks" on the page System health. The app of a real machine
   reads the numbers from outside. The use of the memory includes the files. The use of the
   disk counts the folders that the agent can write to, not the system of the image.
 - **The processes** include two of the playground: `docker-init` and `runner.py`.
@@ -352,7 +353,7 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
   `agentd/src/`. No machine sees another file of your folder, for example a `.env`.
   For the page System health, it writes the file that the quota service of a real host
   writes. The file says that something else than a btrfs quota holds the disk limits. It
-  says this only while the kernel holds the limit of each container.
+  says this only while each machine has a container that proves its limit.
 - `runner.py` is the first program of a machine. It starts the agent and connects it
   to the sockets of the app. `wire.py` is its connection to the stand-in.
 - `files.py` gives the stand-in the files of the machine, with the file protocol that
@@ -424,7 +425,10 @@ More rules:
   app follows links in its machine folder, but only the stand-in can make a link
   there: no machine mounts that folder.
 - The view of the files, the processes and the numbers of a machine uses the connection
-  that `runner.py` makes for the terminal too. It needs no other mount, socket or right.
+  that `runner.py` makes for the terminal too. It needs no other socket or right.
+- The programs of a machine are read-only mounts of single files: `runner.py`, `wire.py`,
+  `files.py` and `use.py`. They are public source code. The rule for a mount is: a machine
+  sees no data of the computer, and it gets no right.
   The stand-in cannot look into a container. It asks the container and takes only whole
   numbers. The app checks each path and each file as for a real machine.
 - No container has the socket of Docker or more rights than normal.

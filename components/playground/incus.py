@@ -122,6 +122,10 @@ class Limits:
         # The time in each period, in microseconds.
         self.cpu = [whole(n) or 0 for n in pair]
 
+    def facts(self) -> Json:
+        """The checked values, for the state file."""
+        return {"memory": self.memory, "disk": self.disk, "cpu": self.cpu}
+
     def config(self) -> Json:
         """The limits as Incus names them. One with no value is no limit."""
         found = {}
@@ -153,12 +157,23 @@ class Slot:
         # The state that the machine of this slot must have, set by ``Server``.
         # It gets true for another container than before.
         self.connected: Callable[[bool], Awaitable[None]] | None = None
-        # ``None`` until the first container is there.
+        self.lost: Callable[[], None] | None = None
+        # The limits of the container that connected last. ``None`` before the first.
         self.limits: Limits | None = None
 
     @property
     def ready(self) -> bool:
         return self._writer is not None
+
+    def facts(self) -> Json:
+        """What a new start of this program must know of the last container."""
+        limits = None if self.limits is None else self.limits.facts()
+        return {"runner": self._runner, "limits": limits}
+
+    def remember(self, facts: Json) -> None:
+        self._runner = facts["runner"]
+        if facts["limits"] is not None:
+            self.limits = Limits(facts["limits"])
 
     async def listen(self) -> asyncio.Server:
         self._socket.unlink(missing_ok=True)
@@ -186,7 +201,7 @@ class Slot:
         self, hello: Json, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         self._writer = writer
-        before, self._runner = self._runner, str(hello.get("start", ""))
+        before, self._runner = self._runner, str(hello.get("start", ""))[:64]
         self.limits = Limits(hello.get("limits"))
         self._came.set()
         self._came = asyncio.Event()
@@ -206,6 +221,8 @@ class Slot:
             LOG.info("slot %s: the container is gone", self.name)
             if self._writer is writer:
                 self._writer = None
+                if self.lost is not None:
+                    self.lost()
             for waiting in self._answers.values():
                 if not waiting.done():
                     waiting.set_exception(IncusError(500, "the container is gone"))
@@ -231,6 +248,13 @@ class Slot:
         self._writer.write(json.dumps(order).encode() + b"\n")
         return number, answer
 
+    def forget(self, number: int) -> None:
+        """Nobody waits for the answer to this order. The container can send it late or
+        never."""
+        answer = self._answers.pop(number, None)
+        if answer is not None:
+            answer.cancel()
+
     async def order(self, op: str, **values: Any) -> Json:
         """Send an order and wait for its end."""
         return await self._order(ORDER_SECONDS, op, **values)
@@ -240,7 +264,7 @@ class Slot:
         try:
             return checked(await asyncio.wait_for(answer, seconds))
         finally:
-            self._answers.pop(number, None)
+            self.forget(number)
 
     async def use(self) -> dict[str, int]:
         """What the machine uses now (``use.Use.now``). A value that the container does
@@ -280,10 +304,12 @@ class Slot:
         self, op: str, **values: Any
     ) -> tuple[int, Stream, asyncio.Future[Json]]:
         """Send an order that opens a stream. Return its number, the stream and
-        its answer, which comes at the end."""
+        its answer, which comes at the end. A caller that does not need the answer
+        must ``forget`` it."""
         token = secrets.token_hex(16)
         opened: asyncio.Future[Stream] = asyncio.get_running_loop().create_future()
         self._streams[token] = opened
+        number = None
         try:
             number, answer = self.send(op, stream=token, **values)
             async with asyncio.timeout(CONNECT_SECONDS):
@@ -295,6 +321,10 @@ class Slot:
                     # come on two connections.
                     await opened
             return number, opened.result(), answer
+        except BaseException:
+            if number is not None:
+                self.forget(number)
+            raise
         finally:
             self._streams.pop(token, None)
 
@@ -431,12 +461,15 @@ class Server:
         self._file = state / "state.json"
         self.instances: dict[str, Json] = {}
         self.images: dict[str, Json] = {}
-        self._load()
+        seen = self._load()
         self.contract = ""
         self.slots: dict[str, Slot] = {}
         for folder in sorted((root / "slots").iterdir()):
             slot = Slot(folder, self._contract)
             slot.connected = lambda other, name=folder.name: self._again(name, other)
+            slot.lost = self.tell_limits
+            if folder.name in seen:
+                slot.remember(seen[folder.name])
             self.slots[folder.name] = slot
         self._events: set[web.WebSocketResponse] = set()
         self._execs: dict[str, Exec] = {}
@@ -444,16 +477,21 @@ class Server:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._lock = asyncio.Lock()
 
-    def _load(self) -> None:
-        with contextlib.suppress(FileNotFoundError):
+    def _load(self) -> dict[str, Json]:
+        """Read the state. The result has the facts of each slot."""
+        try:
             data = json.loads(self._file.read_text())
-            self.instances, self.images = data["instances"], data["images"]
+        except FileNotFoundError:
+            return {}
+        self.instances, self.images = data["instances"], data["images"]
+        slots: dict[str, Json] = data.get("slots", {})
+        return slots
 
     def _save(self) -> None:
         part = self._file.with_suffix(".part")
-        part.write_text(
-            json.dumps({"instances": self.instances, "images": self.images})
-        )
+        slots = {name: slot.facts() for name, slot in self.slots.items()}
+        state = {"instances": self.instances, "images": self.images, "slots": slots}
+        part.write_text(json.dumps(state))
         part.replace(self._file)
 
     def _contract(self, text: str) -> None:
@@ -523,17 +561,21 @@ class Server:
                 await self._slot(instance).order("start")
                 if other:
                     instance["last_used_at"] = now()
-                    self._save()
                 await self._sync_ports(instance)
+        # Also the facts of the slot, for the next start of this program.
+        self._save()
 
     def tell_limits(self) -> None:
         """Write the result of the service of a real host. Here, no quota of btrfs holds
         the disk limit of a machine. The kernel does it, with the memory of the
-        container."""
-        limits = [s.limits for s in self.slots.values() if s.limits is not None]
-        if not limits:
-            return
-        holds = all(found.disk for found in limits)
+        container. Only a container that is there can prove its limit, so each machine
+        needs one."""
+        there = [slot for slot in self.slots.values() if slot.ready]
+        holds = (
+            bool(there)
+            and all(slot.limits is not None and slot.limits.disk for slot in there)
+            and all(self._slot(i).ready for i in self.instances.values())
+        )
         state = "other_limit" if holds else "check_failed"
         part = self._root / f"{LIMITS_FILE}.part"
         part.write_text(json.dumps({"checked_at": int(time.time()), "state": state}))
@@ -593,7 +635,8 @@ class Server:
             reader: asyncio.StreamReader, writer: asyncio.StreamWriter
         ) -> None:
             try:
-                _, stream, _ = await slot.stream("connect", port=port)
+                number, stream, _ = await slot.stream("connect", port=port)
+                slot.forget(number)
             except (IncusError, TimeoutError) as err:
                 LOG.info("port %d of slot %s: %s", port, slot.name, err)
                 writer.close()
@@ -750,14 +793,17 @@ class Server:
     async def get_state(self, request: web.Request) -> Any:
         instance = self._instance(request)
         state: Json = {k: instance[k] for k in ("status", "status_code")}
+        slot = self._slot(instance)
+        # The limit is known also with no use. A total of ``None`` says that the app
+        # must not take its own setting for the limit.
+        root: Json = {"total": slot.limits.disk if slot.limits is not None else None}
+        state["disk"] = {"root": root}
         if instance["status"] != "Running":
             return state
-        slot = self._slot(instance)
         use = await slot.use()
         state |= {k: {"usage": use[k]} for k in ("cpu", "memory") if k in use}
-        if "disk" in use and slot.limits is not None:
-            root = {"usage": use["disk"], "total": slot.limits.disk or 0}
-            state["disk"] = {"root": root}
+        if "disk" in use:
+            root["usage"] = use["disk"]
         return state
 
     async def put_state(self, request: web.Request) -> Any:
@@ -812,7 +858,9 @@ class Server:
             raise IncusError(404, "Instance not found")
         if instance["status"] != "Running":
             raise IncusError(400, "The instance is not running")
-        _, stream, _ = await self._slot(instance).stream("files")
+        slot = self._slot(instance)
+        number, stream, _ = await slot.stream("files")
+        slot.forget(number)
         return stream
 
     async def front(self, path: str, behind: str) -> asyncio.Server:

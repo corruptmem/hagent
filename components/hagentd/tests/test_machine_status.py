@@ -263,13 +263,16 @@ async def test_the_disk_use_counts_the_base_system(
         ({"usage": 170 * MIB, "total": 2048 * MIB}, 170 * MIB, 2048 * MIB),
         ({"usage": 170 * MIB, "total": 0}, 170 * MIB, 10 * 1024 * MIB),
         # Incus gives 0 for a use that it does not know.
-        ({"usage": 0, "total": 2048 * MIB}, None, 10 * 1024 * MIB),
+        ({"usage": 0, "total": 2048 * MIB}, None, 2048 * MIB),
         ({"usage": "1"}, None, 10 * 1024 * MIB),
+        # The limit does not need a use, and a known use does not make a limit.
+        ({"total": 2048 * MIB}, None, 2048 * MIB),
+        ({"usage": 170 * MIB, "total": None}, 170 * MIB, None),
         (None, None, 10 * 1024 * MIB),
     ],
 )
 async def test_the_disk_use_of_incus_counts_when_the_kernel_shows_none(
-    env: Env, root: Any, used: int | None, limit: int
+    env: Env, root: Any, used: int | None, limit: int | None
 ) -> None:
     env.set_live(0, 0)
     env.fake.live[env.name]["disk"] = {"root": root}
