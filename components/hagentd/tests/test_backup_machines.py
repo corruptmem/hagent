@@ -906,7 +906,9 @@ async def test_a_machine_that_incus_lost_is_named(
         records = old.machine.records
         assert records is not None
         await records.look()
-        assert await old.machine._db.run(lambda c: c.execute(marks).fetchone()[0]) == 1
+        db = old.machine._db
+        assert db is not None
+        assert await db.run(lambda c: c.execute(marks).fetchone()[0]) == 1
         del old.fake.instances[old.name(agent)]
         control = ExportControl(old.machine.export_parts)
         answer = await control(json.dumps({"do": "save", "agent": agent}))
