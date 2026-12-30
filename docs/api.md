@@ -2388,6 +2388,15 @@ snapshot directory of the pool, so the app container needs a read-only
 mount of it (`deploy/machine/README.md`). 503 `export_unavailable`
 without that mount.
 
+The export runs in a process of its own. It ends when the browser goes
+away. The files of the version can have 256 GiB at most, and a sparse file
+counts in full: 413 `too_large`. The export can take 4 hours at most, with
+the time of the download: 504 `timeout`. 502 `export_failed`: the app could
+not read a file or a folder of the version. After the first byte of the archive, the app
+closes the connection in place of an error answer, so the browser shows a
+failed download. So a download that ends well holds each file that the
+exclusions keep.
+
 ### Repositories of a machine
 
 The git repositories that a machine registers through its channel

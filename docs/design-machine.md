@@ -2404,7 +2404,10 @@ Rules:
   rule. If it still does not fit, the save fails with `too_large`.
 - At most 60 agent saves in one day (runaway limit, `rate_limited`).
 - `exclude` holds at most 100 absolute glob patterns in the machine.
-  The exclusions apply to the export only, not to versions.
+  The exclusions apply to the export only, not to versions. `*`, `?` and a
+  character class such as `[!0]` match within one path segment. `**` matches
+  any number of segments. A pattern with exactly two slashes at its start
+  matches no path.
 
 ### 5.9 The definition fields that the machine path reads (TASK-210.13)
 
@@ -4662,7 +4665,11 @@ The operator sees the records in the /report panel (`GET
   in it depend on decision D1.
 - **Export.** The app builds the export of a machine from a snapshot
   path, without the paths in `/backup`. `incus export` has no exclusions,
-  so the app does not use it.
+  so the app does not use it. The machine controls the files and the
+  patterns. So the export runs in a process of its own, with a memory
+  limit, a byte limit (256 GiB, a sparse file counts in full) and a time
+  limit (4 hours). The process ends when the browser goes away. It matches a
+  pattern one path segment at a time, so the time of a match has a bound.
 - **Delete.** Only the operator deletes a version.
 
 ### 11.1 As built in TASK-210.7

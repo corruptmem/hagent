@@ -11,13 +11,16 @@ section 11, TASK-210.7).
 - ``GET /api/agents/<id>/machine/versions/<version>/export``: a gzip tar
   of the version without the backup exclusions of the agent. The app
   reads the snapshot path on the host, so the app container needs the
-  snapshot directory of the pool (``deploy/machine/README.md``).
+  snapshot directory of the pool (``deploy/machine/README.md``). The
+  export runs as its own process with a byte limit and a time limit
+  (``export_process.py``). It ends when the browser goes away.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,13 +30,20 @@ from aiohttp import web
 
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.machine.export import write_export
+from hagent_app.machine.browse_api import watched
+from hagent_app.machine.export import ExportError
+from hagent_app.machine.export_process import export_chunks
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.versions import VersionError
 
 if TYPE_CHECKING:
     from hagent_app.agents import AgentReader
     from hagent_app.machine.versions import MachineVersions
+
+# The whole export, with the time that the browser takes for it.
+EXPORT_SECONDS = 4 * 3600.0
+
+_LOG = logging.getLogger(__name__)
 
 BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine"
 VERSION = BASE + "/versions/{version:[a-z0-9-]{1,64}}"
@@ -43,9 +53,8 @@ STATUS = {
     "old_layout": 409,
     "too_large": 413,
     "rate_limited": 429,
+    "export_failed": 502,
 }
-# Bytes in flight between the export thread and the response.
-_CHUNKS = 16
 
 
 class VersionApi:
@@ -121,11 +130,18 @@ class VersionApi:
             raise ApiError(404, "not_found", "no version is at /mnt/broken")
         return web.Response(status=204)
 
-    async def _export(self, request: web.Request) -> web.StreamResponse:
+    async def _source(
+        self, request: web.Request, version: str
+    ) -> tuple[Path, list[str]]:
+        """The root file system of a version on the host, and the backup
+        exclusions of the agent."""
         agent_id, versions = await self._agent(request)
-        version = request.match_info["version"]
         with _errors():
-            if not await versions.has(agent_id, version):
+            try:
+                found = await versions.has(agent_id, version)
+            except (aiohttp.ClientError, TimeoutError) as err:
+                raise ApiError(502, "incus_error", "Incus did not answer") from err
+            if not found:
                 raise VersionError("not_found", "no version with this ID")
             root = Path(versions.snapshot_root(agent_id, version))
             patterns = await versions.exclude(agent_id)
@@ -136,73 +152,54 @@ class VersionApi:
                 "the app cannot read the snapshots of the pool; "
                 "see deploy/machine/README.md",
             )
+        return root, patterns
+
+    async def _export(self, request: web.Request) -> web.StreamResponse:
+        version = request.match_info["version"]
+        name = f"{request.match_info['agent_id']}-{version}.tar.gz"
         response = web.StreamResponse(
             headers={
                 "Content-Type": "application/gzip",
-                "Content-Disposition": (
-                    f'attachment; filename="{agent_id}-{version}.tar.gz"'
-                ),
+                "Content-Disposition": f'attachment; filename="{name}"',
             }
         )
-        await response.prepare(request)
-        await _stream(root, patterns, response)
-        await response.write_eof()
-        return response
-
-
-class _QueueWriter:
-    """A file object for the export thread: each write waits for room in
-    the queue of the response."""
-
-    def __init__(
-        self, loop: asyncio.AbstractEventLoop, queue: asyncio.Queue[bytes | None]
-    ) -> None:
-        self._loop = loop
-        self._queue = queue
-
-    def write(self, data: bytes) -> int:
-        if data:
-            asyncio.run_coroutine_threadsafe(
-                self._queue.put(bytes(data)), self._loop
-            ).result()
-        return len(data)
-
-    def flush(self) -> None:
-        return None
-
-
-async def _stream(
-    root: Path, patterns: list[str], response: web.StreamResponse
-) -> None:
-    loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=_CHUNKS)
-    writer = _QueueWriter(loop, queue)
-
-    def run() -> None:
         try:
-            # ty: _QueueWriter has the methods that write_export calls, not all of IO[bytes].
-            write_export(root, patterns, writer)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-        finally:
-            asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
-
-    task = asyncio.create_task(asyncio.to_thread(run))
-    try:
-        while (chunk := await queue.get()) is not None:
-            await response.write(chunk)
-    except ConnectionError, aiohttp.ClientError:
-        # The browser went away: drain the queue so that the thread ends.
-        while not task.done():
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(queue.get(), 1)
-        raise
-    await task
+            # The time limit and the watch hold for the whole request, also for
+            # the calls before the archive starts.
+            async with asyncio.timeout(EXPORT_SECONDS) as limit, watched(request):
+                root, patterns = await self._source(request, version)
+                async with contextlib.aclosing(export_chunks(root, patterns)) as chunks:
+                    with _errors():
+                        async for chunk in chunks:
+                            # The first part comes after the check of the size,
+                            # so an error before it gets an answer of its own.
+                            if not response.prepared:
+                                await response.prepare(request)
+                            await response.write(chunk)
+                await response.write_eof()
+        except (ApiError, TimeoutError, ConnectionError) as err:
+            if isinstance(err, ApiError):
+                error = err
+            elif limit.expired():
+                msg = f"the export took more than {EXPORT_SECONDS / 3600:.0f} hours"
+                error = ApiError(504, "timeout", msg)
+            else:
+                error = ApiError(504, "timeout", "the browser went away")
+            if not response.prepared:
+                raise error  # noqa: B904 - it can be err itself
+            _LOG.info("the export of version %s stopped: %s", version, error.message)
+            # The head of the answer is out. A closed connection before the
+            # end of the body shows the browser that the download failed.
+            if request.transport is not None:
+                request.transport.abort()
+        return response
 
 
 @contextlib.contextmanager
 def _errors() -> Iterator[None]:
     try:
         yield
-    except VersionError as err:
+    except (VersionError, ExportError) as err:
         raise ApiError(STATUS.get(err.code, 400), err.code, err.message) from err
     except IncusError as err:
         raise ApiError(502, "incus_error", err.message) from err
