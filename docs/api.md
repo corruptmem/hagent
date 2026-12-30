@@ -808,9 +808,20 @@ The denial codes of the read path:
 | `registry_changing` | HA changed a registry entry that the call depends on, and the app loads it. HA is available. Try again in a few seconds. |
 | `request_changed` | The definition or the HA registries changed during the call, and the call would now send another request. HA got nothing. Try again. |
 
-A call fails with `too_large` when its JSON text for HA has 4 MiB or more.
-The app does not send it: HA would close the connection of all agents. Each
-tool that sends a command to HA has this code.
+Each tool that sends a command to HA returns `too_large` if the JSON text
+for HA has 4 MiB or more. The app does not send the command.
+
+For `ha.call_service`, the app also returns `too_large` if the data and
+target together exceed any of the following limits.
+
+- 262,144 characters of text, including keys.
+- 32,768 text parts. Each string, including each key, counts as one part
+  plus one for each comma in that string.
+- 6,144 JSON values, including keys, objects and lists.
+
+For these three limits, the audit row keeps only the domain and service
+names, up to 100 characters each. Scoped calls cannot use the HA target
+key `exclude`.
 
 The declared target and field checks (`target_not_declared`,
 `unknown_field`) and the template check (`template`) apply too.
@@ -2387,6 +2398,15 @@ of the channel). A symbolic link goes in as a link. The app reads the
 snapshot directory of the pool, so the app container needs a read-only
 mount of it (`deploy/machine/README.md`). 503 `export_unavailable`
 without that mount.
+
+The export runs in a process of its own. It ends when the browser goes
+away. The files of the version can have 256 GiB at most, and a sparse file
+counts in full: 413 `too_large`. The export can take 4 hours at most, with
+the time of the download: 504 `timeout`. 502 `export_failed`: the app could
+not read a file or a folder of the version. After the first byte of the archive, the app
+closes the connection in place of an error answer, so the browser shows a
+failed download. So a download that ends well holds each file that the
+exclusions keep.
 
 ### Repositories of a machine
 

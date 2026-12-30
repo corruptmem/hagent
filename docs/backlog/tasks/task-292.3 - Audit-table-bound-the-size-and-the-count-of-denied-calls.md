@@ -1,9 +1,11 @@
 ---
 id: TASK-292.3
 title: 'Audit table: bound the size and the count of denied calls'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:46'
+updated_date: '2026-12-30 16:20'
 labels:
   - review
   - security
@@ -30,3 +32,9 @@ Source: code review of 2026-12-30, finding F4. The private review report holds t
 - [ ] #4 The radio routes of the channel have a call limit in 60 s.
 - [ ] #5 The 'Outside a turn' view of an hour with 1,000 rows of the largest size takes less than 100 ms on the database thread.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "stores"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

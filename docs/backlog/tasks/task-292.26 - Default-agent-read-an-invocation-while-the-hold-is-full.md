@@ -1,9 +1,11 @@
 ---
 id: TASK-292.26
 title: 'Default agent: read an invocation while the hold is full'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:48'
+updated_date: '2026-12-30 16:21'
 labels:
   - review
   - default-template
@@ -27,3 +29,9 @@ Source: code review of 2026-12-30, finding F29. The private review report holds 
 - [ ] #1 With 20 waiting chat items behind a long turn, an invocation gets its result within its deadline.
 - [ ] #2 `_unpark` never puts more than the limit into the hold.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "cli"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->
