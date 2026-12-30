@@ -5,3 +5,5 @@
 - The state panel takes the disk use from Incus when the app cannot see the btrfs quota.
   A host that holds the disk limits with other means than btrfs quotas can write the state
   `other_limit` into its status file. System health then shows no fault for the quota.
+- The playground starts a dead agent again also when a program of the agent still holds
+  its output. It ends the programs that the agent left, as systemd does.

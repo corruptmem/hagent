@@ -1217,6 +1217,29 @@ def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
     assert world.inside(slot, born) == container
 
 
+def test_a_dead_agent_starts_again_when_a_child_holds_its_output(world: World) -> None:
+    """As with systemd: the end of the agent counts, and its children end with it."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    # The brackets: the commands must not find themselves.
+    find = "pgrep -o -f '[p]ython -m agentd' || true"
+    child = "pgrep -f '[s]leep 987' || true"
+    before = world.inside(slot, find).strip()
+    hold = f"setsid nohup sleep 987 > /proc/{before}/fd/1 2>&1 & echo ok"
+    assert "ok" in world.run(agent, hold)
+    assert world.inside(slot, child).strip()
+    world.inside(slot, f"kill -9 {before}")
+
+    def again() -> bool:
+        return world.inside(slot, find).strip() not in {"", before}
+
+    until(again, "new start of the agent", 20)
+    assert world.inside(slot, child).strip() == ""
+    assert "alive" in world.run(agent, "echo alive")
+    lines = world.app(f"agents/{agent}/machine/logs")["lines"]
+    assert "playground: the agent ended with -9" in {line["text"] for line in lines}
+
+
 def _shutdown_items(world: World, agent: str) -> dict[str, Any]:
     """The data of the items about a planned stop that the agent took, by event."""
     page = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=50")
