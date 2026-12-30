@@ -2127,7 +2127,7 @@ class SlowShell:
                     await asyncio.Event().wait()
             if "TERM" in command:
                 self.asked.set()
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(1)
             return done
 
         monkeypatch.setattr(LocalWorkspaceBackend, "run", slow)
@@ -2304,6 +2304,9 @@ async def test_a_stop_of_the_agent_does_not_save_a_command_from_its_deadline(  #
         await _until(lambda: shell.held.is_set() and family.runs())
         _pass(deadlines[-1])
         await _until(shell.asked.is_set)
+        # The job counts as ended now, but the child still runs.
+        status = shell.job / "status.json"
+        await _until(lambda: json.loads(status.read_text())["exit_code"] is not None)
         assert not _gone(family.child)
     assert family.gone()
 
