@@ -361,6 +361,8 @@ function build(definition: AgentDefinition, p: Parts): AgentDefinition {
     tools: {
       ...definition.tools,
       ha: {
+        // The other rights stay, for example the ones on automations.
+        ...definition.tools.ha,
         read: p.read,
         control: p.control,
         services: p.services,

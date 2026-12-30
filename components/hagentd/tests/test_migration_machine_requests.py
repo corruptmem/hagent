@@ -18,6 +18,7 @@ from helpers.migrations import before
 
 VERSION = 20261210051033
 KINDS_VERSION = 20261229040241
+AUTOMATIONS_VERSION = 20261230024137
 NOW = "2026-12-10T00:00:00+00:00"
 DEFINITION = {
     "kind": "machine",
@@ -93,5 +94,37 @@ def test_the_new_kinds_keep_each_old_request(tmp_path: Path) -> None:
         for r in conn.execute("SELECT name FROM pragma_index_list('machine_requests')")
     }
     assert {"machine_requests_agent", "machine_requests_open"} <= names
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    conn.close()
+
+
+def test_the_automations_keep_each_old_request(tmp_path: Path) -> None:
+    """TASK-290: the table is built again for two new kinds. Each row and its
+    order stay the same."""
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, before(tmp_path, AUTOMATIONS_VERSION))
+    agent = old_agent(conn, DEFINITION)
+    insert = (
+        "INSERT INTO machine_requests (rowid, id, agent_id, kind, state, reason,"
+        " access, message_id, decision, created_at, expires_at, updated_at, undos,"
+        " inbox, seen_version) VALUES"
+        " (?, ?, ?, ?, 'revoked', 'x', '[]', 'm', '{}', ?, ?, ?, '[1]', 'sensors', 4)"
+    )
+    for number, kind in ((3, "ha_scope"), (9, "egress"), (5, "radio")):
+        conn.execute(insert, (number, kind, agent.id, kind, NOW, NOW, NOW))
+    conn.commit()
+    read = "SELECT rowid AS n, * FROM machine_requests ORDER BY rowid"
+    old = [dict(r) for r in conn.execute(read)]
+    indexes = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'machine_requests'"
+    names = {r["name"] for r in conn.execute(indexes)}
+    assert AUTOMATIONS_VERSION in migrate(conn, default_source())
+    assert [dict(r) for r in conn.execute(read)] == old
+    found = {r["name"] for r in conn.execute(indexes)}
+    assert found == names | {"machine_requests_operation"}
+    for number, kind in ((20, "automations"), (21, "automation_change")):
+        conn.execute(insert, (number, kind, agent.id, kind, NOW, NOW, NOW))
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(insert, (22, "b", agent.id, "budget", NOW, NOW, NOW))
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()

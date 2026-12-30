@@ -76,7 +76,7 @@ fn facts(body: &Value) -> Value {
     let Some(map) = body.as_object_mut() else {
         return body;
     };
-    map.remove("routes");
+    map.shift_remove("routes");
     let Some(Value::Array(all)) = map.get("allowed_models") else {
         return body; // An older app.
     };
@@ -98,7 +98,7 @@ fn facts(body: &Value) -> Value {
     });
     map.insert("allowed_models".to_owned(), short);
     // The same keys again, for older programs.
-    map.remove("models");
+    map.shift_remove("models");
     body
 }
 
@@ -226,8 +226,8 @@ fn rows(out: &mut String, key: &str, columns: &[&str], body: &Value) {
     // The fields next to the list, for example next and truncated.
     if let Value::Object(map) = body {
         let mut rest = map.clone();
-        rest.remove(key);
-        rest.remove("object");
+        rest.shift_remove(key);
+        rest.shift_remove("object");
         tree(out, &Value::Object(rest), 0);
     }
 }

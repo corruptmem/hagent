@@ -286,7 +286,8 @@ export interface HaGrant extends RequestGrant {
 }
 
 /** The grant of a request for hosts or for the radio data (TASK-260): `add`
- * names the hosts that go into `machine.egress`, or `radio`. */
+ * names the hosts that go into `machine.egress`, or `radio`. For the rights on
+ * automations it names `view`, `run`, `run:<entity ID>` and `propose`. */
 export interface PartGrant extends RequestGrant {
   add: string[];
 }
@@ -305,11 +306,23 @@ export interface GrantPreview {
   grant_problem: GrantProblem | null;
 }
 
-/** What a request asks for, and what a decision granted: the HA access, the
- * hosts (`api.example.com:443`), or `true` for the radio data. */
-export type RequestAccess = HaAccess | string[] | boolean;
+/** The rights on the automations of a request (TASK-290): only the fields that
+ * the request asks for. `run` is `true` for each automation, or a list. */
+export interface AutomationAccess {
+  view?: boolean;
+  run?: boolean | string[];
+  propose?: boolean;
+}
 
-interface RequestOf<Access extends RequestAccess, Grant extends RequestGrant> {
+/** What a request asks for, and what a decision granted: the HA access, the
+ * hosts (`api.example.com:443`), `true` for the radio data, or the rights on
+ * the automations. */
+export type RequestAccess = HaAccess | string[] | boolean | AutomationAccess;
+
+interface RequestOf<
+  Access extends RequestAccess | null,
+  Grant extends RequestGrant,
+> {
   id: string;
   state:
     | "open"
@@ -363,8 +376,76 @@ export interface RadioRequest extends RequestOf<boolean, PartGrant> {
   radio: boolean;
 }
 
-/** A harness request: the agent asks for a permission. */
-export type HarnessRequest = HaScopeRequest | EgressRequest | RadioRequest;
+/** A request for rights on the automations of HA (TASK-290). */
+export interface AutomationsRequest extends RequestOf<
+  AutomationAccess,
+  PartGrant
+> {
+  kind: "automations";
+  automations: AutomationAccess;
+}
+
+/** A request for a permission. */
+export type AccessRequest =
+  HaScopeRequest | EgressRequest | RadioRequest | AutomationsRequest;
+
+/** The facts of a new or changed automation. The content is not here: the card
+ * reads it on its own (`AutomationContent`). */
+export interface AutomationChange {
+  action: "add" | "edit";
+  automation_id: string;
+  entity_id: string | null;
+  /** The name in the new content. A hidden character shows as its number. */
+  name: string;
+  /** The entity that has the ID in HA now. Null when there is none. */
+  target: string | null;
+  /** True when the agent could not send this change now. The approval of the
+   * operator still works. */
+  right_off: boolean;
+  /** The digest of the content that the agent changed. Null for a new one. */
+  base: string | null;
+  /** The digest of the new content. An approval names it. */
+  digest: string;
+  /** True for a change with no question (the right `change`). */
+  direct: boolean;
+  /** True while the app does not know if HA did the write or the undo. */
+  writing: boolean;
+  /** The ID of this write or undo while it waits for HA, else null. */
+  operation: string | null;
+  /** True while it is an undo. */
+  undoing: boolean;
+}
+
+/** A new or changed automation (TASK-290). It changes no definition, so the
+ * grant is null. */
+export interface AutomationChangeRequest extends RequestOf<null, never> {
+  kind: "automation_change";
+  change: AutomationChange;
+}
+
+/** A harness request: the agent asks for a permission, or to write an
+ * automation. */
+export type HarnessRequest = AccessRequest | AutomationChangeRequest;
+
+/** What the operator sees of a new or changed automation. */
+export interface AutomationContent {
+  digest: string;
+  name: string;
+  /** The YAML. `@` stands for lines that are the same. */
+  diff: { mark: " " | "-" | "+" | "@"; text: string }[];
+  /** What the new content names. */
+  names: {
+    entities: string[];
+    services: string[];
+    devices: string[];
+    areas: string[];
+    floors: string[];
+    labels: string[];
+    blueprint: string | null;
+    /** A template can name more. */
+    templates: boolean;
+  };
+}
 
 /** One undo of a decision (TASK-210.42). `version` is the definition
  * version that took the grant back, or null when it changed nothing. */
@@ -559,6 +640,24 @@ export const machineChatApi = {
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/approve`,
       body,
     ),
+  /** The content of a new or changed automation (TASK-290). */
+  automationContent: (agentId: string, requestId: string) =>
+    request<AutomationContent>(
+      "GET",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/content`,
+    ),
+  /** Write the automation. `digest` names the content that the operator saw:
+   * the app writes this content or nothing. */
+  approveChange: (
+    agentId: string,
+    requestId: string,
+    body: { digest: string; note?: string },
+  ) =>
+    request<HarnessRequest>(
+      "POST",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/approve`,
+      body,
+    ),
   deny: (agentId: string, requestId: string, body: { note?: string }) =>
     request<HarnessRequest>(
       "POST",
@@ -569,11 +668,25 @@ export const machineChatApi = {
    * `decision.at` that the operator saw. Each decision has a new `at`, so
    * the app refuses the undo with `conflict` when the decision changed
    * since. */
-  undo: (agentId: string, requestId: string, decidedAt: string) =>
+  undo: (
+    agentId: string,
+    requestId: string,
+    decidedAt: string,
+    /** Only for an automation: the entity that the card shows for the undo. */
+    target?: { entity_id: string | null },
+  ) =>
     request<HarnessRequest>(
       "POST",
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/undo`,
-      { decided_at: decidedAt },
+      { decided_at: decidedAt, ...target },
+    ),
+  /** End the wait for the answer of HA about an automation. `operation` is the
+   * one that the card shows. The app refuses another one. */
+  release: (agentId: string, requestId: string, operation: string) =>
+    request<HarnessRequest>(
+      "POST",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/release`,
+      { operation },
     ),
 };
 
@@ -602,6 +715,8 @@ export const machineChatKeys = {
     ["machine-chat", agentId, "turns", filters] as const,
   turn: (agentId: string, traceId: string) =>
     ["machine-chat", agentId, "turn", traceId] as const,
+  automation: (agentId: string, requestId: string) =>
+    ["machine-chat", agentId, "automation", requestId] as const,
   grant: (agentId: string, requestId: string, subset: string) =>
     ["machine-chat", agentId, "grant", requestId, subset] as const,
 };

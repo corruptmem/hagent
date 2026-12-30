@@ -394,6 +394,8 @@ that it does not know. A later task can add fields.
         "control": {"all": false, "entities": ["light.hall"], "devices": [],
                     "areas": [], "floors": [], "labels": [], "domains": []},
         "services": {"any": true, "allow": []}, "admin": false,
+        "automations": {"view": true, "run": {"all": false, "entities": []},
+                        "propose": true, "change": false},
         "inputs": {"entities": ["sensor.outdoor_temperature"], "devices": []},
         "live": "http://127.0.0.1:3180/self/scope"},
  "peers": {"send_to": [], "accept_from": [{"agent_id": "b4d5e6", "name": "Heating"}]},
@@ -618,6 +620,7 @@ of its own error shape that best fits it.
 | `too_large` | The request or a result is past a size limit. | 413 | `invalid_request_error`, `too_large` | `request_too_large` | 413 | `invalid_format` |
 | `outputs_too_large` | An output change makes the outputs list too large (design section 11). | 413 | n/a | n/a | n/a | n/a |
 | `device_in_use` | A managed output still names the device (section 5.3). | 409 | n/a | n/a | n/a | n/a |
+| `not_editable` | HA cannot edit the automation: it comes from a package or another file (section 5.17). | 409 | n/a | n/a | n/a | n/a |
 | `peer_*` | A peer check refused an A2A call. The codes of design section 7.7. The A2A error format carries the code (section 5.5). | 403 | n/a | n/a | n/a | n/a |
 | `egress_denied` | The egress proxy refused a request (section 10). It is the text of the answer of the proxy, not a channel error. | 403, and 429 for a limit | n/a | n/a | n/a | n/a |
 | `ha_unavailable` | The HA connection is down. | 503 | n/a | n/a | 503 | `home_assistant_error` |
@@ -1541,8 +1544,8 @@ budget day from the meter (TASK-210.4).
   confirm the change and no supported image, command line client or
   machine that an operator can restore needs the old fields.
 - `GET /self/scope` returns the resolved read and control scope as lists
-  of entity IDs, and the allowed services: `{"level", "read", "control",
-  "services"}`. The lists hold only entities that HA knows. `services` is
+  of entity IDs, the allowed services and the rights on automations
+  (section 5.17): `{"level", "read", "control", "services", "automations"}`. The lists hold only entities that HA knows. `services` is
   `{"any", "allow"}` of `tools.ha.services` (TASK-248). `level` is the
   summary of `permissions.json`.
 - `GET /agents` lists the agents in `peers.send_to` that exist and are
@@ -2006,7 +2009,7 @@ Kinds:
 | `room` | `room` | `room` (`{"id", "name"}`), `message_id` (the number of the message in the room), `sender` (`{"kind", "id", "name"}`; `kind` is `agent` or `person`; `id` and `name` of a person are `null` when the login is off), `text` (at most 8000 characters) | a mention of the agent in a room (section 5.14) |
 | `room_news` | `room` | `room` (`{"id", "name"}`), `from` and `to` (the numbers of the first and the last new message), `count` (the new messages that the agent can read and that do not mention it) | new messages in a room that the agent hears (section 5.14) |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
-| `request_decision` | `request` | `request_id`, `decision` (`approved`, `partially_approved`, `denied` or `expired`), `user_id` and `user_name`, `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
+| `request_decision` | `request` | `request_id`, `kind` (section 5.10), `decision` (`approved`, `partially_approved`, `denied` or `expired`), `user_id` and `user_name`, `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
 | `shutdown` | `operator` | `event` (`planned`, `cancelled` or `ended`) and its fields (section 22.4) | a planned stop of all agents |
 | `event` | `machine` | `name`, `text` or `null`, `data` (a JSON value or `null`), `count`, `first_at`, `last_at` | a program in the machine: `POST /inbox/items` |
 
@@ -2409,6 +2412,7 @@ read.
 | `name`, `kind` | `GET /self`; the router picks the harness by the kind. |
 | `machine.effort_caps` | Optional maximum effort for each exact model key. The program chooses the model and effort within the limits of section 5.1. |
 | `tools.ha.read.*`, `tools.ha.control.*`, `tools.ha.services.any`, `tools.ha.services.allow`, `tools.ha.admin`, `inputs.*` | The HA path of the channel (section 5.2) and `GET /self/scope`. |
+| `tools.ha.automations.*` | The `/automations` routes (section 5.17) and `GET /self/scope`. |
 | `skills` | The metadata directory (section 3.6): `skills/` and `skills.json`. |
 | `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
@@ -2467,11 +2471,14 @@ field in the body, in the request object and in the decision (TASK-260):
 | `ha_scope` | `ha`: an object with the HA read scope, the control scope and the services (below) | `tools.ha` |
 | `egress` | `egress`: a list of 1 to 20 hosts, for example `["api.example.com:443"]` | `machine.egress` (section 10.1) |
 | `radio` | `radio`: `true`. The body can leave it out. | `tools.radio` (section 5.12) |
+| `automations` | `automations`: an object with `view: true`, `run` (`true`, or a list of 1 to 50 automations) and `propose: true`. At least one of them. | `tools.ha.automations` (section 5.17) |
+| `automation_change` | `change`: the facts of a new or changed automation | HA, not the definition (section 5.17). `POST /requests` does not take this kind. |
 
 The rules of this section apply to each kind: the routes, the limits, the
 card, the decision, the expiry and the undo. The rules that name `ha` or HA
 apply to `ha_scope` only. "Requests for hosts and for the radio data" below
-gives the rules of the other two kinds.
+gives the rules of `egress`, `radio` and `automations`. Section 5.17 gives the
+rules of `automation_change`.
 
 Request object:
 
@@ -2773,7 +2780,10 @@ The chat and the decision:
     inbox.
 
 **Requests for hosts and for the radio data** (TASK-260). A **part** is one
-host of `machine.egress`, or the switch `tools.radio`.
+host of `machine.egress`, or the switch `tools.radio`. For `automations`
+(TASK-290), a part is `view`, `run` (each automation), `run:<entity ID>` or
+`propose`. An agent cannot ask for `change`: the app refuses it with
+`request_not_allowed`.
 
 - A host has the form of an entry of the allowlist (section 10.1): `host:port`
   or `*.domain:port`. The app writes each host in its one form and removes a
@@ -2816,6 +2826,7 @@ host of `machine.egress`, or the switch `tools.radio`.
 
 `machine/request_kinds.py` holds the list of the kinds, and
 `machine/part_grants.py` the rules of `egress` and `radio`.
+`machine/automation_grants.py` has the rules of `automations`.
 
 Later kinds: the daily budget, the machine limits. Each new kind is a change of
 this document.
@@ -3457,6 +3468,135 @@ planned stop, `POST /shutdown/ready` answers `conflict`.
 transaction of the write. An answer for a stop that is over gets `conflict`, so a late
 answer never ends the time to prepare of the next stop. `hagent-cli shutdown ready` needs
 the ID too (`--shutdown ID`). It never looks for the ID itself.
+
+### 5.17 Automations: `/automations/...` (TASK-290)
+
+An **automation** is a rule of HA: triggers, conditions and actions. HA runs each
+one with full rights. The rights of `tools.ha.automations` (design section 8)
+open these routes:
+
+| Request | Right | Function |
+|---|---|---|
+| `GET /automations` | `view` or `run` | `{"automations": [{"entity_id", "name", "state", "last_triggered", "can_run"}]}`. With `run` only, the list holds the automations that the agent may run. |
+| `GET /automations/<entity_id>` | `view` | The same facts, and `id` (the ID in HA), `editable`, `problem`, `digest`, `config` and `runs`. |
+| `POST /automations/<entity_id>/run` | `run` | Body: `{"action": "trigger", "skip_condition": true}`. `action` can also be `turn_on` or `turn_off`. |
+| `POST /automations` | `propose` or `change` | Body: `{"config", "reason", "inbox"}`. Add an automation. |
+| `PUT /automations/<entity_id>` | `view`, and `propose` or `change` | Body: `{"config", "base", "reason", "inbox"}`. Change an automation. |
+
+- `config` is the content as HA has it. `runs` holds the newest runs, or `null` when
+  HA gives none. HA keeps the runs only of an automation with an ID.
+- A **digest** is the SHA-256 of the content with no `id`. `base` is the digest of
+  the content that the agent read. The app refuses another one with `conflict`.
+- `editable` is false for an automation that HA cannot edit: it comes from a
+  package or another file, or it has no ID. `digest` is then `null`, and `problem`
+  says why. A change of it fails with `not_editable`.
+- A write needs no `id`. The app makes the ID of a new automation. A content with
+  another `id` than its target fails.
+- The content has at most 64 KiB and 40 levels.
+- The channel has no route that deletes an automation, and none that approves one.
+- A call without the right gives `scope_denied` and never reaches HA
+  (`test_machine_automations.py`).
+
+**The way to HA.** The app reads and writes the content with the config API of HA
+over REST: `/api/config/automation/config/<id>` (`ha/config_api.py`). It uses the
+URL and the token of the app. A call has at most 15 s and 1 MiB, and follows no
+redirect. The other calls use the WebSocket of the app. The integration needs no
+change.
+
+**The check.** The app checks the content with HA before a person sees it. It uses
+the command `validate_config`, which changes nothing. HA first fills a blueprint. This
+check does not know fields such as `mode`. HA checks them at the write. When it
+refuses there, HA keeps the old content and the request stays open.
+
+**A proposal.** With `propose`, the answer is a harness request of the kind
+`automation_change` with the state `open` (section 5.10). It has the card, the
+notice, the expiry and the limits of each request. Its field `change` is:
+
+```json
+{"action": "edit", "automation_id": "<ID in HA>",
+ "entity_id": "automation.night_light", "name": "Night light",
+ "base": "<digest>", "digest": "<digest>", "direct": false, "writing": false,
+ "operation": null, "undoing": false}
+```
+
+The object holds no content, because the agent can lose the right to view. The
+person sees the difference in YAML and the entities and services that the content
+names (section 18.1).
+
+- An approval names the digest of the content that the person saw. The app writes
+  this content or nothing.
+- A change of the automation in HA after the proposal makes the approval fail
+  with `conflict`. This is also so when HA has the proposed content already: a
+  person made that edit. The request stays open, so the person can deny it.
+- The approval of a person is itself the permission. So it also works after the
+  agent lost the right to propose. The card says when the right is off now.
+- The request can expire while the app reads HA. The app checks the time again
+  when it records the start of the write.
+- The card names the automation by its name and its entity ID. When another
+  automation has the entity ID now, the approval fails with `conflict`.
+- The card also lists what a filled **blueprint** named at the check. A blueprint is
+  a template of HA for automations. The app does not compare it again at the
+  approval. A later change of the blueprint also changes the automation.
+- The `request_decision` item has `entity_id` and `automation_id`. `version` is
+  `null`, because the definition does not change.
+
+**A change with no question.** With `change`, the app writes at once. The answer has the
+state `approved` and `direct: true`. The chat shows a card with Undo, and the
+app sends no notice. The app checks the right again directly before the write. An
+agent can make 100 such changes in 24 hours.
+
+**The write.** One write runs at a time, for all agents. The app reads the
+automation and compares it with the content before the change. Then it writes. HA
+has no write with a condition. So the app cannot see an edit that a person saves in the
+milliseconds between this read and the write.
+
+- The row of the request holds the content before the change. The app writes the
+  row before it writes to HA.
+- A **pending operation** is a write or an undo that the app started and whose
+  result it does not know. The app stores it in the row before it calls HA, with
+  its direction and an ID of its own. An index of the database permits one for each
+  automation ID. The app starts it after it compared the content, directly before the write.
+- When HA does not answer, the app reads the automation again. When HA does not
+  have the result, the call fails with `ha_unavailable`, and `writing` is true.
+  The old content is no proof, because HA can still be at work.
+- While an operation is pending, no agent and no person can start another change
+  or undo of this automation (`conflict`). Nobody can decide or withdraw the request, and
+  it does not expire. This is also so after a restart.
+- The app looks again and again. When HA shows the result, the app records it
+  one time. A late result closes only its own operation.
+- A person can end the wait on the card 60 s after the start of the write. The card names
+  the operation, so an old card cannot end another one. The app then looks one last time.
+  When HA does not show the result, a proposal is open again, an approval stays, and a change with no
+  question ends as `withdrawn`. HA can still do the operation later. A deleted
+  agent or a deleted card also ends the wait.
+
+**The undo.** A person can undo an approval and a change with no question. The app puts
+the content before the change back, or deletes a new automation. When HA has another
+content than the change wrote, the undo fails with `conflict`. An edit in HA in the
+milliseconds before the undo can still be lost, as for each write. When the
+automation has a new entity ID, the card shows it, and the undo names it. The agent gets a `wake` item with the event
+`automation_change_undone`. An undone change does not open again.
+
+**The maintenance mode** (section 22). No write and no start of an agent reaches HA,
+because the channel refuses each call. An approval or an undo stays possible, because it
+is the act of a person. The app still looks for the result of a pending operation, and
+this only reads.
+
+**A loop.** An automation can call `hagent.invoke`, and the agent can start this
+automation. Each start counts for the 600 HA calls in 60 s. Each invocation
+counts for the queue, the inbox and the daily budget. So the existing limits end a
+loop.
+
+**The records.** Each call has a row in the audit log. A row has the IDs and the
+digests. No row and no log line has the content or the text of an HA error about it.
+The app removes its own token from the text of an HA error before the agent gets it.
+
+**The checks of the rights.** The app checks the right again before each call to HA
+and before it gives private content. So a call stops when the right ends.
+
+`tools/automation_tools.py` holds the three reads and starts.
+`machine/automations.py` is the only code that writes an automation. Scripts and
+scenes have the same API in HA, so a later task can add them.
 
 ## 6. Limits
 
@@ -4900,6 +5040,10 @@ of another harness.
 | `GET api/agents/{id}/machine/requests?state=<open or all>` | none | `200` with `{"requests": [<request with "entities" and "grant">]}` |
 | `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>", "subset": <optional, shape of the field of the kind>, "dry_run": <optional, default false>, "base_version": <integer>}` | `200` with `<request>` and the new definition version. Without `subset`, the app grants the whole request. With `subset`, it grants that part (section 5.10, "Partial approval"); the state is `partially_approved`, or `approved` when the subset holds the whole request. With `dry_run: true`, the app saves nothing and returns `{"grant", "grant_problem"}` for the subset, so the card can show the grant of a selection. `base_version` is the definition version of the grant that the operator saw. It is required, except with `dry_run: true`. 400 `bad_request` (no `base_version`; the subset is empty, not a subset of the request, or opens a part that it leaves out); 409 `conflict` (not open); 409 `version_conflict` (the definition changed after `base_version`); 503 `ha_unavailable` (the app cannot resolve the current scope); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
 | `POST api/agents/{id}/machine/requests/{request_id}/deny` | `{"note": "<optional>"}` | `200` with `<request>`. 409 `conflict`. |
+| `GET api/agents/{id}/machine/requests/{request_id}/content` | none | Only for `automation_change`: `200` with `{"digest", "name", "diff", "names"}` (section 5.17, `docs/api.md`). 404 `not_found` for another kind. |
+
+For `automation_change`, the body of `approve` is `{"digest": "<digest>", "note":
+"<optional>"}` with no other field.
 
 The UI form of a request adds `title`: the app text that names the permission,
 as in the pin. It adds `entities`: for each requested entity, the
@@ -6296,6 +6440,12 @@ and saves nothing:
 A test checks each change of each sample definition against a table that
 follows `agent_scope` (outputs, inputs at each level, covering targets and
 the services list), not against `haRows` (`haAccess.test.ts`).
+
+**Automations** (TASK-290). The section has one switch for each right: View, Run each
+automation, Propose, and Change with no question. A list holds the named
+automations that the agent may run. The text says that HA runs an automation with
+full rights, and that the content can hold private data. Change with no question asks
+for a confirmation that names the effect. While it is on, the section shows a warning.
 
 **Models.** A machine agent has no list of allowed models of its own. The
 panel shows `machine.allowed_models` of the type settings with no edit, and

@@ -1610,6 +1610,18 @@ permission:
 - `egress`: hosts of the network that the machine can reach. The field
   `egress` is a list of 1 to 20 hosts (`host:port` or `*.domain:port`).
 - `radio`: the radio data (`tools.radio`). The field `radio` is `true`.
+- `automations`: rights on the automations of HA (TASK-290). The field
+  `automations` has at least one of `view: true`, `run` (`true`, or a list of entity
+  IDs) and `propose: true`.
+- `automation_change`: a new or changed automation (TASK-290). The field `change` is
+  `{"action", "automation_id", "entity_id", "name", "base", "digest", "direct",
+  "writing", "operation", "undoing"}`. `action` is `add` or `edit`. `base` and `digest` name the content
+  before and after. `direct` is true for a change with no question. `writing` is true
+  while the app does not know if HA did the write or the undo: nobody can then
+  decide or undo the request. `name` shows each hidden character as its number.
+  `operation` is the ID of the write or the undo that waits, else `null`. `undoing` is
+  true for an undo. `target` is the entity that has the ID in HA now, or `null`. `right_off` is true when
+  the agent could not send this change now: an approval still works. `grant` is `null`.
 
 `GET api/agents/{id}/machine/requests?state=<open or all>`
 
@@ -1685,6 +1697,8 @@ of `state` is `open`.
   `details` of that error. The app runs the checks of a definition edit
   for it. So it also shows a problem of another field, for example a chat
   model that is not allowed.
+- For `automations`, `entities` names the automations of `run`. `grant` has the
+  form below. `add` holds `view`, `run`, `run:<entity ID>` or `propose`.
 - For `egress` and `radio`, `entities` is empty and `grant` is
   `{"base_version", "add", "changes"}`. `add` lists the hosts that an approval
   adds to `machine.egress`, or it is `["radio"]`. `changes` starts with
@@ -1759,11 +1773,50 @@ definition changed after `base_version`); 422 `definition_invalid` (the
 definition has no place for a part); 503 `ha_unavailable` (the app has no
 current list of the HA entities). After an error, the request stays open.
 
+For `automation_change`, the body is `{"digest": "<digest>", "note": "..."}` with
+no other field. `digest` is the digest of the content that the operator saw. The app
+writes this content into HA, or nothing. The definition does not change. Errors: 400
+`bad_request` (HA refuses the content); 409 `conflict` (another digest, the request is
+not open, the automation or its entity ID changed in HA after the proposal, or
+another change of it waits for HA); 503 `ha_unavailable`.
+
+`GET api/agents/{id}/machine/requests/{request_id}/content`
+
+Only for `automation_change`. What the operator must see before an approval:
+
+```json
+{"digest": "<digest>", "name": "Night light",
+ "diff": [{"mark": "@", "text": "6 equal lines"},
+          {"mark": "-", "text": "    brightness_pct: 100"},
+          {"mark": "+", "text": "    brightness_pct: 20"}],
+ "names": {"entities": ["light.<room>"], "services": ["light.turn_on"],
+           "devices": [], "areas": [], "floors": [], "labels": [],
+           "blueprint": null, "templates": false}}
+```
+
+- `diff` is the difference in YAML. `mark` is a space, `-`, `+` or `@`. `@` stands
+  for equal lines that the difference leaves out. Nothing else is left out. A hidden
+  character shows as its number, for example `[U+202E]`.
+- `names` is what the new content and its filled blueprint name. A later change of
+  the blueprint is not in it. The list can be incomplete. `templates` is
+  true when a template can name more.
+
+Errors: 404 `not_found` (also for a request of another kind).
+
 `POST api/agents/{id}/machine/requests/{request_id}/deny`
 
 The body is empty or `{"note": "Not now."}`. The definition does not
 change. Returns the request (200). Errors: 400 `bad_request`; 404
 `not_found`; 409 `conflict`.
+
+`POST api/agents/{id}/machine/requests/{request_id}/release`
+
+Only for `automation_change` with `writing: true`. The body is `{"operation": "<ID>"}`
+with the `operation` that the card showed. A person ends the wait for HA. When HA shows the result, the app records it. Else the request goes back
+to its state before the write or the undo. A change with no question ends as
+`withdrawn`. HA can still make the change later. Returns the request. Errors: 404
+`not_found`; 409 `conflict` (nothing waits, another operation
+waits, or the write started less than 60 s ago).
 
 `POST api/agents/{id}/machine/requests/{request_id}/undo`
 
@@ -1790,6 +1843,14 @@ undoes a decision. The channel of the agent has no such route.
   above, and it needs no HA data. When the undo would remove nothing and the agent
   still has a part of the grant, it fails with 409 `conflict`. The next rules
   are for `ha_scope`.
+- For `automation_change`, the undo of an approval or of a change with no question
+  puts the content before the change back into HA, or deletes a new automation. The
+  state is then `revoked`. It fails with 409 `conflict` when HA has another content
+  than the change wrote, and with 503 `ha_unavailable` when HA does not answer.
+  The body can have `entity_id`: the `target` that the card showed. Without it, the
+  app uses the entity ID of the change. The undo fails with 409 `conflict` when
+  another entity has the ID in HA. HA has no write with a condition: an edit in HA in
+  the milliseconds before the undo can be lost.
 - Each entity that a later grant names keeps its current read and control
   access. The app keeps the part (an entity, a domain or `any`) that
   the entity needs, and gives the reason in `kept`.

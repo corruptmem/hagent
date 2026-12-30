@@ -42,6 +42,8 @@ from test_machine_models import Env as ModelEnv
 from test_machine_models import make_env as model_env  # noqa: F401 - the fixture
 from test_machine_outputs import Env as OutputEnv
 from test_machine_outputs import env as output_env  # noqa: F401 - the fixture
+from test_machine_requests import Env as RequestEnv
+from test_machine_requests import env as request_env  # noqa: F401 - the fixture
 from test_outside_git import Git, commit, git
 from test_outside_git import out as out  # noqa: PLC0414 - the fixture
 from test_radio_stream import FakeFeed
@@ -55,7 +57,7 @@ CHAT = (
     *("self", "inbox", "room", "message", "pin", "file", "request", "model", "agent"),
     *("person", "port", "repo", "version", "backup", "api", "input", "shutdown"),
 )
-ELSEWHERE = ("proposal", "ha", "output", "radio")
+ELSEWHERE = ("proposal", "ha", "output", "radio", "automation")
 MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
 
 
@@ -488,6 +490,19 @@ async def test_the_channel_accepts_the_ha_examples(
 ) -> None:
     done = await _run_examples(ha_env.sock, tmp_path, "ha")
     assert done["ha list-states"].code == 0
+
+
+async def test_the_channel_accepts_the_automation_examples(
+    request_env: RequestEnv,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """With no such automation, and with the rights of an administrator."""
+    agent = await request_env.agent({"admin": True})
+    sock = request_env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    done = await _run_examples(sock, tmp_path, "automation")
+    assert len(done) == 7
+    assert done["automation list"].code == 0
+    refused(done["automation turn-on automation.night"], "not_found", 5)
 
 
 async def test_the_channel_accepts_the_output_examples(

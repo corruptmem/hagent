@@ -1173,7 +1173,7 @@ gets `truncated: true`. A machine agent reads the same data through the
 `/radio` paths of the channel (`docs/design-machine.md` section 5.12).
 The radio triggers of section 12 need the group too.
 
-**`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has four
+**`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has five
 fields:
 
 | Field | Permitted |
@@ -1182,6 +1182,7 @@ fields:
 | `control` | A scope. Service calls on these entities. Control implies read. |
 | `services` | `{any, allow}`. `any: true` permits each service that is not indirect. `allow` names more services: exact names or domain wildcards. Each indirect service must be in `allow` by its exact name. |
 | `admin` | Full access to HA: all entities, all services, and changes to HA configuration, including automations, scripts, helpers, scenes and dashboards. `admin` has no narrower form. With `admin`, the other fields are empty. |
+| `automations` | `{view, run, propose, change}`: the rights on the automations of HA (TASK-290, below). Each one is off by default. |
 
 A **scope** lists entities, devices, areas, floors, labels or domains, or
 sets `all`. So one agent can read the whole home and control 4 entities.
@@ -1192,6 +1193,32 @@ its inputs.
 `admin` is a blanket scope on purpose. An agent that can write automations
 or scripts can make HA do anything, because HA runs them with full rights.
 A narrowed `admin` would therefore be a false limit.
+
+**Rights on automations** (TASK-290). HA runs an automation with full rights.
+So an agent that runs or writes one can reach entities outside its scope. The
+operator gives each right apart:
+
+| Right | The agent can |
+|---|---|
+| `view` | Read the list of the automations, the content and the last runs of each one. The content can hold private data. |
+| `run` | `{all, entities}`. Start, switch on and switch off the named automations, or each one. |
+| `propose` | Send a new or changed automation. A person sees the difference in the chat, and approves or denies it. |
+| `change` | Write a new or changed automation with no question. |
+
+- The app does not check the content of an automation against the scope of the
+  agent. A template, a device, a script or a blueprint can reach any entity.
+  Such a check would be a false limit. The panel and the card say so.
+- `read`, `control` and `services` give no right on the content of an
+  automation. The rights here give no access to other entities. An exact
+  name such as `automation.trigger` in `services.allow` still permits this
+  service, as before.
+- `admin` includes each right. A definition with `admin` names none of them.
+- An agent can ask for `view`, `run` and `propose` with a harness request. Only
+  the operator gives `change`.
+- The rights of a sub-agent stay inside the rights of its parent.
+- No agent can delete an automation.
+
+`docs/design-machine.md` section 5.17 gives the routes and the write.
 
 **Rules for `read` and `control`.** The runtime applies these checks:
 

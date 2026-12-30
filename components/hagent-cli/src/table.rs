@@ -206,9 +206,10 @@ pub const NOUNS: &[(&str, &str)] = &[
     ("file", "The files of the chat"),
     (
         "request",
-        "Requests for more access: HA, network hosts, radio",
+        "Requests for more access: HA, network, radio, automations",
     ),
     ("ha", "Home Assistant (HA)"),
+    ("automation", "The automations of HA: view, run, propose"),
     ("output", "The HA entities and devices that you define"),
     (
         "input",
@@ -234,6 +235,47 @@ pub const NOUNS: &[(&str, &str)] = &[
 ];
 
 // Arguments that more than one command has.
+const AUTOMATION: Arg = pos(
+    "entity_id",
+    "ENTITY_ID",
+    To::Path,
+    Ty::Word,
+    "For example automation.night.",
+);
+const AUTOMATION_CONFIG: Arg = arg(
+    "config",
+    "JSON",
+    To::Body("config"),
+    Ty::Value,
+    "The content in the form of HA: alias, triggers, conditions, actions. - reads stdin.",
+)
+.req();
+const AUTOMATION_REASON: Arg = arg(
+    "reason",
+    "TEXT",
+    To::Body("reason"),
+    Ty::Text,
+    "Why. The operator reads it.",
+)
+.req();
+const AUTOMATION_ERRORS: &[&str] = &[
+    "bad_request",
+    "not_found",
+    "scope_denied",
+    "rate_limited",
+    "ha_unavailable",
+    "upstream_error",
+];
+const AUTOMATION_CHANGE_ERRORS: &[&str] = &[
+    "bad_request",
+    "not_found",
+    "scope_denied",
+    "conflict",
+    "not_editable",
+    "rate_limited",
+    "ha_unavailable",
+    "upstream_error",
+];
 const LIMIT: Arg = arg("limit", "N", To::Query("limit"), Ty::Int, "The most items.");
 const REQUEST_INBOX: Arg = arg(
     "inbox",
@@ -1032,6 +1074,28 @@ an inbox item of the kind request_decision. Do not wait for it. conflict means t
     },
     Command {
         noun: "request",
+        verb: "create-automations",
+        about: "Ask the operator for rights on the HA automations.",
+        routes: &["POST /requests"],
+        args: &[
+            arg("reason", "TEXT", To::Body("reason"), Ty::Text, "Why you need them.").req(),
+            arg("view", "", To::Part, Ty::Switch, "Read each automation and its last runs."),
+            arg("run", "ENTITY_ID", To::Part, Ty::Word, "Start, switch on and switch off this automation. Repeat the flag for more.").many(),
+            arg("run-all", "", To::Part, Ty::Switch, "Start, switch on and switch off each automation."),
+            arg("propose", "", To::Part, Ty::Switch, "Send a new or changed automation. A person approves each one."),
+            REQUEST_INBOX,
+        ],
+        fixed: &[("kind", "\"automations\"")],
+        errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
+        example: "hagent-cli request create-automations --reason 'To fix the night light' --view --propose",
+        notes: "To change an automation, you need --view and --propose. To add one, --propose is enough. \
+You cannot ask for the right to change with no question: only the operator gives it. The decision comes later as \
+an inbox item of the kind request_decision. Do not wait for it. conflict means that you have each right already.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "request",
         verb: "withdraw",
         about: "Withdraw an open request.",
         routes: &["DELETE /requests/<id>"],
@@ -1181,6 +1245,111 @@ config/area_registry/list and recorder/statistics_during_period.",
         check: "hagent-cli ha get-state ENTITY_ID shows the state now.",
         run: Run::Commands,
         wait: 75,
+        ..DEFAULT
+    },
+    // ------------------------------------------------------- automation
+    Command {
+        noun: "automation",
+        verb: "list",
+        about: "The automations that you may view or run.",
+        routes: &["GET /automations"],
+        errors: AUTOMATION_ERRORS,
+        example: "hagent-cli automation list",
+        show: Show::Rows("automations", &["entity_id", "state", "can_run", "last_triggered", "name"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "automation",
+        verb: "get",
+        about: "The content of an automation and its last runs.",
+        routes: &["GET /automations/<entity_id>"],
+        args: &[AUTOMATION],
+        errors: AUTOMATION_ERRORS,
+        example: "hagent-cli automation get automation.night --json",
+        notes: "config is the content. digest names it: automation update needs it as --base. With \
+editable false, HA cannot edit the automation, and problem says why. runs is null when HA keeps no runs of it.",
+        wait: 60,
+        ..DEFAULT
+    },
+    Command {
+        noun: "automation",
+        verb: "trigger",
+        about: "Start an automation now.",
+        routes: &["POST /automations/<entity_id>/run"],
+        args: &[
+            AUTOMATION,
+            arg("skip-conditions", "on|off", To::Body("skip_condition"), Ty::OnOff, "on (the default): start it also when its conditions are not true."),
+        ],
+        fixed: &[("action", "\"trigger\"")],
+        errors: AUTOMATION_ERRORS,
+        example: "hagent-cli automation trigger automation.night --skip-conditions off",
+        notes: "HA runs an automation with full rights, so it can change entities outside your scope.",
+        check: "hagent-cli automation get ENTITY_ID shows the last runs, with the right to view.",
+        wait: 60,
+        ..DEFAULT
+    },
+    Command {
+        noun: "automation",
+        verb: "turn-on",
+        about: "Switch an automation on.",
+        routes: &["POST /automations/<entity_id>/run"],
+        args: &[AUTOMATION],
+        fixed: &[("action", "\"turn_on\"")],
+        errors: AUTOMATION_ERRORS,
+        example: "hagent-cli automation turn-on automation.night",
+        check: "hagent-cli automation list shows the state.",
+        wait: 60,
+        ..DEFAULT
+    },
+    Command {
+        noun: "automation",
+        verb: "turn-off",
+        about: "Switch an automation off.",
+        routes: &["POST /automations/<entity_id>/run"],
+        args: &[AUTOMATION],
+        fixed: &[("action", "\"turn_off\"")],
+        errors: AUTOMATION_ERRORS,
+        example: "hagent-cli automation turn-off automation.night",
+        check: "hagent-cli automation list shows the state.",
+        wait: 60,
+        ..DEFAULT
+    },
+    Command {
+        noun: "automation",
+        verb: "create",
+        about: "Propose a new automation to the operator.",
+        routes: &["POST /automations"],
+        args: &[AUTOMATION_CONFIG, AUTOMATION_REASON, REQUEST_INBOX],
+        errors: AUTOMATION_CHANGE_ERRORS,
+        example: "hagent-cli automation create --reason 'You asked for a night light' --config '{\"alias\": \"Night light\", \"triggers\": [{\"trigger\": \"sun\", \"event\": \"sunset\"}], \"actions\": [{\"action\": \"light.turn_on\", \"target\": {\"entity_id\": \"light.hall\"}}]}'",
+        notes: "HA checks the content first. Then a person sees it in the chat and approves or denies it. \
+The answer is a request: state open means that it waits. The decision comes later as an inbox item of the kind \
+request_decision, with the entity_id of the new automation. Do not wait for it. With the right to change, the \
+state is approved and HA has the automation. alias is the name. Leave out id. No command deletes an \
+automation: ask the operator.",
+        check: "hagent-cli request list --state all shows if the change is there. The same open proposal again gives the open one.",
+        wait: 90,
+        ..DEFAULT
+    },
+    Command {
+        noun: "automation",
+        verb: "update",
+        about: "Propose a change of an automation to the operator.",
+        routes: &["PUT /automations/<entity_id>"],
+        args: &[
+            AUTOMATION,
+            AUTOMATION_CONFIG,
+            arg("base", "DIGEST", To::Body("base"), Ty::Word, "The digest of the content that you read with automation get.").req(),
+            AUTOMATION_REASON,
+            REQUEST_INBOX,
+        ],
+        errors: AUTOMATION_CHANGE_ERRORS,
+        example: "hagent-cli automation update automation.night --base 9f2c --reason 'The light was too bright' --config '{\"alias\": \"Night light\", \"triggers\": [{\"trigger\": \"sun\", \"event\": \"sunset\"}], \"actions\": [{\"action\": \"light.turn_on\", \"target\": {\"entity_id\": \"light.hall\"}, \"data\": {\"brightness_pct\": 20}}]}'",
+        notes: "It also needs the right to view. --config is the whole new content, not only the \
+changed fields. It goes on as automation create does. conflict means that the automation changed after you read it: \
+read it again, and make your change again. not_editable means that it comes from a package or another file.",
+        check: "hagent-cli request list --state all shows if the change is there. The same open proposal again gives the open one.",
+        wait: 90,
         ..DEFAULT
     },
     // ----------------------------------------------------------- output
@@ -2355,6 +2524,12 @@ pub const CODES: &[Code] = &[
         9,
         "An output or an input still names the device.",
         "move or remove them first; hagent-cli output list and hagent-cli input list show them",
+    ),
+    code(
+        "not_editable",
+        9,
+        "HA cannot edit the automation: it comes from a package or another file.",
+        "tell the operator what to change in the file",
     ),
     code(
         "maintenance",

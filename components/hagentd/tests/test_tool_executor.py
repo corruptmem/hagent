@@ -569,6 +569,20 @@ CASES = [
     ),
     # TASK-254.3: the radio tools have the group as their whole scope.
     *(Case(tool.name, {}, "tool_off") for tool in RADIO_TOOLS),
+    # TASK-290: the scope of HA gives no right on the automations.
+    Case("automation.list", {}, "tool_off", READ_ALL),
+    Case(
+        "automation.get",
+        {"entity_id": "automation.night"},
+        "tool_off",
+        {"tools__ha": {"automations": {"run": {"all": True}}}},
+    ),
+    Case(
+        "automation.run",
+        {"entity_id": "automation.night", "action": "trigger"},
+        "scope_denied",
+        {"tools__ha": {"automations": {"run": {"entities": ["automation.other"]}}}},
+    ),
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
     # TASK-261.5 removed the tools that only the client library called.
@@ -599,7 +613,11 @@ OTHER_TEST_TOOLS = {
     "self.list_pins",
 }
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
-GROUP_SCOPE_TOOLS = {tool.name for tool in RADIO_TOOLS}
+GROUP_SCOPE_TOOLS = {
+    *(tool.name for tool in RADIO_TOOLS),
+    "automation.list",
+    "automation.get",
+}
 
 
 def test_every_tool_has_an_out_of_scope_case() -> None:

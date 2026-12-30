@@ -18,15 +18,15 @@ import hashlib
 import json
 import logging
 from typing import Any, Final
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 import aiohttp
 
 from hagent_app.common.people import Person, clean_name
+from hagent_app.ha.urls import http_base
 
 _LOG = logging.getLogger(__name__)
 
-SOCKET_PATH: Final = "/api/websocket"
 # The time for each call to HA.
 CALL_SECONDS: Final = 15.0
 _FAULTS = (aiohttp.ClientError, OSError, TimeoutError)
@@ -48,14 +48,6 @@ def challenge(verifier: str) -> str:
     """The PKCE challenge of a verifier (``S256``)."""
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-
-
-def http_base(socket_url: str) -> str:
-    """The HTTP address of HA from the WebSocket URL of the app."""
-    parts = urlsplit(socket_url)
-    scheme = {"ws": "http", "wss": "https"}.get(parts.scheme, parts.scheme)
-    path = parts.path.removesuffix("/").removesuffix(SOCKET_PATH)
-    return f"{scheme}://{parts.netloc}{path}"
 
 
 def authorize_url(ha_origin: str, ui_origin: str, state: str, verifier: str) -> str:

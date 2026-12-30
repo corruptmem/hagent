@@ -32,6 +32,7 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine.a2a import A2aRoutes
 from hagent_app.machine.apis import ApiRoutes
+from hagent_app.machine.automation_routes import AutomationRoutes
 from hagent_app.machine.bodies import (
     BODIES,
     HOLD,
@@ -82,6 +83,7 @@ if TYPE_CHECKING:
     from hagent_app.inputs.component import InputsComponent
     from hagent_app.machine.a2a import A2a
     from hagent_app.machine.apis import PeerApis
+    from hagent_app.machine.automations import Automations
     from hagent_app.machine.files import Files
     from hagent_app.machine.ha_api import HAGateway
     from hagent_app.machine.inbox import Inbox
@@ -94,6 +96,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.versions import MachineVersions
     from hagent_app.outputs.component import OutputsComponent
     from hagent_app.rooms.service import RoomService
+    from hagent_app.tools.executor import ToolExecutor
 
 _LOG = logging.getLogger(__name__)
 
@@ -129,6 +132,8 @@ STATUS: Mapping[str, int] = {
     "request_not_allowed": 403,
     "outputs_too_large": 413,
     "device_in_use": 409,
+    # HA cannot edit the automation (TASK-290).
+    "not_editable": 409,
     "upstream_error": 502,
     "ha_unavailable": 503,
     # The errors of an event output (TASK-272).
@@ -149,6 +154,7 @@ NO_RETRY = frozenset(
         "too_large",
         "not_supported",
         "request_not_allowed",
+        "not_editable",
     }
 )
 
@@ -199,6 +205,9 @@ class ChannelServices:
     files: Files | None = None
     # The harness requests (TASK-210.17). The service decides nothing.
     requests: Requests | None = None
+    # The automations of HA (TASK-290). It approves nothing.
+    automations: Automations | None = None
+    executor: Callable[[], ToolExecutor | None] = lambda: None
     # The versions and the backup exclusions (TASK-210.7).
     versions: MachineVersions | None = None
     # The agent calls over A2A (TASK-210.6).
@@ -417,6 +426,13 @@ class ChannelServer:
             RequestRoutes(services.requests, channel_error, lambda r: r.app[AGENT]).add(
                 app
             )
+        if services.automations is not None:
+            AutomationRoutes(
+                services.automations,
+                services.executor,
+                channel_error,
+                lambda r: r.app[AGENT],
+            ).add(app)
         if services.a2a is not None:
             A2aRoutes(services.a2a, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.apis is not None:

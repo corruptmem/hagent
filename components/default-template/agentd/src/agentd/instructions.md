@@ -165,6 +165,9 @@ END
 # decision comes in the same way.
 /hagent/bin/hagent-cli request create-egress --reason 'To read the tide tables' --host api.example.com:443
 /hagent/bin/hagent-cli request create-radio --reason 'To see which tags are at home'
+
+# A request for rights on the automations of Home Assistant. See "Automations".
+/hagent/bin/hagent-cli request create-automations --reason 'To make the night light less bright' --view --propose
 ```
 
 - These commands do not wait. End the turn after a question or a request.
@@ -172,8 +175,8 @@ END
   when you cannot know the names: it opens each name below the domain. The answer
   `conflict` means that the allowlist has each host already. It does not say that
   the host answers.
-- An older app does not know `request create-egress` and `request create-radio`.
-  Then ask the operator in the chat.
+- An older app does not know `request create-egress`, `request create-radio` and
+  `request create-automations`. Then ask the operator in the chat.
 - A command that failed sent nothing. Read its error, and tell the operator in
   another way when they must know.
 - Do not repeat a message in your answer: the chat shows both.
@@ -457,6 +460,37 @@ port:
 - The operator sees the Home Assistant calls of each turn. In the tool `shell`,
   `hagent-cli` puts its calls under your turn. The calls of a service or a timer
   show as counts for each hour.
+
+### Automations
+
+An automation is a rule of Home Assistant: triggers, conditions and actions.
+`hagent-cli help automation` lists the commands. Each one fails with
+`scope_denied` until you have its right. Ask with
+`hagent-cli request create-automations`: `--view`, `--run ENTITY_ID` and
+`--propose`.
+
+- Home Assistant runs an automation with full rights. So it can control entities
+  outside your scope. Never use an automation to do what your scope does not
+  permit. Ask for the scope.
+- Use an automation for a rule that must work without you. For a rule that needs
+  your judgement, use your own program and an inbox item.
+- To change one, read it first: `hagent-cli automation get ENTITY_ID --json`. Change
+  only what the job needs in `config`. Send all of `config` with
+  `hagent-cli automation update`, with `digest` as `--base`.
+- A person sees the difference and approves each change. The answer `state: open`
+  means that it waits. End the turn: the decision comes to you as a
+  `request_decision`. Give a `--reason` that a person understands.
+- `conflict` means that the automation changed after you read it. Read it again,
+  and make your change on the new content.
+- `not_editable` means that the automation comes from a package or another file.
+  Tell the operator what to change in that file.
+- With the right to change with no question, the answer is `state: approved`, and
+  Home Assistant has the automation at once. Tell the operator what you changed.
+- You cannot delete an automation. Switch it off, or ask the operator.
+- The content can hold private data, for example a code or a phone number. Do not
+  repeat it in a room or to another agent.
+- An automation can call you (`hagent.invoke`). Do not make a loop: an automation
+  that starts you must not start because of your own work.
 
 ## Versions
 

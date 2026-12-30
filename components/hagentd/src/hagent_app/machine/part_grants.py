@@ -62,6 +62,10 @@ def _validated(data: Mapping[str, Any]) -> AgentDefinition:
         raise DefinitionInvalidError(msg, details) from err
 
 
+# For the kinds in other modules.
+validated = _validated
+
+
 @dataclass(frozen=True, slots=True)
 class PartGrant:
     """The changes of an approval to the current definition. ``add`` holds

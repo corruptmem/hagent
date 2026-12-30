@@ -25,6 +25,7 @@ from aiohttp.test_utils import make_mocked_request
 from hagent_app.app import App, default_components
 from hagent_app.build_info import COMMIT_ENV, TIME_ENV, VERSION_FILE
 from hagent_app.config import Config, ConfigError
+from hagent_app.ha.urls import http_base
 from hagent_app.http import HttpServer
 from hagent_app.link.component import LinkComponent
 from hagent_app.login import LoginComponent, Person, person_of
@@ -38,7 +39,6 @@ from hagent_app.login.component import (
     safe_next,
 )
 from hagent_app.login.config import login_options
-from hagent_app.login.ha_auth import http_base
 from hagent_app.login.sessions import (
     DAY,
     IDLE_SECONDS,

@@ -251,6 +251,27 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "More services that the agent can call: an exact name (light.turn_on) or a domain wildcard (light.*). A call with no target, or on an entity of another domain, needs the exact name. A wildcard such as script.* never permits an indirect service. For an agent with only read targets: name each response-only service beyond the built-in data-only services here, exactly. A change starts a new history epoch.",
     example: "light.turn_on, climate.set_temperature, script.<name>",
   },
+  "tools.ha.automations.view": {
+    label: "Automations: view",
+    help: "The agent can read each automation of HA with its content and its last runs. The content can hold private data, for example a phone number or a code.",
+  },
+  "tools.ha.automations.run.all": {
+    label: "Automations: run each one",
+    help: "The agent can start each automation, and switch it on and off. HA runs an automation with full rights, so it can control entities outside the HA access of the agent.",
+  },
+  "tools.ha.automations.run.entities": {
+    label: "Automations: run",
+    help: "The agent can start these automations, and switch them on and off. HA runs an automation with full rights, so it can control entities outside the HA access of the agent.",
+    example: "automation.<name>",
+  },
+  "tools.ha.automations.propose": {
+    label: "Automations: propose",
+    help: "The agent can send a new or changed automation. A person sees the difference in the chat, and approves or denies it. HA gets nothing before the approval.",
+  },
+  "tools.ha.automations.change": {
+    label: "Automations: change with no question",
+    help: "The agent can add and change automations with no question. HA runs an automation with full rights, so the agent can then control each entity and call each service of HA. An agent cannot ask for this right.",
+  },
   "tools.ha.admin": {
     label: "Home Assistant admin",
     help: "Full access to all of HA, also changes to automations, scripts, helpers, scenes and dashboards. Admin has no scope, because an automation runs with full rights. A change starts a new history epoch.",

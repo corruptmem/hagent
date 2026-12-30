@@ -188,6 +188,12 @@ async def test_the_files_show_the_facts_of_the_agent(env: Env) -> None:
             },
             "services": {"any": False, "allow": ["script.turn_on"]},
             "admin": False,
+            "automations": {
+                "view": False,
+                "run": {"all": False, "entities": []},
+                "propose": False,
+                "change": False,
+            },
             "inputs": {"entities": ["switch.kettle"], "devices": []},
             "live": "http://127.0.0.1:3180/self/scope",
         },

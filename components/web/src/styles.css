@@ -5141,6 +5141,63 @@ button.pinned-label:hover {
   margin: 0 14px 12px;
 }
 
+/* A new or changed automation (TASK-290). A long line wraps: the operator must
+   see all of it. */
+.agent-card-main .agent-card-diff {
+  max-height: 45vh;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-s);
+  background: var(--hg-color-surface);
+  color: var(--hg-color-text);
+  font-family: var(--hg-font-family-code);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-card-diff > span {
+  display: block;
+  /* A wrapped line stays right of the mark. */
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+
+.agent-card-diff > .old {
+  background: var(--hg-color-error-tint);
+}
+
+.agent-card-diff > .new {
+  background: var(--hg-color-success-tint);
+}
+
+.agent-card-diff > .gap {
+  color: var(--hg-color-text-muted);
+}
+
+.agent-card-main .agent-card-warning {
+  padding-left: var(--hg-space-3);
+  border-left: 3px solid currentcolor;
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.agent-card-details > summary {
+  cursor: pointer;
+}
+
+.agent-card-main .agent-card-details {
+  margin: 0;
+}
+
+.agent-card-details > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
 /* The tools of the composer have the frame of a small button. */
 .composer-row > :is(.composer-slash, .composer-attach) {
   border: 1px solid var(--hg-color-border) !important;
@@ -5659,6 +5716,16 @@ button.ghost.machine-skill-bin {
 
 .machine-permissions-error {
   margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+  font-size: 13px;
+}
+
+/* The rights on the automations (TASK-290). */
+.machine-permissions-warning {
+  margin: 0 0 8px;
   padding: 8px 12px;
   border-radius: var(--hg-radius-m);
   background: var(--hg-color-warning-tint);
