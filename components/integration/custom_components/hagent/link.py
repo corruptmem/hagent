@@ -54,6 +54,10 @@ class LinkAuthError(LinkError):
     """The app refused the secret."""
 
 
+class LinkIdentityError(LinkError):
+    """Another installation of the app answers at the address."""
+
+
 class LinkProtocolError(LinkError):
     """The app speaks another protocol version."""
 
@@ -121,6 +125,10 @@ async def open_link(
         await ws.close()
         msg = "the app sent no hello"
         raise LinkUnavailableError(msg) from err
+    except asyncio.CancelledError:
+        # An unload of the entry: do not leave the connection open.
+        await ws.close()
+        raise
     if not isinstance(hello, dict) or hello.get("type") != "hello":
         await ws.close()
         msg = "the app sent no hello"
@@ -142,8 +150,10 @@ class LinkClient:
       ``result`` and ``approval_delivery`` message.
     - ``on_connection(connected)``: when the link state changes. For a new
       connection, it comes after ``on_hello``.
-    - ``on_refused()``: each time the app refuses the secret. The client tries
-      again, because the app can get the old secret back.
+    - ``on_refused()``: each time the app refuses the secret, or is not the
+      installation ``installation_id``. The hello of another app would remove
+      the agents of the first one, so the client does not take it. It tries
+      again, because the first app can come back.
     """
 
     def __init__(  # noqa: PLR0913
@@ -156,6 +166,7 @@ class LinkClient:
         on_message: Callable[[Message], None],
         on_connection: Callable[[bool], None],
         on_refused: Callable[[], None] | None = None,
+        installation_id: str | None = None,
         backoff_initial: float | None = None,
         backoff_max: float | None = None,
     ) -> None:
@@ -166,6 +177,7 @@ class LinkClient:
         self._on_message = on_message
         self._on_connection = on_connection
         self._on_refused = on_refused
+        self._installation_id = installation_id
         self._backoff_initial = (
             const.BACKOFF_INITIAL if backoff_initial is None else backoff_initial
         )
@@ -192,13 +204,15 @@ class LinkClient:
         while not self._stopped:
             try:
                 ws, hello = await open_link(self._session, self._url, self._secret)
+                await self._check_installation(ws, hello)
             except LinkError as err:
                 if str(err) != self.last_error:
                     _LOGGER.warning("hagent link: %s", err)
                     self.last_error = str(err)
                     # The link stays down; the state shows the new error.
                     self._on_connection(False)
-                if isinstance(err, LinkAuthError) and self._on_refused is not None:
+                asks = isinstance(err, LinkAuthError | LinkIdentityError)
+                if asks and self._on_refused is not None:
                     self._on_refused()
             else:
                 self.last_error = None
@@ -210,6 +224,15 @@ class LinkClient:
                 break
             await sleep(delay)
             delay = min(delay * 2, self._backoff_max)
+
+    async def _check_installation(
+        self, ws: aiohttp.ClientWebSocketResponse, hello: Message
+    ) -> None:
+        found = hello.get("installation_id")
+        if found and self._installation_id and found != self._installation_id:
+            await ws.close()
+            msg = "another hagent app answers at this address"
+            raise LinkIdentityError(msg)
 
     async def _serve(self, ws: aiohttp.ClientWebSocketResponse, hello: Message) -> None:
         self._ws = ws

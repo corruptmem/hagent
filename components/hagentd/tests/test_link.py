@@ -23,7 +23,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
@@ -46,7 +48,7 @@ from hagent_app.link import (
     secret_matches,
 )
 from hagent_app.link import component as link_component
-from hagent_app.link.component import SECRET_PATH
+from hagent_app.link.component import SECRET_PATH, STATE_PATH
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
@@ -504,6 +506,65 @@ async def test_a_closed_link_runs_no_command(env: Env) -> None:
     await ws.close()
 
 
+async def test_a_new_secret_ends_the_use_of_a_stuck_link(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sender waits for a client that reads nothing, and the client sends
+    nothing: the app must not take the link for an open one."""
+    monkeypatch.setattr(link_component, "CLOSE_SECONDS", 0.1)
+    agent = await env.agent()
+    ups: list[bool] = []
+    monkeypatch.setattr(env.link, "radio_sink", SimpleNamespace(link_state=ups.append))
+    ws = await env.connect(revision=PROTOCOL_REVISION)
+    assert (await receive(ws))["type"] == "hello"
+    assert (ups, env.link.output_state(agent.id)) == ([True], None)
+    [conn] = env.link._connections
+
+    async def stuck(_text: str) -> None:
+        await asyncio.Event().wait()
+
+    conn.ws.send_str = stuck  # type: ignore[assignment, method-assign]
+    conn.send({"type": "ping"})
+    await asyncio.sleep(0)
+    await env.link.renew_secret()
+    assert ups == [True, False]
+    assert env.link.output_state(agent.id) == "link_down"
+    assert env.link.integration_revision() is None
+    prepared = AsyncMock()
+    with pytest.raises(StoreError) as err:
+        await env.link.send_event(agent.id, {"key": "x", "event_type": "y"}, prepared)
+    assert err.value.code == "ha_unavailable"
+    prepared.assert_not_awaited()
+    # The app ends the socket also when the client does not answer.
+    sender, transport = conn.sender, conn.transport
+    assert sender is not None
+    assert transport is not None
+    await wait_until(lambda: sender.done() and transport.is_closing())
+    assert ups == [True, False]
+    await ws.close()
+
+
+async def test_a_new_secret_stops_an_event_before_it_changes_the_output(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.agent()
+    ws = await env.connect(revision=PROTOCOL_REVISION)
+    assert (await receive(ws))["type"] == "hello"
+    reader = env.link._agents()
+
+    async def get(agent_id: str) -> Agent | None:
+        await env.link.renew_secret()
+        return await reader.get(agent_id)
+
+    monkeypatch.setattr(env.link, "_reader", SimpleNamespace(get=get))
+    prepared = AsyncMock()
+    with pytest.raises(StoreError) as err:
+        await env.link.send_event(agent.id, {"key": "x", "event_type": "y"}, prepared)
+    assert err.value.code == "ha_unavailable"
+    prepared.assert_not_awaited()
+    await ws.close()
+
+
 async def test_the_old_secret_stays_when_the_file_cannot_change(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -521,6 +582,22 @@ async def test_the_old_secret_stays_when_the_file_cannot_change(
     assert env.link.secret == old
     assert (await command(ws, 1, "ping"))["success"] is True
     await ws.close()
+
+
+async def test_the_state_counts_the_links_and_holds_no_secret(env: Env) -> None:
+    async def state(base: str) -> Any:
+        async with env.session.get(base + STATE_PATH) as resp:
+            assert resp.status == 200
+            return await resp.json()
+
+    async with allowed(env) as base:
+        assert await state(base) == {"connections": 0}
+        ws = await env.connect()
+        assert (await receive(ws))["type"] == "hello"
+        assert await state(base) == {"connections": 1}
+        await env.link.renew_secret()
+        assert await state(base) == {"connections": 0}
+        await ws.close()
 
 
 async def test_the_guard_checks_the_route_of_the_new_secret(env: Env) -> None:

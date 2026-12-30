@@ -1356,9 +1356,15 @@ Error codes of the link:
   re-authentication flow of HA (TASK-293.15). HA shows a repair issue, and the
   flow asks for the new secret. The integration still tries the old secret with
   the back-off. When the app takes it again, the flow goes. The flow keeps the
-  config entry and its entities. When the app has a new installation ID, the
-  entry gets this ID. When another entry already has this ID, the flow changes
-  nothing.
+  config entry and its entities.
+- The integration takes a `hello` only from the installation of its config
+  entry. When the `installation_id` is another one, it closes the link, changes
+  nothing and starts the same flow. The flow shows both IDs, and the agents that
+  lose their device or entities. The entry gets the new ID, and the entities go,
+  only after the user confirms this. When another entry already has the ID, the
+  flow changes nothing.
+- The flow writes its result only when the entry is still the same as before the
+  check of the secret. HA has at most one entry for one address of an app.
 - When the link drops, each command that waits for a response fails at
   once. The agent entities become unavailable. `hagent.invoke`, AI Task
   calls and Assist messages fail with an error until the link is open

@@ -16,15 +16,25 @@
         "data": {
           "secret": "Secret"
         }
+      },
+      "reauth_replace": {
+        "title": "Another hagent app",
+        "description": "Another hagent app answers at {host}, port {port}. This is correct after a new install, or after a restore with a new identity.\n\nThe app of this entry: `{old}`\nThe app that answers: `{new}`\n\nWhen the new app replaces the old one, Home Assistant removes these devices and entities, with your changes on them:\n\n{goes}\n\nTo change nothing, close this window.",
+        "data": {
+          "replace": "Replace the old app"
+        }
       }
     },
     "error": {
       "cannot_connect": "Cannot connect to the hagent app.",
       "invalid_auth": "The app refused the secret.",
+      "not_confirmed": "Select \"Replace the old app\" to go on, or close this window to change nothing.",
       "protocol": "The app uses another link protocol version. Update the integration or the app."
     },
     "abort": {
-      "already_configured": "This hagent app is already configured."
+      "already_configured": "This hagent app is already configured.",
+      "entry_changed": "The entry changed during this step, so nothing was written. If Home Assistant still asks, open the entry again.",
+      "same_address": "Another entry already has this host and port. Home Assistant asks there when another app answers. Repair that entry, or delete it."
     }
   },
   "entity": {

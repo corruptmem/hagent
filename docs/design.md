@@ -2110,8 +2110,8 @@ of its config entry. So the entry, its entities and their history go on;
 the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
 new ones at the first start. When the new install has the address of the old one, HA
-asks for the new secret, and the config entry goes on with its entities. Else the
-operator adds the integration again.
+asks for the new secret and shows what goes. After a confirmation, the config entry goes on
+with the entities of the agents that stay. Else the operator adds the integration again.
 The agent IDs stay, and the unique ID of each entity holds the agent ID. So in
 one HA only one of the two entries has the entities of an agent. The integration
 never changes an entity of another entry (TASK-292.21).

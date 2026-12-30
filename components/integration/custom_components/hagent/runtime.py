@@ -249,6 +249,11 @@ def device_fields(item: Mapping[str, Any]) -> DeviceFields:
     }
 
 
+def hub_identifier(entry_id: str) -> tuple[str, str]:
+    """The identifier of the device of the app."""
+    return (DOMAIN, f"app_{entry_id}")
+
+
 def agent_of(ident: str) -> str:
     """The agent ID of an agent device or a managed device identifier. An
     agent ID is 32 hex characters, so it never holds ``_device_``."""
@@ -542,7 +547,7 @@ class HagentRuntime:
     @property
     def hub_identifier(self) -> tuple[str, str]:
         """The device registry identifier of the hagent device."""
-        return (DOMAIN, f"app_{self.entry.entry_id}")
+        return hub_identifier(self.entry.entry_id)
 
     def tracked(self, platform: str) -> set[str]:
         """The agent IDs that ``platform`` added entities for."""
@@ -606,12 +611,12 @@ class HagentRuntime:
 
     @callback
     def on_refused(self) -> None:
-        """The app refused the secret: HA asks the user for the new one. HA keeps
-        one flow for each entry."""
+        """The app refused the secret, or it is another app: HA asks the user. HA
+        keeps one flow for each entry."""
         self.entry.async_start_reauth(self.hass)
 
     def _end_reauth(self) -> None:
-        """End the flow that asks for the secret: the app took the old one."""
+        """End the flow that asks the user: the link is open again."""
         for flow in list(self.entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})):
             self.hass.config_entries.flow.async_abort(flow["flow_id"])
 

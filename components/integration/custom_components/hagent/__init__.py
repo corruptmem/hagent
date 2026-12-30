@@ -126,6 +126,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bo
         on_message=runtime.on_message,
         on_connection=runtime.on_connection,
         on_refused=runtime.on_refused,
+        installation_id=entry.unique_id,
     )
     client = runtime.client
 
@@ -135,12 +136,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bo
     runtime.radio = RadioTap(hass, send_radio)
     runtime.radio.allowed = bool(entry.options.get(CONF_RADIO_TAP, True))
     entry.async_on_unload(runtime.radio.stop)
-    used = entry.data
+    used = (entry.data, entry.unique_id)
 
     async def updated(hass: HomeAssistant, entry: HagentConfigEntry) -> None:
-        """Load the entry again for a new address or a new secret. The option of
+        """Load the entry again for a new address, secret or app. The option of
         the radio tap needs no reload."""
-        if entry.data != used:
+        if (entry.data, entry.unique_id) != used:
             hass.config_entries.async_schedule_reload(entry.entry_id)
         elif runtime.radio is not None:
             runtime.radio.set_allowed(bool(entry.options.get(CONF_RADIO_TAP, True)))
