@@ -39,6 +39,7 @@ from pydantic_ai.usage import RequestUsage
 
 from agent_cli.settings import CacheLifetime
 from agent_cli.store import Session, StoreError
+from agent_cli.waits import last_write
 
 MILLION = 1_000_000
 # What an entry of the prompt cache for one hour costs, as a multiple of the input.
@@ -178,11 +179,15 @@ class Spending:
             msg = f"the cost limit of this session ({limit:g} USD) is reached"
             raise CostLimitError(msg)
 
-    async def start(self, key: str, bound: float, *, priced: bool) -> str:
-        """Check the limit and note a call that can cost ``bound``, in one step. Another
-        call that runs counts with its bound. When the limit is only a question of its
-        cost, wait for its end. Raise ``CostLimitError`` when the call must not run, or
-        when the note is not on the disk: a crash would then hide the cost."""
+    @asynccontextmanager
+    async def call(
+        self, key: str, bound: float, *, priced: bool
+    ) -> AsyncGenerator[None]:
+        """Stand around a call that can cost ``bound``. The check of the limit and the
+        note of the call are one step, and each way out removes the note. Another call
+        that runs counts with its bound. When the limit is only a question of its cost,
+        wait for its end. Raise ``CostLimitError`` when the call must not run, or when
+        the note is not on the disk: a crash would then hide the cost."""
         while True:
             self._check(key, priced=priced)
             limit = self.limit
@@ -192,31 +197,26 @@ class Spending:
             await self._ended.wait()
         ident = uuid4().hex[:12]
         self._running[ident] = bound
-        facts = self._session.facts
-        facts["pending"] = {**_pending(self._session), ident: bound}
+        self._note({**_pending(self._session), ident: bound})
         try:
-            saved = await asyncio.to_thread(self._session.save)
-        except asyncio.CancelledError:
-            self._forget(ident)
-            raise
-        if not saved and limit is not None:
-            self._forget(ident)
-            msg = "the agent cannot write the cost of a call, so the limit cannot hold"
-            raise CostLimitError(msg)
-        return ident
+            if not await asyncio.to_thread(self._session.save) and limit is not None:
+                msg = (
+                    "the agent cannot write the cost of a call,"
+                    " so the limit cannot hold"
+                )
+                raise CostLimitError(msg)
+            yield
+        finally:
+            del self._running[ident]
+            running = _pending(self._session)
+            self._note({k: v for k, v in running.items() if k != ident})
+            self._ended.set()
+            # Before the next call: a restart must not forget what the session cost, and
+            # it must not find a call that never started.
+            await last_write(self._session.save)
 
-    async def end(self, ident: str) -> None:
-        # Before the next call: a restart must not forget what the session cost.
-        self._forget(ident)
-        await asyncio.to_thread(self._session.save)
-
-    def _forget(self, ident: str) -> None:
-        self._running.pop(ident, None)
-        self._ended.set()
-        running = _pending(self._session)
-        self._session.facts["pending"] = {
-            k: v for k, v in running.items() if k != ident
-        }
+    def _note(self, running: dict[str, float]) -> None:
+        self._session.facts["pending"] = running
 
     def add(self, usage: RequestUsage, cost: float | None) -> None:
         facts = self._session.facts
@@ -356,19 +356,18 @@ class MeteredModel(WrapperModel):
             )
             raise UsageLimitExceeded(msg)
         most = self._most(messages, settings, parameters)
-        ident = await self._spending.start(self._key, most, priced=self._priced)
-        self._used.requests += 1
-        call, free = _Call(), False
-        try:
-            yield call
-        except Exception as err:
-            begun = call.response is not None and bool(call.response.parts)
-            free = not begun and _refused(err)
-            raise
-        finally:
-            if not free:
-                self._count(messages, call, most)
-            await self._spending.end(ident)
+        async with self._spending.call(self._key, most, priced=self._priced):
+            self._used.requests += 1
+            call, free = _Call(), False
+            try:
+                yield call
+            except Exception as err:
+                begun = call.response is not None and bool(call.response.parts)
+                free = not begun and _refused(err)
+                raise
+            finally:
+                if not free:
+                    self._count(messages, call, most)
 
     def _count(self, messages: list[ModelMessage], call: _Call, most: float) -> None:
         """Add the call to the sums. ``most`` is the most that it can cost. With a

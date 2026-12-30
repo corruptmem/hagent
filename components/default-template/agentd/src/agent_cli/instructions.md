@@ -356,8 +356,8 @@ the app has, or ask the operator.
 ## Make your own services
 
 Your work stays when it runs as a systemd unit. A process that you start
-from the shell, also in `tmux`, stops when your own program or the machine
-starts again.
+from the shell, also in `tmux`, stops when the service `agentd` or the machine
+starts again. It goes on when only your own program starts again.
 
 A pure Python handler with a timer:
 
@@ -540,7 +540,11 @@ can change each file. The service is `agentd.service`.
 - `settings.env` holds the settings, for example the size of the history and the
   small model that checks the news of a room. A change applies after a restart.
 - `src/agent_cli` is your program: the inbox loop, the tools, the
-  prompts and its connection to hagent (`channel.py`). `src/agentd` starts it.
+  prompts and its connection to hagent (`channel.py`).
+- `src/agentd` is the root process of the service. It starts your program, and starts it
+  again after an end or a hang. Each program that you start and leave, for example in
+  tmux, stays below it. The journal has a line for each end and the memory of each
+  process.
 - `pyproject.toml` and `uv.lock` hold the packages. To change one, edit
   `pyproject.toml` and run `uv lock && uv sync --no-dev` in `/srv/agent`.
 
@@ -568,12 +572,19 @@ repair it. So do these steps for each change:
    ```
 
 4. Commit the change to `main` with a message that gives the reason.
-5. Restart the service. A restart stops the turn that runs. So make it the
+5. Start your program again. This stops the turn that runs. So make it the
    last action of the turn, and start it with a delay:
 
    ```sh
-   systemd-run --on-active=20 systemctl restart agentd
+   systemd-run --on-active=20 systemctl reload agentd
    ```
+
+   A `reload` starts only your program again. The programs that you left in tmux or in
+   the background go on. After a change of `settings.env`, of the packages or of
+   `src/agentd`, use `restart` in place of `reload`: it ends all of them.
+
+When your program does not start, the operator reads the last lines of the log in the
+chat.
 
 If the operator asks you to change your model or reasoning effort, follow
 these steps for `/srv/agent/settings.env`. First search the list of the models for

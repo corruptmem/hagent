@@ -119,6 +119,8 @@ from hagent_app.machine.pool import (
 )
 from hagent_app.machine.problems import (
     BEHIND_ITEMS,
+    START_LOOK_AGE,
+    START_LOOK_KEEP,
     EffortChecks,
     Problem,
     behind_problem,
@@ -130,6 +132,7 @@ from hagent_app.machine.problems import (
     last_call,
     limit_problems,
     refused_call,
+    start_problem,
 )
 from hagent_app.machine.proposal_routes import AgentProposals
 from hagent_app.machine.radio_routes import RadioChannel
@@ -307,6 +310,9 @@ class MachineComponent:
         # next budget day, and the time since which the budget is free again.
         self._spent_until: dict[str, datetime] = {}
         self._free_at: dict[str, datetime] = {}
+        # The last look at the journal of an agent that reads nothing: its time, the
+        # start of its window and the answer.
+        self._start_looks: dict[str, tuple[datetime, datetime, Problem | None]] = {}
         # The last refused call of each agent for each payer: the budget day, the
         # time and the amount. The holds of the meter do not name the agent. They
         # end at a start of the app, as this does.
@@ -2511,9 +2517,14 @@ class MachineComponent:
         free = self._free_at.get(agent.id)
         budget = ready if free is None else [*ready, free]
         problems = []
+        failed = await self._start_problem(agent.id, ready, now)
+        if failed is not None:
+            problems.append(failed)
         for load in found:
             name = load.inbox
             default = name == DEFAULT_INBOX
+            if default and failed is not None:
+                continue
             problem = None
             quiet = inbox.quiet_since(agent.id, name)
             if quiet is not None and not (default and spent):
@@ -2525,6 +2536,31 @@ class MachineComponent:
             if problem is not None:
                 problems.append(problem)
         return first_problems(problems)
+
+    async def _start_problem(
+        self, agent_id: str, ready: list[datetime], now: datetime
+    ) -> Problem | None:
+        """The journal of an agent that ends again and again. The app reads it only
+        when no program reads the inbox ``default``."""
+        if self.inbox is None or self.logs is None:
+            return None
+        quiet = self.inbox.quiet_since(agent_id)
+        if quiet is None or now - (since := max(quiet, *ready)) < START_LOOK_AGE:
+            self._start_looks.pop(agent_id, None)
+            return None
+        kept = self._start_looks.get(agent_id)
+        if kept is not None and kept[1] == since and now - kept[0] < START_LOOK_KEEP:
+            return kept[2]
+        try:
+            lines = await self.logs.of_agent(agent_id)
+        except BrowseError as err:
+            # The other problems must still show.
+            _LOG.info("cannot read the log of agent %s: %s", agent_id, err)
+            found = None
+        else:
+            found = start_problem(lines, since, self.inbox.last_read(agent_id))
+        self._start_looks[agent_id] = (now, since, found)
+        return found
 
     async def _model_problems(self, agent: Agent, *, waiting: bool) -> list[Problem]:
         relay = self._model_relay()

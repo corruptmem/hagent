@@ -16,6 +16,7 @@ from agent_cli.channel import Channel
 from agent_cli.record import READER_SECONDS
 from agent_cli.settings import Settings
 from agent_cli.spending import set_limit
+from agent_cli.status import Status
 from agent_cli.store import InboxFiles, Session, Store, StoreError
 from agent_cli.terminal import Front, InputError, Prompt, Stop, parse_line
 from agent_cli.turns import Turns
@@ -72,9 +73,11 @@ async def run(  # noqa: PLR0913 - the parts of the process
     *,
     lines: Lines | None = None,
     traceparent: str | None = None,
+    status: Status | None = None,
 ) -> int:
-    """Run the agent to its end. ``lines`` are the lines of stdin. Raise ``StoreError``
-    for a session or an inbox that this process cannot use."""
+    """Run the agent to its end. ``lines`` are the lines of stdin, and ``status`` is the
+    one of the terminal. Raise ``StoreError`` for a session or an inbox that this
+    process cannot use."""
     store = Store(settings.state)
     session = open_session(store, options)
     named = options.new or options.resume or options.open
@@ -104,7 +107,11 @@ async def run(  # noqa: PLR0913 - the parts of the process
                 default_reply=options.default_reply,
             )
             worker = Worker(
-                channel, turns, inbox if options.inbox else None, one=options.one
+                channel,
+                turns,
+                inbox if options.inbox else None,
+                one=options.one,
+                status=status,
             )
             return await _serve(
                 worker, turns, options, front, lines=lines, traceparent=traceparent

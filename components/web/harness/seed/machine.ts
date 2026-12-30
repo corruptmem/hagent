@@ -527,7 +527,8 @@ const OPTIONS: MachineOption[] = [
 ];
 
 /** `?fault=named-inboxes`: the agent has more than one inbox (TASK-266.3).
- * `?fault=inbox`: the agent does not read its inbox (TASK-210.33). */
+ * `?fault=inbox`: the agent does not read its inbox (TASK-210.33).
+ * `?fault=start`: the agent does not start (TASK-293.19). */
 function problems(): MachineProblems {
   const fault = new URLSearchParams(location.search).get("fault");
   if (fault === "named-inboxes")
@@ -552,6 +553,28 @@ function problems(): MachineProblems {
       ],
       waiting: 1,
       last_read: ago(20_000),
+    };
+  if (fault === "start")
+    return {
+      problems: [
+        {
+          code: "agent_not_started",
+          message:
+            "The agent program ended 4 times and did not read its messages. It starts again and again, with a longer wait each time.",
+          since: ago(4 * MINUTE),
+          until: null,
+          inbox: "default",
+          log: [
+            "Traceback (most recent call last):",
+            '  File "/srv/agent/src/agent_cli/tools.py", line 12, in <module>',
+            "    from agent_cli.lights import night_light",
+            "ModuleNotFoundError: No module named 'agent_cli.lights'",
+            "agentd: the agent program ended after 3 s (exit code 1, 2.9 s CPU, at most 131 MB). It starts again in 16 s",
+          ],
+        },
+      ],
+      waiting: 2,
+      last_read: ago(4 * MINUTE),
     };
   if (fault !== "inbox")
     return { problems: [], waiting: 1, last_read: ago(20_000) };

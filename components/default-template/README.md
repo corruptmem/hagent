@@ -105,6 +105,13 @@ compression. It must have these parts:
 | Each service and each login shell loads `/hagent/run/env` | The file has the addresses of hagent and of the network proxy. |
 | `/etc/hagent-image` with the line `IMAGE_VERSION=12` | The version of this contract. |
 
+hagent shows the journal of `agentd.service` as the log of the agent. When the program
+ends 3 times with no read of the inbox `default`, the operator sees the last lines in the
+chat. One of these two lines counts as an end:
+
+- a line of the service that starts with `agentd: the agent program ended`;
+- the line of systemd about a new start of the service (`Scheduled restart job`).
+
 hagent sets the name of the machine and its limits. The rest is free. This image
 also has a link `/usr/local/bin/hagent-cli`, and runs the agent as
 `agentd.service`.
@@ -120,11 +127,11 @@ changes them. So a new release changes only new machines.
 
 | Program | Work |
 |---|---|
-| `agentd` | The service of the machine. It starts the main session of the agent. |
+| `agentd` | The service of the machine and the root process of the agent. It starts the main session and takes care of all processes below it. |
 | `agent-cli` | The whole agent: one process for one session. |
 
 A **session** is one history with its turns. A **turn** is the work on one prompt or on
-one inbox item. The service runs this command:
+one inbox item. `agentd` runs this command:
 
 ```sh
 agent-cli --session main --inbox default --instructions instructions.md
@@ -195,6 +202,18 @@ agent-cli --json --continue job              # JSON lines on stdin and stdout.
 - **The journal.** It has the item, the class of an error, its status and its code. It
   has no text of a prompt, of an answer or of a provider. The folder of the turn has the
   cause.
+- **The status in a terminal.** OSC 7501 (the Program Status Protocol) is a message from
+  a program to its terminal. A terminal that knows it shows if `agent-cli` works
+  (`working`), waits for a prompt (`idle`), waits because no model call works
+  (`blocked`), or ended a turn (`done`, `error`). Only a session that reads its prompts
+  from the terminal shows a status. **A run with `--one`, or with a pipe as stdin, shows
+  none**: the program must read the answer of the terminal, and it could not give back a
+  text that a person types at the same time. The program asks the terminal first and
+  waits 0.5 s at most. The reports go to `/dev/tty` and not to stdout, only while the
+  program is in the foreground. They have no text of a prompt or of an answer.
+  `--no-tty` turns this off. A command of the shell tool has no terminal, so a sub-agent
+  that it starts never writes to the terminal of its parent. A released `tmux` drops the
+  reports. The status is for people: a program uses `--json` and the exit code.
 - **Exit code.** 0: it worked. 1: the one turn failed, its result did not arrive, or
   nobody reads stdout. 2: a wrong command, or a session or an inbox that the process
   cannot use.
@@ -250,6 +269,37 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 - An older agent kept its history in `threads/chat.json`. The first start of this
   version moves it into the session `main`. A move that a stop cuts goes on at the next
   start.
+
+### The root process agentd
+
+`agentd` uses only the standard library and knows nothing of hagent or of models. So it
+is small (20 MB), and a fault in the agent does not end it.
+
+- **New start.** After an end of the main session, `agentd` starts it again: after 2 s,
+  then 4 s, 8 s and so on, with at most 60 s. After a good run of 60 s, the wait is 2 s
+  again. `systemctl reload agentd` starts only the main session again, with no wait.
+- **Orphans.** A process that loses its parent goes to `agentd`, for example the server
+  of tmux. So a sub-agent goes on when the main session starts again. `agentd` takes the
+  exit code of each process that it adopted.
+- **Hang.** `agentd` gives the main session a socket in `NOTIFY_SOCKET`, as systemd does
+  for `sd_notify`. The main session says "I respond" each 30 s, also during a long
+  model call or a long command. After 120 s with no such signal, `agentd` asks it to
+  write its places in the code into the journal. Without a signal in the next 10 s,
+  `agentd` ends it and starts it again. With one, the main session goes on. The first
+  signal has 180 s, because the load of the model libraries takes long on a small
+  machine. `agentd` counts only the time that the computer gave to `agentd` itself. So a
+  pause of the machine makes these times longer, and it ends no agent. The main session
+  removes the variable at its start, so no other program can send the signal.
+- **Stop.** The main session ends first and gives its items back. It has 8 s. Then all
+  other processes have 4 s.
+- **Journal.** `agentd` writes the end of the main session and of each adopted process
+  that failed or ran for 10 s or more: the exit code, the CPU time and the most memory.
+  Each 10 minutes, it writes the memory and the CPU time of the processes when something
+  changed. It writes the short name of a process, and never its command line. That can
+  hold private text. The exit code of a process with another parent stays with this
+  parent.
+- **Memory.** When the memory of the machine is full, the kernel ends one process, and
+  the others go on (`OOMPolicy=continue`).
 
 ### The way back to an older agent
 

@@ -1,0 +1,345 @@
+"""The root process ``agentd`` with small programs in the place of the agent."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from agentd.processes import below, look
+from agentd.root import Root
+
+PROGRAM = Path(__file__).with_name("root_program.py")
+SRC = PROGRAM.parents[1] / "src"
+FAST = {"wait": 0.1, "longest_wait": 0.4, "good_run": 30, "stop_main": 2}
+# A main session with the signal. It writes its PID and then does ``{}`` for ever.
+RESPONDS = """
+import os, signal, socket, sys, time
+out = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+address = "\\0" + os.environ["NOTIFY_SOCKET"][1:]
+with open("pids", "a") as pids: print(os.getpid(), file=pids)
+{}
+while True:
+    out.sendto(b"WATCHDOG=1", address)
+    time.sleep(0.05)
+"""
+
+
+class Running:
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.log = folder / "log"
+        self._process: subprocess.Popen[bytes] | None = None
+
+    def start(self, *command: str, **limits: float) -> None:
+        with self.log.open("wb") as log:
+            self._process = subprocess.Popen(  # noqa: S603 - our own program
+                [sys.executable, PROGRAM, json.dumps(FAST | limits), *command],
+                cwd=self.folder,
+                env=os.environ | {"PYTHONPATH": str(SRC)},
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+            )
+
+    def python(self, text: str, **limits: float) -> None:
+        self.start(sys.executable, "-c", text, **limits)
+
+    @property
+    def pid(self) -> int:
+        assert self._process is not None
+        return self._process.pid
+
+    def send(self, name: signal.Signals) -> None:
+        os.kill(self.pid, name)
+
+    def text(self) -> str:
+        return self.log.read_text()
+
+    def pids(self) -> list[int]:
+        path = self.folder / "pids"
+        return [int(p) for p in path.read_text().split()] if path.exists() else []
+
+    def until(self, good: Callable[[], object], what: str) -> None:
+        end = time.monotonic() + 20
+        while not good():
+            assert time.monotonic() < end, f"{what}: {self.text()}"
+            time.sleep(0.02)
+
+    def stop(self) -> float:
+        """The seconds of the stop. No process stays."""
+        assert self._process is not None
+        left = [p.pid for p in below(self.pid)]
+        started = time.monotonic()
+        self.send(signal.SIGTERM)
+        assert self._process.wait(20) == 0
+        took = time.monotonic() - started
+        assert not [p for p in map(look, left) if p is not None and not p.ended]
+        return took
+
+    def clean(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            for process in below(self.pid):
+                os.kill(process.pid, signal.SIGKILL)
+            self._process.kill()
+            self._process.wait()
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Iterator[Running]:
+    running = Running(tmp_path)
+    yield running
+    running.clean()
+
+
+def _waits(text: str) -> list[str]:
+    return re.findall(r"^<3>agentd: the agent program ended after .*$", text, re.M)
+
+
+def test_each_end_starts_the_agent_again_with_a_growing_wait(root: Running) -> None:
+    started = time.monotonic()
+    root.start("/bin/sh", "-c", "date >> starts; exit 3")
+    root.until(lambda: len(_waits(root.text())) >= 5, "five ends")
+    # 0.1, 0.2, 0.4 and 0.4 s, and no wait grows past the longest one.
+    assert 1.0 < time.monotonic() - started < 15
+    assert "(exit code 3, " in root.text()
+    assert len((root.folder / "starts").read_text().splitlines()) >= 5
+    root.stop()
+
+
+def test_a_long_run_makes_the_wait_short_again(root: Running) -> None:
+    one = RESPONDS.format(
+        "import threading; threading.Timer(0.6, os._exit, [1]).start()"
+    )
+    root.python(one, good_run=0.3, longest_wait=60, wait=0.5)
+    root.until(lambda: len(_waits(root.text())) >= 3, "three ends")
+    root.stop()
+    assert all("in 0 s" in line or "in 1 s" in line for line in _waits(root.text()))
+
+
+def test_a_program_that_is_not_there_does_not_end_the_root(root: Running) -> None:
+    root.start("/gone/agent")
+    root.until(lambda: len(_waits(root.text())) >= 2, "two tries")
+    assert "no start: No such file or directory" in root.text()
+    root.stop()
+
+
+def test_a_child_that_keeps_the_output_open_stops_no_new_start(root: Running) -> None:
+    root.start("/bin/sh", "-c", "echo x >> starts; setsid sleep 60 & exit 1")
+    root.until(lambda: len(_waits(root.text())) >= 2, "two ends")
+    root.stop()
+
+
+def test_orphans_go_on_and_get_their_end(root: Running) -> None:
+    """A sub-agent outlives the main session, and nothing stays as a zombie."""
+    root.python(
+        RESPONDS.format(
+            "if len(open('pids').read().split()) == 1:\n"
+            "    os.system('setsid sh -c \"echo \\\\$\\\\$ > job; sleep 61\" &')\n"
+            "    os.system('(exit 7) & (sleep 0.2; exit 8) &')"
+        )
+    )
+    job = root.folder / "job"
+    root.until(lambda: job.exists() and job.read_text().strip(), "the job")
+    pid = int(job.read_text())
+    os.kill(root.pids()[0], signal.SIGKILL)
+    root.until(lambda: len(root.pids()) == 2, "the second start")
+    found = look(pid)
+    assert found is not None and found.parent == root.pid
+    root.until(lambda: "(exit code 8, " in root.text(), "the end of an orphan")
+    assert "signal SIGKILL" in root.text()
+    os.kill(pid, signal.SIGKILL)
+    root.until(lambda: look(pid) is None, "the end of the job")
+    root.until(lambda: f"[{pid}] ended after" in root.text(), "the line of the job")
+    root.stop()
+
+
+def test_the_server_of_tmux_outlives_the_agent(root: Running) -> None:
+    """tmux starts its server as a process with no parent."""
+    tmux = "tmux -S ./socket"
+    root.start("/bin/sh", "-c", f"{tmux} new-session -d 'sleep 62'; exit 1", wait=5)
+    root.until(lambda: _waits(root.text()), "the end of the agent")
+    names = {p.name.partition(":")[0] for p in below(root.pid)}
+    assert {"tmux", "sleep"} <= names
+    root.stop()
+
+
+def test_a_program_that_hangs_starts_again(root: Running) -> None:
+    root.python(RESPONDS.format("time.sleep(0.2)"), signal=1, last_words=0.3)
+    root.until(root.pids, "the start")
+    time.sleep(1.5)
+    assert len(root.pids()) == 1
+    # It takes no signal, so only SIGKILL ends it.
+    os.kill(root.pids()[0], signal.SIGSTOP)
+    root.until(lambda: len(root.pids()) == 2, "the second start")
+    assert "did not respond for 1 s" in root.text()
+    root.stop()
+
+
+def test_a_program_with_no_first_signal_starts_again(root: Running) -> None:
+    root.start("/bin/sh", "-c", "echo $$ >> pids; exec sleep 63", first_signal=0.5)
+    root.until(lambda: len(root.pids()) == 2, "the second start")
+    assert "signal SIGUSR1" in root.text()
+    root.stop()
+
+
+def test_the_signal_of_a_child_does_not_count(root: Running) -> None:
+    """The main session hangs, and a child of it still has the address."""
+    child = RESPONDS.format("").replace('"pids"', '"child"')
+    root.python(
+        RESPONDS.format(
+            "import subprocess\n"
+            f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+            "time.sleep(64)"
+        ),
+        first_signal=1,
+        signal=1,
+    )
+    root.until(lambda: len(root.pids()) >= 2, "the second start")
+    root.stop()
+
+
+def test_a_pause_of_the_whole_machine_is_no_hang(root: Running) -> None:
+    root.python(RESPONDS.format(""), signal=1, step=0.3)
+    root.until(root.pids, "the start")
+    time.sleep(0.3)
+    main = root.pids()[0]
+    for pid in (root.pid, main):
+        os.kill(pid, signal.SIGSTOP)
+    time.sleep(2)
+    os.kill(root.pid, signal.SIGCONT)
+    time.sleep(0.4)
+    os.kill(main, signal.SIGCONT)
+    time.sleep(1.5)
+    assert root.pids() == [main]
+    root.stop()
+
+
+def test_a_pause_at_any_moment_ends_no_healthy_agent(root: Running) -> None:
+    """The pause is as long as the limit, so the wait of the root process is over when
+    it wakes. It works again before the agent does."""
+    root.python(RESPONDS.format(""), signal=1, step=0.2)
+    root.until(root.pids, "the start")
+    main = root.pids()[0]
+    for number in range(8):
+        time.sleep(0.3 + number * 0.03)
+        for pid in (root.pid, main):
+            os.kill(pid, signal.SIGSTOP)
+        time.sleep(0.95 + number * 0.05)
+        os.kill(root.pid, signal.SIGCONT)
+        time.sleep(0.05)
+        os.kill(main, signal.SIGCONT)
+    time.sleep(0.5)
+    assert root.pids() == [main]
+    assert "did not respond" not in root.text()
+    root.stop()
+
+
+def test_a_late_signal_keeps_the_agent(root: Running) -> None:
+    """The agent had no time for a while, for example with a full memory."""
+    root.python(
+        RESPONDS.format("signal.signal(signal.SIGUSR1, lambda *_: None)"),
+        signal=0.6,
+        step=0.1,
+        last_words=3,
+    )
+    root.until(root.pids, "the start")
+    main = root.pids()[0]
+    time.sleep(0.3)
+    os.kill(main, signal.SIGSTOP)
+    root.until(lambda: "did not respond" in root.text(), "the last words")
+    os.kill(main, signal.SIGCONT)
+    root.until(lambda: "responds again" in root.text(), "the signal")
+    time.sleep(3.5)
+    assert root.pids() == [main]
+    root.stop()
+
+
+def test_no_agent_starts_after_a_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stop comes while the root process takes the end of the main session."""
+    root = Root(["/bin/true"])
+    monkeypatch.setattr(root, "_reap", lambda: setattr(root, "_stop", True))
+    monkeypatch.setattr(root, "_start", lambda: pytest.fail("a new start"))
+    root._step()
+
+
+def test_a_stop_ends_the_main_session_first(root: Running) -> None:
+    """The main session gives its items back while the others still run."""
+    first = (
+        "trap 'sleep 0.3; echo main >> order; exit 0' TERM;"
+        "(trap 'echo other >> order; exit 0' TERM; touch ready; while :; do sleep 0.05;"
+        " done) & while :; do sleep 0.05; done"
+    )
+    root.start("/bin/sh", "-c", first)
+    root.until((root.folder / "ready").exists, "the start")
+    root.stop()
+    assert (root.folder / "order").read_text().split() == ["main", "other"]
+    # A stop is no failure, so hagent must not count it.
+    assert not _waits(root.text())
+    assert "<6>agentd: the agent program stopped (exit code 0, " in root.text()
+
+
+def test_a_stop_has_an_end_for_deaf_programs(root: Running) -> None:
+    deaf = "trap '' TERM; (setsid sleep 65 &) ; touch ready; sleep 66"
+    root.start("/bin/sh", "-c", deaf, stop_main=0.5, stop_others=0.5)
+    root.until((root.folder / "ready").exists, "the start")
+    # The usual limits take 12 s, and the programs sleep for longer. A busy computer
+    # needs some seconds too.
+    assert root.stop() < 10
+
+
+def test_a_reload_starts_only_the_main_session_again(root: Running) -> None:
+    root.python(
+        RESPONDS.format(
+            "if len(open('pids').read().split()) == 1: os.system('setsid sleep 67 &')"
+        ),
+        wait=30,
+    )
+    root.until(lambda: "sleep" in {p.name for p in below(root.pid)}, "the start")
+    root.send(signal.SIGHUP)
+    root.until(lambda: len(root.pids()) == 2, "the second start")
+    assert "sleep" in {p.name for p in below(root.pid)}
+    # This is no failure, so hagent must not count it.
+    assert not _waits(root.text())
+    assert "starts again, as asked" in root.text()
+    root.stop()
+
+
+def test_the_journal_shows_the_processes_and_no_command_line(root: Running) -> None:
+    root.start("/bin/sh", "-c", "sleep 68 & exec sleep 69.5", report=0.3)
+    root.until(lambda: "processes use" in root.text(), "a report")
+    time.sleep(1)
+    root.stop()
+    (line,) = [x for x in root.text().splitlines() if "processes use" in x]
+    assert line.startswith("<6>agentd: 2 processes use ")
+    assert re.search(r"agent program\[\d+\] \d+ MB \d\.\d s", line)
+    assert re.search(r"sleep\[\d+\] \d+ MB \d\.\d s", line)
+    assert "69.5" not in root.text()
+
+
+def test_the_root_process_is_small_and_loads_no_model_library(root: Running) -> None:
+    root.python(RESPONDS.format(""))
+    root.until(root.pids, "the start")
+    found = look(root.pid)
+    assert found is not None
+    assert found.memory < 40 * 1024 * 1024
+    names = "import agentd.__main__, sys; print(*sys.modules)"
+    loaded = subprocess.run(  # noqa: S603 - our own program
+        [sys.executable, "-c", names],
+        env=os.environ | {"PYTHONPATH": str(SRC)},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    own = {name.partition(".")[0] for name in loaded}
+    assert "agentd" in own
+    assert own - {"agentd", "__main__"} <= sys.stdlib_module_names
+    root.stop()

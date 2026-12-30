@@ -1712,20 +1712,24 @@ The list is empty when the agent can work.
 {"problems": [{"code": "model_call_refused",
                "message": "The provider refused the call of openai/gpt-5.2 (HTTP 400): ...",
                "since": "2026-12-10T10:00:00+00:00", "until": null,
-               "inbox": null}],
+               "inbox": null, "log": []}],
  "waiting": 10, "last_read": "2026-12-10T10:05:00+00:00"}
 ```
 
-- `code` is `disk_start_failed`, `disk_full`, `inbox_not_read`,
+- `code` is `disk_start_failed`, `disk_full`, `agent_not_started`, `inbox_not_read`,
   `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`
   or `inbox_limit`. A disk problem comes first, then `inbox_not_read` and
   `inbox_behind`. `inbox_limit` comes last.
+- `agent_not_started` (TASK-293.19): the program of the agent ended 3 times or more and
+  did not read the inbox `default` in this time. `log` has the last lines of its log and
+  the causes that systemd names, at most 13 lines with 300 characters each. The machine wrote them, so show them as plain text.
+  `log` is empty for each other code. The next read of the inbox ends this problem.
 - `model_not_callable` (TASK-247): the app blocks the first choice for a program
   with no model setting of its own. Another model can still be callable.
 - `model_call_refused`: the provider refused the last call, or the app refused it
   for an effort cap.
-- `inbox` is the name of the inbox for `inbox_not_read` and `inbox_behind`, else
-  null (TASK-266.3). Each inbox has at most one of the two problems. At most 3 of
+- `inbox` is the name of the inbox for `agent_not_started`, `inbox_not_read` and
+  `inbox_behind`, else null (TASK-266.3). Each inbox has at most one of the two problems. At most 3 of
   them come: `default` first, then the inbox with the oldest item. The last
   `message` gives the number of the other inboxes.
 - `inbox_behind` (TASK-266.3): a program reads the inbox, but 20 items or more
@@ -1744,7 +1748,7 @@ The list is empty when the agent can work.
 - `message` is text for a person, at most 500 characters for a refused call.
   It can hold a text of the provider.
 - `since` is the time of the last refused call or inbox item. For
-  `inbox_not_read` it is the time of the last read of that inbox, or `null` when
+  `inbox_not_read` and `agent_not_started` it is the time of the last read of that inbox, or `null` when
   no read came since the app started. For `inbox_behind`, 20 items wait since this
   time. Else it is `null`.
 - With `waiting` above 0, `model_call_refused` is a refusal of the last 30

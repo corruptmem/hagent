@@ -8,7 +8,8 @@ it. The operator sees the problem in the UI.
 Each problem comes from the records of the app: the checks of the relay, the
 budgets, the model calls of the meter and the reads of the inbox. No value comes
 from the agent, so the problem also shows for an agent of its own and for an
-agent that stopped.
+agent that stopped. One problem is different: the app finds an agent that does not
+start in the journal of its machine, and the operator reads the last lines of it.
 """
 
 from __future__ import annotations
@@ -54,6 +55,24 @@ BEHIND_AGE = timedelta(minutes=30)
 # A name costs nothing, so a loop can fill many inboxes, and more problems hide the
 # chat on a phone. The last problem in the list says how many more there are.
 MAX_INBOX_PROBLEMS = 3
+# This many ends of the agent program with no read of its inbox are a problem.
+FAILED_STARTS = 3
+# An agent that works has a read open. So the app looks at the journal only after this
+# time with no read, and it keeps the answer for some seconds.
+START_LOOK_AGE = timedelta(seconds=10)
+START_LOOK_KEEP = timedelta(seconds=15)
+MAX_LOG_LINES = 8
+MAX_LOG_CHARS = 300
+# The line of ``agentd`` after each end of the agent (its README.md, "The contract with
+# hagent"), and the line of systemd after each end of the service.
+_AGENT_ENDED = re.compile(r"agentd: the agent program ended\b")
+_SERVICE_ENDED = re.compile(r"\S+: Scheduled restart job, restart counter is at ")
+# The other lines of systemd about the service that give a cause. They have paths of the
+# service and codes, and no text of a program.
+_SERVICE_FAILED = re.compile(
+    r"\S+\.service: (?!Consumed |Scheduled restart job)", re.ASCII
+)
+MAX_CAUSES = 4
 # A longer time shows in hours.
 MAX_MINUTES = 120
 # The error of a refused call in ``provider_calls`` (``relay.UpstreamError``).
@@ -72,13 +91,15 @@ class Problem:
     last read of the inbox (``None``: no read since the start of the app).
     For ``inbox_behind``, it is the time since which the items wait. ``until``
     is the time at which the problem ends with no action. ``inbox`` is the name
-    of the inbox that has the problem, for the two checks of a reader."""
+    of the inbox that has the problem, for the two checks of a reader. ``log`` has
+    lines of the journal of the machine."""
 
     code: str
     message: str
     since: str | None = None
     until: str | None = None
     inbox: str | None = None
+    log: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -160,6 +181,54 @@ def inbox_problem(
         text,
         since=None if last_read is None else last_read.isoformat(),
         inbox=inbox,
+    )
+
+
+def start_problem(
+    lines: Sequence[Mapping[str, Any]], since: datetime, last_read: datetime | None
+) -> Problem | None:
+    """The problem of an agent program that ends again and again (TASK-293.19).
+    ``lines`` are the journal lines of its service and of systemd about it, the oldest
+    first (``journal.MachineLogs.of_agent``). Only a line after ``since`` counts: the
+    last read of the inbox, or the start of the machine.
+
+    The machine writes these lines. A wrong one can only show a notice in the chat of
+    its own agent."""
+    new = [e for e in lines if datetime.fromisoformat(e["time"]) > since]
+    ends = [
+        e
+        for e in new
+        if (_AGENT_ENDED if e["source"] == "agent" else _SERVICE_ENDED).match(e["text"])
+    ]
+    if len(ends) < FAILED_STARTS:
+        return None
+    own = [
+        e
+        for e in new
+        if e["source"] == "agent"
+        and e["text"].strip()
+        and not e["text"].startswith("agentd: ")
+    ]
+    # When the service itself ends, only systemd knows the cause. Each end repeats the
+    # same lines, so take the newest one of each.
+    causes = dict.fromkeys(
+        e["text"]
+        for e in reversed(new)
+        if e["source"] == "system" and _SERVICE_FAILED.match(e["text"])
+    )
+    last = [e["text"] for e in ends if e["source"] == "agent"][-1:]
+    log = [
+        *(e["text"] for e in own[-MAX_LOG_LINES:]),
+        *reversed([*causes][:MAX_CAUSES]),
+        *last,
+    ]
+    return Problem(
+        "agent_not_started",
+        f"The agent program ended {len(ends)} times and did not read its messages."
+        " It starts again and again, with a longer wait each time.",
+        since=None if last_read is None else last_read.isoformat(),
+        inbox=DEFAULT_INBOX,
+        log=tuple(text[:MAX_LOG_CHARS] for text in log),
     )
 
 

@@ -20,8 +20,10 @@ agent programs out of this repository"). Sections 3 to 7 specify it: the
 socket, the environment file, the metadata files and the routes. `GET /self`
 lists the routes. A machine image must follow the image contract (section 3.5).
 The app needs no other program, library or file format of an agent. It uses
-only these names of units, for the logs panel: `agentd.service`,
-`hagent-agent.service` and `hagent-template-agent.service`. An agent
+only these names of units, for the logs panel and for the notice of an agent that does
+not start (section 18.8): `agentd.service`, `hagent-agent.service` and
+`hagent-template-agent.service`. For this notice, it also knows the start of one log
+line of `agentd`. An agent
 with a testing mode can use the output format of section 20.6.
 
 **The default agent is a client of the channel.** Its source and image build
@@ -6531,13 +6533,15 @@ the agent or a new budget day ends it. The items of the inbox then wait. The UI
 has one place for all problems: a box in the chat, in the `/status` panel and on
 the machine screen. It shows each cause and the number of the items that wait.
 
-`<problem>` is `{"code", "message", "since", "until", "inbox"}`. `inbox` is the name
-of the inbox for `inbox_not_read` and `inbox_behind`, else null:
+`<problem>` is `{"code", "message", "since", "until", "inbox", "log"}`. `inbox` is the
+name of the inbox for `agent_not_started`, `inbox_not_read` and `inbox_behind`, else
+null. `log` is a list of lines, empty for each code but `agent_not_started`:
 
 | `code` | Cause | Source |
 |---|---|---|
 | `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
 | `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
+| `agent_not_started` | The machine runs, and the program of the agent ended 3 times or more after the last read of the inbox `default` (TASK-293.19). No item needs to wait. `log` has the last 8 lines of the agent, the causes that systemd names for the end of the service (4 at most), and the line of its last end. It takes the place of `inbox_not_read` and `inbox_behind` for `default`. | the journal of the machine and the reads of the channel |
 | `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
@@ -6545,7 +6549,18 @@ of the inbox for `inbox_not_read` and `inbox_behind`, else null:
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). Or the app refused it for an effort cap (section 5.1). `since` is the time of that call. | the model calls of the meter, and the last check of each capped model in the memory of the app |
 
-- **The app finds each problem.** No value comes from the agent. So the box also
+- **An agent that does not start.** The app looks at the journal of the machine only when
+  no program read the inbox `default` for 10 s, and at most once each 15 s. So an agent
+  that works costs nothing. Two lines count as an end: the one that `agentd` of the
+  default agent writes, and the one that systemd writes about a new start of the service.
+  The second one also works for an agent with its own program in `agentd.service`. When
+  the service itself does not start, only systemd knows the cause, for example a missing
+  file or a full memory. So the notice shows its lines about a failure too. They have
+  paths and codes, and no text of a program. The
+  lines come from the machine. So the app takes them as text, cuts them and removes its
+  known secrets, as in the logs panel. A wrong line only shows a notice in the chat of
+  this one agent. The next read of the inbox ends the notice.
+- **The app finds each other problem.** No value comes from the agent. So the box also
   shows for an agent that the operator or the agent itself wrote, and for an
   agent that stopped. The agent posts no message about a problem, so the chat
   has no repeat of a cause. An answer to an operator message still names it. One
@@ -7122,7 +7137,8 @@ machine, also of the agent.
   The limits of the machine limit the rest. The journal goes with the machine.
 - **The command** is `journalctl`, with fixed arguments. Only the level, the
   number of days, the place and the name of a service change, and the allowlist
-  checks each. No shell runs for the log. (The terminal panel of section 18.17
+  checks each. For the notice of an agent that does not start (section 18.8), it also
+  asks for the lines of systemd about the service. No shell runs for the log. (The terminal panel of section 18.17
   is a separate check.) The app never uses `record-output` of Incus: it
   would write the output to the disk of the host with no limit.
 - **Root in the machine can replace `journalctl`.** So the answer is text that

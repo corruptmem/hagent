@@ -113,6 +113,32 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(box.getByText("2 inbox items wait.")).toBeVisible();
   });
 
+  it("shows the log of an agent that does not start (TASK-293.19)", async () => {
+    const log = ["ImportError: no module <b>x</b>", "agentd: ended"];
+    machineApp({
+      problems: [
+        {
+          code: "agent_not_started",
+          message: "The agent program ended 3 times.",
+          since: null,
+          until: null,
+          inbox: "default",
+          log,
+        },
+      ],
+      waiting: 1,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText("The agent does not start");
+    const box = within(title.parentElement as HTMLElement);
+    // The machine wrote the lines: they are text, never HTML.
+    expect(box.getByLabelText("Log of the agent").textContent).toBe(
+      log.join("\n"),
+    );
+    expect(box.getByText(/\/srv\/agent/)).toBeVisible();
+    expect(box.getByText("No read since the app started")).toBeVisible();
+  });
+
   const named = (code: string, inbox: string | null, message: string) => ({
     code,
     message,

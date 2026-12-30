@@ -115,12 +115,14 @@ class Record:
         self.folder.write(event)
         self.listener.event(event)
 
-    def ends(self, result: Delivery) -> None:
-        """The turn ended with a result."""
+    def ends(self, result: Delivery, heard: Event | None = None) -> None:
+        """The turn ended with a result. ``heard`` is the event of the end when the
+        listener has it already."""
         self._end(result.reason)
-        event = end_event(result)
+        event = heard or end_event(result)
         self.folder.write(event)
-        self.listener.event(event)
+        if heard is None:
+            self.listener.event(event)
 
     def finished(self, answer: str, destination: str | None) -> None:
         """The turn ended well, and no result is on its way."""
@@ -152,6 +154,10 @@ class Record:
 
     def _end(self, reason: str | None = None) -> None:
         self.ended, self.reason = True, reason
+        self.close_calls(reason)
+
+    def close_calls(self, reason: str | None) -> None:
+        """No tool runs any more. Each open call gets its result before the end."""
         for ident in list(self.open):
             if reason is not None or ident not in self.last_calls:
                 self.refused(ident, "the turn ended before a result")

@@ -8026,6 +8026,15 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
   line-clamp: 3;
 }
 
+.machine-problem-log {
+  max-height: 12rem;
+  margin: 0;
+  overflow: auto;
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ------------------------------------------------ Settings (TASK-231.4) */
 
 .settings-layout {

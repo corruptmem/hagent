@@ -98,6 +98,13 @@ def command(
     return (*JOURNAL, f"--priority={LEVELS[level]}", *place, *match)
 
 
+def agent_command(lines: int, days: int) -> tuple[str, ...]:
+    """The command for the newest lines of the agent, with those that systemd wrote
+    about its service. "+" is the "or" of the journal."""
+    about = tuple(f"UNIT={unit}" for unit in AGENT_UNITS)
+    return (*command("info", lines, days, None, "agent"), "+", *about)
+
+
 def source_of(unit: Any) -> str:
     """The source of a line: ``agent``, a service of the agent, or
     ``system``."""
@@ -236,6 +243,31 @@ class MachineLogs:
             raise BrowseError("bad_request", "source is not the name of a service")
         limits = self._limits
         args = command(level, limits.lines, self._days(), after, source)
+        lines, more = await self._lines(agent_id, args)
+        if not lines and more is None:
+            if after is not None:
+                raise BrowseError("place_lost", "the journal has no such place")
+            raise BrowseError("read_failed", "the machine could not read its journal")
+        if after is None:
+            lines.reverse()
+        return {
+            "lines": [e for e in lines if source in {None, e["source"]}],
+            "next": lines[-1]["cursor"] if lines else after,
+            "more": bool(more),
+        }
+
+    async def of_agent(self, agent_id: str) -> list[dict[str, Any]]:
+        """The newest lines of the agent and of systemd about it, the oldest first."""
+        args = agent_command(self._limits.lines, self._days())
+        lines, _ = await self._lines(agent_id, args)
+        return lines[::-1]
+
+    async def _lines(
+        self, agent_id: str, args: tuple[str, ...]
+    ) -> tuple[list[dict[str, Any]], bool | None]:
+        """The lines in the order of the command, and true when there are more.
+        ``None``: the command failed with no line."""
+        limits = self._limits
         with self._slot(agent_id):
             try:
                 async with asyncio.timeout(limits.seconds):
@@ -260,15 +292,7 @@ class MachineLogs:
             if (entry := parse_line(part, limits.chars, secret_forms)) is not None
         ]
         if not found.cut and found.code != 0 and not lines:
-            if after is not None:
-                raise BrowseError("place_lost", "the journal has no such place")
-            raise BrowseError("read_failed", "the machine could not read its journal")
+            return [], None
         if found.cut and not lines:
             raise BrowseError("read_failed", "the machine gave no usable log")
-        if after is None:
-            lines.reverse()
-        return {
-            "lines": [e for e in lines if source in {None, e["source"]}],
-            "next": lines[-1]["cursor"] if lines else after,
-            "more": found.cut or len(raw) - 1 >= limits.lines,
-        }
+        return lines, found.cut or len(raw) - 1 >= limits.lines

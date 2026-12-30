@@ -5,7 +5,9 @@ Each test runs the whole program, as ``test_cli`` does."""
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,13 +19,14 @@ from fake_channel import FakeChannel
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
 from test_agent import SILENT, Reply, _fast, _prompts, _returned, settings
-from test_cli import Blocked, DiedError, Program, _dies, program
+from test_cli import Blocked, DiedError, Program, _dies, _run, program
 
 from agent_cli import app, record, worker
 from agent_cli.args import parse
-from agent_cli.channel import Channel
+from agent_cli.channel import Channel, Item
 from agent_cli.delivery import MADE, READY, Deliveries, Delivery
 from agent_cli.history import History
+from agent_cli.store import Store, turn_folders
 from agent_cli.terminal import Front
 from agent_cli.turns import Turns
 
@@ -438,3 +441,94 @@ async def test_a_late_stop_of_a_prompt_leaves_no_record(
     assert [m["text"] for m in program.fake.posted()] == [SECRET]
     assert program.records() == []
     assert SECRET in _context(program, "work")
+
+
+class Breaks(io.StringIO):
+    """The reader goes away before the last event of a turn, or takes nothing more."""
+
+    def __init__(self, *, waits: bool) -> None:
+        super().__init__()
+        self.waits, self.free = waits, threading.Event()
+
+    def write(self, text: str) -> int:
+        if '"turn_f' in text:
+            if not self.waits:
+                raise BrokenPipeError
+            self.free.wait(30)
+        return super().write(text)
+
+
+@pytest.mark.parametrize("waits", [True, False])
+@pytest.mark.parametrize("argv", [("--prompt", "Hi"), ("--inbox", "jobs")])
+async def test_the_record_of_a_turn_waits_for_the_reader(
+    program: Program,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: tuple[str, ...],
+    *,
+    waits: bool,
+) -> None:
+    """With JSON lines, the last event is the answer. It did not arrive here."""
+    monkeypatch.setattr(record, "READER_SECONDS", 0.1)
+    monkeypatch.setattr(app, "CLOSE_SECONDS", 0.1)
+    monkeypatch.setattr(worker, "STOP_LEASE", 1)
+    program.fake.event("jobs", "Do it")
+    options = parse(["--one", "--json", "--session", "work", "--max-time", "1", *argv])
+    out = Breaks(waits=waits)
+    try:
+        assert await _run(program, options, Front(out, json_lines=True)) == 1
+    finally:
+        out.free.set()
+    (turn,) = turn_folders(Store(program.settings.state).sessions / "work")
+    events = [json.loads(x) for x in _file(str(turn / "turn.jsonl")).splitlines()]
+    ends = [e for e in events if e["type"].startswith("turn_f")]
+    assert [(e["type"], e["delivered"]) for e in ends] == [("turn_failed", False)]
+    assert json.loads(_file(str(turn / "end.json")))["state"] == "failed"
+    assert [r["state"] for r in program.records()] == [READY]
+
+
+@pytest.mark.parametrize("name", ["chat", "room"])
+async def test_a_stop_after_a_crash_keeps_an_answer_that_arrived(
+    program: Program, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The process died between the answer and its note. Then the stop came."""
+    case, fake = CASES[name], program.fake
+    item = case.put(fake)
+
+    async def dies(*_: object, **__: object) -> None:
+        raise DiedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Turns, "_arrived", dies)
+        await _dies(program, "--one", *case.argv, script=lambda *_: SECRET)
+    assert _got(program, item) == [SECRET]
+    fake.items[item]["state"] = "queued"
+    look = worker.Worker._stopped_by_operator
+
+    async def stops(self: worker.Worker, found: Item) -> bool:
+        fake.stop(item)
+        return await look(self, found)
+
+    monkeypatch.setattr(worker.Worker, "_stopped_by_operator", stops)
+    await program.run("--one", *case.argv)
+    assert program.model.seen == []
+    assert _got(program, item) == [SECRET]
+    context = _context(program, "main")
+    assert context.count(SECRET) == 1
+    assert "stopped this turn" not in context
+    assert "stop_confirmed_at" in fake.items[item]["data"]
+    assert program.records() == []
+
+
+async def test_each_call_has_its_result_before_the_end_of_the_turn(
+    program: Program,
+) -> None:
+    """The last call of a failed turn is still open at its end."""
+    argv = ("--one", "--json", "--session", "work", "--prompt", "Hi")
+    end: Reply = {"end_silently": {}}
+    assert await program.run(*argv, script=lambda *_: end) == 1
+    (turn,) = turn_folders(Store(program.settings.state).sessions / "work")
+    kept = [json.loads(x) for x in _file(str(turn / "turn.jsonl")).splitlines()]
+    shown = [e for e in program.events() if e["type"] != "session"]
+    assert shown == kept
+    assert [e["type"] for e in shown[-2:]] == ["tool_result", "turn_failed"]
+    assert sum(e["type"] == "turn_failed" for e in shown) == 1

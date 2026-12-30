@@ -1476,6 +1476,59 @@ def test_a_dead_agent_starts_again_when_a_child_holds_its_output(world: World) -
     assert "playground: the agent ended with -9" in {line["text"] for line in lines}
 
 
+def test_the_programs_of_an_agent_go_on_when_it_starts_again(world: World) -> None:
+    """TASK-295.3: ``agentd`` stays, and it is the parent of the server of tmux."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    root = world.inside(slot, "pgrep -o -f '[p]ython -m agentd'").strip()
+    main = f"pgrep -P {root} -f '[p]ython -m agent_cli'"
+    world.run(agent, "tmux new-session -d -s job 'sleep 7541'; echo ok")
+    find = "pgrep -f '^[s]leep 7541'"
+    before, job = world.inside(slot, main).strip(), world.inside(slot, find).strip()
+    assert before and job
+    world.inside(slot, f"kill -9 {before}")
+    until(
+        lambda: world.inside(slot, f"{main} || true").strip() not in {"", before},
+        "new start of the main session",
+        20,
+    )
+    assert "alive" in world.run(agent, "echo alive")
+    assert world.inside(slot, find).strip() == job
+    server = world.inside(slot, "pgrep -f '^[t]mux new-session'").split()[0]
+    assert world.inside(slot, f"ps -o ppid= -p {server}").strip() == root
+    lines = world.app(f"agents/{agent}/machine/logs?source=agent")["lines"]
+    assert any(
+        re.match(r"agentd: the agent program ended after .*SIGKILL", line["text"])
+        for line in lines
+    )
+    world.inside(slot, "tmux kill-server")
+
+
+def test_a_person_reads_why_the_agent_does_not_start(world: World, page: Page) -> None:
+    """TASK-293.19: the agent broke its own program."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    file = "/srv/agent/src/agent_cli/__init__.py"
+    world.inside(slot, f"""sed -i '1i raise ImportError("no night_light")' {file}""")
+    # As ``systemctl reload agentd`` in a real machine.
+    world.inside(slot, "kill -HUP $(pgrep -o -f '[p]ython -m agentd')")
+
+    def codes() -> set[str]:
+        found = world.app(f"agents/{agent}/machine/problems")["problems"]
+        return {problem["code"] for problem in found}
+
+    until(lambda: "agent_not_started" in codes(), "the notice", 60)
+    page.goto(f"{world.playground.url}/agents/{agent}/chat")
+    page.get_by_text("The agent does not start").wait_for()
+    log = page.get_by_label("Log of the agent")
+    assert "ImportError: no night_light" in log.inner_text()
+    _fits(page)
+    shot(page, "agent-not-started")
+    world.inside(slot, f"sed -i 1d {file}")
+    until(lambda: "agent_not_started" not in codes(), "the end of the notice", 60)
+    assert "alive" in world.run(agent, "echo alive")
+
+
 def test_a_person_stops_a_turn_and_the_agent_goes_on(world: World, page: Page) -> None:
     """TASK-293.1: the machine and the process of the agent go on."""
     agent = world.agents[0]

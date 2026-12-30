@@ -25,6 +25,7 @@ from typing import Any, BinaryIO, TextIO
 
 from agent_cli.journal import log_cause
 from agent_cli.record import Event, Listener
+from agent_cli.status import Source
 
 log = logging.getLogger(__name__)
 
@@ -198,7 +199,7 @@ def parse_line(line: str, *, json_lines: bool) -> Prompt | Stop | None:
     raise InputError(msg)
 
 
-async def lines_of(file: BinaryIO | None = None) -> AsyncIterator[str | InputError]:
+async def lines_of(file: Source | None = None) -> AsyncIterator[str | InputError]:
     """The lines of stdin. The read waits in a thread of its own, which never stops the
     end of the program. It reads no further than the program works."""
     source = file or sys.stdin.buffer

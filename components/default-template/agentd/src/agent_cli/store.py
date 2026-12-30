@@ -450,7 +450,8 @@ class Session:
         at the same time also save at the same time. False when the disk refused."""
         with self._saves:
             self.facts["used_at"] = _now()
-            return try_write(self._path, self.facts)
+            # The program can change the facts in the meantime.
+            return try_write(self._path, dict(self.facts))
 
     def end(self, turn: TurnFolder, state: str, context: Path | None) -> None:
         """Close the folder of a turn, and hold the limits of the store."""

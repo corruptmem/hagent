@@ -47,6 +47,7 @@ class Options:
     prompt: str | None = None
     inbox: str | None = None
     json: bool = False
+    no_tty: bool = False
     default_reply: Reply | None = None
     instructions: Path | None = None
     model: str | None = None
@@ -159,6 +160,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     work.add_argument(
         "--json", action="store_true", help="JSON lines on stdin and on stdout"
+    )
+    work.add_argument(
+        "--no-tty",
+        action="store_true",
+        help="do not show the status in the terminal (OSC 7501)",
     )
     agent = parser.add_argument_group("agent")
     agent.add_argument(

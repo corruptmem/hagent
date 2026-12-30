@@ -1,15 +1,25 @@
 [Unit]
 Description=The agent of this machine
+# A limit would leave the machine with no agent for ever.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
 WorkingDirectory=/srv/agent
 EnvironmentFile=-/srv/agent/settings.env
 ExecStart=/srv/agent/.venv/bin/python -m agentd
+# Start only the main session of the agent again. Its sub-agents go on.
+ExecReload=/usr/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2
-# The agent gives its open inbox items back before it stops.
+RestartSteps=5
+RestartMaxDelaySec=60
+# Only agentd gets the stop. It ends the agent first, which gives its open inbox items
+# back, and then the other processes. This takes 12 s at most.
+KillMode=mixed
 TimeoutStopSec=20
+# The kernel can end one process when the memory is full. The others go on.
+OOMPolicy=continue
 StateDirectory=agentd
 StateDirectoryMode=0700
 

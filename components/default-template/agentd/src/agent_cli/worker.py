@@ -65,9 +65,10 @@ from agent_cli.channel import (
 from agent_cli.journal import log_cause
 from agent_cli.models import BlockedError, CallState
 from agent_cli.replies import PROMPT
+from agent_cli.status import BLOCKED, DONE, ERROR, IDLE, WORKING, Status
 from agent_cli.store import DEFAULT_INBOX, InboxFiles
 from agent_cli.trace import trace_context
-from agent_cli.turns import Turns
+from agent_cli.turns import Turns, cause_of
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +106,7 @@ CLIENT = "client"
 # The items with a refused call, or with a paid run, that the agent remembers.
 MAX_REFUSED = 100
 MAX_OVER = 100
+NO_CALLS = "No model call works now"
 PAID_RESTARTS = 2
 WAITS_FOR_BUDGET = (
     "Some of my work waits for budget. A daily budget stopped it"
@@ -162,8 +164,13 @@ class Worker:
         inbox: InboxFiles | None,
         *,
         one: bool = False,
+        status: Status | None = None,
     ) -> None:
         self._channel = channel
+        self._status = status
+        # The turns that run, and the state and the text after the last one.
+        self._busy = 0
+        self._rest = IDLE, ""
         self._turns = turns
         turns.halted = self._stopped_by_operator
         self._inbox = inbox
@@ -222,6 +229,7 @@ class Worker:
 
     async def run(self) -> None:
         """Run until the task is cancelled."""
+        self._show()
         try:
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._chat_loop(group))
@@ -231,6 +239,18 @@ class Worker:
                     await self._read_loop(group)
         finally:
             await self._give_back()
+
+    def _show(self) -> None:
+        """Tell the terminal what the agent does. Others can see it, so it has no text
+        of a prompt."""
+        if self._status is None:
+            return
+        if self._busy:
+            self._status.show(WORKING, "Works on a turn")
+        elif self._parked:
+            self._status.show(BLOCKED, NO_CALLS)
+        else:
+            self._status.show(*self._rest)
 
     # ----------------------------------------------------------- prompts
 
@@ -460,6 +480,9 @@ class Worker:
             if old.id in self._stopped:
                 self._stopped[item.id] = self._stopped.pop(old.id)
         self._parked[item.id] = item
+        # When it goes on, only the parked items count.
+        self._rest = IDLE, ""
+        self._show()
         if self._paid.get(item.id, 0) > PAID_RESTARTS:
             self._stopped.setdefault(item.id, block.state)
         self._drop(item.id)
@@ -500,6 +523,7 @@ class Worker:
                     if not await self._lease(item_id, PARK_LEASE):
                         for kept in (self._parked, self._stopped, self._paid):
                             kept.pop(item_id, None)
+                self._show()
 
     async def _tell(self) -> None:
         """Tell the operator that work waits. A failure: try again in the next
@@ -572,9 +596,22 @@ class Worker:
             self._running = item, task
         if item.kind != PROMPT:
             watch = asyncio.ensure_future(self._watch(item, task))
+        self._busy += 1
+        self._show()
+        # A person looks at the answer to a prompt. Each other result goes to its place.
+        rest = DONE if item.kind == PROMPT else IDLE, ""
         try:
             await task
+            if self._turns.failure is not None:
+                rest = ERROR, self._turns.failure
+        except BlockedError:
+            rest = BLOCKED, NO_CALLS
+            raise
+        except Exception as err:
+            rest = ERROR, cause_of(err)
+            raise
         except asyncio.CancelledError:
+            rest = IDLE, ""
             own = asyncio.current_task()
             # A cancel of this task is the end of the agent.
             if item.id not in self._turns.stops or (own and own.cancelling()):
@@ -589,6 +626,9 @@ class Worker:
             if watch is not None:
                 watch.cancel()
             self._turns.stops.pop(item.id, None)
+            self._busy -= 1
+            self._rest = rest
+            self._show()
         return None
 
     async def _watch(self, item: Item, task: asyncio.Task[None]) -> None:
@@ -630,6 +670,8 @@ class Worker:
                 if err.refused and self._own_fault(item):
                     await self._lease(item.id, RETRY_LEASE)
                     self._drop(item.id)
+                    self._rest = ERROR, cause_of(err)
+                    self._show()
                     return
                 if err.budget and err.paid:
                     self._paid[item.id] = self._paid.get(item.id, 0) + 1

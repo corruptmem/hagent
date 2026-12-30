@@ -16,12 +16,11 @@ import re
 import shlex
 import shutil
 import time
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-import anyio
 from pydantic_ai import (
     ModelRetry,
     RunContext,
@@ -57,6 +56,7 @@ from agent_cli.prompts import room_late, room_post, room_react
 from agent_cli.record import Record
 from agent_cli.rooms import TALK_MESSAGES, RoomView
 from agent_cli.trace import traceparent
+from agent_cli.waits import one_cancel
 
 log = logging.getLogger(__name__)
 
@@ -195,9 +195,9 @@ class PlainShell(Shell[Turn]):
         if call.tool_name != "shell":
             return await handler(args)
         try:
-            return await _one_cancel(handler(args))
+            return await one_cancel(handler(args))
         except BaseException:
-            await _one_cancel(_stop_lost(ctx), pass_on=False)
+            await one_cancel(_stop_lost(ctx), pass_on=False)
             raise
 
 
@@ -260,31 +260,6 @@ def _leads(pid: int, job_id: str) -> bool:
     except (FileNotFoundError, ProcessLookupError):
         return False
     return ours and int(group) == int(session) == pid
-
-
-async def _one_cancel[T](work: Awaitable[T], *, pass_on: bool = True) -> T:
-    """Wait for ``work``. It gets at most the first cancel, or none without
-    ``pass_on``, and then it runs to its end. Raise the cancel after it.
-
-    The stop of the agent can come while a deadline already ends a command. In a
-    turn of the chat, such a second cancel goes through a shield of anyio, so
-    ``work`` has a task of its own."""
-    task = asyncio.ensure_future(work)
-    cancel: asyncio.CancelledError | None = None
-    while not task.done():
-        # Without the shield, a cancelled scope of anyio cancels each wait again.
-        with anyio.CancelScope(shield=cancel is not None or not pass_on):
-            try:
-                await asyncio.wait((task,))
-            except asyncio.CancelledError as err:
-                if cancel is None and pass_on:
-                    task.cancel()
-                cancel = err
-    if cancel is not None:
-        if not task.cancelled():
-            task.exception()
-        raise cancel
-    return task.result()
 
 
 def workspace(

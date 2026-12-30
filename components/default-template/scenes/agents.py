@@ -37,7 +37,7 @@ def stop(name: str, agent: subprocess.Popen[bytes], work: Path) -> None:
     agent.terminate()
     try:
         with contextlib.suppress(subprocess.TimeoutExpired):
-            agent.wait(5)
+            agent.wait(15)
     finally:
         # Also when the program gets its own stop in this wait.
         with contextlib.suppress(ProcessLookupError):
