@@ -14,6 +14,7 @@ import httpx2
 import pytest
 from hagent_app.common.egress_hosts import parse_entry
 from hagent_app.json_fields import MAX_SEARCHES
+from hagent_app.machine.bodies import MAX_ANSWER_BYTES
 from hagent_app.machine.channel import ChannelServices
 from hagent_app.providers.provider_tools import ProviderAccess
 
@@ -471,6 +472,49 @@ async def test_the_cost_has_each_search(make_env: MakeEnv, form: str, end: str) 
         assert row["cost_source"] == "price_table"
         # Two searches of $0.01 and 1,010 tokens of $1 per million.
         assert row["cost_pusd"] == 2 * 10**10 + 1010 * 10**6
+
+
+@pytest.mark.parametrize("form", [OPENAI_RESPONSES, ROUTED_RESPONSES])
+async def test_whole_search_items_stay_in_the_answer(
+    make_env: MakeEnv, form: str
+) -> None:
+    env = await _env(make_env, ("web_search",))
+    # More than the space for metering fields. Only the count needs to cross
+    # from the worker. An item and its ID can occur more than once.
+    output = [*_OUTPUT, *_OUTPUT, _call_item("d", "find_in_page")]
+    output.append({"type": "message", "content": "x" * 100_000})
+    usage = {**_OPENAI_USAGE, "server_tool_use_details": {"web_search_requests": 1}}
+    data = json.dumps({"output": output, "usage": usage}).encode()
+    env.upstream.reply = lambda _r: httpx2.Response(200, content=data)
+    path, _, body = SURFACES[form]
+    status, raw, _ = await env.call("POST", path, {**body, "tools": [SEARCH[form]]})
+    assert status == 200 and raw == data
+    [row] = await env.rows()
+    assert row["web_searches"] == 2
+
+
+@pytest.mark.parametrize("form", SEARCH)
+async def test_over_limit_reply_charges_the_search_limit(
+    make_env: MakeEnv, form: str
+) -> None:
+    env = await _env(make_env, ("web_search",))
+    path, _, body = SURFACES[form]
+    tool: dict[str, Any] = dict(SEARCH[form])
+    request = {**body, "tools": [tool]}
+    if form == ANTHROPIC:
+        tool["max_uses"] = 2
+    else:
+        request["max_tool_calls"] = 2
+    data = b'"' + b"x" * (MAX_ANSWER_BYTES - 1) + b'"'
+    env.upstream.reply = lambda _r: httpx2.Response(200, content=data)
+    status, _, _ = await env.call("POST", path, request)
+    assert status == 413
+    [row] = await env.rows()
+    assert (row["cost_source"], row["web_searches"]) == ("estimated", 2)
+    fee = 3 * 10**10 if form in {ROUTED_CHAT, ROUTED_RESPONSES} else 10**10
+    assert 2 * fee <= row["cost_pusd"] < 3 * fee
+    assert row["cost_pusd"] <= row["reserved_pusd"]
+    assert await env.providers.reservations() == 0
 
 
 async def test_the_cost_of_openrouter_has_its_searches(make_env: MakeEnv) -> None:

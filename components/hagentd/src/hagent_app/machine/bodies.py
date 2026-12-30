@@ -52,7 +52,7 @@ from hagent_app.machine.json_worker import JsonWorker
 MIB = 1024 * 1024
 # The largest body of a model call.
 MAX_BODY_BYTES = 32 * MIB
-# The largest answer to a decision call. 400 questions with 255 choices each need
+# The largest non-streaming answer. 400 questions with 255 choices each need
 # about 5 MiB beside the texts of the choices, and the context window of the model
 # limits these texts.
 MAX_ANSWER_BYTES = 16 * MIB
@@ -253,8 +253,8 @@ async def open_model_body(
 async def read_answer(
     parts: AsyncIterable[bytes], hold: Hold, bodies: Bodies
 ) -> tuple[bytearray, Any]:
-    """The whole answer of a provider in ``parts``, and its field ``usage`` (or
-    ``None``). ``hold`` counts the answer next to what it holds now. Raise
+    """The whole answer of a provider in ``parts``, and its metering fields.
+    ``hold`` counts the answer next to what it holds now. Raise
     ``BodyError``: the provider did the call, so no code of it makes an SDK send the
     call again."""
     before = hold.size

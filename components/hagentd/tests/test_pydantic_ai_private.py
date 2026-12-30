@@ -32,10 +32,6 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 
 # The private imports of the app: module -> (names, the files that use them).
 PRIVATE_IMPORTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "pydantic_ai.models._prompt_cache": (
-        ("LOOKBACK_SAFE_BLOCKS",),
-        ("providers/breakpoints.py",),
-    ),
     "pydantic_ai.models.anthropic._request_params": (
         ("_MIN_TOKENS_AFTER_THINKING_BUDGET", "default_max_tokens"),
         ("providers/anthropic_model.py",),
@@ -45,23 +41,10 @@ PRIVATE_IMPORTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 # The private methods that the app overrides or calls:
 # (class, method, the file that uses it).
 PRIVATE_METHODS = [
-    (OpenRouterModel, "_map_messages", "providers/breakpoints.py"),
-    (OpenRouterModel, "_add_cache_control_to_message", "providers/breakpoints.py"),
-    (OpenRouterModel, "_limit_cache_points", "providers/breakpoints.py"),
     (OpenRouterModel, "_process_streamed_response", "providers/breakpoints.py"),
     (OpenAIResponsesModel, "_process_provider_details", "providers/chat.py"),
     (OpenAIResponsesModel, "_process_streamed_response", "providers/chat.py"),
 ]
-
-
-def test_private_prompt_cache_constant() -> None:
-    from pydantic_ai.models._prompt_cache import LOOKBACK_SAFE_BLOCKS  # noqa: PLC0415
-
-    # breakpoints.py keeps the cache breakpoint of a wide step on this value.
-    assert LOOKBACK_SAFE_BLOCKS == 18, (
-        "pydantic_ai.models._prompt_cache.LOOKBACK_SAFE_BLOCKS changed: "
-        "check providers/breakpoints.py"
-    )
 
 
 @pytest.mark.parametrize(("cls", "name", "user"), PRIVATE_METHODS)
@@ -75,24 +58,6 @@ def test_private_method_exists(cls: type, name: str, user: str) -> None:
 def test_private_method_signatures() -> None:
     """The app calls these with the arguments named here."""
     expected: list[tuple[type, str, list[str], str]] = [
-        (
-            OpenRouterModel,
-            "_map_messages",
-            ["self", "messages", "model_request_parameters", "model_settings"],
-            "providers/breakpoints.py",
-        ),
-        (
-            OpenRouterModel,
-            "_add_cache_control_to_message",
-            ["self", "message", "ttl"],
-            "providers/breakpoints.py",
-        ),
-        (
-            OpenRouterModel,
-            "_limit_cache_points",
-            ["self", "openai_messages", "has_tool_cache_point"],
-            "providers/breakpoints.py",
-        ),
         (
             OpenRouterModel,
             "_process_streamed_response",

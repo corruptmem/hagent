@@ -72,12 +72,14 @@ from hagent_app.machine.definition_wake import put_wake
 from hagent_app.machine.directory import Directory
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
 from hagent_app.machine.endpoint import Endpoints
+from hagent_app.machine.evidence import note_machine
+from hagent_app.machine.export_control import ExportParts
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import INBOX_FULL, Delivery, MachineHarness, item_spec
 from hagent_app.machine.hooks import HookParts, Hooks
-from hagent_app.machine.images import WORK_DIR, Images
+from hagent_app.machine.images import WORK_DIR, Image, Images
 from hagent_app.machine.inbox import (
     Inbox,
     InboxError,
@@ -133,6 +135,7 @@ from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
+from hagent_app.machine.restores import RESTORE_DIR, MachineRestores
 from hagent_app.machine.shutdown_routes import ShutdownPort
 from hagent_app.machine.states import (
     OPERATOR,
@@ -374,6 +377,7 @@ class MachineComponent:
         self._incus: IncusClient | None = None
         self.machines: Machines | None = None
         self.versions: MachineVersions | None = None
+        self.restores: MachineRestores | None = None
         self.channel: ChannelServer | None = None
         # The radio store that the app binds (TASK-254.4), and the hub of the
         # live radio streams of the channel.
@@ -439,7 +443,10 @@ class MachineComponent:
             ctx.db, self._incus, data_dir / WORK_DIR, origins=config.image_origins
         )
         await self.images.load()
-        self.machines.image_of = self.images.of_agent
+        self.restores = MachineRestores(
+            self._incus, data_dir / RESTORE_DIR, Path(config.pool_dir)
+        )
+        self.machines.image_of = self._image_of
         self.machines.image_mib_of = self.images.size_mib_of
 
         def registry() -> HARegistry | None:
@@ -459,7 +466,9 @@ class MachineComponent:
         self.ha = HAGateway(services)
         directory = Directory(services, self.ha)
         machines = self.machines
-        self.browse = MachineFiles(self._incus, machines, self._starting)
+        self.browse = MachineFiles(
+            self._incus, machines, self._starting, version_root=self._version_root
+        )
         # Each stop and restart ends the reads of the file browser first.
         machines.stopping = self.browse.stopping
         self.records = machines.records = StateRecords(
@@ -637,7 +646,7 @@ class MachineComponent:
             )
             await self._incus.close()
             self._incus = self.machines = self.channel = self.browse = None
-            self.images = None
+            self.images = self.restores = None
             self.records = self.monitor = self.logs = self.egress = None
             self.endpoints = self.ui = self.origins = self.a2a = None
             self.apis = None
@@ -901,6 +910,39 @@ class MachineComponent:
         if self._reader is None or self.versions is None:
             return None
         return self._reader, self.versions
+
+    async def _image_of(self, agent_id: str) -> Image:
+        """The image of a new machine: of its export when a restore brought one
+        (TASK-293.20), else the published one of its agent."""
+        assert self.restores is not None  # noqa: S101 - set at start
+        assert self.images is not None  # noqa: S101 - set at start
+        restored = await self.restores.image(agent_id)
+        return restored or await self.images.of_agent(agent_id)
+
+    def export_parts(self) -> ExportParts | None:
+        """For an export with the machines (``export_control.py``)."""
+        if (
+            self._db is None
+            or self._reader is None
+            or self.machines is None
+            or self.versions is None
+            or self.restores is None
+        ):
+            return None
+        return ExportParts(
+            self._reader,
+            self.machines,
+            self.versions,
+            self.restores,
+            self._db,
+            self._agent_lock,
+        )
+
+    async def _version_root(self, agent_id: str, version: str) -> Path | None:
+        """The folder of a version for the file browser (TASK-293.18)."""
+        if self.versions is None:
+            return None
+        return await self.versions.folder(agent_id, version)
 
     def _browse_parts(self) -> tuple[AgentReader, MachineFiles] | None:
         if self._reader is None or self.browse is None:
@@ -2046,11 +2088,15 @@ class MachineComponent:
         if self.versions is not None:
             await self.versions.finish_revert(agent_id)
         await self._refresh_metadata(agent_id)
-        await machines.provision(agent_id)
+        machine = await machines.provision(agent_id)
+        await self._note_machine(agent_id)
         await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
         await self._add_egress(agent_id)
         result = await machines.start(agent_id)
+        # Not before: Incus can take back a machine whose create fails late.
+        if self.restores is not None:
+            await self.restores.finish(agent_id, machine.name)
         self._ended(agent_id, running=True)
         await self._after_start(agent_id)
         if result.grew:
@@ -2058,6 +2104,17 @@ class MachineComponent:
                 "the disk of the machine of agent %s is full; the reserve is in use",
                 agent_id,
             )
+
+    async def _note_machine(self, agent_id: str) -> None:
+        """The database knows of the machine before the agent can write to it
+        (``evidence.py``)."""
+        if self._db is None:
+            return
+        try:
+            await self._db.run(lambda c: note_machine(c, agent_id))
+        except sqlite3.Error as err:
+            msg = f"the app cannot note the machine in its database: {err}"
+            raise MachineError(msg) from err
 
     async def _remove(self, agent_id: str) -> None:
         if self.channel is not None:
@@ -2075,6 +2132,8 @@ class MachineComponent:
         self._limits.pop(agent_id, None)
         if self.repos is not None:
             await self.repos.forget(agent_id)
+        if self.restores is not None:
+            await self.restores.forget(agent_id)
         if self.images is not None:
             self.images.forget(agent_id)
             await self._clean_images()

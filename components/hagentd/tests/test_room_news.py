@@ -898,17 +898,34 @@ async def test_a_run_reads_each_agent_once_in_small_groups(
     service._db = talk.env.ctx.db
     read: list[str] = []
     groups: list[int] = []
-    find, hand_over = agent_store.find_agent, news.hand_over
+    find, hand_over, run = agent_store.find_agent, news.hand_over, service._run
+    # The machines can still start after the change of their links, and each start
+    # reads its agent for the metadata files. Count only the reads of the room run.
+    # One thread runs all work on the database, one after the other.
+    of_the_run = False
 
     def counted(conn: sqlite3.Connection, agent_id: str) -> Any:
-        read.append(agent_id)
+        if of_the_run:
+            read.append(agent_id)
         return find(conn, agent_id)
+
+    async def marked(work: Callable[[sqlite3.Connection], Any]) -> Any:
+        def inside(conn: sqlite3.Connection) -> Any:
+            nonlocal of_the_run
+            of_the_run = True
+            try:
+                return work(conn)
+            finally:
+                of_the_run = False
+
+        return await run(inside)
 
     def grouped(conn: sqlite3.Connection, members: Any, **kw: Any) -> Any:
         groups.append(len(members))
         return hand_over(conn, members, **kw)
 
     monkeypatch.setattr(service, "wake", None)
+    monkeypatch.setattr(service, "_run", marked)
     monkeypatch.setattr(agent_store, "find_agent", counted)
     monkeypatch.setattr(news, "hand_over", grouped)
     await talk.later()

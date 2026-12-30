@@ -2163,8 +2163,11 @@ The export holds every entry of the data folder except the entries of
 `options.json`, the radio store, the repository mirrors, the key of the
 GitHub App and the left-over folders of the removed harnesses. A new state
 folder of a later version comes along by default. The export never holds the
-HA token: the token is in the environment, not in the data folder. The export
-does not hold the machines.
+HA token: the token is in the environment, not in the data folder.
+
+The export holds the machines only with `--machines` (TASK-293.20). The archive of
+each machine and `machines.json` then follow `data/`, and the format is 2.
+`docs/design-machine.md` (section 19.10) describes it.
 
 The restore runs on a stopped app (`podman run`, not `podman exec`). It
 refuses a data folder that is not empty, and an export with a migration
@@ -2331,7 +2334,9 @@ A skill from GitHub is hostile input. These rules apply:
 - GitHub gives only a part of the file list of a very large repository. The
   app refuses such a repository, because a file of the skill can be missing.
 - The files are text in the database. The app writes no file of a skill to
-  its disk for an install, and runs none.
+  its disk for an install, and runs none. For a preview, the app starts
+  its own scanner in Python isolated mode with an empty environment. It
+  sends the file names and text as JSON through standard input.
 - The operator sees the repository, the folder, the commit, the text of
   `SKILL.md` and the text of each file before Install. The UI shows them as
   plain text, and each character with no visible form as its code. Two
@@ -2729,8 +2734,10 @@ keys to HA and never writes them to logs.
 - A budget is spent while its rest is 0 or less. A refused reservation also
   **holds** its budget (TASK-131): while the rest is smaller than the refused
   amount, the budget counts as spent. A hold ends after 30 minutes
-  (`HOLD_CHECK_INTERVAL`, TASK-164) or at an app start. A refusal of the
-  model API of the channel makes no hold (TASK-210.37).
+  (`HOLD_CHECK_INTERVAL`, TASK-164) or at an app start. For the model API
+  of the channel, the first check makes no hold. If the reservation then
+  fails, the hold uses the cost of the same call with no cache marks and
+  the lowest output limit. The agent can try that cheaper call.
 - Cost sensors in HA show the cost of each agent each day.
 
 ## 18. Failure handling

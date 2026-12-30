@@ -107,6 +107,8 @@ class MachineConfig:
       operator saves a few definition changes on a busy day. 50 versions of
       120 MiB use 5.9 GiB, so they leave room below the default cap of
       10 GiB for the newest scheduled and agent versions.
+    - ``versions_operator``: the number of versions of the operator that
+      retention keeps (TASK-293.9). The cap never removes one.
     - ``version_days``: the days that a definition-change version and a
       broken version stay.
     - ``version_agent_saves``: the agent saves in one day (runaway limit).
@@ -150,6 +152,7 @@ class MachineConfig:
     versions_scheduled: int = 14
     versions_agent: int = 20
     versions_definition: int = 50
+    versions_operator: int = 10
     version_days: int = 30
     version_agent_saves: int = 60
     version_schedule_hours: int = 24
@@ -207,6 +210,7 @@ class MachineConfig:
             "versions_scheduled",
             "versions_agent",
             "versions_definition",
+            "versions_operator",
             "version_days",
             "version_agent_saves",
             "version_schedule_hours",

@@ -15,6 +15,8 @@ line back: ``{"ok": true}`` or ``{"ok": false, "error": "..."}``.
   the app stop, or after ``PAUSE_MAX_SECONDS`` (an export that ends
   without ``resume`` does not stop the git writes for good).
 - ``resume``: end the pause.
+- ``check`` with a space and a JSON object (``hagent_app.backup.identity``): does the
+  app use this database.
 - Another area of the app can add a command in ``handlers``. Its line is the
   command, a space and a JSON object. ``maintenance`` (TASK-288,
   ``hagent_app.maintenance.control``) is such a command.
@@ -31,6 +33,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from hagent_app.backup import identity
 from hagent_app.backup.gate import GIT_WRITES, PauseTimeoutError, WriteGate
 
 if TYPE_CHECKING:
@@ -88,12 +91,14 @@ class BackupComponent:
         self._server: asyncio.Server | None = None
         self._expiry: asyncio.Task[None] | None = None
         self._bound: Path | None = None
+        self._ctx: AppContext | None = None
         # The commands of other areas: the name and what gets its argument.
         self.handlers: dict[str, Handler] = {}
 
     async def start(self, ctx: AppContext) -> None:
         """Listen on the control socket. A failure only disables the pause."""
         path = self._path or socket_path()
+        self._ctx = ctx
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             path.unlink(missing_ok=True)
@@ -138,9 +143,21 @@ class BackupComponent:
                 _LOG.info("the export is over; the git writes run again")
             return {"ok": True}
         word, _, argument = name.partition(" ")
+        if word == "check":
+            return await self._check(argument)
         if word in self.handlers:
             return await self.handlers[word](argument)
         return {"ok": False, "error": f"unknown command {name[:40]!r}"}
+
+    async def _check(self, argument: str) -> dict[str, Any]:
+        try:
+            claim = json.loads(argument)
+        except ValueError:
+            return {"ok": False, "error": "a bad command"}
+        assert self._ctx is not None  # noqa: S101 - set at start
+        if (error := await identity.refusal(self._ctx.db, claim)) is not None:
+            return {"ok": False, "error": error}
+        return {"ok": True}
 
     def _resume(self) -> None:
         if self._expiry is not None and self._expiry is not asyncio.current_task():

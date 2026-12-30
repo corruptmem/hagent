@@ -45,6 +45,7 @@ import re
 import sqlite3
 import time
 import uuid
+import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -54,6 +55,7 @@ from typing import Any
 
 from hagent_app import json_text
 from hagent_app.common.inboxes import ANSWERS, DEFAULT_INBOX, checked_inbox
+from hagent_app.common.people import Person, person_fields
 from hagent_app.common.traces import touch
 from hagent_app.rooms.hearing import news_refusal
 from hagent_app.rooms.store import wake_refusal
@@ -713,7 +715,10 @@ def operator_items(
         return {}
     marks = ",".join("?" * len(ids))
     rows = conn.execute(
-        f"SELECT * FROM machine_inbox WHERE agent_id = ? AND id IN ({marks})",  # noqa: S608
+        # Seek by the integer primary key. Otherwise SQLite can choose
+        # to scan all the trace entries of the agent for a long IN list.
+        f"SELECT * FROM machine_inbox NOT INDEXED WHERE agent_id = ?"  # noqa: S608
+        f" AND id IN ({marks})",
         (agent_id, *ids),
     ).fetchall()
     return {int(r["id"]): Item.from_row(r) for r in rows}
@@ -977,6 +982,8 @@ class Inbox:
     def __init__(self, db: Database, publish: Publish | None = None) -> None:
         self._db = db
         self._publish = publish
+        self._checks = asyncio.Semaphore(2)
+        self._agent_checks = weakref.WeakValueDictionary[str, asyncio.Lock]()
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
         # Gets (room ID, agent ID) when an item of a room comes or ends
         # (``RoomService.activity``).
@@ -1563,28 +1570,42 @@ class Inbox:
         ``problem`` checks the value against the result rules of the
         invocation (section 7.1): a problem answers ``bad_request`` and the
         item stays open."""
-        now_dt = self.now()
-        now = iso(now_dt)
-        text = json_text.dumps(value, ensure_ascii=False)
+
+        def current(conn: sqlite3.Connection) -> Item:
+            now = iso(self.now())
+            item = item_for_agent(conn, agent_id, ident)
+            if item is None:
+                raise InboxError("not_found", f"no inbox item {ident!r}")
+            if item.kind != "invocation":
+                msg = f"the item {item.id} is a {item.kind} item, not an invocation"
+                raise InboxError("bad_request", msg)
+            if item.state == "expired" or (
+                item.deadline is not None and item.deadline <= now
+            ):
+                raise InboxError("expired", f"the item {item.id} expired")
+            if item.state in ("acked", "failed"):
+                msg = f"the item {item.id} is {item.state}"
+                raise InboxError("conflict", msg)
+            return item
+
+        def validate(item: Item) -> str:
+            found = problem(item, value)
+            if found is not None:
+                raise InboxError("bad_request", found)
+            return json_text.dumps(value, ensure_ascii=False)
+
+        # The schema belongs to the immutable invocation. Only the state
+        # and deadline can change while the worker checks the value.
+        # Leave a slot for another agent even when this agent has a queue.
+        agent_check = self._agent_checks.setdefault(agent_id, asyncio.Lock())
+        async with agent_check, self._checks:
+            original = await self._db.run(current)
+            text = await asyncio.to_thread(validate, original)
 
         def run(conn: sqlite3.Connection) -> Item:
             with transaction(conn):
-                item = item_for_agent(conn, agent_id, ident)
-                if item is None:
-                    raise InboxError("not_found", f"no inbox item {ident!r}")
-                if item.kind != "invocation":
-                    msg = f"the item {item.id} is a {item.kind} item, not an invocation"
-                    raise InboxError("bad_request", msg)
-                if item.state == "expired" or (
-                    item.deadline is not None and item.deadline <= now
-                ):
-                    raise InboxError("expired", f"the item {item.id} expired")
-                if item.state in ("acked", "failed"):
-                    msg = f"the item {item.id} is {item.state}"
-                    raise InboxError("conflict", msg)
-                found = problem(item, value)
-                if found is not None:
-                    raise InboxError("bad_request", found)
+                item = current(conn)
+                now = iso(self.now())
                 conn.execute(
                     "UPDATE machine_inbox SET state = 'acked', result = ?,"
                     " updated_at = ?, ended_at = ? WHERE id = ?",
@@ -1646,11 +1667,14 @@ class Inbox:
             self._changed(agent_id, "ended", (item.inbox,))
         return item
 
-    async def remove(self, agent_id: str, ident: str) -> Item:
+    async def remove(
+        self, agent_id: str, ident: str, *, person: Person | None = None
+    ) -> Item:
         """Remove an item that waits for the agent (TASK-210.26): end it as
         ``expired`` with ``data.ended_by`` ``operator``. The row stays as the
         record: ``ended_at`` holds the time, and ``data.ended_by_user`` is
-        null (the UI has no login). Raise ``InboxError``: ``not_found``,
+        the person of the session or null when the login is off.
+        Raise ``InboxError``: ``not_found``,
         ``not_removable`` for an item that the agent needs, or ``conflict``
         for an item that the agent has already or that ended.
 
@@ -1669,8 +1693,14 @@ class Inbox:
                 conn.execute(
                     "UPDATE machine_inbox SET state = 'expired', updated_at = ?,"
                     " ended_at = ?, data = json_set(data, '$.ended_by', ?,"
-                    " '$.ended_by_user', NULL) WHERE id = ?",
-                    (now, now, REMOVED, item.row_id),
+                    " '$.ended_by_user', json(?)) WHERE id = ?",
+                    (
+                        now,
+                        now,
+                        REMOVED,
+                        None if person is None else json.dumps(person_fields(person)),
+                        item.row_id,
+                    ),
                 )
                 after = _get(conn, agent_id, item.row_id)
                 assert after is not None  # noqa: S101 - updated above

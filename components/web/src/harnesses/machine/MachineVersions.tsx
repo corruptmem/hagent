@@ -1,7 +1,7 @@
 /**
  * The versions of the machine of a machine agent (TASK-210.7,
  * design-machine section 11): the disk use of the versions, the operator
- * revert and the broken version at /mnt/broken.
+ * revert, the save by the operator and the broken version at /mnt/broken.
  *
  * A version is a snapshot of the root file system of the machine. The
  * agent saves versions itself; the app saves one each day, one before
@@ -11,6 +11,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { request } from "../../api/client";
+import {
+  machinePath as base,
+  machineVersionsKey,
+  machineVersionsQuery,
+  VERSION_REASON,
+  type MachineVersion,
+} from "../../api/machineVersions";
 import { appUrl } from "../../base";
 import { formatDate } from "../../components/dateTime";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -23,28 +30,6 @@ import {
   StatusChip,
 } from "../../components/ui";
 
-export interface MachineVersion {
-  id: string;
-  time: string;
-  label: string;
-  reason: "agent" | "schedule" | "definition_change" | "before_revert";
-  bytes: number;
-  broken: boolean;
-  mounted: boolean;
-  revert_error: "old_layout" | null;
-}
-
-export interface MachineVersions {
-  versions: MachineVersion[];
-  disk_used_bytes: number;
-  disk_cap_bytes: number;
-  /** The disk use that the cap cannot remove (TASK-237). */
-  disk_kept_bytes: number;
-  /** The kept versions fill the cap: no new version fits. */
-  cap_full: boolean;
-  broken_mounted: string | null;
-}
-
 interface RevertResult {
   version: string;
   broken_version: string;
@@ -52,33 +37,32 @@ interface RevertResult {
   started: boolean;
 }
 
-const REASON: Record<MachineVersion["reason"], string> = {
-  agent: "Agent",
-  schedule: "Daily",
-  definition_change: "Definition change",
-  before_revert: "Before revert",
-};
-
-const base = (agentId: string) =>
-  `api/agents/${encodeURIComponent(agentId)}/machine`;
-
-const machineVersionsKey = (agentId: string) => ["machine-versions", agentId];
+/** The longest label that the app takes. */
+const MAX_LABEL = 200;
 
 export function MachineVersionsView({ agentId }: { agentId: string }) {
   const client = useQueryClient();
-  const key = machineVersionsKey(agentId);
-  const versions = useQuery({
-    queryKey: key,
-    queryFn: () => request<MachineVersions>("GET", `${base(agentId)}/versions`),
-  });
+  const versions = useQuery(machineVersionsQuery(agentId));
   const [reverting, setReverting] = useState<MachineVersion | null>(null);
   const [deleting, setDeleting] = useState<MachineVersion | null>(null);
   const [mount, setMount] = useState(true);
+  const [label, setLabel] = useState("");
   const [done, setDone] = useState<(RevertResult & { asked: boolean }) | null>(
     null,
   );
-  const refresh = () => client.invalidateQueries({ queryKey: key });
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: machineVersionsKey(agentId) });
 
+  const save = useMutation({
+    mutationFn: (text: string) =>
+      request<MachineVersion>("POST", `${base(agentId)}/versions`, {
+        label: text,
+      }),
+    onSuccess: () => {
+      setLabel("");
+      void refresh();
+    },
+  });
   const revert = useMutation({
     mutationFn: ({ v, asked }: { v: MachineVersion; asked: boolean }) =>
       request<RevertResult>(
@@ -127,7 +111,8 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
           <p role="alert">
             <StatusChip tone="warning">Cap full</StatusChip> No new version
             fits: {formatBytes(data.disk_kept_bytes)} are versions that the cap
-            keeps. Delete definition-change or broken versions to make room.
+            keeps. Delete definition-change, operator or broken versions to make
+            room.
           </p>
         ) : null}
         {data.broken_mounted ? (
@@ -158,6 +143,30 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
           </p>
         ) : null}
 
+        <form
+          className="machine-version-save"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(label.trim());
+          }}
+        >
+          <label>
+            Label (optional)
+            <input
+              value={label}
+              maxLength={MAX_LABEL}
+              disabled={save.isPending}
+              onChange={(e) => {
+                setLabel(e.target.value);
+              }}
+            />
+          </label>
+          <button type="submit" disabled={save.isPending}>
+            Save a version
+          </button>
+        </form>
+        <ErrorMessage error={save.error} />
+
         {data.versions.length === 0 ? (
           <EmptyState>No versions yet.</EmptyState>
         ) : (
@@ -167,7 +176,9 @@ export function MachineVersionsView({ agentId }: { agentId: string }) {
                 <div className="machine-version-main">
                   <span className="machine-version-head">
                     <strong title={v.id}>{formatDate(v.time)}</strong>
-                    <StatusChip tone="neutral">{REASON[v.reason]}</StatusChip>
+                    <StatusChip tone="neutral">
+                      {VERSION_REASON[v.reason]}
+                    </StatusChip>
                     {v.mounted ? (
                       <StatusChip tone="warning">/mnt/broken</StatusChip>
                     ) : null}

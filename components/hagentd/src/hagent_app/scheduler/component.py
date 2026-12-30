@@ -779,7 +779,7 @@ class SchedulerComponent:
         delay (TASK-160): a late turn is better than a lost wake-up, and the
         turn merges the missed due times.
         """
-        now = self._clock()
+        now = self._clock().astimezone(UTC)
         grace = self._config.missed_run_grace_seconds
         items = {i.id: i for i in await self._db.run(store.list_items)}
         for job in self._jobs.get_jobs():
@@ -787,27 +787,30 @@ class SchedulerComponent:
             if due is None or due > now:
                 continue
             latest, upcoming, count = self._missed(job, due, now)
+            # As in a live fire, the slot check must see the next regular
+            # run. A one-off has no next run. Its item stays until delivery.
+            if upcoming is None:
+                self._jobs.remove_job(job.id)
+            else:
+                job.modify(next_run_time=upcoming)
             late = (now - latest).total_seconds()
             item = items.get(job.id.partition(":")[2])
             if late < grace or (item is not None and _to_conversation(item)):
                 await self.fire(job.id, due=latest, missed_count=count)
             else:
                 await self._skip_missed(job.id, latest, count)
-            current = self._jobs.get_job(job.id)
-            if current is None:
-                continue
-            if upcoming is None:
-                self._jobs.remove_job(job.id)
-                await self._timer_done(job.id)
-            else:
-                current.modify(next_run_time=upcoming)
+                if upcoming is None:
+                    await self._timer_done(job.id)
 
     @staticmethod
     def _missed(
         job: Job, due: datetime, now: datetime
     ) -> tuple[datetime, datetime | None, int]:
         """The last missed due time, the next future due time, and the count."""
-        latest, count = due, 1
+        # Adding a microsecond in local time resets fold to zero during
+        # the repeated hour. Advance in UTC and let the trigger apply its zone.
+        now = now.astimezone(UTC)
+        latest, count = due.astimezone(UTC), 1
         upcoming: datetime | None = None
         while count < _CATCH_UP_LIMIT:
             upcoming = job.trigger.get_next_fire_time(
@@ -815,7 +818,7 @@ class SchedulerComponent:
             )
             if upcoming is None or upcoming > now:
                 break
-            latest, count = upcoming, count + 1
+            latest, count = upcoming.astimezone(UTC), count + 1
         else:
             upcoming = job.trigger.get_next_fire_time(latest, now)
         return latest, upcoming, count

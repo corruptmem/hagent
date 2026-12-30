@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 SOURCE_BLUETOOTH = "bluetooth"
+_END_OF_TIME = 253_402_300_800
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +138,9 @@ def _record_ok(record: Any) -> bool:
         and isinstance(record.get("rssi"), int)
         and not isinstance(record.get("rssi"), bool)
         and isinstance(record.get("time"), int | float)
+        and not isinstance(record["time"], bool)
+        # Unix seconds from the epoch through the last day of year 9999.
+        and 0 <= record["time"] < _END_OF_TIME
     )
 
 

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.agents import AgentsComponent
 from hagent_app.agents.record_retention import RecordRetentionComponent
 from hagent_app.agents.retention import AgentRetentionComponent
-from hagent_app.backup import BackupComponent
+from hagent_app.backup import BackupComponent, machines
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.github import GitHubComponent
@@ -114,6 +114,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     from hagent_app.machine.decisions import (  # noqa: PLC0415 - import cycle
         RequestDecisions,
+    )
+    from hagent_app.machine.export_control import (  # noqa: PLC0415 - import cycle
+        ExportControl,
     )
     from hagent_app.machine.hooks import (  # noqa: PLC0415 - import cycle
         ROUTES as HOOK_ROUTES,
@@ -486,6 +489,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # stops late.
     backup = BackupComponent()
     backup.handlers[MAINTENANCE_COMMAND] = MaintenanceControl(maintenance)
+    backup.handlers[machines.COMMAND] = ExportControl(machine.export_parts)
     # The stall watch and the memory report (TASK-180). It starts first and
     # stops last, so that the watch sees the start and the stop of the
     # other components.

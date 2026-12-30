@@ -561,7 +561,7 @@ class Machines:
                     "config": self._instance_config(agent_id, base, paths),
                     "devices": self._devices(paths, reserve=False, agent_id=agent_id),
                 }
-                await self._incus.create(body, paths, image.fingerprint)
+                await self._incus.create(body, paths, image.fingerprint, image.seconds)
             _LOG.info("machine %s provisioned for agent %s", paths.machine, agent_id)
             return Machine(paths.machine, agent_id, base, paths)
 

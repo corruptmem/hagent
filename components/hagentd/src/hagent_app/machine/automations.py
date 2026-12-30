@@ -320,7 +320,9 @@ class Automations:
         known = base if isinstance(base, str) and _DIGEST.fullmatch(base) else None
         ident = uuid.uuid4().hex if entity_id is None else self._id_of(entity_id)
         try:
-            new = parse(body.get("config"), None if entity_id is None else ident)
+            new = await asyncio.to_thread(
+                parse, body.get("config"), None if entity_id is None else ident
+            )
         except ContentError as err:
             raise RequestError("bad_request", str(err)) from None
         facts = {

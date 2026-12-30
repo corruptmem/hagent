@@ -11,7 +11,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import type { MachineVersions } from "./MachineVersions";
+import type {
+  MachineVersion,
+  MachineVersions,
+} from "../../api/machineVersions";
 
 const BASE = `/api/agents/${AGENT_ID}/machine`;
 const PANEL = `/agents/${AGENT_ID}/chat?view=versions`;
@@ -72,8 +75,11 @@ function machineApp(
   },
   capFull = false,
   oldLayout = false,
+  onSave?: () => void,
+  saveAnswer?: { status: number; body: unknown },
 ) {
   const agent = makeAgent();
+  const own: MachineVersion[] = [];
   return fakeApi((call) => {
     const path = call.path.split("?")[0] ?? "";
     if (call.method === "GET" && path === `/api/agents/${AGENT_ID}`)
@@ -84,8 +90,29 @@ function machineApp(
           definition: { ...agent.definition, kind: "machine" },
         },
       };
-    if (call.method === "GET" && path === `${BASE}/versions`)
-      return { status: 200, body: versions(mounted, capFull, oldLayout) };
+    if (call.method === "GET" && path === `${BASE}/versions`) {
+      const body = versions(mounted, capFull, oldLayout);
+      return {
+        status: 200,
+        body: { ...body, versions: [...own, ...body.versions] },
+      };
+    }
+    if (call.method === "POST" && path === `${BASE}/versions`) {
+      if (saveAnswer) return saveAnswer;
+      const version: MachineVersion = {
+        id: "operator-20261209t130000z-dddddd",
+        time: "2026-12-09T13:00:00+00:00",
+        label: (call.body as { label: string }).label,
+        reason: "operator",
+        bytes: 0,
+        broken: false,
+        revert_error: null,
+        mounted: false,
+      };
+      own.push(version);
+      onSave?.();
+      return { status: 201, body: version };
+    }
     if (call.method === "POST" && path.endsWith("/revert")) return revertAnswer;
     if (call.method === "DELETE") return { status: 200, body: null };
     return undefined;
@@ -138,7 +165,7 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
     expect(
       (await screen.findByText(/^No new version fits/)).closest("p"),
     ).toHaveTextContent(
-      "Cap full No new version fits: 10.0 GB are versions that the cap keeps. Delete definition-change or broken versions to make room.",
+      "Cap full No new version fits: 10.0 GB are versions that the cap keeps. Delete definition-change, operator or broken versions to make room.",
     );
   });
 
@@ -147,6 +174,43 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
     renderApp(PANEL);
     await screen.findByRole("list", { name: "Machine versions" });
     expect(screen.queryByText(/Cap full/)).toBeNull();
+  });
+
+  it("saves a version with a label (TASK-293.9)", async () => {
+    let saved = false;
+    const { calls } = machineApp(null, undefined, false, false, () => {
+      saved = true;
+    });
+    renderApp(PANEL);
+    const label = await screen.findByLabelText("Label (optional)");
+    await userEvent.type(label, " before the update ");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save a version" }),
+    );
+    expect(await screen.findByText(/^before the update · /)).toBeVisible();
+    expect(saved).toBe(true);
+    const post = calls.find((c) => c.method === "POST");
+    expect(post?.path).toBe(`${BASE}/versions`);
+    expect(post?.body).toEqual({ label: "before the update" });
+    const list = screen.getByRole("list", { name: "Machine versions" });
+    expect(within(list).getByText("Operator")).toBeVisible();
+    // The form is ready for the next version.
+    expect(label).toHaveValue("");
+  });
+
+  it("shows why the app saved no version, and keeps the label", async () => {
+    machineApp(null, undefined, false, false, undefined, {
+      status: 413,
+      body: { error: { code: "too_large", message: "the cap is full" } },
+    });
+    renderApp(PANEL);
+    const label = await screen.findByLabelText("Label (optional)");
+    await userEvent.type(label, "x");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save a version" }),
+    );
+    expect(await screen.findByText(/the cap is full/)).toBeVisible();
+    expect(label).toHaveValue("x");
   });
 
   it("reverts with the broken version at /mnt/broken", async () => {

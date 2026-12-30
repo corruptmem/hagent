@@ -87,6 +87,8 @@ function app(
         return ok({ problems: [], waiting: 0 });
       case `${BASE}/machine/options`:
         return ok({ options: [], version: 0 });
+      case `${BASE}/machine/versions`:
+        return ok({ versions: [] });
       case `${BASE}/pins`:
         return ok({ agent_id: AGENT_ID, pins: [] });
       default:
@@ -631,11 +633,17 @@ describe("/files (TASK-210.14)", () => {
     ...more,
   });
 
-  function disk(first: Record<string, unknown>) {
+  function disk(
+    first: Record<string, unknown>,
+    routes: Parameters<typeof app>[0] = {},
+  ) {
     const now = { disk: first };
     const found = app({
+      ...routes,
       [FS]: (q) => {
-        const body = now.disk[q.get("path") ?? "start"];
+        const version = q.get("version");
+        const path = q.get("path") ?? "start";
+        const body = now.disk[version === null ? path : `${version} ${path}`];
         if (body === undefined) return fault(404, "not_found");
         return (body as Reply).status ? (body as Reply) : { status: 200, body };
       },
@@ -946,5 +954,73 @@ describe("/files (TASK-210.14)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows the files of a version, also when the machine is off", async () => {
+    const version = (id: string, more: Record<string, unknown>) => ({
+      id,
+      time: "2026-12-09T10:00:00+00:00",
+      label: "",
+      bytes: 0,
+      broken: false,
+      mounted: false,
+      revert_error: null,
+      ...more,
+    });
+    const old = "operator-20261209t100000z-abcdef";
+    const { calls } = disk(
+      {
+        start: fault(409, "machine_not_running", { state: "stopped" }),
+        [`${old} start`]: HOME,
+        [`${old} /srv/data`]: dir("/srv/data", []),
+        [`${old} /srv/main.py`]: file("/srv/main.py", {
+          text: "old",
+          lines: 1,
+          shown_lines: 1,
+        }),
+      },
+      {
+        [`${BASE}/machine/versions`]: () => ({
+          status: 200,
+          body: {
+            versions: [
+              version(old, { reason: "operator", label: "Before ‮test" }),
+              version("daily-20261208t100000z-abcdef", { reason: "schedule" }),
+            ],
+          },
+        }),
+      },
+    );
+    const { panel } = await open("files", "Files");
+    expect(await panel.findAllByText(/^The machine is off/)).not.toHaveLength(
+      0,
+    );
+    const select = await panel.findByRole("combobox", { name: "Files of" });
+    expect(select).toHaveDisplayValue("The machine now");
+    await userEvent.selectOptions(
+      select,
+      await panel.findByRole("option", {
+        name: /Operator · Before ⟨U\+202E⟩test$/,
+      }),
+    );
+    await userEvent.click(
+      await panel.findByRole("button", { name: /^main.py/ }),
+    );
+    expect(await panel.findByText("old")).toBeVisible();
+    expect(select).toHaveValue(old);
+    const link = panel.getByRole("link", { name: "Download main.py" });
+    expect(new URL(link.getAttribute("href") ?? "").search).toBe(
+      `?path=%2Fsrv%2Fmain.py&version=${old}`,
+    );
+    await userEvent.click(panel.getByRole("button", { name: /^data/ }));
+    expect(await panel.findByText("The directory is empty.")).toBeVisible();
+
+    // The machine now is another place: nothing of the version stays.
+    await userEvent.selectOptions(select, "The machine now");
+    expect(await panel.findAllByText(/^The machine is off/)).not.toHaveLength(
+      0,
+    );
+    expect(panel.queryByText("old")).toBeNull();
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 });

@@ -570,6 +570,9 @@ def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
             msg = f"{spec.key}: the device_class {spec.device_class} takes {form}"
             raise OutputValueError(msg)
         return parsed
+    if isinstance(value, str) and len(value) > TEXT_MAX_CHARS:
+        msg = f"{spec.key}: a text value has at most {TEXT_MAX_CHARS} characters"
+        raise OutputValueError(msg)
     if not is_text(value):
         msg = f"{spec.key}: this sensor takes a text of whole characters"
         raise OutputValueError(msg)
@@ -579,9 +582,6 @@ def check_value(  # noqa: PLR0911, PLR0912 - one case for each kind
             msg = f"{spec.key}: the value must be one of the options"
             raise OutputValueError(msg)
         return value
-    if len(value) > TEXT_MAX_CHARS:
-        msg = f"{spec.key}: a text value has at most {TEXT_MAX_CHARS} characters"
-        raise OutputValueError(msg)
     return value
 
 

@@ -329,16 +329,19 @@ update. End it then.
 
    ```sh
    sudo systemctl stop hagent
-   sudo cp -a /var/lib/hagent /var/lib/hagent.bak
+   backup=$(sudo mktemp -d /var/lib/hagent.bak.XXXXXXXX) &&
+     sudo cp -a /var/lib/hagent "$backup/data" &&
+     printf 'Backup folder: %s\n' "$backup"
    ```
 
-   Give the old image its own tag, and copy the unit. The build moves the
+   Keep the folder name that the command prints. If the copy fails, stop here.
+   Give the old image its own tag, and copy the unit in the same shell. The build moves the
    tags `<version>` and `latest` to the new image, and step 6 deletes an
    image with no tag:
 
    ```sh
    sudo podman tag localhost/hagent:latest localhost/hagent:previous
-   sudo cp /etc/containers/systemd/hagent.container /var/lib/hagent.container.bak
+   sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"
    ```
 
    To go back, do each step of "Back to the version before" below.
@@ -355,7 +358,8 @@ update. End it then.
 5. Start the app: `sudo systemctl start hagent`.
 6. Remove old images: `sudo podman image prune -f`.
 
-Read `CHANGELOG.md` before an update. The app migrates its
+Read `CHANGELOG.md` before an update. For changes on `main` since the last
+release, read the notes in `docs/changes/`. The app migrates its
 database at the start: it changes the tables to the form that the new version needs.
 This can take minutes. The health check does not end the app in this time (section 8).
 
@@ -373,13 +377,16 @@ ways out:
 
 - Go forward: start the new image again. Nothing is lost.
 - Go back: do all of these steps, in this order. They put back the data, the unit and the
-  image of step 1. The changes after the copy are then only in `/var/lib/hagent.new`.
+  image of step 1. Use the backup folder from the most recent update. If you opened
+  a new shell, set `backup` to the folder name that step 1 printed. Check that
+  `$backup/data` and `$backup/hagent.container` exist. The changes after the copy
+  stay in `/var/lib/hagent.new`. If that path already exists, move it aside first.
 
   ```sh
   sudo systemctl stop hagent
   sudo mv /var/lib/hagent /var/lib/hagent.new
-  sudo cp -a /var/lib/hagent.bak /var/lib/hagent
-  sudo cp /var/lib/hagent.container.bak /etc/containers/systemd/hagent.container
+  sudo cp -a "$backup/data" /var/lib/hagent
+  sudo cp "$backup/hagent.container" /etc/containers/systemd/hagent.container
   sudo podman tag localhost/hagent:previous localhost/hagent:latest
   sudo systemctl daemon-reload
   sudo systemctl start hagent
@@ -506,9 +513,8 @@ The export holds:
 - The job store of the scheduler.
 - The link secret and the installation ID.
 
-**The export does not hold the machines.** The files in the machine of an
-agent are in the Incus storage pool. Use the VM backup for them. No tool of
-hagent moves a machine to another host yet.
+**The export holds the machines only with `--machines`.** The files in the machine
+of an agent are in the Incus storage pool. See "Export the machines too".
 
 You can restore an export on a host that still has machines. The app then
 compares them with the agents of the export:
@@ -531,10 +537,13 @@ The export leaves out:
 | The provider API keys (in the settings and in `options.json`) | The export can leave the host. You set the keys again on the new host. |
 | `options.json` | It holds the settings of the host (allowed addresses, link host) and the provider API keys. You write it on the new host. |
 | The login sessions | Each person signs in again on the new host. |
+| Access of connected programs and their tokens | Give each program access again on the new host. |
+| `machine-proposals/` and the proposals of connected programs | Each program must send its proposed changes again. |
 | `web-push-key`, and the devices with Web Push | The key is private, and a device belongs to a login session. Each person turns the notices on again on the new host. |
 | The HA token | It is in `/etc/hagent/hagent.env`, not in the data folder. |
 | `machine-repos/` | Mirrors of repositories in the machines. The app copies them again. |
 | `machine-images/` | The file of an image during its download. The app deletes it after the import. |
+| `machine-restore/` | The machines of a restore that wait for the first start of their agent. An export with `--machines` names each of them. |
 | `radio/` | The radio store: a cache. The tap collects the data again. |
 | `github-app.json` | The private key of the GitHub App. Connect GitHub again on the new host. |
 | `exports/`, `skill-imports/` | Work files. The app makes them again. |
@@ -560,11 +569,77 @@ The log line shows the file, for example
 file is in `/var/lib/hagent/exports/`. To write the file to another path
 in the container, add `--output <path>`.
 
+### Export the machines too
+
+`--machines` adds the root file system of each machine to the export:
+
+```sh
+sudo podman exec hagent python -m hagent_app.backup export --machines
+```
+
+- **The app must run.** Only the app can take a snapshot of a machine. The machines
+  can run or be off. The export copies the files of the snapshot and removes the
+  snapshot. The saved versions of the machine stay.
+- **The app and the data folder belong together.** When a host has two installs, the
+  export refuses the app of the other one. This applies without `--machines` too.
+- **For a move, use the maintenance mode.** In this mode no agent runs, so the
+  database and the machines fit together. Without it, a machine that runs is in the
+  export as after a power cut.
+- **Disk space.** The export needs the space of the export file plus the largest
+  machine in compressed form. It keeps 2 GiB of the disk free. A machine has at most
+  256 GiB of data.
+- **The result.** The log names each machine agent of the export: `in the export`,
+  `NOT in the export` with the reason, or `no machine yet`. The list is from the same
+  moment as the database in the export.
+- **A machine that fails.** The command ends with the status 3. The rest of the export
+  is valid. An agent that had a machine, and has none now, is a failure too. Do not
+  remove the old host now. Correct the fault, and export again.
+- **Keys.** The export then holds each file of each machine, also the keys and
+  passwords that an agent keeps there.
+- The export leaves out sockets and devices. The backup exclusions of an agent have
+  no effect here.
+
+The restore of such an export needs no option. The app makes each machine from the
+export before the first start of its agent:
+
+- The pool of the new host needs the space of the files, plus 2 GiB.
+- The files wait in `/var/lib/hagent/machine-restore/`. The app removes the files of
+  a machine after the first good start of the machine. For an agent that is off, they
+  wait until you turn it on.
+- When a step fails, the agent does not start. The log and the status of the machine
+  give the reason. The files stay, and the app tries again.
+- When a machine is not in the export, the restore names it and ends with the status 3.
+  Its agent does not start, because it would have an empty machine. Make a new export on
+  the old host, and restore it.
+- To start such an agent with a new machine, without its old files, move
+  `<agent ID>.json` and `<agent ID>.tar.gz` out of this folder. The new machine comes
+  from the image of the agent, so its address must still work. An agent from before
+  hagent kept this address cannot get a new machine (`image_unknown`). Keep the old host
+  until its machine is in an export.
+- The restore refuses an export whose list of machines does not agree with its database
+  or with its files.
+- The versions of a machine do not move. The new machine has none.
+
+An app from before this feature refuses an export with machines.
+
 ### Move to a new host
 
 Do not run the old and the new install at the same time. Both have the
 same installation ID and the same agents, so both would write the same HA
 entities.
+
+To move the machines too, do this first, while the app runs. Then leave out
+step 2, because you have the export file already:
+
+```sh
+sudo podman exec hagent python -m hagent_app.maintenance start
+sudo podman exec hagent python -m hagent_app.maintenance wait
+sudo podman exec hagent python -m hagent_app.backup export --machines
+```
+
+The new host then starts in the maintenance mode, because the database holds it.
+Look at the UI. Then start the agents:
+`sudo podman exec hagent python -m hagent_app.maintenance end`.
 
 1. On the old host, stop the app first: `sudo systemctl stop hagent`.
    Then the agents do not write after the export, and the old install

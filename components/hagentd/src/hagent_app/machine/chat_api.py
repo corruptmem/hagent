@@ -30,7 +30,6 @@ import json
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -38,7 +37,6 @@ from aiohttp import BodyPartReader, web
 
 from hagent_app import json_text
 from hagent_app.agents.models import AgentError
-from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.people import person_of
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
@@ -67,8 +65,6 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 _LIMIT = re.compile(r"[0-9]{1,3}")
 _CURSOR = re.compile(r"[0-9T:.+-]{10,40}~(post-[0-9a-f]{32}|inbox-[0-9]{20})")
-# The gap before a cause divider (decision D11).
-DIVIDER_GAP = timedelta(minutes=30)
 # The inboxes that the inbox list counts. A loop in the machine can make many.
 MAX_COUNTED_INBOXES = 50
 # The values of ``state`` of the inbox list: one state, or a group.
@@ -135,9 +131,6 @@ def chat_entries(
         for_agent=False,
     )
     more = len(rows) > limit
-    # One older row tells whether the oldest entry of the page needs a
-    # divider.
-    older = rows[limit] if more else None
     rows = rows[:limit]
     declaration = option_rows.read(conn, agent_id)
     items: dict[str, inbox_rows.Item | None] = {}
@@ -163,9 +156,7 @@ def chat_entries(
     # The loop takes the cursor out of each row, so read it first.
     next_cursor = rows[-1]["cursor"] if more and rows else None
     entries: list[dict[str, Any]] = []
-    last_at = None if older is None else older["created_at"]
-    seen: set[str] = set()
-    for row in reversed(rows):
+    for row in rows:
         cursor = row.pop("cursor")
         if row["role"] in {"operator", "program"}:
             if row["kind"] == "message":
@@ -175,29 +166,9 @@ def chat_entries(
             row["removed"] = item is not None and item.removed
             row["resendable"] = item is not None and item.no_resend is None
             entries.append({"type": "message", "cursor": cursor, **row})
-            last_at = row["created_at"]
             continue
         item = item_of(row.get("started_by"))
         turn = _turn(item, row.get("trace"), records)
-        if (
-            item is not None
-            # The work of a service of the agent is not a part of the chat.
-            and item.inbox == DEFAULT_INBOX
-            and item.cause != "operator"
-            and item.id not in seen
-            and _gap(last_at, row["created_at"])
-        ):
-            entries.append(
-                {
-                    "type": "divider",
-                    "cause": item.cause,
-                    "cause_text": item.cause_text,
-                    "at": item.created_at,
-                    "item_id": item.id,
-                }
-            )
-        if item is not None:
-            seen.add(item.id)
         request = row.get("request_id")
         if request is not None:
             # The app card of a harness request is one ``request`` entry.
@@ -228,25 +199,11 @@ def chat_entries(
             )
         else:
             entries.append({"type": "message", "cursor": cursor, **row, "turn": turn})
-        last_at = row["created_at"]
-    entries.reverse()
     page = {"entries": entries, "next_cursor": next_cursor}
     if before is None:
         # What a person read who saw this page (``chats_api.py``).
         page["read_to"] = chat_reads.last_position(conn, agent_id)
     return page
-
-
-def _gap(last: str | None, now: str) -> bool:
-    if last is None:
-        return True
-    try:
-        gap = datetime.fromisoformat(now).timestamp() - (
-            datetime.fromisoformat(last).timestamp()
-        )
-        return gap > DIVIDER_GAP.total_seconds()
-    except ValueError:
-        return False
 
 
 class MachineChatApi:
@@ -602,7 +559,9 @@ class MachineChatApi:
         inbox = self._parts().inbox
         assert inbox is not None  # noqa: S101 - _parts checks it
         try:
-            item = await inbox.remove(agent_id, request.match_info["item_id"])
+            item = await inbox.remove(
+                agent_id, request.match_info["item_id"], person=person_of(request)
+            )
         except InboxError as err:
             raise _error(err) from None
         return self._json(item.for_operator())
