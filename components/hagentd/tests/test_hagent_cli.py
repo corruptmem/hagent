@@ -317,6 +317,10 @@ async def test_messages_and_the_inbox(chat_env: ChatEnv) -> None:  # noqa: F811
         *("message", "ask", "Now?", "--title", "Q", "--json"),
         *("--choice", "yes=Yes", "--choice", "Later"),
     )
+    for delay, code in (("1m", 0), ("45s", 4), ("30d", 0), ("31d", 4)):
+        line = ["message", "ask", "Now?", "--title", "Q", "--expires-at", delay]
+        done = await cli(sock, *line, "--choice", "Yes", "--choice", "No")
+        assert done.code == code, (delay, done.err)
     listed = (await cli(sock, "message", "list", "--json")).json
     ids = {m["id"] for m in listed["messages"]}
     assert {posted["id"], streamed.json["id"], asked.json["id"]} <= ids

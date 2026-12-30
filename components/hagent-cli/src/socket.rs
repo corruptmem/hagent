@@ -10,10 +10,10 @@ use tungstenite::http::HeaderValue;
 use tungstenite::{Error, HandshakeError, Message, WebSocket};
 
 use crate::args::Args;
-use crate::error::{Failure, Result, lost};
+use crate::error::{Failure, Result, lost, printable_json};
 use crate::http::{self, Conn, broken};
 use crate::output;
-use crate::run::wait;
+use crate::run::{one_line, wait};
 use crate::signals;
 
 /// The host is only for the header: the connection is open already.
@@ -178,7 +178,7 @@ pub fn commands(args: &Args) -> Result<()> {
     let kind = |c: &Map<String, Value>| c["type"].as_str().unwrap_or_default().to_owned();
     let stays = commands.iter().any(|c| kind(c).starts_with("subscribe_"));
     let effect = commands.iter().any(|c| kind(c) == "call_service");
-    let end = args.seconds("for")?.map(|d| Instant::now() + d);
+    let end = args.end()?;
     let most = args.number("limit");
     listen()?;
     let mut socket = open(wait(args)).map_err(stopped_or)?;
@@ -230,7 +230,11 @@ pub fn commands(args: &Args) -> Result<()> {
                 return Err(stopped_or(cut(failure)));
             }
         };
-        output::write_line(answer.as_bytes())?;
+        if args.json {
+            output::write_line(answer.as_bytes())?;
+        } else {
+            output::write_line(printable_json(&one_line(&answer)).as_bytes())?;
+        }
         let json: Value = serde_json::from_str(&answer).unwrap_or(Value::Null);
         open.retain(|id| **id != json["id"] || json["type"] == "event");
         if first_refusal.is_none() {

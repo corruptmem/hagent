@@ -2719,7 +2719,7 @@ pub const CODES: &[Code] = &[
     code(
         "not_ready",
         10,
-        "HA does not have the entity yet, so the event did not fire.",
+        "The app or the target of the call is not ready yet. The call did nothing.",
         LATER,
     ),
     code(

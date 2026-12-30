@@ -11,7 +11,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use crate::args::{Args, not_a_terminal, read_stdin};
-use crate::error::{Failure, Result, lost};
+use crate::error::{Failure, Result, lost, printable, printable_json};
 use crate::http::{self, Body, Request, Response, Watch, broken};
 use crate::output;
 use crate::request::{Built, build};
@@ -118,8 +118,7 @@ fn print(args: &Args, body: &[u8]) -> Result<()> {
     }
     match serde_json::from_slice(body) {
         Ok(json) => output::write(output::text(args.cmd.show, &json).as_bytes()),
-        // An answer with another form prints as it is.
-        Err(_) => output::write_line(body),
+        Err(_) => output::write_line(printable(&String::from_utf8_lossy(body)).as_bytes()),
     }
 }
 
@@ -430,7 +429,7 @@ fn peer_call(args: &Args) -> Result<()> {
     }
     if (300..400).contains(&status) {
         let place = response.header("location").unwrap_or("no location");
-        eprintln!("note: HTTP {status}: {}", crate::error::printable(place));
+        eprintln!("note: HTTP {status}: {}", printable(place));
     }
     match args.text("output") {
         Some(path) => save(&mut response.body, path).map_err(|e| cut(args, &method, e)),
@@ -497,8 +496,8 @@ fn next_event(lines: &mut impl BufRead) -> io::Result<Option<Event>> {
 }
 
 /// `data` as JSON on one line, with its own bytes when it has one line.
-fn one_line(data: &str) -> String {
-    if !data.contains('\n') && serde_json::from_str::<&RawValue>(data).is_ok() {
+pub fn one_line(data: &str) -> String {
+    if !data.contains(['\n', '\r']) && serde_json::from_str::<&RawValue>(data).is_ok() {
         return data.to_owned();
     }
     crate::args::json_or_text(data).to_string()
@@ -511,12 +510,11 @@ fn event_line(event: &Event, json: bool) -> String {
         let name = Value::from(event.name.as_str());
         return format!("{{\"event\":{name},\"id\":{id},\"data\":{data}}}\n");
     }
-    // JSON has its control characters as escapes already.
-    format!("{}\t{data}\n", crate::error::printable(&event.name))
+    format!("{}\t{}\n", printable(&event.name), printable_json(&data))
 }
 
 fn events(args: &Args, counted: &str) -> Result<()> {
-    let end = args.seconds("for")?.map(|d| Instant::now() + d);
+    let end = args.end()?;
     let most = args.number("limit");
     listen()?;
     let built = build(args)?;

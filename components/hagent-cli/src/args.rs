@@ -2,7 +2,7 @@
 //! nothing.
 
 use std::io::{self, IsTerminal, Read};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
@@ -66,6 +66,17 @@ impl Args {
             .map(|n| {
                 Duration::try_from_secs_f64(n)
                     .map_err(|_| Failure::usage(format!("--{name} is not a time in seconds")))
+            })
+            .transpose()
+    }
+
+    /// The time when `--for` ends.
+    pub fn end(&self) -> Result<Option<Instant>> {
+        self.seconds("for")?
+            .map(|d| {
+                Instant::now()
+                    .checked_add(d)
+                    .ok_or_else(|| Failure::usage("--for is too long"))
             })
             .transpose()
     }

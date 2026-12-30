@@ -218,6 +218,8 @@ fn a_usage_fault_sends_nothing() {
         &["message", "stream"],
         &["model", "decide", "x", "--model", "openai/m"],
         &["model", "decide", "x", "--question", "{}"],
+        &["radio", "stream-records", "--for", "1e19"],
+        &["ha", "send-commands", r#"{"type":"ping"}"#, "--for", "1e19"],
     ] {
         let found = channel.run(args, b"");
         assert_eq!((found.code, found.out.as_str()), (2, ""), "{args:?}");
@@ -656,6 +658,41 @@ fn a_model_answer_is_the_text() {
     assert_eq!(seen.line, "POST /llm/anthropic/v1/messages");
     assert_eq!(seen.json()["system"], "s");
     assert_eq!(seen.json()["max_tokens"], 4096);
+}
+
+#[test]
+fn a_text_output_has_no_control_characters() {
+    // JSON allows DEL and the C1 characters with no escape.
+    let data = "{\"name\":\"a\u{9b}2J\u{7f}\"}";
+    let stream = format!("{STREAM}event: record\ndata: {data}\n\n");
+    let channel = fake(move |_, _, mut s| s.write_all(stream.as_bytes()).unwrap());
+    let line = ["radio", "stream-records", "--limit", "1"];
+    let found = channel.run(&line, b"");
+    assert_eq!(found.out, "record\t{\"name\":\"a\\u009b2J\\u007f\"}\n");
+    // --json gives the exact data.
+    let found = channel.run(&[&line[..], &["--json"]].concat(), b"");
+    assert!(found.out.contains(data), "{}", found.out);
+
+    let chat = r#"{"choices":[{"message":{"content":"Hi\u001b[2J\nthere"}}]}"#;
+    let channel = fixed(200, chat);
+    let found = channel.run(&["model", "ask", "x", "--model", "openai/m"], b"");
+    assert_eq!(found.out, "Hi\\u{1b}[2J\nthere\n");
+
+    let channel = fixed(200, "no JSON \u{1b}[2J");
+    let found = channel.run(&["self", "get"], b"");
+    assert_eq!(found.out, "no JSON \\u{1b}[2J\n");
+    let channel = fixed(400, r#"{"error":{"code":"a\u001b[2J","message":"b"}}"#);
+    let found = channel.run(&["self", "get"], b"");
+    assert_eq!(found.err.lines().next(), Some("error: a\\u{1b}[2J: b"));
+}
+
+#[test]
+fn the_help_of_a_bundle_speaks_of_no_event() {
+    let channel = drafts(None);
+    let found = channel.run(&["proposal", "bundle", "--help"], b"");
+    let line = found.out.lines().find(|l| l.contains("not_ready")).unwrap();
+    assert!(line.contains("not ready yet"), "{line}");
+    assert!(!line.contains("event"), "{line}");
 }
 
 #[test]
