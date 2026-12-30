@@ -231,6 +231,29 @@ pub const NOUNS: &[(&str, &str)] = &[
 
 // Arguments that more than one command has.
 const LIMIT: Arg = arg("limit", "N", To::Query("limit"), Ty::Int, "The most items.");
+// The directory (TASK-289).
+const WORDS: Arg = pos(
+    "words",
+    "WORDS",
+    To::Query("q"),
+    Ty::Word,
+    "Parts of the names, in one text. All must match, in any case and order.",
+)
+.opt();
+const IN_AREA: Arg = arg(
+    "area",
+    "AREA",
+    To::Query("area"),
+    Ty::Word,
+    "The name or the ID of an area.",
+);
+const OFFSET: Arg = arg(
+    "offset",
+    "N",
+    To::Query("offset"),
+    Ty::Int,
+    "Skip N items: next_offset of the page before.",
+);
 const REQUEST_INBOX: Arg = arg(
     "inbox",
     "NAME",
@@ -428,6 +451,8 @@ const PERSON_ERRORS: &[&str] = &[
     "too_large",
     "rate_limited",
 ];
+const DIRECTORY_ERRORS: &[&str] = &["bad_request", "rate_limited", "ha_unavailable"];
+const DIRECTORY_ONE_ERRORS: &[&str] = &["not_found", "rate_limited", "ha_unavailable"];
 const HA_ERRORS: &[&str] = &["scope_denied", "rate_limited", "ha_unavailable"];
 const HA_READ_ERRORS: &[&str] = &[
     "bad_request",
@@ -1044,6 +1069,79 @@ an inbox item of the kind request_decision. Do not wait for it. conflict means t
         routes: &["GET /ha/api/config"],
         errors: HA_ERRORS,
         example: "hagent-cli ha get-config",
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "find-entities",
+        about: "Find entities by name, ID, device or area, also outside your scope.",
+        routes: &["GET /directory/entities"],
+        args: &[
+            WORDS,
+            arg("domain", "DOMAIN", To::Query("domain"), Ty::Word, "For example light."),
+            IN_AREA,
+            arg("device", "ID", To::Query("device"), Ty::Word, "The entities of this device."),
+            LIMIT,
+            OFFSET,
+        ],
+        errors: DIRECTORY_ERRORS,
+        example: "hagent-cli ha find-entities 'kitchen light' --domain light",
+        notes: "It gives names and places, and no states. readable says if get-state works for you: \
+true, false, or - when the app cannot know it now. next_offset is the --offset of the next page. A \
+warning says that the names can be old.",
+        show: Show::Rows("entities", &["entity_id", "name", "device", "area", "hidden", "readable"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "get-entity",
+        about: "The name, device and area of one entity, also outside your scope.",
+        routes: &["GET /directory/entities/<entity_id>"],
+        args: &[pos("entity_id", "ENTITY_ID", To::Path, Ty::Word, "For example light.hall.")],
+        errors: DIRECTORY_ONE_ERRORS,
+        example: "hagent-cli ha get-entity light.hall",
+        notes: "It gives no state: see ha get-state. not_found also comes for a disabled entity.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "find-devices",
+        about: "Find the devices of HA by name, maker, model or area.",
+        routes: &["GET /directory/devices"],
+        args: &[
+            WORDS,
+            IN_AREA,
+            arg("integration", "DOMAIN", To::Query("integration"), Ty::Word, "For example hue."),
+            LIMIT,
+            OFFSET,
+        ],
+        errors: DIRECTORY_ERRORS,
+        example: "hagent-cli ha find-devices thermostat --area Hall",
+        notes: "ha get-device lists the entities of one device.",
+        show: Show::Rows("devices", &["device_id", "name", "manufacturer", "model", "area", "integration", "entity_count"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "get-device",
+        about: "One device with its entities.",
+        routes: &["GET /directory/devices/<device_id>"],
+        args: &[pos("device_id", "DEVICE_ID", To::Path, Ty::Word, "From ha find-devices.")],
+        errors: DIRECTORY_ONE_ERRORS,
+        example: "hagent-cli ha get-device 0123456789abcdef0123456789abcdef",
+        notes: "entities has at most 200 IDs. entity_count has the count of all.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "ha",
+        verb: "find-integrations",
+        about: "The integrations of HA with their state.",
+        routes: &["GET /directory/integrations"],
+        args: &[WORDS, LIMIT, OFFSET],
+        errors: DIRECTORY_ERRORS,
+        example: "hagent-cli ha find-integrations",
+        notes: "The state is a word of HA, for example loaded, setup_retry, setup_error or not_loaded, or disabled.",
+        show: Show::Rows("integrations", &["domain", "title", "state", "devices", "entities"]),
         ..DEFAULT
     },
     Command {

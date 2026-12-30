@@ -40,6 +40,8 @@ KINDS: list[tuple[dict[str, Any], Any]] = [
     (NOTE, "The window is open"),
     (AWAY, True),
 ]
+# With no HA in the test, the app cannot know the names.
+NONE = {"inputs": [], "names_can_be_old": True}
 IDS = [str(spec["platform"]) for spec, _ in KINDS]
 
 
@@ -172,7 +174,7 @@ async def test_an_agent_makes_changes_and_removes_an_input(
     assert [i["key"] for i in listed["inputs"]] == ["it"]
     assert (await env.call(agent.id, "DELETE", "/inputs/it"))[0] == 204
     assert (await env.call(agent.id, "DELETE", "/inputs/it"))[0] == 404
-    assert await env.call(agent.id, "GET", "/inputs") == (200, {"inputs": []})
+    assert await env.call(agent.id, "GET", "/inputs") == (200, NONE)
 
 
 async def test_the_app_refuses_a_bad_put_or_value(env: Env) -> None:
@@ -201,7 +203,7 @@ async def test_the_app_refuses_a_bad_put_or_value(env: Env) -> None:
 async def test_an_agent_cannot_reach_an_input_of_another_agent(env: Env) -> None:
     owner, other = await env.machine_agent(), await env.machine_agent()
     await _put(env, owner.id, "away", AWAY)
-    assert await env.call(other.id, "GET", "/inputs") == (200, {"inputs": []})
+    assert await env.call(other.id, "GET", "/inputs") == (200, NONE)
     for method, path, body in [
         ("POST", "/inputs/away/value", {"value": True}),
         ("DELETE", "/inputs/away", None),

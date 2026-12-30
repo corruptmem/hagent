@@ -161,7 +161,10 @@ async def test_a_bad_key_is_a_bad_request(env: Env, key: str) -> None:
 async def test_get_lists_the_outputs_and_the_devices(env: Env) -> None:
     agent = await env.agent()
     status, body, _ = await env.call(agent, "GET", "/outputs")
-    assert (status, body) == (200, {"outputs": [], "devices": []})
+    assert (status, body) == (
+        200,
+        {"outputs": [], "devices": [], "names_can_be_old": True},
+    )
     await env.call(agent, "PUT", "/outputs/devices/boiler", {"name": "Boiler"})
     await env.call(agent, "PUT", "/outputs/power", {**POWER, "device": "boiler"})
     status, body, _ = await env.call(agent, "GET", "/outputs")
@@ -550,7 +553,7 @@ async def test_an_agent_never_reaches_the_outputs_of_another(env: Env) -> None:
     status, body, _ = await env.call(other, "DELETE", "/outputs/devices/boiler")
     assert (status, _error(body)) == (404, "not_found")
     status, body, _ = await env.call(other, "GET", "/outputs")
-    assert body == {"outputs": [], "devices": []}
+    assert (body["outputs"], body["devices"]) == ([], [])
     # A device of the owner is an unknown device for the other agent.
     status, body, _ = await env.call(
         other, "PUT", "/outputs/power", {**POWER, "device": "boiler"}

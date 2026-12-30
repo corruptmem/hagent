@@ -180,6 +180,26 @@ class World:
         self.agents.append(agent)
         return agent
 
+    def registry(self, kind: str, **change: object) -> None:
+        """Change an entry of a registry of HA, as a person does in the UI of HA."""
+
+        async def send() -> None:
+            async with (
+                aiohttp.ClientSession() as session,
+                session.ws_connect(f"{self.playground.ha_url}/api/websocket") as ws,
+            ):
+                await ws.receive_json()
+                await ws.send_json({"type": "auth", "access_token": self.ha_token})
+                assert (await ws.receive_json())["type"] == "auth_ok"
+                command = {"id": 1, "type": f"config/{kind}_registry/update"}
+                await ws.send_json(command | change)
+                answer = await ws.receive_json()
+                assert answer["success"], answer
+
+        # Playwright holds the event loop of this thread.
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(lambda: asyncio.run(send())).result()
+
     def output_state(self, name: str) -> str | None:
         """The state in HA of the entity with this name."""
         for state in self.ha("states"):
@@ -392,6 +412,40 @@ def test_an_entity_of_the_agent_shows_in_home_assistant(world: World) -> None:
         " && hagent-cli output set-value mood calm",
     )
     until(lambda: world.output_state("Kitchen Mood") == "calm", "entity in HA")
+
+
+def test_an_agent_finds_an_entity_that_a_person_renamed(world: World) -> None:
+    """TASK-289, with the real rules of HA for a name. The scope of the agent has only
+    the kitchen light."""
+    agent = world.agents[0]
+
+    def find(words: str) -> Any:
+        command = f"hagent-cli ha find-entities '{words}' --json"
+        return json.loads(world.run(agent, command))["entities"]
+
+    assert [e["entity_id"] for e in find("bed light")] == ["light.bed_light"]
+    change = {"name": "Night Lamp", "new_entity_id": "light.night_lamp"}
+    world.registry("entity", entity_id="light.bed_light", **change)
+    found = until(lambda: find("night lamp"), "new name")
+    # HA decides if the name of the device comes first.
+    shown = world.ha("states/light.night_lamp")["attributes"]["friendly_name"]
+    assert "Night Lamp" in shown
+    assert [(e["entity_id"], e["name"], e["readable"]) for e in found] == [
+        ("light.night_lamp", shown, False)
+    ]
+    assert find("bed_light") == []
+    # The names give no right to the state.
+    state = world.run(agent, "hagent-cli ha get-state light.night_lamp 2>&1; true")
+    assert "not_found" in state
+    # The own output has the name that HA made from the device and the output.
+    outputs = json.loads(world.run(agent, "hagent-cli output list --json"))["outputs"]
+    [mood] = [o for o in outputs if o["key"] == "mood"]
+    names = {s["entity_id"]: s["attributes"] for s in world.ha("states")}
+    assert mood["friendly_name"] == names[mood["entity_id"]]["friendly_name"]
+    assert "demo" in world.run(agent, "hagent-cli ha find-integrations")
+    assert "light.night_lamp" in world.run(
+        agent, "hagent-cli ha get-entity light.night_lamp"
+    )
 
 
 def test_a_change_of_a_demo_entity_wakes_the_agent(world: World) -> None:

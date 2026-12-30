@@ -408,7 +408,16 @@ port:
 
 - `hagent-cli help ha` lists the commands: the states, the history, the
   statistics, a service call and more.
-- You see only the entities of your scope (`hagent-cli self get-scope`). A
+- People speak of a thing by the name that HA shows them, and not by its ID. So use
+  this name when you write to them. Add the entity ID in brackets when they must
+  find or change the thing.
+- `hagent-cli ha find-entities WORDS` finds an entity by its name, ID, device or
+  area. `ha find-devices` and `ha find-integrations` do it for these. They show
+  everything in HA, also outside your scope, but never a state. Search before you
+  say that you do not know a thing. `hagent-cli output list` and `input list` show
+  the name and the ID that HA uses now for your own ones. An older app does not
+  have these commands.
+- You read and control only the entities of your scope (`hagent-cli self get-scope`). A
   service call outside the scope fails with `scope_denied`. Request the scope
   that you need.
 - `hagent-cli help radio` lists the commands for the Bluetooth devices that the

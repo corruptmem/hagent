@@ -355,12 +355,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         # (best effort: the Outputs tab only shows it).
         registry = tools.registry_handle.registry
         snapshot = None if registry is None else registry.last()
-        if snapshot is None:
-            return None
-        for entry in snapshot.entities.values():
-            if entry.platform == "hagent" and entry.unique_id == unique_id:
-                return entry.entity_id
-        return None
+        return None if snapshot is None else snapshot.own_entities.get(unique_id)
 
     outputs.entity_id = output_entity
     inputs.entity_id = output_entity

@@ -54,6 +54,18 @@ TEXTS: Mapping[str, str] = {
     "GET /ha/api/history/period/<time>": "The state history from a start time.",
     "GET /ha/api/logbook": "HA REST API: the logbook.",
     "GET /ha/api/logbook/<time>": "The logbook from a start time.",
+    "GET /directory/entities": (
+        "The names of the entities of HA, also outside your scope. Query: q (words),"
+        " domain, area, device, limit, offset. No states."
+    ),
+    "GET /directory/entities/<entity_id>": "The names of one entity.",
+    "GET /directory/devices": (
+        "The devices of HA. Query: q (words), area, integration, limit, offset."
+    ),
+    "GET /directory/devices/<device_id>": "One device with its entities.",
+    "GET /directory/integrations": (
+        "The integrations of HA with their state. Query: q (words), limit, offset."
+    ),
     "GET /outputs": "Your managed outputs (HA entities) and devices.",
     "PUT /outputs/<key>": (
         "Make or change an output: {name, platform, unit, device_class,"

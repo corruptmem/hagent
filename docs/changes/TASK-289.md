@@ -1,0 +1,4 @@
+- Machine agents: an agent can now find everything in HA by the name that a person sees. The new channel routes below `/directory` search the entities, the devices and the integrations by name, ID, device or area. Each agent has them, also outside its read scope and with no HA access. They give names and places, and say if the agent can read an entity. They never give a state, or a secret or the settings of a device or an integration (TASK-289).
+- Machine agents: the lists of the own outputs and inputs show the entity ID and the friendly name that HA uses now, also after a person changed them (TASK-289).
+- hagent-cli: new commands `ha find-entities`, `ha get-entity`, `ha find-devices`, `ha get-device` and `ha find-integrations` (TASK-289).
+- Default agent: the instructions tell the agent to use the name that a person sees, and to search before it says that it does not know a thing (TASK-289).

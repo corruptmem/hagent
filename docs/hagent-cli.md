@@ -799,6 +799,117 @@ Errors: `scope_denied`, `rate_limited`, `ha_unavailable`.
 hagent-cli ha get-config
 ```
 
+### hagent-cli ha find-entities
+
+Find entities by name, ID, device or area, also outside your scope.
+
+Route: `GET /directory/entities`
+
+| Argument | Meaning |
+|---|---|
+| `WORDS` | Parts of the names, in one text. All must match, in any case and order. |
+| `--domain DOMAIN` | For example light. |
+| `--area AREA` | The name or the ID of an area. |
+| `--device ID` | The entities of this device. |
+| `--limit N` | The most items. |
+| `--offset N` | Skip N items: next_offset of the page before. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `rate_limited`, `ha_unavailable`.
+
+It gives names and places, and no states. readable says if get-state works for you: true, false, or - when the app cannot know it now. next_offset is the --offset of the next page. A warning says that the names can be old.
+
+```sh
+hagent-cli ha find-entities 'kitchen light' --domain light
+```
+
+### hagent-cli ha get-entity
+
+The name, device and area of one entity, also outside your scope.
+
+Route: `GET /directory/entities/<entity_id>`
+
+| Argument | Meaning |
+|---|---|
+| `ENTITY_ID` | For example light.hall. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`, `rate_limited`, `ha_unavailable`.
+
+It gives no state: see ha get-state. not_found also comes for a disabled entity.
+
+```sh
+hagent-cli ha get-entity light.hall
+```
+
+### hagent-cli ha find-devices
+
+Find the devices of HA by name, maker, model or area.
+
+Route: `GET /directory/devices`
+
+| Argument | Meaning |
+|---|---|
+| `WORDS` | Parts of the names, in one text. All must match, in any case and order. |
+| `--area AREA` | The name or the ID of an area. |
+| `--integration DOMAIN` | For example hue. |
+| `--limit N` | The most items. |
+| `--offset N` | Skip N items: next_offset of the page before. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `rate_limited`, `ha_unavailable`.
+
+ha get-device lists the entities of one device.
+
+```sh
+hagent-cli ha find-devices thermostat --area Hall
+```
+
+### hagent-cli ha get-device
+
+One device with its entities.
+
+Route: `GET /directory/devices/<device_id>`
+
+| Argument | Meaning |
+|---|---|
+| `DEVICE_ID` | From ha find-devices. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`, `rate_limited`, `ha_unavailable`.
+
+entities has at most 200 IDs. entity_count has the count of all.
+
+```sh
+hagent-cli ha get-device 0123456789abcdef0123456789abcdef
+```
+
+### hagent-cli ha find-integrations
+
+The integrations of HA with their state.
+
+Route: `GET /directory/integrations`
+
+| Argument | Meaning |
+|---|---|
+| `WORDS` | Parts of the names, in one text. All must match, in any case and order. |
+| `--limit N` | The most items. |
+| `--offset N` | Skip N items: next_offset of the page before. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `rate_limited`, `ha_unavailable`.
+
+The state is a word of HA, for example loaded, setup_retry, setup_error or not_loaded, or disabled.
+
+```sh
+hagent-cli ha find-integrations
+```
+
 ### hagent-cli ha list-states
 
 The states of the entities in your scope.

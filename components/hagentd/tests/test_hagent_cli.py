@@ -27,7 +27,8 @@ from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
 from helpers.fake_providers import fixture
-from helpers.wait import WAIT_SECONDS
+from helpers.home import DEV_KITCHEN
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_a2a import Port, _pair
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env as ChatEnv
@@ -111,6 +112,28 @@ async def test_home_assistant_reads_hold_the_scope(ha_env: HAEnv) -> None:  # no
     refused(await cli(sock, "ha", "get-state", "lock.front_door"), "not_found", 5)
     assert (await cli(sock, "ha", "get-config", "--json")).json["version"]
     assert "light.turn_on" in (await cli(sock, "ha", "list-services")).out
+
+
+async def test_the_directory_is_short_and_whole(ha_env: HAEnv) -> None:  # noqa: F811
+    """TASK-289: the shell of an agent shows 16 KB of an output."""
+    ha, sock = ha_env.h.ha, ha_env.sock
+    for n in range(400):
+        name = {"friendly_name": f"Long name of the sensor for the test, number {n}"}
+        ha.set_state(f"sensor.long_name_of_the_sensor_{n}", "1", name)
+    await wait_until(lambda: len(list(ha_env.h.states)) > 400)
+    done = await cli(sock, "ha", "find-entities", "LONG sensor", "--limit", "200")
+    assert done.code == 0, done.err
+    assert done.out.startswith("entity_id\tname\tdevice\tarea\thidden\treadable\n")
+    assert len(done.out.encode()) < 16_000
+    assert "\nnext_offset: " in done.out
+    assert "\ntotal: 400\n" in done.out
+    one = (await cli(sock, "ha", "get-entity", "light.lounge", "--json")).json
+    assert (one["name"], one["readable"]) == ("lounge", False)
+    refused(await cli(sock, "ha", "get-entity", "light.nothing"), "not_found", 5)
+    assert DEV_KITCHEN in (await cli(sock, "ha", "find-devices")).out
+    device = (await cli(sock, "ha", "get-device", DEV_KITCHEN, "--json")).json
+    assert "light.kitchen" in device["entities"]
+    assert (await cli(sock, "ha", "find-integrations")).code == 0
 
 
 async def test_an_out_of_scope_call_never_reaches_ha(ha_env: HAEnv) -> None:  # noqa: F811

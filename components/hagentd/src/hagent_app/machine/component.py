@@ -55,6 +55,7 @@ from hagent_app.machine.check import machine_config
 from hagent_app.machine.client_dir import write_tools
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.definition_wake import put_wake
+from hagent_app.machine.directory import Directory
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
 from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.files import Files, Limits
@@ -372,17 +373,17 @@ class MachineComponent:
             return None if self._tools is None else self._tools.registry
 
         definitions = Definitions(self._reader, self._events)
-        self.ha = HAGateway(
-            HAServices(
-                reader=self._reader,
-                ha=ctx.ha,
-                states=ctx.states,
-                grounds=Grounds(definitions, ctx.ha, registry),
-                executor=self._executor,
-                registry=registry,
-                audit=lambda: None if self._tools is None else self._tools.audit,
-            )
+        services = HAServices(
+            reader=self._reader,
+            ha=ctx.ha,
+            states=ctx.states,
+            grounds=Grounds(definitions, ctx.ha, registry),
+            executor=self._executor,
+            registry=registry,
+            audit=lambda: None if self._tools is None else self._tools.audit,
         )
+        self.ha = HAGateway(services)
+        directory = Directory(services, self.ha)
         machines = self.machines
         self.browse = MachineFiles(self._incus, machines, self._starting)
         # Each stop and restart ends the reads of the file browser first.
@@ -501,6 +502,7 @@ class MachineComponent:
                 relay=self._model_relay,
                 ha=self.ha if self._tools is not None else None,
                 ha_client=ctx.ha,
+                directory=directory if self._tools is not None else None,
                 scope=self._scope,
                 ui=self.ui,
                 traces=self.traces,

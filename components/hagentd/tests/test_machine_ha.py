@@ -27,6 +27,7 @@ from hagent_app.ha import paging
 from hagent_app.ha.client import HAError
 from hagent_app.machine import ha_api, ha_routes
 from hagent_app.machine.channel import ChannelServer, ChannelServices
+from hagent_app.machine.directory import Directory
 from hagent_app.machine.ha_api import HAGateway, HAServices, event_fate
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.scope import agent_scope
@@ -94,22 +95,29 @@ class Env:
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with harness(tmp_path) as h, short_dir() as folder:
         agent = await h.agent(tools__ha=KITCHEN)
-        gateway = HAGateway(
-            HAServices(
-                reader=h.agents.reader,
-                ha=h.client,
-                states=h.states,
-                grounds=h.grounds,
-                executor=lambda: h.executor,
-                registry=lambda: h.registry,
-                audit=lambda: h.audit,
-            )
+        services = HAServices(
+            reader=h.agents.reader,
+            ha=h.client,
+            states=h.states,
+            grounds=h.grounds,
+            executor=lambda: h.executor,
+            registry=lambda: h.registry,
+            audit=lambda: h.audit,
         )
+        gateway = HAGateway(services)
 
         async def facts(_agent_id: str) -> dict[str, Any] | None:
             return {}
 
-        server = ChannelServer(facts, ChannelServices(ha=gateway, ha_client=h.client))
+        server = ChannelServer(
+            facts,
+            ChannelServices(
+                ha=gateway,
+                ha_client=h.client,
+                directory=Directory(services, gateway),
+                outputs=None if h.outputs is None else h.outputs.component,
+            ),
+        )
         sock = folder / "hagent.sock"
         await server.open(agent.id, sock, None)
         try:

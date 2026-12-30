@@ -681,6 +681,7 @@ which check applies. "Budget" says whether the call pays.
 |---|---|---|---|
 | `/llm/openai/v1/...`, `/llm/anthropic/v1/...` | native | `allowed_models`, harness model settings | yes: reserve, meter, settle |
 | `/ha/api/...`, `/ha/api/websocket` | native | HA level and scope of design section 8 | no |
+| `/directory/...` | hagent | none: each agent, names only (section 5.16) | no |
 | `/outputs/...` | hagent | the agent's own outputs and devices | no |
 | `/inputs/...` | hagent | the agent's own managed inputs | no |
 | `/self` | hagent | the agent itself | no |
@@ -1200,7 +1201,7 @@ new value to HA (`docs/link.md`, "Managed outputs").
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /outputs` | none | `{"outputs": [<output>], "devices": [<device>]}` |
+| `GET /outputs` | none | `{"outputs": [<output>], "devices": [<device>], "names_can_be_old": false}` |
 | `PUT /outputs/<key>` | the output spec: `name`, `platform`, `icon`, `device` and the options of the platform (`docs/ha-entities.md`) | `201` or `200` with `<output>` |
 | `DELETE /outputs/<key>` | none | `204` |
 | `POST /outputs/<key>/value` | `{"value": <value>, "attributes": {...}, "last_reset": "<time>"}`, or `{"available": false}` (an `event` and an `image` also take `true`) | `200` with `{"changed": true or false, "value_at": "<time>", "context_id": "<id>"}` |
@@ -1212,6 +1213,11 @@ new value to HA (`docs/link.md`, "Managed outputs").
 - `<output>` has the fields of `docs/link.md`, "Managed outputs".
   `<device>` has the fields of `docs/link.md`, "Managed devices": `key`,
   `name`, `suggested_area` and `model`, and the other fields that the agent set.
+- In the list, each output also has `entity_id` and `friendly_name`: the ID and
+  the name that HA uses now (TASK-289). A person can change both in HA. Both are
+  `null` until HA has the entity. A disabled output has its ID. `names_can_be_old`
+  is `true` when the app cannot know if they are current, for example in an HA
+  outage. The list of the inputs has the same fields.
 - The path holds the key. A body may leave out `key`. A body `key` that
   is not the key of the path fails.
 - `PUT` makes the output or the device (`201`), or changes it (`200`).
@@ -1258,7 +1264,7 @@ an item in an inbox of the agent (section 5.7.6).
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /inputs` | none | `{"inputs": [<input>]}` |
+| `GET /inputs` | none | `{"inputs": [<input>], "names_can_be_old": false}` |
 | `PUT /inputs/<key>` | the input spec (below) | `201` or `200` with `<input>` |
 | `DELETE /inputs/<key>` | none | `204` |
 | `POST /inputs/<key>/value` | `{"value": <value>, "expected_value_at": "<time or null>"}` | `200` with `{"changed": true or false, "value": <value>, "value_at": "<time>", "context_id": "<id>"}` |
@@ -3432,6 +3438,88 @@ in 60 s for each direction. No level costs model money by itself.
 server-sent events. A WebSocket upgrade gets `not_supported`.
 
 **The record.** The operator sees each call in the /peers panel (section 18.20).
+
+### 5.16 Directory: `/directory/...` (TASK-289)
+
+A person speaks about a thing by the name that HA shows. The **directory** gives
+an agent these names and the current IDs, so that both speak about the same thing.
+It covers all of HA: the entities, the devices and the integrations. Each agent has
+it, also an agent with the HA level `none`.
+
+The directory gives names and places only. It gives no right. Each other route
+keeps its scope check.
+
+| Request | Query | Response |
+|---|---|---|
+| `GET /directory/entities` | `q`, `domain`, `area`, `device`, `limit`, `offset` | `{"entities": [<entity>], "total", "next_offset", "warning"}` |
+| `GET /directory/entities/<entity_id>` | none | `<entity>` with `warning` |
+| `GET /directory/devices` | `q`, `area`, `integration`, `limit`, `offset` | `{"devices": [<device>], "total", "next_offset", "warning"}` |
+| `GET /directory/devices/<device_id>` | none | `<device>` with `warning` |
+| `GET /directory/integrations` | `q`, `limit`, `offset` | `{"integrations": [<integration>], "total", "next_offset", "warning"}` |
+
+- `<entity>`: `entity_id`, `name`, `domain`, `device` (its name), `device_id`,
+  `area` (its name), `hidden` and `readable`.
+- `<device>`: `device_id`, `name`, `manufacturer`, `model`, `area`, `integration`
+  (the domain of its main config entry), `entity_count` and `entities`. A list has at
+  most 10 entity IDs for each device. The answer for one device has at most 200.
+- `<integration>`: `domain`, `title`, `state`, and the numbers `devices` and
+  `entities`. `state` is the word of HA, for example `loaded` or `setup_retry`, or
+  `disabled`. The app leaves out the entries that a person ignored.
+
+**What it never gives.** The code names each field that goes out. These things stay
+out:
+
+- a state, and each attribute other than the name;
+- the serial number, the connections, the identifiers and the configuration URL of a
+  device. The registry snapshot of the app does not keep them;
+- the data and the options of an integration, which hold secrets. HA does not send
+  them for the command that the app uses. The app also drops the texts of errors,
+  because such a text can hold an address;
+- diagnostics.
+
+**The name.** `name` is the attribute `friendly_name` of the state. HA makes it from
+the name that a person gave, the name of the entity and the name of the device. The
+rule changes between versions of HA, so the app takes the result of HA. An entity
+with no state has the name of the registry, else the name of its device, else its ID
+as words.
+
+**The entities.** The list has each entity that has a state or an entry in the
+registry. A disabled entity and a disabled device stay out. A hidden entity has
+`hidden: true`. The answer has no aliases: HA sends them only with a command for
+named entities, so a search would need one more load of all entities.
+
+**`readable`** is `true` when the agent can read the state of the entity now. It is
+`null` when the app cannot know it, for example during a change in the registries.
+
+**The search.** Each word of `q` must be a part of the ID, the name, the name of the
+device or the name of the area. For a device, the texts are the ID, the name, the
+maker, the model, the area and the domain. For an integration, they are the domain
+and the title. The case of the letters does not matter. `area` is the ID or the full
+name of an area. An unknown query key is a `bad_request`, so a typing error does not
+look like an empty answer.
+
+**The pages.** The order is fixed: by entity ID, by device name, or by domain.
+`limit` is 1 to 200 (default 50). A page also ends before 14,000 bytes of JSON, so
+that the text of hagent-cli stays below the 16 KB that the shell of an agent shows.
+`next_offset` is the `offset` of the next page, or `null`. A change between two pages
+can move an item to another page.
+
+**Old data.** The names come from the state cache and the registry snapshot, which
+follow the events of HA. A new name shows after the event. So the app loads nothing
+for a call. HA sends no event for the integrations. The app reads them at most each
+30 s. `warning` is `null` or a text that says why the answer can be old:
+
+- the app has no connection to HA, or its data is stale;
+- HA changed a registry some seconds ago, and the new list is not there yet;
+- the app cannot read the integrations.
+
+**Limits and record.** Each call counts in the 600 HA calls in 60 s of the agent and
+has a row in the audit log (`ha.directory_entities` and the others), which goes by
+the retention rule for reads. A search with 5,000 entities stops the event loop for
+less than 10 ms at a time, because it works in parts of 250.
+
+The errors are `bad_request`, `not_found`, `rate_limited` and `ha_unavailable` (the
+app has no states yet).
 
 ## 6. Limits
 
