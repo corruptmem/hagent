@@ -368,6 +368,58 @@ const SCREENS = [
     (page) => page.locator("#report-runs").scrollIntoViewIfNeeded(),
   ],
   ["report-sub-agents", `agents/${MACHINE}/chat?view=report`],
+  // TASK-293.6: the history of the definition and of the settings.
+  [
+    "machine-panel-history",
+    `agents/${MACHINE}/chat?view=history`,
+    (page) => page.getByRole("list", { name: "Definition versions" }).waitFor(),
+  ],
+  [
+    "machine-panel-history-open",
+    `agents/${MACHINE}/chat?view=history`,
+    async (page) => {
+      await page.getByRole("button", { name: /^Version 1\b/ }).click();
+      await page.getByRole("combobox", { name: "Compared with" }).waitFor();
+    },
+  ],
+  [
+    "machine-panel-history-restore",
+    `agents/${MACHINE}/chat?view=history`,
+    async (page) => {
+      await page.getByRole("button", { name: /^Version 1\b/ }).click();
+      await page.getByRole("button", { name: "Restore version 1" }).click();
+      await page.getByRole("list", { name: "Comes back" }).waitFor();
+    },
+  ],
+  ["settings-history", "settings/general/history"],
+  [
+    "settings-history-open",
+    "settings/general/history",
+    async (page) => {
+      await page
+        .getByRole("button", { name: /^Changed.*Allowed models/ })
+        .click();
+      await page
+        .getByRole("button", { name: "Go back to before this change" })
+        .waitFor();
+    },
+  ],
+  [
+    "settings-history-restore",
+    "settings/general/history",
+    async (page) => {
+      await page
+        .getByRole("button", { name: /^Changed.*Allowed models/ })
+        .click();
+      await page
+        .getByRole("button", { name: "Go back to before this change" })
+        .click();
+      await page
+        .getByRole("button", { name: "Restore", exact: true })
+        .waitFor();
+      await page.getByRole("list").first().waitFor();
+    },
+  ],
   [
     "machine-panel-budget-low",
     `agents/${MACHINE}/chat?view=budget`,

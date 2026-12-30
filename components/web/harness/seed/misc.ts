@@ -8,6 +8,7 @@ import type {
   HaUsers,
   NotifyServices,
   SettingValues,
+  SettingsHistoryEntry,
   SettingsResponse,
   SettingsScope,
   Skill,
@@ -299,6 +300,61 @@ export const SETTINGS: SettingsResponse = {
   defaults: stored(SETTING_DEFAULTS),
   scopes: SCOPES,
 };
+
+// TASK-293.6: the changes of the settings, the newest first.
+const change = (
+  id: number,
+  hours: number,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  more: Partial<SettingsHistoryEntry> = {},
+): SettingsHistoryEntry => ({
+  id,
+  changed_at: ago(hours * HOUR),
+  actor: { kind: "person", id: null },
+  action: "change",
+  names: Object.keys(after),
+  before: { ...SETTINGS.settings, ...before },
+  after: { ...SETTINGS.settings, ...after },
+  restored_from: null,
+  ...more,
+});
+
+export const SETTINGS_HISTORY: SettingsHistoryEntry[] = [
+  change(
+    4,
+    2,
+    { "machine.daily_budget_usd": 3 },
+    { "machine.daily_budget_usd": 8 },
+  ),
+  change(
+    3,
+    26,
+    {},
+    {},
+    {
+      action: "key_set",
+      names: ["api_key.openai"],
+    },
+  ),
+  change(
+    2,
+    50,
+    {
+      "machine.allowed_models": ["openai/*"],
+      "machine.egress_refused_networks": ["203.0.113.7/32"],
+      low_credit_threshold_usd: null,
+    },
+    {
+      "machine.allowed_models": ["openai/*", "anthropic/claude-haiku-*"],
+      "machine.egress_refused_networks": [
+        "203.0.113.7/32",
+        "2001:db8:1200::/56",
+      ],
+      low_credit_threshold_usd: 10,
+    },
+  ),
+];
 
 const MIB = 1024 * 1024;
 

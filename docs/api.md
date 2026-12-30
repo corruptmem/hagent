@@ -4611,7 +4611,12 @@ or after that entry. `before` undoes the change. The restore is a new
 settings change with `action` `restore` and `restored_from` set. A restore
 never changes an API key. It returns the settings object.
 
-Errors: 400 `invalid_body`, 404 `history_not_found`.
+The body can also name `base_id`, the ID of the newest history entry that
+the client read. If a newer entry exists, the app changes nothing and
+answers 409 `settings_conflict`, with `current_id` in `details`.
+
+Errors: 400 `invalid_body`, 404 `history_not_found`, 409
+`settings_conflict`.
 
 ### Pin notice settings
 

@@ -7809,6 +7809,32 @@ counts in memory, and counts in the database again before it removes.
 for each check of the link, the field, the path and the limits that no connection
 reaches the machine.
 
+### 18.21 History of the definition and of the settings (TASK-293.6)
+
+A **restore** saves an earlier state again as a new state. It removes
+nothing from the history.
+
+The panel `/history` of the chat lists the versions of the definition with
+the time, the cause and the person. A version opens its comparison with
+another version: each field that differs, with a mark on each
+**permission**. A permission is a field that says what the agent can do or
+spend. Each field is a permission, except `name`, `kind`, `instructions`,
+`operator_instructions`, `skills`, `result`, `concurrency` and
+`on_failure` (`components/web/src/history/definitionChanges.ts`). So a new
+field counts as a permission until a person decides that it is none.
+
+General > History of the settings lists each settings change. "Go back to
+before this change" restores the state before it. That state also takes
+back each later change. API keys never change.
+
+Both restores ask first. The dialog compares the earlier state with the
+state of now, and names each permission that comes back and each one that
+goes away. The restore names the state that the dialog showed
+(`base_version` of the agent, `base_id` of the settings history). When that
+state is old, the app changes nothing, and the dialog shows the new
+comparison and asks again. No history entry holds an API key, and a
+definition holds no secret.
+
 ## 19. New machine agent: image, skills and limits (TASK-210.30, TASK-264.2)
 
 A new machine agent starts from a published **machine image** (section 3.5). A

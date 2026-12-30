@@ -149,6 +149,7 @@ const NAMES = [
   "outputs",
   "repos",
   "brief",
+  "history",
   "budget",
   "report",
   "logs",

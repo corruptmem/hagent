@@ -281,6 +281,12 @@ export function versionsOf(id: string): VersionSummary[] {
       source_agent_id: null,
       source_version: v % 5 === 0 ? v - 2 : null,
       created_at: ago((agent.version - v) * 2 * DAY + 3 * HOUR),
+      // TASK-293.6: the person, and the note of an approved request.
+      user_name: v % 3 === 0 ? "Alex Example" : null,
+      note:
+        v === agent.version - 1
+          ? "Harness request r-12, approved. Granted: lock.*."
+          : null,
     });
   }
   return out;

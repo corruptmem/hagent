@@ -495,6 +495,7 @@ describe("settings sidebar", () => {
       ["Notifications", "/settings/general/notifications"],
       ["System", "/settings/general/system"],
       ["Maintenance", "/settings/general/maintenance"],
+      ["History", "/settings/general/history"],
       ["Account", "/settings/general/account"],
     ]);
     // An agent type shows only the pages that it has settings for.
