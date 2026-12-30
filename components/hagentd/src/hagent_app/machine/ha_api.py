@@ -1105,8 +1105,8 @@ def _result(result: ToolResult) -> dict[str, Any]:
     message = result.error or code
     if code == "invalid_arguments":
         raise HAFailure("bad_request", message)
-    if code == "too_large":
-        raise HAFailure("too_large", message)
+    if code in {"too_large", "rate_limited"}:
+        raise HAFailure(code, message)
     if code in _UNAVAILABLE:
         raise HAFailure("ha_unavailable", message)
     if code in _UPSTREAM:

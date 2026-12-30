@@ -3938,6 +3938,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Data and target of one HA service call | 262,144 text characters, 32,768 text parts and 6,144 JSON values. Each string counts as one part plus one per comma. The app counts keys as strings and containers as values. | tool executor | `too_large` |
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
+| HA control calls | `guardrails.max_ha_changes` in 60 s per agent, off by default. Reads do not count. | tool executor | `rate_limited` |
 | HA WebSocket connections | 16 | channel server | `rate_limited` |
 | HA WebSocket subscriptions | 200 for all connections of one agent together | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |

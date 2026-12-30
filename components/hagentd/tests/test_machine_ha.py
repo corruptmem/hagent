@@ -1851,3 +1851,68 @@ async def test_the_websocket_has_no_compression(
     async with _socket(env, monkeypatch, compress=15) as (ws, session):
         assert not ws.compress
         assert not session._ws.compress
+
+
+async def test_control_limit_is_shared_across_the_channel(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 10.0
+    data = env.agent.definition.to_data()
+    data["guardrails"]["max_ha_changes"] = 1
+    data["tools"]["ha"]["read"] = {"entities": ["weather.home"]}
+    agent = await env.h.agents.update(
+        env.agent.id, AgentDefinition.from_json(json.dumps(data))
+    )
+    env.gateway.invalidate(agent.id)
+    monkeypatch.setattr("hagent_app.tools.executor.monotonic", lambda: now)
+    path = "/ha/api/services/light/turn_on"
+    target = {"entity_id": "light.kitchen"}
+    call = {"domain": "light", "service": "turn_on", "target": target}
+    # A refusal, a read service and a dry run each leave the slot open.
+    assert (await env.call("POST", path, {"entity_id": "light.lounge"}))[0] == 403
+    assert (await env.h.call(agent, "ha.call_service", call, dry_run=True)).ok
+    read = {
+        "domain": "weather",
+        "service": "get_forecasts",
+        "target": {"entity_id": "weather.home"},
+        "return_response": True,
+    }
+    assert (await env.h.call(agent, "ha.call_service", read)).ok
+    env.h.reset()
+    assert (await env.call("POST", path, target))[0] == 200
+    now += 59
+    [reply] = await _ws_commands(env, [{"type": "call_service", **call}])
+    assert reply["error"]["code"] == "home_assistant_error"
+    assert "max_ha_changes" in reply["error"]["message"]
+    status, body, _ = await env.call("POST", path, target)
+    assert (status, body["code"]) == (429, "rate_limited")
+    denied = await env.h.call(agent, "ha.call_service", call)
+    assert denied.error_code == "rate_limited"
+    assert len(_service_calls(env)) == 1
+    assert (await env.audit())[-1]["decision"] == "denied"
+    assert (await env.call("GET", "/ha/api/states"))[0] == 200
+    assert (await env.h.call(agent, "ha.call_service", read)).ok
+    other = await env.h.agent(
+        name="Second", tools__ha=KITCHEN, guardrails__max_ha_changes=1
+    )
+    assert (await env.h.call(other, "ha.call_service", call)).ok
+    now += 1
+    assert (await env.call("POST", path, target))[0] == 200
+
+
+async def test_concurrent_control_limit_and_default(env: Env) -> None:
+    assert env.agent.definition.guardrails.max_ha_changes is None
+    agent = await env.h.agent(
+        name="Limited", tools__ha=KITCHEN, guardrails__max_ha_changes=2
+    )
+    call = {
+        "domain": "light",
+        "service": "turn_on",
+        "target": {"entity_id": "light.kitchen"},
+    }
+    results = await asyncio.gather(
+        *(env.h.call(agent, "ha.call_service", call) for _ in range(5))
+    )
+    assert sum(result.ok for result in results) == 2
+    assert sum(result.error_code == "rate_limited" for result in results) == 3
+    assert len(_service_calls(env)) == 2

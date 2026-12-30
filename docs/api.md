@@ -468,6 +468,7 @@ every default value.
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. No harness reads it since TASK-255.3. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls in one invocation. null sets no limit for one invocation: the daily budget still applies. |
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs and managed inputs of the agent, counted together (see "Managed outputs" and "Managed inputs"). 0 refuses each new one. |
+| `guardrails.max_ha_changes` | integer or null | null | 0 to 600. TASK-293.11. The most HA control calls of one agent in a rolling 60 s window. Null disables this extra limit. Zero refuses every control call. See "HA scope". |
 | `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, through the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. The changes of the managed inputs in HA, and the input values that the agent sets, have the same bound with counts of their own (TASK-271). 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one repository has one bound for all of them. |
 | `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
 | `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor`, `button`, `select`, `number`, `text`, `switch`, `date`, `time`, `datetime`, `climate`, `fan`, `light`, `todo`, `event`, `image` and `device_tracker`. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`. |
@@ -715,6 +716,16 @@ TASK-248. `tools.ha` gives the HA access of the agent per target:
 - `services` is `{"any": true | false, "allow": [...]}`.
 - `admin: true` gives each entity and service. It has no narrower form
   (design section 8).
+
+Set `guardrails.max_ha_changes` well above the normal rate to stop a
+runaway agent. The app counts each service call on the control path once,
+after the scope check and before it sends the call. A failed HA call
+still counts. Reads, dry runs, scope refusals and the separate admin path
+do not count. The agent shares one window across transports and definition
+versions. The app keeps the counts in memory. A restart clears them.
+Past the limit, HA gets no call. REST returns 429 and `rate_limited`.
+The HA WebSocket uses `home_assistant_error` (design-machine section 4).
+The channel limit of 600 HA calls in 60 s still applies.
 
 The rules of the fields:
 

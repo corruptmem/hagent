@@ -302,6 +302,7 @@ def _check_limits(
     for key in (
         "max_chain_depth",
         "max_model_calls",
+        "max_ha_changes",
         "max_outputs",
     ):
         errors += _not_above(

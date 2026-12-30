@@ -41,9 +41,11 @@ import asyncio
 import json
 import logging
 import weakref
+from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from functools import partial
+from time import monotonic
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel, ValidationError
@@ -171,6 +173,25 @@ class ToolExecutor:
         self._env = env
         self._audit = audit
         self._tools = {tool.name: tool for tool in tools}
+        self._ha_changes: dict[str, deque[float]] = {}
+
+    def _count_control(self, ctx: ToolContext) -> None:
+        """Reserve one control call in the agent's rolling 60 s window.
+
+        The executor serves all transports on the same event loop. No await
+        separates the final scope check, the reservation and the call.
+        """
+        limit = ctx.agent.definition.guardrails.max_ha_changes
+        if limit is None:
+            return
+        now = monotonic()
+        calls = self._ha_changes.setdefault(ctx.agent.id, deque())
+        while calls and calls[0] <= now - 60:
+            calls.popleft()
+        if len(calls) >= limit:
+            msg = f"guardrails.max_ha_changes permits {limit} HA control calls in 60 s"
+            raise ScopeDeniedError("rate_limited", msg)
+        calls.append(now)
 
     async def refuse(
         self, ctx: ToolContext, name: str, arguments: Any, code: str, message: str
@@ -305,6 +326,8 @@ class ToolExecutor:
                 ctx, prepared, basis = await self._again(
                     ctx, tool, args, prepared, basis
                 )
+                if prepared.audit_level == "control":
+                    self._count_control(ctx)
             except ScopeDeniedError as err:
                 return await self._refuse(call, audit_id, err)
             check = partial(self._again, ctx, tool, args, prepared, basis)

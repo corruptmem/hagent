@@ -80,6 +80,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum handler model calls per call",
     help: "The most model calls that the handlers make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
   },
+  "guardrails.max_ha_changes": {
+    label: "Maximum HA control calls per minute",
+    help: "The app counts control calls from this agent in the last 60 seconds. Reads do not count. Leave empty for no additional limit. Set 0 to block control calls. Use 1 to 600 to stop a runaway agent. Choose a value well above normal use.",
+  },
   "guardrails.max_outputs": {
     label: "Maximum managed outputs and inputs",
     help: "The most managed outputs and inputs, counted together, that the agent defines itself. A managed output is an HA entity that shows a value of the agent, for example a sensor or an image. A managed input is an HA entity that a person changes, for example a button or a thermostat. hagent refuses a new one past the limit. 0 refuses every new one. 0 to 500.",

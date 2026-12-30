@@ -32,6 +32,20 @@ function rows(agent: Agent) {
 }
 
 describe("definition view", () => {
+  it("shows a zero HA control limit", () => {
+    const agent = makeAgent();
+    const { container } = rows({
+      ...agent,
+      definition: {
+        ...agent.definition,
+        guardrails: { ...agent.definition.guardrails, max_ha_changes: 0 },
+      },
+    });
+    expect(
+      container.querySelector('[data-path="guardrails.max_ha_changes"]'),
+    ).toHaveTextContent("0");
+  });
+
   it("shows the per-target HA fields and no outputs field (TASK-248.3)", () => {
     const agent = makeAgent();
     const { container } = rows({
@@ -80,6 +94,9 @@ describe("definition view", () => {
     // No empty section.
     for (const section of container.querySelectorAll(".definition-section"))
       expect(section.querySelector("[data-path]")).not.toBeNull();
+    expect(
+      container.querySelector('[data-path="guardrails.max_ha_changes"]'),
+    ).toHaveTextContent("No additional limit");
     // All four output guardrails show for a machine agent (TASK-241.5).
     expect(
       container.querySelector('[data-path="guardrails.max_outputs"]'),

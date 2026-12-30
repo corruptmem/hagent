@@ -1,0 +1,1 @@
+- An optional limit stops HA control calls past the configured number in 60 seconds per agent. Reads stay available.
