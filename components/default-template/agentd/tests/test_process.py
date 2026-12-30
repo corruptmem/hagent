@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import signal
+import socket
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from itertools import pairwise
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -27,7 +31,7 @@ class Home:
         self.started: list[subprocess.Popen[str]] = []
 
     def start(
-        self, *argv: str, model: str = "echo", item: str = ""
+        self, *argv: str, model: str = "echo", item: str = "", **env: str
     ) -> subprocess.Popen[str]:
         pipe = subprocess.PIPE
         process = subprocess.Popen(  # noqa: S603 - the program of this package
@@ -36,7 +40,7 @@ class Home:
             stdout=pipe,
             stderr=pipe,
             text=True,
-            env={**os.environ, "AGENTD_STATE": str(self.folder / "state")},
+            env={**os.environ, "AGENTD_STATE": str(self.folder / "state"), **env},
             cwd=self.folder,
         )
         self.started.append(process)
@@ -101,6 +105,51 @@ def test_a_conversation_in_json(home: Home) -> None:
         assert event["answer"] == f"You said: {text}"
     process.stdin.close()
     assert process.wait(LIMIT) == 0
+
+
+def test_the_program_responds_during_a_long_command(home: Home) -> None:
+    """The parent asks for a signal each second. The turn works for longer, and its
+    command cannot see the address."""
+    address = home.folder / "signals"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as signals:
+        signals.bind(str(address))
+        process = home.start(
+            *("--one", "--prompt", "Work", "--ephemeral"),
+            model="work",
+            NOTIFY_SOCKET=str(address),
+            WATCHDOG_USEC="1000000",
+        )
+        assert process.stdout is not None
+        times: list[float] = []
+        ready: list[socket.socket | IO[str]] = []
+        while process.stdout not in ready:
+            ready = select.select([signals, process.stdout], [], [], LIMIT)[0]
+            assert ready
+            if signals in ready:
+                assert signals.recv(100) == b"WATCHDOG=1"
+                times.append(time.monotonic())
+        out, _ = process.communicate(timeout=LIMIT)
+    assert out == "NOTIFY_SOCKET is empty\n"
+    assert times[-1] - times[0] > 2
+    assert max(b - a for a, b in pairwise(times)) < 1
+
+
+def test_a_closed_terminal_ends_the_program_in_order(home: Home) -> None:
+    process = home.start("--inbox", "jobs", "--json", "--new", "job")
+    assert process.stdout is not None
+    assert json.loads(process.stdout.readline())["type"] == "session"
+    process.send_signal(signal.SIGHUP)
+    assert process.wait(LIMIT) == 0
+
+
+def test_a_program_that_hangs_shows_its_place_and_no_text(home: Home) -> None:
+    process = home.start("--inbox", "jobs", "--json", "--new", "job")
+    assert process.stdout is not None
+    assert json.loads(process.stdout.readline())["type"] == "session"
+    process.send_signal(signal.SIGUSR1)
+    process.send_signal(signal.SIGTERM)
+    _, err = process.communicate(timeout=LIMIT)
+    assert "most recent call first" in err
 
 
 def test_a_signal_ends_the_wait_for_an_item(home: Home) -> None:

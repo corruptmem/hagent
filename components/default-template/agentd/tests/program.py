@@ -13,7 +13,7 @@ from fake_channel import FakeChannel
 from pydantic_ai import ModelHTTPError
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
-from test_agent import FakeModel, Reply, Script, _prompts
+from test_agent import FakeModel, Reply, Script, _prompts, _returned
 
 from agent_cli import __main__ as program
 
@@ -28,6 +28,14 @@ def _fail(*_: object) -> Reply:
     return ModelHTTPError(500, "m", None)
 
 
+def _work(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+    found = _returned(messages)
+    if found is None:
+        command = "sleep 2.5; echo NOTIFY_SOCKET is ${NOTIFY_SOCKET-empty}"
+        return {"shell": {"command": command}}
+    return next(x for x in found.splitlines() if x.startswith("NOTIFY"))
+
+
 def _long(*_: object) -> Reply:
     return "x" * 300_000
 
@@ -37,7 +45,12 @@ def main() -> None:
     fake = FakeChannel()
     if item:
         fake.event("jobs", item)
-    scripts: dict[str, Script] = {"echo": _echo, "fail": _fail, "long": _long}
+    scripts: dict[str, Script] = {
+        "echo": _echo,
+        "fail": _fail,
+        "long": _long,
+        "work": _work,
+    }
     model = FakeModel(scripts[script])
     program.__dict__["Channel"] = fake.channel
     program.__dict__["build_model"] = lambda key, *_: model.make(key)

@@ -2638,7 +2638,7 @@ async def test_the_stop_button_ends_the_command_of_a_chat_turn(
     monkeypatch.setattr(program, "build_model", lambda key, *_: model.make(key))
     options = parse(["--session", "main", "--inbox", "default"])
     monkeypatch.setattr(program, "lines_of", lambda: None)
-    serve = asyncio.create_task(program._serve(options))
+    serve = asyncio.create_task(program._serve(options, None))
     await _until(lambda: shell.held.is_set() and family.runs())
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(serve, 20)

@@ -1,11 +1,12 @@
-"""Start the main session of the agent, in this process."""
+"""Start the root process, with the main session of the agent below it."""
 
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-import agent_cli.__main__ as agent_cli
+from agentd.root import Root
 
 
 def arguments() -> list[str]:
@@ -21,7 +22,7 @@ def arguments() -> list[str]:
 
 
 def main() -> None:
-    agent_cli.main(arguments())
+    Root([sys.executable, "-m", "agent_cli", *arguments()]).run()
 
 
 if __name__ == "__main__":
