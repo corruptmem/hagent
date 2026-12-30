@@ -277,6 +277,15 @@ def test_the_highest_price_covers_each_tier() -> None:
     assert highest.cost(large) == Decimal("1.26")
 
 
+def test_the_highest_price_covers_each_cache_lifetime() -> None:
+    price = {"input": 2.0, "output": 8.0, "cache_read": 0.5, "cache_write": 2.5}
+    lifetimes = {"cache_write_lifetimes": {"1h": 10.0}}
+    table = PriceTable(overrides={"openai:gpt-5": {**price, **lifetimes}})
+    highest = table.highest("openai", "gpt-5")
+    assert highest is not None
+    assert highest.cache_write == Decimal(10)
+
+
 def test_the_highest_price_of_openrouter_covers_its_overrides() -> None:
     pricing = {"prompt": "0.000001", "completion": "0.000002"}
     tier = {"min_prompt_tokens": 1000, "prompt": "0.000004"}

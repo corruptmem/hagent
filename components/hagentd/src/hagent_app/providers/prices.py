@@ -371,8 +371,8 @@ class PriceTable:
         return replace(priced, usd=priced.usd + delta, rates=rates)
 
     def highest(self, price_provider: str, model: str) -> Rates | None:
-        """The highest rate of each token type over all tiers of the model, for a
-        bound of the cost. ``None``: a layer that gives no rates. Raise
+        """The highest rate of each token type over all tiers and cache lifetimes of
+        the model, for a bound of the cost. ``None``: a layer that gives no rates. Raise
         ``PriceUnknownError``."""
         first = self.cost(price_provider, model, TokenUsage(input_tokens=1))
         found = [first] + [
@@ -386,7 +386,11 @@ class PriceTable:
             input=max(r.input for r in rates),
             output=max(r.output for r in rates),
             cache_read=max(r.cache_read_rate for r in rates),
-            cache_write=max(r.cache_write_rate for r in rates),
+            cache_write=max(
+                rate
+                for r in rates
+                for rate in (r.cache_write_rate, *r.cache_write_lifetimes.values())
+            ),
         )
 
     def list_price(self, price_provider: str, model: str) -> PricedCost:
