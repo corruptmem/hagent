@@ -646,10 +646,9 @@ class A2a:
             # segment.
             path = "/" + quote(request.match_info["tail"], safe="/:.")
             query = request.rel_url.raw_query_string
-            headers = port_proxy.request_headers(request, port.port)
-            headers[SENDER_HEADER] = sender.id
+            own = {SENDER_HEADER: sender.id}
             if body:
-                headers["Content-Type"] = "application/json"
+                own["Content-Type"] = "application/json"
             try:
                 response = await port_proxy.forward(
                     request,
@@ -657,7 +656,8 @@ class A2a:
                     port.port,
                     f"{path}?{query}" if query else path,
                     body,
-                    headers=headers,
+                    rule=port_proxy.A2A,
+                    sent=own,
                     tap=tap,
                 )
             except port_proxy.PortDownError as err:

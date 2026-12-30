@@ -2809,6 +2809,8 @@ applies: the caller needs an address of `ingress.allowed_addresses`.
 - The port gets the path and the query, the method, the body and the headers,
   without `Cookie`, the hop-by-hop headers, the `Forwarded` headers, each
   `Hagent-*` or `X-Hagent-*` header and each header whose name has a `_`. `Host` is `127.0.0.1:<port>`.
+  `Accept-Encoding` is `identity`. The app unpacks a packed body, so `Content-Encoding` and `Expect`
+  do not pass.
 - The answer passes with its status and body. It keeps only these headers of
   the port: `Content-Type`, `Content-Encoding`, `Cache-Control`, `ETag`,
   `Last-Modified`, `Retry-After`, `Allow`, and `Location` when it is a path of

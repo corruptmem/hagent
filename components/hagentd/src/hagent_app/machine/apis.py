@@ -53,8 +53,6 @@ from hagent_app.machine.traffic_text import Raw
 from hagent_app.peers.rules import list_refusal, sender_refusal
 
 if TYPE_CHECKING:
-    from multidict import CIMultiDict
-
     from hagent_app.agents.models import Agent
     from hagent_app.agents.service import AgentReader
     from hagent_app.machine.traffic import Traffic
@@ -155,19 +153,6 @@ def moved(value: str, raw_path: str, target: Target) -> str | None:
         return None
     query = f"?{found.query}" if found.query else ""
     return channel_path(target.receiver.id, target.port.name) + found.path + query
-
-
-def _headers(request: web.Request, target: Target) -> CIMultiDict[str]:
-    """The headers that go to the port."""
-    out = port_proxy.request_headers(request, target.port.port)
-    # The app read and unpacked the whole body already.
-    out.popall("Expect", None)
-    out.popall("Content-Encoding", None)
-    # Else the HTTP client of the app asks for a packed answer, and the caller
-    # did not say that it can unpack one.
-    out.setdefault("Accept-Encoding", "identity")
-    out[SENDER_HEADER] = target.sender.id
-    return out
 
 
 class PeerApis:
@@ -373,7 +358,8 @@ class PeerApis:
                         port.port,
                         f"{path}?{query}" if query else path,
                         body,
-                        headers=_headers(request, target),
+                        rule=port_proxy.API,
+                        sent={SENDER_HEADER: target.sender.id},
                         extra={PEER_HEADER: target.receiver.id},
                         tap=tap,
                         location=lambda value: moved(value, path, target),

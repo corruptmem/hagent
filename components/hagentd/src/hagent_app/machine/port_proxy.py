@@ -10,26 +10,27 @@ request. So a request can reach only the port that the caller checked.
 The rules for each forward:
 
 - The request body is read in full, to a limit that the caller gives.
+- ``forward`` builds the headers of both directions. A caller gives a ``Rule``
+  and the headers that the app sets, and never a header of its own choice.
 - The request loses the hop-by-hop headers (also each header that
   ``Connection`` names), ``Host``, ``Cookie``, the
   ``Forwarded`` headers, each ``Hagent-*`` or ``X-Hagent-*`` header and each
-  header whose name has a ``_``. The
-  port gets ``Host: 127.0.0.1:<port>``.
-- The answer loses the hop-by-hop headers, each ``Hagent-*`` or
-  ``X-Hagent-*`` header, ``Set-Cookie``, ``Clear-Site-Data`` and
-  ``Service-Worker-Allowed``. A browser keeps one
-  cookie jar for each host name, for all ports. So a cookie of one agent would
-  reach the UI and the pages of each other agent on the same host. A caller
-  can drop more headers (``drop``): a ``ui`` or ``api`` answer loses each
-  policy and report header of the machine. A caller can keep only a list of
-  headers (``keep``): a webhook answer on the UI origin keeps no header that
-  acts on that origin.
+  header whose name has a ``_``. The app read and unpacked the body, so
+  ``Expect`` and ``Content-Encoding`` do not pass. Each other header passes: a
+  service names its own headers, for example the one of its signature. The
+  port gets ``Host: 127.0.0.1:<port>`` and ``Accept-Encoding: identity``, so
+  that a limit counts the bytes that the caller reads.
+- The answer keeps only the headers of the allow list of the ``Rule``. A browser
+  keeps cookies and ``Strict-Transport-Security`` for a host name, for all ports.
+  So such a header of one agent would act on the UI and on the pages of each other
+  agent. An allow list also stops a header that a later browser knows.
+- ``Location`` passes only as the caller of ``forward`` returns it (``location``).
 - The path goes to the port as it is, encoded: no URL library removes a
   ``.`` or ``..`` segment.
 - A ``Gate`` limits the forwards that are open at the same time for each
   port.
-- The answer is not decoded: the bytes and ``Content-Encoding`` pass as they
-  are.
+- The answer is not decoded: when a port packs its answer nevertheless, the bytes
+  and ``Content-Encoding`` pass as they are.
 - WebSocket upgrades do not pass.
 """
 
@@ -37,8 +38,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Final, Protocol
 
 import aiohttp
@@ -78,22 +80,108 @@ _REQUEST_DROP = frozenset(
         "x-forwarded-proto",
         "x-real-ip",
         "origin-agent-cluster",
+        # The app read and unpacked the whole body already.
+        "expect",
+        "content-encoding",
+        "accept-encoding",
     }
 )
-_RESPONSE_DROP = frozenset({"set-cookie", "clear-site-data", "service-worker-allowed"})
-# The answer headers that a webhook answer keeps (``keep``). ``Location``
-# passes only as a path of the same origin.
-WEBHOOK_KEEP: Final = frozenset(
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """The answer headers that pass a kind of forward, in lower case: the exact
+    ``names``, and each name that starts with one of ``families``."""
+
+    names: frozenset[str]
+    families: tuple[str, ...] = ()
+
+    def keeps(self, name: str) -> bool:
+        return name in self.names or (
+            name.startswith(self.families) and not name.startswith(_NEVER)
+        )
+
+
+# A name of a family that never passes: the names of the app, the ones that a web
+# server in front of the app obeys, and the ones that make a browser load
+# something that the policy of a page does not control.
+_NEVER = (
+    "x-hagent-",
+    "x-accel-redirect",
+    "x-accel-limit-rate",
+    "x-accel-expires",
+    "x-accel-charset",
+    "x-sendfile",
+    "x-lighttpd-",
+    "x-litespeed-",
+    "x-dns-prefetch-control",
+    "x-sourcemap",
+)
+# The route is on the origin of the UI. So this list is short.
+WEBHOOK: Final = Rule(
+    frozenset(
+        {
+            "content-type",
+            "content-encoding",
+            "cache-control",
+            "etag",
+            "last-modified",
+            "retry-after",
+            "allow",
+            "location",
+        }
+    )
+)
+# What describes an answer, for a program and for a page.
+_CONTENT: Final = frozenset(
     {
-        "content-type",
-        "content-encoding",
-        "cache-control",
-        "etag",
-        "last-modified",
-        "retry-after",
-        "allow",
-        "location",
+        *WEBHOOK.names,
+        "accept-patch",
+        "accept-post",
+        "accept-ranges",
+        "age",
+        "content-digest",
+        "content-disposition",
+        "content-language",
+        "content-location",
+        "content-range",
+        "date",
+        "deprecation",
+        "digest",
+        "expires",
+        "idempotency-key",
+        "pragma",
+        "preference-applied",
+        "proxy-status",
+        "repr-digest",
+        "request-id",
+        "server",
+        "server-timing",
+        "sunset",
+        "traceparent",
+        "tracestate",
+        "vary",
+        "warning",
+        "www-authenticate",
     }
+)
+# The names that programs choose themselves: ``X-`` is the custom, ``HX-`` is
+# htmx, and the others belong to protocols of agents.
+_FAMILIES = ("x-", "hx-", "a2a-", "mcp-", "ratelimit", "access-control-")
+# No operation of A2A has a redirect.
+A2A: Final = Rule(_CONTENT - {"location"}, _FAMILIES)
+API: Final = Rule(_CONTENT | {"link"}, _FAMILIES)
+# A page of the agent, in its own origin. A page can isolate itself more.
+PAGE: Final = Rule(
+    _CONTENT
+    | {
+        "cross-origin-embedder-policy",
+        "cross-origin-opener-policy",
+        "origin-agent-cluster",
+        "permissions-policy",
+        "timing-allow-origin",
+    },
+    _FAMILIES,
 )
 # The forwards that can be open at the same time for one port.
 MAX_OPEN: Final = 16
@@ -180,8 +268,10 @@ def _named_hop(headers: CIMultiDictProxy[str] | CIMultiDict[str]) -> set[str]:
     }
 
 
-def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
-    """The headers that go to the port."""
+def request_headers(
+    request: web.Request, port: int, own: Mapping[str, str] | None = None
+) -> CIMultiDict[str]:
+    """The headers that go to the port. The app sets the ones of ``own``."""
     out: CIMultiDict[str] = CIMultiDict()
     named = _named_hop(request.headers)
     for name, value in request.headers.items():
@@ -198,42 +288,34 @@ def request_headers(request: web.Request, port: int) -> CIMultiDict[str]:
             continue
         out.add(name, value)
     out["Host"] = f"127.0.0.1:{port}"
+    out["Accept-Encoding"] = "identity"
+    for name, value in (own or {}).items():
+        out[name] = value
     return out
 
 
-def response_headers(
+def answer_headers(
+    rule: Rule,
     headers: CIMultiDictProxy[str] | CIMultiDict[str],
-    keep: Collection[str] | None = None,
-    drop: Collection[str] = (),
     location: Relocate | None = None,
+    own: Mapping[str, str] | None = None,
 ) -> CIMultiDict[str]:
-    """The headers of the answer that go back to the caller. The headers of
-    ``drop`` (lower case) do not pass. With ``keep``, only those headers pass
-    (lower case), and ``Location`` only as a path of the same origin.
-    ``location`` gives the new ``Location``, or ``None`` to drop it."""
+    """The headers of the answer that go back to the caller: the ones that
+    ``rule`` keeps, and ``own``, which the app sets. ``location`` gives the new
+    ``Location``, or ``None`` to drop it. With no ``location``, none passes."""
     out: CIMultiDict[str] = CIMultiDict()
     named = _named_hop(headers)
     for name, found in headers.items():
         lower = name.lower()
-        if (
-            lower in _HOP
-            or lower in named
-            or lower in _RESPONSE_DROP
-            or lower in drop
-            or lower.startswith(_OWN)
-        ):
+        if lower in _HOP or lower in named or not rule.keeps(lower):
             continue
-        value = found
-        if location is not None and lower == "location":
-            moved = location(found)
-            if moved is None:
-                continue
-            value = moved
-        if keep is not None and (
-            lower not in keep or (lower == "location" and not same_origin_path(value))
-        ):
-            continue
-        out.add(name, value)
+        value: str | None = found
+        if lower == "location":
+            value = None if location is None else location(found)
+        if value is not None:
+            out.add(name, value)
+    for name, value in (own or {}).items():
+        out[name] = value
     return out
 
 
@@ -292,26 +374,23 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     path_qs: str,
     body: bytes,
     *,
+    rule: Rule,
+    sent: Mapping[str, str] | None = None,
     extra: Mapping[str, str] | None = None,
-    headers: Mapping[str, str] | None = None,
-    keep: Collection[str] | None = None,
     total: float | None = None,
-    drop: Collection[str] = (),
     tap: Tap | None = None,
     location: Relocate | None = None,
 ) -> web.StreamResponse:
     """Send the request to the port behind ``socket`` and stream the answer.
-    ``path_qs`` is the encoded path and query for the port. ``extra`` adds or
-    replaces headers of the answer. ``headers`` replaces the request headers.
-    ``keep`` is the list of answer headers that pass (``response_headers``).
-    ``total`` limits the whole call, in seconds. ``drop`` is a list of answer
-    headers (lower case) that do not pass. ``tap`` sees each part of the
+    ``path_qs`` is the encoded path and query for the port. ``rule`` names the
+    answer headers that pass, and ``location`` changes the ``Location`` header
+    (``answer_headers``). ``sent`` and ``extra`` are the headers that the app sets
+    on the request and on the answer. ``total`` limits the whole call, in
+    seconds. ``tap`` sees each part of the
     answer after the caller got it, and the end only of a whole answer.
-    ``location`` changes the ``Location`` header (``response_headers``).
     Raise ``PortDownError`` when the port does not answer before the answer
     starts: ``PortUnreachableError`` when there was no connection, and
     ``PortTimeoutError`` when no answer came in time."""
-    sent = request_headers(request, port) if headers is None else headers
     connector = aiohttp.UnixConnector(path=socket)
     timeout = aiohttp.ClientTimeout(
         total=total, sock_connect=CONNECT_SECONDS, sock_read=READ_SECONDS
@@ -324,7 +403,7 @@ async def forward(  # noqa: PLR0913 - one request and its parts
             upstream = await session.request(
                 request.method,
                 URL(f"http://127.0.0.1:{port}{path_qs}", encoded=True),
-                headers=sent,
+                headers=request_headers(request, port, sent),
                 data=body if body or request.method not in {"GET", "HEAD"} else None,
                 allow_redirects=False,
             )
@@ -336,10 +415,8 @@ async def forward(  # noqa: PLR0913 - one request and its parts
                 tap.start(upstream.status, upstream.headers)
             response = web.StreamResponse(
                 status=upstream.status,
-                headers=response_headers(upstream.headers, keep, drop, location),
+                headers=answer_headers(rule, upstream.headers, location, extra),
             )
-            for name, value in (extra or {}).items():
-                response.headers[name] = value
             if upstream.headers.get("Content-Length") is not None:
                 response.content_length = int(upstream.headers["Content-Length"])
             await response.prepare(request)
@@ -382,6 +459,7 @@ async def fetch(  # noqa: PLR0913 - one request and its parts
     timeout = aiohttp.ClientTimeout(total=seconds, sock_connect=CONNECT_SECONDS)
     sent: CIMultiDict[str] = CIMultiDict(headers or {})
     sent["Host"] = f"127.0.0.1:{port}"
+    sent["Accept-Encoding"] = "identity"
     try:
         async with (
             aiohttp.ClientSession(connector=connector, timeout=timeout) as session,

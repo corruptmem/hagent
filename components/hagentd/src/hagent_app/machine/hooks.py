@@ -20,7 +20,7 @@ the agent, with these rules:
   ``X-Content-Type-Options: nosniff``. So a browser runs no script of the
   answer, also when the operator opens the link. The answer loses its
   cookies (``port_proxy.py``): the route is on the origin of the UI. Only
-  a short list of answer headers passes (``port_proxy.WEBHOOK_KEEP``), and
+  a short list of answer headers passes (``port_proxy.WEBHOOK``), and
   ``Location`` only as a path of the same origin.
 - The app does not start a stopped machine for a webhook call: the call
   answers 502.
@@ -248,8 +248,9 @@ class Hooks:
                 port.port,
                 f"{raw_path}?{query}" if query else raw_path,
                 body,
+                rule=port_proxy.WEBHOOK,
                 extra=HEADERS,
-                keep=port_proxy.WEBHOOK_KEEP,
+                location=lambda v: v if port_proxy.same_origin_path(v) else None,
                 total=max(deadline - loop.time(), 0.001),
             )
         except port_proxy.PortDownError:

@@ -157,20 +157,6 @@ PORT_POLICY: Final = (
     "style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; "
     "frame-src 'self'; base-uri 'self'; worker-src 'self' blob:"
 )
-# The answer headers of the machine that a ui or api answer drops: the
-# policies, the report addresses, and the headers that start a load or a
-# navigation that the policy does not control.
-PORT_DROP: Final = frozenset(
-    {
-        "content-security-policy",
-        "content-security-policy-report-only",
-        "reporting-endpoints",
-        "report-to",
-        "nel",
-        "refresh",
-        "link",
-    }
-)
 PORT_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -424,8 +410,12 @@ class SandboxOrigins:
                     port.port,
                     f"{path}?{query}" if query else path,
                     body,
+                    # No policy, no report address and no header that starts a
+                    # load or a navigation that the policy does not control.
+                    rule=port_proxy.PAGE,
                     extra={**PORT_HEADERS, "Content-Security-Policy": PORT_POLICY},
-                    drop=PORT_DROP,
+                    # A script of the page can open each address too.
+                    location=lambda value: value,
                 )
         except port_proxy.PortBusyError:
             return web.Response(
