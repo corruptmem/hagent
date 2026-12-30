@@ -154,6 +154,10 @@ class Record:
 
     def _end(self, reason: str | None = None) -> None:
         self.ended, self.reason = True, reason
+        self.close_calls(reason)
+
+    def close_calls(self, reason: str | None) -> None:
+        """No tool runs any more. Each open call gets its result before the end."""
         for ident in list(self.open):
             if reason is not None or ident not in self.last_calls:
                 self.refused(ident, "the turn ended before a result")

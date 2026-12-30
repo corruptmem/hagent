@@ -517,3 +517,18 @@ async def test_a_stop_after_a_crash_keeps_an_answer_that_arrived(
     assert "stopped this turn" not in context
     assert "stop_confirmed_at" in fake.items[item]["data"]
     assert program.records() == []
+
+
+async def test_each_call_has_its_result_before_the_end_of_the_turn(
+    program: Program,
+) -> None:
+    """The last call of a failed turn is still open at its end."""
+    argv = ("--one", "--json", "--session", "work", "--prompt", "Hi")
+    end: Reply = {"end_silently": {}}
+    assert await program.run(*argv, script=lambda *_: end) == 1
+    (turn,) = turn_folders(Store(program.settings.state).sessions / "work")
+    kept = [json.loads(x) for x in _file(str(turn / "turn.jsonl")).splitlines()]
+    shown = [e for e in program.events() if e["type"] != "session"]
+    assert shown == kept
+    assert [e["type"] for e in shown[-2:]] == ["tool_result", "turn_failed"]
+    assert sum(e["type"] == "turn_failed" for e in shown) == 1

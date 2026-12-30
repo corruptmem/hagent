@@ -892,6 +892,8 @@ class Turns:
             self._history.told()
         # With JSON lines, this event is the result on stdout. So the turn ends only
         # when the reader has it.
+        if turn is not None:
+            turn.record.close_calls(result.reason)
         event = end_event(result)
         self._front.event(event)
         if result.place == "stdout":
