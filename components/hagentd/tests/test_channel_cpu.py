@@ -7,6 +7,7 @@ import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
@@ -103,7 +104,7 @@ COMMANDS: dict[str, Any] = {
     "PUT /self/repos/<name>": {"path": "/root/project"},
     "POST /shutdown/ready": {},
     "POST /proposals/<id>/decline": {"note": "Done"},
-    "POST /ha/api/services/<domain>/<service>": {"entity_id": "light.hall"},
+    "POST /ha/api/services/<domain>/<service>": {"entity_id": "light.kitchen"},
     "PUT /notes/<target>": {"text": "Read", "seen": ""},
     "PUT /outputs/<key>": {"platform": "sensor", "name": "Test"},
     "POST /outputs/<key>/value": {"value": "on"},
@@ -122,7 +123,7 @@ COMMANDS: dict[str, Any] = {
     "PUT /rooms/hearing": {"hears": True},
     "POST /messages": {"text": "Hello"},
     "PATCH /messages/<id>": {"append": "Hello"},
-    "POST /messages/<id>/pin": {},
+    "POST /messages/<id>/pin": {"title": "Test"},
     "PUT /messages/options": {"options": []},
     "POST /inbox/items": {"name": "test", "text": "Test"},
     "POST /inbox/ack": {"ids": ["inbox-1"]},
@@ -177,6 +178,21 @@ def _check(samples: list[Cpu]) -> None:
     assert min(s.database for s in samples) < 0.100, samples
 
 
+async def _room_path(env: Env, agent: str, route: str) -> str:
+    path = route.split()[1]
+    status, room = await env.call(agent, "POST", "/rooms", COMMANDS["POST /rooms"])
+    assert status == 201
+    ident = room["id"]
+    if path.endswith("/reactions"):
+        status, _ = await env.call(
+            agent, "POST", f"/rooms/{ident}/messages", {"text": "Hi"}
+        )
+        assert status == 201
+        if route.startswith("DELETE"):
+            path += "?emoji=👍"
+    return path.replace("<id>", ident)
+
+
 async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]:
     path = route.split()[1]
     ident = "1" * 32
@@ -189,6 +205,20 @@ async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]
         (item,) = await env.read(agent, wait=25)
         ident = item["id"]
         command = {"result": [1] * 97999 + ["end"]}
+    elif path.startswith("/inbox/<id>"):
+        status, _ = await env.call(agent, "POST", "/inbox/items", {"name": "test"})
+        assert status == 201
+        (item,) = await env.read(agent, wait=25)
+        ident = item["id"]
+    elif path.startswith("/requests/<id>"):
+        ident = "req-" + ident
+    elif path.endswith("/files/<id>"):
+        ident = "file-" + ident
+        path = path.replace("<item>", "inbox-1")
+    elif path.startswith("/rooms/<id>"):
+        path = await _room_path(env, agent, route)
+    elif route == "DELETE /notes/<target>":
+        path += "?seen="
     elif path.startswith("/messages/<id>"):
         _, post = await env.call(
             agent,
@@ -215,9 +245,8 @@ async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]
         # Protobuf field 2, wire type 2, length 32 MiB minus its five-byte header.
         return path, b"\x12\xfb\xff\xff\x0f" + bytes(bodies.MAX_BODY_BYTES - 5)
     path = path.replace("<id>", ident).replace("<domain>/<service>", "light/turn_on")
-    path = path.replace("<entity_id>", "automation.test").replace(
-        "<target>", "light.hall"
-    )
+    entity = "automation.test" if path.startswith("/automations/") else "light.kitchen"
+    path = path.replace("<entity_id>", entity).replace("<target>", "light.hall")
     path = path.replace("<time>", "2026-01-01T00:00:00Z").replace("<n>", "1")
     path = re.sub("<[^>]+>", "test", path)
     if path.endswith("/image"):
@@ -227,33 +256,67 @@ async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]
     )
 
 
-@pytest.mark.parametrize("route", sorted(ROUTES - MODELS.keys()))
-async def test_channel_cpu(
-    tmp_path: Path, route: str, a2a_port: Port, machine: Machine
-) -> None:
+async def _request(
+    env: Env,
+    route: str,
+    a2a_port: Port,
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[str, str, bytes | None]:
     method, template = route.split()
-    async with chat_env(tmp_path, all_routes=True) as env:
-        if template.startswith("/apis/"):
-            sender, receiver = await _open(env, machine)
-            path, data = (
-                f"/apis/{receiver.id}/data/test",
-                bytes(bodies.MAX_COMMAND_BYTES),
+    data: bytes | None
+    if template.startswith("/apis/"):
+        sender, receiver = await _open(env, machine)
+        path, data = (
+            f"/apis/{receiver.id}/data/test",
+            bytes(bodies.MAX_COMMAND_BYTES),
+        )
+    elif template.startswith("/a2a/"):
+        sender, receiver = await _pair(env, port=a2a_port.port)
+        path = f"/a2a/{receiver.id}/"
+        if method == "POST":
+            path += "message:send"
+            data = json.dumps(COMMANDS[route]).encode().ljust(bodies.MAX_COMMAND_BYTES)
+        else:
+            path += ".well-known/agent-card.json"
+            data = None
+    else:
+        if template.startswith(("/ha/", "/automations")):
+            env.h.ha.handlers["logbook/get_events"] = lambda _ha, _msg: []
+            rights = {
+                "view": True,
+                "propose": True,
+                "run": {"entities": ["automation.test"]},
+            }
+            sender = await env.machine_agent(
+                tools__ha={"control": {"areas": ["kitchen"]}, "automations": rights}
             )
-        elif template.startswith("/a2a/"):
-            sender, receiver = await _pair(env, port=a2a_port.port)
-            path = f"/a2a/{receiver.id}/"
-            if method == "POST":
-                path += "message:send"
-                data = (
-                    json.dumps(COMMANDS[route]).encode().ljust(bodies.MAX_COMMAND_BYTES)
-                )
-            else:
-                path += ".well-known/agent-card.json"
-                data = None
         else:
             sender = await env.machine_agent()
-            path, data = await _prepare(env, route, sender.id)
-        connector = aiohttp.UnixConnector(path=str(env.sock(sender.id)))
+        if route == "PUT /self/repos/<name>":
+            # The fake machine has no Git working tree.
+            assert env.machine.repos is not None
+            monkeypatch.setattr(
+                env.machine.repos, "_check", AsyncMock(return_value=None)
+            )
+        path, data = await _prepare(env, route, sender.id)
+    return sender.id, path, data
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES - MODELS.keys()))
+async def test_channel_cpu(
+    tmp_path: Path,
+    route: str,
+    a2a_port: Port,
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    method = route.split(maxsplit=1)[0]
+    async with chat_env(tmp_path, all_routes=True) as env:
+        sender_id, path, data = await _request(
+            env, route, a2a_port, machine, monkeypatch
+        )
+        connector = aiohttp.UnixConnector(path=str(env.sock(sender_id)))
         kind = otlp.PROTOBUF_TYPE if "/otel/" in path else "application/json"
         samples = []
         async with aiohttp.ClientSession(connector=connector) as session:
@@ -277,11 +340,16 @@ async def test_channel_cpu(
                             headers={"Content-Type": kind},
                         ) as response:
                             raw = await response.read()
-                            assert response.status not in {405, 413, 500, 501}, (
+                            assert response.status < 500 and response.status not in {
+                                405,
+                                413,
+                            }, (
                                 route,
                                 response.status,
                                 raw[:200],
                             )
+                            if response.status == 404:
+                                assert b"not_supported" not in raw, (route, raw[:200])
                             if path.endswith("/result"):
                                 assert response.status == 400 and b"bad_request" in raw
                 samples.append(cpu)
