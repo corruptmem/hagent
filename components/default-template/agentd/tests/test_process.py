@@ -121,9 +121,10 @@ def test_the_program_responds_during_a_long_command(home: Home) -> None:
         )
         assert process.stdout is not None
         times: list[float] = []
+        sources: list[socket.socket | IO[str]] = [signals, process.stdout]
         ready: list[socket.socket | IO[str]] = []
         while process.stdout not in ready:
-            ready = select.select([signals, process.stdout], [], [], LIMIT)[0]
+            ready = select.select(sources, [], [], LIMIT)[0]
             assert ready
             if signals in ready:
                 assert signals.recv(100) == b"WATCHDOG=1"
