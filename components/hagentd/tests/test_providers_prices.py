@@ -97,7 +97,12 @@ def test_dynamic_and_unknown_prices_raise() -> None:
 
 
 def _models(entries: dict[str, Any]) -> dict[str, Any]:
-    return {"data": [{"id": k, "pricing": v} for k, v in entries.items()]}
+    top = {"max_completion_tokens": 8000}
+    return {
+        "data": [
+            {"id": k, "pricing": v, "top_provider": top} for k, v in entries.items()
+        ]
+    }
 
 
 async def test_refresh_stores_prices_and_updates_table(

@@ -34,7 +34,7 @@ from typing import Any
 
 from hagent_app import json_body
 from hagent_app.json_body import BodyRefusedError, Changes, Content, Fields
-from hagent_app.json_media import Media
+from hagent_app.json_media import Family, Media
 from hagent_app.json_text import Raw
 
 _LOG = logging.getLogger(__name__)
@@ -55,12 +55,12 @@ class JsonWorker:
         # True after a failed start: the steps run in the app.
         self._in_app = False
 
-    async def read(self, raw: Raw) -> WorkerBody:
+    async def read(self, raw: Raw, family: Family) -> WorkerBody:
         """Parse ``raw`` in the worker. The caller has the turn of the app
         (``bodies.Bodies.turn``), drops the body at the end and does not change
         ``raw``. Raise ``BodyRefusedError`` or ``JsonWorkerError``."""
         try:
-            values = await self.run(json_body.read, memoryview(raw))
+            values = await self.run(json_body.read, memoryview(raw), family)
         except asyncio.CancelledError:
             await self.drop()
             raise
@@ -184,6 +184,7 @@ class WorkerBody:
             changes.marks,
             keep,
             changes.family,
+            changes.usage,
         )
         return Content(out[:size].toreadonly(), ascii_size, Media(*attachments))
 

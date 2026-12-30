@@ -188,6 +188,11 @@ def prompt(content: Any) -> bytes:
     return json.dumps({"model": "openai/gpt-4o-mini", "messages": [message]}).encode()
 
 
+def many_values(values: str) -> bytes:
+    """A model call with ``values`` in a field that can hold any JSON."""
+    return prompt("Hi").removesuffix(b"}") + f', "metadata": {values}}}'.encode()
+
+
 # ---------------------------------------------------------- each path (AC 1, 3)
 
 HAGENT_PATHS = (
@@ -722,7 +727,7 @@ async def test_a_body_that_grows_counts_before_the_dump(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``1e15`` has 4 bytes in the body and 18 bytes for the provider."""
-    raw = prompt("").replace(b'""', b"[" + b"1e15," * 100_000 + b"1]")
+    raw = many_values("[" + "1e15," * 100_000 + "1]")
     env.models.limit = 4 * MIB
     env.go.clear()
     first = asyncio.create_task(env.call("POST", CHAT, raw))
@@ -765,7 +770,9 @@ async def test_text_does_not_grow(env: Env) -> None:
         assert (await env.call("POST", CHAT, raw))[0] == 200
         sent = env.sent.pop().content
         assert json.loads(sent)["messages"][0]["content"] == content
-        assert len(sent) <= len(raw)
+        # The app adds an output limit and the standard tier.
+        added = ', "service_tier": "default", "max_completion_tokens": 4096'
+        assert len(sent) <= len(raw) + len(added)
 
 
 async def test_a_fault_of_the_worker_fails_only_its_own_call(
@@ -785,7 +792,7 @@ async def test_a_fault_of_the_worker_fails_only_its_own_call(
 
 
 async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
-    raw = prompt([[]] * 50_000)
+    raw = many_values(json.dumps([[]] * 50_000))
     tracemalloc.start()
     try:
         parsed = json.loads(raw)
@@ -830,7 +837,9 @@ async def test_large_normal_model_calls_pass_unchanged(env: Env) -> None:
         [*history, result],
         [{"role": "user", "content": "\ud800 a lone surrogate"}],
     ):
-        body = {"model": "gpt-4o-mini", "messages": messages, "tools": [tool]}
+        body: dict[str, Any] = {"model": "gpt-4o-mini", "messages": messages}
+        body["tools"] = [tool]
+        body |= {"max_completion_tokens": 100, "service_tier": "default"}
         raw = json.dumps(body).encode()
         assert (await env.call("POST", CHAT, raw))[0] == 200
         sent = env.sent.pop()

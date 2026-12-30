@@ -1774,7 +1774,7 @@ Route: `POST /llm/openai/v1/decisions`
 
 Body fields with another name: `question` sets `questions`.
 
-Errors: `bad_request`, `model_not_allowed`, `budget_spent`, `rate_limited`, `too_large`, `upstream_error`.
+Errors: `bad_request`, `model_not_allowed`, `request_not_allowed`, `budget_spent`, `rate_limited`, `too_large`, `upstream_error`.
 
 Three types of question exist. predicate gives the probability of yes. choice has choices: [{value, description}] and gives one of them. score has levels: [{label, description}] from low to high and gives a number, 0 for the first level. Each one has type, name and instructions. For images or JSON values, send the whole payload with --body. Its form is the Decisions API of OpenAI. Decision models of OpenRouter do not work here.
 
