@@ -59,6 +59,8 @@ SOURCES = frozenset(
     }
 )
 PEER_SOURCE = "peer"
+# The longest ``result_key`` of a request.
+MAX_RESULT_KEY = 200
 ROOM_SOURCE = "room"
 # A message of a connected program outside hagent (TASK-274).
 OUTSIDE_SOURCE = "outside"
@@ -160,6 +162,8 @@ class InvocationRequest:
     - ``inbox``: the inbox of the item that a machine agent gets
       (TASK-266.2). A trigger, an ``invoke`` and the answer of a question can
       name one. Each other source leaves ``default``.
+    - ``result_key``: the name of the question (TASK-293.4). The on-failure result
+      ``last_result`` answers only with a result of the same key.
     """
 
     agent_id: str
@@ -172,9 +176,14 @@ class InvocationRequest:
     attachments: tuple[Attachment, ...] = ()
     operator: bool = False
     inbox: str = DEFAULT_INBOX
+    result_key: str | None = None
 
     def __post_init__(self) -> None:
         checked_inbox(self.inbox)
+        key = self.result_key
+        if key is not None and not (key.strip() and len(key) <= MAX_RESULT_KEY):
+            msg = f"'result_key' must be a text of 1 to {MAX_RESULT_KEY} characters"
+            raise ValueError(msg)
         check_attachments(self.attachments)
         if self.source not in SOURCES:
             msg = f"unknown invocation source {self.source!r}"
@@ -232,6 +241,19 @@ class InvocationRequest:
             key = f"{key}/inbox:{self.inbox}"
         return key
 
+    def schema_text(self, *, sort_keys: bool = True) -> str | None:
+        """The JSON text of the result schema, as SQLite writes it. The order of
+        the keys of an object has no meaning, so they are in one order."""
+        if self.result_schema is None:
+            return None
+        return json_text.dumps(
+            dict(self.result_schema),
+            ensure_ascii=False,
+            default=str,
+            separators=(",", ":"),
+            sort_keys=sort_keys,
+        )
+
     def to_json(self) -> str:
         """The JSON text that the queue row keeps."""
         return json_text.dumps(
@@ -255,6 +277,7 @@ class InvocationRequest:
                 ],
                 "operator": self.operator,
                 "inbox": self.inbox,
+                "result_key": self.result_key,
             },
             ensure_ascii=False,
             default=str,
@@ -278,6 +301,7 @@ class InvocationRequest:
             ),
             operator=raw.get("operator") is True,
             inbox=raw.get("inbox") or DEFAULT_INBOX,
+            result_key=raw.get("result_key"),
         )
 
 

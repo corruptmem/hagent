@@ -1578,6 +1578,7 @@ The action targets the agent device, or any entity of that device.
 | `timeout` | Maximum wait in seconds. The default is 30. |
 | `on_timeout` | `cancel`: stop the invocation, write nothing, and return an error. `continue`: finish in the background. The default is `cancel` for agents that name control entities (`tools.ha.control.entities`), and `continue` for other agents. |
 | `inbox` | The inbox of the machine agent that gets the invocation (design-machine section 5.7.6). The default is `default`. The action refuses the field when the app has a link revision before 19. |
+| `result_key` | The name of the question, 1 to 200 characters. The on-failure result `last_result` then gives only a result with the same key (section 9.7). The action refuses the field when the app has a link revision before 26. |
 
 When `wait` is true, the action returns response data:
 
@@ -1762,13 +1763,24 @@ The definition sets the on-failure result (`on_failure.mode`):
 
 | Mode | Result |
 |---|---|
-| `last_result` (default) | The result of the last successful invocation from the same source. If no earlier result exists, the router returns an error. |
+| `last_result` (default) | The result of the last successful invocation that asked the same. If no such result exists, the router returns the error `no_last_result`. |
 | `fixed` | A value from the definition. |
 | `no_change` | No result and no writes. The caller receives an empty result. |
 | `error` | An error to the caller. |
 
 The response data and the history mark the path as `fallback`, with the
 reason. The status sensor shows the reason.
+
+An earlier invocation asked the same when these facts are equal (TASK-293.4):
+
+- the agent and the source, and the conversation if there is one;
+- the **result key**: a name that the caller gives to its question
+  (`result_key`). No key is equal only to no key. An AI Task uses its task name;
+- the result schema of the request. The order of the keys of an object does not
+  matter. No schema is equal only to no schema.
+
+The app does not compare the text or the data. So a caller with more than one
+question for an agent gives each question its own key.
 
 ### 9.8 Forks
 
@@ -2152,8 +2164,11 @@ The export holds every entry of the data folder except the entries of
 `options.json`, the radio store, the repository mirrors, the key of the
 GitHub App and the left-over folders of the removed harnesses. A new state
 folder of a later version comes along by default. The export never holds the
-HA token: the token is in the environment, not in the data folder. The export
-does not hold the machines.
+HA token: the token is in the environment, not in the data folder.
+
+The export holds the machines only with `--machines` (TASK-293.20). The archive of
+each machine and `machines.json` then follow `data/`, and the format is 2.
+`docs/design-machine.md` (section 19.10) describes it.
 
 The restore runs on a stopped app (`podman run`, not `podman exec`). It
 refuses a data folder that is not empty, and an export with a migration
@@ -2168,7 +2183,9 @@ link secret. The HA integration uses the installation ID as the unique ID
 of its config entry. So the entry, its entities and their history go on;
 the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
-new ones at the first start, and the operator adds the integration again.
+new ones at the first start. When the new install has the address of the old one, the
+integration changes nothing and says that another hagent answers. The operator removes the
+config entry, and HA removes its entities. Then the operator adds the integration again.
 The agent IDs stay, and the unique ID of each entity holds the agent ID. So in
 one HA only one of the two entries has the entities of an agent. The integration
 never changes an entity of another entry (TASK-292.21).
@@ -2320,7 +2337,9 @@ A skill from GitHub is hostile input. These rules apply:
 - GitHub gives only a part of the file list of a very large repository. The
   app refuses such a repository, because a file of the skill can be missing.
 - The files are text in the database. The app writes no file of a skill to
-  its disk for an install, and runs none.
+  its disk for an install, and runs none. For a preview, the app starts
+  its own scanner in Python isolated mode with an empty environment. It
+  sends the file names and text as JSON through standard input.
 - The operator sees the repository, the folder, the commit, the text of
   `SKILL.md` and the text of each file before Install. The UI shows them as
   plain text, and each character with no visible form as its code. Two
@@ -2718,8 +2737,10 @@ keys to HA and never writes them to logs.
 - A budget is spent while its rest is 0 or less. A refused reservation also
   **holds** its budget (TASK-131): while the rest is smaller than the refused
   amount, the budget counts as spent. A hold ends after 30 minutes
-  (`HOLD_CHECK_INTERVAL`, TASK-164) or at an app start. A refusal of the
-  model API of the channel makes no hold (TASK-210.37).
+  (`HOLD_CHECK_INTERVAL`, TASK-164) or at an app start. For the model API
+  of the channel, the first check makes no hold. If the reservation then
+  fails, the hold uses the cost of the same call with no cache marks and
+  the lowest output limit. The agent can try that cheaper call.
 - Cost sensors in HA show the cost of each agent each day.
 
 ## 18. Failure handling

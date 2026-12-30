@@ -23,7 +23,7 @@ from hagent_app.skills.fetch import FetchError, parse_origin
 
 # A host path that goes into a ``raw.lxc`` mount entry and into device
 # values. Only these characters, so that no value can add an entry.
-SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.-]+$")
+SAFE_PATH = re.compile(r"/[A-Za-z0-9/_.-]+")
 # The size of the isolated user ID range of one machine (Incus default).
 IDMAP_SIZE = 65536
 
@@ -107,6 +107,8 @@ class MachineConfig:
       operator saves a few definition changes on a busy day. 50 versions of
       120 MiB use 5.9 GiB, so they leave room below the default cap of
       10 GiB for the newest scheduled and agent versions.
+    - ``versions_operator``: the number of versions of the operator that
+      retention keeps (TASK-293.9). The cap never removes one.
     - ``version_days``: the days that a definition-change version and a
       broken version stay.
     - ``version_agent_saves``: the agent saves in one day (runaway limit).
@@ -150,6 +152,7 @@ class MachineConfig:
     versions_scheduled: int = 14
     versions_agent: int = 20
     versions_definition: int = 50
+    versions_operator: int = 10
     version_days: int = 30
     version_agent_saves: int = 60
     version_schedule_hours: int = 24
@@ -168,7 +171,7 @@ class MachineConfig:
             raise ValueError(msg)
         if not self.held_mib:
             object.__setattr__(self, "held_mib", default_held_mib(memory_limit()))
-        if not SAFE_PATH.match(self.root_dir):
+        if not SAFE_PATH.fullmatch(self.root_dir):
             msg = f"machine.root_dir is not a safe absolute path: {self.root_dir!r}"
             raise ValueError(msg)
         if isinstance(self.image_origins, str):
@@ -185,7 +188,7 @@ class MachineConfig:
             object.__setattr__(
                 self, "pool_dir", f"/var/lib/incus/storage-pools/{self.pool}"
             )
-        if not SAFE_PATH.match(self.pool_dir):
+        if not SAFE_PATH.fullmatch(self.pool_dir):
             msg = f"machine.pool_dir is not a safe absolute path: {self.pool_dir!r}"
             raise ValueError(msg)
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", self.name_prefix):
@@ -207,6 +210,7 @@ class MachineConfig:
             "versions_scheduled",
             "versions_agent",
             "versions_definition",
+            "versions_operator",
             "version_days",
             "version_agent_saves",
             "version_schedule_hours",

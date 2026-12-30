@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.agents import AgentsComponent
 from hagent_app.agents.record_retention import RecordRetentionComponent
 from hagent_app.agents.retention import AgentRetentionComponent
-from hagent_app.backup import BackupComponent
+from hagent_app.backup import BackupComponent, machines
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.github import GitHubComponent
@@ -37,7 +37,7 @@ from hagent_app.health import HEALTH_PATH
 from hagent_app.http import HttpServer
 from hagent_app.ingress import IngressGuard, UiComponent
 from hagent_app.ingress.origin import OriginGuard
-from hagent_app.login import LoginComponent
+from hagent_app.login import LOGIN_PATH, LoginComponent
 from hagent_app.push import PushComponent
 from hagent_app.radio.store import RadioStore
 from hagent_app.storage import Database, transaction
@@ -115,6 +115,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.machine.decisions import (  # noqa: PLC0415 - import cycle
         RequestDecisions,
     )
+    from hagent_app.machine.export_control import (  # noqa: PLC0415 - import cycle
+        ExportControl,
+    )
     from hagent_app.machine.hooks import (  # noqa: PLC0415 - import cycle
         ROUTES as HOOK_ROUTES,
     )
@@ -181,7 +184,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_middleware(guard.middleware)
     # The Origin and Host check of the API (TASK-210.5): no cross-site
     # request and no DNS rebinding.
-    origin = OriginGuard(exempt_paths=LinkComponent.exempt_paths)
+    origin = OriginGuard(
+        exempt_paths=LinkComponent.exempt_paths, own_scheme_paths=(LOGIN_PATH,)
+    )
     http.add_middleware(origin.middleware)
     # The login (TASK-267.1). Each route needs a session, but not these: they
     # check their caller themselves, or they tell nothing (the health route).
@@ -486,6 +491,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # stops late.
     backup = BackupComponent()
     backup.handlers[MAINTENANCE_COMMAND] = MaintenanceControl(maintenance)
+    backup.handlers[machines.COMMAND] = ExportControl(machine.export_parts)
     # The stall watch and the memory report (TASK-180). It starts first and
     # stops last, so that the watch sees the start and the stop of the
     # other components.

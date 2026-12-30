@@ -24,7 +24,7 @@ from hagent_app.login import person_of
 from hagent_app.machine import chat_reads
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.messages import operator_json
-from hagent_app.machine.traffic_text import forms, scrub
+from hagent_app.redact import forms, scrub
 
 if TYPE_CHECKING:
     from hagent_app.agents import AgentReader

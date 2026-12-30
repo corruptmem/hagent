@@ -73,6 +73,12 @@ export interface MachineInboxItem extends StopState {
   removed?: boolean;
   /** The agent has the item, so the operator can stop its turn (TASK-293.1). */
   stoppable?: boolean;
+  /** The operator can send the failed item again now (TASK-293.7). */
+  resendable?: boolean;
+  /** The failed item that this one repeats. */
+  resent_from?: string | null;
+  /** The item that repeats this failed one. */
+  resent_as?: string | null;
 }
 
 /** The waiting items of one inbox. */
@@ -226,6 +232,8 @@ export interface MachineMessageEntry extends EntryNotice, StopState {
   failed?: boolean;
   /** The operator removed the message from the inbox (TASK-210.26). */
   removed?: boolean;
+  /** The operator can send the failed message again now (TASK-293.7). */
+  resendable?: boolean;
   /** The inbox of the item: `default`, or the one of the question that the
    * message answers (TASK-266.2). */
   inbox?: string;
@@ -616,6 +624,12 @@ export const machineChatApi = {
     request<MachineInboxItem>(
       "POST",
       `${base(agentId)}/machine/inbox/${encodeURIComponent(itemId)}/stop`,
+    ),
+  /** Send a failed item again. The answer is the new item. */
+  resendItem: (agentId: string, itemId: string) =>
+    request<MachineInboxItem>(
+      "POST",
+      `${base(agentId)}/machine/inbox/${encodeURIComponent(itemId)}/resend`,
     ),
   turns: (
     agentId: string,

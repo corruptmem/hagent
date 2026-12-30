@@ -59,7 +59,12 @@ from typing import TYPE_CHECKING, Final
 from aiohttp import web
 
 from hagent_app.ingress.guard import Network, address_allowed
-from hagent_app.ingress.origin import LOOPBACK_NAMES, UiHosts, host_name
+from hagent_app.ingress.origin import (
+    LOOPBACK_NAMES,
+    UiHosts,
+    from_origins,
+    host_name,
+)
 from hagent_app.login import LoginRequiredError, SessionCheck
 from hagent_app.machine import port_proxy
 from hagent_app.machine.ports import NAME, Port
@@ -74,7 +79,7 @@ PROXY_PATH = "/view-proxy"
 TOKEN_SECONDS = 3600
 # A UI origin: a scheme, a host and an optional port. Nothing else, so that
 # it can go into a header and a script.
-_ORIGIN = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]{1,255}$")
+_ORIGIN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]{1,255}")
 
 # The policy of the proxy page and of each view. A view runs its own
 # scripts and styles (inline), and shows images from data URLs. It makes no
@@ -157,20 +162,6 @@ PORT_POLICY: Final = (
     "style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; "
     "frame-src 'self'; base-uri 'self'; worker-src 'self' blob:"
 )
-# The answer headers of the machine that a ui or api answer drops: the
-# policies, the report addresses, and the headers that start a load or a
-# navigation that the policy does not control.
-PORT_DROP: Final = frozenset(
-    {
-        "content-security-policy",
-        "content-security-policy-report-only",
-        "reporting-endpoints",
-        "report-to",
-        "nel",
-        "refresh",
-        "link",
-    }
-)
 PORT_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -227,7 +218,7 @@ class Tokens:
             return None
         if expires < (time.time() if now is None else now):
             return None
-        if not _ORIGIN.match(ui_origin):
+        if not _ORIGIN.fullmatch(ui_origin):
             return None
         return Token(agent_id, ui_origin, expires)
 
@@ -248,7 +239,7 @@ def _unb64(text: str) -> str:
 
 
 def valid_ui_origin(origin: str) -> bool:
-    return bool(_ORIGIN.match(origin))
+    return bool(_ORIGIN.fullmatch(origin))
 
 
 def proxy_page(ui_origin: str) -> str:
@@ -346,7 +337,9 @@ class SandboxOrigins:
     async def _listen(self, agent_id: str, port: int) -> None:
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self._handler(agent_id))
-        runner = web.AppRunner(app, access_log=None)
+        # A closed tab ends its request at once. A quiet stream would else keep its
+        # place in the gate until ``READ_SECONDS`` (TASK-292.31).
+        runner = web.AppRunner(app, access_log=None, handler_cancellation=True)
         await runner.setup()
         site = web.TCPSite(runner, self._config.origin_host, port)
         try:
@@ -392,7 +385,7 @@ class SandboxOrigins:
         """Forward a request of ``/<name>/...`` to the ui or api port
         ``<name>`` of the agent."""
         name = request.path.removeprefix("/").partition("/")[0]
-        found = await self.port_of(agent_id, name) if NAME.match(name) else None
+        found = await self.port_of(agent_id, name) if NAME.fullmatch(name) else None
         if found is None:
             return web.Response(status=404, text="not found", headers=_NOT_FOUND)
         sock, port = found
@@ -424,8 +417,12 @@ class SandboxOrigins:
                     port.port,
                     f"{path}?{query}" if query else path,
                     body,
+                    # No policy, no report address and no header that starts a
+                    # load or a navigation that the policy does not control.
+                    rule=port_proxy.PAGE,
                     extra={**PORT_HEADERS, "Content-Security-Policy": PORT_POLICY},
-                    drop=PORT_DROP,
+                    # A script of the page can open each address too.
+                    location=lambda value: value,
                 )
         except port_proxy.PortBusyError:
             return web.Response(
@@ -463,10 +460,10 @@ def _port_refusal(request: web.Request) -> str | None:
       itself (design-machine section 8)."""
     if request.headers.get("Service-Worker", "").strip().lower() == "script":
         return "a service worker is not allowed"
-    origin = request.headers.get("Origin")
     # A TLS proxy in front of the sandbox ports makes the origin "https".
-    own = {f"http://{request.host}", f"https://{request.host}"}
-    if request.method not in SAFE_METHODS and origin is not None and origin not in own:
+    host = request.host.lower()
+    own = {f"http://{host}", f"https://{host}"}
+    if request.method not in SAFE_METHODS and not from_origins(request, own):
         return "the request comes from another origin"
     return None
 

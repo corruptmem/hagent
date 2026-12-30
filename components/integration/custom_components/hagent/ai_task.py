@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +23,7 @@ from homeassistant.helpers import llm
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .const import MAX_RESULT_KEY
 from .entity import HagentAgentEntity, HagentConfigEntry, setup_agent_platform
 from .invoke import (
     HagentInvocationError,
@@ -67,6 +69,14 @@ async def async_setup_entry(
         return [HagentAITaskEntity(runtime, agent_id)]
 
     setup_agent_platform(hass, entry, async_add_entities, "ai_task", factory)
+
+
+def result_key(name: str) -> str | None:
+    """The result key of a task: its name. So the app never answers a failed task
+    with the last result of another one. A long name becomes its hash."""
+    if len(name) > MAX_RESULT_KEY:
+        return hashlib.sha256(name.encode()).hexdigest()
+    return name if name.strip() else None
 
 
 def structure_schema(structure: probatio.Schema) -> dict[str, Any]:
@@ -226,6 +236,7 @@ class HagentAITaskEntity(HagentAgentEntity, ai_task.AITaskEntity):
             "data": {"task_name": task.name},
             "attachments": attachments,
             "caller": {"conversation_id": chat_log.conversation_id},
+            "result_key": result_key(task.name),
         }
         if task.structure is not None:
             fields["result_schema"] = structure_schema(task.structure)
@@ -252,6 +263,7 @@ class HagentAITaskEntity(HagentAgentEntity, ai_task.AITaskEntity):
                 },
                 "attachments": attachments,
                 "result_schema": evaluation_schema(questions),
+                "result_key": result_key(task.name),
             }
         )
         return ai_task.EvaluationTaskResult(

@@ -1,9 +1,11 @@
-"""The files of a running machine for the operator (TASK-210.14).
+"""The files of a machine for the operator (TASK-210.14): of the machine that
+runs now, or of one of its versions (TASK-293.18, ``snapshot_files.py``).
 
 The machine is hostile: root in it makes each file, name and link. So:
 
-- The app reads only through the Incus API of the instance (``sftp.py``),
-  never through a path of the host.
+- The app reads the machine only through the Incus API of the instance
+  (``sftp.py``), never through a path of the host. A version is a read-only
+  folder of the host: ``SnapshotReader`` follows no link there.
 - The app follows the symbolic links itself, one part of the path at a time
   and at most ``links`` of them. Then it opens a path with no link. If the
   machine changes a part between the check and the open, the new path still
@@ -17,7 +19,8 @@ The machine is hostile: root in it makes each file, name and link. So:
 - Each request has a limit for bytes, entries, lines, time and parallel
   requests. Views and downloads have their own places, so a long download
   stops no view. No request takes the lock of the agent or of the machine.
-- A machine that does not run gives its state. The app does not start it.
+- A machine that does not run gives its state. The app does not start it. A
+  version needs no machine that runs.
 - A stop or a restart of the machine ends its open reads first, and refuses
   new ones until the stop is done (``stopping``, TASK-239). An open SFTP
   session keeps the machine busy: Incus then kills it only after 30 s.
@@ -48,12 +51,15 @@ from collections.abc import (
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote, unquote_to_bytes
 
 from aiohttp import ClientError
 
 from hagent_app.machine.sftp import Attrs, SftpClient, SftpError, SftpProtocolError
+from hagent_app.machine.snapshot_files import SnapshotReader
+from hagent_app.machine.versions import VersionError
 
 if TYPE_CHECKING:
     from hagent_app.machine.incus import IncusClient
@@ -217,7 +223,9 @@ class Download:
 
 class MachineFiles:
     """The read requests. ``starting`` tells that a step of the outer shell
-    runs for an agent that is on."""
+    runs for an agent that is on. ``version_root`` gives the folder of a
+    version on the host, or ``None`` when the app cannot see it
+    (``MachineVersions.folder``)."""
 
     def __init__(
         self,
@@ -225,11 +233,14 @@ class MachineFiles:
         machines: Machines,
         starting: Callable[[str], Awaitable[bool]],
         limits: Limits | None = None,
+        *,
+        version_root: Callable[[str, str], Awaitable[Path | None]] | None = None,
     ) -> None:
         self._incus = incus
         self._machines = machines
         self._starting = starting
         self._limits = limits or Limits()
+        self._version_root = version_root
         self._views: Counter[str] = Counter()
         self._downloads: Counter[str] = Counter()
         # The reads of the repository mirror (TASK-241.7): their own places,
@@ -251,16 +262,18 @@ class MachineFiles:
 
     # --------------------------------------------------------- requests
 
-    async def view(self, agent_id: str, token: str | None) -> dict[str, Any]:
+    async def view(
+        self, agent_id: str, token: str | None, version: str | None = None
+    ) -> dict[str, Any]:
         """A directory with its entries, or a file with its text. With no
-        path: ``HOME``, else ``/``."""
+        path: ``HOME``, else ``/``. With no ``version``: of the machine now."""
         path = HOME if token is None else parse_path(token)
         limits = self._limits
         with self._slot(self._views, agent_id), _errors():
             deadline = asyncio.get_running_loop().time() + limits.seconds
             async with (
                 asyncio.timeout_at(deadline),
-                self._connect(agent_id) as sftp,
+                self._files(agent_id, version) as sftp,
             ):
                 try:
                     found, attrs = await self._walk(sftp, path)
@@ -275,14 +288,16 @@ class MachineFiles:
                 return await self._file(sftp, found, attrs)
 
     @asynccontextmanager
-    async def download(self, agent_id: str, token: str) -> AsyncIterator[Download]:
+    async def download(
+        self, agent_id: str, token: str, version: str | None = None
+    ) -> AsyncIterator[Download]:
         """Open a file for a download."""
         path = parse_path(token)
         limits = self._limits
         with self._slot(self._downloads, agent_id), _errors():
             async with (
                 asyncio.timeout(limits.download_seconds),
-                _connected(self._connect(agent_id), limits.seconds) as sftp,
+                _connected(self._files(agent_id, version), limits.seconds) as sftp,
             ):
                 async with asyncio.timeout(limits.seconds):
                     found, attrs = await self._walk(sftp, path)
@@ -357,7 +372,34 @@ class MachineFiles:
             if not places[agent_id]:
                 del places[agent_id]
 
-    async def _has_bytes(self, sftp: SftpClient, handle: bytes) -> bool:
+    def _files(
+        self, agent_id: str, version: str | None
+    ) -> contextlib.AbstractAsyncContextManager[Reader]:
+        return (
+            self._connect(agent_id)
+            if version is None
+            else self._snapshot(agent_id, version)
+        )
+
+    @asynccontextmanager
+    async def _snapshot(self, agent_id: str, version: str) -> AsyncIterator[Reader]:
+        """The files of a version. A stop of the machine does not end it."""
+        root = None
+        if self._version_root is not None:
+            try:
+                root = await self._version_root(agent_id, version)
+            except VersionError as err:
+                raise BrowseError(err.code, err.message) from err
+        if root is None:
+            raise BrowseError(
+                "version_unavailable",
+                "the app cannot read the snapshots of the pool; "
+                "see deploy/machine/README.md",
+            )
+        # One entry more than the limit shows that there are more.
+        yield SnapshotReader(root, self._limits.entries + 1)
+
+    async def _has_bytes(self, sftp: Reader, handle: bytes) -> bool:
         async with asyncio.timeout(self._limits.seconds):
             return bool(await sftp.read(handle, 0, 1))
 
@@ -399,13 +441,13 @@ class MachineFiles:
                 if not clients:
                     del self._open[agent_id]
 
-    async def _walk(self, sftp: SftpClient, path: bytes) -> tuple[bytes, Attrs]:
+    async def _walk(self, sftp: Reader, path: bytes) -> tuple[bytes, Attrs]:
         return await walk(
             sftp, path, links=self._limits.links, parts=self._limits.parts
         )
 
     async def _directory(
-        self, sftp: SftpClient, path: bytes, dir_attrs: Attrs, deadline: float
+        self, sftp: Reader, path: bytes, dir_attrs: Attrs, deadline: float
     ) -> dict[str, Any]:
         """The entries. The client makes the path of an entry: the path of
         the directory, ``/`` and the token of the name. ``token`` stands only
@@ -444,7 +486,7 @@ class MachineFiles:
 
     async def _resolve_links(
         self,
-        sftp: SftpClient,
+        sftp: Reader,
         directory: tuple[bytes, Attrs],
         found: list[tuple[bytes, Attrs]],
         deadline: float,
@@ -479,9 +521,7 @@ class MachineFiles:
                 raise
         return targets
 
-    async def _file(
-        self, sftp: SftpClient, path: bytes, attrs: Attrs
-    ) -> dict[str, Any]:
+    async def _file(self, sftp: Reader, path: bytes, attrs: Attrs) -> dict[str, Any]:
         """The text of a small text file. Else only the size and the type."""
         limits = self._limits
         data = b""
@@ -532,7 +572,7 @@ class MachineFiles:
         }
 
     async def _chunks(
-        self, sftp: SftpClient, handle: bytes, size: int
+        self, sftp: Reader, handle: bytes, size: int
     ) -> AsyncIterator[bytes]:
         """The bytes of the file up to its size at the open. A file that
         became shorter fails, so no short file looks complete."""
@@ -547,9 +587,10 @@ class MachineFiles:
 
 
 class Reader(Protocol):
-    """The read calls of ``SftpClient`` that a walk and a copy use. The
-    mirror of machine repositories (``mirror.py``) reads through it; tests
-    give a local folder."""
+    """The read calls of ``SftpClient`` that a view, a walk and a copy use.
+    ``SnapshotReader`` has them for a version. The mirror of machine
+    repositories (``mirror.py``) reads through it; tests give a local
+    folder."""
 
     async def lstat(self, path: bytes) -> Attrs: ...
 
@@ -682,8 +723,8 @@ def _place(path: bytes) -> dict[str, Any]:
 
 @asynccontextmanager
 async def _connected(
-    connection: contextlib.AbstractAsyncContextManager[SftpClient], seconds: float
-) -> AsyncIterator[SftpClient]:
+    connection: contextlib.AbstractAsyncContextManager[Reader], seconds: float
+) -> AsyncIterator[Reader]:
     """Open ``connection`` with a time limit for the open only."""
     async with asyncio.timeout(seconds):
         sftp = await connection.__aenter__()

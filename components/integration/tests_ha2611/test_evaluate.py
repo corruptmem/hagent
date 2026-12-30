@@ -91,6 +91,7 @@ async def test_evaluate_sends_the_questions_and_returns_answers() -> None:
         "state": {"temp": 4},
     }
     assert call["result_schema"] == evaluation_schema(QUESTIONS)
+    assert call["result_key"] == "heating check"
     assert call["on_timeout"] == "cancel"
 
 

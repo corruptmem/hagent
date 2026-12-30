@@ -93,6 +93,8 @@ export function useChangeEvents(): void {
           }
         } else if (event.topic === "agents") {
           void client.invalidateQueries({ queryKey: keys.agents });
+          // An agent that is off takes no item again (TASK-293.7).
+          if (event.id) reloader.changed(machineChatKeys.agent(event.id));
           // A new agent needs its budget bar in the agent list (TASK-182).
           void client.invalidateQueries({ queryKey: budgetsKey });
           // The name and the state of a member, and the end of a deleted one.

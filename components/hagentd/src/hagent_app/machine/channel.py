@@ -116,6 +116,10 @@ MAX_MODEL_CALLS = 16
 # so that the agent gets the answer. It also waits for this time when the agent
 # is gone, and the close of the channel waits for it.
 LINGER_SECONDS = 2.0
+# The close of a channel waits for its open requests for this time, then cancels
+# them. aiohttp can wait for it twice. The default of aiohttp is 60 s, and the
+# whole app has only 5 s for the stop of all machines (TASK-292.31).
+SHUTDOWN_SECONDS = 0.5
 # How long ``cut`` waits for the requests that it cancelled.
 CUT_SECONDS = 5.0
 OFF_TEXT = "the operator turned this agent off"
@@ -565,6 +569,7 @@ class ChannelServer:
             handle_signals=False,
             lingering_time=LINGER_SECONDS,
             keepalive_timeout=KEEPALIVE_SECONDS,
+            shutdown_timeout=SHUTDOWN_SECONDS,
         )
         await runner.setup()
         path.unlink(missing_ok=True)  # noqa: ASYNC240 - one local unlink
@@ -582,8 +587,8 @@ class ChannelServer:
         site.path.unlink(missing_ok=True)
 
     async def close_all(self) -> None:
-        for agent_id in list(self._sites):
-            await self.close(agent_id)
+        # Together: the stop of the app has a time limit for all machines.
+        await asyncio.gather(*(self.close(a) for a in list(self._sites)))
         await self._total.worker.close()
 
     async def cut(self, agent_id: str) -> None:

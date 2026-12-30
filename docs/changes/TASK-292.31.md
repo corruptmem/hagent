@@ -1,0 +1,2 @@
+- Machine: a closed browser tab frees its place at a port of an agent page at once. Before, a quiet stream kept the place for up to 5 minutes, so a page that the operator reloaded could answer 429 (TASK-292.31).
+- Machine: an open Home Assistant WebSocket of a machine no longer holds the delete of the agent or the stop of the app. The app closes it, and the stop keeps the time to write the records of the last calls (TASK-292.31).

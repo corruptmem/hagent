@@ -10,6 +10,9 @@ then starts with the same agents. Terms:
 - **Manifest**: ``manifest.json``, the first member. It holds the format
   version (``FORMAT``), the time of the export, the installation ID, the
   applied migration versions, the database file names and the agents.
+- **Machines** (``--machines``, ``hagent_app.backup.machines``): after ``data/``,
+  the root file system of each machine, then ``machines.json``. Such a file has the
+  format 2.
 - **Left out**: the entries of the data folder that the export does not
   hold (``LEFT_OUT``), each with its reason. Every other entry comes along,
   so a new state folder of a later version is in the export by default.
@@ -17,6 +20,8 @@ then starts with the same agents. Terms:
 The export is consistent while the app runs
 (``hagent_app.backup.snapshot``, ``hagent_app.backup.control``):
 
+0. It asks the running app if it uses the database of the data folder
+   (``hagent_app.backup.identity``). Each request for a machine asks it again.
 1. It pauses the git writes of the running app through the control socket.
    When no app runs, no pause is necessary.
 2. It copies each database file with the SQLite online backup API. The
@@ -26,6 +31,7 @@ The export is consistent while the app runs
 3. It adds the copies and the other entries of the data folder to the
    export file. The git directories do not change during the pause.
 4. It ends the pause.
+5. With ``machines``, it adds the archive of each machine.
 
 The restore refuses a data folder that is not empty, and an export with a
 migration that this version of the app does not know. It extracts each
@@ -44,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import json
 import logging
 import os
@@ -58,9 +65,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import IO, Any, cast
 
+from hagent_app.backup import machines as machine_part
 from hagent_app.backup.control import PAUSE_MAX_SECONDS, send, socket_path
+from hagent_app.backup.identity import Identity, read_identity
+from hagent_app.backup.machines import RESTORE_DIR, Index, MachinesError
 from hagent_app.backup.snapshot import (
     SIDE_SUFFIXES,
     SnapshotError,
@@ -74,6 +84,7 @@ from hagent_app.storage.migrate import default_source, discover
 _LOG = logging.getLogger(__name__)
 
 FORMAT = 1
+MACHINES_FORMAT = 2
 MANIFEST = "manifest.json"
 DATA = "data"
 # The staging folder of a restore, in the data folder.
@@ -119,6 +130,8 @@ LEFT_OUT: Mapping[str, str] = {
     "host and the provider API keys",
     EXPORT_DIR: "earlier export files",
     "skill-imports": "the work folder of the skill imports; the app fetches again",
+    RESTORE_DIR: "the machines of a restore that wait for their first start "
+    "(TASK-293.20); an export with the machines names each of them",
     "machine-images": "the downloads of machine images (TASK-264.2); the app "
     "downloads a pinned image again",
     "machine-templates": "a work folder of the removed machine templates",
@@ -146,12 +159,13 @@ class ExportError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class ExportResult:
-    """The result of an export."""
+    """The result of an export. ``machines`` is ``None`` without the machines."""
 
     path: Path
     agents: int
     files: int
     size: int
+    machines: Index | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +175,7 @@ class RestoreResult:
     manifest: dict[str, Any]
     files: int
     skipped: list[str]
+    machines: Index | None = None
 
 
 def default_output(data_dir: Path, now: datetime | None = None) -> Path:
@@ -170,18 +185,81 @@ def default_output(data_dir: Path, now: datetime | None = None) -> Path:
 
 
 async def export(
-    config: Config, output: Path, *, control: Path | None = None
+    config: Config,
+    output: Path,
+    *,
+    control: Path | None = None,
+    machines: bool = False,
 ) -> ExportResult:
     """Write the export file ``output``. See the module documentation.
 
     ``output`` must not exist. ``control`` is the control socket of the app
-    (default: ``socket_path()``). Raise ``ExportError``.
+    (default: ``socket_path()``). ``machines`` adds the root file system of each
+    machine, which needs the running app. Raise ``ExportError``.
     """
     data_dir = config.data_dir
     if await asyncio.to_thread(_exists, output):
         msg = f"{output} exists"
         raise ExportError(msg)
     path = control or socket_path()
+    identity = await _check_identity(path, config.database_path)
+    if machines:
+        try:
+            await machine_part.check_app(path, identity)
+        except MachinesError as err:
+            msg = f"the export cannot get the machines: {err}"
+            raise ExportError(msg) from err
+    paused = await _pause(path)
+    paused_at = time.monotonic() if paused else None
+    draft: _Draft | None = None
+    try:
+        try:
+            draft = await asyncio.to_thread(
+                _Draft,
+                data_dir,
+                database_files(config),
+                output,
+                paused_at,
+                machines,
+                identity,
+            )
+        finally:
+            if paused:
+                await _resume(path)
+        index = None
+        if machines:
+            index = await machine_part.add_machines(
+                path, identity, draft.agents, draft.work, draft.add_archive
+            )
+        return await asyncio.to_thread(draft.finish, index)
+    except OSError as err:
+        msg = f"the export failed: {err}"
+        raise ExportError(msg) from err
+    finally:
+        if draft is not None:
+            await asyncio.to_thread(draft.close)
+
+
+async def _check_identity(path: Path, database: Path) -> Identity:
+    """The identity of the database. Raise ``ExportError`` when the app on the
+    control socket uses another one."""
+    if not await asyncio.to_thread(database.exists):
+        msg = f"no database in {database.parent}"
+        raise ExportError(msg)
+    try:
+        found = await asyncio.to_thread(read_identity, database)
+        # ``None``: no app runs.
+        answer = await send(path, f"check {json.dumps(found.to_json())}")
+    except (sqlite3.Error, OSError, ValueError) as err:
+        msg = f"the export cannot check the app on {path}: {err}; run it as root"
+        raise ExportError(msg) from err
+    if answer is not None and not answer.get("ok"):
+        raise ExportError(str(answer.get("error")))
+    return found
+
+
+async def _pause(path: Path) -> bool:
+    """Send ``pause``. Return false when no app runs."""
     try:
         answer = await send(path, "pause")
     except TimeoutError as err:
@@ -200,14 +278,7 @@ async def export(
     elif not answer.get("ok"):
         msg = f"the app cannot pause the git writes: {answer.get('error')}"
         raise ExportError(msg)
-    paused_at = time.monotonic() if answer is not None else None
-    try:
-        return await asyncio.to_thread(
-            _write_export, data_dir, database_files(config), output, paused_at
-        )
-    finally:
-        if answer is not None:
-            await _resume(path)
+    return answer is not None
 
 
 async def _resume(path: Path) -> None:
@@ -225,80 +296,147 @@ def _exists(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
 
-def _write_export(
-    data_dir: Path, databases: list[Path], output: Path, paused_at: float | None
-) -> ExportResult:
-    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=".hagent-export-", dir=output.parent))
-    partial = output.with_name(f".{output.name}.partial")
-    try:
-        copies: list[Path] = []
-        for database in databases:
-            if database.exists():
-                copy_database(database, work / database.name)
-                copies.append(work / database.name)
-        main = work / DATABASE_FILE
-        if not main.exists():
-            msg = f"no database in {data_dir}"
-            raise ExportError(msg)
-        _drop_keys(main)
-        manifest = _manifest(main, [c.name for c in copies])
+def _check(good: bool, message: str) -> None:
+    if not good:
+        raise ExportError(message)
+
+
+class _Gzip:
+    """A gzip file whose level can change: a new level starts a new part. Each
+    reader of gzip joins the parts."""
+
+    def __init__(self, raw: IO[bytes]) -> None:
+        self._raw = raw
+        self._part = gzip.GzipFile("", "wb", 9, raw)
+        self._at = 0
+
+    def write(self, data: bytes) -> int:
+        self._at += len(data)
+        return self._part.write(data)
+
+    def tell(self) -> int:
+        return self._at
+
+    def level(self, level: int) -> None:
+        self._part.close()
+        self._part = gzip.GzipFile("", "wb", level, self._raw)
+
+    def close(self) -> None:
+        self._part.close()
+
+
+class _Draft:
+    """An export file until its end: ``.<name>.partial`` with mode 0600, and the
+    folder ``work`` beside it. The constructor writes the data folder. Then come
+    the machines. ``finish`` gives the file its name. ``close`` removes the rest."""
+
+    def __init__(  # noqa: PLR0913, PLR0917 - the facts of one export
+        self,
+        data_dir: Path,
+        databases: list[Path],
+        output: Path,
+        paused_at: float | None,
+        machines: bool,
+        identity: Identity,
+    ) -> None:
+        self._output = output
+        self._partial = output.with_name(f".{output.name}.partial")
+        self._file: IO[bytes] | None = None
+        output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.work = Path(tempfile.mkdtemp(prefix=".hagent-export-", dir=output.parent))
         try:
-            files = _write_tar(output, manifest, copies, data_dir, databases)
-            if (
-                paused_at is not None
-                and time.monotonic() - paused_at
-                > PAUSE_MAX_SECONDS - PAUSE_MARGIN_SECONDS
-            ):
-                msg = "the pause of the git writes ended before the copy"
-                raise ExportError(msg)
-            os.link(partial, output)
-        except FileExistsError as err:
-            msg = f"{output} exists"
-            raise ExportError(msg) from err
-        finally:
-            partial.unlink(missing_ok=True)
-        size = output.stat().st_size
-    except (SnapshotError, OSError, sqlite3.Error) as err:
-        msg = f"the export failed: {err}"
-        raise ExportError(msg) from err
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    return ExportResult(output, len(manifest["agents"]), files, size)
-
-
-def _write_tar(
-    output: Path,
-    manifest: dict[str, Any],
-    copies: list[Path],
-    data_dir: Path,
-    databases: list[Path],
-) -> int:
-    """Write the partial export file (mode 0600). Return the file count."""
-    partial = output.with_name(f".{output.name}.partial")
-    skip = {d.name for d in databases}
-    skip |= {d.name + s for d in databases for s in SIDE_SUFFIXES}
-    skip |= set(LEFT_OUT)
-    # An export file inside the data folder, outside ``exports``, and the
-    # work folder of the database copies.
-    own = {output.resolve(), partial.resolve(), copies[0].parent.resolve()}
-    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    files = 0
-    with os.fdopen(fd, "wb") as handle:
-        with tarfile.open(fileobj=handle, mode="w:gz") as tar:
-            _add_bytes(tar, MANIFEST, json.dumps(manifest, indent=2).encode())
+            copies: list[Path] = []
+            for database in databases:
+                if database.exists():
+                    copy_database(database, self.work / database.name)
+                    copies.append(self.work / database.name)
+            main = self.work / DATABASE_FILE
+            _check(main.exists(), f"no database in {data_dir}")
+            _check(
+                read_identity(data_dir / DATABASE_FILE, main) == identity,
+                "another database file took the place of the first one",
+            )
+            _drop_keys(main)
+            self._manifest = _manifest(main, [c.name for c in copies])
+            # The machines of the export are the ones of this copy.
+            self.agents: list[machine_part.Agent] = []
+            if machines:
+                self._manifest["format"] = MACHINES_FORMAT
+                self.agents = machine_part.agents_of(main)
+            fd = os.open(self._partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            self._file = os.fdopen(fd, "wb")
+            self._gzip = _Gzip(self._file)
+            self._tar = tarfile.open(  # noqa: SIM115 - ``finish`` closes it
+                fileobj=cast("IO[bytes]", self._gzip), mode="w"
+            )
+            self._files = self._add_data(data_dir, copies, databases)
+            _check(
+                paused_at is None
+                or time.monotonic() - paused_at
+                <= PAUSE_MAX_SECONDS - PAUSE_MARGIN_SECONDS,
+                "the pause of the git writes ended before the copy",
+            )
             for copy in copies:
-                tar.add(copy, f"{DATA}/{copy.name}", recursive=False)
-                files += 1
-            for entry in sorted(data_dir.iterdir()):
-                if entry.name in skip or entry.name.endswith(".tmp"):
-                    continue
-                if entry.resolve() in own:
-                    continue
-                files += _add_tree(tar, entry, f"{DATA}/{entry.name}", own)
-        handle.flush()
-        os.fsync(handle.fileno())
-    return files
+                copy.unlink()
+        except (SnapshotError, MachinesError, OSError, sqlite3.Error) as err:
+            self.close()
+            msg = f"the export failed: {err}"
+            raise ExportError(msg) from err
+        except BaseException:
+            self.close()
+            raise
+
+    def _add_data(
+        self, data_dir: Path, copies: list[Path], databases: list[Path]
+    ) -> int:
+        """Add the manifest and the data folder. Return the file count."""
+        skip = {d.name for d in databases}
+        skip |= {d.name + s for d in databases for s in SIDE_SUFFIXES}
+        skip |= set(LEFT_OUT)
+        # An export file inside the data folder, outside ``exports``, and the
+        # work folder of the database copies.
+        own = {self._output.resolve(), self._partial.resolve(), self.work.resolve()}
+        files = 0
+        _add_bytes(self._tar, MANIFEST, json.dumps(self._manifest, indent=2).encode())
+        for copy in copies:
+            self._tar.add(copy, f"{DATA}/{copy.name}", recursive=False)
+            files += 1
+        for entry in sorted(data_dir.iterdir()):
+            if entry.name in skip or entry.name.endswith(".tmp"):
+                continue
+            if entry.resolve() in own:
+                continue
+            files += _add_tree(self._tar, entry, f"{DATA}/{entry.name}", own)
+        return files
+
+    def add_archive(self, name: str, path: Path) -> None:
+        """Add the archive of a machine. It is gzip already."""
+        self._gzip.level(0)
+        self._tar.add(path, name, recursive=False)
+
+    def finish(self, index: Index | None) -> ExportResult:
+        assert self._file is not None  # noqa: S101 - the constructor set it
+        if index is not None:
+            _add_bytes(self._tar, machine_part.INDEX, index.to_json())
+        self._tar.close()
+        self._gzip.close()
+        self._file.flush()
+        os.fsync(self._file.fileno())
+        try:
+            os.link(self._partial, self._output)
+        except FileExistsError as err:
+            msg = f"{self._output} exists"
+            raise ExportError(msg) from err
+        size = self._output.stat().st_size
+        agents = len(self._manifest["agents"])
+        return ExportResult(self._output, agents, self._files, size, index)
+
+    def close(self) -> None:
+        if self._file is not None:
+            with contextlib.suppress(OSError):
+                self._file.close()
+            self._partial.unlink(missing_ok=True)
+        shutil.rmtree(self.work, ignore_errors=True)
 
 
 def _drop_keys(database: Path) -> None:
@@ -443,6 +581,16 @@ def restore(
         with tarfile.open(archive, mode="r:gz") as tar:
             manifest = _read_manifest(tar)
             members = [m for m in tar.getmembers() if m.name != MANIFEST]
+            names = [m.name for m in members]
+            index = None
+            if manifest["format"] == MACHINES_FORMAT:
+                index = machine_part.read_index(tar)
+                members = [m for m in members if not machine_part.belongs(m.name)]
+            else:
+                _check(
+                    not any(map(machine_part.belongs, names)),
+                    "the export holds machines, and its manifest does not say so",
+                )
 
             def keep(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
                 return _member(member, dest, skipped)
@@ -451,7 +599,11 @@ def restore(
             tar.extractall(  # noqa: S202
                 staging, members=members, filter=keep, numeric_owner=True
             )
-        _check_database(staging / DATABASE_FILE, manifest)
+            _check_database(staging / DATABASE_FILE, manifest)
+            if index is not None:
+                machine_part.check_index(index, names, staging / DATABASE_FILE)
+                machine_part.check_new(index, staging / DATABASE_FILE)
+                machine_part.restore_machines(tar, index, staging)
         if new_identity:
             _drop_identity(staging)
         files = sum(1 for m in members if not m.isdir()) - len(skipped)
@@ -461,7 +613,14 @@ def restore(
             entry.replace(target)
             moved.append(target)
         staging.rmdir()
-    except (OSError, tarfile.TarError, sqlite3.Error, ValueError) as err:
+    except (
+        OSError,
+        EOFError,
+        tarfile.TarError,
+        sqlite3.Error,
+        ValueError,
+        MachinesError,
+    ) as err:
         _undo(staging, moved)
         msg = f"the restore failed: {err}"
         raise ExportError(msg) from err
@@ -469,7 +628,7 @@ def restore(
         _undo(staging, moved)
         raise
     data_dir.chmod(0o700)
-    return RestoreResult(manifest, files, skipped)
+    return RestoreResult(manifest, files, skipped, index)
 
 
 def _undo(staging: Path, moved: list[Path]) -> None:
@@ -493,8 +652,8 @@ def _read_manifest(tar: tarfile.TarFile) -> dict[str, Any]:
         msg = "the manifest cannot be read"
         raise ExportError(msg)
     manifest: dict[str, Any] = json.loads(handle.read())
-    if manifest.get("format") != FORMAT:
-        msg = f"the export format {manifest.get('format')!r} is not {FORMAT}"
+    if manifest.get("format") not in {FORMAT, MACHINES_FORMAT}:
+        msg = f"this app does not know the export format {manifest.get('format')!r}"
         raise ExportError(msg)
     known = {m.version for m in discover(default_source())}
     unknown = sorted(set(manifest.get("migrations", [])) - known)
@@ -519,8 +678,8 @@ def _member(
         skipped.append(member.name)
         return None
     name = member.name.removeprefix(prefix)
-    if PurePosixPath(name).parts[:1] == (STAGING,):
-        _LOG.warning("the restore leaves out %s: the name of its staging folder", name)
+    if PurePosixPath(name).parts[:1] in {(STAGING,), (RESTORE_DIR,)}:
+        _LOG.warning("the restore leaves out %s: the name of its own folder", name)
         skipped.append(member.name)
         return None
     changes: dict[str, Any] = {"name": name}

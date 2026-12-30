@@ -44,14 +44,21 @@ sets the UI stack. Design section 7 sets the data that the API manages.
     a `GET`. This stops DNS rebinding: a rebound host name is not a UI
     host.
   - An `Origin` header must have the same host and port as `Host`, else
-    403 `foreign_origin`. The sandbox origins of machine agents use other
-    ports, so the API refuses them (see "Views of a machine agent").
+    403 `foreign_origin`. When `ingress.ui_origins` names this host only with
+    `https`, the scheme must be `https` too (TASK-292.32). For another host both
+    schemes pass: the app does not know if a TLS proxy is in front of it.
+    The sandbox origins of machine agents use other ports, so the API refuses
+    them (see "Views of a machine agent").
   - A request that can change data (not `GET`, `HEAD` or `OPTIONS`) must
     have an `Origin` header or the header `X-Hagent-UI: 1`, else 403
     `origin_required`. The UI sends `X-Hagent-UI: 1` with each request.
     A script or `curl` call must send it too.
   - Before the app is ready, the check refuses each request with 503
     `not_ready`.
+- Each answer has `Content-Security-Policy: frame-ancestors 'self'`, also the
+  pages of the UI (TASK-292.15). So a page of another origin cannot show hagent in
+  a frame and lead a click of the operator on it. A route with a policy of its own
+  adds this rule to it. The login page permits no frame at all.
 - Request and response bodies are JSON objects, with the content type
   `application/json`.
 - IDs are 32 lower-case hexadecimal characters.
@@ -270,6 +277,8 @@ their handshake. It holds no state between requests.
 - `send_message` and `get_reply` give `{"message_id", "agent_id", "status", "replies"}`.
   `status` is `waiting`, `working`, `done` or `failed`.
 - A program can send 120 messages in an hour. A git push counts as one.
+- A program can make 300 tool calls in 60 s. Each program has its own count
+  (TASK-292.33). A call above a limit fails with `rate_limited`.
 - A file can have at most 512 KiB, and it must be UTF-8 text.
 - A tool that fails gives `isError: true` with the text `<code>: <message>`. The codes
   include `agent_not_found`, `no_permission`, `access_ended`, `agent_off`,
@@ -498,7 +507,7 @@ every default value.
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
-| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 50. |
+| `tools.ha.services.allow` | list of service names | `[]` | TASK-248. The services that the agent can call in addition to `any`. Each indirect service must be named here. At most 500. |
 | `tools.ha.admin` | true or false | `false` | TASK-248. Each entity and service, and the admin tools. Then `read`, `control` and `services` must be empty. |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
@@ -1419,9 +1428,6 @@ messages").
              "cost_usd": null, "model_calls": null}},
    {"type": "step", "cursor": "...", "id": "post-<32 hex>",
     "text": "Read 3 sensors", "at": "...", "trace": null, "turn": {...}},
-   {"type": "divider", "cause": "schedule",
-    "cause_text": "Schedule 'Morning check'", "at": "...",
-    "item_id": "inbox-1200"},
    {"type": "message", "cursor": "<time>~inbox-<20 digits>",
     "id": "inbox-1234", "role": "operator", "kind": "message",
     "text": "Check the hall.", "options": {"depth": "deep"},
@@ -1462,9 +1468,6 @@ messages").
 - An operator message has `role` `operator` and `kind` `message` or
   `answer`. `failed` is true when its item failed (the agent did not
   take it).
-- A `divider` marks the start of a turn that an operator message did not
-  cause, after a gap of more than 30 minutes. An item of an inbox other than
-  `default` gives no divider.
 - `turn.inbox` is the inbox of the item, or null with no item. A turn of
   another inbox than `default` is work of a service: the chat does not show it
   as "working".
@@ -1556,7 +1559,8 @@ page before. An operator cancel of an invocation ends its queued item as
           "user_id": null, "user_name": null},
  "ended_at": null, "removable": false, "removed": false,
  "stoppable": true, "stopped": false,
- "stop_confirmed": false, "answered": false}
+ "stop_confirmed": false, "answered": false,
+ "resendable": false, "resent_from": null, "resent_as": null}
 ```
 
 - The list has the items of all inboxes. `inbox` is the name of the inbox of
@@ -1570,8 +1574,12 @@ page before. An operator cancel of an invocation ends its queued item as
 - `stoppable` is true when the operator can stop the turn of the item now.
 - `stopped` is true when the operator stopped the turn of the item. `stop_confirmed` and
   `answered` tell more about the stop (below).
+- `resendable` is true when the operator can send the failed item again now. It is
+  false for an agent that is off.
+  `resent_from` is the ID of the failed item that this item repeats, and `resent_as`
+  is the ID of the item that repeats this one. Else they are null (TASK-293.7).
 
-The channel of the agent does not send these seven fields.
+The channel of the agent does not send these ten fields.
 
 `kind` is `message`, `answer`, `trigger`, `peer`, `room`, `room_news`, `invocation`,
 `question_expired`, `request_decision`, `wake`, `shutdown` or `event`. An `event` has the
@@ -1584,8 +1592,8 @@ machine agent (`GET api/inspect/invocations/{id}`) has the field
 
 The operator removes an item that waits (TASK-210.26). The request has no
 body. The agent never gets the item. The answer is the item, with the state
-`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user` (the HA
-user, or null). The row stays as the record.
+`expired`. `data` then has `"ended_by": "operator"` and `ended_by_user`. This object
+holds `user_id` and `user_name` of the HA user. With the login off, it is null. The row stays as the record.
 
 - Only a `queued` item of the kind `message`, `trigger`, `peer`, `room`, `room_news`, `event` or
   `invocation` can go. `design-machine.md` section 18.9 gives the reason.
@@ -1629,6 +1637,22 @@ null).
 Only the management API has this route. The channel of the agent has none.
 
 Errors: 404 `not_found`; 409 `conflict` (the agent does not have the item).
+
+`POST api/agents/{id}/machine/inbox/{item_id}/resend`
+
+The operator sends a `failed` item again (TASK-293.7). The request has no body. The
+app adds a new `queued` item with the same kind, cause and data to the same inbox and
+asks for a start of the machine. The answer is the new item, with `resent_from`. The old item stays
+`failed`, and gets `resent_as`. `design-machine.md` section 18.9 gives the rules.
+
+Errors: 404 `not_found`; 409 `not_resendable` (an `invocation`, a `shutdown` or
+a `room_news` item);
+409 `conflict` (the item did not fail, or it went again already); 409 `agent_off`;
+409 `inbox_full` or `rate_limited`, the limit of a new item of its kind; the message
+says which one, and the operator can try again later; 409 with the code of the room for a `room` item that the room does
+not permit now, for example `room_paused`.
+
+In the chat, an operator message has `resendable` too.
 
 ##### Problems of a machine agent
 
@@ -2455,7 +2479,8 @@ A version is a snapshot of the root file system of the machine of a
 machine agent (TASK-210.7, design-machine section 11). The agent saves
 versions through its channel (`POST /versions`). The app saves one each
 day while the machine runs, one before each definition change that changes
-more than the budget, and one before each revert (the broken version). Only the operator reverts or
+more than the budget, and one before each revert (the broken version). The
+operator saves versions with the route below. Only the operator reverts or
 removes a version. Each route gives 404 `not_found` for an agent of
 another harness, and 503 `harness_unavailable` while the machine harness
 does not run. A refused Incus request gives 502 `incus_error`.
@@ -2471,8 +2496,9 @@ does not run. A refused Incus request gives 502 `incus_error`.
  "disk_kept_bytes": 16384, "cap_full": false, "broken_mounted": null}
 ```
 
-Newest first. `reason` is `agent`, `schedule`, `definition_change` or
-`before_revert`. `bytes` is the exclusive size: the data that only this
+Newest first, in the order of the saves: the clock of the host can go back.
+`reason` is `agent`, `schedule`, `definition_change`,
+`before_revert` or `operator`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
 `revert_error` is `old_layout` if the snapshot has a device named
@@ -2480,13 +2506,25 @@ version holds. `broken` is true for the broken version of a revert.
 `/run/hagent`. For these versions the UI hides Revert and keeps Export
 and Delete. For all other versions `revert_error` is null.
 `disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
-a definition-change version, a broken version, the version at
-`/mnt/broken`, or the newest scheduled and agent versions. A save then
+a definition-change version, an operator version, a broken version, the
+version at `/mnt/broken`, or the newest scheduled and agent versions. A save then
 fails with `too_large` and removes no version, until the operator
 deletes versions. `disk_kept_bytes` is the use that the cap cannot
 remove, and `cap_full` is true when it fills the cap: no agent or
 scheduled version fits then (TASK-237). Retention keeps at most `versions_definition` (default 50)
-definition-change versions, and removes the oldest first.
+definition-change versions and `versions_operator` (default 10) operator
+versions, and removes the oldest first.
+
+`POST api/agents/{id}/machine/versions`
+
+Saves a version with the reason `operator` (TASK-293.9). The body is
+`{"label": "before the update"}`. The label is an option, with at most 200
+characters. The machine can run or stop. The route waits for the lock of the
+agent, so a save never runs beside a start, a stop or a revert. 201 with the
+version, as in the list. 400 `bad_request`: a bad body. 404 `not_found`: the
+agent has no machine yet. 413 `too_large`: no room below the cap; the save
+removed no version. Past `versions_operator`, the save removes the oldest operator
+version after the new one is there. A save that fails removes no version.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`
 
@@ -2526,7 +2564,8 @@ gives 502 `incus_error`.
 `DELETE api/agents/{id}/machine/versions/{version}`
 
 Removes a version. When the version is at `/mnt/broken`, the app takes
-`/mnt/broken` away first. 204, or 404 `not_found`.
+`/mnt/broken` away first. 204, or 404 `not_found`. 409 `in_use`: a revert that
+did not end or an export uses the version.
 
 `DELETE api/agents/{id}/machine/broken`
 
@@ -2631,6 +2670,11 @@ query uses 3 bytes for each byte of a character that is not ASCII. So a path
 of 800 such characters of 3 bytes is near the limit. The UI does not send a
 longer request. It tells the operator that the path is too long.
 
+Both routes take `version=<id>`, the ID of a version of the machine (see
+"Versions of a machine agent"). They then read the files of this version from its
+snapshot, with the same limits and answers. The machine can be off. The app
+resolves each link inside the version.
+
 `GET api/agents/{id}/machine/fs?path=<token>` returns a directory or a file.
 With no `path` it returns `/srv/agent`, or `/` when that directory does not
 exist. The app follows a symbolic link inside the machine. The answer then
@@ -2650,7 +2694,7 @@ has the path of the real place.
   named pipe or a socket). Directories and links to directories come first,
   then the order of the bytes of the names.
 - A link entry has `target_type` (`directory`, `file` or `special`) when the
-  app resolves its target inside the machine through SFTP. A broken link, a
+  app resolves its target inside the machine. A broken link, a
   link loop, a link to `/proc` or `/sys`, a refused target or a link past the
   listing limits omits `target_type`. The app resolves at most 100 links in
   one directory (in sorted order), within 2 seconds total. Each link follows
@@ -2692,15 +2736,16 @@ and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
 | 400 | `bad_request` | The path is not absolute, has a part `..` or is too long. |
 | 403 | `no_access` | The machine refused the read. |
 | 403 | `kernel_files` | The path leads to `/proc` or `/sys`. The app does not know a kernel file system at another place. |
-| 404 | `not_found` | Nothing is at this path, or the path has more than 40 links. |
+| 404 | `not_found` | Nothing is at this path, the path has more than 40 links, or the machine has no version with this ID. |
 | 404 | `agent_not_found` | No machine agent has this ID. |
-| 409 | `machine_not_running` | `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
+| 409 | `machine_not_running` | Only without `version`. `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
 | 409 | `not_a_file` | A download of a directory or a special file. |
 | 409 | `no_size` | A download of a file that has content and gives the size 0. |
 | 413 | `too_large` | A download above 256 MiB. |
 | 429 | `busy` | 3 views of this agent or 8 of all agents run now. Downloads have the same numbers of their own. |
 | 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
+| 503 | `version_unavailable` | The app cannot see the snapshots of the pool. See `deploy/machine/README.md`. |
 | 504 | `timeout` | A view took more than 10 seconds, or one read of a download did. |
 
 ### State of a machine
@@ -2817,6 +2862,7 @@ returns lines of the journal, the oldest first:
   request had `after`.
 - One answer has at most 500 lines and 1 MiB. A line has at most 4,000
   characters, and `cut` tells that it was longer.
+- `[redacted]` stands in place of each secret that the app knows.
 
 `GET api/agents/{id}/machine/terminal?cols=<2 to 1000>&rows=<2 to 500>` opens a
 WebSocket with a login shell as root in the running machine (TASK-258,
@@ -2957,8 +3003,14 @@ applies: the caller needs an address of `ingress.allowed_addresses`.
 - A request with `Sec-Fetch-Mode: navigate` gets 403: a browser navigation (a
   link or a new window) cannot call a webhook.
 - The port gets the path and the query, the method, the body and the headers,
-  without `Cookie`, the hop-by-hop headers, the `Forwarded` headers, each
-  `Hagent-*` or `X-Hagent-*` header and each header whose name has a `_`. `Host` is `127.0.0.1:<port>`.
+  without `Cookie`, `Expect`, the hop-by-hop headers, each `Hagent-*` or
+  `X-Hagent-*` header and each header whose name has a `_`. A header that only a proxy
+  may set does not pass either: who the client is, how it came or who signed in
+  (`X-Forwarded-*`, `Forwarded`, `Via`, each name that ends with `-IP`, and others).
+  Each other header passes. `Host` is `127.0.0.1:<port>`. `Accept-Encoding` is `identity`.
+- The app unpacks a body with the encoding `gzip`, `deflate` or `zstd`, and it removes
+  this encoding from `Content-Encoding`. A body with another encoding goes on as it came,
+  with its `Content-Encoding`.
 - The answer passes with its status and body. It keeps only these headers of
   the port: `Content-Type`, `Content-Encoding`, `Cache-Control`, `ETag`,
   `Last-Modified`, `Retry-After`, `Allow`, and `Location` when it is a path of
@@ -3582,7 +3634,7 @@ no image, or it has another image now). The headers of the response:
 |---|---|
 | `Content-Type` | `image/png`, `image/jpeg`, `image/webp` or `image/gif`. The app reads the type from the bytes. |
 | `X-Content-Type-Options` | `nosniff` |
-| `Content-Security-Policy` | `sandbox` |
+| `Content-Security-Policy` | `sandbox; frame-ancestors 'self'` |
 | `Content-Disposition` | `inline` |
 | `Cache-Control` | `private, no-cache` |
 
@@ -3688,8 +3740,8 @@ targets of the calls of the agent in the last `days` days, newest first:
 - `days` is 1 to 90 (default 7). `limit` is 1 to 500 (default 100; a
   larger value counts as 500). `offset` is 0 or more. `next_offset` is the
   `offset` of the next page, or `null`.
-- The app reads at most 20000 change rows and 20000 record writes of each
-  record output in the window, newest first. Past that bound,
+- The app reads at most 20000 change rows and 20000 record writes across
+  all record outputs in the window, newest first. Past that bound,
   `truncated` is `true`.
 - `last_at` of a record write is the attribute `at` of the value when it
   is an ISO time that is not after the write time, in UTC. Else it is the
@@ -3776,6 +3828,8 @@ routes list the changes of one machine agent and put an old text back.
 - `limit` is 1 or more (default 20; a value above 100 counts as 100). `next_before` is
   the `before` of the next page, or `null`.
 - The list comes from the audit log and goes as far back as this log.
+- `[redacted]` stands in place of each secret that the app knows, also in an error. The
+  `version` is the one of the real text, and a restore writes the real text.
 
 `POST api/agents/{id}/notes/changes/{change}/restore` writes `before` of the change
 again. When `before` is empty, it deletes the note. `{change}` is the `id` of the change.
@@ -4058,7 +4112,7 @@ shorter than 3 characters. `q` with more than 500 characters fails with 422
 | `ref` | A branch, a tag or a commit. Needed for `git`. Optional for `github`: the default branch. |
 | `path` | Optional. The folder of the skill in the archive or the repository. Empty for `url` and `git`: the folder of the only `SKILL.md`. Empty for `github`: the top folder. |
 | `dry_run` | Optional. `true` fetches and checks the skill and saves nothing. |
-| `commit`, `sha256` | `source.pin` and `sha256` of the dry run. Needed for `github`, else 422 `preview_needed`. The import then saves this content only, or it fails with 409 `content_changed`. |
+| `commit`, `sha256` | `source.pin` and `sha256` of the dry run. `github` needs both, else 422 `preview_needed`. Another kind can have `sha256` alone. A `sha256` that is not 64 hex characters gives 400 `invalid_body`. With `sha256`, the import saves this content only, or it fails with 409 `content_changed`. |
 
 It returns 201 with `{"skill": skill, "changed": true, "skipped": [path,
 ...]}`. `skipped` lists the files that the import did not keep: links,
@@ -4074,7 +4128,8 @@ A dry run returns 200 with `{"dry_run": true, "name", "description",
 - `model_invocable`: false when the skill sets `disable-model-invocation`. No
   agent gets it by itself. An install works.
 - `warnings`: `[{"file", "threats"}]`, the files with text that looks like
-  an attack on an agent.
+  an attack on an agent. The scan has one second of CPU time for all files.
+  A warning of `timeout` or `scan_failed` means that the scan did not finish.
 - `changed`: false when an update has the content of the current version.
 
 A skill from GitHub gets `source.kind` `git`. The app sends its requests to
@@ -4908,6 +4963,27 @@ the integration in HA.
 - `protocol` and `revision`: the link protocol version and its revision
   (`docs/link.md`).
 - `connections`: the number of open link connections.
+
+`GET api/integration/state` returns only `{"connections": 1}`, without the secret.
+Settings > System shows it.
+
+### A new secret
+
+`POST api/integration/secret` makes a new link secret (TASK-293.15). It takes no
+body. The app writes the secret to its file, closes each link connection, also one
+that still starts, and refuses the old secret. It ends each socket in 5 seconds, also when the client does not
+answer. The response is the same object as of
+`GET api/integration`, with the new secret. The address guard, the Origin check
+and the login check this route like every other route.
+
+The integration then asks for the new secret in HA (`docs/link.md`, "Behaviour of
+the integration"). An older integration does not ask: the user adds the integration
+again with the same host and port and the new secret. Until a user enters it, HA has no link: the entities are
+unavailable and the actions fail.
+
+- 500 `secret_not_saved`: the app cannot write the file. The old secret stays, and
+  the connections stay open.
+- 503 `not_ready`: the app is not ready.
 
 ### Link options
 
@@ -6037,6 +6113,7 @@ Each later message has this form:
 | `agents` | `deleted` | none |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `maintenance` | `updated` | none. `id` is `maintenance`. The app sends it after each change of a planned stop or of the maintenance mode, also when an agent is ready (TASK-288). |
+| `programs` | `updated` | none. `id` is `programs`. The access of a connected program or a proposal changed. |
 | `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |

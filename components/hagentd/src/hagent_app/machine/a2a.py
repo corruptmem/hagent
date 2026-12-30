@@ -57,18 +57,20 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
 
 from aiohttp import web
 
+from hagent_app import json_text
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine import bodies, port_proxy
 from hagent_app.machine import ports as port_rows
 from hagent_app.machine.traffic import Tap
 from hagent_app.machine.traffic_text import Raw
-from hagent_app.peers.rules import link_refusal, sender_refusal
+from hagent_app.peers.rules import LinkRefusedError, live_link
 from hagent_app.peers.service import pair_count
 from hagent_app.router.models import PEER_KEY, PEER_SOURCE, InvocationRequest
 from hagent_app.storage.database import transaction
@@ -94,9 +96,11 @@ MAX_TEXT: Final = 4000
 # The body of a call, as each other command of the channel (section 6).
 MAX_BODY: Final = bodies.MAX_COMMAND_BYTES
 MAX_CARD: Final = 1024 * 1024
+_CARD_SLOTS = 8
+type _CardKey = tuple[str, str, str, int]
 RATE_WINDOW: Final = timedelta(hours=1)
 # A task ID in a path: one segment.
-_TASK = re.compile(r"^tasks/([^/:]{1,200})(:cancel)?$")
+_TASK = re.compile(r"tasks/([^/:\x00-\x1f\x7f]{1,200})(:cancel)?")
 # The header with the sender of a forwarded call. The app sets it after the
 # drop of each ``Hagent-*`` header of the sender, so the receiver can trust it.
 SENDER_HEADER: Final = "Hagent-Sender"
@@ -342,18 +346,22 @@ def _task_of(data: bytes) -> dict[str, str] | None:
     ``None``. The machine is not trusted: only two short strings stay."""
     try:
         found = json.loads(data)
-    except ValueError:
+    except ValueError, RecursionError:
         return None
     task = found.get("task") if isinstance(found, dict) else None
     if not isinstance(task, dict):
         return None
     out: dict[str, str] = {}
-    if isinstance(task.get("id"), str):
-        out["id"] = task["id"][:200]
     status = task.get("status")
     state = status.get("state") if isinstance(status, dict) else None
-    if isinstance(state, str):
-        out["state"] = state[:64]
+    for key, value, limit in (("id", task.get("id"), 200), ("state", state, 64)):
+        if isinstance(value, str):
+            short = value[:limit]
+            try:
+                short.encode()
+            except UnicodeEncodeError:
+                continue
+            out[key] = short
     return out or None
 
 
@@ -391,6 +399,9 @@ class A2a:
     def __init__(self, parts: A2aParts) -> None:
         self._parts = parts
         self._lock = parts.lock
+        # Concurrent readers of one address share its fetch and parse.
+        self._fetching: dict[_CardKey, asyncio.Task[bytes]] = {}
+        self._cards: dict[_CardKey, tuple[float, bytes]] = {}
         # The last peer message of each sender and receiver pair in
         # ``deliver``: each message waits for the one before it, so that the
         # messages of one sender reach the port in their order.
@@ -404,24 +415,10 @@ class A2a:
     async def link(self, sender_id: str, receiver_id: str) -> tuple[Agent, Agent]:
         """The sender and the receiver when the link holds now. Raise
         ``A2aError`` with a ``peer_*`` code."""
-        sender = await self._agent(sender_id)
-        refusal = sender_refusal(sender)
-        if refusal is not None or sender is None:
-            code, message = refusal or ("peer_not_found", "no sender")
-            raise A2aError(code, message)
-        if receiver_id not in sender.definition.peers.send_to:
-            msg = (
-                f"the agent {receiver_id!r} is not in peers.send_to of {sender.name!r}"
-            )
-            raise A2aError("peer_not_allowed", msg)
-        receiver = await self._agent(receiver_id)
-        if receiver is None:
-            msg = f"the agent {receiver_id!r} no longer exists"
-            raise A2aError("peer_not_found", msg)
-        refusal = link_refusal(sender, receiver)
-        if refusal is not None:
-            raise A2aError(*refusal)
-        return sender, receiver
+        try:
+            return await live_link(self._agent, sender_id, receiver_id)
+        except LinkRefusedError as err:
+            raise A2aError(err.code, err.message) from None
 
     async def _rate(self, sender: Agent, receiver: Agent) -> None:
         per_hour = min(
@@ -542,12 +539,20 @@ class A2a:
             msg = f"{request.method} {tail} is not an A2A request of the channel"
             raise A2aError("not_supported", msg)
         port = await self.a2a_port(receiver)
+        sent: Any = None
+        if operation == "send" or (operation == "stream" and port is not None):
+            sent = await _read_json(request)
+            # The read can take long: the link and the port must hold now.
+            sender, receiver = await self.link(sender_id, receiver_id)
+            port = await self.a2a_port(receiver)
         if port is None:
-            return await self._app_receiver(request, operation, sender, receiver)
-        return await self._machine_receiver(request, operation, sender, receiver, port)
+            return await self._app_receiver(operation, sent, sender, receiver)
+        return await self._machine_receiver(
+            request, operation, sent, sender, receiver, port
+        )
 
     async def _app_receiver(
-        self, request: web.Request, operation: str, sender: Agent, receiver: Agent
+        self, operation: str, sent: Any, sender: Agent, receiver: Agent
     ) -> web.StreamResponse:
         """A receiver with no ``a2a`` port: the call becomes a peer message."""
         if operation == "card":
@@ -558,7 +563,6 @@ class A2a:
                 " a2a port"
             )
             raise A2aError("not_supported", msg)
-        sent = await _read_json(request)
         text = message_text(sent)
         submit = self._parts.submit()
         if submit is None:
@@ -597,10 +601,11 @@ class A2a:
         await self._uncounted(receiver, sender, 200)
         return _json({"task": task})
 
-    async def _machine_receiver(
+    async def _machine_receiver(  # noqa: PLR0913, PLR0917 - one call
         self,
         request: web.Request,
         operation: str,
+        sent: Any,
         sender: Agent,
         receiver: Agent,
         port: port_rows.Port,
@@ -609,9 +614,8 @@ class A2a:
         call to the port."""
         body = b""
         if operation in {"send", "stream"}:
-            sent = with_sender(await _read_json(request), sender)
             # A body of 100,000 values takes time to write: off the event loop.
-            body = await asyncio.to_thread(_dumps, sent)
+            body = await asyncio.to_thread(_dumps, with_sender(sent, sender))
         socket = self._parts.socket_of(receiver.id, port.key)
         call_id: int | None = None
         if operation in {"send", "stream"}:
@@ -638,6 +642,8 @@ class A2a:
                 # Only a send may start the machine, after the rate check. A
                 # read finds the port down and gets ``machine_busy`` at once.
                 await self._ready(receiver.id, socket, port.port, sender)
+                # The start can take 60 s: the link must still hold now.
+                sender, receiver = await self.link(sender.id, receiver.id)
             if operation == "card":
                 card = await self._card(receiver, socket, port.port, sender, tap)
                 status = card.status
@@ -646,10 +652,9 @@ class A2a:
             # segment.
             path = "/" + quote(request.match_info["tail"], safe="/:.")
             query = request.rel_url.raw_query_string
-            headers = port_proxy.request_headers(request, port.port)
-            headers[SENDER_HEADER] = sender.id
+            own = {SENDER_HEADER: sender.id}
             if body:
-                headers["Content-Type"] = "application/json"
+                own["Content-Type"] = "application/json"
             try:
                 response = await port_proxy.forward(
                     request,
@@ -657,7 +662,9 @@ class A2a:
                     port.port,
                     f"{path}?{query}" if query else path,
                     body,
-                    headers=headers,
+                    rule=port_proxy.A2A,
+                    sent=own,
+                    new_body=True,
                     tap=tap,
                 )
             except port_proxy.PortDownError as err:
@@ -776,7 +783,7 @@ class A2a:
             sender, _ = await self.link(peer.sender_id, receiver.id)
             status, data = await self._post_send(socket, port.port, sender, body, tap)
             _check_status(status)
-            return Delivered(status, _task_of(data))
+            return Delivered(status, await asyncio.to_thread(_task_of, data))
         except A2aError as err:
             code = err.code
             raise
@@ -844,6 +851,42 @@ class A2a:
     async def _card(
         self, receiver: Agent, socket: str, port: int, sender: Agent, tap: Tap
     ) -> web.Response:
+        # The port can vary its card by sender. The caller has already
+        # checked the live link and port, including on a cache hit.
+        key = (sender.id, receiver.id, socket, port)
+        cached = self._cards.get(key)
+        if cached is not None and cached[0] > time.monotonic():
+            data = cached[1]
+        else:
+            task = self._fetching.get(key)
+            if task is None:
+                task = asyncio.create_task(
+                    self._read_card(receiver, socket, port, sender, tap)
+                )
+                self._fetching[key] = task
+                task.add_done_callback(partial(self._card_done, key))
+                data = await asyncio.shield(task)
+                return web.Response(body=data, content_type=MEDIA_TYPE)
+            # Losing one reader must not cancel the fetch for the others.
+            data = await asyncio.shield(task)
+        _tapped(tap, 200, {"Content-Type": MEDIA_TYPE}, data)
+        return web.Response(body=data, content_type=MEDIA_TYPE)
+
+    def _card_done(self, key: _CardKey, task: asyncio.Task[bytes]) -> None:
+        self._fetching.pop(key, None)
+        if task.cancelled() or task.exception() is not None:
+            return
+        data = task.result()
+        # At most eight rewritten cards of at most 2 MiB each.
+        if len(data) <= 2 * MAX_CARD:
+            self._cards.pop(key, None)
+            if len(self._cards) >= _CARD_SLOTS:
+                self._cards.pop(next(iter(self._cards)))
+            self._cards[key] = time.monotonic() + 5, data
+
+    async def _read_card(
+        self, receiver: Agent, socket: str, port: int, sender: Agent, tap: Tap
+    ) -> bytes:
         try:
             status, headers, data = await port_proxy.fetch(
                 socket,
@@ -859,11 +902,15 @@ class A2a:
         if status != 200:  # noqa: PLR2004
             msg = f"the a2a port answered the card with HTTP {status}"
             raise A2aError("upstream_error", msg)
-        try:
-            card = json.loads(data)
-        except ValueError as err:
-            raise A2aError("upstream_error", "the agent card is not JSON") from err
-        return _json(rewrite_card(card, receiver.id))
+
+        def encoded() -> bytes:
+            try:
+                card = json.loads(data)
+                return json_text.dumps(rewrite_card(card, receiver.id)).encode()
+            except (ValueError, RecursionError) as err:
+                raise A2aError("upstream_error", "the agent card is not JSON") from err
+
+        return await asyncio.to_thread(encoded)
 
 
 def _operation(method: str, tail: str) -> str | None:
@@ -874,7 +921,7 @@ def _operation(method: str, tail: str) -> str | None:
         return "send"
     if method == "POST" and tail == "message:stream":
         return "stream"
-    found = _TASK.match(tail)
+    found = _TASK.fullmatch(tail)
     # ``.`` and ``..`` are no task IDs: a URL library would make another path
     # of them.
     if found is not None and found.group(1) not in {".", ".."}:

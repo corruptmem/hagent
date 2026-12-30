@@ -35,3 +35,8 @@ invoke:
       example: sensors
       selector:
         text:
+    result_key:
+      required: false
+      example: heating_plan
+      selector:
+        text:

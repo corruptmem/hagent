@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import {
   PERMISSIONS,
   programsApi,
@@ -8,9 +8,9 @@ import {
   type ProgramRights,
 } from "../../../api/programs";
 import { agentsQuery } from "../../../api/queries";
-import { CopyText } from "../../../components/CopyText";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
+import { ShownOnce } from "../../../components/ShownOnce";
 import { Dialog, Loading } from "../../../components/ui";
 import { PROGRAMS } from "../../../help";
 
@@ -224,7 +224,15 @@ export function TokenDialog({ onClose }: { onClose: () => void }) {
     },
   });
   if (make.data)
-    return <TokenValue token={make.data.token} onClose={onClose} />;
+    return (
+      <ShownOnce
+        label={PROGRAMS.newToken}
+        note={PROGRAMS.tokenOnce}
+        value={make.data.token}
+        name={PROGRAMS.token}
+        onClose={onClose}
+      />
+    );
   return (
     <FormDialog
       label={PROGRAMS.newToken}
@@ -269,33 +277,5 @@ export function TokenDialog({ onClose }: { onClose: () => void }) {
         </select>
       </div>
     </FormDialog>
-  );
-}
-
-/** The value of a new token. Only "Done" closes it: Escape would lose it. */
-function TokenValue({
-  token,
-  onClose,
-}: {
-  token: string;
-  onClose: () => void;
-}) {
-  const copy = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    copy.current?.focus();
-  }, []);
-  return (
-    <Dialog
-      label={PROGRAMS.newToken}
-      onClose={() => undefined}
-      actions={
-        <button type="button" className="primary" onClick={onClose}>
-          Done
-        </button>
-      }
-    >
-      <p>{PROGRAMS.tokenOnce}</p>
-      <CopyText text={token} name={PROGRAMS.token} button={copy} />
-    </Dialog>
   );
 }

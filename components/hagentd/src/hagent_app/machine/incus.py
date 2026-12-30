@@ -499,12 +499,20 @@ class IncusClient:
     # ----------------------------------------------------------- writes
 
     async def create(
-        self, body: Mapping[str, Any], paths: MachinePaths, image: str
+        self,
+        body: Mapping[str, Any],
+        paths: MachinePaths,
+        image: str,
+        seconds: float | None = None,
     ) -> None:
         """Create an instance from the image with the fingerprint ``image``.
-        The allowlist checks the body first."""
+        The allowlist checks the body first. ``seconds``: the time limit, for an
+        image that Incus unpacks for a long time."""
         check_create(body, paths, self._config, image)
-        await self._request("POST", "/1.0/instances", body)
+        async with self._http().post(self._url("/1.0/instances"), json=body) as answer:
+            data = await answer.json(content_type=None)
+            status = answer.status
+        await self._result(status, data, seconds)
 
     def _target(self, name: str, paths: MachinePaths, what: str) -> None:
         """Each write and each file read goes to the machine of ``paths``
@@ -542,14 +550,21 @@ class IncusClient:
         image = dict(found)
         return image if image.get("fingerprint") == fingerprint else None
 
-    async def import_image(self, metadata: bytes, path: Path, fingerprint: str) -> None:
+    async def import_image(
+        self,
+        metadata: bytes,
+        path: Path,
+        fingerprint: str,
+        seconds: float | None = None,
+    ) -> None:
         """Import the root file system ``path`` with the metadata tar file
         ``metadata``. Incus refuses the image when its hash is not
         ``fingerprint``. The file goes to Incus as a stream. The image gets no
-        alias."""
+        alias. ``seconds``: the time limit (default ``IMAGE_SECONDS``)."""
         url = self._url("/1.0/images")
         headers = {"X-Incus-fingerprint": _checked(fingerprint)}
-        limit = aiohttp.ClientTimeout(total=IMAGE_SECONDS)
+        seconds = IMAGE_SECONDS if seconds is None else seconds
+        limit = aiohttp.ClientTimeout(total=seconds)
         handle = await asyncio.to_thread(path.open, "rb")
         try:
             # Incus reads the two parts in this order.
@@ -566,7 +581,7 @@ class IncusClient:
                 status = response.status
         finally:
             await asyncio.to_thread(handle.close)
-        await self._result(status, data, IMAGE_SECONDS)
+        await self._result(status, data, seconds)
 
     async def delete_image(self, fingerprint: str) -> bool:
         """Remove the image ``fingerprint``. The client itself refuses an image
@@ -649,7 +664,7 @@ class IncusClient:
 
     def _snapshot(self, name: str, snapshot: str, paths: MachinePaths) -> str:
         self._target(name, paths, "snapshot")
-        if not SNAPSHOT_NAME.match(snapshot):
+        if not SNAPSHOT_NAME.fullmatch(snapshot):
             msg = f"not a version name: {snapshot!r}"
             raise ValueError(msg)
         return f"/1.0/instances/{quote(name)}/snapshots"

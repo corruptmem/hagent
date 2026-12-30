@@ -395,6 +395,81 @@ describe("/inbox (TASK-210.26)", () => {
     expect(panel.queryByText("Previous")).toBeNull();
   });
 
+  it("sends a failed item again from the panel", async () => {
+    const sent = () => calls.some((c) => c.method === "POST");
+    const failed = (n: number, more: Record<string, unknown> = {}) =>
+      item(n, {
+        state: "failed",
+        ended_at: ago(60),
+        removable: false,
+        ...more,
+      });
+    const { calls } = app({
+      [`${BASE}/machine/inbox`]: (q: URLSearchParams) => ({
+        items:
+          q.get("state") === "waiting"
+            ? sent()
+              ? [item(3, { resent_from: "inbox-2", data: { text: "Text 2" } })]
+              : []
+            : [
+                failed(
+                  2,
+                  sent() ? { resent_as: "inbox-3" } : { resendable: true },
+                ),
+                failed(1, { kind: "invocation", resendable: false }),
+              ],
+        next_cursor: null,
+      }),
+    });
+    const { panel } = await open("inbox", "Inbox");
+    const again = await panel.findAllByRole("button", { name: /^Send again/ });
+    expect(again).toHaveLength(1);
+    expect(again[0]).toHaveAccessibleName("Send again: Text 2");
+    if (again[0]) await userEvent.click(again[0]);
+    const waiting = await panel.findByRole("list", { name: "Waiting items" });
+    expect(waiting).toHaveTextContent(/sent again.*Text 2/);
+    expect(
+      panel.getByRole("list", { name: "Previous items" }),
+    ).toHaveTextContent(/not taken, sent again/);
+    expect(panel.queryByRole("button", { name: /^Send again/ })).toBeNull();
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(
+      [`${BASE}/machine/inbox/inbox-2/resend`],
+    );
+  });
+
+  it("sends a failed message again from the chat", async () => {
+    const { calls } = app({
+      [`${BASE}/machine/chat`]: {
+        agent_id: AGENT_ID,
+        next_cursor: null,
+        entries: [
+          {
+            type: "message",
+            cursor: "c",
+            id: "inbox-1",
+            role: "operator",
+            kind: "message",
+            text: "Check the hall",
+            created_at: ago(5),
+            item_state: "failed",
+            failed: true,
+            removed: false,
+            resendable: true,
+          },
+        ],
+      },
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Send again: Check the hall" }),
+    );
+    await waitFor(() => {
+      expect(
+        calls.filter((c) => c.method === "POST").map((c) => c.path),
+      ).toContain(`${BASE}/machine/inbox/inbox-1/resend`);
+    });
+  });
+
   it("marks a removed message in the chat", async () => {
     app({
       [`${BASE}/machine/chat`]: {

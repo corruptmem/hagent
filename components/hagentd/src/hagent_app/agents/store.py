@@ -908,6 +908,7 @@ def _delete_one(conn: sqlite3.Connection, agent_id: str) -> None:
     # snapshots go with the machine.
     conn.execute("DELETE FROM machine_versions WHERE agent_id = ?", (agent_id,))
     conn.execute("DELETE FROM machine_reverts WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM machine_provisioned WHERE agent_id = ?", (agent_id,))
     conn.execute("DELETE FROM machine_backup WHERE agent_id = ?", (agent_id,))
     # The registered repositories (TASK-241.7). The machine component
     # deletes their mirrors.

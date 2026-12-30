@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
+import subprocess
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
-
-from pydantic_ai_harness.artifact_scanning import ArtifactScanner
 
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills import store
@@ -68,6 +69,8 @@ GITHUB = "github"
 # the way of the import, because the two ways have other limits.
 _IMPORT_NOTE = "import from "
 MAX_QUERY = 500
+# The CPU time of the scan of one preview, for all its files.
+SCAN_SECONDS = 4.0
 
 type Lineage = Callable[[str], Awaitable[Sequence[str]]]
 
@@ -121,7 +124,7 @@ class Expected:
     """The content that the operator saw in the preview. An install or an
     update gets exactly this content, or it fails. GitHub needs it."""
 
-    commit: str
+    commit: str | None
     sha256: str
 
 
@@ -173,6 +176,7 @@ class SkillLibrary:
         self._db = db
         self._events = events
         self._http = http or HttpFetcher()
+        self._scan_slots = asyncio.Semaphore(2)
         self._git = git or GitFetcher()
         self._github = github or GitHubClient()
         # The names of the shared skills, for the checks of a definition and
@@ -377,7 +381,9 @@ class SkillLibrary:
                 return await self._fetch_github(url, ref, path, commit)
             if kind == "url":
                 download = await self._http.get(url)
-                imported = skill_from_download(download.data, folder=path)
+                imported = await asyncio.to_thread(
+                    skill_from_download, download.data, folder=path
+                )
                 pin = _sha256(download.data)
                 source = SkillSource("url", url, None, path or None, pin)
             elif kind == "git":
@@ -385,7 +391,9 @@ class SkillLibrary:
                     msg = "a Git import needs a ref: a branch, a tag or a commit"
                     raise SkillError("invalid_ref", msg)
                 tree = await self._git.fetch(url, ref, path)
-                imported = _from_files(tree.files, skipped=tree.skipped)
+                imported = await asyncio.to_thread(
+                    _from_files, tree.files, skipped=tree.skipped
+                )
                 source = SkillSource("git", url, ref, path or None, tree.commit)
             else:
                 msg = "the import kind must be github, url or git"
@@ -412,7 +420,9 @@ class SkillLibrary:
         except TimeoutError as err:
             msg = f"GitHub did not give the skill in {seconds:.0f} seconds"
             raise FetchError(msg, "timeout") from err
-        imported = _from_files(loaded.files, skipped=loaded.skipped)
+        imported = await asyncio.to_thread(
+            _from_files, loaded.files, skipped=loaded.skipped
+        )
         problem, _ = await load_problem(imported.doc)
         if problem is not None:
             raise SkillError("invalid_skill", f"an agent cannot load it: {problem}")
@@ -433,6 +443,8 @@ class SkillLibrary:
         doc = imported.doc
         sha256 = doc.sha256()
         _, invocable = await load_problem(doc)
+        async with self._scan_slots:
+            warnings = await asyncio.to_thread(_warnings, doc)
         return {
             "dry_run": True,
             "name": doc.name,
@@ -449,7 +461,7 @@ class SkillLibrary:
             "commit_link": source.kind == "git"
             and names_commit(source.ref or "", source.pin or ""),
             "model_invocable": invocable,
-            "warnings": _warnings(doc),
+            "warnings": warnings,
             "changed": skill is None or skill.sha256 != sha256,
         }
 
@@ -481,14 +493,14 @@ class SkillLibrary:
     async def _fetch_expected(
         self, kind: str, url: str, ref: str | None, path: str, expected: Expected | None
     ) -> tuple[ImportedSkill, SkillSource]:
-        if expected is None and kind != GITHUB:
-            return await self.fetch(kind, url, ref, path)
-        if expected is None:
+        if kind == GITHUB and (expected is None or expected.commit is None):
             msg = (
                 "an import from GitHub needs commit and sha256: get them with "
                 "dry_run first"
             )
             raise SkillError("preview_needed", msg)
+        if expected is None:
+            return await self.fetch(kind, url, ref, path)
         imported, source = await self.fetch(kind, url, ref, path, expected.commit)
         if imported.doc.sha256() != expected.sha256:
             msg = "the content is not the content of the preview"
@@ -692,15 +704,43 @@ def _notice(err: FetchError) -> dict[str, Any]:
     return {"code": err.code, "message": err.message, "retry_at": retry}
 
 
-_SCANNER = ArtifactScanner()
-
-
 def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:
-    """The files with text that looks like an attack on an agent, for the
-    operator. No finding does not mean that the skill is safe."""
+    """Limit the whole scan, including all files of the skill."""
     texts = {SKILL_FILE: doc.text, **doc.files}
-    found = ((path, _SCANNER.scan(text).threats) for path, text in texts.items())
-    return [{"file": path, "threats": list(t)} for path, t in found if t]
+    failure: str | None
+    try:
+        result = subprocess.run(  # noqa: S603 - a fixed program and a number
+            [sys.executable, "-I", "-m", "hagent_app.skills.scan", str(SCAN_SECONDS)],
+            env={},
+            input=json.dumps(texts).encode(),
+            stdout=subprocess.PIPE,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as err:
+        output = err.stdout or b""
+        failure = "timeout"
+    else:
+        output = result.stdout
+        failure = (
+            "timeout"
+            if result.returncode < 0
+            else "scan_failed"
+            if result.returncode
+            else None
+        )
+    found = []
+    current = SKILL_FILE
+    for line in output.splitlines(keepends=True):
+        if not line.endswith(b"\n"):
+            break
+        item = json.loads(line)
+        current = item["file"]
+        if item.get("threats"):
+            found.append(item)
+    if failure:
+        found.append({"file": current, "threats": [failure]})
+    return found
 
 
 def _relation(skill: Skill, agent_id: str) -> str:

@@ -40,6 +40,7 @@ from aiohttp import web
 
 from hagent_app.common.people import person_of
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.ingress.origin import from_origins
 from hagent_app.login.sessions import key_of
 from hagent_app.outside import pages
 from hagent_app.outside.access import (
@@ -490,7 +491,7 @@ class OAuthServer:
         """The origin of a request of a program. A page of a browser is no
         program: it sends another ``Origin``."""
         origin = self._origin_for(request)
-        if origin is None or request.headers.get("Origin", origin) != origin:
+        if origin is None or not from_origins(request, {origin}):
             raise OAuthError("invalid_request", "use the https address of hagent")
         return origin
 

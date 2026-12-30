@@ -15,7 +15,13 @@ def is_text(value: Any) -> bool:
     """True for a text that UTF-8 can hold. JSON can carry a **lone surrogate**, half
     of a character such as ``\\ud800``. HA cannot send it to a browser, and its date
     parser crashes on it."""
-    return isinstance(value, str) and not any("\ud800" <= c <= "\udfff" for c in value)
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def shown(value: Any) -> str:

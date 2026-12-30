@@ -28,6 +28,7 @@ import { partsOf, type Block, type TurnEntry } from "./entries";
 import { useMachineNav } from "./nav";
 import { Actor } from "./PersonName";
 import { ProgramName } from "./ProgramName";
+import { SendAgain } from "./SendAgain";
 
 /** A longer group of steps shows only its newest steps. */
 const STEPS_SHOWN = 3;
@@ -338,6 +339,13 @@ function SentFacts({
         <StatusChip tone="error">
           The agent did not take this message
         </StatusChip>
+      ) : null}
+      {entry.resendable ? (
+        <SendAgain
+          agentId={agentId}
+          itemId={entry.id}
+          text={visible(entry.text)}
+        />
       ) : null}
       {entry.removed ? (
         <StatusChip tone="neutral">Removed before the agent read it</StatusChip>

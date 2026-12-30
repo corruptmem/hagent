@@ -104,7 +104,7 @@ class RefusedError(Exception):
 
 def checked_key(request: web.Request) -> str:
     key = request.match_info["key"]
-    if not _KEY.match(key):
+    if not _KEY.fullmatch(key):
         msg = f"{key!r} is not a key: a-z, 0-9 and _, a letter first, at most 48"
         raise RefusedError("bad_request", msg)
     return key
@@ -364,7 +364,7 @@ class OutputRoutes:
         if not values:
             raise RefusedError("bad_request", "values names no output")
         for key in values:
-            if not _KEY.match(key):
+            if not _KEY.fullmatch(key):
                 raise RefusedError("bad_request", f"{key!r} is not a key")
         attributes = _attributes(body.get("attributes")) or {}
         for key, attrs in attributes.items():

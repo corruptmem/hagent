@@ -23,7 +23,7 @@ import contextlib
 import json
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -34,6 +34,7 @@ from hagent_app.machine.allowlist import CURSOR, LOG_UNIT
 from hagent_app.machine.browse import BrowseError
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError
+from hagent_app.redact import forms, scrub
 
 if TYPE_CHECKING:
     from hagent_app.machine.incus import IncusClient
@@ -135,10 +136,14 @@ def _digits(value: Any, length: int) -> int | None:
     return None
 
 
-def parse_line(line: bytes, chars: int) -> dict[str, Any] | None:
+def parse_line(
+    line: bytes, chars: int, secret_forms: Iterable[str] = ()
+) -> dict[str, Any] | None:
     """One line of the answer, or ``None`` for text that is no journal entry.
     The machine can write each value. So each field has one type and one range,
-    and a bad line never hides the others."""
+    and a bad line never hides the others. No text holds a secret of
+    ``secret_forms`` (``redact.forms``): the filter runs before the cut, so that no
+    part of a secret stays."""
     try:
         data = json.loads(line)
     except ValueError, RecursionError:
@@ -154,11 +159,12 @@ def parse_line(line: bytes, chars: int) -> dict[str, Any] | None:
     priority = _digits(data.get("PRIORITY"), 1)
     if priority is None:
         priority = _INFO
-    text = _text(data.get("MESSAGE"))
+    found = _text(data.get("MESSAGE"))
+    text = None if found is None else scrub(found, secret_forms)
     return {
         "cursor": cursor,
         "time": datetime.fromtimestamp(stamp / 1_000_000, UTC).isoformat(),
-        "source": source_of(data.get("_SYSTEMD_UNIT")),
+        "source": scrub(source_of(data.get("_SYSTEMD_UNIT")), secret_forms),
         "level": "error"
         if priority <= _ERR
         else "warn"
@@ -173,7 +179,8 @@ def parse_line(line: bytes, chars: int) -> dict[str, Any] | None:
 class MachineLogs:
     """The log reads. ``running`` gives the machine of an agent, or raises the
     ``BrowseError`` of a machine that does not run. ``days`` is the age of the
-    oldest line: the retention of the traces."""
+    oldest line: the retention of the traces. ``secrets`` gives the values that no
+    line shows."""
 
     def __init__(
         self,
@@ -181,7 +188,10 @@ class MachineLogs:
         running: Callable[[str], Awaitable[Machine]],
         days: Callable[[], int],
         limits: LogLimits | None = None,
+        *,
+        secrets: Callable[[], Iterable[str]] = tuple,
     ) -> None:
+        self.secrets = secrets
         self._incus = incus
         self._running = running
         self._days = days
@@ -243,10 +253,11 @@ class MachineLogs:
                 ) from err
         raw = found.output.split(b"\n")
         # The part after the last line end is empty, or the limit cut it.
+        secret_forms = forms(self.secrets())
         lines = [
             entry
             for part in raw[:-1][: limits.lines]
-            if (entry := parse_line(part, limits.chars)) is not None
+            if (entry := parse_line(part, limits.chars, secret_forms)) is not None
         ]
         if not found.cut and found.code != 0 and not lines:
             if after is not None:

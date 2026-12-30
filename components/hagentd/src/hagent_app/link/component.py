@@ -44,6 +44,7 @@ import json
 import logging
 import socket
 import sqlite3
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -105,7 +106,11 @@ from hagent_app.link.protocol import (
     response,
     spend_state,
 )
-from hagent_app.link.secret import load_or_create_secret, secret_matches
+from hagent_app.link.secret import (
+    create_secret,
+    load_or_create_secret,
+    secret_matches,
+)
 from hagent_app.outputs.store import new_context_id
 from hagent_app.radio import (
     RadioConfig,
@@ -129,6 +134,10 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 INFO_PATH = "/api/integration"
+# How long the end of a link can take after a new secret.
+CLOSE_SECONDS = 5.0
+SECRET_PATH = INFO_PATH + "/secret"
+STATE_PATH = INFO_PATH + "/state"
 # Outgoing messages per connection. A slow client loses its connection; it
 # loads every agent again when it reconnects.
 SEND_QUEUE_SIZE = 1024
@@ -194,8 +203,15 @@ class InputPort(Protocol):
 class _Connection:
     """One authenticated integration connection."""
 
-    def __init__(self, ws: web.WebSocketResponse, revision: int) -> None:
+    def __init__(
+        self,
+        ws: web.WebSocketResponse,
+        revision: int,
+        transport: asyncio.Transport | None = None,
+    ) -> None:
         self.ws = ws
+        self.transport = transport
+        self.sender: asyncio.Task[None] | None = None
         # The link revision of the integration (``REVISION_HEADER``).
         self.revision = revision
         self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(
@@ -205,6 +221,8 @@ class _Connection:
         # The events that wait for their answer, by event ID (TASK-272).
         self.fired: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.opened = 0
+        # True after ``close``: the app takes no more message.
+        self.closed = False
 
     def send(self, message: dict[str, Any]) -> None:
         try:
@@ -214,6 +232,7 @@ class _Connection:
             self.close()
 
     def close(self) -> None:
+        self.closed = True
         with contextlib.suppress(asyncio.QueueEmpty):
             while True:
                 self.queue.get_nowait()
@@ -221,6 +240,20 @@ class _Connection:
         # No answer comes on a closed connection.
         for answer in self.fired.values():
             answer.cancel()
+
+    async def end(self) -> None:
+        """End the socket in ``CLOSE_SECONDS``, also when the client reads nothing
+        and the sender waits for it."""
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(CLOSE_SECONDS):
+                if self.sender is not None:
+                    # The sender ends the socket after the last message.
+                    await asyncio.wait({self.sender})
+                await self.ws.close()
+        if self.sender is not None:
+            self.sender.cancel()
+        if self.transport is not None:
+            self.transport.abort()
 
 
 class LinkComponent:
@@ -279,10 +312,13 @@ class LinkComponent:
         self.radio_sink: RadioSink | None = None
         self._radio_seen = False
         self._secret = ""
+        self._renewing = asyncio.Lock()
         self._reader: AgentReader | None = None
         # Only the on/off switch: the link changes no definition.
         self._service: AgentSwitch | None = None
         self._connections: set[_Connection] = set()
+        # The connections that wait for their hello.
+        self._opening: set[_Connection] = set()
         # A snapshot leaves in the order in which the app read it.
         self._sending = asyncio.Lock()
         # Counts the connections: the newest one gets the events.
@@ -345,7 +381,7 @@ class LinkComponent:
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
-        for conn in list(self._connections):
+        for conn in self._connections | self._opening:
             conn.close()
         for handle in self._deferred.values():
             handle.cancel()
@@ -362,8 +398,14 @@ class LinkComponent:
         return self._secret
 
     def routes(self) -> list[web.RouteDef]:
-        """The link WebSocket and the guarded set-up information route."""
-        return [web.get(LINK_PATH, self._link_ws), web.get(INFO_PATH, self._info)]
+        """The link WebSocket, and the guarded routes of the set-up information,
+        of the state and of a new secret."""
+        return [
+            web.get(LINK_PATH, self._link_ws),
+            web.get(INFO_PATH, self._info),
+            web.get(STATE_PATH, self._state),
+            web.post(SECRET_PATH, self._new_secret),
+        ]
 
     # ------------------------------------------------------------- routes
 
@@ -383,14 +425,66 @@ class LinkComponent:
                 "secret": self._secret,
                 "protocol": PROTOCOL_VERSION,
                 "revision": PROTOCOL_REVISION,
-                "connections": len(self._connections),
+                "connections": len(self._open()),
             }
+        )
+
+    def _open(self) -> list[_Connection]:
+        """The connections that the app uses."""
+        return [c for c in self._connections if not c.closed]
+
+    def _retire(self, conn: _Connection) -> None:
+        """Take the connection out of use."""
+        self._opening.discard(conn)
+        if conn not in self._connections:
+            return
+        self._connections.discard(conn)
+        if not self._connections and self.radio_sink is not None:
+            # The radio store marks the time without records (TASK-254.2).
+            self.radio_sink.link_state(False)
+
+    async def _state(self, _request: web.Request) -> web.Response:
+        """``GET api/integration/state``: the state for the UI, with no secret."""
+        return json_response({"connections": len(self._open())})
+
+    async def _new_secret(self, request: web.Request) -> web.Response:
+        """``POST api/integration/secret``: make a new secret, and answer like
+        ``GET api/integration``. The Ingress guard checks this route too."""
+        await self.renew_secret()
+        return await self._info(request)
+
+    async def renew_secret(self) -> None:
+        """Make a new secret and close each link connection (TASK-293.15)."""
+        ctx = self._ctx
+        if ctx is None:
+            raise ApiError(503, "not_ready", "the link is not running")
+        async with self._renewing:
+            try:
+                self._secret = await asyncio.to_thread(
+                    create_secret, ctx.config.data_dir
+                )
+            except OSError as err:
+                _LOG.exception("cannot write the new link secret")
+                msg = "the app cannot write the new link secret; the old one stays"
+                raise ApiError(500, "secret_not_saved", msg) from err
+            open_now = self._connections | self._opening
+            for conn in open_now:
+                # Not at the end of the queue: the sender can wait for a client
+                # that reads nothing.
+                self._retire(conn)
+                conn.close()
+                task = asyncio.create_task(conn.end())
+                self._refreshes.add(task)
+                task.add_done_callback(self._refreshes.discard)
+        _LOG.warning(
+            "the integration link has a new secret; closed %d connections",
+            len(open_now),
         )
 
     def output_state(self, agent_id: str) -> Literal["link_down", "withheld"] | None:
         """Why HA cannot show the outputs of the agent now, or ``None``:
         no link is open, or the link leaves out the outputs for their size."""
-        if not self._connections:
+        if not self._open():
             return "link_down"
         if agent_id in self._withheld:
             return "withheld"
@@ -399,21 +493,29 @@ class LinkComponent:
     def integration_revision(self) -> int | None:
         """The newest revision of the connected integrations (TASK-272), or
         ``None`` with no integration."""
-        return max((c.revision for c in self._connections), default=None)
+        return max((c.revision for c in self._open()), default=None)
 
     async def _link_ws(self, request: web.Request) -> web.StreamResponse:
         if self._ctx is None:
             raise ApiError(503, "not_ready", "the link is not running")
-        if not secret_matches(self._secret, request.headers.get("Authorization")):
+        secret = self._secret
+        if not secret_matches(secret, request.headers.get("Authorization")):
             _LOG.warning("refused an integration link from %s", request.remote)
             raise ApiError(401, "unauthorized", "the link secret is not valid")
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_MESSAGE_BYTES)
         await ws.prepare(request)
         revision = integration_revision(request.headers.get(REVISION_HEADER))
-        conn = _Connection(ws, revision)
-        sender = asyncio.create_task(self._sender(conn))
+        conn = _Connection(ws, revision, request.transport)
+        # Queue changes while we build the snapshot. Only the hello can go
+        # out before the sender starts.
+        self._opening.add(conn)
+        sender: asyncio.Task[None] | None = None
         try:
-            conn.send(await self._hello(revision))
+            if secret != self._secret or not await self._greet(conn):
+                # A new secret came after the check above, or the client left.
+                return ws
+            self._opening.remove(conn)
+            sender = conn.sender = asyncio.create_task(self._sender(conn))
             self._count += 1
             conn.opened = self._count
             self._connections.add(conn)
@@ -421,24 +523,35 @@ class LinkComponent:
                 self.radio_sink.link_state(True)
             _LOG.info("the integration link connected from %s", request.remote)
             async for msg in ws:
+                if conn.closed:
+                    break
                 if msg.type == WSMsgType.TEXT:
-                    self._dispatch(conn, msg.data)
+                    await self._dispatch(conn, msg.data)
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
-            was_up = conn in self._connections
-            self._connections.discard(conn)
-            if was_up and not self._connections and self.radio_sink is not None:
-                # The radio store marks the time without records (TASK-254.2).
-                self.radio_sink.link_state(False)
+            self._retire(conn)
             for task in list(conn.tasks):
                 task.cancel()
             conn.close()
             with contextlib.suppress(asyncio.CancelledError):
-                await sender
+                if sender is not None:
+                    await sender
             await ws.close()
             _LOG.info("the integration link disconnected")
         return ws
+
+    async def _greet(self, conn: _Connection) -> bool:
+        """Send the hello. False when the connection is over: a new secret takes it
+        out of ``_opening``."""
+        hello = _encode(await self._hello(conn.revision))
+        if conn not in self._opening:
+            return False
+        try:
+            await conn.ws.send_str(hello)
+        except ConnectionError:
+            return False
+        return conn in self._opening
 
     @staticmethod
     async def _sender(conn: _Connection) -> None:
@@ -451,11 +564,17 @@ class LinkComponent:
 
     # ----------------------------------------------------------- commands
 
-    def _dispatch(self, conn: _Connection, text: str) -> None:
+    async def _dispatch(self, conn: _Connection, text: str) -> None:
         try:
-            msg = json.loads(text)
-        except ValueError:
+            if len(text) > 64 * 1024:
+                msg = await asyncio.to_thread(json.loads, text)
+            else:
+                msg = json.loads(text)
+        except ValueError, RecursionError:
             conn.send(error_response(None, INVALID_MESSAGE, "the message is not JSON"))
+            return
+        if conn.closed:
+            # A new secret came while the thread read the message.
             return
         if isinstance(msg, dict) and msg.get("type") == OUTPUT_EVENT_RESULT:
             ident = msg.get("id")
@@ -544,20 +663,24 @@ class LinkComponent:
             )
 
     async def _invoke(self, msg: dict[str, Any]) -> dict[str, Any]:
-        command = parse_invoke(msg)
+        command = await asyncio.to_thread(parse_invoke, msg)
         request = command.request
         await self._refuse_sub_agent(request.agent_id)
+        # The router can publish a refusal before submit returns.
+        invocation_id = uuid.uuid4().hex
+        if command.wait:
+            self._waiting.add(invocation_id)
         try:
-            handle = await self._router.submit(request, waits=command.wait)
-        except RouterNotRunningError as err:
-            raise LinkError(NOT_RUNNING, str(err)) from err
-        invocation_id = handle.invocation_id
-        if not command.wait:
-            if handle.done():
-                return (await handle.result()).to_data()
-            return {"invocation_id": invocation_id, "status": "queued"}
-        self._waiting.add(invocation_id)
-        try:
+            try:
+                handle = await self._router.submit(
+                    request, invocation_id=invocation_id, waits=command.wait
+                )
+            except RouterNotRunningError as err:
+                raise LinkError(NOT_RUNNING, str(err)) from err
+            if not command.wait:
+                if handle.done():
+                    return (await handle.result()).to_data()
+                return {"invocation_id": handle.invocation_id, "status": "queued"}
             result = await asyncio.wait_for(handle.result(), command.timeout)
         except TimeoutError:
             on_timeout = command.on_timeout or await self._default_on_timeout(
@@ -641,20 +764,23 @@ class LinkComponent:
         knows the entity. ``prepare`` runs before it, and only when a connected
         integration can take the event. The app sends the event one time: an answer
         that does not come is ``delivery_unknown``, because HA can have the event."""
-        able = [c for c in self._connections if c.revision >= KINDS_REVISION]
+        able = [c for c in self._open() if c.revision >= KINDS_REVISION]
         if not able:
-            why = "is too old for events" if self._connections else "is not connected"
+            why = "is too old for events" if self._open() else "is not connected"
             msg = f"the hagent integration in HA {why}: the event did not fire"
             raise StoreError("ha_unavailable", msg)
         conn = max(able, key=lambda c: c.opened)
         agent = await self._agents().get(agent_id)
         if agent is None:
             raise StoreError("agent_not_found", "the agent is gone")
+        if conn.closed:
+            msg = "the link to HA closed: the event did not fire"
+            raise StoreError("ha_unavailable", msg)
         await prepare()
         ident = new_context_id()
         async with self._sending:
             snapshot = await self._snapshot(agent, {})
-            if snapshot.get(OUTPUTS_WITHHELD) or conn not in self._connections:
+            if snapshot.get(OUTPUTS_WITHHELD) or conn not in self._open():
                 msg = "HA does not get the outputs now: the event did not fire"
                 raise StoreError("ha_unavailable", msg)
             answer = conn.fired[ident] = asyncio.get_running_loop().create_future()
@@ -953,7 +1079,7 @@ class LinkComponent:
         """Send the installation budgets when they changed since the last
         send (TASK-208.6)."""
         self._installation_due = False
-        if not self._connections:
+        if not self._connections and not self._opening:
             return
         found = await self._installation_budgets()
         if found is None or found == self._installation_sent:
@@ -1038,8 +1164,13 @@ class LinkComponent:
         """Send the credit balance: its low state changed (TASK-186)."""
         self._broadcast({"type": CREDIT, CREDIT: self._credit_state()})
 
-    def _broadcast(self, message: dict[str, Any]) -> None:
-        for conn in list(self._connections):
+    def _broadcast(
+        self, message: dict[str, Any], recipients: set[_Connection] | None = None
+    ) -> None:
+        active = self._connections | self._opening
+        if recipients is not None:
+            active.intersection_update(recipients)
+        for conn in active:
             conn.send(for_revision(message, conn.revision))
 
     def _mark(self, agent_id: str) -> None:
@@ -1125,6 +1256,9 @@ class LinkComponent:
         while True:
             await self._wake.wait()
             self._wake.clear()
+            # A connection that opens later gets a fresher hello. Never
+            # follow it with a snapshot that was already in progress.
+            recipients = self._connections | self._opening
             ids, self._dirty = self._dirty, set()
             checks, self._check = self._check - ids, set()
             for agent_id in [*ids, *await self._own_changed(checks)]:
@@ -1143,13 +1277,24 @@ class LinkComponent:
                         if handle is not None:
                             handle.cancel()
                         self._withheld.discard(agent_id)
-                        self._broadcast({"type": "agent_removed", "agent_id": agent_id})
+                        self._broadcast(
+                            {"type": "agent_removed", "agent_id": agent_id}, recipients
+                        )
                     else:
                         own: dict[str, str | None] = {}
                         async with self._sending:
                             snapshot = await self._snapshot(agent, own)
+                            # A connection can get the earlier status in its
+                            # hello during this pass. Send a fresh snapshot.
+                            if self._connections - recipients and any(
+                                self._own_sent.get(key) != value
+                                for key, value in own.items()
+                            ):
+                                self._mark(agent_id)
                             self._own_sent.update(own)
-                            self._broadcast({"type": "agent", "agent": snapshot})
+                            self._broadcast(
+                                {"type": "agent", "agent": snapshot}, recipients
+                            )
                 except Exception:
                     _LOG.exception("could not send the snapshot of %s", agent_id)
             if self._installation_due:
@@ -1176,7 +1321,7 @@ class LinkComponent:
         return changed
 
     def _spawn_refresh_all(self) -> None:
-        if not self._connections:
+        if not self._connections and not self._opening:
             return
         task = asyncio.ensure_future(self._mark_all())
         self._refreshes.add(task)

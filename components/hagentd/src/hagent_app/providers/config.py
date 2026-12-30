@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from hagent_app.redact import clean
+
 Provider = Literal["openai", "openrouter", "anthropic"]
 PROVIDERS: tuple[Provider, ...] = ("openai", "openrouter", "anthropic")
 # The Anthropic SDK adds ``/v1/messages`` to its base URL, so the Anthropic
@@ -200,9 +202,6 @@ class ConfigKeySource:
 
 
 def redact(text: str, keys: KeySource) -> str:
-    """Replace each known API key in ``text`` with ``***``."""
-    for provider in PROVIDERS:
-        secret = keys.key(provider)
-        if secret:
-            text = text.replace(secret.reveal(), "***")
-    return text
+    """``text`` with no known API key."""
+    found = (keys.key(provider) for provider in PROVIDERS)
+    return clean(text, [secret.reveal() for secret in found if secret])

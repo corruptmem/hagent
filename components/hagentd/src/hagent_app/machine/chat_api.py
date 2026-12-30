@@ -9,6 +9,8 @@ TASK-210.16).
   removes a waiting item, and the agent never gets it (TASK-210.26).
 - ``POST api/agents/{id}/machine/inbox/{item_id}/stop``: the operator stops
   the turn of an item that the agent has (TASK-293.1).
+- ``POST api/agents/{id}/machine/inbox/{item_id}/resend``: the operator sends
+  a failed item again (TASK-293.7).
 - ``GET api/agents/{id}/machine/problems``: what stops the model calls of
   the agent, and the number of the waiting items (section 18.8).
 - ``GET api/agents/{id}/machine/options``: the message options.
@@ -26,19 +28,15 @@ an agent of another harness 404 ``not_found``.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from aiohttp import BodyPartReader, web
 
-from hagent_app import json_text
 from hagent_app.agents.models import AgentError
-from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.people import person_of
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
@@ -52,6 +50,7 @@ from hagent_app.machine.grants import RequestError
 from hagent_app.machine.inbox import InboxError
 from hagent_app.machine.messages import MessageError
 from hagent_app.machine.trace_view import Records, records_of, turn_json
+from hagent_app.redact import dumps_clean
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent
@@ -62,13 +61,10 @@ if TYPE_CHECKING:
 _AGENT = "{agent_id:[a-f0-9]{32}}"
 _BASE = f"/api/agents/{_AGENT}/machine"
 _REQUEST = f"{_BASE}/requests/{{request_id:req-[0-9a-f]{{32}}}}"
-REDACTED = "[redacted]"
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 _LIMIT = re.compile(r"[0-9]{1,3}")
 _CURSOR = re.compile(r"[0-9T:.+-]{10,40}~(post-[0-9a-f]{32}|inbox-[0-9]{20})")
-# The gap before a cause divider (decision D11).
-DIVIDER_GAP = timedelta(minutes=30)
 # The inboxes that the inbox list counts. A loop in the machine can make many.
 MAX_COUNTED_INBOXES = 50
 # The values of ``state`` of the inbox list: one state, or a group.
@@ -123,6 +119,8 @@ def chat_entries(
     agent_id: str,
     before: tuple[str, str] | None,
     limit: int,
+    *,
+    agent_on: bool = True,
 ) -> dict[str, Any]:
     """One page of the chat entries, newest first (section 18.2)."""
     rows = message_rows.chat_rows(
@@ -135,9 +133,6 @@ def chat_entries(
         for_agent=False,
     )
     more = len(rows) > limit
-    # One older row tells whether the oldest entry of the page needs a
-    # divider.
-    older = rows[limit] if more else None
     rows = rows[:limit]
     declaration = option_rows.read(conn, agent_id)
     items: dict[str, inbox_rows.Item | None] = {}
@@ -163,9 +158,7 @@ def chat_entries(
     # The loop takes the cursor out of each row, so read it first.
     next_cursor = rows[-1]["cursor"] if more and rows else None
     entries: list[dict[str, Any]] = []
-    last_at = None if older is None else older["created_at"]
-    seen: set[str] = set()
-    for row in reversed(rows):
+    for row in rows:
         cursor = row.pop("cursor")
         if row["role"] in {"operator", "program"}:
             if row["kind"] == "message":
@@ -175,30 +168,11 @@ def chat_entries(
             row["removed"] = item is not None and item.removed
             stop = inbox_rows.NO_STOP if item is None else item.stop_json()
             row.update(stop)
+            row["resendable"] = agent_on and item is not None and item.no_resend is None
             entries.append({"type": "message", "cursor": cursor, **row})
-            last_at = row["created_at"]
             continue
         item = item_of(row.get("started_by"))
         turn = _turn(item, row.get("trace"), records)
-        if (
-            item is not None
-            # The work of a service of the agent is not a part of the chat.
-            and item.inbox == DEFAULT_INBOX
-            and item.cause != "operator"
-            and item.id not in seen
-            and _gap(last_at, row["created_at"])
-        ):
-            entries.append(
-                {
-                    "type": "divider",
-                    "cause": item.cause,
-                    "cause_text": item.cause_text,
-                    "at": item.created_at,
-                    "item_id": item.id,
-                }
-            )
-        if item is not None:
-            seen.add(item.id)
         request = row.get("request_id")
         if request is not None:
             # The app card of a harness request is one ``request`` entry.
@@ -229,25 +203,11 @@ def chat_entries(
             )
         else:
             entries.append({"type": "message", "cursor": cursor, **row, "turn": turn})
-        last_at = row["created_at"]
-    entries.reverse()
     page = {"entries": entries, "next_cursor": next_cursor}
     if before is None:
         # What a person read who saw this page (``chats_api.py``).
         page["read_to"] = chat_reads.last_position(conn, agent_id)
     return page
-
-
-def _gap(last: str | None, now: str) -> bool:
-    if last is None:
-        return True
-    try:
-        gap = datetime.fromisoformat(now).timestamp() - (
-            datetime.fromisoformat(last).timestamp()
-        )
-        return gap > DIVIDER_GAP.total_seconds()
-    except ValueError:
-        return False
 
 
 class MachineChatApi:
@@ -290,6 +250,10 @@ class MachineChatApi:
                 f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/stop",
                 self.stop_item,
             ),
+            web.post(
+                f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/resend",
+                self.resend_item,
+            ),
             web.get(f"{_BASE}/models", self.models),
             web.get(f"{_BASE}/problems", self.problems),
             web.get(f"{_BASE}/options", self.options),
@@ -300,10 +264,7 @@ class MachineChatApi:
     # ------------------------------------------------------------ helpers
 
     def _json(self, data: Any, status: int = 200) -> web.Response:
-        text = json_text.dumps(data, ensure_ascii=False, default=str)
-        for secret in self._secrets():
-            if secret:
-                text = text.replace(json.dumps(secret)[1:-1], REDACTED)
+        text = dumps_clean(data, self._secrets())
         return json_response(text=text, status=status)
 
     async def _machine_agent(self, request: web.Request) -> Agent:
@@ -344,7 +305,7 @@ class MachineChatApi:
             at, _, ident = cursor.partition("~")
             before = (at, ident)
         page = await self._chat.db().run(
-            lambda c: chat_entries(c, agent_id, before, limit)
+            lambda c: chat_entries(c, agent_id, before, limit, agent_on=agent.enabled)
         )
         cards = [e for e in page["entries"] if e["type"] == "request"]
         if cards and self._decisions is not None:
@@ -564,7 +525,8 @@ class MachineChatApi:
     async def inbox(self, request: web.Request) -> web.Response:
         """GET: one page of the inbox items of the agent, newest first, and the
         waiting items of each inbox."""
-        agent_id = await self._agent(request)
+        agent = await self._machine_agent(request)
+        agent_id = agent.id
         self._parts()
         state = request.query.get("state")
         if state is not None and state not in ITEM_STATES:
@@ -590,7 +552,7 @@ class MachineChatApi:
         page = items[:limit]
         return self._json(
             {
-                "items": [i.for_operator() for i in page],
+                "items": [i.for_operator(agent_on=agent.enabled) for i in page],
                 "next_cursor": page[-1].id if len(items) > limit else None,
                 "inboxes": [{"inbox": name, "waiting": n} for name, n in counts],
                 "more_inboxes": more,
@@ -603,7 +565,9 @@ class MachineChatApi:
         inbox = self._parts().inbox
         assert inbox is not None  # noqa: S101 - _parts checks it
         try:
-            item = await inbox.remove(agent_id, request.match_info["item_id"])
+            item = await inbox.remove(
+                agent_id, request.match_info["item_id"], person=person_of(request)
+            )
         except InboxError as err:
             raise _error(err) from None
         return self._json(item.for_operator())
@@ -619,6 +583,20 @@ class MachineChatApi:
             )
         except InboxError as err:
             raise _error(err) from None
+        return self._json(item.for_operator())
+
+    async def resend_item(self, request: web.Request) -> web.Response:
+        """POST: send a failed item again. The answer is the new item."""
+        agent = await self._machine_agent(request)
+        machine = self._parts()
+        if not agent.enabled:
+            raise ApiError(409, "agent_off", "the agent is off: turn it on first")
+        try:
+            item = await machine.resend(agent.id, request.match_info["item_id"])
+        except InboxError as err:
+            # Each refusal but ``not_found`` is about the state of now.
+            status = 404 if err.code == "not_found" else 409
+            raise ApiError(status, err.code, err.message) from None
         return self._json(item.for_operator())
 
     async def models(self, request: web.Request) -> web.Response:

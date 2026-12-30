@@ -47,7 +47,7 @@ from hagent_app.machine.allowlist import (
 )
 
 # A port name has 1 to 32 characters [a-z0-9-] (section 8).
-NAME = re.compile(r"^[a-z0-9-]{1,32}$")
+NAME = re.compile(r"[a-z0-9-]{1,32}")
 MIN_PORT = 1024
 MAX_PORT = 65535
 # The channel and the egress proxy use these ports in the machine.
@@ -66,7 +66,7 @@ WEBHOOK_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 DEFAULT_WEBHOOK_METHODS = ("POST",)
 # One segment of a clean path: no "." or ".." and no percent sign, so the
 # prefix check of a webhook call compares plain text.
-_SEGMENT = re.compile(r"^[A-Za-z0-9._~!$&'()*+,;=:@-]+$")
+_SEGMENT = re.compile(r"[A-Za-z0-9._~!$&'()*+,;=:@-]+")
 # The states of a port (section 5.6).
 ACTIVE = "active"
 WAITING = "waiting_opt_in"
@@ -167,7 +167,7 @@ def clean_path(path: object) -> bool:
     parts = path[1:].split("/")
     if parts[-1] == "":
         parts = parts[:-1]
-    return all(_SEGMENT.match(p) and p not in {".", ".."} for p in parts)
+    return all(_SEGMENT.fullmatch(p) and p not in {".", ".."} for p in parts)
 
 
 def _methods(mode: str, body: Mapping[str, Any]) -> tuple[str, ...]:
@@ -199,7 +199,7 @@ def _peers(mode: str, body: Mapping[str, Any]) -> bool:
 
 def parse(name: str, body: Any) -> Port:
     """Check one declaration. Raise ``PortError``."""
-    if not NAME.match(name) or name in RESERVED_NAMES:
+    if not NAME.fullmatch(name) or name in RESERVED_NAMES:
         msg = (
             "a port name has 1 to 32 characters a-z, 0-9 and '-', and is not"
             " 'view-proxy'"

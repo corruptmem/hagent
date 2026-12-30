@@ -41,7 +41,8 @@ MANAGED_KEY = "user.hagent.managed"
 # The full fingerprint of an image: Incus also takes the start of one.
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 SNAPSHOT_NAME = re.compile(
-    r"^(agent|schedule|definition|broken)-[0-9]{8}t[0-9]{6}z-[a-z0-9]{6}$"
+    r"(agent|schedule|definition|broken|operator|export)"
+    r"-[0-9]{8}t[0-9]{6}z-[a-z0-9]{6}"
 )
 AGENT_KEY = "user.hagent.agent_id"
 # The install that made or adopted the machine (TASK-292.8). A machine from
@@ -50,7 +51,7 @@ INSTALLATION_KEY = "user.hagent.installation_id"
 # The limits that the app wrote last (TASK-292.22). It tells a new limit of the
 # app from a limit that a person changed with Incus.
 LIMITS_KEY = "user.hagent.limits"
-_LIMITS = re.compile(r"^\d+MiB \d+% \d+GiB \d+$")
+_LIMITS = re.compile(r"\d+MiB \d+% \d+GiB \d+")
 # The settings of the root disk that a person can add with Incus. The app keeps them
 # when it writes another size.
 ROOT_SETTING = re.compile(
@@ -212,12 +213,12 @@ def check_terminal(command: Sequence[str]) -> None:
 
 type Check = Callable[[str, MachinePaths, MachineConfig], bool]
 
-_INT = re.compile(r"^[1-9][0-9]{0,12}$")
-_AGENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_INT = re.compile(r"[1-9][0-9]{0,12}")
+_AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def _idmap_base(value: str, _: MachinePaths, config: MachineConfig) -> bool:
-    if not _INT.match(value):
+    if not _INT.fullmatch(value):
         return False
     base = int(value)
     offset = base - config.idmap_base_first
@@ -236,7 +237,7 @@ CONFIG_KEYS: Mapping[str, Check] = {
     "limits.cpu.allowance": lambda v, _p, _c: (
         re.fullmatch(r"[1-9][0-9]{0,4}ms/100ms", v) is not None
     ),
-    "limits.processes": lambda v, _p, _c: _INT.match(v) is not None,
+    "limits.processes": lambda v, _p, _c: _INT.fullmatch(v) is not None,
     "security.idmap.isolated": lambda v, _p, _c: v == "true",
     "security.idmap.base": _idmap_base,
     "raw.lxc": lambda v, p, _c: v == p.raw_lxc(),
@@ -246,9 +247,9 @@ CONFIG_KEYS: Mapping[str, Check] = {
     # the user keys, and the machine has no need for it.
     "security.guestapi": lambda v, _p, _c: v == "false",
     MANAGED_KEY: lambda v, _p, _c: v == "true",
-    AGENT_KEY: lambda v, _p, _c: _AGENT_ID.match(v) is not None,
+    AGENT_KEY: lambda v, _p, _c: _AGENT_ID.fullmatch(v) is not None,
     INSTALLATION_KEY: lambda v, _p, c: v == c.installation_id,
-    LIMITS_KEY: lambda v, _p, _c: _LIMITS.match(v) is not None,
+    LIMITS_KEY: lambda v, _p, _c: _LIMITS.fullmatch(v) is not None,
 }
 
 
@@ -342,9 +343,9 @@ NAMED_PORT_MODES = ("ui", "api", "webhook")
 PORT_MODES = (*SINGLE_PORT_MODES, *NAMED_PORT_MODES)
 RETIRED_PORT_MODES = ("agui",)
 PORT_DEVICE_PREFIX = "hagent-port-"
-_PORT_TCP = re.compile(r"^tcp:127\.0\.0\.1:([1-9][0-9]{3,4})$")
+_PORT_TCP = re.compile(r"tcp:127\.0\.0\.1:([1-9][0-9]{3,4})")
 # The key of a port: its mode, or its mode and its name.
-_PORT_KEY = re.compile(r"^(?:mcp|a2a|(?:ui|api|webhook)-[a-z0-9-]{1,32})$")
+_PORT_KEY = re.compile(r"(?:mcp|a2a|(?:ui|api|webhook)-[a-z0-9-]{1,32})")
 
 
 def port_key(mode: str, name: str) -> str:
@@ -367,7 +368,7 @@ def is_port_device(name: str) -> bool:
     """True for the name of a port device of a mode that the outer shell
     forwards now."""
     key = name.removeprefix(PORT_DEVICE_PREFIX)
-    return name.startswith(PORT_DEVICE_PREFIX) and bool(_PORT_KEY.match(key))
+    return name.startswith(PORT_DEVICE_PREFIX) and bool(_PORT_KEY.fullmatch(key))
 
 
 def _port(key: str) -> Callable[[Mapping[str, Any], MachinePaths], bool]:
@@ -381,7 +382,7 @@ def _port(key: str) -> Callable[[Mapping[str, Any], MachinePaths], bool]:
         if set(device) != {"type", "bind", "listen", "connect"}:
             return False
         connect = device.get("connect")
-        found = _PORT_TCP.match(connect) if isinstance(connect, str) else None
+        found = _PORT_TCP.fullmatch(connect) if isinstance(connect, str) else None
         if found is None:
             return False
         port = int(found.group(1))
@@ -428,7 +429,7 @@ def broken_snapshot(device: Mapping[str, Any]) -> str | None:
     if not isinstance(source, str) or not source.endswith("/rootfs"):
         return None
     name = source.removesuffix("/rootfs").rsplit("/", 1)[-1]
-    return name if SNAPSHOT_NAME.match(name) else None
+    return name if SNAPSHOT_NAME.fullmatch(name) else None
 
 
 def _broken(device: Mapping[str, Any], paths: MachinePaths) -> bool:

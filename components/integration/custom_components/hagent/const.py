@@ -92,6 +92,9 @@ ISSUE_LOW_CREDIT: Final = "low_credit"
 SPEND_REVISION: Final = 25
 SPEND: Final = "spend"
 ISSUE_SPEND_DIFFERENCE: Final = "spend_difference"
+# The repair issue when another installation of the app answers at the address of
+# the entry (TASK-293.15): the translation key and the issue ID prefix.
+ISSUE_ANOTHER_APP: Final = "another_app"
 # The link revision that added the database size (TASK-219): the ``hello``
 # field and the message ``database``. ``large`` raises one repair issue (the
 # translation key and the issue ID prefix ``database_size``). An app before
@@ -114,9 +117,13 @@ INBOX_REVISION: Final = 19
 # Revision 24 added the snapshot field ``cost_day_start`` (TASK-292.36). An app
 # before it sends no field: the cost sensor then has no ``last_reset``.
 COST_DAY_START: Final = "cost_day_start"
+# The link revision that added the field ``result_key`` of the command ``invoke``
+# (TASK-293.4). An app before it ignores the field, so the action refuses it.
+RESULT_KEY_REVISION: Final = 26
+MAX_RESULT_KEY: Final = 200
 # The revision of this integration: the upgrade request of the link names it, so
 # that the app sends only what this integration can handle.
-PROTOCOL_REVISION: Final = 25
+PROTOCOL_REVISION: Final = 26
 REVISION_HEADER: Final = "X-Hagent-Integration-Revision"
 # The option of the config entry that allows the radio tap. True (the
 # default) lets the app start it. False keeps it off, also when the app asks.
@@ -158,6 +165,7 @@ ATTR_WAIT: Final = "wait"
 ATTR_TIMEOUT: Final = "timeout"
 ATTR_ON_TIMEOUT: Final = "on_timeout"
 ATTR_INBOX: Final = "inbox"
+ATTR_RESULT_KEY: Final = "result_key"
 DEFAULT_TIMEOUT: Final = 30.0
 MAX_TIMEOUT: Final = 3600.0
 # The integration waits this much longer than the app timeout, so that the

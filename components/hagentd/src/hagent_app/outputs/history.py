@@ -198,3 +198,32 @@ def delete(conn: sqlite3.Connection, agent_id: str, key: str) -> None:
 def delete_agent(conn: sqlite3.Connection, agent_id: str) -> None:
     """Delete the history of each output of the agent."""
     conn.execute("DELETE FROM output_writes WHERE agent_id = ?", (agent_id,))
+
+
+def recent_ids(
+    conn: sqlite3.Connection, agent_id: str, key: str, since: str
+) -> list[int]:
+    """Walk only the index range of this output, newest first."""
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM output_writes WHERE agent_id=? AND key=? AND written_at>=?"
+            " ORDER BY id DESC LIMIT ?",
+            (agent_id, key, since, MAX_ROWS_PER_OUTPUT),
+        )
+    ]
+
+
+def by_ids(conn: sqlite3.Connection, agent_id: str, ids: list[int]) -> list[Write]:
+    """Fetch one small batch by primary key. A prune can remove a row."""
+    # NOT INDEXED leaves rowid lookups available. Otherwise SQLite can
+    # scan the whole agent range of a secondary index for every page.
+    slots = ",".join("?" for _ in ids)
+    return [
+        _row(row)
+        for row in conn.execute(
+            f"SELECT {_COLUMNS} FROM output_writes NOT INDEXED"  # noqa: S608
+            f" WHERE id IN ({slots}) AND agent_id=? ORDER BY id DESC",
+            (*ids, agent_id),
+        )
+    ]

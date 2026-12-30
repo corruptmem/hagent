@@ -22,9 +22,11 @@ not stop it. It can start a GET with the cookie and with no ``Origin`` header.
 So the check refuses an API request whose ``Sec-Fetch-Site`` names another
 origin. A browser sets this header, and a page cannot change it.
 
-**The attempt.** ``POST /api/login`` makes a ``state`` and a PKCE verifier and
-keeps them in memory. The attempt cookie ties them to the browser. The callback
-uses an attempt up before it calls HA. It calls HA only when the cookie and the
+**The attempt.** ``POST /api/login`` keeps nothing in memory, so no client can
+push out the attempt of another one (``_Attempts``). The attempt cookie holds a
+random value, the end and the path to open. The app makes the ``state`` and the
+PKCE verifier from it with a key that only this process has. The callback uses an
+attempt up before it calls HA. It calls HA only when the cookie and the
 ``state`` match: HA counts a refused code as a failed login of the address of
 the app.
 
@@ -36,14 +38,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import hmac
 import logging
 import re
 import secrets
 import time
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import quote, unquote, urlsplit
 
@@ -54,6 +59,7 @@ from hagent_app.build_info import BuildInfo, read_build_info
 from hagent_app.common.people import PERSON, Person, person_of
 from hagent_app.ha.client import HAError
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.ingress.origin import from_origins
 from hagent_app.login import pages
 from hagent_app.login.config import LoginOptions, login_options
 from hagent_app.login.ha_auth import (
@@ -66,7 +72,6 @@ from hagent_app.login.sessions import (
     MAX_SECONDS,
     Session,
     Sessions,
-    key_of,
 )
 
 if TYPE_CHECKING:
@@ -82,7 +87,9 @@ SESSION_PATH: Final = "/api/session"
 SESSION_COOKIE: Final = "__Host-Http-hagent_session"
 ATTEMPT_COOKIE: Final = "__Host-Http-hagent_login"
 ATTEMPT_SECONDS: Final = 1800
-MAX_ATTEMPTS: Final = 100
+# The used attempts that the app remembers. Without the oldest one, its browser
+# could send its code again, and HA refuses a code that was used.
+MAX_USED: Final = 1000
 # The time between two comparisons with the users of HA.
 WATCH_SECONDS: Final = 60.0
 USERS_COMMAND: Final = "config/auth/list"
@@ -121,8 +128,51 @@ class _Attempt:
     state: str
     verifier: str
     next_path: str
-    ui_origin: str
-    expires: float
+
+
+class _Attempts:
+    """The sign-in attempts. The browser keeps each one in its cookie, and the
+    ``state`` proves that this process made it."""
+
+    def __init__(self) -> None:
+        self._key = secrets.token_bytes(32)
+        self._start = time.monotonic()
+        # The attempts that a callback used, oldest first.
+        self._used: OrderedDict[str, None] = OrderedDict()
+
+    def _now(self) -> int:
+        # The time since the start of the app: the host shows its uptime to nobody.
+        return int(time.monotonic() - self._start)
+
+    def _attempt(self, value: str, next_path: str, ui_origin: str) -> _Attempt:
+        def made(what: str) -> str:
+            text = f"{what} {ui_origin} {value}".encode()
+            return hmac.new(self._key, text, hashlib.sha256).hexdigest()
+
+        return _Attempt(made("state"), made("verifier"), next_path)
+
+    def new(self, next_path: str, ui_origin: str) -> tuple[str, _Attempt]:
+        """The value of the cookie, and the attempt."""
+        # No padding: a value with "=" gets quotes, and a browser sends them back.
+        path = urlsafe_b64encode(next_path.encode()).decode().rstrip("=")
+        value = f"{secrets.token_urlsafe(32)}.{self._now() + ATTEMPT_SECONDS}.{path}"
+        return value, self._attempt(value, next_path, ui_origin)
+
+    def use(self, value: str, state: str, ui_origin: str) -> _Attempt | None:
+        """The attempt of the cookie, one time. ``None`` when the ``state`` does
+        not belong to it, or when it ended."""
+        attempt = self._attempt(value, "/", ui_origin)
+        if not hmac.compare_digest(attempt.state.encode(), state.encode()):
+            return None
+        # This process made the value, so its form is right.
+        _, end, path = value.split(".")
+        if int(end) <= self._now() or value in self._used:
+            return None
+        self._used[value] = None
+        if len(self._used) > MAX_USED:
+            self._used.popitem(last=False)
+        path += "=" * (-len(path) % 4)
+        return replace(attempt, next_path=urlsafe_b64decode(path).decode())
 
 
 def safe_next(value: object) -> str:
@@ -223,7 +273,7 @@ class LoginComponent:
         self._options: LoginOptions | None = None
         self._auth: HaAuth | None = None
         self.sessions: Sessions | None = None
-        self._attempts: dict[str, _Attempt] = {}
+        self._attempts = _Attempts()
         self._watcher: asyncio.Task[None] | None = None
         self._users_fault = False
         self.followers: list[Follower] = []
@@ -261,7 +311,7 @@ class LoginComponent:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         sessions, self.sessions = self.sessions, None
-        self._attempts.clear()
+        self._attempts = _Attempts()
         if sessions is not None:
             await sessions.store_seen()
 
@@ -354,34 +404,15 @@ class LoginComponent:
         ui_origin = _ui_origin(request, options)
         # The Origin guard compared the host of Origin only. The scheme shows a
         # browser on plain HTTP, which would drop the cookies.
-        if ui_origin is None or (
-            urlsplit(request.headers.get("Origin", ui_origin)).scheme != "https"
-        ):
+        if ui_origin is None or not from_origins(request, {ui_origin}):
             return _other_address(options)
         next_path = safe_next((await request.post()).get("next"))
-        attempt = _Attempt(
-            state=secrets.token_urlsafe(32),
-            verifier=secrets.token_urlsafe(48),
-            next_path=next_path,
-            ui_origin=ui_origin,
-            expires=time.monotonic() + ATTEMPT_SECONDS,
-        )
-        value = secrets.token_urlsafe(32)
-        self._keep(key_of(value), attempt)
+        value, attempt = self._attempts.new(next_path, ui_origin)
         response = _redirect(
             authorize_url(options.ha_origin, ui_origin, attempt.state, attempt.verifier)
         )
         _set_cookie(response, ATTEMPT_COOKIE, value, ATTEMPT_SECONDS)
         return response
-
-    def _keep(self, key: str, attempt: _Attempt) -> None:
-        now = time.monotonic()
-        for old, kept in list(self._attempts.items()):
-            if kept.expires <= now:
-                del self._attempts[old]
-        while len(self._attempts) >= MAX_ATTEMPTS:
-            del self._attempts[next(iter(self._attempts))]
-        self._attempts[key] = attempt
 
     async def _callback(self, request: web.Request) -> web.Response:
         """``GET api/login/callback``: HA sends the browser here with a code."""
@@ -389,30 +420,25 @@ class LoginComponent:
         if options is None:
             return _redirect("/")
         cookie = _cookie(request, ATTEMPT_COOKIE)
-        attempt = None if cookie is None else self._attempts.get(key_of(cookie))
+        ui_origin = _ui_origin(request, options)
         code = request.query.get("code", "")
-        state = request.query.get("state", "")
-        if (
-            cookie is None
-            or attempt is None
-            or attempt.expires <= time.monotonic()
-            or attempt.ui_origin != _ui_origin(request, options)
-            or not hmac.compare_digest(attempt.state.encode(), state.encode())
-            or not _CODE.fullmatch(code)
-        ):
+        attempt = None
+        if cookie is not None and ui_origin is not None and _CODE.fullmatch(code):
+            # One use, also when the next steps fail.
+            state = request.query.get("state", "")
+            attempt = self._attempts.use(cookie, state, ui_origin)
+        if attempt is None or ui_origin is None:
             return pages.login_page(
                 "/",
                 options.ha_origin,
                 error="This login is not open any more. Sign in again.",
                 status=400,
             )
-        # One use, also when the next steps fail.
-        del self._attempts[key_of(cookie)]
         auth, sessions = self._auth, self.sessions
         assert auth is not None  # noqa: S101 - set with the options
         assert sessions is not None  # noqa: S101 - set with the options
         try:
-            person = await auth.person(code, attempt.ui_origin, attempt.verifier)
+            person = await auth.person(code, ui_origin, attempt.verifier)
         except HaLoginError as err:
             _LOG.warning("a login failed: %s", err)
             refused = isinstance(err, HaRefusedError)
