@@ -492,6 +492,7 @@ class ProvidersComponent:
             pins=lambda provider, agent_id, model: openrouter_pins(
                 provider, agent_id, model, config()
             ),
+            decisions=lambda: self.decision_models,
         )
 
     def chat_model(

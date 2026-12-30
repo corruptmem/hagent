@@ -9,7 +9,11 @@ from collections.abc import Iterator
 from math import ceil, floor, sqrt
 from typing import Any, Literal, NamedTuple
 
-type Family = Literal["openai_chat", "openai_responses", "anthropic_messages"]
+type Family = Literal[
+    "openai_chat", "openai_responses", "openai_decisions", "anthropic_messages"
+]
+# The families with the history in ``input``.
+_WITH_INPUT = frozenset({"openai_responses", "openai_decisions"})
 
 _BASE64 = re.compile(r"[A-Za-z0-9+/]++={0,2}")
 _HEADER_CHARS = 16
@@ -152,9 +156,12 @@ def _objects(value: Any) -> Iterator[dict[str, Any]]:
 def _parts(body: dict[str, Any], family: Family) -> Iterator[dict[str, Any]]:
     # Visit API content only. Tool inputs, schemas, and metadata can contain
     # arbitrary JSON that happens to use the same names as media fields.
-    key = "input" if family == "openai_responses" else "messages"
+    if family == "openai_decisions":
+        for question in _objects(body.get("questions")):
+            yield from _objects(question.get("instructions"))
+    key = "input" if family in _WITH_INPUT else "messages"
     for message in _objects(body.get(key)):
-        if family == "openai_responses":
+        if family in _WITH_INPUT:
             kind = message.get("type", "message")
             if kind == "function_call_output":
                 yield from _objects(message.get("output"))

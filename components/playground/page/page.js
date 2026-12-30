@@ -47,7 +47,27 @@ function argumentsOf(value) {
 const toolCall = (name, value) => [make("div", "note", `Calls ${name}`), ...argumentsOf(value)];
 const secret = (v) => `${count(v.length)} characters, encrypted: only the provider can read them`;
 
-// The content of one part of the history, for the three APIs. Each form that the
+// A question of a decision call, and an answer to one.
+function question(q) {
+  const { type, name, instructions, choices, levels, ...other } = q;
+  const found = [make("div", "note", `Question ${name ?? ""} · ${type}`)];
+  for (const part of [instructions ?? []].flat())
+    found.push(typeof part === "string" ? make("div", "text", part)
+      : typeof part?.text === "string" ? make("div", "text", part.text) : file(part) ?? block(part));
+  const options = choices ?? levels;
+  if (options) found.push(block(options.map((o) =>
+    `${o.value ?? o.label}${o.description ? `: ${o.description}` : ""}`).join("\n")));
+  if (Object.keys(other).length) found.push(block(other));
+  return found;
+}
+function answer(a) {
+  const { type, name, probabilities, ...other } = a;
+  const lines = Object.entries(other).map(([k, v]) => `${k}: ${pretty(v)}`);
+  for (const p of probabilities ?? []) lines.push(`  ${p.label ?? p.value}: ${p.probability}`);
+  return [make("div", "note", `Answer ${name ?? ""} · ${type}`), block(lines.join("\n"))];
+}
+
+// The content of one part of the history, for the four APIs. Each form that the
 // page does not know shows as JSON, so nothing stays hidden.
 function content(item) {
   const found = [];
@@ -56,7 +76,9 @@ function content(item) {
   for (const label of ["role", "id", "status", "phase", "logprobs", "index", "call_id", "tool_call_id",
     "tool_use_id", "cache_control", "signature", "caller", "format"]) delete other[label];
   const type = take("type");
-  if (type === "reasoning" || type === "thinking") {
+  if (!type && Array.isArray(other.questions)) found.push(...take("questions").flatMap(question));
+  else if (!type && Array.isArray(other.answers)) found.push(...take("answers").flatMap(answer));
+  else if (type === "reasoning" || type === "thinking") {
     const text = [other.summary, other.content].flat().map((p) => p?.text).filter(Boolean).join("\n\n") || other.thinking;
     const hidden = other.encrypted_content;
     ["summary", "content", "thinking", "encrypted_content"].forEach(take);
@@ -122,6 +144,7 @@ function kind(item) {
   const type = item.type, inner = Array.isArray(item.content) ? item.content[0]?.type : null;
   if (type === "function_call_output" || item.role === "tool" || inner === "tool_result") return "Tool result";
   if (item.role === "user") return "User";
+  if (item.questions) return "Questions";
   if (item.role === "system" || item.role === "developer") return "Instructions";
   return "Model";
 }

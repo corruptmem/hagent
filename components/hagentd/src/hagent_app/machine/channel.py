@@ -19,7 +19,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -44,6 +44,7 @@ from hagent_app.machine.bodies import (
     Total,
     open_model_body,
     packed,
+    read_answer,
     read_body,
 )
 from hagent_app.machine.channel_index import route_list
@@ -164,6 +165,7 @@ RECORD = web.RequestKey("hagent_request", str)
 LLM_PATHS: Mapping[str, Family] = {
     "/llm/openai/v1/chat/completions": "openai_chat",
     "/llm/openai/v1/responses": "openai_responses",
+    "/llm/openai/v1/decisions": "openai_decisions",
     "/llm/anthropic/v1/messages": "anthropic_messages",
 }
 _SERVER_ERROR = 500
@@ -238,6 +240,9 @@ class _Writer(ChannelWriter):
     def __init__(self, request: web.Request) -> None:
         self._request = request
         self.response: web.StreamResponse | None = None
+        # The held bytes of the call.
+        self.hold: Hold | None = None
+        self._counted = False
 
     def _common(self, response: web.StreamResponse, headers: Mapping[str, str]) -> None:
         # A provider status passes with its own retry headers (section 4.2):
@@ -252,6 +257,28 @@ class _Writer(ChannelWriter):
             response, {k: v for k, v in headers.items() if k != "content-type"}
         )
         self.response = response
+
+    async def read(self, parts: AsyncIterable[bytes]) -> tuple[bytearray, Any]:
+        if self.hold is None:
+            msg = "the call holds no bytes"
+            raise RuntimeError(msg)
+        return await read_answer(parts, self.hold, self._request.app[MODEL_BODIES])
+
+    async def raw(
+        self, status: int, data: bytearray, headers: Mapping[str, str]
+    ) -> None:
+        response = web.Response(body=data, status=status)
+        self._common(response, {"content-type": "application/json", **headers})
+        self.response = response
+        self._counted = True
+
+    async def flush(self) -> None:
+        """Send an answer whose bytes the hold counts, before the hold ends. The
+        record of the call is complete, so a slow agent holds no reservation."""
+        if self._counted and self.response is not None:
+            with contextlib.suppress(ConnectionError):
+                await self.response.prepare(self._request)
+                await self.response.write_eof()
 
     async def start_stream(self, status: int, headers: Mapping[str, str]) -> None:
         response = web.StreamResponse(status=status)
@@ -549,8 +576,10 @@ class ChannelServer:
         async with slots:
             try:
                 with request.app[MODEL_BODIES].hold() as hold:
+                    writer.hold = hold
                     prepared = await self._prepare(request, hold, family, relay)
                     await relay.send(prepared, writer)
+                    await writer.flush()
             except (BodyError, RelayRefusal) as err:
                 return family_refusal(family, err.code, err.message)
             except Exception:

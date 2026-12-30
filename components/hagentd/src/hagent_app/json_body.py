@@ -10,6 +10,10 @@ app. It has its own interpreter lock, so its work does not stop the event loop.
 It loads only some compiled modules: this module must import only the standard
 library and the JSON helpers.
 
+``answer`` reads the usage of a whole answer of the provider. The answer of a
+decision can have hundreds of thousands of values, and it goes to the agent as the
+provider sent it.
+
 The entry functions never raise. Each returns a tuple: ``OK`` and its values,
 ``REFUSED`` and a text for the agent, or ``FAULT`` and the name of the error.
 """
@@ -286,6 +290,24 @@ def write(  # noqa: PLR0913, PLR0917 - plain values for a sub-interpreter
     found = _write(out, Changes(model, force, default, marks, family), keep=keep)
     out.release()
     return found
+
+
+def answer(raw: memoryview) -> tuple[Any, ...]:
+    """The field ``usage`` of the answer ``raw`` as JSON text (``"null"`` when it is
+    no object). It does not use the parsed body of a request."""
+    try:
+        value, _count = json_text.loads_counted(raw)
+        usage = value.get("usage") if isinstance(value, dict) else None
+        found = json_text.dumps(usage if isinstance(usage, dict) else None)
+    except json_text.JsonLimitError as err:
+        return REFUSED, str(err)
+    except ValueError:
+        return REFUSED, "it is not JSON"
+    except BaseException as err:
+        return FAULT, type(err).__name__
+    finally:
+        raw.release()
+    return OK, found
 
 
 def drop() -> tuple[str]:

@@ -1,8 +1,8 @@
 """The scripted model of the playground: a model server with no model.
 
-It speaks the Responses API of OpenAI. The recorder sends the calls of the agents here
-when the playground runs with no key (``recorder.py``). It has a few fixed answers, so a
-chat costs nothing and a test gets the same result each time:
+It speaks the Responses API and the Decisions API of OpenAI. The recorder sends the
+calls of the agents here when the playground runs with no key (``recorder.py``). It has
+a few fixed answers, so a chat costs nothing and a test gets the same result each time:
 
 - a text with ``run: <command>`` makes the agent run this command in its shell. The
   answer then shows the output;
@@ -10,6 +10,10 @@ chat costs nothing and a test gets the same result each time:
   hagent-cli. With no access to the light, the agent asks for it, and it does the
   work after the approval;
 - each other text gets a short help text.
+
+A **decision call** asks typed questions about some values, and the answers are
+probabilities. The scripted answers do not depend on the values: yes has 0.9, and the
+first choice or the first level has 0.8.
 
 The words work in a chat message, in a room and in the text of a wake. An agent that
 nobody waits for ends its turn with no text, as a real model must do.
@@ -226,11 +230,71 @@ def events(whole: Json) -> Iterator[Json]:
     yield {"type": "response.completed", "response": whole}
 
 
+def _chances(count: int) -> list[float]:
+    """0.8 for the first one. The others share the rest."""
+    if count == 1:
+        return [1.0]
+    return [0.8] + [round(0.2 / (count - 1), 4)] * (count - 1)
+
+
+def answer_to(question: Json) -> Json:
+    """The answer to one question of a decision call."""
+    kind = question["type"]
+    named = {"type": kind}
+    if "name" in question:
+        named["name"] = question["name"]
+    if kind == "predicate":
+        return {**named, "probability": 0.9}
+    if kind == "choice":
+        values = [c["value"] for c in question["choices"]]
+        chances = [
+            {"value": v, "probability": p}
+            for v, p in zip(values, _chances(len(values)), strict=True)
+        ]
+        found = {"choice": values[0], "probabilities": chances}
+    elif kind == "score":
+        labels = [level["label"] for level in question["levels"]]
+        chances = [
+            {"value": n, "label": label, "probability": p}
+            for n, (label, p) in enumerate(
+                zip(labels, _chances(len(labels)), strict=True)
+            )
+        ]
+        mean = sum(c["value"] * c["probability"] for c in chances)
+        found = {"score": round(mean, 2), "probabilities": chances}
+    else:
+        raise ValueError(kind)
+    return {**named, **found, "confidence": 0.8}
+
+
+def decision(body: Json) -> Json:
+    """The answer in the form of the Decisions API. Raise an error for a body with
+    another form."""
+    size = len(json.dumps([body["input"], body["questions"]])) // 4
+    return {
+        "model": body["model"],
+        "answers": [answer_to(q) for q in body["questions"]],
+        "usage": {
+            "input_tokens": size,
+            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            "output_tokens": 0,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": size,
+        },
+    }
+
+
 class Model:
     def __init__(self) -> None:
         self._number = 0
 
-    async def respond(self, request: web.Request) -> web.StreamResponse:
+    def add(self, app: web.Application) -> None:
+        app.router.add_post("/v1/responses", self.respond)
+        app.router.add_post("/v1/decisions", self.decide)
+
+    @staticmethod
+    def _refusal(request: web.Request) -> web.Response | None:
+        """The answer to a call with a real key."""
         given = request.headers.get("Authorization", "")
         if not hmac.compare_digest(given.encode(), f"Bearer {DUMMY_KEY}".encode()):
             LOG.warning("refused a call with a real key")
@@ -239,6 +303,23 @@ class Model:
                 " key in the environment"
             )
             return web.json_response({"error": {"message": message}}, status=401)
+        return None
+
+    async def decide(self, request: web.Request) -> web.Response:
+        if refusal := self._refusal(request):
+            return refusal
+        body = await request.json()
+        self._number += 1
+        LOG.info("call %d: a decision", self._number)
+        try:
+            return web.json_response(decision(body))
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError) as err:
+            message = f"the questions have a fault: {type(err).__name__}: {err}"
+            return web.json_response({"error": {"message": message}}, status=400)
+
+    async def respond(self, request: web.Request) -> web.StreamResponse:
+        if refusal := self._refusal(request):
+            return refusal
         body = await request.json()
         self._number += 1
         found = decide(body)
@@ -257,7 +338,7 @@ class Model:
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
     app = web.Application(client_max_size=64 * 1024 * 1024)
-    app.router.add_post("/v1/responses", Model().respond)
+    Model().add(app)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     # Only the network of the playground reaches this port.

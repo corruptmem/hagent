@@ -84,6 +84,7 @@ class Env:
     providers: ProvidersEnv
     upstream: Upstream
     sock: Path
+    server: ChannelServer
 
     async def call(
         self,
@@ -140,7 +141,7 @@ async def make_env(
             servers.append(server)
             sock = folder / f"s{len(servers)}.sock"
             await server.open(AGENT, sock, None)
-            return Env(env, upstream, sock)
+            return Env(env, upstream, sock, server)
 
         yield make
         for server in servers:
@@ -1088,6 +1089,12 @@ async def _none() -> dict[str, Any] | None:
 
 
 class _NullWriter:
+    async def read(self, parts: Any) -> tuple[bytearray, Any]:
+        raise AssertionError
+
+    async def raw(self, status: int, data: bytearray, headers: Any) -> None:
+        raise AssertionError
+
     async def json(self, status: int, body: Any, headers: Any) -> None:
         raise AssertionError
 

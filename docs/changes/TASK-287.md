@@ -1,0 +1,5 @@
+- Machine agents: an agent can make a decision call. A decision model answers typed questions about some values with probabilities. The new channel route is `POST /llm/openai/v1/decisions`, with the native body and the native answer of OpenAI. The allowed models, the effort caps and the budgets apply as for each other model call, and the cost counts for the agent. The route serves the decision models of OpenAI, for example `openai/gpt-6-luna`. It refuses each other model and names the ones that work (TASK-287).
+- Machine agents: `GET /llm/openai/v1/models` has the new field `decisions` for each model. It is true for a model that can take a decision call (TASK-287).
+- hagent-cli: the new command `model decide` makes a decision call. `model list` shows which models can decide (TASK-287).
+- Costs: a decision call of OpenAI now has the prompt cache rates of its model. Before, the app counted a cache read and a cache write at the rate of normal input (TASK-287).
+- Playground: the scripted model answers decision calls, and the page of the model calls shows the questions and the answers (TASK-287).

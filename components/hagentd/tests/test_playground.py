@@ -44,6 +44,7 @@ from hagent_app.machine.journal import command, parse_line
 from hagent_app.machine.lifecycle import Machines
 from hagent_app.providers.config import PROVIDERS, ProvidersConfig
 from hagent_app.settings.model import parse_patch
+from helpers.fake_providers import fixture
 from playground_programs import FOLDER, load
 
 incus = load("incus")
@@ -525,14 +526,13 @@ def test_the_scripted_model_goes_on_after_an_approval() -> None:
 
 async def test_the_scripted_model_refuses_a_real_key() -> None:
     app = web.Application()
-    app.router.add_post("/v1/responses", model.Model().respond)
+    model.Model().add(app)
     async with TestClient(TestServer(app)) as client:
-        for headers in ({}, {"Authorization": "Bearer sk-real"}):
-            answer = await client.post(
-                "/v1/responses", json=_call("run: id"), headers=headers
-            )
-            assert answer.status == 401
-            assert "sk-real" not in await answer.text()
+        for path in ("/v1/responses", "/v1/decisions"):
+            for headers in ({}, {"Authorization": "Bearer sk-real"}):
+                answer = await client.post(path, json=_call("run: id"), headers=headers)
+                assert answer.status == 401
+                assert "sk-real" not in await answer.text()
         answer = await client.post(
             "/v1/responses",
             json={**_call("run: id"), "stream": True},
@@ -542,6 +542,46 @@ async def test_the_scripted_model_refuses_a_real_key() -> None:
     kinds = re.findall(r"^event: (.*)$", text, re.MULTILINE)
     assert kinds[0] == "response.created"
     assert kinds[-1] == "response.completed"
+
+
+async def test_the_scripted_model_answers_a_decision() -> None:
+    """TASK-287: the answers have the names, types and fields of a recorded answer."""
+    recorded = fixture("decision-openai")
+    app = web.Application()
+    model.Model().add(app)
+    key = {"Authorization": f"Bearer {model.DUMMY_KEY}"}
+    async with TestClient(TestServer(app)) as client:
+
+        async def decide(body: Any) -> tuple[int, Any]:
+            answer = await client.post("/v1/decisions", json=body, headers=key)
+            return answer.status, await answer.json()
+
+        status, found = await decide(recorded["request"])
+        assert status == 200
+        assert found == (await decide(recorded["request"]))[1]
+        bodies: list[Any] = [
+            [],
+            {"input": "x"},
+            {"input": "x", "questions": [{"type": "no"}]},
+        ]
+        for bad in bodies:
+            status, refused = await decide(bad)
+            assert (status, "message" in refused["error"]) == (400, True)
+
+    def form(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: form(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [form(v) for v in value]
+        return value if isinstance(value, str) else type(value)
+
+    real = recorded["response"]
+    assert form(found) == form(real)
+    yes, mode, urgency = found["answers"]
+    assert yes["probability"] == 0.9
+    assert (mode["choice"], urgency["score"]) == ("comfort", 0.3)
+    assert found["usage"]["input_tokens"] > 0
+    assert found["usage"]["output_tokens"] == 0
 
 
 def test_the_scripted_model_takes_only_the_new_message_of_a_room() -> None:

@@ -169,6 +169,16 @@ wake:
 | `run: <command>` | It runs the command in its shell and shows the output. For example `run: hagent-cli self get`. |
 | Each other text | It shows a short help text. |
 
+The scripted model also answers a **decision call**: typed questions about some values,
+with probabilities as the answers. Make one with this text:
+
+```text
+run: hagent-cli model decide 'The room has 17 degrees.' --model openai/gpt-6-luna --question '{"type": "predicate", "name": "cold", "instructions": "Is the room cold?"}'
+```
+
+The answers are always the same: 0.9 for yes, and 0.8 for the first choice or the first
+level. They do not depend on the values.
+
 For a real model, set one or more keys before the start:
 `HAGENT_OPENAI_API_KEY`, `HAGENT_ANTHROPIC_API_KEY` or `HAGENT_OPENROUTER_API_KEY`.
 Real models cost money. The budgets of hagent apply. The app gets the keys, and the
@@ -198,6 +208,10 @@ starts a **fork**: a new chat with a link to the one before the change. A compac
 this, and also a stopped turn, new instructions and changed tools. A mark at the left
 shows each part that replaces an older one. The quick check of a room has nothing in
 common with the chat, so it has a chat of its own with no link.
+
+A decision call has no history, so each one is also a chat of its own with no link. The
+page shows its values, its questions and its answers. The call names no agent, so it is
+below "No known agent".
 
 - **The name of the agent.** A model call names no agent. The recorder reads the ID of
   the inbox item at the start of the prompt, and it asks the app which agent has this

@@ -26,6 +26,7 @@ from hagent_app.machine.radio_stream import RadioStreams
 from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
+from helpers.fake_providers import fixture
 from helpers.wait import WAIT_SECONDS
 from test_machine_a2a import Port, _pair
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
@@ -750,4 +751,31 @@ async def test_a_model_call_and_its_refusals(model_env: MakeModelEnv) -> None:  
         assert done.code in (4, 5, 6), done.err
         assert done.err.startswith("error: ")
         assert done.out == ""
+    assert len(env.upstream.seen) == count
+
+
+async def test_a_decision_and_its_refusals(model_env: MakeModelEnv) -> None:  # noqa: F811
+    env = await model_env()
+    recorded = fixture("decision-openai")
+    env.upstream.reply = lambda _r: _json(200, recorded["response"])
+    question = recorded["request"]["questions"][0]
+    line = ["model", "decide", "17 degrees", "--question", json.dumps(question)]
+    line.append("--model")
+    done = await cli(env.sock, *line, "openai/gpt-6-luna", "--json")
+    assert done.code == 0, done.err
+    assert json.loads(done.out) == recorded["response"]
+    assert env.upstream.body() == {
+        "model": "gpt-6-luna",
+        "input": "17 degrees",
+        "questions": [question],
+    }
+    done = await cli(env.sock, "model", "list")
+    assert "openai/gpt-6-luna\ttrue\n" in done.out
+    assert "openai/gpt-4o-mini\tfalse\n" in done.out
+    count = len(env.upstream.seen)
+    done = await cli(env.sock, *line, "openai/gpt-4o-mini")
+    refused(done, "model_not_allowed", 6)
+    assert "Models that work: openai/gpt-6-luna" in done.err
+    env.providers.component.meter.set_agent_budgets({AGENT: 0.0})
+    refused(await cli(env.sock, *line, "openai/gpt-6-luna"), "budget_spent", 7)
     assert len(env.upstream.seen) == count

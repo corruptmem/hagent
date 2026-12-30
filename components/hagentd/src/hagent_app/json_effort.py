@@ -156,12 +156,24 @@ _MESSAGES = frozenset(
         "top_p",
     }
 )
+# The Decisions API has no field for the effort (its reference, read 2026-12-30).
+_DECISIONS = frozenset(
+    {
+        "input",
+        "model",
+        "prompt_cache_key",
+        "prompt_cache_options",
+        "questions",
+        "safety_identifier",
+    }
+)
 FIELDS: Mapping[str, frozenset[str]] = {
     "openai/openai_chat": _CHAT | {"verbosity"},
     "openrouter/openai_chat": _CHAT | _OPENROUTER,
     "openai/openai_responses": _RESPONSES,
     "openrouter/openai_responses": _RESPONSES | _OPENROUTER,
     "anthropic/anthropic_messages": _MESSAGES,
+    "openai/openai_decisions": _DECISIONS,
 }
 # The provider and the API of a request.
 FORMS = tuple(FIELDS)
@@ -204,9 +216,10 @@ def _tool_control(tools: Any) -> str:
 
 
 def _nested(body: Mapping[str, Any]) -> Iterator[str]:
-    """The effort controls below the top level: in an item of the conversation or
-    in a tool. Text of the agent and the arguments of a tool call do not count."""
-    for name in ("input", "messages"):
+    """The effort controls below the top level: in an item of the conversation, in a
+    question of a decision call or in a tool. Text of the agent and the arguments of
+    a tool call do not count."""
+    for name in ("input", "messages", "questions"):
         items = body.get(name)
         for item in items if isinstance(items, list) else ():
             if not isinstance(item, dict):

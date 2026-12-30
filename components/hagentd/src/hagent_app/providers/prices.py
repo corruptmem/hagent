@@ -15,6 +15,11 @@ A **price provider** is the provider name that the price layers use. It is
 ``openai`` for OpenAI chat and embeddings, ``openai-decisions`` for the
 OpenAI Decisions API, and ``openrouter`` for all OpenRouter calls.
 
+The Decisions API has the cache rates of the normal calls of its model, and it
+does not charge output (OpenAI guide "Decisions", read 2026-12-30). genai-prices
+has only its input rate, so the cache rates come from the price provider
+``openai``.
+
 Token counts follow the Pydantic AI convention: ``input_tokens`` includes
 the cache-read and cache-write tokens. **Uncached input** is the input
 tokens without the cache-read and cache-write tokens. ``output_tokens``
@@ -51,6 +56,8 @@ from genai_prices.types import TieredPrices
 from hagent_app.providers.cache import SHORT_WRITE, CacheUse
 from hagent_app.providers.errors import PriceUnknownError
 
+# The price provider of the OpenAI Decisions API.
+DECISIONS = "openai-decisions"
 MILLION = Decimal(1_000_000)
 PICO = Decimal("1e12")
 
@@ -351,15 +358,40 @@ class PriceTable:
                 rates.cost(usage), "openrouter", self._openrouter_version, rates
             )
         try:
-            return self._genai_prices(price_provider, model, usage)
+            priced = self._genai_prices(price_provider, model, usage)
         except PriceUnknownError:
             twin = self._twin_price(price_provider, model)
             if twin is None:
                 raise
+        else:
+            if price_provider == DECISIONS:
+                return self._with_cache_rates(priced, model, usage)
+            return priced
         rates = twin.rates_for(usage)
         return PricedCost(
             rates.cost(usage), "openrouter-twin", self._openrouter_version, rates
         )
+
+    def _with_cache_rates(
+        self, priced: PricedCost, model: str, usage: TokenUsage
+    ) -> PricedCost:
+        """The price of a decision with the cache rates of its model (module
+        docstring)."""
+        try:
+            normal = self._genai_prices("openai", model, usage).rates
+        except PriceUnknownError:
+            normal = None
+        rates = priced.rates
+        if normal is None or rates is None:
+            return priced
+        # A later genai-prices can have one of them.
+        read, write = rates.cache_read, rates.cache_write
+        rates = replace(
+            rates,
+            cache_read=normal.cache_read if read is None else read,
+            cache_write=normal.cache_write if write is None else write,
+        )
+        return replace(priced, usd=rates.cost(usage), rates=rates)
 
     def _genai_prices(
         self, price_provider: str, model: str, usage: TokenUsage

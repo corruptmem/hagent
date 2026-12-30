@@ -426,3 +426,39 @@ def test_an_unknown_form_of_an_answer_shows_as_it_is() -> None:
     found = read_answer(json.dumps(value))
     assert found.items == [{"answers": value["answers"]}]
     assert (found.usage, found.complete) == ({"a": 1}, True)
+
+
+def test_each_decision_call_is_a_chat_of_its_own() -> None:
+    """TASK-287: the page shows the values, the questions and the answers. A decision
+    has no history, so no call has a link to it."""
+    question = {"type": "predicate", "name": "warm", "instructions": "Warm?"}
+    settings = {"model": "gpt-6-luna", "prompt_cache_key": "k"}
+    ask: Json = {**settings, "input": "30 degrees", "questions": [question]}
+    answers = [{"type": "predicate", "name": "warm", "probability": 0.9}]
+    reply = {"model": "gpt-6-luna", "answers": answers, "usage": {"input_tokens": 9}}
+    chat: Json = {"model": "m", "input": "30 degrees"}
+    found = Conversation()
+    for number, request in enumerate((ask, chat, ask, chat)):
+        found.start(number, request)
+        text = json.dumps(reply if "questions" in request else {"output": []})
+        found.end(number, read_answer(text))
+    decided = [f for f in found.forks.values() if f.alone]
+    assert [f.first_call for f in decided] == [0, 2]
+    for fork in decided:
+        assert fork.parent is None
+        value, asked, call = fork.rows
+        assert value["item"] == {"role": "user", "content": "30 degrees"}
+        assert asked["item"] == {"questions": [question]}
+        assert call["settings"] == settings
+        assert call["output"] == [{"model": "gpt-6-luna", "answers": answers}]
+        assert call["complete"]
+    (other,) = [f for f in found.forks.values() if not f.alone]
+    assert (other.parent, list(other.calls)) == (None, [1, 3])
+
+
+@pytest.mark.parametrize("questions", [None, "x", 3, {"a": 1}, [None, 1]])
+def test_a_strange_decision_call_does_not_break_the_record(questions: Any) -> None:
+    found = Conversation()
+    found.start(0, {"model": "m", "questions": questions})
+    found.end(0, read_answer('{"error": {"message": "bad"}}', 400))
+    assert [r["type"] for r in found.forks[0].rows] == ["item", "call"]

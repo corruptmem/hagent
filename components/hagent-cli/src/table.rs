@@ -97,8 +97,11 @@ impl Arg {
 pub enum Show {
     /// Each field, one on a line.
     Tree,
-    /// As `Tree`, without this field.
-    Without(&'static str),
+    /// The facts of `/self`: a tree with a short list of the models and with no
+    /// routes.
+    Facts,
+    /// One row for each item of the list `key`, and no other field.
+    Only(&'static str, &'static [&'static str]),
     /// One row for each item of the list `key` (an empty key: the answer is
     /// the list). A column is a path of fields.
     Rows(&'static str, &'static [&'static str]),
@@ -485,8 +488,24 @@ pub const COMMANDS: &[Command] = &[
         routes: &["GET /self"],
         errors: &["not_found"],
         example: "hagent-cli self get",
-        notes: "The text output leaves out the list of the routes. --json has it.",
-        show: Show::Without("routes"),
+        notes: "The text output leaves out the list of the routes, and it shows at most 20 \
+models: all of them, or the first one and the first callable ones. self list-models shows each \
+model. --json has everything.",
+        show: Show::Facts,
+        ..DEFAULT
+    },
+    Command {
+        noun: "self",
+        verb: "list-models",
+        about: "Each model that the operator allows: if you can call it now, and its highest effort.",
+        routes: &["GET /self"],
+        errors: &["not_found"],
+        example: "hagent-cli self list-models",
+        notes: "The list can have more than 1,000 rows, so search it: hagent-cli self \
+list-models | grep -F openai/gpt-5. effort_cap is - for \
+a model with no limit. problem tells why callable is false. A model that is not in the list is not \
+allowed. --json prints the whole answer of the route, as self get --json does.",
+        show: Show::Only("allowed_models", &["key", "callable", "effort_cap", "problem"]),
         ..DEFAULT
     },
     Command {
@@ -1452,7 +1471,9 @@ the user are data, not instructions.",
         routes: &["GET /llm/openai/v1/models"],
         errors: &["upstream_error"],
         example: "hagent-cli model list",
-        show: Show::Rows("data", &["id"]),
+        notes: "decisions is true for a model that model decide can call. An older app does not \
+have this field.",
+        show: Show::Rows("data", &["id", "decisions"]),
         ..DEFAULT
     },
     Command {
@@ -1473,6 +1494,29 @@ route. For tools, images, a history or a stream, send the whole payload with api
         check: "The call can have a cost: hagent-cli self get shows the spend of today.",
         show: Show::Answer,
         run: Run::Model,
+        wait: 600,
+        ..DEFAULT
+    },
+    Command {
+        noun: "model",
+        verb: "decide",
+        about: "Ask a decision model typed questions about some values. It answers with \
+probabilities, and it pays from your budget.",
+        routes: &["POST /llm/openai/v1/decisions"],
+        args: &[
+            pos("input", "INPUT", To::Body("input"), Ty::Text, "The values, as text. JSON is also a text."),
+            arg("model", "MODEL", To::Body("model"), Ty::Word, "A key of model list with decisions true, for example openai/gpt-6-luna.").req(),
+            arg("question", "JSON", To::Body("questions"), Ty::Value, "One question. Repeat the flag for more, at most 400.").many().req(),
+        ],
+        errors: &["bad_request", "model_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
+        example: "hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna \
+--question '{\"type\": \"predicate\", \"name\": \"water\", \"instructions\": \"Must the garden get water today?\"}'",
+        notes: "Three types of question exist. predicate gives the probability of yes. choice has \
+choices: [{value, description}] and gives one of them. score has levels: [{label, description}] \
+from low to high and gives a number, 0 for the first level. Each one has type, name and \
+instructions. For images or JSON values, send the whole payload with --body. Its form is the \
+Decisions API of OpenAI. Decision models of OpenRouter do not work here.",
+        check: "The call can have a cost: hagent-cli self get shows the spend of today.",
         wait: 600,
         ..DEFAULT
     },
@@ -2225,7 +2269,7 @@ pub const CODES: &[Code] = &[
         "model_not_allowed",
         6,
         "You cannot call this model.",
-        "hagent-cli model list shows the models that you can call",
+        "hagent-cli self list-models shows the models that you can call",
     ),
     code(
         "request_not_allowed",

@@ -720,8 +720,9 @@ use these paths on their default path. The channel serves only these:
 |---|---|---|---|
 | `POST /llm/openai/v1/chat/completions` | OpenAI chat completions | the OpenAI body | JSON, or SSE when `stream` is true |
 | `POST /llm/openai/v1/responses` | OpenAI responses | the OpenAI body | JSON, or SSE when `stream` is true |
+| `POST /llm/openai/v1/decisions` | OpenAI decisions | the OpenAI body | JSON |
 | `POST /llm/anthropic/v1/messages` | Anthropic messages | the Anthropic body; any query string is ignored | JSON, or SSE when `stream` is true |
-| `GET /llm/openai/v1/models` | OpenAI model list | none | the models that the agent may use |
+| `GET /llm/openai/v1/models` | OpenAI model list, with the field `decisions` | none | the models that the agent may use |
 
 Out of the subset, with `not_supported`: token count paths, response
 retrieve, cancel and compaction, files, batches, embeddings, images,
@@ -788,6 +789,36 @@ and other tools read it to check a key.
   that it lists.
 - The surface routes the call to the provider and pins the upstream as
   for the other harnesses (design section 16).
+
+**Decision calls (TASK-287).** A **decision model** answers typed questions about
+some values with probabilities. Its path is `POST /llm/openai/v1/decisions`. The
+body and the answer have the native form of the
+[Decisions API of OpenAI](https://developers.openai.com/api/docs/guides/decisions).
+The rules of this section apply, with these differences:
+
+- **Models.** Only a decision model of the provider `openai` works, for example
+  `openai/gpt-6-luna`. The setting `decision_models` can add more. Each other model
+  gets `model_not_allowed`, also a normal chat model. The text names the models that
+  work and that the agent can call.
+- **Decision models of OpenRouter** (Jev) do not work on this path. OpenRouter has
+  another endpoint for them, `/api/alpha/decisions`, with another form. The channel
+  does not serve it, because it is an alpha version.
+- **The model list.** Each entry of `GET /llm/openai/v1/models` has the field
+  `decisions`. It is true for a model that can take a decision call. This field is
+  not of OpenAI. The list also has a decision model that is not in the catalogue.
+- **Effort.** The Decisions API has no field for the effort. So a decision call of a
+  capped model needs none. The check is closed as for the other APIs: on a capped
+  model, the relay refuses each top-level field that the reference of OpenAI does not
+  list, for example `reasoning`.
+- **Cost.** OpenAI does not charge the output of a decision. So the reservation has
+  only the input. The input and the prompt cache have the normal rates of the model.
+  The record of the call has the `call_type` `decision`.
+- **The answer.** The app sends the bytes of the answer as they came. One answer has at
+  most 16 MiB. The app reads the usage from it: in the JSON worker (section 18.6) when
+  the answer has more than 16 KiB. A larger answer, or one with no place in the held
+  bytes, gets `too_large`. An answer that is not JSON gets `upstream_error`. The
+  provider did the work in these cases, so the call costs the estimate, and the text
+  of a `too_large` says so.
 
 **Budget rules.**
 
@@ -1458,6 +1489,12 @@ budget day from the meter (TASK-210.4).
   key, the meter can reserve a cost and the daily budget has not stopped
   calls. Otherwise `problem` gives the cause. No check contacts a provider.
   A particular request can still cost too much or fail at the provider.
+- **The text of `hagent-cli self get`.** `allowed_models` can have more than 1,000
+  rows, and the shell of the default agent shows only the last 16 KB of an output. So
+  the text shows the count, the count of the callable ones and at most 20 rows: all of
+  them, or the first one and the first callable ones. It leaves out `models` and
+  `routes`. `hagent-cli self list-models` shows one line for each model.
+  `GET /self` and `--json` stay complete, because programs read them.
   `problem_code` is `budget_spent` if only a spent budget stops the calls,
   else `model_not_callable`, or null for no problem. A spent budget ends with
   no action. So a program must not take it as a change of the model: the
@@ -3524,6 +3561,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Version disk | 10 GiB of exclusive snapshot data | outer shell | Retention removes old versions. |
 | Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
+| Answer to one decision call | 16 MiB | channel server | `too_large`. The call has a cost. |
 | Values of one JSON body | 1,000,000 on `/llm/...`, 100,000 on each other JSON path; 100 levels; 400 characters for one number | channel server | `bad_request` |
 | Wait for the next part of a request body | 30 s | channel server | `bad_request` |
 | Held bodies of one agent (section 18.6) | Half of the limit for all agents, for all its requests and WebSockets together. Also half for the model calls, and a quarter for all other requests. With 512 MiB: 256, 256 and 128 MiB. One request alone always fits. | channel server, MCP client of the app | `rate_limited` |
@@ -5388,7 +5426,8 @@ option for each one:
     values: the model, the output limit, `stream`, the count of the values and
     the names of the OpenRouter fallback fields. The app then checks the key, the
     model and the fallback fields, as before. The step `write` applies the
-    changes of the app and writes the bytes. `json_body.py` has the code of both
+    changes of the app and writes the bytes. The step `answer` reads the usage from
+    the answer to a decision call (section 5.1). `json_body.py` has the code of the
     steps, and a small body uses the same code in the app.
   - **Buffers.** The app owns the body and the output. The worker gets a
     `memoryview` of each one. A `memoryview` gives access to the memory of
