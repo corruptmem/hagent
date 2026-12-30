@@ -49,7 +49,7 @@ const on = (
 ): Maintenance => ({
   ...MAINTENANCE_OFF,
   state,
-  current: { ...shutdown(state), agents },
+  current: { ...shutdown(state), agents, fault: null },
 });
 
 function app(start: Maintenance, answers: Record<string, Maintenance> = {}) {
@@ -141,7 +141,7 @@ describe("the bar on each page", () => {
     });
     await userEvent.click(button);
     const dialog = () => within(screen.getByRole("dialog"));
-    expect(dialog().getByText("1 agent starts again.")).toBeVisible();
+    expect(await dialog().findByText("1 agent starts again.")).toBeVisible();
     await userEvent.click(dialog().getByRole("button", { name: "Keep it on" }));
     expect(sent()).toEqual([]);
     await userEvent.click(button);
@@ -152,6 +152,44 @@ describe("the bar on each page", () => {
       expect(screen.queryByText(/^Maintenance mode since /)).toBeNull();
     });
     expect(sent().map((c) => c.path)).toEqual(["/api/maintenance/end"]);
+  });
+
+  it("counts the starts of now, not of the last look", async () => {
+    const { state } = app(on("maintenance", agent({ status: "off" })));
+    renderApp("/agents");
+    const button = await screen.findByRole("button", {
+      name: "End maintenance",
+    });
+    // Another person makes an agent, and this page hears nothing.
+    state.data = on(
+      "maintenance",
+      agent({ status: "off" }),
+      agent({ agent_id: "b", status: "off" }),
+    );
+    await userEvent.click(button);
+    expect(await screen.findByText("2 agents start again.")).toBeVisible();
+    // The question is open when another person turns both off.
+    state.data = on(
+      "maintenance",
+      agent({ status: "off", starts_again: false }),
+    );
+    act(() => {
+      FakeWebSocket.instances.at(-1)?.emit({
+        topic: "agents",
+        action: "updated",
+        id: AGENT_ID,
+      });
+    });
+    expect(await screen.findByText("No agent starts now.")).toBeVisible();
+  });
+
+  it("says that a machine can still run", async () => {
+    const data = on("stopping", agent({ status: "stopping" }));
+    if (data.current) data.current.fault = "Incus does not answer.";
+    app(data);
+    renderApp(PAGE);
+    expect(await screen.findByText(/^The stop waits: a machine/)).toBeVisible();
+    expect(await screen.findByText("Incus does not answer.")).toBeVisible();
   });
 
   it("follows the event of the app", async () => {

@@ -44,7 +44,10 @@ export interface Maintenance {
   state: "off" | "planned" | "stopping" | "maintenance";
   /** The clock of the app, for a countdown. */
   now: string;
-  current: (Shutdown & { agents: ShutdownAgent[] }) | null;
+  /** `fault`: why `stopping` does not go on. The app cannot tell that no agent
+   * runs. */
+  current:
+    (Shutdown & { agents: ShutdownAgent[]; fault: string | null }) | null;
   last: Shutdown | null;
   defaults: { prepare_seconds: number; expected_seconds: number };
   limits: { prepare_seconds: number; expected_seconds: number; reason: number };

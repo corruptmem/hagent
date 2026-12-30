@@ -1,5 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { maintenanceApi, type Maintenance } from "../api/maintenance";
+import {
+  maintenanceApi,
+  maintenanceKey,
+  type Maintenance,
+} from "../api/maintenance";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Dialog } from "../components/ui";
 import { MAINTENANCE } from "../help";
@@ -14,6 +19,8 @@ export function EndButton({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [counting, setCounting] = useState(false);
+  const client = useQueryClient();
   const end = useMaintenanceChange(maintenanceApi.end);
   const close = () => {
     setOpen(false);
@@ -27,6 +34,14 @@ export function EndButton({
         onClick={() => {
           end.reset();
           setOpen(true);
+          // The count of the question must be true now: another person can change
+          // an agent. With no answer, the last count is the best one.
+          setCounting(true);
+          void client
+            .invalidateQueries({ queryKey: maintenanceKey })
+            .finally(() => {
+              setCounting(false);
+            });
         }}
       >
         {MAINTENANCE.end}
@@ -43,8 +58,8 @@ export function EndButton({
               <button
                 type="button"
                 className="primary"
-                disabled={end.isPending}
-                aria-busy={end.isPending}
+                disabled={end.isPending || counting}
+                aria-busy={end.isPending || counting}
                 onClick={() => {
                   end.mutate(undefined, { onSuccess: close });
                 }}
@@ -54,7 +69,7 @@ export function EndButton({
             </>
           }
         >
-          <p>{MAINTENANCE.endText(count)}</p>
+          <p>{counting ? MAINTENANCE.counting : MAINTENANCE.endText(count)}</p>
           <ErrorMessage error={end.error} />
         </Dialog>
       ) : null}

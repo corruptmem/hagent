@@ -509,8 +509,8 @@ export const CATALOG: Catalog = {
   ],
 };
 
-/** GET api/maintenance (TASK-288): `?fault=planned`, `stopping`, `maintenance` or
- * `maintenance-last`. */
+/** GET api/maintenance (TASK-288): `?fault=planned`, `stopping`, `stopping-fault`,
+ * `maintenance` or `maintenance-last`. */
 export function maintenanceOf(fault: string | null): Maintenance {
   const at = (seconds: number) =>
     new Date(Date.now() + seconds * 1000).toISOString();
@@ -558,6 +558,7 @@ export function maintenanceOf(fault: string | null): Maintenance {
       state: "planned",
       current: {
         ...base,
+        fault: null,
         agents: [
           agent(1, "Water agent", { status: "ready", note }),
           agent(2, "Heating agent", { status: "preparing" }),
@@ -565,25 +566,35 @@ export function maintenanceOf(fault: string | null): Maintenance {
         ],
       },
     };
-  if (fault === "stopping" || fault === "maintenance")
+  if (
+    fault === "stopping" ||
+    fault === "stopping-fault" ||
+    fault === "maintenance"
+  ) {
+    const state = fault === "maintenance" ? fault : "stopping";
     return {
       ...data,
-      state: fault,
+      state,
       current: {
         ...base,
-        state: fault,
+        state,
+        fault:
+          fault === "stopping-fault"
+            ? "The machine harness does not run, so hagent cannot tell if a machine still runs. Look at the machine harness in Settings, repair it and restart hagent."
+            : null,
         stops_at: at(-40),
         closed_at: at(-40),
         reached_at: fault === "maintenance" ? at(-30) : null,
         agents: [
           agent(1, "Water agent", { note }),
           agent(2, "Heating agent", {
-            status: fault === "stopping" ? "stopping" : "off",
+            status: state === "stopping" ? "stopping" : "off",
           }),
           agent(3, "Garden agent", { starts_again: false }),
         ],
       },
     };
+  }
   if (fault === "maintenance-last")
     return {
       ...data,

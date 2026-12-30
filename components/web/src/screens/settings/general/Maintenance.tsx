@@ -206,6 +206,11 @@ function Current({
             ? MAINTENANCE.stoppingText
             : MAINTENANCE.onText}
       </p>
+      {current.fault ? (
+        <p className="warning-box" role="status">
+          {current.fault}
+        </p>
+      ) : null}
       <dl className="program-facts">
         <dt>{planned ? MAINTENANCE.stops : MAINTENANCE.stopped}</dt>
         <dd>

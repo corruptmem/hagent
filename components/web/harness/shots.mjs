@@ -163,7 +163,13 @@ const SCREENS = [
   ["settings-appearance", "settings/general/appearance"],
   ["settings-providers", "settings/general/providers"],
   ["settings-maintenance", "settings/general/maintenance"],
-  ...["planned", "stopping", "maintenance", "maintenance-last"].map((f) => [
+  ...[
+    "planned",
+    "stopping",
+    "stopping-fault",
+    "maintenance",
+    "maintenance-last",
+  ].map((f) => [
     `settings-maintenance-${f}`,
     `settings/general/maintenance?fault=${f}`,
   ]),

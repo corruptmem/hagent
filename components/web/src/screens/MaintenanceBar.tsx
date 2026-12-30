@@ -26,7 +26,9 @@ export function MaintenanceBar({
         {planned
           ? MAINTENANCE.barPlanned(clockTime(current.stops_at))
           : data.state === "stopping"
-            ? MAINTENANCE.barStopping
+            ? current.fault
+              ? MAINTENANCE.barFault
+              : MAINTENANCE.barStopping
             : MAINTENANCE.barOn(
                 clockTime(current.closed_at ?? current.stops_at),
               )}

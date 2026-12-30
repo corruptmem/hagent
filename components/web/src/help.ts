@@ -1096,10 +1096,12 @@ export const MAINTENANCE = {
     n === 0
       ? "No agent starts now."
       : `${String(n)} ${n === 1 ? "agent starts" : "agents start"} again.`,
+  counting: "Looking which agents start…",
   keep: "Keep it on",
   details: "Details",
   barPlanned: (time: string) => `All agents stop at ${time}.`,
   barStopping: "The agents stop now. No agent can start.",
+  barFault: "The stop waits: a machine can still run. No agent can start.",
   barOn: (time: string) => `Maintenance mode since ${time}. No agent runs.`,
   left: (time: string) => `${time} left`,
   ready: (n: number, all: number) => `${String(n)} of ${String(all)} ready`,
