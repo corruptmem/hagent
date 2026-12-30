@@ -278,6 +278,41 @@ two installs run the same agent: they then write the same HA entities.
 
 ## 7. Update
 
+Tell the agents before you stop the app, so that they can prepare. The **maintenance
+mode** is the state in which no agent runs. It stays on through the update. Use Settings >
+Maintenance in the UI, or these commands:
+
+```sh
+M="sudo podman exec hagent python -m hagent_app.maintenance"
+$M start --prepare 300 --expected 300 --reason "An update of hagent"
+$M wait --timeout 600
+```
+
+`wait` ends when no agent runs. The mode comes earlier than the time to prepare when each
+agent is ready. Then do the steps below. After the new version runs and you looked at the
+UI, start the agents again:
+
+```sh
+$M wait --timeout 120
+$M end
+```
+
+| Command | Use |
+|---|---|
+| `start [--prepare SECONDS] [--expected SECONDS] [--reason TEXT]` | Plan the stop and tell the agents. |
+| `cancel` | Cancel it before the agents stop. |
+| `status` | Show the state as JSON. |
+| `wait [--timeout SECONDS]` | Wait until no agent runs. |
+| `end` | End the mode. |
+
+Each command prints the state as JSON. The exit status is 0 when the command worked, 1 when
+the app refused it, 2 for a wrong argument, 3 when `wait` found no planned stop, 4 when the
+time of `wait` is over, and 5 when the app does not run or starts now. The command needs
+root on the host, and no login.
+
+Version 0.6.0 and older do not have this command. If you go back to such a version, it
+starts the agents.
+
 1. Stop the app and copy the data folder. An older image cannot open a
    migrated database, so the copy is the way back:
 

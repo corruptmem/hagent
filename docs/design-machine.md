@@ -626,6 +626,7 @@ of its own error shape that best fits it.
 | `delivery_unknown` | HA gave no answer to an event (section 5.3.2). Do not send it again when a second event does harm. | 504 | n/a | n/a | n/a | n/a |
 | `radio_unavailable` | The radio store does not run: a broken store file at the start, or the app stops (section 5.12). | 503 | n/a | n/a | n/a | n/a |
 | `upstream_error` | The provider or HA failed. | 502 | `api_error` | `api_error` | 500 | `home_assistant_error` |
+| `maintenance` | The maintenance mode is on (section 22). No agent runs, and no model call starts. | 503 | `api_error`, `maintenance` | `overloaded_error` | n/a | n/a |
 | `machine_busy` | The agent endpoint did not answer. Inbound only: A2A and port calls (section 7). | 503 | n/a | n/a | n/a | n/a |
 | `peer_not_allowed`, `peer_off` on `/apis` | No link permits the call, or the receiver is off (section 5.15). | 403, 409 | n/a | n/a | n/a | n/a |
 | `port_not_found` | The receiver has no `api` port with this name (section 5.15). | 404 | n/a | n/a | n/a | n/a |
@@ -696,6 +697,7 @@ which check applies. "Budget" says whether the call pays.
 | `/proposals/...` | hagent | the proposals for the agent's own repositories (section 21.10) | no |
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
 | `/requests/...` | hagent | the agent's own harness requests | no |
+| `/shutdown`, `/shutdown/ready` | hagent | the planned stop, for the agent itself (section 5.16) | no |
 | `/otel/v1/traces` | native (OTLP/HTTP) | the agent's own traces | no (size and rate limits) |
 | `/radio/...` | hagent | the `radio` tool group of the definition | no (result limit) |
 
@@ -2005,6 +2007,7 @@ Kinds:
 | `room_news` | `room` | `room` (`{"id", "name"}`), `from` and `to` (the numbers of the first and the last new message), `count` (the new messages that the agent can read and that do not mention it) | new messages in a room that the agent hears (section 5.14) |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
 | `request_decision` | `request` | `request_id`, `decision` (`approved`, `partially_approved`, `denied` or `expired`), `user_id` and `user_name`, `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
+| `shutdown` | `operator` | `event` (`planned`, `cancelled` or `ended`) and its fields (section 22.4) | a planned stop of all agents |
 | `event` | `machine` | `name`, `text` or `null`, `data` (a JSON value or `null`), `count`, `first_at`, `last_at` | a program in the machine: `POST /inbox/items` |
 
 Data, not instructions: `text` of an operator message is the text of the
@@ -2069,6 +2072,7 @@ inboxes of the agent. One ack can hold items of more than one inbox.
 - It leases the oldest items of this inbox that are `queued`, or `leased` with an
   ended lease, at most `limit` (1 to 100, default 20). Each item gets
   `state: "leased"`, `lease_until` and `attempt` plus 1.
+- An item of the kind `shutdown` comes first, before older items (section 22.4).
 - With no such item, it waits at most `wait` seconds (0 to 60, default
   0) for one. Then it answers with an empty list. A long poll is a
   request with `wait` above 0. One inbox has at most 4 waiting reads
@@ -3432,6 +3436,22 @@ in 60 s for each direction. No level costs model money by itself.
 server-sent events. A WebSocket upgrade gets `not_supported`.
 
 **The record.** The operator sees each call in the /peers panel (section 18.20).
+
+### 5.16 A planned stop: `/shutdown` (TASK-288)
+
+Section 22 describes the planned stop. An agent does not have to use these paths: the
+stop comes at its time in any case.
+
+| Request | Body | Response |
+|---|---|---|
+| `GET /shutdown` | none | `200` with the state for this agent |
+| `POST /shutdown/ready` | `{"note"?}` (at most 500 characters) | `200` with the same state |
+
+The answer gives `state`: `none`, `planned`, `stopping` or `maintenance`. For an open stop,
+it also gives `shutdown_id`, `stops_at`, `seconds_left`, `expected_seconds`, `reason`, and
+`ready_at` and `note` of this agent. A
+second call replaces the note. The operator sees the note as text of the agent. With no
+planned stop, `POST /shutdown/ready` answers `conflict`.
 
 ## 6. Limits
 
@@ -7404,3 +7424,124 @@ uploads, fetches and pushes, and frees their places.
   about 10 s.
 - Two accesses that read a large repository just above the smallest speed can hold all
   places for 900 s.
+
+## 22. Planned stop and maintenance mode (TASK-288)
+
+An update of the app stops each agent. A planned stop tells the agents first, so that
+each one can bring the things that it controls to a safe state.
+
+### 22.1 Terms and states
+
+- **Shutdown**: one planned stop of all agents, from its start to its end.
+- **Maintenance mode**: the state in which no agent runs.
+- **Gate**: the one object in memory that says if an agent can run
+  (`maintenance/gate.py`).
+
+`planned` → `stopping` → `maintenance` → `ended`, or `planned` → `cancelled`.
+
+| State | Gate | Machines | Way out |
+|---|---|---|---|
+| `planned` | open | run, with all functions | a cancel, each agent is ready, or the time `stops_at` |
+| `stopping` | closed | the app stops them | no machine runs any more, or the end |
+| `maintenance` | closed | off | the end |
+
+- An agent that does not run counts as ready. An agent that never says "ready" gets the
+  whole time.
+- An agent can say "ready" in the middle of a turn. The app then waits until the agent
+  acked the notice, at most 30 s and never past `stops_at`.
+- Machines stop in the normal way: Incus gets 30 s for a clean stop, then it kills the
+  machine (section 18.11).
+- Only an operator or a program on the host ends the mode. The app never does.
+
+### 22.2 Storage
+
+The table `shutdowns` has one row for each shutdown. A unique index permits one open row.
+The table `shutdown_agents` has one row for each agent: its notice, its "ready" and its
+note, `ran` (the machine ran when the gate closed) and `wants` (something asked for a
+start while the gate was closed).
+
+The app reads the open row before it starts a machine. So the mode stays through a
+restart and an update, and also through an export and a restore.
+
+An app from before TASK-288 ignores both tables, so a rollback needs no revert file. That
+app does not know the mode: **it starts the agents**. After the next update, the open row
+counts again, and the app is in the mode. End the mode before a rollback when the agents
+must not see two stops.
+
+### 22.3 The gate
+
+Each way that starts an agent or a model call goes through one of three places. No other
+code asks for the mode.
+
+| Way | Place |
+|---|---|
+| Machine start: an inbox item, a change, a start of the app, a revert, the operator | `Machines.start` |
+| Model call: the relay of a machine, a chat model or a decision model, for each payer | `Meter.call` |
+| A call on the channel: HA, outputs, A2A, rooms and each other path | the channel server |
+
+- The gate has two steps. **Closed**: no machine start and no model call. **Sealed**: the
+  channel refuses each call too, with the code `maintenance`. The gate seals after the
+  first round of stops, so that a program in the machine can end in a clean way.
+- The router, the scheduler, the rooms, the peers, a sub-agent, a connected program and
+  `hagent.invoke` have no check of their own. Their work becomes an inbox item, and the
+  machine does not start for it.
+- A start or a restart by the operator gives 409 `maintenance`.
+- When a program on the host starts a machine in the mode, the app stops it again.
+
+### 22.4 The items
+
+The app puts an item of the kind `shutdown` into the inbox `default` of each agent. `data`
+has `event`, `shutdown_id`, `reason`, `text` and more fields:
+
+| `event` | When | More fields |
+|---|---|---|
+| `planned` | at the start, to each agent with a machine that runs, and to a machine that starts later in this time | `stops_at`, `prepare_seconds`, `expected_seconds` |
+| `cancelled` | at the cancel, to each agent that got the notice | none |
+| `ended` | at the end, to each agent that ran before | `stopped_at`, `ended_at`, `seconds` (the real length), `expected_seconds` |
+
+- `text` is one sentence of the app, for a program that does not know the kind.
+- The item goes straight into the inbox. No minimum interval, no queue and no limit holds
+  it back, and it never merges with another item. A read gives it before older items.
+- A `planned` item that no read took expires at the cancel. Each `planned` item expires
+  when the gate closes. So no agent prepares for a stop that is over.
+
+### 22.5 What happens to other work
+
+The mode treats each agent as the hold treats a machine that the operator stopped (section
+18.11):
+
+- Outputs keep their last value, and HA shows them.
+- Items wait in the inbox, with the limits of section 6.
+- A trigger that fires makes one item. The next fire of the same trigger merges into this
+  item and raises its `count`. A trigger with the time in the past does not run again: the
+  agent gets the one item after the end.
+- An invocation that waits for a result ends at its deadline (60 s by default) with the
+  fallback.
+- A direct call to a port of an agent gets `machine_busy`.
+- The app writes nothing to an entity of another integration.
+
+### 22.6 The host
+
+A deployment runs as root on the host and has no session of a person. It uses the control
+socket of the app (`design.md` section 13.5): a Unix socket in the container with the mode
+0600. So only root in the container reaches it. No HTTP route changes, and the login stays
+as it is.
+
+`python -m hagent_app.maintenance` is the command: `start`, `cancel`, `status`, `wait` and
+`end`. `deploy/standalone/README.md` section 7 shows its use. `wait` also works through a
+restart of the app.
+
+### 22.7 The end
+
+The app stores the end, opens the gate, gives each agent with `ran` the item `ended`, and
+starts its machine. An agent with only `wants` starts by the normal rules and gets no item.
+An agent that the operator turned off, stopped or deleted in the meantime stays off.
+
+### 22.8 Limits
+
+| Value | Default | Limit |
+|---|---|---|
+| Time to prepare | 300 s | 0 to 86,400 s |
+| Expected length | 300 s | 0 to 604,800 s |
+| Reason, and note of an agent | none | 500 characters |
+| Machines that stop or start at the same time | | 6 |
