@@ -1,9 +1,11 @@
 ---
 id: TASK-293.1
 title: 'Chat: the operator stops a running turn'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:50'
+updated_date: '2026-12-30 17:44'
 labels:
   - review
   - idea
@@ -33,3 +35,9 @@ Source: code review of 2026-12-30, feature S1. The operator has not selected thi
 - [ ] #3 The agent posts no answer for it, and the next item starts.
 - [ ] #4 The channel contract describes the signal, so that an agent with its own program can follow it.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The work is part of TASK-295.2 (agent-cli).
+<!-- SECTION:NOTES:END -->

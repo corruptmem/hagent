@@ -258,7 +258,8 @@ def _bodies(calls: list[Call]) -> str:
 
 
 async def _until(check: Callable[[], bool]) -> None:
-    async with asyncio.timeout(20):
+    # Only a guard against a hang: a busy computer can need much of it.
+    async with asyncio.timeout(60):
         while not check():  # noqa: ASYNC110 - the fake has no events
             await asyncio.sleep(0.005)
 

@@ -1,9 +1,11 @@
 ---
 id: TASK-292.22
 title: 'Machines: a repair loop for a failed stop, delete or limit change'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:48'
+updated_date: '2026-12-30 16:20'
 labels:
   - review
 dependencies: []
@@ -30,3 +32,9 @@ Source: code review of 2026-12-30, findings F23, F24. The private review report 
 - [ ] #5 A limits patch that failed applies at the next converge.
 - [ ] #6 `GET /self` never shows a limit that the Incus config does not have.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "life"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

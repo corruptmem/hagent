@@ -1,9 +1,11 @@
 ---
 id: TASK-292.16
 title: 'Request cards: no approval by a click that was meant for another card'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:47'
+updated_date: '2026-12-30 16:21'
 labels:
   - review
   - security
@@ -29,3 +31,9 @@ Source: code review of 2026-12-30, finding F17. The private review report holds 
 - [ ] #2 A new entry does not move the list while the pointer or a touch is on an open request card; the "new message" control shows.
 - [ ] #3 The same helper guards Undo, Revert and Delete of a version.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "webui"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->
