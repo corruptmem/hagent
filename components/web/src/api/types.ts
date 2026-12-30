@@ -165,7 +165,6 @@ export interface AutomationRights {
   change: boolean;
 }
 export type ResultType = "none" | "text" | "structured";
-export type ConcurrencyMode = "queued" | "single" | "restart" | "parallel";
 /** The on-failure result mode (design section 9.7). */
 export type FallbackMode = "last_result" | "fixed" | "no_change" | "error";
 
@@ -261,13 +260,9 @@ export interface AgentDefinition {
     daily_usd: number | null;
   };
   concurrency: {
-    mode: ConcurrencyMode;
-    queue_size: number;
-    /** Merge waiting invocations of coalesce_sources (task-57). */
-    coalesce: boolean;
-    coalesce_sources: ("event" | "schedule")[];
-    /** The most changes of one merged invocation. 10 to 1000. */
-    coalesce_max_changes: number;
+    /** The most items of one inbox with no answer yet. 1 to 100. */
+    max_unanswered: number;
+    when_full: "refuse" | "replace_oldest";
   };
   on_failure: { mode: FallbackMode; value: unknown };
   /** The fallback skills of the core (design section 13.7). */
@@ -287,6 +282,9 @@ export interface AgentDefinition {
     /** The hosts that the machine can reach: `host:port` or `*.domain:port`.
      * Only a machine agent has the list (TASK-210.39). */
     egress?: string[];
+    /** The tools of the model provider that the programs of the machine can
+     * use (TASK-293.5). The app leaves the field out when it is empty. */
+    provider_tools?: ProviderTool[];
     /** The limits of the machine (TASK-210.30). Each null or absent field
      * takes the machine setting. Only a machine agent has them. */
     limits?: MachineLimits;
@@ -296,6 +294,9 @@ export interface AgentDefinition {
     repos?: Record<string, MachineRepoSettings>;
   };
 }
+
+/** A kind of work that the model provider does in a model call. */
+export type ProviderTool = "web_search" | "mcp" | "media_url";
 
 /** The settings of one git repository of a machine (TASK-241.7). */
 export interface MachineRepoSettings {
@@ -634,6 +635,26 @@ export interface CgroupCpu {
   throttled_usec: number | null;
 }
 
+/** GET api/diagnostics/storage. */
+export interface StorageReport {
+  now: string;
+  partial: boolean;
+  tables: {
+    name: string;
+    used_bytes: number | null;
+    by_agent: boolean;
+    agent_source: "sample" | "counter" | null;
+    agents: { agent_id: string; name: string | null; bytes: number }[] | null;
+  }[];
+  retention: Record<
+    string,
+    {
+      finished_at: string;
+      deleted: Record<string, number>;
+    } | null
+  >;
+}
+
 /** GET api/diagnostics/memory. */
 export interface MemoryReport {
   now: string;
@@ -667,6 +688,25 @@ export interface Agent extends AgentSummary {
   definition: AgentDefinition;
 }
 
+/** A stored agent that the app cannot run (`unsupported` of `GET api/agents`). */
+export interface UnsupportedAgent {
+  id: string;
+  name: string;
+  /** Not an `AgentKind`: it can be a kind that the app no longer has. */
+  kind: string;
+  version: number;
+  reason: "kind" | "definition";
+  problem: string;
+  /** The newest version that loads, or null. */
+  restore_version: number | null;
+}
+
+/** The answer of `GET api/agents`. */
+export interface AgentList {
+  agents: AgentSummary[];
+  unsupported?: UnsupportedAgent[];
+}
+
 export type VersionChange = "create" | "edit" | "copy" | "restore";
 
 export interface VersionSummary {
@@ -678,6 +718,8 @@ export interface VersionSummary {
   /** The approval of a harness request that made the version. */
   note?: string | null;
   request_id?: string | null;
+  /** False: this release refuses the stored definition (TASK-292.20). */
+  loads?: boolean;
 }
 
 export interface Version extends VersionSummary {
@@ -782,6 +824,7 @@ export interface SettingValues {
   /** Harness: the daily budget of an agent with no budget of its own. */
   agent_daily_budget_usd: number | null;
   low_credit_threshold_usd: number | null;
+  spend_difference_usd: number | null;
   price_overrides: Record<string, PriceOverride> | null;
   genai_prices_auto_update: boolean | null;
   /** Send OpenRouter calls of anthropic/* models to Anthropic only (TASK-198). */
@@ -1081,6 +1124,8 @@ export interface ProviderCall extends BilledTokens {
   stream?: StreamStats | null;
   /** The upstream provider that OpenRouter named (TASK-198), or null. */
   upstream?: string | null;
+  /** The web searches of the provider (TASK-293.5). `cost_usd` has their fee. */
+  web_searches?: number;
   /** Cache-read tokens as a share of input tokens; null without input. */
   cache_hit_ratio: number | null;
   /** The cache lifetime of the call; null when not known (TASK-29). */

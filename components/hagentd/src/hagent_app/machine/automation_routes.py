@@ -106,7 +106,13 @@ class AutomationRoutes:
 
     async def _run(self, request: web.Request) -> web.Response:
         body = await read_json(request)
-        if not isinstance(body, dict) or "entity_id" in body:
+        if (
+            not isinstance(body, dict)
+            or not body.keys() <= {"action", "skip_condition"}
+            or not isinstance(body.get("action"), str)
+            or body["action"] not in {"turn_on", "turn_off", "trigger"}
+            or not isinstance(body.get("skip_condition", True), bool)
+        ):
             return self._error(
                 "bad_request", "the body must be an object with the field action"
             )

@@ -32,8 +32,6 @@ from hagent_app.providers.service import _definition_budgets
 from hagent_app.router import InvocationRequest
 from hagent_app.router import store as router_store
 from hagent_app.router.component import (
-    _Lane,
-    _set_merge,
     fallback_result,
 )
 from hagent_app.router.models import InvocationResult
@@ -194,30 +192,14 @@ def _request(agent: Agent) -> InvocationRequest:
 
 
 def _queue(**concurrency: Any) -> Probe:
-    """The concurrency mode and queue size of the router for the agent."""
+    """The limit of the router for the agent."""
 
     async def probe(env: Env) -> Pair:
         first = await env.h.agent(kind="machine")
         second = await env.h.agent(kind="machine", concurrency=concurrency)
         return tuple(  # type: ignore[return-value]
-            env.router._mode(a, _request(a)) for a in (first, second)
+            env.router._limit(a, _request(a)) for a in (first, second)
         )
-
-    return probe
-
-
-def _merge(**concurrency: Any) -> Probe:
-    """The merge settings of the lane of an event of the agent."""
-
-    def lane_of(agent: Agent) -> tuple[frozenset[str], int]:
-        lane = _Lane("k")
-        _set_merge(lane, agent, _request(agent), "queued")
-        return lane.coalesce, lane.max_changes
-
-    async def probe(env: Env) -> Pair:
-        first = await env.h.agent(kind="machine")
-        second = await env.h.agent(kind="machine", concurrency=concurrency)
-        return lane_of(first), lane_of(second)
 
     return probe
 
@@ -506,11 +488,8 @@ PROBES: dict[str, Probe] = {
         {"budget__daily_usd": 0.75},
         _facts("budget", "daily_usd"),
     ),
-    "concurrency.mode": _queue(mode="single"),
-    "concurrency.queue_size": _queue(queue_size=3),
-    "concurrency.coalesce": _merge(coalesce=False),
-    "concurrency.coalesce_sources": _merge(coalesce_sources=["schedule"]),
-    "concurrency.coalesce_max_changes": _merge(coalesce_max_changes=20),
+    "concurrency.max_unanswered": _queue(max_unanswered=3),
+    "concurrency.when_full": _queue(when_full="replace_oldest"),
     "machine.notify_critical": _notify_critical,
     "on_failure.mode": _on_failure({"mode": "no_change"}, {"mode": "error"}),
     "on_failure.value": _on_failure(

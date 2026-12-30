@@ -1,0 +1,1 @@
+- App: an app whose event loop is blocked for good starts again by itself after 5 to 8 minutes. The health check of the image now asks the app for an answer (`GET api/health`, with no login), and the unit has `HealthOnFailure=kill`. A slow start, a long migration or a short block does not end the app. Install `deploy/standalone/hagent.container` again to get this (TASK-293.2).

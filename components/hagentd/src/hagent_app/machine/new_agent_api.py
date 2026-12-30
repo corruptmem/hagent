@@ -18,7 +18,6 @@ an image that Incus does not have, so a bad image makes no agent.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -29,7 +28,7 @@ from aiohttp import web
 
 from hagent_app.agents.definition import fill_new_agent
 from hagent_app.agents.models import AgentError
-from hagent_app.agents.store import parse_definition
+from hagent_app.agents.store import parse_written
 from hagent_app.common.people import person_of
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
@@ -216,7 +215,7 @@ class NewAgentApi:
             }
         # The definition check of the agents (``kind_checks``) runs the
         # limits and the budget at the save, as for each other save.
-        definition = parse_definition(json.dumps(fill_new_agent(raw)))
+        definition = parse_written(fill_new_agent(raw))
         image = body.get("image")
         if image is not None and (
             not isinstance(image, dict)

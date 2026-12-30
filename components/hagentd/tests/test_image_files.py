@@ -128,6 +128,29 @@ def test_podman_waits_longer_than_the_watchdog() -> None:
     assert "S6_SERVICES_GRACETIME" not in (DEPLOY / "Dockerfile").read_text()
 
 
+def test_the_way_back_loads_the_old_unit_before_the_start() -> None:
+    """The old unit goes with the old image. systemd reads it only at a
+    ``daemon-reload``."""
+    text = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    update, _, section = text.partition("**Back to the version before.**")
+    assert "backup=$(sudo mktemp -d /var/lib/hagent.bak." in update
+    assert 'sudo cp -a /var/lib/hagent "$backup/data"' in update
+    assert (
+        'sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"'
+        in update
+    )
+    steps = re.findall(r"^ *sudo (.+)$", section.partition("**Update from")[0], re.M)
+    assert steps == [
+        "systemctl stop hagent",
+        "mv /var/lib/hagent /var/lib/hagent.new",
+        'cp -a "$backup/data" /var/lib/hagent',
+        'cp "$backup/hagent.container" /etc/containers/systemd/hagent.container',
+        "podman tag localhost/hagent:previous localhost/hagent:latest",
+        "systemctl daemon-reload",
+        "systemctl start hagent",
+    ]
+
+
 def test_the_unit_closes_the_connections_that_podman_accepted() -> None:
     """TASK-273: only sockets of the cgroup of the unit, and an error of the
     step does not stop the app."""

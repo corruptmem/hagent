@@ -252,6 +252,7 @@ def test_the_writers_of_a_definition_are_known() -> None:
         "get",
         "list_agents",
         "reset_target",
+        "stored",
         "unsupported_agents",
         "version",
         "versions",

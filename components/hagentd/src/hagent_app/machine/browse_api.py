@@ -5,6 +5,9 @@
 - ``GET /api/agents/<id>/machine/fs/download?path=<token>``: the bytes of a
   file as a download.
 
+With ``version=<id>``, both read a version of the machine (TASK-293.18), also
+when the machine does not run.
+
 Only the management API has these routes: the channel of the agent has none.
 ``browse.py`` reads the files and has the limits.
 """
@@ -44,6 +47,7 @@ STATUS = {
     "too_large": 413,
     "busy": 429,
     "read_failed": 502,
+    "version_unavailable": 503,
     "timeout": 504,
 }
 # A file can hold a key: no cache keeps it, and no page of another origin
@@ -87,7 +91,11 @@ class BrowseApi:
         try:
             async with watched(request):
                 with _errors():
-                    found = await files.view(agent_id, request.query.get("path"))
+                    found = await files.view(
+                        agent_id,
+                        request.query.get("path"),
+                        request.query.get("version"),
+                    )
         except TimeoutError as err:
             raise ApiError(504, "timeout", "the browser went away") from err
         return json_response(found, headers=HEADERS)
@@ -97,6 +105,7 @@ class BrowseApi:
         token = request.query.get("path")
         if token is None:
             raise ApiError(400, "bad_request", "path is missing")
+        version = request.query.get("version")
         response: web.StreamResponse | None = None
 
         def sent() -> int:
@@ -107,7 +116,7 @@ class BrowseApi:
         try:
             async with watched(request, files.stall_seconds, sent):
                 with _errors():
-                    async with files.download(agent_id, token) as found:
+                    async with files.download(agent_id, token, version) as found:
                         response = web.StreamResponse(
                             headers={
                                 **HEADERS,

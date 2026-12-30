@@ -1342,6 +1342,8 @@ def test_the_channel_of_the_agent_has_no_file_route() -> None:
         # and no file name.
         "mirror.py",
         "repos.py",
+        # The reader of a version (TASK-293.18). Only browse.py uses it.
+        "snapshot_files.py",
     }
 
 

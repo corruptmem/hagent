@@ -4,8 +4,8 @@ Pydantic AI supplies the chat models: ``OpenAIResponsesModel`` for OpenAI
 (``HagentResponsesModel`` here adds the ``input_transformations`` of each
 response to its provider details), ``OpenRouterModel`` for OpenRouter
 (``OpenRouterChatModel`` in
-``breakpoints.py`` moves the conversation cache breakpoint in a turn with
-collapsed tool results) and ``AnthropicModel`` for the direct Anthropic
+``breakpoints.py`` keeps the request ID when a stream fails to open)
+and ``AnthropicModel`` for the direct Anthropic
 API (``AnthropicChatModel`` in ``anthropic_model.py``, TASK-195).
 ``build_chat_model`` creates one with the key from the ``KeySource``.
 
@@ -151,6 +151,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2
 from openai import AsyncOpenAI
+from openai._models import FinalRequestOptions
 from openai.types import responses
 from pydantic_ai.exceptions import (
     ModelAPIError,
@@ -211,6 +212,23 @@ CHARS_PER_TOKEN = 3
 STREAM_CHARS_PER_TOKEN = 4
 # The stream statistics of an unstreamed call.
 NOT_STREAMED: dict[str, Any] = {"streamed": False}
+
+
+class StandardTierOpenAI(AsyncOpenAI):
+    """The SDK client of OpenAI that names the standard tier in each request.
+
+    Without the field, OpenAI takes the tier of the project of the operator. That
+    tier can have a higher price, and the price table does not have it. The relay
+    does the same (``relay.py``). The compaction of Pydantic AI has no setting for the
+    tier, so the client sets it."""
+
+    async def _prepare_options(
+        self, options: FinalRequestOptions
+    ) -> FinalRequestOptions:
+        options = await super()._prepare_options(options)
+        if isinstance(options.json_data, dict):
+            options.json_data = {**options.json_data, "service_tier": "default"}
+        return options
 
 
 # The SDK client of a running compaction (``HagentResponsesModel``).
@@ -356,7 +374,8 @@ def build_chat_model(  # noqa: PLR0913
         if read_timeout is None
         else {"timeout": httpx2.Timeout(read_timeout, connect=CONNECT_TIMEOUT)}
     )
-    client = AsyncOpenAI(
+    client_class = StandardTierOpenAI if provider == "openai" else AsyncOpenAI
+    client = client_class(
         base_url=base_url,
         api_key=key.reveal(),
         http_client=http_client,

@@ -506,3 +506,15 @@ async def test_each_version_has_the_person_of_the_session(
 )
 def test_a_name_is_one_short_line(raw: object, clean: str) -> None:
     assert clean_name(raw, ANN.id) == clean
+
+
+async def test_the_removal_has_the_person_of_the_session(env: Env) -> None:
+    agent = await env.machine_agent()
+    inbox = env.machine.inbox
+    assert inbox is not None
+    put = await inbox.put(agent.id, "message", "operator", "Test", {"text": "Hello"})
+    assert put.item is not None
+    async with _ui(env.ctx.config, env.ctx, _chat_routes(env)) as ui:
+        path = f"/api/agents/{agent.id}/machine/inbox/{put.item.id}/remove"
+        item = await ui.ok(ANN, "POST", path)
+    assert item["data"]["ended_by_user"] == ANN_FIELDS

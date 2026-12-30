@@ -516,8 +516,9 @@ async def test_the_chat_does_not_show_the_work_of_a_service(chat_env: Env) -> No
     (item,) = await env.read(agent.id)
     env.clock.shift += timedelta(hours=1)
     await env.post(agent.id, {"text": "Hi", "started_by": item["id"]})
-    kinds = [e["type"] for e in await entries()]
-    assert kinds == ["message", "divider", "message"]
+    latest, earlier = await entries()
+    assert latest["type"] == earlier["type"] == "message"
+    assert latest["turn"]["cause_text"] == item["cause_text"]
 
 
 async def test_an_item_of_a_service_is_a_turn_from_its_first_record(

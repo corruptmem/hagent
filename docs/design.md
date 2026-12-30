@@ -295,7 +295,8 @@ The app decides by address, by origin and by session:
   page in the browser of the operator.
 - The integration link and the machine channel do not use the address
   list. The link uses its secret. The channel uses the socket of the
-  machine.
+  machine. The health route `GET api/health` is open to each address, because it
+  tells nothing about the install.
 - With the login on, each request also needs a session (below).
 - Each person who can open the UI has the rights of the operator. The app
   records a UI change with the actor `person`, with no name.
@@ -317,8 +318,8 @@ login at each start.
 - Each route needs a session, also a new route. Four groups are exempt,
   because they check their caller themselves: the integration link, the
   webhooks of machine ports, the login routes and the routes of connected
-  programs (below). The machine channel is a
-  different listener and has no session.
+  programs (below). The health route needs no session either. The machine channel is
+  a different listener and has no session.
 - The sandbox origins of machine agents need the same session. A browser sends
   a cookie to each port of a host.
 - A browser accepts the cookie only over HTTPS and only from an HTTP answer.
@@ -451,7 +452,20 @@ kind (TASK-208.3).
 agents of the kinds `pipeline` and `code`. No harness takes them. Such an
 agent is an **unsupported agent**: the app does not load it, and it never
 runs. `GET api/agents` names it in `unsupported`. Its rows stay in the
-database.
+database until the operator deletes the agent. Until then, it keeps its name
+and its skills. The agents list of the UI shows each unsupported agent with
+its reason. The operator can export its definition and delete it
+(TASK-292.23).
+
+**Definitions that do not load.** A later release can refuse a definition
+that an earlier release saved. An agent with such a current definition is
+also an unsupported agent (TASK-292.20). It does not stop the app start or the
+other agents. The app keeps its triggers and its machine, and the machine is
+off. A time trigger that is due meanwhile records a skipped run, as for an agent
+that is off (section 12). This uses up a one-off trigger. The operator restores an
+earlier version, or deletes the agent. A save
+reads its stored text again before the commit. A text that does not load rolls
+the save back.
 
 **UI data.** The descriptor also holds the data of the UI: the definition
 fields that the UI shows (`shown_fields`), the chat commands of the harness
@@ -514,7 +528,8 @@ A stop reaches the harness in two ways:
   the harness drops the work.
 - The app stops. The router asks `keeps_on_stop`. If the harness keeps
   the invocation, its row stays running. At the next start, the router
-  asks `resumes` and runs it again.
+  asks `resumes` and runs it again. When a caller waits for the result, the
+  router calls `expire` instead and ends the invocation.
 
 | ADR operation | Where it is |
 |---|---|
@@ -727,7 +742,7 @@ machine path reads these parts (`design-machine.md` section 5.9):
 | Notes | `tools.notes`: the right to change the notes of entities and devices (section 8). |
 | Guardrails | The number of managed outputs and inputs, their changes in 60 s, and the permitted keys and platforms (section 11). |
 | Budget | A daily cost limit. An empty value uses the default agent budget of the settings (section 17). |
-| Concurrency | How the router handles an invocation that arrives while another runs (section 9.6). |
+| Concurrency | The most unanswered items of each inbox, and what happens to one more (section 9.6). |
 | On failure | What the router returns when the agent gives no result (section 9.7). |
 | Skills | Up to 20 skills by name and an optional version (section 13.7). |
 | Peers | The peer agents whose messages the agent accepts, and the limits (section 7.7). |
@@ -848,7 +863,7 @@ The General category has these pages:
 
 - Appearance: the theme of this browser, Light, Dark or System. The
   browser keeps it.
-- Providers: the API keys and the low credit warning.
+- Providers: the API keys, the low credit warning and the provider spend by day.
 - Pricing: the provider prices and the operator label of each model
   (setting `model_labels`, TASK-223). A label is a tier (light, standard
   or heavy) and a note.
@@ -941,8 +956,8 @@ paths.
 
 **Rate.** The service counts the peer invocations of the receiver from the
 sender in the last hour, from the invocation table, so the count holds
-across a restart. A message that the router refused at once (`busy`,
-`queue_full`) counts too. A message that was cancelled before it started
+across a restart. A message that the router refused at once
+(`queue_full`) counts too. A message that was cancelled before it started
 does not count. One lock covers the count and the submit. No limit applies
 to the total of all senders of one receiver: the hourly limit for each
 pair and the daily budget of the receiver are the bounds.
@@ -971,9 +986,9 @@ The receiver invocation is independent of the sender:
   receiver pays from its own budget, under its own limits. The cost of
   the sender invocation does not include it.
 - A cancel of the sender does not cancel it.
-- In concurrency mode `restart`, a peer message waits as in mode `queued`:
-  a peer never cancels the work of another agent. A later invocation does
-  not cancel a waiting or running peer message either, so a message is
+- With the rule `replace_oldest` (section 9.6), a peer message replaces nothing: a
+  peer never cancels the work of another agent. A later invocation does
+  not replace a peer message either, so a message is
   never lost without a record.
 
 **Tools.** The `peer` tool group (section 8) has `peer.list` and
@@ -1459,10 +1474,6 @@ fields of a stored definition. New saves store the new form.
   area) is in the new baseline, so the monitor never reports that growth.
   This occurs once.
 
-The rule "concurrency `parallel` only for an agent with no outputs" went
-with the field `outputs`. A load must not fail for a stored definition,
-and the converted form cannot tell an old output from a control entity.
-
 **Grants.** A machine agent asks for access with a harness request
 (`docs/design-machine.md` section 5.10). An approval adds the granted
 control targets to `control` and the read targets to `read`. No level
@@ -1612,7 +1623,7 @@ The router handles each invocation in this sequence:
 
 1. If the agent is turned off, or its harness is not available, it refuses
    the invocation with an error.
-2. It applies the concurrency mode of the agent (section 9.6).
+2. It applies the limit of the unanswered items of the agent (section 9.6).
 3. It gives the invocation to the harness of the agent (section 6.3). The
    machine harness puts one item into the inbox of the agent
    (`design-machine.md` section 7.1).
@@ -1630,66 +1641,107 @@ app checks the model, reserves the cost and records each call.
 ### 9.6 Concurrency
 
 Invocations for one agent can arrive at the same time, for example from an
-automation, an event trigger and the review. Each agent has one queue. The
-concurrency mode in the definition sets what happens when an invocation
-arrives while another one runs. The modes have the same names and meanings
-as HA automation modes:
+automation, an event trigger and the review. The router puts each one into the
+inbox of the agent as one item, in the order of arrival (`design-machine.md`
+section 7.1). The agent decides when it reads an item, and how many items it
+works on.
 
-| Mode | Behaviour |
+An **unanswered item** is an invocation whose item has no end yet: the router puts
+it into the inbox now, it waits there, or the agent has it. The definition sets a
+limit of the unanswered items of each inbox, and the rule for one more item:
+
+| Field | Value |
 |---|---|
-| `queued` (default) | The new invocation waits, and runs when the current one ends. The queue holds 10 invocations by default. |
-| `single` | The new invocation fails at once with an error. |
-| `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. A peer message, a mention in a room and a change of a managed input wait as in mode `queued`, and nothing cancels them. |
-| `parallel` | Both run. The user chooses this only for agents with no outputs. |
+| `concurrency.max_unanswered` | The limit, 1 to 100. The default is 10. |
+| `concurrency.when_full` | `refuse` (default): the new invocation fails at once with `queue_full`. `replace_oldest`: the oldest unanswered invocation ends with the status `cancelled`, and the new one takes its place. |
 
-**Coalesced invocations (task-57).** An agent that subscribes to noisy
-entities can get more events than it can answer. In mode `queued`, the
-router therefore merges waiting invocations of one agent with the same
-**merge key**: the source and the trigger ID (`event` or `schedule`).
+- A replaced item that still waits leaves the inbox, so the agent never gets it. When
+  the agent has the item already, the agent can go on with it. The caller does not
+  get its result.
+- Each replaced invocation has its own end: the caller and the history get it.
+- Nothing replaces a peer message, a mention in a room, a message of a connected
+  program or a change of a managed input. With `replace_oldest`, these messages do not
+  count against `max_unanswered`. They have a limit of their own of 100.
+- The changes of managed inputs have a limit of their own with each rule
+  (`design-machine.md` section 5.3.1).
+- The items stay in the inbox when the app stops. After the start, their invocations
+  go on, so they still count, and each one gets its own end. A call whose caller waits
+  for the result does not go on: it ends, and its item leaves the inbox
+  (`design-machine.md` section 7.1).
+- An invocation can end while its item stays in the inbox, for example when the machine
+  does not start. Such an item does not count.
 
-- A new invocation merges into the waiting invocation with its merge key.
-  It takes no queue slot, so each merge key holds at most one waiting
-  invocation.
-- When an invocation starts, it takes every other waiting invocation with
-  its merge key. This covers the queue of the last app run.
-- The invocation that runs (the head) gets the merged input: every change
-  in order, the latest state of each entity, and each fire of the
-  schedule. One item of the inbox answers the whole burst.
-  `docs/api.md` ("Event and schedule data") gives the shape and the
-  limits.
-- A merged invocation (a part) ends with its head: with the status
-  `coalesced` and the ID of the head, no model call and no cost. A part of
-  a cancelled head ends `cancelled`. A part of a head that the app stop
-  interrupts stays queued, and runs after the next start.
+**Order of arrival.** The router gives each invocation a number when it arrives. This
+number is the only thing that says which of two invocations is newer. The arrivals of
+one inbox take turns in the order of the calls. In one turn, the router merges the
+arrival, refuses it, or gives it a place and then cancels the oldest ones over the
+limit. Nothing of this inbox starts during the turn. Three rules follow:
 
-The
-definition sets the mergeable sources (`concurrency.coalesce_sources`,
-`event` and `schedule` by default), the limit of merged changes, and can
-turn the merge off (`concurrency.coalesce`). Chat, Assist,
-`hagent.invoke`, AI Task, wake-up, peer, parent and test invocations carry
-a request that a person or another agent waits for, so they never merge.
+1. The newest arrival wins.
+2. An older arrival never replaces a newer one.
+3. The items that wait never pass the limit.
+
+The number is in the database (`invocations.arrival`), so a restart keeps the order.
+
+**Definitions from before TASK-292.24.** They have the fields `mode`, `queue_size`,
+`coalesce`, `coalesce_sources` and `coalesce_max_changes`. The app reads them as
+follows, with no change of the stored text:
+
+| Old | New |
+|---|---|
+| `mode: queued` | `max_unanswered` is `queue_size`, `when_full` is `refuse`. |
+| `mode: single` | `max_unanswered` is 1, `when_full` is `refuse`. |
+| `mode: restart` | `max_unanswered` is 1, `when_full` is `replace_oldest`. |
+| `coalesce*` | No field. The merge below is always on. The management API refuses a value that is not the old default. |
+
+**Rollback** (deploy note of TASK-292.24). Each save stores the new fields. The app
+from before TASK-292.24 cannot load such a definition, because its model forbids
+them. So a rollback after the first save needs a restore of the database backup from
+before the upgrade.
+
+**Merged triggers.** An agent that subscribes to noisy entities can get more events
+than it can answer. So a new fire of a trigger merges into the item of the same
+trigger that still waits in the inbox (`design-machine.md` section 7.1). It needs no
+place, so the limit never refuses it. The merge is a part of the arrival. The merged
+item takes the number of the new fire, so it is as new as this fire. If a newer
+invocation replaces the item later, all of its fires go with it. When the agent has the
+item already, the new fire is an item of its own, and the limit applies to it. When the
+item of the trigger goes into the inbox now, the new fire waits some milliseconds for
+it.
+
+A fire can also arrive while the router puts another item into the inbox. It then waits
+in the queue of the router for some milliseconds. Such invocations with the same **merge
+key** become one invocation (task-57). The merge key is the source and the trigger ID
+(`event` or `schedule`). The same occurs at the start of the app with the queue of
+the last run.
+
+- The invocation that goes on (the head) gets the merged input: every change in
+  order, the latest state of each entity, and each fire of the schedule.
+  `docs/api.md` ("Event and schedule data") gives the shape and the limits.
+- A merged invocation (a part) ends with its head: with the status `coalesced` and
+  the ID of the head, no model call and no cost. A part of a cancelled head ends
+  `cancelled`. When the app stops, a part stays queued. After the start, it is a part
+  of its head again.
+
+Chat, Assist, `hagent.invoke`, AI Task, peer and parent invocations carry a request
+that a person or another agent waits for, so they never merge.
 The router also does not merge the changes of a managed input: the inbox of
 the machine agent merges them (`design-machine.md` section 5.7.6).
-A review (an invocation with `data.review`, section 14) never merges
-either: each review runs on its own. One exception (TASK-160): a further
+A review (an invocation with `data.review`, section 14) does not merge in the router
+either. One exception (TASK-160): a further
 fire of a conversation trigger joins the waiting review of the same
-trigger, so that a busy agent does not get a stack of the same turn. A
-fire while that review runs waits for its own turn.
+trigger, so that a busy agent does not get a stack of the same turn.
 A merge never crosses agents.
-The other modes never merge: `single` refuses, `restart` keeps only the
-newest, and `parallel` runs each one.
 
 Each Assist conversation has its own queue, so that a person does not
 wait for background work. Each agent has one chat queue for the same
-reason. The chat messages of the agent run one at a time in it, so two
-chat turns never run on the same history at the same time. The Assist
-and chat queues use mode `queued`, outside the concurrency mode of the
-agent.
+reason. The limit of these queues is `router.assist_queue_size`, with the rule
+`refuse`, outside the limit of the definition.
 
-The machine harness releases the lane as soon as the item is in the inbox.
+The machine harness releases the queue as soon as the item is in the inbox.
 So a chat message or a trigger never waits for the work before it. Each inbox
-other than `default` has its own queue (TASK-266.2), so items that nobody reads
-in one inbox do not fill the queue of another one.
+other than `default` has its own queue and its own count (TASK-266.2), so items that
+nobody reads in one inbox do not fill another one.
 
 A change of the definition takes effect between invocations. An invocation
 uses the version that was active when it started.
@@ -1998,7 +2050,8 @@ turn costs less than a lost wake-up: a deploy over the due time of a daily
 wake does not lose that day's turn.
 
 **Turned-off agents.** When a time trigger of a turned-off agent is due,
-the runtime does not invoke the agent. It records one run with the status
+the runtime does not invoke the agent. The same applies to an agent whose
+definition does not load (section 6). It records one run with the status
 `skipped_agent_off` (migration 1500). The skip uses up a one-run trigger.
 A run that waits for the minimum interval is also skipped when the agent is
 off at its time. When the agent is on again, the next due run fires
@@ -2039,6 +2092,12 @@ the agent is deleted.
 The app reports the database size in the diagnostics. Above the setting
 `database_warning_mb` (default 4,096 MiB of used pages), HA shows a repair
 issue through the link (`docs/link.md`, "Database size").
+From System health or Troubleshooting, the operator can request the size of
+each table, its largest agents and the last results of the cleanup jobs.
+A worker reads the SQLite page statistics and the chat and room byte
+counters. It estimates other agent figures from a small sample. The
+report marks missing figures and has a two-second limit. The periodic
+size check does no scan. See "Read the storage report" in `docs/api.md`.
 
 TASK-255 removed sections 13.1 to 13.4 and 13.6: context compaction, caching
 of agent turns, retrieval, the knowledge stores and large tool results. The
@@ -2093,8 +2152,11 @@ The export holds every entry of the data folder except the entries of
 `options.json`, the radio store, the repository mirrors, the key of the
 GitHub App and the left-over folders of the removed harnesses. A new state
 folder of a later version comes along by default. The export never holds the
-HA token: the token is in the environment, not in the data folder. The export
-does not hold the machines.
+HA token: the token is in the environment, not in the data folder.
+
+The export holds the machines only with `--machines` (TASK-293.20). The archive of
+each machine and `machines.json` then follow `data/`, and the format is 2.
+`docs/design-machine.md` (section 19.10) describes it.
 
 The restore runs on a stopped app (`podman run`, not `podman exec`). It
 refuses a data folder that is not empty, and an export with a migration
@@ -2261,7 +2323,9 @@ A skill from GitHub is hostile input. These rules apply:
 - GitHub gives only a part of the file list of a very large repository. The
   app refuses such a repository, because a file of the skill can be missing.
 - The files are text in the database. The app writes no file of a skill to
-  its disk for an install, and runs none.
+  its disk for an install, and runs none. For a preview, the app starts
+  its own scanner in Python isolated mode with an empty environment. It
+  sends the file names and text as JSON through standard input.
 - The operator sees the repository, the folder, the commit, the text of
   `SKILL.md` and the text of each file before Install. The UI shows them as
   plain text, and each character with no visible form as its code. Two
@@ -2488,6 +2552,9 @@ The price table starts from `genai-prices`, the price library that Pydantic
 AI uses. A daily refresh from the OpenRouter models endpoint updates it. A
 person can override a price in the management UI. The runtime compares
 calculated costs with `usage.cost` and records a difference.
+The app names the standard tier of OpenAI (`service_tier: default`) in each chat
+request and in each compaction (TASK-292.2). Without it, OpenAI takes the tier of the
+project of the operator, and the price table does not have the price of that tier.
 
 Model catalogue (TASK-156). The **model catalogue** lists the chat models
 that the app knows for each provider, with their facts: name, context
@@ -2656,8 +2723,10 @@ keys to HA and never writes them to logs.
 - A budget is spent while its rest is 0 or less. A refused reservation also
   **holds** its budget (TASK-131): while the rest is smaller than the refused
   amount, the budget counts as spent. A hold ends after 30 minutes
-  (`HOLD_CHECK_INTERVAL`, TASK-164) or at an app start. A refusal of the
-  model API of the channel makes no hold (TASK-210.37).
+  (`HOLD_CHECK_INTERVAL`, TASK-164) or at an app start. For the model API
+  of the channel, the first check makes no hold. If the reservation then
+  fails, the hold uses the cost of the same call with no cache marks and
+  the lowest output limit. The agent can try that cheaper call.
 - Cost sensors in HA show the cost of each agent each day.
 
 ## 18. Failure handling
@@ -2665,10 +2734,12 @@ keys to HA and never writes them to logs.
 | Failure | Behaviour |
 |---|---|
 | The app stops. | `hagent.invoke` and the AI Task entities fail with an error. The connectivity sensor turns off. The machines run on, without the channel. When the app starts again, it runs the queued invocations and resumes the items of the inbox (section 9.6). |
+| The event loop of the app is blocked for good (TASK-293.2). | The stall watch writes the stack of the loop to the log. The health command of the image gets no answer from `GET api/health` in 30 s. After 5 such checks in a row (5 to 8 minutes), Podman kills the container, and systemd starts it again. The next start goes on as after a stop of the app. A start, a stop and a migration count as no failure, because the app has no open port then. So a long migration never ends in a restart. |
 | HA Core restarts. | The app reconnects and restores its subscriptions. The machines run on. A call to HA fails with an error until the connection is back. |
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter to this wait. It reads `retry_after` only for an in-flight 402 (next row). In an agent run, one `chat_request_timeout_seconds` deadline covers all attempts and waits. This row applies to the model tools of section 8. The channel does not retry a request of a machine. |
 | OpenRouter refuses a chat model call with HTTP 402 for the cost of the other open requests (`in_flight_budget_exhausted`, TASK-186). | A second `RetryOnModelErrors` retries only this error. It waits for the `Retry-After` of the error plus a random part of up to half of it, else for a backoff from 5 s with jitter. The random part spreads the retries of agents that got the error at the same moment. It has its own limits: `retry_in_flight_attempts` (default 8) and `retry_in_flight_max_delay` (default 120 s). In an agent run, the `chat_request_timeout_seconds` deadline limits the total wait. `RetryingModel` follows the same rule, with the same jitter, but it has no deadline: the attempt limit and the longest wait limit it. The two capabilities count the attempts of one step together. For example, after 3 in-flight 402s, a 503 is not retried, because the transient retry allows 3 attempts in all. The attempts do not multiply. Every other HTTP 402 fails at once. The turn error and the log name the reason of the 402. |
 | The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an OpenRouter HTTP 402. OpenAI and Anthropic have no balance endpoint, so they give no warning (TASK-195). Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
+| OpenRouter reports a higher spend than the app recorded (TASK-293.12). | Each read of the credit balance also gives `total_usage`, the spend of the account. The app stores its change for each budget day (table `provider_spend`) and compares it with the cost of the OpenRouter calls that it recorded in the same time. Above the setting `spend_difference_usd` (default 1 USD) for today or yesterday, HA shows the repair issue `spend_difference` with both numbers through the link. The report of an agent and the provider settings show both numbers for each day. OpenAI and Anthropic have no endpoint for the spend, so the app does not compare them. |
 | The database is large (TASK-219). | The app reads the size of the database every 15 minutes. Above the setting `database_warning_mb` (default 4,096 MiB of used pages), HA shows the repair issue `database_size` through the link. A prune of old rows, or a higher threshold, clears it. The file keeps its size after a prune; SQLite uses the free pages again. |
 | A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
 | A service call fails. | The tool returns the error to the model. |
@@ -2707,9 +2778,12 @@ keys to HA and never writes them to logs.
   machine reaches the app only through its channel, and other hosts only
   through the egress proxy (`design-machine.md` sections 3 and 10).
 - A model call of a machine must not open a second way to other hosts. So the model
-  relay passes only the fields, the tools and the media of closed lists. It refuses a
-  tool that the provider runs, a remote MCP server, media by URL, and each field that
-  it does not know (`design-machine.md` section 5.1).
+  relay passes only the fields, the tools and the media of closed lists. It always
+  refuses a field that it does not know. By default it also refuses a tool that the
+  provider runs, a remote MCP server and media by URL. The operator can permit three
+  kinds for one agent: `web_search`, `mcp` and `media_url`. For `mcp` and `media_url`,
+  the host must also be on the egress list of the agent. The provider makes these
+  connections, so the egress proxy does not see them (`design-machine.md` section 5.1).
 
 ### 19.1 Code sandbox
 
@@ -2742,7 +2816,7 @@ Removed by TASK-255: the example used rules and knowledge stores.
 | `admin` scope | A blanket scope: full access to HA, with no narrower form. |
 | Indirect services | Denied for `read` and `control` scopes unless the scope names each one (section 8). |
 | Prompt injection | The scope check, the egress list and the budget limit the effect. |
-| Concurrency | A per-agent queue with HA automation modes. `queued` by default. |
+| Concurrency | A limit of the unanswered items of each inbox. One more item fails, or replaces the oldest. |
 | On-failure result | `last_result` by default. Used when the agent gives no result in time. |
 | Versions | Definitions have unchanging versions and a restore. |
 | Own writes | Recognised by HA context IDs, and ignored by event triggers by default. |

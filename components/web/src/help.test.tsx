@@ -107,6 +107,7 @@ function settings(): SettingsResponse {
       daily_budget_usd: 5,
       agent_daily_budget_usd: 0.5,
       low_credit_threshold_usd: 5,
+      spend_difference_usd: 1,
       price_overrides: {},
       model_labels: {},
       genai_prices_auto_update: false,

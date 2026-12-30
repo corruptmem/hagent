@@ -77,6 +77,11 @@ sends. It keeps HA in step with the app:
   is a JSON value, lists and objects too. The output entity shows it as its
   extra state attributes. An app before revision 9 sends no field: the
   entity then has no extra attributes.
+- Spend comparison (link revision 25, TASK-293.12): the ``hello`` field and
+  the message ``spend`` say that OpenRouter reports a higher spend of a day than
+  the app recorded. ``differs`` true raises one repair issue
+  (``spend_difference``) with both numbers, false removes it, and ``null``
+  changes nothing.
 - Credit balance (link revision 12, TASK-186): the ``hello`` field and
   the message ``credit`` hold the low state of the OpenRouter credit
   balance. ``low`` true raises one repair issue for the installation
@@ -160,6 +165,7 @@ from .const import (
     ISSUE_LOW_CREDIT,
     ISSUE_NO_AGENT_BUDGET,
     ISSUE_REPO_SIZE,
+    ISSUE_SPEND_DIFFERENCE,
     MANUFACTURER,
     MAX_DELIVERY_PROBLEMS,
     MAX_PROBLEM_CHARS,
@@ -167,6 +173,7 @@ from .const import (
     RADIO,
     RADIO_REVISION,
     REPO_SIZE,
+    SPEND,
     TRANSPORT_GRACE,
     signal_agent,
     signal_agents,
@@ -395,6 +402,11 @@ def credit_issue_id(entry_id: str) -> str:
     return f"{ISSUE_LOW_CREDIT}_{entry_id}"
 
 
+def spend_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of a spend that differs (TASK-293.12)."""
+    return f"{ISSUE_SPEND_DIFFERENCE}_{entry_id}"
+
+
 def database_issue_id(entry_id: str) -> str:
     """The ID of the repair issue of a large database (TASK-219)."""
     return f"{ISSUE_DATABASE_SIZE}_{entry_id}"
@@ -411,6 +423,7 @@ def issue_prefixes(entry_id: str) -> tuple[str, ...]:
         repo_issue_id(entry_id, ""),
         delivery_issue_id(entry_id),
         credit_issue_id(entry_id),
+        spend_issue_id(entry_id),
         database_issue_id(entry_id),
     )
 
@@ -647,12 +660,7 @@ class HagentRuntime:
         problems = hello.get(ISSUE_APPROVAL_DELIVERY)
         if isinstance(problems, list):
             self._sync_delivery_issue(problems)
-        credit = hello.get(CREDIT)
-        if isinstance(credit, Mapping):
-            self._sync_credit_issue(credit)
-        database = hello.get(DATABASE)
-        if isinstance(database, Mapping):
-            self._sync_database_issue(database)
+        self._sync_state_issues(hello)
         if self.radio is not None:
             # An app before revision 18 knows no radio tap: keep it off.
             self.radio.apply(
@@ -669,7 +677,7 @@ class HagentRuntime:
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
         """Handle an ``agent``, ``agent_removed``, ``output_event``, ``result``,
-        ``approval_delivery``, ``credit``, ``database``,
+        ``approval_delivery``, ``credit``, ``spend``, ``database``,
         ``installation_budgets`` or ``radio`` message."""
         kind = msg.get("type")
         if kind == "agent":
@@ -709,10 +717,8 @@ class HagentRuntime:
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
         elif kind == ISSUE_APPROVAL_DELIVERY and isinstance(msg.get("problems"), list):
             self._sync_delivery_issue(msg["problems"])
-        elif kind == CREDIT and isinstance(msg.get(CREDIT), Mapping):
-            self._sync_credit_issue(msg[CREDIT])
-        elif kind == DATABASE and isinstance(msg.get(DATABASE), Mapping):
-            self._sync_database_issue(msg[DATABASE])
+        elif kind in (CREDIT, SPEND, DATABASE):
+            self._sync_state_issues(msg)
         elif kind == RADIO and self.radio is not None:
             if self.revision >= RADIO_REVISION:
                 self.radio.apply(tap_settings(msg.get(RADIO)))
@@ -1019,6 +1025,46 @@ class HagentRuntime:
             translation_placeholders={
                 "balance": _usd(credit.get("balance_usd")),
                 "threshold": _usd(credit.get("threshold_usd")),
+            },
+        )
+
+    def _sync_state_issues(self, data: Mapping[str, Any]) -> None:
+        """Sync the repair issue of each state object in ``data``: the ``hello`` can
+        have each one, and a message has the one of its type."""
+        for name, sync in (
+            (CREDIT, self._sync_credit_issue),
+            (SPEND, self._sync_spend_issue),
+            (DATABASE, self._sync_database_issue),
+        ):
+            state = data.get(name)
+            if isinstance(state, Mapping):
+                sync(state)
+
+    def _sync_spend_issue(self, spend: Mapping[str, Any]) -> None:
+        """Raise the repair issue of a provider spend above the recorded spend while
+        the app reports ``differs`` true, and remove it on ``differs`` false
+        (TASK-293.12). Another value (``null``: the app has not read the spend yet)
+        changes no issue."""
+        ident = spend_issue_id(self.entry.entry_id)
+        differs = spend.get("differs")
+        if differs is False:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        if differs is not True:
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_SPEND_DIFFERENCE,
+            translation_placeholders={
+                "day": str(spend.get("day")),
+                "provider": _usd(spend.get("provider_usd")),
+                "recorded": _usd(spend.get("recorded_usd")),
+                "threshold": _usd(spend.get("threshold_usd")),
             },
         )
 

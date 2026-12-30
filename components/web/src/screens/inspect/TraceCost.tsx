@@ -230,8 +230,11 @@ export function TraceCost({ trace }: { trace: Trace }) {
         <p className="muted" aria-label="Cost difference">
           The cost that counts is not the price table total: {reported} calls
           have a cost reported by the provider, and {cost.unpriced_calls} calls
-          had no price (the reserved amount counts). The Source column of each
-          call gives the detail.
+          had no price (the reserved amount counts).
+          {calls.some((c) => c.web_searches)
+            ? " The fee of the web searches is not in the table."
+            : ""}{" "}
+          The Source column of each call gives the detail.
         </p>
       ) : null}
       <TableWrap>
@@ -293,7 +296,15 @@ export function TraceCost({ trace }: { trace: Trace }) {
                 <td>
                   <ReasoningEffort call={c} />
                 </td>
-                <td>{formatUsd(c.cost_usd)}</td>
+                <td>
+                  {formatUsd(c.cost_usd)}
+                  {c.web_searches ? (
+                    <div className="muted">
+                      with {c.web_searches} web{" "}
+                      {c.web_searches === 1 ? "search" : "searches"}
+                    </div>
+                  ) : null}
+                </td>
                 <td>{costSourceText(c)}</td>
               </tr>
             ))}

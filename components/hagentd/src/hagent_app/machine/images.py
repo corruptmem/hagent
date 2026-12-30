@@ -109,10 +109,12 @@ class Source:
 
 @dataclass(frozen=True, slots=True)
 class Image:
-    """An image in Incus. ``size``: the bytes of its unpacked files."""
+    """An image in Incus. ``size``: the bytes of its unpacked files. ``seconds``:
+    the time limit of a create, or ``None`` for the one of each Incus call."""
 
     fingerprint: str
     size: int
+    seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,11 +134,12 @@ def size_mib(size: int) -> int:
     return -(-int(size * SIZE_MARGIN) // MIB)
 
 
-def metadata_tar(sha256: str) -> bytes:
+def metadata_tar(sha256: str, *, restored: bool = False) -> bytes:
     """The metadata of the image of the file ``sha256``. Each byte comes from
-    hagent. The templates give the machine its host name."""
+    hagent. The templates give the machine its host name. A ``restored`` machine
+    (``restores.py``) has its own files already, so it gets no template."""
     when = ["create", "copy"]
-    metadata = {
+    metadata: dict[str, Any] = {
         "architecture": "x86_64",
         "creation_date": CREATED,
         "properties": {
@@ -153,6 +156,10 @@ def metadata_tar(sha256: str) -> bytes:
             "/etc/hosts": {"when": when, "template": "hosts.tpl"},
         },
     }
+    if restored:
+        del metadata["templates"]
+        del metadata["properties"][IMAGE_PROPERTY]
+        metadata["properties"]["description"] = f"hagent restore {sha256[:12]}"
     files = {
         # JSON is YAML too.
         "metadata.yaml": json.dumps(metadata, indent=1) + "\n",

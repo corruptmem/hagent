@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import threading
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -49,13 +50,15 @@ from hagent_app.machine.allowlist import (
     check_patch,
     paths_for,
 )
-from hagent_app.machine.chat_api import MachineChatApi
+from hagent_app.machine.chat_api import MachineChatApi, chat_entries
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.files import FileError, Files
+from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.maintenance.service import Maintenance
 from hagent_app.outputs import OutputsComponent
+from hagent_app.outside.proposals import Proposals
 from hagent_app.pins import store as pin_store
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
@@ -64,6 +67,8 @@ from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from hagent_app.storage import message_limits
+from hagent_app.tools.component import ToolsComponent
+from helpers.cpu import measure
 from helpers.fake_incus import FakeIncus, fake_incus, reserve_origin_ports, short_dir
 from helpers.images import TEST_IMAGE
 from helpers.no_machines import NO_MACHINES
@@ -168,8 +173,16 @@ class Env:
 
 
 @pytest.fixture
-async def env(  # noqa: PLR0915 - one start for each part
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async with chat_env(tmp_path) as found:
+        yield found
+
+
+@contextlib.asynccontextmanager
+async def chat_env(  # noqa: PLR0915 - one start for each part
     tmp_path: Path,
+    *,
+    all_routes: bool = False,
 ) -> AsyncIterator[Env]:
     async with (
         short_dir() as folder,
@@ -207,7 +220,13 @@ async def env(  # noqa: PLR0915 - one start for each part
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
         router = make_router()
         router.agent_events = h.agents._events
-        machine = MachineComponent(router.harnesses)
+        tools = ToolsComponent() if all_routes else None
+        machine = MachineComponent(router.harnesses, tools=tools)
+        if tools is not None:
+            await tools.start(ctx)
+            proposals = Proposals(machine)
+            await proposals.start(h.db, tmp_path, None, None)
+            machine.proposals = proposals
         chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
@@ -270,6 +289,9 @@ async def env(  # noqa: PLR0915 - one start for each part
             await rooms.stop()
             await router.stop()
             await machine.stop()
+            if tools is not None:
+                await proposals.stop()
+                await tools.stop()
             await pins.stop()
             await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
 
@@ -1597,6 +1619,12 @@ async def test_a_deleted_agent_keeps_its_files_until_its_rows_go(env: Env) -> No
 
     await env.h.db.run(lambda c: prune_machine_batch(c, agent.id, limit=100))
     assert await files.prune() == 1
+    row = await env.h.db.run(
+        lambda c: c.execute(
+            "SELECT deleted FROM retention_runs WHERE job='files'"
+        ).fetchone()
+    )
+    assert json.loads(row[0]) == {"machine_files": 0, "orphan_files": 1}
     assert _contents(files) == set()
 
 
@@ -1926,3 +1954,134 @@ async def test_chat_page_with_pin_history(env: Env) -> None:
         assert not page[0]["pin"]["open"]
 
     await env.h.db.run(run)
+
+
+async def test_result_checks_share_the_database_with_other_agents(env: Env) -> None:
+    first = await env.machine_agent()
+    other = await env.machine_agent(name="Other")
+    schema = {"type": "array", "items": {"type": "integer"}}
+    inbox = env.machine.inbox
+    assert inbox is not None
+    await inbox.put(first.id, "invocation", "invoke", "Test", {"result_schema": schema})
+    (item,) = await env.read(first.id, wait=25, lease=300)
+    values = [1] * 97999 + ["end"]
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def check(row: inbox_rows.Item, value: Any) -> str | None:
+        loop.call_soon_threadsafe(started.set)
+        return item_result_problem(row, value)
+
+    async def refused() -> None:
+        with pytest.raises(inbox_rows.InboxError) as err:
+            await inbox.result(first.id, item["id"], values, check)
+        assert err.value.code == "bad_request"
+
+    with measure() as cpu:
+        tasks = [asyncio.create_task(refused()) for _ in range(16)]
+        await started.wait()
+        await env.submit(_chat(other.id, "Hello"))
+        waiting = cpu.total_db
+    await asyncio.gather(*tasks)
+    assert waiting < 0.100
+    status, body = await env.call(first.id, "GET", f"/inbox/{item['id']}")
+    assert status == 200 and body["state"] == "leased"
+
+
+async def test_full_chat_page_time_and_cursor(env: Env) -> None:
+    agent = await env.machine_agent()
+    stamp = datetime.now(UTC).isoformat()
+
+    def fill(conn: sqlite3.Connection) -> None:
+        conn.executescript("""
+        CREATE TEMP TABLE numbers AS WITH RECURSIVE series(n) AS
+        (VALUES(1) UNION ALL SELECT n+1 FROM series WHERE n<20000)
+        SELECT n FROM series;
+        """)
+        conn.execute(
+            "INSERT INTO code_chat_posts(id,agent_id,origin,text,created_at)"
+            " SELECT printf('%032x',n),?,'code','test',? FROM numbers",
+            (agent.id, stamp),
+        )
+        conn.execute(
+            "INSERT INTO machine_messages(id,agent_id,kind,state,started_by,"
+            " created_at,updated_at) SELECT id,agent_id,'text','final','agent',"
+            "created_at,created_at FROM code_chat_posts"
+        )
+        conn.execute(
+            "INSERT INTO machine_inbox(agent_id,kind,cause,cause_text,state,"
+            "trace_id,span_id,data,created_at,updated_at) SELECT ?,"
+            "'message','operator','Test','acked',"
+            "printf('%032x',n),'abc','{}',?,? FROM numbers",
+            (agent.id, stamp, stamp),
+        )
+
+    await env.h.db.run(fill)
+    samples = []
+    for _ in range(3):
+        with measure() as cpu:
+            page = await env.h.db.run(
+                lambda c: chat_entries(c, agent.id, (stamp, "post-" + f"{26:032x}"), 50)
+            )
+        samples.append(cpu.database)
+    assert [r["role"] for r in page["entries"]] == ["agent"] * 25 + ["operator"] * 25
+    assert min(samples) < 0.010, samples
+
+
+async def test_trailing_draft_event(env: Env) -> None:
+    agent = await env.machine_agent()
+    draft = await env.post(agent.id, {"draft": True, "text": "test"})
+    messages = env.machine.messages
+    assert messages is not None
+    events = asyncio.Event()
+
+    def changed(_agent_id: str, action: str) -> None:
+        if action == "draft":
+            events.set()
+
+    messages._publish = changed
+    for part in ("a", "b"):
+        status, _ = await env.call(
+            agent.id, "PATCH", f"/messages/{draft['id']}", {"append": part}
+        )
+        assert status == 200
+        if part == "a":
+            assert events.is_set()
+            events.clear()
+    assert not events.is_set()
+    await asyncio.wait_for(events.wait(), 2)
+
+
+async def test_result_checks_admit_another_agent(env: Env) -> None:
+    inbox = env.machine.inbox
+    assert inbox is not None
+    first = await env.machine_agent()
+    other = await env.machine_agent(name="Other")
+    for agent in (first, other):
+        await inbox.put(agent.id, "invocation", "invoke", "Test", {})
+    (one,) = await env.read(first.id, wait=25)
+    (two,) = await env.read(other.id, wait=25)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def pause(_row: inbox_rows.Item, _value: Any) -> str:
+        loop.call_soon_threadsafe(started.set)
+        release.wait(timeout=WAIT_SECONDS)
+        return "no"
+
+    async def refused() -> None:
+        with pytest.raises(inbox_rows.InboxError):
+            await inbox.result(first.id, one["id"], [1] * 98000, pause)
+
+    calls = [asyncio.create_task(refused()) for _ in range(3)]
+    await started.wait()
+    try:
+        async with asyncio.timeout(3):
+            result = await inbox.result(
+                other.id, two["id"], [1, 2], lambda _r, _v: None
+            )
+            assert result.state == "acked"
+    finally:
+        release.set()
+        await asyncio.gather(*calls)

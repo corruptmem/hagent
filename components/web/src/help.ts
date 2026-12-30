@@ -300,25 +300,13 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: AGENT_BUDGET_LABEL,
     help: "The maximum cost of the agent in one day. When the agent reaches it, agent turns stop and return the fallback result until the next day. Rules continue. Your chat messages and a manual compaction still run, and their cost counts toward the budget. Empty: the default agent budget of the settings. 0 to 1000.",
   },
-  "concurrency.mode": {
-    label: "When a call arrives during a run",
-    help: "queued: the new call waits, and runs when the current one ends. single: the new call fails at once. restart: the app cancels the current call and starts the new one. The cancelled call writes nothing more. parallel: both run. Only for agents with no outputs. Each Assist conversation always has its own queue. The chat of the agent has one queue: its messages run one at a time, and do not wait for this mode.",
+  "concurrency.max_unanswered": {
+    label: "Maximum items with no answer",
+    help: "The most calls, events and schedules of one inbox that can have no answer yet. An item counts until the agent ends it. An event or a schedule that joins an item of the same trigger that waits needs no place. 1 to 100. The chat has its own limit. Changes that people make in Home Assistant do not count here: they have their own limit of 200.",
   },
-  "concurrency.queue_size": {
-    label: "Maximum waiting calls",
-    help: "The number of calls that can wait in the queued mode. When the queue is full, a new call fails. 1 to 100. Changes that people make in Home Assistant do not count here: they have their own limit of 200.",
-  },
-  "concurrency.coalesce": {
-    label: "Merge waiting events and schedules",
-    help: "Only for the queued mode. A new event or schedule call joins the call of the same trigger that already waits, so one rule run or one agent turn answers the whole burst. Two triggers never merge. The joined call ends with the call that answered it, with the status coalesced and a link to it. It costs nothing and takes no place in the queue. If the app stops during the answer, the joined calls run again after the start. Calls from other sources never merge.",
-  },
-  "concurrency.coalesce_max_changes": {
-    label: "Most changes in a merged call",
-    help: "The most state changes (or events) that one merged call holds. The last change of each entity stays first; the oldest other changes go. The count and the latest state of each entity stay complete. 10 to 1000.",
-  },
-  "concurrency.coalesce_sources": {
-    label: "Sources that merge",
-    help: "The sources of the calls that merge: event (event triggers) and schedule (time triggers). Remove a source to run each of its calls alone.",
+  "concurrency.when_full": {
+    label: "One more item than the maximum",
+    help: "refuse: the new item fails at once. replace_oldest: the oldest item ends as cancelled, and the new one takes its place. If the agent works on the oldest item already, the agent does not stop. Nothing replaces a message of another agent, a room or a connected program. These messages then have their own limit of 100.",
   },
   "on_failure.mode": {
     label: "Result when the agent cannot run",
@@ -353,11 +341,9 @@ export const DEFINITION_OPTIONS = {
   kind: {
     code: "code: Python code in a repository",
   },
-  "concurrency.mode": {
-    queued: "queued: wait",
-    single: "single: fail at once",
-    restart: "restart: cancel the current call",
-    parallel: "parallel: run both",
+  "concurrency.when_full": {
+    refuse: "refuse: the new item fails",
+    replace_oldest: "replace_oldest: the oldest item ends",
   },
   "on_failure.mode": {
     last_result: "last_result: the last result",
@@ -382,6 +368,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   low_credit_threshold_usd: {
     label: "Low credit warning (USD)",
     help: "HA shows a repair issue when the credit balance of the OpenRouter account is below this amount. The app reads the balance every 15 minutes. The issue clears after a top-up. 0 turns the warning off.",
+  },
+  spend_difference_usd: {
+    label: "Spend difference warning (USD)",
+    help: "HA shows a repair issue when the OpenRouter account spent this amount more than the app recorded in the same time of one day. Other programs that use the same account count too. 0 turns the warning off.",
   },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
@@ -622,6 +612,11 @@ export const SETTINGS_SECTIONS = {
     title: "Credit warning",
     intro:
       "The app reads the credit balance of the OpenRouter account. A low balance gives a repair issue in HA.",
+  },
+  providerSpend: {
+    title: "Provider spend",
+    intro:
+      "The spend that the provider reports, next to the cost that the app recorded for all agents in the same time. Only OpenRouter reports its spend.",
   },
   models: {
     title: "Models",
@@ -1331,6 +1326,21 @@ export const AGENTS_TEXT = {
     "Give an agent a brief and a scope, and it looks after that part of your home.",
   emptyAction: "Create your first agent",
   noKind: "This install can run no agent kind.",
+} as const;
+
+/** The stored agents that hagent cannot run (TASK-292.23). */
+export const UNSUPPORTED_TEXT = {
+  title: "Agents that hagent cannot run",
+  hint: "Each one keeps its name and its skills until you delete it. Export its definition first if you want to keep it.",
+  export: "Export",
+  exportLabel: (name: string) => `Export ${name}`,
+  restore: (version: number) => `Restore version ${version}`,
+  restoreLabel: (version: number, name: string) =>
+    `Restore version ${version} of ${name}`,
+  delete: "Delete",
+  deleteLabel: (name: string) => `Delete ${name}`,
+  deleteText:
+    "Its name is then free, and its skills are no longer in use. You cannot undo this.",
 } as const;
 
 /**

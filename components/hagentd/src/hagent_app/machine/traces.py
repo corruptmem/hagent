@@ -61,6 +61,7 @@ from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.otlp import Encoding, read_spans
 from hagent_app.settings.model import DEFAULT_TRACE_LIMITS
 from hagent_app.storage.database import Database, transaction
+from hagent_app.storage.retention import record_run
 
 _LOG = logging.getLogger(__name__)
 
@@ -550,7 +551,7 @@ def _row(
 
 
 def decode(
-    body: bytes, encoding: Encoding, limit: int, now: datetime, oldest: datetime
+    body: json_text.Raw, encoding: Encoding, limit: int, now: datetime, oldest: datetime
 ) -> Decoded:
     """The rows of one request. It runs in a worker thread. Raise
     ``otlp.MalformedError``."""
@@ -841,10 +842,10 @@ def _over(conn: sqlite3.Connection, agent_id: str | None, limit: int) -> bool:
 
 def evict_batch(
     conn: sqlite3.Connection, agent_id: str | None, limit: int, current: int | None
-) -> tuple[int | None, bool]:
+) -> tuple[int | None, int]:
     """One step of a size limit: delete spans of the oldest trace of the
     agent, or of the install (``agent_id`` is ``None``). Return the trace
-    and false when nothing is left to do.
+    and the number of deleted spans, or zero when the job is done.
 
     ``current`` is the trace that the step before began: the app deletes it
     whole. Only the last trace goes in part, oldest spans first."""
@@ -857,23 +858,24 @@ def evict_batch(
             args,
         ).fetchall()
         if not oldest:
-            return None, False
+            return None, 0
         trace = int(oldest[0]["id"])
         whole = trace == current and len(oldest) > 1
         if not whole and not _over(conn, agent_id, limit):
-            return None, False
+            return None, 0
         rows = conn.execute(
             "SELECT id, refs FROM machine_spans WHERE trace = ?"
             " ORDER BY start_ns, id LIMIT ?",
             (trace, BATCH_SPANS),
         ).fetchall()
         if not rows:
-            return None, False
-        delete_spans(conn, _batch(rows))
-    return trace, True
+            return None, 0
+        ids = _batch(rows)
+        delete_spans(conn, ids)
+    return trace, len(ids)
 
 
-def expire_batch(conn: sqlite3.Connection, before: datetime) -> int:
+def expire_batch(conn: sqlite3.Connection, before: datetime) -> dict[str, int]:
     """Delete the next spans that started before ``before``, or else the next
     rows of old traces and counts. Return the deleted rows."""
     with transaction(conn):
@@ -885,7 +887,7 @@ def expire_batch(conn: sqlite3.Connection, before: datetime) -> int:
         if rows:
             ids = _batch(rows)
             delete_spans(conn, ids)
-            return len(ids)
+            return {"machine_spans": len(ids)}
         traces = conn.execute(
             "DELETE FROM machine_traces WHERE id IN (SELECT id FROM machine_traces"
             " WHERE last_at < ? AND spans <= 0 LIMIT ?)",
@@ -896,7 +898,7 @@ def expire_batch(conn: sqlite3.Connection, before: datetime) -> int:
             " FROM machine_span_counts WHERE hour < ? LIMIT ?)",
             (_hour(before - timedelta(days=1)), BATCH_ROWS),
         ).rowcount
-    return traces + counts
+    return {"machine_traces": traces, "machine_span_counts": counts}
 
 
 # ------------------------------------------------------------ the service
@@ -935,7 +937,7 @@ class Traces:
         self._refused[agent_id] += 1
 
     async def ingest(
-        self, agent_id: str, body: bytes, encoding: Encoding
+        self, agent_id: str, body: json_text.Raw, encoding: Encoding
     ) -> Counter[str]:
         """Store the spans of one request. Return the dropped spans by
         reason. Raise ``otlp.MalformedError``: then the app stores
@@ -985,13 +987,16 @@ class Traces:
             self._warned[agent_id] = hour
             _LOG.warning("%s of agent %s", drop_text(dropped), agent_id)
 
-    async def _evict(self, agent_id: str | None, limit: int) -> None:
+    async def _evict(self, agent_id: str | None, limit: int) -> int:
         current: int | None = None
-        more = True
-        while more:
-            current, more = await self._db.run(
+        total = 0
+        while True:
+            current, removed = await self._db.run(
                 partial(evict_batch, agent_id=agent_id, limit=limit, current=current)
             )
+            if not removed:
+                return total
+            total += removed
 
     async def prune(self, pause: float = PRUNE_PAUSE) -> int:
         """Delete the spans past the retention in paced batches, then apply
@@ -999,13 +1004,13 @@ class Traces:
         deleted rows."""
         limits = self.limits()
         before = self.now() - timedelta(days=limits.retention_days)
-        total = 0
+        deleted: Counter[str] = Counter()
         while True:
             started = time.perf_counter()
             gone = await self._db.run(partial(expire_batch, before=before))
-            if not gone:
+            if not any(gone.values()):
                 break
-            total += gone
+            deleted.update(gone)
             await asyncio.sleep(max(pause, time.perf_counter() - started))
         agents = await self._db.run(
             lambda c: [
@@ -1017,9 +1022,12 @@ class Traces:
             ]
         )
         for agent_id in agents:
-            await self._evict(agent_id, limits.agent_mib * MIB)
-        await self._evict(None, limits.install_mib * MIB)
-        return total
+            deleted["machine_spans"] += await self._evict(
+                agent_id, limits.agent_mib * MIB
+            )
+        deleted["machine_spans"] += await self._evict(None, limits.install_mib * MIB)
+        await record_run(self._db, "traces", deleted)
+        return deleted.total()
 
 
 def drop_text(dropped: Mapping[str, int]) -> str:

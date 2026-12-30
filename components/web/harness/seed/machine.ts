@@ -36,7 +36,7 @@ import type {
 } from "../../src/api/outputs";
 import type { Pin } from "../../src/api/pins";
 import type { UsageWeek } from "../../src/api/usage";
-import type { MachineVersions } from "../../src/harnesses/machine/MachineVersions";
+import type { MachineVersions } from "../../src/api/machineVersions";
 import { LIGHTING, MACHINE } from "./agents";
 import { automationContent, automationRequests } from "./automations";
 import { trafficAnswer } from "./traffic";

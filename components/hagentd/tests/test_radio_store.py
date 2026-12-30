@@ -15,11 +15,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from hagent_app.radio import RadioBatch, RadioConfig, Scanner
+from hagent_app.radio import RadioBatch, RadioConfig, Scanner, parse_batch
 from hagent_app.radio import reader as queries
 from hagent_app.radio.schema import connect
 from hagent_app.radio.store import Budget, RadioEvent, RadioStore, StoredBatch, Writer
 from helpers.wait import polls, wait_until
+from test_radio import message, record
 
 T0 = 1_797_000_000.0  # 2026-12-11, a whole minute
 HALL = Scanner("AA:BB:CC:00:00:01", "Hall proxy", "dev-hall", "hall", True)
@@ -1154,3 +1155,12 @@ def test_pair_count_is_bounded(writer: Writer) -> None:
     assert count(DEN.source, T0, T0 + 900) == 0
     assert count("no-such-scanner", T0, T0 + 900) == 0
     conn.close()
+
+
+def test_radio_time_range(writer: Writer) -> None:
+    invalid = parse_batch(message(record("02:00:00:00:00:01", time=1e30)))
+    assert invalid.invalid == 1 and not invalid.records
+    writer.write([invalid], T0)
+    good = parse_batch(message(record("02:00:00:00:00:01", time=T0)))
+    stored, _ = writer.write([good], T0 + 1)
+    assert stored is not None and len(stored.records) == 1

@@ -15,9 +15,11 @@ import asyncio
 import base64
 import json
 import logging
+import sqlite3
 import stat
+import threading
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -46,7 +48,7 @@ from hagent_app.link import component as link_component
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
-from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.jump_clock import jump_clock
@@ -344,11 +346,11 @@ async def test_exemption_covers_only_the_link_path(env: Env, path: str) -> None:
         assert (await resp.json())["error"]["code"] == "forbidden"
 
 
-def test_default_components_exempt_only_the_link_path() -> None:
+def test_default_components_exempt_only_the_link_and_the_health_path() -> None:
     components = default_components()
     guard = next(c for c in components if isinstance(c, IngressGuard))
     assert guard._exempt == ()
-    assert guard._exempt_exact == {LINK_PATH}
+    assert guard._exempt_exact == {"/api/link/ws", "/api/health"}
     assert guard._exempt_path(LINK_PATH)
     assert not guard._exempt_path(LINK_PATH + "/x")
     assert not guard._exempt_path(INFO_PATH)
@@ -925,7 +927,7 @@ async def test_hello_keeps_protocol_1_and_adds_the_revision(env: Env) -> None:
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 24)
+    assert (hello["protocol"], hello["revision"]) == (1, 25)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1236,6 +1238,27 @@ async def test_the_hello_and_a_message_send_the_installation_budgets(
     env.events.publish("settings", "updated", "settings")
     message = await receive_type(ws, "installation_budgets")
     assert message["installation_budgets"] == []
+    await ws.close()
+
+
+async def test_the_hello_and_a_message_send_the_spend_comparison(env: Env) -> None:
+    """TASK-293.12 (revision 25)."""
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    # No OpenRouter key: no difference.
+    none = dict.fromkeys(("day", "provider_usd", "recorded_usd", "threshold_usd"))
+    assert hello["spend"] == {"differs": False, **none}
+    state = {
+        "differs": True,
+        "day": "2026-12-07",
+        "provider_usd": 3.5,
+        "recorded_usd": 1.25,
+        "threshold_usd": 1.0,
+    }
+    env.link.spend = lambda: state
+    env.link.spend_changed()
+    message = await receive_type(ws, "spend")
+    assert message["spend"] == state
     await ws.close()
 
 
@@ -1734,3 +1757,163 @@ async def test_set_radio_sends_the_settings(env: Env) -> None:
     )
     assert message["radio"]["bluetooth"]["enabled"] is True
     assert message["radio"]["bluetooth"]["interval_seconds"] == 2.0
+
+
+async def test_link_orders_hello_before_changes(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = env.link._hello
+
+    async def hello(revision: int) -> dict[str, Any]:
+        result = await original(revision)
+        env.link._broadcast({"type": "result", "result": {"status": "ok"}})
+        return result
+
+    monkeypatch.setattr(env.link, "_hello", hello)
+    ws = await env.connect()
+    assert (await receive(ws))["type"] == "hello"
+    await ws.send_json({"type": "unknown", "id": 1})
+    assert (await receive(ws))["type"] == "result"
+    await ws.close()
+
+
+async def test_waiting_caller_gets_one_refusal(env: Env) -> None:
+    agent = await env.agent(assist={"enabled": False})
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    resp = await command(
+        ws,
+        1,
+        "invoke",
+        agent_id=agent.id,
+        source="assist",
+        conversation_id="c1",
+        text="test",
+        wait=True,
+    )
+    assert resp["data"]["error"]["code"] == "assist_off"
+    assert (await receive_type(ws, "result"))["delivered"] is True
+    await ws.close()
+
+
+async def test_link_decodes_large_commands_in_a_worker(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.agent()
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    seen = []
+    from hagent_app.link.protocol import parse_invoke  # noqa: PLC0415
+
+    def parse(msg: Any) -> Any:
+        seen.append(threading.get_ident())
+        return parse_invoke(msg)
+
+    monkeypatch.setattr(link_component, "parse_invoke", parse)
+    resp = await command(
+        ws,
+        1,
+        "invoke",
+        agent_id=agent.id,
+        source="ai_task",
+        text="describe",
+        attachments=[
+            {
+                "name": "test.png",
+                "mime_type": "image/png",
+                "data": base64.b64encode(bytes(1024 * 1024)).decode(),
+            }
+        ],
+    )
+    assert resp["success"], resp
+    assert seen and seen[0] != threading.get_ident()
+    await ws.close()
+
+
+async def test_new_connection_gets_status_during_refresh(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.agent(name="Box")
+    status = "idle"
+
+    async def source(_agent: Agent) -> str:
+        return status
+
+    env.link.status = source
+    first = await env.connect()
+    await receive_type(first, "hello")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = env.link._own_changed
+
+    async def pause(ids: set[str]) -> list[str]:
+        if agent.id in ids:
+            started.set()
+            await release.wait()
+        return await original(ids)
+
+    monkeypatch.setattr(env.link, "_own_changed", pause)
+    env.events.publish("machine_chat", "state", agent.id, {"agent_id": agent.id})
+    await started.wait()
+    second = await env.connect()
+    await receive_type(second, "hello")
+    status = "running"
+    release.set()
+    for ws in (first, second):
+        assert (await receive_type(ws, "agent"))["agent"]["status"] == "running"
+
+
+async def test_a_cancelled_part_sends_no_result(env: Env) -> None:
+    """The integration gets one result for a merge: the one of the head
+    (docs/api.md, "Coalesced invocations")."""
+    agent = await env.agent()
+    sent: list[dict[str, Any]] = []
+    env.link._broadcast = sent.append  # type: ignore[method-assign,assignment]
+    head = InvocationResult("h", agent.id, "cancelled", source="event")
+    env.link._on_result(replace(head, invocation_id="p", coalesced_into="h"))
+    assert [m for m in sent if m["type"] == "result"] == []
+    env.link._on_result(head)
+    assert [m["result"]["invocation_id"] for m in sent if m["type"] == "result"] == [
+        "h"
+    ]
+
+
+@pytest.mark.parametrize("wait", [True, False])
+async def test_the_router_knows_if_the_caller_waits(
+    env: Env, monkeypatch: pytest.MonkeyPatch, wait: bool
+) -> None:
+    """After a timeout with ``continue``, the caller has its answer and the work goes
+    on. A stop of the app then does not end it."""
+    agent = await env.agent()
+    env.turns.gated = True
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    seen: list[int] = []
+    detach = env.router.detach
+
+    async def waits() -> int:
+        def read(conn: sqlite3.Connection) -> int:
+            sql = "SELECT caller_waits FROM invocations"
+            return int(conn.execute(sql).fetchone()[0])
+
+        return await env.h.db.run(read)
+
+    async def spy(invocation_id: str) -> None:
+        seen.append(await waits())
+        await detach(invocation_id)
+
+    monkeypatch.setattr(env.router, "detach", spy)
+    with jump_clock(monkeypatch):
+        resp = await command(
+            ws,
+            1,
+            "invoke",
+            agent_id=agent.id,
+            wait=wait,
+            timeout=10,
+            on_timeout="continue",
+        )
+    assert resp["data"]["status"] == ("running" if wait else "queued")
+    assert seen == ([1] if wait else [])
+    assert await waits() == 0
+    env.turns.release.set()

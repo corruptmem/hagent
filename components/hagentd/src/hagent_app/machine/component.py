@@ -44,7 +44,8 @@ from aiohttp import web
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
 from hagent_app.agents import store as agent_store
-from hagent_app.common.egress_hosts import IPNetwork
+from hagent_app.agents.definition import MachineFields
+from hagent_app.common.egress_hosts import IPNetwork, parse_entry
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.people import Person
 from hagent_app.config import Config
@@ -71,12 +72,14 @@ from hagent_app.machine.definition_wake import put_wake
 from hagent_app.machine.directory import Directory
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
 from hagent_app.machine.endpoint import Endpoints
+from hagent_app.machine.evidence import note_machine
+from hagent_app.machine.export_control import ExportParts
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import INBOX_FULL, Delivery, MachineHarness, item_spec
 from hagent_app.machine.hooks import HookParts, Hooks
-from hagent_app.machine.images import WORK_DIR, Images
+from hagent_app.machine.images import WORK_DIR, Image, Images
 from hagent_app.machine.inbox import (
     Inbox,
     InboxError,
@@ -131,6 +134,7 @@ from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
+from hagent_app.machine.restores import RESTORE_DIR, MachineRestores
 from hagent_app.machine.shutdown_routes import ShutdownPort
 from hagent_app.machine.states import (
     OPERATOR,
@@ -155,6 +159,7 @@ from hagent_app.maintenance.gate import CODE, TEXT, MaintenanceError, RunGate
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL
 from hagent_app.providers.prices import to_pusd
+from hagent_app.providers.provider_tools import ProviderAccess
 from hagent_app.router.models import MAX_WAITING_INPUTS
 from hagent_app.tools.basis import Definitions, Grounds
 
@@ -221,6 +226,7 @@ STEP_WAIT_SECONDS = 5.0
 
 # The cause of a stop for the maintenance mode, in the state records.
 MAINTENANCE = "The maintenance mode began"
+UNREADABLE = "The app cannot read the definition of the agent"
 
 
 class OutsideProposals(AgentProposals, Protocol):
@@ -370,6 +376,7 @@ class MachineComponent:
         self._incus: IncusClient | None = None
         self.machines: Machines | None = None
         self.versions: MachineVersions | None = None
+        self.restores: MachineRestores | None = None
         self.channel: ChannelServer | None = None
         # The radio store that the app binds (TASK-254.4), and the hub of the
         # live radio streams of the channel.
@@ -435,7 +442,10 @@ class MachineComponent:
             ctx.db, self._incus, data_dir / WORK_DIR, origins=config.image_origins
         )
         await self.images.load()
-        self.machines.image_of = self.images.of_agent
+        self.restores = MachineRestores(
+            self._incus, data_dir / RESTORE_DIR, Path(config.pool_dir)
+        )
+        self.machines.image_of = self._image_of
         self.machines.image_mib_of = self.images.size_mib_of
 
         def registry() -> HARegistry | None:
@@ -455,7 +465,9 @@ class MachineComponent:
         self.ha = HAGateway(services)
         directory = Directory(services, self.ha)
         machines = self.machines
-        self.browse = MachineFiles(self._incus, machines, self._starting)
+        self.browse = MachineFiles(
+            self._incus, machines, self._starting, version_root=self._version_root
+        )
         # Each stop and restart ends the reads of the file browser first.
         machines.stopping = self.browse.stopping
         self.records = machines.records = StateRecords(
@@ -487,6 +499,7 @@ class MachineComponent:
         )
         self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
+        await self.inbox.end_lost_calls()
         self.messages = Messages(
             ctx.db,
             self.inbox,
@@ -632,7 +645,7 @@ class MachineComponent:
             )
             await self._incus.close()
             self._incus = self.machines = self.channel = self.browse = None
-            self.images = None
+            self.images = self.restores = None
             self.records = self.monitor = self.logs = self.egress = None
             self.endpoints = self.ui = self.origins = self.a2a = None
             self.apis = None
@@ -896,6 +909,39 @@ class MachineComponent:
         if self._reader is None or self.versions is None:
             return None
         return self._reader, self.versions
+
+    async def _image_of(self, agent_id: str) -> Image:
+        """The image of a new machine: of its export when a restore brought one
+        (TASK-293.20), else the published one of its agent."""
+        assert self.restores is not None  # noqa: S101 - set at start
+        assert self.images is not None  # noqa: S101 - set at start
+        restored = await self.restores.image(agent_id)
+        return restored or await self.images.of_agent(agent_id)
+
+    def export_parts(self) -> ExportParts | None:
+        """For an export with the machines (``export_control.py``)."""
+        if (
+            self._db is None
+            or self._reader is None
+            or self.machines is None
+            or self.versions is None
+            or self.restores is None
+        ):
+            return None
+        return ExportParts(
+            self._reader,
+            self.machines,
+            self.versions,
+            self.restores,
+            self._db,
+            self._agent_lock,
+        )
+
+    async def _version_root(self, agent_id: str, version: str) -> Path | None:
+        """The folder of a version for the file browser (TASK-293.18)."""
+        if self.versions is None:
+            return None
+        return await self.versions.folder(agent_id, version)
 
     def _browse_parts(self) -> tuple[AgentReader, MachineFiles] | None:
         if self._reader is None or self.browse is None:
@@ -1523,6 +1569,10 @@ class MachineComponent:
                 lambda c: deleted(c, agent_id)
             ):
                 await self._remove(agent_id)
+            elif self._reader is not None and await self._reader.exists(agent_id):
+                # The app cannot read its definition (TASK-292.20): the machine
+                # must not run, and only a delete removes it.
+                await self._keep_off(agent_id, caused("app", UNREADABLE))
             return
         if not MACHINE.owns(agent.definition):
             return
@@ -1694,20 +1744,21 @@ class MachineComponent:
             with caused("app", "The agent is on"):
                 await self._run_machine(agent.id)
         elif not on or self.gate.closed:
-            await self._keep_off(agent, held=held)
+            if not agent.enabled:
+                cause = caused("app", "The agent is off")
+            elif held:
+                cause = caused("operator", OPERATOR["stop"])
+            else:
+                cause = caused("app", MAINTENANCE)
+            await self._keep_off(agent.id, cause)
 
-    async def _keep_off(self, agent: Agent, *, held: bool) -> None:
+    async def _keep_off(
+        self, agent_id: str, cause: contextlib.AbstractContextManager[None]
+    ) -> None:
         """Stop the machine of an agent that must not run now."""
-        agent_id = agent.id
         if await self._machines().get(agent_id) is None:
             return
         await self._open_channel(agent_id)
-        if not agent.enabled:
-            cause = caused("app", "The agent is off")
-        elif held:
-            cause = caused("operator", OPERATOR["stop"])
-        else:
-            cause = caused("app", MAINTENANCE)
         with cause:
             await self._stop_machine(agent_id)
         await self._cut_drafts(agent_id)
@@ -2026,11 +2077,15 @@ class MachineComponent:
         if self.versions is not None:
             await self.versions.finish_revert(agent_id)
         await self._refresh_metadata(agent_id)
-        await machines.provision(agent_id)
+        machine = await machines.provision(agent_id)
+        await self._note_machine(agent_id)
         await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
         await self._add_egress(agent_id)
         result = await machines.start(agent_id)
+        # Not before: Incus can take back a machine whose create fails late.
+        if self.restores is not None:
+            await self.restores.finish(agent_id, machine.name)
         self._ended(agent_id, running=True)
         await self._after_start(agent_id)
         if result.grew:
@@ -2038,6 +2093,17 @@ class MachineComponent:
                 "the disk of the machine of agent %s is full; the reserve is in use",
                 agent_id,
             )
+
+    async def _note_machine(self, agent_id: str) -> None:
+        """The database knows of the machine before the agent can write to it
+        (``evidence.py``)."""
+        if self._db is None:
+            return
+        try:
+            await self._db.run(lambda c: note_machine(c, agent_id))
+        except sqlite3.Error as err:
+            msg = f"the app cannot note the machine in its database: {err}"
+            raise MachineError(msg) from err
 
     async def _remove(self, agent_id: str) -> None:
         if self.channel is not None:
@@ -2055,6 +2121,8 @@ class MachineComponent:
         self._limits.pop(agent_id, None)
         if self.repos is not None:
             await self.repos.forget(agent_id)
+        if self.restores is not None:
+            await self.restores.forget(agent_id)
         if self.images is not None:
             self.images.forget(agent_id)
             await self._clean_images()
@@ -2172,16 +2240,26 @@ class MachineComponent:
                 return None
             self._relay.on_budget_refused = self._budget_refused
             self._relay.effort_cap = self._effort_cap
+            self._relay.provider_access = self._provider_access
             self._relay.on_effort_checked = self._effort_checked
         return self._relay
 
-    async def _effort_cap(self, agent_id: str, key: str) -> str | None:
-        """Read the current limit for the agent of the socket on every call."""
+    async def _machine_fields(self, agent_id: str) -> MachineFields:
+        """The current definition of the agent of the socket, for each model call."""
         agent = None if self._reader is None else await self._reader.get(agent_id)
         if agent is None or not MACHINE.owns(agent.definition):
             msg = "the machine agent is not available"
             raise RuntimeError(msg)
-        return agent.definition.machine.effort_caps.get(key)
+        return agent.definition.machine
+
+    async def _effort_cap(self, agent_id: str, key: str) -> str | None:
+        return (await self._machine_fields(agent_id)).effort_caps.get(key)
+
+    async def _provider_access(self, agent_id: str) -> ProviderAccess:
+        fields = await self._machine_fields(agent_id)
+        return ProviderAccess(
+            frozenset(fields.provider_tools), tuple(map(parse_entry, fields.egress))
+        )
 
     def _effort_checked(self, agent_id: str, key: str, cause: str | None) -> None:
         """The relay compared a call of the agent with the effort cap of ``key``."""
@@ -2484,6 +2562,7 @@ class MachineComponent:
             },
             "ha": await self._ha_facts(agent_id, definition.tools.ha.access_level),
             "egress": {"allow": list(definition.machine.egress)},
+            "provider_tools": list(definition.machine.provider_tools),
             "ports": [],
             "peers": {
                 "send_to": list(definition.peers.send_to),

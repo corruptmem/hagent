@@ -29,6 +29,7 @@ from custom_components.hagent.const import (
     ISSUE_LOW_CREDIT,
     ISSUE_NO_AGENT_BUDGET,
     ISSUE_REPO_SIZE,
+    ISSUE_SPEND_DIFFERENCE,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
@@ -382,6 +383,49 @@ async def test_a_hello_sets_the_low_credit_issue(
     await wait_for(hass, lambda: not issues(hass))
     # The removal of the entry removes a raised issue.
     await fake_app.push({"type": "credit", "credit": LOW})
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not issues(hass)
+
+
+DIFFERS = {
+    "differs": True,
+    "day": "2026-12-07",
+    "provider_usd": 3.5,
+    "recorded_usd": 1.25,
+    "threshold_usd": 1.0,
+}
+
+
+async def test_a_provider_spend_above_the_recorded_one_raises_one_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-293.12: the ``hello`` and the message ``spend``. ``null`` and a missing
+    field change no issue, and false removes it."""
+    fake_app.hello_extra = {"spend": DIFFERS}
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    [issue] = issues(hass)
+    assert issue.issue_id == f"{ISSUE_SPEND_DIFFERENCE}_{entry.entry_id}"
+    assert issue.translation_key == ISSUE_SPEND_DIFFERENCE
+    assert issue.severity == ir.IssueSeverity.WARNING
+    assert issue.translation_placeholders == {
+        "day": "2026-12-07",
+        "provider": "3.50",
+        "recorded": "1.25",
+        "threshold": "1.00",
+    }
+    for extra in ({"spend": None}, {"spend": {"differs": None}}):
+        fake_app.hello_extra = extra
+        connects = fake_app.connects
+        await fake_app.drop()
+        await wait_for(hass, lambda before=connects: fake_app.connects > before)
+        await hass.async_block_till_done()
+        assert len(issues(hass)) == 1
+    await fake_app.push({"type": "spend", "spend": {"differs": False}})
+    await wait_for(hass, lambda: not issues(hass))
+    await fake_app.push({"type": "spend", "spend": DIFFERS})
     await wait_for(hass, lambda: len(issues(hass)) == 1)
     assert await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
