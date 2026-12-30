@@ -24,9 +24,11 @@ client.
 Middleware order: the JSON error middleware runs first. It converts an
 ``ApiError`` from any later middleware or handler to a JSON response. The
 middlewares from ``add_middleware`` run next, in the order of the calls, and
-then the handler. Task-18 adds the Ingress source-address check (design
-section 6.1) with ``add_middleware``, so that the check runs before every
-route.
+then the handler. Each answer forbids a frame in a page of another origin
+(TASK-292.15): the UI and the API run with the rights of the operator, so another
+page must not lead a click on them. Task-18 adds the Ingress source-address
+check (design section 6.1) with ``add_middleware``, so that the check runs
+before every route.
 """
 
 from __future__ import annotations
@@ -59,6 +61,8 @@ EVENT_QUEUE_SIZE = 256
 # their handlers. The aiohttp default is 60 s, much longer than the stop
 # budget of the app (TASK-135).
 SHUTDOWN_SECONDS = 1.0
+_POLICY = "Content-Security-Policy"
+_FRAMES = "frame-ancestors 'self'"
 # The time between two pulse messages (TASK-231.1).
 PULSE_SECONDS = 1.0
 
@@ -76,6 +80,17 @@ async def _error_middleware(
             raise
         code = err.reason.lower().replace(" ", "_")
         return error_response(err.status, code, err.reason)
+
+
+async def _own_frames(request: web.Request, response: web.StreamResponse) -> None:
+    """Permit a frame of the answer only in a page of the same origin. A handler
+    can name its own rule. An answer outside ``/api/`` keeps its own policy: the
+    webhook answers have ``sandbox``."""
+    policy = response.headers.get(_POLICY)
+    if policy is None:
+        response.headers[_POLICY] = _FRAMES
+    elif "frame-ancestors" not in policy and request.path.startswith("/api/"):
+        response.headers[_POLICY] = f"{policy}; {_FRAMES}"
 
 
 class HttpServer:
@@ -124,6 +139,7 @@ class HttpServer:
         """Build the aiohttp application with every route and middleware."""
         app = web.Application(middlewares=[_error_middleware, *self._middlewares])
         app.add_routes(self._routes)
+        app.on_response_prepare.append(_own_frames)
         app.on_shutdown.append(self._close_clients)
         return app
 

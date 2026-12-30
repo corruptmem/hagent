@@ -52,6 +52,10 @@ sets the UI stack. Design section 7 sets the data that the API manages.
     A script or `curl` call must send it too.
   - Before the app is ready, the check refuses each request with 503
     `not_ready`.
+- Each answer has `Content-Security-Policy: frame-ancestors 'self'`, also the
+  pages of the UI (TASK-292.15). So a page of another origin cannot show hagent in
+  a frame and lead a click of the operator on it. A route with a policy of its own
+  adds this rule to it. The login page permits no frame at all.
 - Request and response bodies are JSON objects, with the content type
   `application/json`.
 - IDs are 32 lower-case hexadecimal characters.
@@ -3424,7 +3428,7 @@ no image, or it has another image now). The headers of the response:
 |---|---|
 | `Content-Type` | `image/png`, `image/jpeg`, `image/webp` or `image/gif`. The app reads the type from the bytes. |
 | `X-Content-Type-Options` | `nosniff` |
-| `Content-Security-Policy` | `sandbox` |
+| `Content-Security-Policy` | `sandbox; frame-ancestors 'self'` |
 | `Content-Disposition` | `inline` |
 | `Cache-Control` | `private, no-cache` |
 

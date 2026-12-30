@@ -1,0 +1,1 @@
+- App: a page of another origin can no longer show the management UI or an answer of the API in a frame. Each answer has `Content-Security-Policy: frame-ancestors 'self'`. The frames of the agent pages in the UI work as before. A dashboard on another origin that shows hagent in a frame must use a link instead (TASK-292.15).
