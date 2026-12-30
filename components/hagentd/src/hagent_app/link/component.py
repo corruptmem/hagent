@@ -544,7 +544,7 @@ class LinkComponent:
         request = command.request
         await self._refuse_sub_agent(request.agent_id)
         try:
-            handle = await self._router.submit(request)
+            handle = await self._router.submit(request, waits=command.wait)
         except RouterNotRunningError as err:
             raise LinkError(NOT_RUNNING, str(err)) from err
         invocation_id = handle.invocation_id
@@ -567,6 +567,7 @@ class LinkComponent:
                     " the app cancelled it"
                 )
                 raise LinkError(TIMEOUT, msg_text) from None
+            await self._router.detach(invocation_id)
             return {
                 "invocation_id": invocation_id,
                 "status": "running",
@@ -1076,6 +1077,10 @@ class LinkComponent:
         self._mark_run(agent_id)
 
     def _on_result(self, result: InvocationResult) -> None:
+        if result.coalesced_into is not None:
+            # The integration gets one result for a merge: the one of the head.
+            self._suppressed.discard(result.invocation_id)
+            return
         if result.parent_agent_id is not None:
             self._sub_agents.add(result.agent_id)
         if (

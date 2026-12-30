@@ -104,6 +104,42 @@ async def test_create_rejects_invalid_definition(api: Api) -> None:
     assert (await api.call("GET", "/api/agents"))[1]["agents"] == []
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("coalesce", False),
+        ("coalesce", 1),
+        ("coalesce_max_changes", 100.0),
+        ("coalesce_sources", ["event"]),
+        ("coalesce_max_changes", 10),
+    ],
+)
+async def test_a_merge_setting_with_no_effect_is_refused(
+    api: Api, field: str, value: Any
+) -> None:
+    """TASK-292.24. A client that sends the old defaults loses nothing, so the app
+    takes them."""
+    same = {
+        "coalesce": True,
+        "coalesce_sources": ["event", "schedule"],
+        "coalesce_max_changes": 100,
+    }
+    agent = await api.create(concurrency=same)
+    status, data = await api.put(agent, concurrency={**same, field: value})
+    assert (status, data["error"]["code"]) == (422, "definition_invalid")
+    assert [d["loc"] for d in data["error"]["details"]] == [["concurrency", field]]
+
+
+async def test_an_unknown_field_beside_an_old_mode_is_refused(api: Api) -> None:
+    old = {"mode": "queued", "queue_szie": 1}
+    body = {"definition": definition(concurrency=old)}
+    status, data = await api.call("POST", "/api/agents", body)
+    assert (status, data["error"]["code"]) == (422, "definition_invalid")
+    assert [d["loc"] for d in data["error"]["details"]] == [
+        ["concurrency", "queue_szie"]
+    ]
+
+
 async def test_bad_bodies(api: Api) -> None:
     async with api.session.post(api.base + "/api/agents", data=b"{nope") as resp:
         assert resp.status == 400

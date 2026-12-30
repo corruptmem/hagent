@@ -349,7 +349,7 @@ def current_scope(
 
 
 def _has_domain(scope: ResolvedScope, domain: str) -> bool:
-    return scope.all or domain in scope.domains
+    return scope.has_domain(domain)
 
 
 def without_held(
@@ -719,19 +719,15 @@ def _refused_read(
 
 def _in_domain(scope: ResolvedScope, domain: str) -> bool:
     """True if the scope holds a target of the domain."""
-    return (
-        scope.all
-        or domain in scope.domains
-        or any(domain_of(e) == domain for e in scope.entities)
+    return scope.has_domain(domain) or any(
+        domain_of(e) == domain for e in scope.entities
     )
 
 
 def _new_in_domain(before: ResolvedScope, after: ResolvedScope, domain: str) -> bool:
     """True if ``after`` holds a target of the domain that ``before`` does
     not hold."""
-    if (after.all and not before.all) or (
-        domain in after.domains and not _has_domain(before, domain)
-    ):
+    if after.has_domain(domain) and not before.has_domain(domain):
         return True
     return any(
         domain_of(e) == domain and not before.contains(e) for e in after.entities
@@ -827,6 +823,8 @@ def _check_result(access: Access, after: AgentScope) -> None:
     """The resolved result holds each granted part."""
     missing = [e for e in access.control.entities if not after.control.contains(e)]
     missing += [e for e in access.read.entities if not after.read.contains(e)]
+    missing += [d for d in access.control.domains if not after.control.has_domain(d)]
+    missing += [d for d in access.read.domains if not after.read.has_domain(d)]
     if missing:
         msg = f"the definition cannot give access to {missing[0]!r}"
         raise _invalid(msg, ["tools", "ha"])

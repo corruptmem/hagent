@@ -62,8 +62,8 @@ PEER_SOURCE = "peer"
 ROOM_SOURCE = "room"
 # A message of a connected program outside hagent (TASK-274).
 OUTSIDE_SOURCE = "outside"
-# The sources of a message from another agent or from a connected program: a
-# restart never cancels them.
+# The sources of a message from another agent or from a connected program:
+# a newer invocation never replaces them.
 MESSAGE_SOURCES = frozenset({PEER_SOURCE, ROOM_SOURCE, OUTSIDE_SOURCE})
 # A change of a managed input in HA (TASK-271).
 INPUT_SOURCE = "input"
@@ -73,9 +73,13 @@ INPUT_MADE_KEY = "input_created_at"
 # their own, so a person who works on a to-do list and the other sources do not take
 # the room of each other.
 MAX_WAITING_INPUTS = 200
-# The sources that mode ``restart`` never cancels: their sender got "queued"
+# The sources that the rule ``replace_oldest`` never cancels: their sender got "queued"
 # and does not learn of a loss.
 KEPT_SOURCES = MESSAGE_SOURCES | {INPUT_SOURCE}
+# The most messages that wait for each inbox of an agent with the rule
+# ``replace_oldest``. Nothing replaces a message, so the limit of the definition,
+# which can be 1, does not count them.
+MAX_KEPT_MESSAGES = 100
 # The chat of the management UI (task-23).
 CHAT_SOURCE = "chat"
 # The key of the sender block in the caller data and the turn data of a
@@ -104,7 +108,6 @@ HARNESS_UNAVAILABLE = "harness_unavailable"
 AGENT_OFF = "agent_off"
 # The source is ``assist`` and the agent definition does not allow Assist.
 ASSIST_OFF = "assist_off"
-BUSY = "busy"
 QUEUE_FULL = "queue_full"
 CANCELLED = "cancelled"
 NO_LAST_RESULT = "no_last_result"

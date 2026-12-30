@@ -1244,3 +1244,23 @@ async def test_routes_answer_503_before_start(tmp_path: Path) -> None:
         ):
             resp = await client.get(path)
             assert resp.status == 503
+
+
+async def test_permissions_subtract_exceptions(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.h.agent(
+        tools__ha={
+            "read": {"domains": ["light"], "except": {"entities": ["light.hall"]}},
+            "control": {"all": True, "except": {"entities": ["light.kitchen"]}},
+        }
+    )
+    status, body = await _get(api, f"/api/inspect/agents/{agent.id}/permissions")
+    assert status == 200
+    ha = body["ha"]
+    for scope in (ha["read"], ha["control"]):
+        assert not scope["all"]
+        assert not scope["domains"]
+        assert "light.hall" not in scope["entities"]
+    assert "light.kitchen" in ha["read"]["entities"]
+    assert "light.kitchen" not in ha["control"]["entities"]

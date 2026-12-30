@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -1338,6 +1339,38 @@ async def test_a_schedule_of_a_turned_off_agent_is_skipped(
         assert request.data["schedule"]["id"] == hourly
         runs = await env.runs(agent)
         assert [r["status"] for r in runs] == ["skipped_agent_off", "submitted"]
+
+
+async def test_a_run_of_an_agent_that_does_not_load_is_a_skip(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-292.20: the history shows the run that the agent did not get. A
+    trigger that runs again stays, and a one-off trigger is used."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(**READ_HALL)
+        hourly = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "0 * * * *"}
+        )
+        once = await env.create(
+            agent, "schedule", {"type": "timer", "delay_seconds": 600}
+        )
+
+        def spoil(conn: sqlite3.Connection) -> None:
+            with conn:
+                conn.execute("UPDATE agent_versions SET definition = '{}'")
+
+        await env.ctx.db.run(spoil)
+        for item in (hourly, once):
+            await env.scheduler.fire(f"item:{item}")
+        assert env.router.requests == []
+        runs = await env.runs(agent)
+        assert sorted((r["item_id"], r["status"]) for r in runs) == sorted(
+            [(hourly, "skipped_agent_off"), (once, "skipped_agent_off")]
+        )
+        items = await env.ctx.db.run(
+            lambda c: sched_store.list_items(c, agent_id=agent.id)
+        )
+        assert [i.id for i in items] == [hourly]
 
 
 async def test_a_waiting_run_of_an_agent_that_is_turned_off_goes(

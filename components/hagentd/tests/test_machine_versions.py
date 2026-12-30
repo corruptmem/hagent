@@ -2174,7 +2174,7 @@ async def test_a_full_inbox_delays_the_wake(
 @pytest.mark.parametrize(
     "change",
     [
-        {"concurrency": {"mode": "queued", "queue_size": 7}},
+        {"concurrency": {"max_unanswered": 7}},
         {"on_failure": {"mode": "fixed", "value": "off"}},
         {"machine": {"notify_critical": True}},
     ],

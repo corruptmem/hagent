@@ -15,9 +15,10 @@ import asyncio
 import base64
 import json
 import logging
+import sqlite3
 import stat
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -46,7 +47,7 @@ from hagent_app.link import component as link_component
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
-from hagent_app.router import InvocationRequest, RouterComponent
+from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.jump_clock import jump_clock
@@ -1734,3 +1735,59 @@ async def test_set_radio_sends_the_settings(env: Env) -> None:
     )
     assert message["radio"]["bluetooth"]["enabled"] is True
     assert message["radio"]["bluetooth"]["interval_seconds"] == 2.0
+
+
+async def test_a_cancelled_part_sends_no_result(env: Env) -> None:
+    """The integration gets one result for a merge: the one of the head
+    (docs/api.md, "Coalesced invocations")."""
+    agent = await env.agent()
+    sent: list[dict[str, Any]] = []
+    env.link._broadcast = sent.append  # type: ignore[method-assign,assignment]
+    head = InvocationResult("h", agent.id, "cancelled", source="event")
+    env.link._on_result(replace(head, invocation_id="p", coalesced_into="h"))
+    assert [m for m in sent if m["type"] == "result"] == []
+    env.link._on_result(head)
+    assert [m["result"]["invocation_id"] for m in sent if m["type"] == "result"] == [
+        "h"
+    ]
+
+
+@pytest.mark.parametrize("wait", [True, False])
+async def test_the_router_knows_if_the_caller_waits(
+    env: Env, monkeypatch: pytest.MonkeyPatch, wait: bool
+) -> None:
+    """After a timeout with ``continue``, the caller has its answer and the work goes
+    on. A stop of the app then does not end it."""
+    agent = await env.agent()
+    env.turns.gated = True
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    seen: list[int] = []
+    detach = env.router.detach
+
+    async def waits() -> int:
+        def read(conn: sqlite3.Connection) -> int:
+            sql = "SELECT caller_waits FROM invocations"
+            return int(conn.execute(sql).fetchone()[0])
+
+        return await env.h.db.run(read)
+
+    async def spy(invocation_id: str) -> None:
+        seen.append(await waits())
+        await detach(invocation_id)
+
+    monkeypatch.setattr(env.router, "detach", spy)
+    with jump_clock(monkeypatch):
+        resp = await command(
+            ws,
+            1,
+            "invoke",
+            agent_id=agent.id,
+            wait=wait,
+            timeout=10,
+            on_timeout="continue",
+        )
+    assert resp["data"]["status"] == ("running" if wait else "queued")
+    assert seen == ([1] if wait else [])
+    assert await waits() == 0
+    env.turns.release.set()

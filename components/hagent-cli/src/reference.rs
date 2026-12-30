@@ -28,7 +28,14 @@ pub fn reference() -> String {
         let _ = writeln!(out, "| {exit} | {meaning} | {} |", names.join(", "));
     }
     out.push_str(
-        "| 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |\n",
+        "| 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |\n\n\
+         An error goes to stderr as a text: `error: CODE: REASON`, then `next: WHAT TO DO`. With\n\
+         `--json`, it is one JSON object on one line:\n\n\
+         ```json\n\
+         {\"code\":\"rate_limited\",\"message\":\"...\",\"retry_after\":60,\"next\":\"...\"}\n\
+         ```\n\n\
+         `retry_after` is the number of seconds to wait, or `null`. Two codes can have the same exit\n\
+         status, so a program reads `code`.\n",
     );
     for (noun, about) in NOUNS {
         let _ = write!(out, "\n## {noun}\n\n{about}.\n");

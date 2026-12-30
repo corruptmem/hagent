@@ -170,7 +170,7 @@ async def started(turns: FakeTurns, count: int) -> None:
     await wait_until(lambda: len(turns.calls) >= count)
 
 
-# ---------------------------------------------------- AC1: concurrency modes
+# ---------------------------------------------------- AC1: the limit
 
 
 def _trigger_turn(agent: Agent, trigger_id: str, **extra: Any) -> InvocationRequest:
@@ -189,7 +189,7 @@ async def test_a_waiting_conversation_trigger_takes_its_next_fire(
     """TASK-160: fires of one conversation trigger do not stack up behind a
     busy agent. Another trigger, and a fire while the turn runs, still get
     their own turn."""
-    agent = await env.agent(concurrency={"mode": "queued"})
+    agent = await env.agent()
     env.turns.gated = True
     user = await env.router.submit(req(agent, "user work"))
     await started(env.turns, 1)
@@ -215,7 +215,7 @@ async def test_a_waiting_conversation_trigger_takes_its_next_fire(
 
 async def test_a_conversation_trigger_joins_only_its_own_inbox(env: Env) -> None:
     """TASK-266.2: a fire for another inbox never joins the waiting turn."""
-    agent = await env.agent(concurrency={"mode": "queued"})
+    agent = await env.agent()
     env.turns.gated = True
     runs = await env.router.submit(_trigger_turn(agent, "t1"))
     await started(env.turns, 1)
@@ -242,7 +242,7 @@ async def test_a_conversation_trigger_joins_only_its_own_inbox(env: Env) -> None
 
 
 async def test_a_waiting_invocation_keeps_its_inbox_after_a_restart(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "queued"})
+    agent = await env.agent()
     env.turns.gated = True
     await env.router.submit(req(agent, "runs", inbox="sensors"))
     await started(env.turns, 1)
@@ -261,7 +261,7 @@ async def test_a_joined_trigger_fire_merges_its_changes(env: Env) -> None:
     """TASK-160: a fire that joins the waiting review of its trigger adds
     its changes and counts to the trigger block. The first due time stays,
     and at most ``MAX_TRIGGER_CHANGES`` changes stay, the newest."""
-    agent = await env.agent(concurrency={"mode": "queued"})
+    agent = await env.agent()
     env.turns.gated = True
     user = await env.router.submit(req(agent, "user work"))
     await started(env.turns, 1)
@@ -301,7 +301,7 @@ async def test_a_joined_trigger_fire_merges_its_changes(env: Env) -> None:
 
 
 async def test_queued_runs_in_order_and_refuses_when_full(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "queued", "queue_size": 2})
+    agent = await env.agent(concurrency={"max_unanswered": 3})
     env.turns.gated = True
     handles = [await env.router.submit(req(agent, f"m{i}")) for i in range(3)]
     full = await (await env.router.submit(req(agent, "m3"))).result()
@@ -322,14 +322,14 @@ async def test_queued_runs_in_order_and_refuses_when_full(env: Env) -> None:
     assert (await env.row(full.invocation_id))["error_code"] == "queue_full"
 
 
-async def test_single_refuses_while_one_runs(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "single"})
+async def test_a_limit_of_one_refuses_while_one_runs(env: Env) -> None:
+    agent = await env.agent(concurrency={"max_unanswered": 1})
     env.turns.gated = True
     first = await env.router.submit(req(agent, "a"))
     await started(env.turns, 1)
     busy = await env.router.invoke(req(agent, "b"))
     assert busy.status == "error"
-    assert busy.error_code == "busy"
+    assert busy.error_code == "queue_full"
     assert len(env.turns.calls) == 1
 
     env.turns.calls[0].release.set()
@@ -338,8 +338,10 @@ async def test_single_refuses_while_one_runs(env: Env) -> None:
     assert (await env.router.invoke(req(agent, "c"))).result == "c"
 
 
-async def test_restart_cancels_the_running_invocation(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "restart"})
+async def test_a_newer_invocation_replaces_the_running_one(env: Env) -> None:
+    agent = await env.agent(
+        concurrency={"max_unanswered": 1, "when_full": "replace_oldest"}
+    )
     env.turns.gated = True
     first = await env.router.submit(req(agent, "old"))
     await started(env.turns, 1)
@@ -431,7 +433,7 @@ class PausingDb:
 
 
 async def test_a_job_that_ends_during_submit_keeps_the_lane(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "queued"})
+    agent = await env.agent()
     await env.router.stop()
     db = PausingDb(env.h.db)
     ctx = AppContext(env.ctx.config, db, env.ctx.ha, env.ctx.states, "x")  # type: ignore[arg-type]

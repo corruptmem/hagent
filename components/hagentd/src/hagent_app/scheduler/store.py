@@ -237,7 +237,7 @@ def finish_run(
     """Record the result of a submitted run.
 
     A run with an error result before the agent ran (for example
-    ``agent_off`` or ``busy``) becomes ``refused``.
+    ``agent_off`` or ``queue_full``) becomes ``refused``.
     """
     refused = result_status == "error" and result_code is not None
     conn.execute(

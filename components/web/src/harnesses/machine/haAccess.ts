@@ -15,8 +15,8 @@
  * - `admin` gives each entity.
  *
  * Each edit maps a row directly to `read` or `control` (TASK-248.3): a
- * switch moves the name from one scope to the other, and no other row
- * changes. The services are a separate part (`services.any` and
+ * switch moves the name between scopes. A move to Read for a group
+ * carries over the Control exceptions. The services are a separate part (`services.any` and
  * `services.allow`). Each change function throws `AccessError` with the
  * reason when it cannot make the change. The app checks each saved
  * definition (`PUT api/agents/{id}`).
@@ -25,15 +25,17 @@ import type {
   AgentDefinition,
   Catalog,
   HaScope,
+  HaExceptions,
   HaTools,
 } from "../../api/types";
 
 export type Access = "read" | "control";
-export type TargetKind = keyof Omit<HaScope, "all"> | "all";
+export type TargetKind = keyof Omit<HaScope, "except">;
 type GroupKind = "devices" | "areas" | "floors" | "labels";
 
 /** The entities of a device, area, floor or label. */
 export interface Registry {
+  entities: string[];
   members: (kind: GroupKind, id: string) => ReadonlySet<string>;
 }
 
@@ -72,7 +74,10 @@ export function registryOf(catalog: Catalog | undefined): Registry | null {
     for (const l of labels) add(`labels ${l}`, e.entity_id);
   }
   const none = new Set<string>();
-  return { members: (kind, id) => sets.get(`${kind} ${id}`) ?? none };
+  return {
+    entities: catalog.entities.map((e) => e.entity_id),
+    members: (kind, id) => sets.get(`${kind} ${id}`) ?? none,
+  };
 }
 
 /** Where an access comes from. */
@@ -96,6 +101,7 @@ export interface HaRow {
   limit: string[];
   /** True when a scope or the inputs hold the row itself. */
   own: boolean;
+  blocked?: boolean;
 }
 
 /** A change that the panel does not make. The text tells the operator why. */
@@ -157,6 +163,9 @@ export function needsRegistry(definition: AgentDefinition): boolean {
   const { read, control } = definition.tools.ha;
   return (
     GROUPS.some((k) => read[k].length > 0 || control[k].length > 0) ||
+    [read, control].some(
+      (scope) => scope.except?.devices?.length || scope.except?.labels?.length,
+    ) ||
     definition.inputs.devices.length > 0
   );
 }
@@ -187,6 +196,97 @@ function holders(
   return found;
 }
 
+function excluded(
+  scope: HaScope,
+  entity: string,
+  reg: Registry | null,
+): boolean {
+  const rule = scope.except;
+  if (!rule) return false;
+  return Boolean(
+    rule.entities?.includes(entity) ||
+    rule.domains?.includes(domainOf(entity)) ||
+    rule.devices?.some(
+      (id) => !reg || reg.members("devices", id).has(entity),
+    ) ||
+    rule.labels?.some((id) => !reg || reg.members("labels", id).has(entity)),
+  );
+}
+
+type Target = Pick<HaRow, "kind" | "name">;
+
+function blocks(scope: HaScope, row: Target, reg: Registry | null): boolean {
+  const { kind, name } = row;
+  if (kind === "entities") return excluded(scope, name, reg);
+  if (kind === "domains" || kind === "devices" || kind === "labels")
+    return scope.except?.[kind]?.includes(name) ?? false;
+  return false;
+}
+
+export const EXCEPTION_KINDS = [
+  "entities",
+  "domains",
+  "devices",
+  "labels",
+] as const;
+
+function combinedExceptions(
+  read: HaExceptions = {},
+  control: HaExceptions = {},
+): HaExceptions {
+  const next = { ...read };
+  for (const key of EXCEPTION_KINDS) {
+    const extra = control[key];
+    if (extra?.length)
+      next[key] = [...new Set([...(read[key] ?? []), ...extra])];
+  }
+  return next;
+}
+
+/** Known independent grants that the copied exceptions will remove. */
+export function lostRead(
+  definition: AgentDefinition,
+  reg: Registry | null,
+): string[] {
+  const { read, control } = definition.tools.ha;
+  const ids = new Set([
+    ...read.entities,
+    ...definition.inputs.entities,
+    ...(control.except?.entities ?? []),
+    ...(reg?.entities ?? []),
+  ]);
+  return [...ids].filter(
+    (id) =>
+      excluded(control, id, reg) &&
+      entitySources(definition, id, reg).read.length > 0,
+  );
+}
+
+/** Changing an exception affects every target of the scope. */
+export function changeException(
+  definition: AgentDefinition,
+  access: Access,
+  kind: keyof HaExceptions,
+  name: string,
+  remove: boolean,
+): AgentDefinition {
+  checkAdmin(definition);
+  const ha = definition.tools.ha;
+  const scope = { ...ha[access] };
+  const { [kind]: current, ...other } = scope.except ?? {};
+  const ids = current ?? [];
+  const present = ids.includes(name);
+  if (remove ? !present : present) return definition;
+  const updated = remove ? without(ids, name) : [...ids, name];
+  const rules = updated.length ? { ...other, [kind]: updated } : other;
+  if (Object.keys(rules).length) scope.except = rules;
+  else delete scope.except;
+  return {
+    ...definition,
+    tools: { ...definition.tools, ha: { ...ha, [access]: scope } },
+  };
+}
+
 /** The sources of the Control and of the Read of one entity. */
 export function entitySources(
   definition: AgentDefinition,
@@ -198,8 +298,11 @@ export function entitySources(
     const all: Source[] = [{ kind: "all", name: "" }];
     return { control: all, read: all };
   }
-  if (!enabled(ha)) return { control: [], read: [] };
-  const control = holders(ha.control, entity, reg);
+  if (!enabled(ha) || excluded(ha.read, entity, reg))
+    return { control: [], read: [] };
+  const control = excluded(ha.control, entity, reg)
+    ? []
+    : holders(ha.control, entity, reg);
   const read = [...control, ...holders(ha.read, entity, reg)];
   if (definition.inputs.entities.includes(entity))
     read.push({ kind: "input", name: entity });
@@ -266,10 +369,25 @@ export function haRows(
   if (!enabled(ha)) return [];
   const rows: HaRow[] = [];
   const seen = new Set<string>();
-  const push = (row: HaRow | null) => {
-    if (row === null || seen.has(`${row.kind} ${row.name}`)) return;
-    seen.add(`${row.kind} ${row.name}`);
-    rows.push(row);
+  const push = (row: HaRow) => {
+    const id = `${row.kind} ${row.name}`;
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (row.kind === "entities") {
+      rows.push(
+        entityRow(definition, row.name, reg) ?? { ...row, blocked: true },
+      );
+    } else if (
+      blocks(ha.read, row, reg) ||
+      (row.access === "control" && blocks(ha.control, row, reg))
+    ) {
+      const independent = ownAccess(definition, row, reg).access === "read";
+      rows.push(
+        independent
+          ? { ...row, access: "read", limit: [] }
+          : { ...row, blocked: true },
+      );
+    } else rows.push(row);
   };
   const target = (kind: TargetKind, name: string, access: Access): HaRow => ({
     kind,
@@ -284,16 +402,12 @@ export function haRows(
     if (scope.all) push(target("all", "", access));
     for (const kind of LISTS) {
       for (const name of scope[kind]) {
-        push(
-          kind === "entities"
-            ? entityRow(definition, name, reg)
-            : target(kind, name, access),
-        );
+        push(target(kind, name, access));
       }
     }
   }
   for (const name of definition.inputs.entities)
-    push(entityRow(definition, name, reg));
+    push(target("entities", name, "read"));
   for (const name of definition.inputs.devices)
     push(target("devices", name, "read"));
   return rows;
@@ -363,8 +477,9 @@ function build(definition: AgentDefinition, p: Parts): AgentDefinition {
       ha: {
         // The other rights stay, for example the ones on automations.
         ...definition.tools.ha,
-        read: p.read,
-        control: p.control,
+        // Replacing a list with all or removing a target keeps its exceptions.
+        read: { ...definition.tools.ha.read, ...p.read },
+        control: { ...definition.tools.ha.control, ...p.control },
         services: p.services,
         admin: false,
       },
@@ -424,8 +539,10 @@ function ownAccess(
     return { access: ha.read.all ? "read" : null, control: [] };
   }
   const control: Source[] = [];
-  if (ha.control.all) control.push({ kind: "all", name: "" });
-  if (ha.control[row.kind].includes(row.name))
+  if (blocks(ha.read, row, reg)) return { access: null, control };
+  const blocked = blocks(ha.control, row, reg);
+  if (!blocked && ha.control.all) control.push({ kind: "all", name: "" });
+  if (!blocked && ha.control[row.kind].includes(row.name))
     control.push({ kind: row.kind, name: row.name });
   if (control.length) return { access: "control", control };
   const read =
@@ -441,13 +558,28 @@ function ownAccess(
  * nothing. */
 export function canSwitch(definition: AgentDefinition, row: HaRow): boolean {
   if (definition.tools.ha.admin) return false;
-  return row.via === null && row.own;
+  return !row.blocked && row.via === null && row.own;
 }
 
 /** True when the panel can add or remove rows, or remove this row. */
 export function canRemove(definition: AgentDefinition, row?: HaRow): boolean {
   if (definition.tools.ha.admin) return false;
   return row === undefined || row.own;
+}
+
+function checkException(
+  definition: AgentDefinition,
+  row: Target,
+  access: Access,
+  reg: Registry | null,
+) {
+  const ha = definition.tools.ha;
+  if (
+    blocks(ha.read, row, reg) ||
+    (access === "control" && blocks(ha.control, row, reg))
+  ) {
+    throw new AccessError(`An exception blocks this access to ${row.name}.`);
+  }
 }
 
 /**
@@ -463,9 +595,19 @@ export function setAccess(
   reg: Registry | null = null,
 ): AgentDefinition {
   checkAdmin(definition);
+  checkException(definition, row, access, reg);
+  const ha = definition.tools.ha;
   const now = ownAccess(definition, row, reg);
   if (now.access === access) return definition;
   const p = parts(definition);
+  if (
+    access === "read" &&
+    now.access === "control" &&
+    row.kind !== "entities" &&
+    ha.control.except
+  ) {
+    p.read.except = combinedExceptions(ha.read.except, ha.control.except);
+  }
   if (!enabled(definition.tools.ha)) {
     // The first target. With no target, the inputs give no Read, and the
     // panel says "The agent cannot read Home Assistant". The first target
@@ -480,7 +622,7 @@ export function setAccess(
       // Read of all entities holds each read target: the app refuses
       // `all` with a list.
       p.control = { ...p.control, all: false };
-      p.read = { ...EMPTY_SCOPE, all: true };
+      p.read = { ...p.read, ...EMPTY_SCOPE, all: true };
     }
     return build(definition, p);
   }
@@ -657,7 +799,9 @@ export function firstControlText(effect: FirstControl): string[] {
 function domainAccess(definition: AgentDefinition, name: string): Source[] {
   const { read, control } = definition.tools.ha;
   const found: Source[] = [];
+  if (read.except?.domains?.includes(name)) return [];
   for (const scope of [control, read]) {
+    if (scope.except?.domains?.includes(name)) continue;
     if (scope.all) found.push({ kind: "all", name: "" });
     if (scope.domains.includes(name)) found.push({ kind: "domains", name });
   }
@@ -678,6 +822,7 @@ export function addTarget(
     );
   }
   checkAdmin(definition);
+  checkException(definition, { kind, name }, access, reg);
   const has =
     kind === "entities"
       ? (() => {

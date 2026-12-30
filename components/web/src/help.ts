@@ -80,6 +80,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Maximum handler model calls per call",
     help: "The most model calls that the handlers make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
   },
+  "guardrails.max_ha_changes": {
+    label: "Maximum HA changes per minute",
+    help: "Limit HA service changes and admin changes across all calls of this agent in 60 seconds. Reads do not count. Set the limit in Outputs. Empty turns it off. Zero blocks each change. Choose a value well above normal use.",
+  },
   "guardrails.max_outputs": {
     label: "Maximum managed outputs and inputs",
     help: "The most managed outputs and inputs, counted together, that the agent defines itself. A managed output is an HA entity that shows a value of the agent, for example a sensor or an image. A managed input is an HA entity that a person changes, for example a button or a thermostat. hagent refuses a new one past the limit. 0 refuses every new one. 0 to 500.",
@@ -212,6 +216,14 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "The agent can read the states, history and statistics, find entities by description, and call a short list of data-only services (for example weather.get_forecasts) for these domains: each entity of the domain. A change starts a new history epoch.",
     example: "light, sensor",
   },
+  "tools.ha.read.except": {
+    label: "Read exceptions",
+    help: "These entities, devices, labels and domains block both Read and Control. The rules also apply to inputs and approved requests.",
+  },
+  "tools.ha.control.except": {
+    label: "Control exceptions",
+    help: "These entities, devices, labels and domains block Control. An independent Read target or input can still give Read.",
+  },
   "tools.ha.control.all": {
     label: "Control: all of Home Assistant",
     help: "On: the agent can call services on them. Control also gives read for every entity. Off: only for the targets below. The app checks each tool call against the scope before it acts. A change starts a new history epoch.",
@@ -288,25 +300,13 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: AGENT_BUDGET_LABEL,
     help: "The maximum cost of the agent in one day. When the agent reaches it, agent turns stop and return the fallback result until the next day. Rules continue. Your chat messages and a manual compaction still run, and their cost counts toward the budget. Empty: the default agent budget of the settings. 0 to 1000.",
   },
-  "concurrency.mode": {
-    label: "When a call arrives during a run",
-    help: "queued: the new call waits, and runs when the current one ends. single: the new call fails at once. restart: the app cancels the current call and starts the new one. The cancelled call writes nothing more. parallel: both run. Only for agents with no outputs. Each Assist conversation always has its own queue. The chat of the agent has one queue: its messages run one at a time, and do not wait for this mode.",
+  "concurrency.max_unanswered": {
+    label: "Maximum items with no answer",
+    help: "The most calls, events and schedules of one inbox that can have no answer yet. An item counts until the agent ends it. An event or a schedule that joins an item of the same trigger that waits needs no place. 1 to 100. The chat has its own limit. Changes that people make in Home Assistant do not count here: they have their own limit of 200.",
   },
-  "concurrency.queue_size": {
-    label: "Maximum waiting calls",
-    help: "The number of calls that can wait in the queued mode. When the queue is full, a new call fails. 1 to 100. Changes that people make in Home Assistant do not count here: they have their own limit of 200.",
-  },
-  "concurrency.coalesce": {
-    label: "Merge waiting events and schedules",
-    help: "Only for the queued mode. A new event or schedule call joins the call of the same trigger that already waits, so one rule run or one agent turn answers the whole burst. Two triggers never merge. The joined call ends with the call that answered it, with the status coalesced and a link to it. It costs nothing and takes no place in the queue. If the app stops during the answer, the joined calls run again after the start. Calls from other sources never merge.",
-  },
-  "concurrency.coalesce_max_changes": {
-    label: "Most changes in a merged call",
-    help: "The most state changes (or events) that one merged call holds. The last change of each entity stays first; the oldest other changes go. The count and the latest state of each entity stay complete. 10 to 1000.",
-  },
-  "concurrency.coalesce_sources": {
-    label: "Sources that merge",
-    help: "The sources of the calls that merge: event (event triggers) and schedule (time triggers). Remove a source to run each of its calls alone.",
+  "concurrency.when_full": {
+    label: "One more item than the maximum",
+    help: "refuse: the new item fails at once. replace_oldest: the oldest item ends as cancelled, and the new one takes its place. If the agent works on the oldest item already, the agent does not stop. Nothing replaces a message of another agent, a room or a connected program. These messages then have their own limit of 100.",
   },
   "on_failure.mode": {
     label: "Result when the agent cannot run",
@@ -341,11 +341,9 @@ export const DEFINITION_OPTIONS = {
   kind: {
     code: "code: Python code in a repository",
   },
-  "concurrency.mode": {
-    queued: "queued: wait",
-    single: "single: fail at once",
-    restart: "restart: cancel the current call",
-    parallel: "parallel: run both",
+  "concurrency.when_full": {
+    refuse: "refuse: the new item fails",
+    replace_oldest: "replace_oldest: the oldest item ends",
   },
   "on_failure.mode": {
     last_result: "last_result: the last result",
@@ -1045,6 +1043,11 @@ export const MACHINE_BUDGET_TEXT = {
 /** The labels and toggletips of the limits in the /outputs panel (TASK-241.5). */
 export const MACHINE_OUTPUTS_TEXT = {
   heading: "Limits",
+  maxHaChangesLabel: "HA changes per minute",
+  maxHaChanges:
+    "This limit counts HA service calls that can make changes and admin changes. Reads do not count. Leave empty for no extra limit. Set 0 to block changes or 1 to 600 to stop a runaway agent.",
+  invalidHaLimit: "Leave empty or enter a whole number from 0 to 600.",
+  zeroHaWarning: "0 blocks HA service changes and admin changes.",
   maxOutputChangesLabel: "Value changes per minute",
   maxOutputChanges:
     "The most managed output values that the agent changes in 60 seconds. A confirmation of an unchanged value does not count. Managed input changes have the same limit with counts of their own. 0 refuses every change. 0 to 2,000. Default: 120.",
@@ -1314,6 +1317,21 @@ export const AGENTS_TEXT = {
     "Give an agent a brief and a scope, and it looks after that part of your home.",
   emptyAction: "Create your first agent",
   noKind: "This install can run no agent kind.",
+} as const;
+
+/** The stored agents that hagent cannot run (TASK-292.23). */
+export const UNSUPPORTED_TEXT = {
+  title: "Agents that hagent cannot run",
+  hint: "Each one keeps its name and its skills until you delete it. Export its definition first if you want to keep it.",
+  export: "Export",
+  exportLabel: (name: string) => `Export ${name}`,
+  restore: (version: number) => `Restore version ${version}`,
+  restoreLabel: (version: number, name: string) =>
+    `Restore version ${version} of ${name}`,
+  delete: "Delete",
+  deleteLabel: (name: string) => `Delete ${name}`,
+  deleteText:
+    "Its name is then free, and its skills are no longer in use. You cannot undo this.",
 } as const;
 
 /**

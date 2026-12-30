@@ -16,7 +16,9 @@ of the form `hagent-cli NOUN VERB`.
 - The channel decides what is allowed. The program adds no rule, holds no
   secret and guesses no scope.
 - The program never sends a request a second time. After a cut connection it
-  says when the result of a call is unknown.
+  says when the result of a call is unknown. Two commands have an exception that
+  the caller must ask for: `radio stream-records --reconnect` and `radio
+  stream-events --reconnect`. They only read.
 - The program never connects to a proxy and never waits for a terminal.
 
 ## Files
