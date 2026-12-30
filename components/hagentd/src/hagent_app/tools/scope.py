@@ -527,6 +527,37 @@ class _DataRefs:
     special: bool = False
 
 
+MAX_SERVICE_TEXT = 32 * 1024
+MAX_SERVICE_VALUES = 2048
+
+
+def check_service_size(data: Any, target: Any) -> None:
+    """Bound the work before validation, including keys and nested lists."""
+    chars = MAX_SERVICE_TEXT
+    values = MAX_SERVICE_VALUES
+
+    def visit(value: Any) -> None:
+        nonlocal chars, values
+        values -= 1
+        if values < 0:
+            raise ScopeDeniedError("too_large", "too many service values")
+        if isinstance(value, str):
+            chars -= len(value)
+            if chars < 0:
+                raise ScopeDeniedError("too_large", "too much text in service data")
+        elif isinstance(value, Mapping):
+            for key, item in value.items():
+                visit(key)
+                visit(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item)
+
+    for part in (data, target):
+        if part is not None:
+            visit(part)
+
+
 def _scan_text(
     value: str, reg: RegistrySnapshot, known: Collection[str], refs: _DataRefs
 ) -> None:

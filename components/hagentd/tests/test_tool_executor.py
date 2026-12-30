@@ -734,7 +734,10 @@ async def test_out_of_scope_call_never_reaches_ha_or_a_store(
 # ----------------------------------------------------- permitted calls
 
 
-async def test_a_call_too_large_for_ha_has_its_own_code(h: Harness) -> None:
+@pytest.mark.parametrize("limit", [4096, 4 * 1024 * 1024])
+async def test_a_call_too_large_for_ha_has_its_own_code(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
     """Each harness calls HA through the executor: a code agent and a pipeline
     see this code, and the shared connection stays up (TASK-210.31)."""
     agent = await h.agent(**CONTROL_KITCHEN)
@@ -744,12 +747,17 @@ async def test_a_call_too_large_for_ha_has_its_own_code(h: Harness) -> None:
         "service": "turn_on",
         "target": {"entity_id": "light.kitchen"},
     }
-    data = {"effect": "\x7f" * (4 * 1024 * 1024)}
+    monkeypatch.setattr("hagent_app.ha.client.MAX_MESSAGE_BYTES", limit)
+    data = {"effect": "\x7f" * limit}
     result = await h.call(agent, "ha.call_service", {**call, "data": data})
     assert (result.ok, result.error_code) == (False, "too_large")
     assert h.ha.commands_of("call_service") == []
     entry = (await h.audit.entries(agent.id))[0]
-    assert entry.status == "error"
+    if limit == 4096:
+        assert entry.status == "error"
+    else:
+        assert entry.status == "denied"
+        assert entry.reason_code == "too_large"
     assert (await h.call(agent, "ha.call_service", call)).ok
     assert h.client.connect_count == 1
 

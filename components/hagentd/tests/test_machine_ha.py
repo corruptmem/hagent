@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -1077,11 +1078,42 @@ async def test_the_event_filter_rules(env: Env) -> None:
     assert not passes({"event_type": "call_service", "data": {}})
 
 
-async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
+@pytest.mark.parametrize("size", [4096, 32768, 32769, 4 * 1024 * 1024 - 100])
+async def test_service_data_work_on_the_channel(env: Env, size: int) -> None:
+    # Count the text of keys and values in the target and data together.
+    target = "light.kitchen"
+    effect = "," * (size - len("entity_id" + target + "effect"))
+    raw = json.dumps({"entity_id": target, "effect": effect}).encode()
+    connector = aiohttp.UnixConnector(path=str(env.sock))
+    async with aiohttp.ClientSession(connector=connector) as session:
+        post = asyncio.create_task(
+            session.post(URL + "/ha/api/services/light/turn_on", data=raw)
+        )
+        # Measure the longest interval between turns on the loop thread.
+        longest = 0.0
+        while not post.done():
+            start = time.thread_time()
+            await asyncio.sleep(0)
+            longest = max(longest, time.thread_time() - start)
+        async with await post as response:
+            assert longest < 0.050
+            if size > 32768:
+                assert response.status == 413
+                assert _service_calls(env) == []
+            else:
+                assert response.status == 200
+                [command] = _service_calls(env)
+                assert command["service_data"]["effect"] == effect
+
+
+@pytest.mark.parametrize("limit", [4096, 4 * 1024 * 1024])
+async def test_a_service_call_too_large_for_ha_is_refused(
+    env: Env, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
     """A text just below 4 MiB on the channel passes the limit of HA with the
     fields that the app adds. Such a call closed the HA connection of all agents
     (TASK-210.31)."""
-    limit = 4 * 1024 * 1024
+    monkeypatch.setattr("hagent_app.ha.client.MAX_MESSAGE_BYTES", limit)
     await env.rescope({"level": "control", "scope": {"entities": ["light.kitchen"]}})
     path = "/ha/api/services/light/turn_on"
     body = {"entity_id": "light.kitchen", "effect": "\x7f" * (limit - 100)}
@@ -1104,7 +1136,7 @@ async def test_a_service_call_too_large_for_ha_is_refused(env: Env) -> None:
             assert answer["error"]["code"] == "invalid_format"
     assert _service_calls(env) == []
     rows = [r for r in await env.audit() if r["tool"] == "ha.call_service"]
-    assert [r["status"] for r in rows] == ["error"]
+    assert [r["status"] for r in rows] == ["error" if limit == 4096 else "denied"]
     status, _, _ = await env.call("POST", path, {"entity_id": "light.kitchen"})
     assert status == 200
     assert env.h.client.connected
