@@ -1345,7 +1345,7 @@ class Inbox:
         limit: int,
         lease: int,
         *,
-        kind: str | None,
+        kind: str | None = None,
     ) -> tuple[Read, list[Item], float | None]:
         now_dt = self.now()
         now = iso(now_dt)
