@@ -69,6 +69,7 @@ class Values:
     steps: list[str] = field(default_factory=list)
     refuse: ApiError | None = None
     ports: list[dict[str, Any]] = field(default_factory=list)
+    secrets: dict[str, dict[str, str]] = field(default_factory=dict)
     found: MachineStatus = field(
         default_factory=lambda: MachineStatus("up", held=False, failed=None)
     )
@@ -76,6 +77,9 @@ class Values:
 
     async def open_ports(self, _agent: str) -> list[dict[str, Any]]:
         return self.ports
+
+    async def hook_secrets(self, _agent: str) -> dict[str, dict[str, str]]:
+        return self.secrets
 
     async def origin_port(self, _agent: str) -> int | None:
         return 18000
@@ -520,16 +524,23 @@ async def test_the_ports_show_their_health(env: Env) -> None:
     env.values.ports = [
         {"name": "views", "mode": "mcp", "port": 8080, "path": "/mcp", **common},
         {"name": "old", "mode": "ui", "port": 9000, "path": "/a", **common},
+        {"name": "in", "mode": "webhook", "port": 9001, "path": "/", **common},
     ]
+    # A port that left the mode ``webhook`` shows no secret (TASK-293.17).
+    secret = {"way": "header", "header": "X-Secret"}
+    env.values.secrets = {"in": secret, "old": secret}
     _, body = await env.get("state")
     url = "http://127.0.0.1:18000/old/a"
-    assert body["ports"] == [
+    *others, hook = body["ports"]
+    assert (hook["name"], hook["secret"]) == ("in", secret)
+    assert others == [
         {
             "name": "views",
             "mode": "mcp",
             "port": 8080,
             "path": "/mcp",
             "listening": True,
+            "secret": None,
             "url": None,
             **common,
         },
@@ -539,6 +550,7 @@ async def test_the_ports_show_their_health(env: Env) -> None:
             "port": 9000,
             "path": "/a",
             "listening": False,
+            "secret": None,
             "url": url,
             **common,
         },
@@ -547,7 +559,7 @@ async def test_the_ports_show_their_health(env: Env) -> None:
     del env.disk.nodes[b"/proc/1/net/tcp"]
     env.clock.now += 2
     _, body = await env.get("state")
-    assert [p["listening"] for p in body["ports"]] == [None, None]
+    assert [p["listening"] for p in body["ports"]] == [None] * 3
 
 
 # ------------------------------------------------------------------ the steps

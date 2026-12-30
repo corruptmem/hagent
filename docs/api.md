@@ -183,7 +183,7 @@ the session is open. After a restart it can be up to one hour old. `current` mar
 session of the caller. The answer holds no cookie value and no hash of one. With the login
 off, the list is empty.
 
-### DELETE api/sessions/{id}
+### DELETE api/sessions/{session_id}
 
 End one session and close its open streams and WebSockets. The response is `{}`. An
 unknown ID gets 404 `not_found`. The end of the own session also drops the cookie. The
