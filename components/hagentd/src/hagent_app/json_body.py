@@ -43,6 +43,8 @@ _LIMITS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 _OPENAI_LIFETIMES = frozenset({"in_memory", "30m", "12h", "24h"})
 # The fields that hold a JSON schema.
 _SCHEMAS = frozenset({"input_schema", "parameters", "schema"})
+# More than the bytes of ``Changes.usage``.
+_USAGE_BYTES = 100
 # The characters that the writer encodes at a time.
 _PART = 256 * 1024
 
@@ -57,6 +59,12 @@ class Fields(NamedTuple):
     stream: bool
     # The highest output limit of the body, or 0.
     output_limit: int
+    # The count of the answers (``n``).
+    choices: int
+    # The token budget for the thinking, or 0.
+    thinking: int
+    # The program asks for the usage of a chat stream.
+    wants_usage: bool
     # The names of ``FALLBACKS`` that the body has.
     fallbacks: tuple[str, ...]
     # The longest lifetime of the cache marks (``cache_mark``), or ``None``.
@@ -89,6 +97,8 @@ class Changes(NamedTuple):
     # shorter one for a small rest of the budget, or ``None`` for no marks.
     marks: CacheMark | Literal["as_sent"] | None = "as_sent"
     family: Family | None = None
+    # Ask for the usage of a chat stream (``stream_options.include_usage``).
+    usage: bool = False
 
 
 class ModelBody(Protocol):
@@ -158,9 +168,23 @@ def lower_marks(body: Any, lifetime: CacheMark | None) -> None:
             value["cache_control"].pop("ttl", None)
 
 
+def _inner(body: Mapping[str, Any], name: str, key: str) -> Any:
+    value = body.get(name)
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def _thinking(body: Mapping[str, Any]) -> int:
+    """The token budget for the thinking: ``reasoning`` of OpenRouter or
+    ``thinking`` of Anthropic."""
+    return max(
+        0,
+        whole(_inner(body, "reasoning", "max_tokens")),
+        whole(_inner(body, "thinking", "budget_tokens")),
+    )
+
+
 def _openai_lifetime(body: Mapping[str, Any]) -> str | None:
-    options = body.get("prompt_cache_options")
-    named = options.get("ttl") if isinstance(options, dict) else None
+    named = _inner(body, "prompt_cache_options", "ttl")
     for value in (named, body.get("prompt_cache_retention")):
         if isinstance(value, str) and value in _OPENAI_LIFETIMES:
             return value
@@ -191,6 +215,9 @@ def parse(raw: json_text.Raw, family: Family) -> tuple[dict[str, Any], Fields]:
         model=model,
         stream=bool(body.get("stream")),
         output_limit=max(0, *(whole(body.get(name)) for name in _LIMITS)),
+        choices=max(1, whole(body.get("n"))),
+        thinking=_thinking(body),
+        wants_usage=_inner(body, "stream_options", "include_usage") is True,
         fallbacks=tuple(name for name in FALLBACKS if name in body),
         cache_mark=cache_mark(body),
         cache_lifetime=_openai_lifetime(body),
@@ -205,6 +232,9 @@ def change(body: dict[str, Any], changes: Changes) -> None:
     body.update(changes.force)
     for name, value in changes.default.items():
         body.setdefault(name, value)
+    if changes.usage:
+        options = body.get("stream_options") or {}
+        body["stream_options"] = {**options, "include_usage": True}
     if changes.marks != "as_sent":
         lower_marks(body, changes.marks)
 
@@ -213,7 +243,7 @@ def max_size(size: int, count: int, changes: Changes) -> int:
     """The most bytes that the writer makes from a body of ``size`` bytes with
     ``count`` values."""
     extra = json_text.dumps([changes.model, changes.force, changes.default])
-    return json_text.dump_size(size, count) + len(extra)
+    return json_text.dump_size(size, count) + len(extra) + _USAGE_BYTES
 
 
 class InlineBody:
@@ -289,10 +319,11 @@ def write(  # noqa: PLR0913, PLR0917 - plain values for a sub-interpreter
     marks: CacheMark | Literal["as_sent"] | None,
     keep: bool,
     family: Family | None,
+    usage: bool = False,
 ) -> tuple[Any, ...]:
     """Change the body of the last ``read`` and write it to ``out``. The
     values are the size, the ASCII size and the media counts."""
-    found = _write(out, Changes(model, force, default, marks, family), keep=keep)
+    found = _write(out, Changes(model, force, default, marks, family, usage), keep=keep)
     out.release()
     return found
 

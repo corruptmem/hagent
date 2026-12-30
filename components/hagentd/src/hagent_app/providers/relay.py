@@ -65,6 +65,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import time
 from collections.abc import (
     AsyncIterable,
@@ -112,6 +113,7 @@ from hagent_app.providers.meter import (
     current_operator,
     harness_kind,
 )
+from hagent_app.providers.output_limits import most_output, output_limits
 from hagent_app.providers.prices import DECISIONS, TokenUsage
 
 if TYPE_CHECKING:
@@ -638,7 +640,64 @@ class _SSE:
         return events
 
 
+class _UsageFilter:
+    """Removes the usage chunk from a chat stream: the program did not ask for it.
+    It passes only complete events. Each byte is searched once, as in ``_SSE``."""
+
+    _END = re.compile(rb"\n\r?\n")
+    _NO_CHOICES = re.compile(rb'"choices"\s*:\s*\[\s*\]')
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+        self._scanned = 0
+
+    def feed(self, data: bytes) -> bytes:
+        """The bytes of the complete events, but not the usage chunk."""
+        self._buffer += data
+        out = bytearray()
+        start = 0
+        while end := self._END.search(self._buffer, max(start, self._scanned)):
+            event = bytes(self._buffer[start : end.end()])
+            start = self._scanned = end.end()
+            if not self._is_usage(event):
+                out += event
+        del self._buffer[:start]
+        # An event end can start in the last two bytes.
+        self._scanned = max(0, len(self._buffer) - 2)
+        return bytes(out)
+
+    def rest(self) -> bytes:
+        """The bytes after the last complete event."""
+        rest, self._buffer = bytes(self._buffer), bytearray()
+        return b"" if self._is_usage(rest) else rest
+
+    def _is_usage(self, event: bytes) -> bool:
+        if not self._NO_CHOICES.search(event):
+            return False
+        return any(
+            isinstance(found, dict)
+            and found.get("choices") == []
+            and isinstance(found.get("usage"), dict)
+            for found in _SSE().feed(event + b"\n")
+        )
+
+
 # ------------------------------------------------------------------ relay
+
+
+# The field for the output limit that the app sets (``output_limits``). The reasoning
+# models of OpenAI refuse ``max_tokens``.
+_LIMIT_FIELDS: Mapping[tuple[str, Family], str] = {
+    ("openai", "openai_chat"): "max_completion_tokens",
+    ("openrouter", "openai_chat"): "max_tokens",
+    ("openai", "openai_responses"): "max_output_tokens",
+    ("openrouter", "openai_responses"): "max_output_tokens",
+    ("anthropic", "anthropic_messages"): "max_tokens",
+}
+
+
+def _with_limit(changes: Changes, name: str, limit: int) -> Changes:
+    return changes._replace(force={**changes.force, name: limit})
 
 
 @dataclass(frozen=True, slots=True)
@@ -671,8 +730,23 @@ class PreparedCall:
     stream: bool
     # The size of the bytes for the provider.
     size: int
-    # The same call with no cache marks: the least that it can cost.
+    # The same call with no cache marks and the lowest output limit: the least that
+    # it can cost.
     plain: CallSpec
+    least: TokenUsage
+    # The program did not ask for the usage chunk of its stream.
+    hide_usage: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Written:
+    """The bytes of a call for the provider, and what the app reserves for them."""
+
+    data: bytes | memoryview
+    spec: CallSpec
+    estimate: TokenUsage
+    # The same call with the lowest output limit.
+    least: TokenUsage
 
 
 class UpstreamError(ProviderHTTPError):
@@ -847,6 +921,9 @@ class ModelRelay:
         """Check one call and write its bytes for the provider. Raise
         ``RelayRefusal``. The caller can drop ``body`` after this.
 
+        A call with no output limit gets the one that the app reserves
+        (``output_limits``). It is the highest one that fits the budgets.
+
         The bytes have the longest cache lifetime that fits the rest of the
         budgets. Else a call with marks could never run: its reservation can be
         larger than the budget of a whole day, also when the call fits with no
@@ -883,28 +960,13 @@ class ModelRelay:
             DECISIONS if decision else target.provider,
             purpose="machine",
         )
-        plain = self._with_cache(spec, fields, None)
-        spec = self._with_cache(spec, fields, fields.cache_mark)
-        changes = self._changes(family, agent_id, target)
-        shorter: list[CacheMark | None] = []
-        if spec.cache != plain.cache:
-            shorter = ["5m", None] if fields.cache_mark == "1h" else [None]
-        while True:
-            content = await body.write(changes, keep=bool(shorter))
-            estimate = self._estimate(target, fields.output_limit, content)
-            if decision:  # The provider does not charge the output.
-                estimate = replace(estimate, output_tokens=0)
-            if not shorter or await self._fits(spec, estimate):
-                break
-            del content  # one large buffer at a time
-            mark = shorter.pop(0)
-            spec = self._with_cache(spec, fields, mark)
-            changes = changes._replace(marks=mark)
-        size = len(content.data)
+        changes = self._changes(family, agent_id, target, fields)
+        written = await self._write(spec, body, target, changes)
+        size = len(written.data)
         request = self._client.build_request(
             "POST",
             self._base(target.provider) + FAMILY_PATHS[family],
-            content=_Parts(content.data),
+            content=_Parts(written.data),
             # With this header, httpx2 sends no chunked encoding.
             headers={
                 **self._headers(family, key, headers),
@@ -912,7 +974,87 @@ class ModelRelay:
             },
             timeout=self._timeout(stream=fields.stream),
         )
-        return PreparedCall(family, spec, estimate, request, fields.stream, size, plain)
+        return PreparedCall(
+            family,
+            written.spec,
+            written.estimate,
+            request,
+            fields.stream,
+            size,
+            self._with_cache(spec, fields, None),
+            written.least,
+            changes.usage and not fields.wants_usage,
+        )
+
+    async def _write(
+        self, spec: CallSpec, body: ModelBody, target: _Target, changes: Changes
+    ) -> _Written:
+        """Write the bytes with the cache lifetime and the output limit that fit the
+        budgets. The limit goes down before the lifetime."""
+        fields = body.fields
+        decision = changes.family == "openai_decisions"
+        plain = self._with_cache(spec, fields, None)
+        spec = self._with_cache(spec, fields, fields.cache_mark)
+        shorter: list[CacheMark | None] = []
+        if spec.cache != plain.cache:
+            shorter = ["5m", None] if fields.cache_mark == "1h" else [None]
+        # The field for the output limit that the app sets, or ``None``.
+        added = None
+        if not decision and changes.family is not None and fields.output_limit == 0:
+            added = _LIMIT_FIELDS[target.provider, changes.family]
+            changes = _with_limit(changes, added, self._limits(target, fields, 0)[0])
+        # The provider does not charge the output of a decision.
+        choices = 0 if decision else fields.choices
+        while True:
+            content = await body.write(changes, keep=bool(shorter or added))
+            asked = self._input_tokens(target, content)
+            limits = [fields.output_limit]
+            if added is not None:
+                limits = self._limits(target, fields, asked)
+            limit, fits = limits[-1], True
+            if shorter or len(limits) > 1:
+                limit, fits = await self._choose(spec, asked, limits, choices)
+            if fits or not shorter:
+                break
+            del content  # one large buffer at a time
+            mark = shorter.pop(0)
+            spec = self._with_cache(spec, fields, mark)
+            changes = changes._replace(marks=mark)
+        if added is not None and changes.force[added] != limit:
+            del content
+            content = await body.write(_with_limit(changes, added, limit))
+            asked = self._input_tokens(target, content)
+        return _Written(
+            content.data,
+            spec,
+            TokenUsage(input_tokens=asked, output_tokens=limit * choices),
+            TokenUsage(input_tokens=asked, output_tokens=limits[-1] * choices),
+        )
+
+    def _limits(self, target: _Target, fields: Fields, asked: int) -> list[int]:
+        """The output limits to try for a call that has none. ``asked`` is the count
+        of its input tokens."""
+        window = self._catalogue.context_window(target.provider, target.model)
+        return output_limits(
+            self._config().chat_max_output_tokens,
+            most=most_output(self._catalogue, target.provider, target.model),
+            room=window - asked if window else None,
+            thinking=fields.thinking,
+        )
+
+    async def _choose(
+        self, spec: CallSpec, asked: int, limits: list[int], choices: int
+    ) -> tuple[int, bool]:
+        """The first of ``limits`` that fits the budgets, else the last one. A limit
+        above the last one leaves room for the same output again, so that one call
+        does not stop the other calls of the agent."""
+        *higher, least = limits
+        for limit in higher:
+            twice = TokenUsage(input_tokens=asked, output_tokens=2 * limit * choices)
+            if await self._fits(spec, twice):
+                return limit, True
+        usage = TokenUsage(input_tokens=asked, output_tokens=least * choices)
+        return least, await self._fits(spec, usage)
 
     async def _check_effort(
         self, family: Family, agent_id: str, target: _Target, fields: Fields
@@ -970,15 +1112,13 @@ class ModelRelay:
         needed = 0
         try:
             # Another call can take the rest after ``prepare``. The next try of
-            # the agent can then have a shorter lifetime, so the refusal must not
-            # stop the agent for the price of the longer one.
-            needed, _priced = self._meter.estimate(prepared.plain, prepared.estimate)
+            # the agent can then have a shorter lifetime and a lower output limit,
+            # so the refusal must not stop the agent for the price of this one.
+            needed, _priced = self._meter.estimate(prepared.plain, prepared.least)
             async with self._meter.call(
                 spec, prepared.estimate, needed_pusd=needed
             ) as call:
-                await self._send(
-                    prepared.family, prepared.request, prepared.stream, call, writer
-                )
+                await self._send(prepared, call, writer)
         except BudgetExceededError as err:
             if self.on_budget_refused is not None and spec.agent_id and err.payer:
                 self.on_budget_refused(spec.agent_id, err.payer, needed)
@@ -1015,7 +1155,9 @@ class ModelRelay:
     def _base(self, provider: str) -> str:
         return self._config().base_url(cast("Provider", provider))
 
-    def _changes(self, family: Family, agent_id: str, target: _Target) -> Changes:
+    def _changes(
+        self, family: Family, agent_id: str, target: _Target, fields: Fields
+    ) -> Changes:
         force: dict[str, Any] = {}
         default: dict[str, Any] = {}
         if target.provider == "openrouter" and family != "anthropic_messages":
@@ -1024,7 +1166,12 @@ class ModelRelay:
             ).items():
                 # The session is the app's; an upstream route of the agent wins.
                 (force if name == "session_id" else default)[name] = value
-        return Changes(target.model, force, default, family=family)
+        # OpenAI sends the usage of a chat stream only on request. OpenRouter
+        # always sends it.
+        usage = (
+            family == "openai_chat" and target.provider == "openai" and fields.stream
+        )
+        return Changes(target.model, force, default, family=family, usage=usage)
 
     def _headers(
         self,
@@ -1054,33 +1201,25 @@ class ModelRelay:
             read = min(read, config.chat_read_timeout_seconds)
         return httpx2.Timeout(read, connect=CONNECT_SECONDS)
 
-    def _estimate(self, target: _Target, limit: int, content: Content) -> TokenUsage:
-        """The reservation (design section 17): the whole request as input
-        with a cold cache, and the output limit of the request, else the
-        output limit of the chat options. ``limit`` is the output limit of
-        the request or 0. The size of JSON in ASCII counts the request text.
+    def _input_tokens(self, target: _Target, content: Content) -> int:
+        """The input of the reservation (design section 17): the whole request
+        with a cold cache. The size of JSON in ASCII counts the request text.
         Recognized media has a separate token estimate."""
         chars = content.ascii_size - content.media.chars
         input_tokens = chars // CHARS_PER_TOKEN + 1 + content.media.tokens
         window = self._catalogue.context_window(target.provider, target.model)
         if window is not None and window > 0:
             input_tokens = min(window, input_tokens)
-        if limit <= 0:
-            limit = self._config().chat_max_output_tokens
-        return TokenUsage(input_tokens=input_tokens, output_tokens=limit)
+        return input_tokens
 
     async def _send(
-        self,
-        family: Family,
-        request: httpx2.Request,
-        stream: bool,
-        call: MeteredCall,
-        writer: ChannelWriter,
+        self, prepared: PreparedCall, call: MeteredCall, writer: ChannelWriter
     ) -> None:
         """One call to the provider. Raise ``ProviderHTTPError`` after the agent has
         its answer."""
+        family = prepared.family
         try:
-            await self._exchange(family, request, stream, call, writer)
+            await self._exchange(prepared, call, writer)
         except httpx2.HTTPError as err:
             # ``_stream`` handles an error in an open stream, so the agent has
             # nothing yet.
@@ -1092,25 +1231,23 @@ class ModelRelay:
             raise ProviderHTTPError(message, sent=sent) from None
 
     async def _exchange(
-        self,
-        family: Family,
-        request: httpx2.Request,
-        stream: bool,
-        call: MeteredCall,
-        writer: ChannelWriter,
+        self, prepared: PreparedCall, call: MeteredCall, writer: ChannelWriter
     ) -> None:
+        family = prepared.family
         seen = _Seen()  # its clock starts with the call
-        response = await self._client.send(request, stream=True)
+        response = await self._client.send(prepared.request, stream=True)
         try:
             out_headers = {
                 k: v for k in PASS_HEADERS if (v := response.headers.get(k)) is not None
             }
             if response.status_code >= _HTTP_ERROR:
                 await self._error(family, response, out_headers, writer)
-            if stream and "text/event-stream" in response.headers.get(
+            if prepared.stream and "text/event-stream" in response.headers.get(
                 "content-type", ""
             ):
-                await self._stream(family, response, out_headers, seen, writer, call)
+                await writer.start_stream(response.status_code, out_headers)
+                hidden = _UsageFilter() if prepared.hide_usage else None
+                await self._stream(family, response, seen, writer, call, hidden)
                 self._complete(call, seen)
                 if seen.error is not None:
                     text = redact(json_text.dumps(dict(seen.error)), self._keys)
@@ -1181,18 +1318,22 @@ class ModelRelay:
         self,
         family: Family,
         response: httpx2.Response,
-        headers: dict[str, str],
         seen: _Seen,
         writer: ChannelWriter,
         call: MeteredCall,
+        hidden: _UsageFilter | None,
     ) -> None:
-        await writer.start_stream(response.status_code, headers)
         parser = _SSE()
         try:
             async for data in response.aiter_bytes():
                 for event in parser.feed(data):
                     seen.event(family, event)
-                await writer.write(data)
+                if hidden is not None:
+                    data = hidden.feed(data)  # noqa: PLW2901 - the part to pass
+                if data:
+                    await writer.write(data)
+            if hidden is not None and (rest := hidden.rest()):
+                await writer.write(rest)
         except httpx2.HTTPError as err:
             call.usage_unknown()
             message = redact(

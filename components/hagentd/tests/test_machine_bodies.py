@@ -770,7 +770,8 @@ async def test_text_does_not_grow(env: Env) -> None:
         assert (await env.call("POST", CHAT, raw))[0] == 200
         sent = env.sent.pop().content
         assert json.loads(sent)["messages"][0]["content"] == content
-        assert len(sent) <= len(raw)
+        # The app adds an output limit and removes the provider from the model.
+        assert len(sent) <= len(raw) + len(', "max_completion_tokens": 4096')
 
 
 async def test_a_fault_of_the_worker_fails_only_its_own_call(
@@ -835,7 +836,9 @@ async def test_large_normal_model_calls_pass_unchanged(env: Env) -> None:
         [*history, result],
         [{"role": "user", "content": "\ud800 a lone surrogate"}],
     ):
-        body = {"model": "gpt-4o-mini", "messages": messages, "tools": [tool]}
+        body: dict[str, Any] = {"model": "gpt-4o-mini", "messages": messages}
+        body["tools"] = [tool]
+        body["max_completion_tokens"] = 100
         raw = json.dumps(body).encode()
         assert (await env.call("POST", CHAT, raw))[0] == 200
         sent = env.sent.pop()

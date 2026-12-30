@@ -158,6 +158,13 @@ def _cached_anthropic(request: httpx2.Request) -> httpx2.Response:
     )
 
 
+def _content(path: str) -> dict[str, Any]:
+    """The content of a stream request that shows each event of the provider."""
+    if path.endswith("/responses"):
+        return {"input": "Hi"}
+    return {"messages": [], "stream_options": {"include_usage": True}}
+
+
 async def _reserved(env: Env, **fields: Any) -> int:
     body = {"model": "gpt-5.2", "input": "Hi", **fields}
     status, raw, _ = await env.call("POST", PATH, body)
@@ -168,8 +175,8 @@ async def _reserved(env: Env, **fields: Any) -> int:
 async def test_the_output_limit_of_a_responses_call_sets_its_reservation(
     make_env: Callable[..., Awaitable[Env]],
 ) -> None:
-    """With no limit, the app reserves ``chat_max_output_tokens``."""
-    env = await make_env(chat_max_output_tokens=3000)
+    """With no limit, the app reserves the limit that it adds."""
+    env = await make_env(chat_max_output_tokens=40_000, agent_daily_budget_usd=5.0)
     env.upstream.reply = lambda _r: _json(200, _answer(_text("Hi")))
     prices = env.providers.component.meter.prices
 
@@ -179,7 +186,7 @@ async def test_the_output_limit_of_a_responses_call_sets_its_reservation(
 
     small, none = await _reserved(env, max_output_tokens=100), await _reserved(env)
     # The input of the two requests differs by some characters.
-    assert none - small == pytest.approx(output(3000) - output(100), rel=0.01)
+    assert none - small == pytest.approx(output(40_000) - output(100), rel=0.01)
 
 
 async def test_a_responses_stream_that_hits_its_output_limit_has_its_real_cost(
@@ -778,7 +785,7 @@ async def test_each_form_of_a_stream_error_is_in_the_records(
     env.upstream.reply = lambda _r: httpx2.Response(
         200, content=text.encode(), headers=headers
     )
-    body = {"model": MODEL, "input": "Hi", "messages": [], "stream": True}
+    body = {"model": MODEL, "stream": True, **_content(path)}
     status, raw, _ = await env.call("POST", path, body)
     assert (status, raw.decode()) == (200, text)
     [row] = await env.rows()
@@ -806,7 +813,7 @@ async def test_an_error_inside_a_stream_is_in_the_records(
     upstream.reply = lambda _r: httpx2.Response(
         200, content=text.encode(), headers=headers
     )
-    body = {"model": OTHER, "input": "Hi", "messages": [], "stream": True}
+    body = {"model": OTHER, "stream": True, **_content(path)}
     assert (await env.call(agent.id, "POST", path, body))[0] == 200
     rows = await env.ctx.db.run(
         lambda c: c.execute("SELECT * FROM provider_calls").fetchall()

@@ -59,6 +59,8 @@ class ListFacts:
     context_length: int | None = None
     reasoning: bool | None = None
     first_seen: str | None = None
+    # The highest output limit, or ``None`` when the list does not give one.
+    max_output: int | None = None
 
 
 def parse_list_facts(body: Any) -> dict[str, ListFacts]:
@@ -72,13 +74,18 @@ def parse_list_facts(body: Any) -> dict[str, ListFacts]:
     for item in data or []:
         if not isinstance(item, Mapping) or not isinstance(item.get("id"), str):
             continue
-        length = item.get("context_length")
-        if isinstance(length, bool) or not isinstance(length, int) or length <= 0:
-            length = None
+        length = _count(item.get("context_length"))
+        top = item.get("top_provider")
+        most = top.get("max_completion_tokens") if isinstance(top, Mapping) else None
         params = item.get("supported_parameters")
         reasoning = "reasoning" in params if isinstance(params, list) else None
-        out[item["id"]] = ListFacts(length, reasoning)
+        out[item["id"]] = ListFacts(length, reasoning, max_output=_count(most))
     return out
+
+
+def _count(value: Any) -> int | None:
+    """A whole number above 0, or ``None``."""
+    return value if type(value) is int and value > 0 else None
 
 
 async def load_facts(db: Database) -> dict[str, ListFacts]:
@@ -86,11 +93,13 @@ async def load_facts(db: Database) -> dict[str, ListFacts]:
 
     def run(conn: sqlite3.Connection) -> dict[str, ListFacts]:
         rows = conn.execute(
-            "SELECT model, context_length, reasoning, first_seen"
+            "SELECT model, context_length, reasoning, first_seen, max_output"
             " FROM openrouter_prices WHERE kind = 'chat'"
         ).fetchall()
         return {
-            row[0]: ListFacts(row[1], None if row[2] is None else bool(row[2]), row[3])
+            row[0]: ListFacts(
+                row[1], None if row[2] is None else bool(row[2]), row[3], row[4]
+            )
             for row in rows
         }
 
@@ -127,12 +136,13 @@ async def store_lists(
                         fact.context_length,
                         None if fact.reasoning is None else int(fact.reasoning),
                         seen.get(model) or fetched_at,
+                        fact.max_output,
                     )
                 )
             conn.executemany(
                 "INSERT OR REPLACE INTO openrouter_prices (model, kind, pricing,"
-                " fetched_at, context_length, reasoning, first_seen)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " fetched_at, context_length, reasoning, first_seen, max_output)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 values,
             )
 

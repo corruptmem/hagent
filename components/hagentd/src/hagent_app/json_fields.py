@@ -238,6 +238,12 @@ _ONLY: Mapping[str, Callable[[Any], bool]] = {
     "service_tier": _one_of("auto", "default", "standard_only"),
     "speed": _one_of("standard"),
     "inference_geo": _one_of("global"),
+    # The reservation reads these. A value of another type is not in it.
+    "max_tokens": _count,
+    "max_completion_tokens": _count,
+    "max_output_tokens": _count,
+    "stream": lambda value: value is None or isinstance(value, bool),
+    "stream_options": lambda value: value is None or isinstance(value, dict),
     "audio": _none,
     "modalities": lambda value: _none(value) or value == ["text"],
     "n": _count,

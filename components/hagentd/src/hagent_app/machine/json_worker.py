@@ -184,6 +184,7 @@ class WorkerBody:
             changes.marks,
             keep,
             changes.family,
+            changes.usage,
         )
         return Content(out[:size].toreadonly(), ascii_size, Media(*attachments))
 

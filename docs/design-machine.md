@@ -836,9 +836,8 @@ The rules of this section apply, with these differences:
 
 - The meter reserves the expected cost before the upstream call, as
   design section 17 says: the prompt with a cold cache, and the full
-  output limit. A request without `max_tokens` (OpenAI) reserves the
-  output limit of the model from the price table. The channel does not
-  add a field to the request.
+  output limit. A request without an output limit gets the limit that the
+  app reserves (see "Output limit" below).
 - **Prompt cache (TASK-210.37).** The channel sends the cache marks of a
   request to the provider. A write into the prompt cache can
   cost more than uncached input: for Anthropic 1.25 times for 5 minutes, and 2
@@ -922,16 +921,27 @@ The rules of this section apply, with these differences:
     to much more text. Reported usage corrects the estimate after the call.
   - A known context window caps the total input estimate. The estimate
     works without a known context window.
-- The output reservation uses the request limit
-  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
-  The price table has no output limit for each model. So a request
-  without a limit reserves the setting `chat_max_output_tokens`, and the
-  meter records the real cost after the call.
-- The reservation counts one choice. A chat request with `n` above 1
-  makes more output. After an OpenRouter call, the meter records the real cost
-  (`usage.cost`).
+- **Output limit (TASK-292.44).** The output reservation uses the request limit
+  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`). A value that is
+  not a whole number above 0 is refused. When a request has no limit, the relay puts
+  the limit that it reserves into the request. The provider then cannot make more
+  output than the reservation has. The limit also counts the thinking of the model.
+  - The relay tries 32,000, 16,000 and 8,000 tokens and then the setting
+    `chat_max_output_tokens` (default 4,096). It takes the first one that fits the
+    budgets. A step above the last one must fit two times, so that one call leaves
+    room for other calls. A larger setting is the lowest limit.
+  - No limit is above the maximum of the model. The daily OpenRouter list has this
+    maximum (`top_provider.max_completion_tokens`), and `output_limits.py` has it for
+    the older OpenAI models. The steps above the setting also stay in the rest of
+    the context window.
+  - The limit is above the token budget for the thinking in the request
+    (`reasoning.max_tokens` or `thinking.budget_tokens`).
+  - A decision call gets no limit, because its output costs nothing.
+- The output reservation counts each answer that a chat request asks for (`n`).
 - A direct OpenAI chat stream sends its usage only when the request sets
-  `stream_options.include_usage`. The channel does not add the field. A
+  `stream_options.include_usage`. The relay always sets it (TASK-292.44). When the
+  program did not ask for it, the relay removes the usage chunk from the stream: the
+  chunk with `usage` and an empty list `choices`. A
   stream without usage costs an estimate (design section 18). The relay
   counts the UTF-8 bytes of the streamed output (the text, the thinking
   text and the tool call arguments of each delta, also of each choice).
@@ -5835,9 +5845,10 @@ option for each one:
   16 KiB. The worker is a **sub-interpreter**: a second Python interpreter in the
   same process, with its own interpreter lock. The rules:
   - **Steps.** The step `read` counts and parses the body. It returns only small
-    values: the model, the output limit, `stream`, the count of the values and
-    the names of the OpenRouter fallback fields. The app then checks the key, the
-    model and the fallback fields, as before. The step `write` applies the
+    values: the model, the output limit, `n`, the thinking budget, `stream`, whether
+    the program asks for the usage, the count of the values, the names of the
+    OpenRouter fallback fields and the refused parts. The app then checks the key,
+    the model and these parts. The step `write` applies the
     changes of the app and writes the bytes. The step `answer` reads the usage from
     the answer to a decision call (section 5.1). `json_body.py` has the code of the
     steps, and a small body uses the same code in the app.
