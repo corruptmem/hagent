@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
+import threading
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -279,6 +281,73 @@ async def test_two_calls_at_the_same_time_hold_the_limit(settings: Settings) -> 
     done = await asyncio.gather(*calls, return_exceptions=True)
     assert most == 1
     assert [type(d) for d in done] == [ModelResponse, CostLimitError, CostLimitError]
+    assert _facts(settings)["pending"] == {}
+
+
+@pytest.mark.parametrize("place", ["save", "count", "last save"])
+async def test_each_way_out_of_a_call_frees_its_room(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """The next call waited for ever."""
+    _limit(settings, 0.001)
+    session = Session(main_folder(settings))
+    spending, save, saves = Spending(session), Session.save, 0
+
+    def fails(*_: object) -> bool:
+        nonlocal saves
+        saves += 1
+        if saves == (2 if place == "last save" else 1):
+            msg = "broken"
+            raise RuntimeError(msg)
+        return save(session)
+
+    if place == "count":
+        monkeypatch.setattr(MeteredModel, "_count", fails)
+    else:
+        monkeypatch.setattr(Session, "save", fails)
+    answer = FunctionModel(lambda *_: ModelResponse(parts=[TextPart("Hello.")]))
+    meter = MeteredModel(answer, KEY, CHEAP, spending, Used(), max_requests=5)
+    ask: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("Hi")])]
+    calls = [meter.request(ask, None, ModelRequestParameters()) for _ in range(2)]
+    async with asyncio.timeout(5):
+        first, _ = await asyncio.gather(*calls, return_exceptions=True)
+    assert isinstance(first, RuntimeError)
+    assert session.facts["pending"] == {}
+
+
+async def test_a_call_that_stops_before_its_start_leaves_nothing_on_the_disk(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start refused each call, because the cost of this one was unknown."""
+    _limit(settings, 50)
+    session = Session(main_folder(settings))
+    save, wrote = Session.save, threading.Event()
+
+    def slow(self: Session) -> bool:
+        done = save(self)
+        wrote.set()
+        time.sleep(0.1)
+        return done
+
+    monkeypatch.setattr(Session, "save", slow)
+    model = FakeModel(lambda *_: "Hello.")
+    meter = MeteredModel(
+        model.make(KEY), KEY, CHEAP, Spending(session), Used(), max_requests=5
+    )
+    ask: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("Hi")])]
+    task = asyncio.create_task(meter.request(ask, None, ModelRequestParameters()))
+    await _until(wrote.is_set)
+    assert _facts(settings)["pending"]
+    # The second cancel comes before a thread can take the last save.
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+    asyncio.get_running_loop().set_default_executor(pool)
+    pool.submit(time.sleep, 0.3)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert model.seen == []
     assert _facts(settings)["pending"] == {}
 
 
