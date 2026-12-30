@@ -1551,6 +1551,15 @@ permission:
 - `egress`: hosts of the network that the machine can reach. The field
   `egress` is a list of 1 to 20 hosts (`host:port` or `*.domain:port`).
 - `radio`: the radio data (`tools.radio`). The field `radio` is `true`.
+- `automations`: rights on the automations of HA (TASK-290). The field
+  `automations` has at least one of `view: true`, `run` (`true`, or a list of entity
+  IDs) and `propose: true`.
+- `automation_change`: a new or changed automation (TASK-290). The field `change` is
+  `{"action", "automation_id", "entity_id", "name", "base", "digest", "direct",
+  "writing"}`. `action` is `add` or `edit`. `base` and `digest` name the content
+  before and after. `direct` is true for a change with no question. `writing` is true
+  while the app does not know if HA wrote the automation: nobody can then decide
+  the request. `grant` is `null`.
 
 `GET api/agents/{id}/machine/requests?state=<open or all>`
 
@@ -1626,6 +1635,8 @@ of `state` is `open`.
   `details` of that error. The app runs the checks of a definition edit
   for it. So it also shows a problem of another field, for example a chat
   model that is not allowed.
+- For `automations`, `entities` names the automations of `run`. `grant` has the
+  form below. `add` holds `view`, `run`, `run:<entity ID>` or `propose`.
 - For `egress` and `radio`, `entities` is empty and `grant` is
   `{"base_version", "add", "changes"}`. `add` lists the hosts that an approval
   adds to `machine.egress`, or it is `["radio"]`. `changes` starts with
@@ -1700,6 +1711,34 @@ definition changed after `base_version`); 422 `definition_invalid` (the
 definition has no place for a part); 503 `ha_unavailable` (the app has no
 current list of the HA entities). After an error, the request stays open.
 
+For `automation_change`, the body is `{"digest": "<digest>", "note": "..."}` with
+no other field. `digest` is the digest of the content that the operator saw. The app
+writes this content into HA, or nothing. The definition does not change. Errors: 400
+`bad_request` (HA refuses the content); 409 `conflict` (another digest, the request is
+not open, or the automation changed in HA after the proposal); 503 `ha_unavailable`.
+
+`GET api/agents/{id}/machine/requests/{request_id}/content`
+
+Only for `automation_change`. What the operator must see before an approval:
+
+```json
+{"digest": "<digest>", "name": "Night light",
+ "diff": [{"mark": "@", "text": "6 equal lines"},
+          {"mark": "-", "text": "    brightness_pct: 100"},
+          {"mark": "+", "text": "    brightness_pct: 20"}],
+ "names": {"entities": ["light.<room>"], "services": ["light.turn_on"],
+           "devices": [], "areas": [], "floors": [], "labels": [],
+           "blueprint": null, "templates": false}}
+```
+
+- `diff` is the difference in YAML. `mark` is a space, `-`, `+` or `@`. `@` stands
+  for equal lines that the difference leaves out. Nothing else is left out. A hidden
+  character shows as its number, for example `[U+202E]`.
+- `names` is what the new content names. The list can be incomplete. `templates` is
+  true when a template can name more.
+
+Errors: 404 `not_found` (also for a request of another kind).
+
 `POST api/agents/{id}/machine/requests/{request_id}/deny`
 
 The body is empty or `{"note": "Not now."}`. The definition does not
@@ -1731,6 +1770,10 @@ undoes a decision. The channel of the agent has no such route.
   above, and it needs no HA data. When the undo would remove nothing and the agent
   still has a part of the grant, it fails with 409 `conflict`. The next rules
   are for `ha_scope`.
+- For `automation_change`, the undo of an approval or of a change with no question
+  puts the content before the change back into HA, or deletes a new automation. The
+  state is then `revoked`. It fails with 409 `conflict` when HA has another content
+  than the change wrote, and with 503 `ha_unavailable` when HA does not answer.
 - Each entity that a later grant names keeps its current read and control
   access. The app keeps the part (an entity, a domain or `any`) that
   the entity needs, and gives the reason in `kept`.

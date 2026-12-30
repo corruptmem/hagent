@@ -1,0 +1,6 @@
+- Machine agents: an agent can view, run, propose and change the automations of Home Assistant. The operator gives each right apart in the /permissions panel, and each one is off by default. Run can name single automations or all. Home Assistant runs an automation with full rights, so the panel and the card say that the access of the agent does not limit it (TASK-290).
+- Chat: a proposed automation shows as a card with the reason, the difference in YAML, and the entities and services that it names. A person approves exactly this content. Home Assistant checks the content before the card shows, and the approval fails when the automation changed meanwhile (TASK-290).
+- Chat: Undo restores the content before a change, or removes a new automation. It never removes a later edit (TASK-290).
+- Channel: the new routes are `GET /automations`, `GET /automations/<entity_id>`, `POST /automations`, `PUT /automations/<entity_id>` and `POST /automations/<entity_id>/run`. `POST /requests` takes the kind `automations`. A `request_decision` item now has the field `kind` (TASK-290).
+- hagent-cli has the commands `automation list`, `get`, `trigger`, `turn-on`, `turn-off`, `create` and `update`, and `request create-automations` (TASK-290).
+- Default agent: the instructions describe the automations (TASK-290).
