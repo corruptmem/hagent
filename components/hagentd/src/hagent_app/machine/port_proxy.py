@@ -49,6 +49,7 @@ from typing import Final, Protocol
 
 import aiohttp
 from aiohttp import web
+from aiohttp.http_exceptions import HttpProcessingError
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
@@ -219,6 +220,10 @@ class BodyTooLargeError(ValueError):
     """The request body is larger than the limit."""
 
 
+class BodyUnpackError(ValueError):
+    """The request body does not unpack, or its framing is wrong. Answer 400."""
+
+
 class BodyTimeoutError(TimeoutError):
     """No new part of the request body came for ``IDLE_SECONDS``, or the
     body did not end before the deadline of the caller. Answer 408."""
@@ -294,29 +299,44 @@ def _encodings(request: web.Request, *, new_body: bool) -> list[str]:
     return list(found)
 
 
+def _passes(lower: str) -> bool:
+    # A name with "_": a WSGI server reads "Hagent_Sender" as "Hagent-Sender". nginx
+    # drops such names too.
+    return not (
+        "_" in lower
+        or lower in _HOP
+        or lower in _REQUEST_DROP
+        or lower.startswith(_OWN)
+        or _FROM_PROXY.fullmatch(lower)
+    )
+
+
+def reaches_port(name: str) -> bool:
+    """A header with this name can come from the caller itself: it is not one of a
+    connection, of a proxy or of the app."""
+    return _passes(name.lower())
+
+
 def request_headers(
     request: web.Request,
     port: int,
     own: Mapping[str, str] | None = None,
     *,
     new_body: bool = False,
+    drop: str | None = None,
 ) -> CIMultiDict[str]:
     """The headers that go to the port. The app sets the ones of ``own``.
-    ``new_body``: the app made the body itself."""
+    ``new_body``: the app made the body itself. ``drop`` is one more header that does
+    not pass."""
     out: CIMultiDict[str] = CIMultiDict()
     named = _named_hop(request.headers)
     for name, value in request.headers.items():
         lower = name.lower()
-        # A name with "_": a WSGI server reads "Hagent_Sender" as
-        # "Hagent-Sender". nginx drops such names too.
         if (
-            "_" in lower
-            or lower in _HOP
+            not _passes(lower)
             or lower in named
-            or lower in _REQUEST_DROP
             or lower == "content-encoding"
-            or lower.startswith(_OWN)
-            or _FROM_PROXY.fullmatch(lower)
+            or (drop is not None and lower == drop.lower())
         ):
             continue
         out.add(name, value)
@@ -369,8 +389,8 @@ async def read_body(
 ) -> bytes:
     """The request body, at most ``limit`` bytes. A body that sends no new
     part for ``IDLE_SECONDS``, or that does not end before ``deadline`` (a
-    time of the event loop), ends. Raise ``BodyTooLargeError`` or
-    ``BodyTimeoutError``."""
+    time of the event loop), ends. Raise ``BodyTooLargeError``,
+    ``BodyUnpackError`` or ``BodyTimeoutError``."""
     if request.content_length is not None and request.content_length > limit:
         msg = f"the body is larger than {limit} bytes"
         raise BodyTooLargeError(msg)
@@ -386,6 +406,13 @@ async def read_body(
         except TimeoutError:
             msg = "the request body stopped"
             raise BodyTimeoutError(msg) from None
+        except (
+            aiohttp.ClientPayloadError,
+            web.RequestPayloadError,
+            HttpProcessingError,
+        ) as err:
+            msg = f"the request body does not unpack: {type(err).__name__}"
+            raise BodyUnpackError(msg) from None
         if not chunk:
             return bytes(data)
         data += chunk
@@ -412,6 +439,7 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     rule: Rule,
     sent: Mapping[str, str] | None = None,
     new_body: bool = False,
+    drop: str | None = None,
     extra: Mapping[str, str] | None = None,
     total: float | None = None,
     tap: Tap | None = None,
@@ -422,9 +450,9 @@ async def forward(  # noqa: PLR0913 - one request and its parts
     answer headers that pass, and ``location`` changes the ``Location`` header
     (``answer_headers``). ``sent`` and ``extra`` are the headers that the app sets
     on the request and on the answer. ``new_body``: the app made ``body``
-    itself. ``total`` limits the whole call, in
-    seconds. ``tap`` sees each part of the
-    answer after the caller got it, and the end only of a whole answer.
+    itself. ``drop`` is a request header that does not pass. ``total`` limits the
+    whole call, in seconds. ``tap`` sees each part of the answer after the
+    caller got it, and the end only of a whole answer.
     Raise ``PortDownError`` when the port does not answer before the answer
     starts: ``PortUnreachableError`` when there was no connection, and
     ``PortTimeoutError`` when no answer came in time."""
@@ -440,7 +468,9 @@ async def forward(  # noqa: PLR0913 - one request and its parts
             upstream = await session.request(
                 request.method,
                 URL(f"http://127.0.0.1:{port}{path_qs}", encoded=True),
-                headers=request_headers(request, port, sent, new_body=new_body),
+                headers=request_headers(
+                    request, port, sent, new_body=new_body, drop=drop
+                ),
                 data=body if body or request.method not in {"GET", "HEAD"} else None,
                 allow_redirects=False,
             )

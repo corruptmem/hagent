@@ -1,9 +1,10 @@
 ---
 id: TASK-293.22
 title: 'UI: the unread count in the tab title and on the app icon'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-30 04:52'
+updated_date: '2026-12-30 23:02'
 labels:
   - review
   - idea
@@ -28,6 +29,12 @@ Source: code review of 2026-12-30, feature S22. The operator has not selected th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The tab title starts with the count of unread chats when it is above 0.
-- [ ] #2 An installed app shows the count on its icon where the browser supports it.
+- [x] #1 The tab title starts with the count of unread chats when it is above 0.
+- [x] #2 An installed app shows the count on its icon where the browser supports it.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The tab title starts with the count of unread chats and rooms, and an installed app shows it on its icon where the browser can. No check on a real phone. On main in 74a3f102.
+<!-- SECTION:FINAL_SUMMARY:END -->

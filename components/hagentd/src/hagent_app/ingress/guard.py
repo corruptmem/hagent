@@ -4,60 +4,37 @@ The guard refuses every connection from an address that is not in
 ``ingress.allowed_addresses``, for the API, the UI files and the event
 WebSocket. The check of the login (``hagent_app.login``) runs after it.
 
-The guard uses the address of the TCP peer. It never reads
-``X-Forwarded-For`` or a similar header, because a client can set them.
+The guard uses the address of the client (``client.py``): the address of the TCP
+peer, or the one that a trusted proxy gives. It keeps this address for the log lines
+of the handlers (``client_of``).
 
 The guard refuses every request until it starts and has read its options.
 """
 
 from __future__ import annotations
 
-import ipaddress
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
-from hagent_app.config import ConfigError
 from hagent_app.http.errors import ApiError
+from hagent_app.ingress.client import (
+    CLIENT,
+    HEADER,
+    Clients,
+    Network,
+    address_allowed,
+    parse_networks,
+)
 from hagent_app.ingress.config import IngressConfig
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
 
 _LOG = logging.getLogger(__name__)
-
-type Network = ipaddress.IPv4Network | ipaddress.IPv6Network
-
-
-def parse_networks(values: Iterable[str]) -> tuple[Network, ...]:
-    """Parse addresses and CIDR networks. Raise ``ConfigError`` if one is bad."""
-    if isinstance(values, str):
-        msg = "option 'ingress.allowed_addresses' must be a list"
-        raise ConfigError(msg)
-    networks = []
-    for value in values:
-        try:
-            networks.append(ipaddress.ip_network(str(value), strict=False))
-        except ValueError as err:
-            msg = f"option 'ingress.allowed_addresses' is not valid: {value!r}"
-            raise ConfigError(msg) from err
-    return tuple(networks)
-
-
-def address_allowed(remote: str | None, networks: Sequence[Network]) -> bool:
-    """True if ``remote`` is in one of ``networks``."""
-    if not remote:
-        return False
-    try:
-        address = ipaddress.ip_address(remote.split("%", 1)[0])
-    except ValueError:
-        return False
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    return any(address in network for network in networks)
 
 
 class IngressGuard:
@@ -84,6 +61,7 @@ class IngressGuard:
         self._exempt = tuple(exempt_prefixes)
         self._exempt_exact = frozenset(exempt_paths)
         self._networks: tuple[Network, ...] | None = None
+        self._clients = Clients()
 
     def _exempt_path(self, path: str) -> bool:
         """Tell if a raw (still percent-encoded) request path is exempt.
@@ -108,7 +86,14 @@ class IngressGuard:
     async def start(self, ctx: AppContext) -> None:
         """Read the allowed addresses from the ``ingress`` options."""
         config = ctx.config.section("ingress", IngressConfig)
+        self._clients = Clients.of(config)
         self._networks = parse_networks(config.allowed_addresses)
+        if self._clients.proxies:
+            _LOG.info(
+                "%s names the client of a request from %s",
+                HEADER,
+                ", ".join(str(n) for n in self._clients.proxies),
+            )
         if self._networks:
             _LOG.info(
                 "the UI and the API accept connections from %s",
@@ -128,17 +113,23 @@ class IngressGuard:
     async def middleware(
         self, request: web.Request, handler: Handler
     ) -> web.StreamResponse:
-        """Refuse the request if the peer address is not allowed."""
+        """Refuse the request if the address of its client is not allowed."""
+        client = self._clients.address(request)
+        if client is not None:
+            request[CLIENT] = client
         if self._exempt_path(request.rel_url.raw_path):
             return await handler(request)
         networks = self._networks
         if networks is None:
             raise ApiError(503, "not_ready", "the app is starting or stopping")
-        if not address_allowed(request.remote, networks):
-            _LOG.warning("refused a connection from %s", request.remote)
-            raise ApiError(
-                403,
-                "forbidden",
-                "the address is not in ingress.allowed_addresses of the app",
-            )
-        return await handler(request)
+        if client is None:
+            _LOG.warning("the proxy %s gave no valid client address", request.remote)
+        elif not address_allowed(client, networks):
+            _LOG.warning("refused a connection from %s", client)
+        else:
+            return await handler(request)
+        raise ApiError(
+            403,
+            "forbidden",
+            "the address is not in ingress.allowed_addresses of the app",
+        )

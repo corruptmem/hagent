@@ -467,7 +467,7 @@ class Requests:
                 agent = self._reader.find(conn, agent_id)
                 if agent is None:
                     raise RequestError("not_found", "the agent does not exist")
-                access = kind.to_ask(wanted, agent.definition, view)
+                access = kind.to_ask(wanted, kind.live(agent.definition, now_dt), view)
                 if access is None:
                     raise RequestError("conflict", kind.held_text)
                 same = open_twin(conn, agent_id, now, kind, access)

@@ -294,6 +294,9 @@ export interface AgentDefinition {
     /** The hosts that the machine can reach: `host:port` or `*.domain:port`.
      * Only a machine agent has the list (TASK-210.39). */
     egress?: string[];
+    /** The end of each host that ends by itself (TASK-293.16). The app refuses
+     * the host after it. The app leaves the field out when it is empty. */
+    egress_ends?: Record<string, string>;
     /** The tools of the model provider that the programs of the machine can
      * use (TASK-293.5). The app leaves the field out when it is empty. */
     provider_tools?: ProviderTool[];

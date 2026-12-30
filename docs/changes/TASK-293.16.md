@@ -1,0 +1,2 @@
+- Machine agents: a host of the egress list can end by itself. The approval of a network request offers "1 hour", "1 day" and "always". The Permissions panel gives the same choice for a host that you add. After the end, the app refuses the host and closes its open connections, also after a restart. An ended host stays in the panel, and you can renew it or remove it. Each host of today has no end (TASK-293.16).
+- API: the definition has the field `machine.egress_ends`, and the approval of an `egress` request takes `duration` (TASK-293.16).

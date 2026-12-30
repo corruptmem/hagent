@@ -38,6 +38,7 @@ from hagent_app.http import HttpServer
 from hagent_app.link.secret import SECRET_FILE, load_or_create_secret
 from hagent_app.settings import SettingsComponent
 from hagent_app.skills.component import _IMPORTS_DIR
+from hagent_app.storage import connect, migrate
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 
@@ -312,6 +313,85 @@ def test_the_export_leaves_out_the_derived_folders() -> None:
     assert {*OLD_FOLDERS, _IMPORTS_DIR, "radio", "backup", "backup-token"} <= set(
         ex.LEFT_OUT
     )
+
+
+# A text column with one of these words in its name can hold a secret.
+_SECRET_WORDS = {
+    "auth",
+    "credential",
+    "hash",
+    "key",
+    "keys",
+    "p256dh",
+    "password",
+    "private",
+    "secret",
+    "token",
+}
+# The names in them are no secret, or a test of its own covers the table
+# (``app_settings``). Add a column here only when a copy of it opens nothing.
+_NO_SECRET = {
+    "agents.builtin_key",
+    "app_info.key",
+    "app_settings.key",
+    "app_settings_history.keys_after",
+    "app_settings_history.keys_before",
+    "approval_requests_backup.dedupe_key",
+    "code_settings_backup.key",
+    "harness_settings_backup.key",
+    "invocation_records.source_key",
+    "invocations.queue_key",
+    "invocations.result_key",
+    "invocations.source_key",
+    "machine_inbox.item_key",
+    "machine_inbox.merge_key",
+    "machine_legacy_models.model_key",
+    "machine_messages.message_key",
+    "managed_devices.key",
+    "managed_inputs.key",
+    "managed_outputs.key",
+    "output_writes.key",
+    "pipeline_settings_backup.key",
+    "settings_backup_task159.key",
+}
+
+
+def test_the_export_leaves_out_each_column_with_a_secret(tmp_path: Path) -> None:
+    """A new column with such a name needs a decision: ``_drop_keys`` removes its
+    rows, or ``_NO_SECRET`` names it."""
+    path = tmp_path / "x.db"
+    conn = connect(path)
+    migrate(conn)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    marks: dict[str, str] = {}
+    tables = "SELECT name FROM sqlite_schema WHERE type = 'table'"
+    for (table,) in conn.execute(tables).fetchall():
+        columns = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        found = {
+            c["name"]: f"mark-{table}-{c['name']}-end"
+            for c in columns
+            if c["type"] == "TEXT"
+            and _SECRET_WORDS & set(c["name"].split("_"))
+            and c["name"] != "row_key"  # the key of a row in a backup of a migration
+            and f"{table}.{c['name']}" not in _NO_SECRET
+        }
+        if not found:
+            continue
+        marks |= {f"{table}.{name}": mark for name, mark in found.items()}
+        values = [
+            found.get(c["name"], "x" if c["type"] == "TEXT" else 1) for c in columns
+        ]
+        places = ", ".join("?" * len(values))
+        with conn:
+            conn.execute(f"INSERT INTO {table} VALUES ({places})", values)  # noqa: S608
+    conn.close()
+    assert "machine_port_optins.secret_key" in marks
+    raw = path.read_bytes()
+    assert all(m.encode() in raw for m in marks.values())
+    ex._drop_keys(path)
+    raw = path.read_bytes()
+    assert [name for name, m in marks.items() if m.encode() in raw] == []
 
 
 # ------------------------------------------------------------ the restore

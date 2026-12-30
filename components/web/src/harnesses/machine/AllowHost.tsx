@@ -11,6 +11,7 @@ import { Dialog } from "../../components/ui";
 import { HOST_TEXT as TEXT } from "../../help";
 import { entryOf, isAddress } from "./allowlist";
 import { changeDefinition } from "./changeDefinition";
+import { openHosts, withHost } from "./hostTime";
 import { SettledButton } from "./SettledButton";
 
 export function AllowHost({
@@ -28,12 +29,9 @@ export function AllowHost({
   const entry = entryOf(host, port);
   const save = useMutation({
     mutationFn: () =>
-      changeDefinition(client, agentId, (d) => {
-        const now = d.machine.egress ?? [];
-        return now.includes(entry)
-          ? d
-          : { ...d, machine: { ...d.machine, egress: [...now, entry] } };
-      }),
+      changeDefinition(client, agentId, (d) =>
+        openHosts(d.machine).includes(entry) ? d : withHost(d, entry, "always"),
+      ),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: keys.agents });
       onClose();

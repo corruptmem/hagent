@@ -8,6 +8,7 @@
       "definition_fields": [
         "machine.effort_caps",
         "machine.egress",
+        "machine.egress_ends",
         "machine.limits",
         "machine.notify_critical",
         "machine.provider_tools",

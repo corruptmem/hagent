@@ -403,6 +403,26 @@ async def test_a_person_signs_in(env: Env, caplog: pytest.LogCaptureFixture) -> 
         assert secret not in caplog.text
 
 
+async def test_a_person_signs_in_behind_a_trusted_proxy(
+    fake_ha: FakeHA, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TASK-293.13: the address of the person counts, not the one of the proxy."""
+    caplog.set_level(logging.INFO)
+    options = _options(ha_url=HA_URL)
+    options["ingress"] |= {
+        "allowed_addresses": ["198.51.100.0/24"],
+        "trusted_proxies": ["127.0.0.1"],
+    }
+    async with _running(fake_ha, tmp_path, options) as env:
+        env.session.headers["X-Forwarded-For"] = "203.0.113.9, 198.51.100.7"
+        browser = await env.signed_in()
+        assert (await browser.send("GET", "/api/session")).status == 200
+        env.session.headers["X-Forwarded-For"] = "198.51.100.7, 203.0.113.9"
+        assert (await browser.send("GET", "/api/session")).status == 403
+    assert f"the HA user {PERSON_ID} signed in from 198.51.100.7" in caplog.text
+    assert "refused a connection from 203.0.113.9" in caplog.text
+
+
 async def test_no_file_of_the_app_holds_the_cookie_or_a_token(env: Env) -> None:
     browser = env.browser()
     seen: list[str] = []
@@ -749,6 +769,72 @@ async def test_a_sign_out_ends_the_session_and_its_streams(env: Env) -> None:
     assert len(await env.rows()) == 1
 
 
+async def _sessions(browser: Browser) -> list[dict[str, Any]]:
+    response = await browser.send("GET", "/api/sessions")
+    assert response.status == 200
+    found: list[dict[str, Any]] = (await response.json())["sessions"]
+    return found
+
+
+async def test_the_list_of_the_sessions(env: Env) -> None:
+    """TASK-293.14."""
+    env.session.headers["User-Agent"] = "X (Windows) Firefox/1 <b>evil</b>"
+    first = await env.signed_in()
+    env.session.headers["User-Agent"] = "X (Android) Chrome/1"
+    second = await env.signed_in()
+    mine, other = await _sessions(second)
+    assert (mine["device"], mine["current"]) == ("Chrome on Android", True)
+    assert (other["device"], other["current"]) == ("Firefox on Windows", False)
+    for found in (mine, other):
+        assert found["person"]["id"] == PERSON_ID
+        assert found["used_at"] >= found["created_at"]
+        assert set(found) == {
+            "id",
+            "person",
+            "device",
+            "created_at",
+            "used_at",
+            "current",
+        }
+    # Nothing in the answer names the cookie or its stored form.
+    text = await (await second.send("GET", "/api/sessions")).text()
+    for browser in (first, second):
+        value = browser.cookies[SESSION_COOKIE]
+        assert value not in text
+        assert key_of(value) not in text
+        assert not any(s["id"] in value + key_of(value) for s in (mine, other))
+
+
+async def test_a_person_ends_another_session_and_its_streams(env: Env) -> None:
+    """TASK-293.14."""
+    lost, here = await env.signed_in(), await env.signed_in()
+    streams = await _socket(env, lost), await _socket(env, here)
+    ident = next(s["id"] for s in await _sessions(here) if not s["current"])
+    path = f"/api/sessions/{ident}"
+    # A page of another origin cannot do it.
+    foreign = {**CHANGE, "Origin": "https://evil.example"}
+    assert (await here.send("DELETE", path, foreign)).status == 403
+    assert (await here.send("DELETE", path, CHANGE)).status == 200
+    assert SESSION_COOKIE in here.cookies
+    await _closed(streams[0])
+    assert (await lost.send("GET", "/api/session")).status == 401
+    assert not streams[1].closed
+    assert [s["current"] for s in await _sessions(here)] == [True]
+    assert len(await env.rows()) == 1
+    for unknown in (path, "/api/sessions/x", f"/api/sessions/{key_of('x')}"):
+        assert (await here.send("DELETE", unknown, CHANGE)).status == 404
+    await streams[1].close()
+
+
+async def test_a_person_ends_the_own_session(env: Env) -> None:
+    browser = await env.signed_in()
+    (mine,) = await _sessions(browser)
+    answer = await browser.send("DELETE", f"/api/sessions/{mine['id']}", CHANGE)
+    assert answer.status == 200
+    assert browser.cookies == {}
+    assert await env.rows() == []
+
+
 async def test_a_session_lives_through_a_restart_and_an_ha_outage(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
@@ -969,6 +1055,12 @@ async def test_without_the_option_nothing_changes(
             assert response.headers["Location"] == "/"
         async with env.session.post(f"{base}/api/logout", headers=CHANGE) as response:
             assert response.status == 200
+        async with env.session.get(f"{base}/api/sessions") as response:
+            assert await response.json() == {"sessions": []}
+        async with env.session.delete(
+            f"{base}/api/sessions/x", headers=CHANGE
+        ) as response:
+            assert response.status == 404
     assert fake_ha.token_requests == []
 
 
@@ -1051,6 +1143,28 @@ def test_no_person_without_a_login() -> None:
     assert person_of(make_mocked_request("GET", "/")) is None
 
 
+async def test_a_session_of_an_older_release_gets_an_id(db: Database) -> None:
+    """After a rollback, the older release makes rows with no ID. The next upgrade has
+    no migration to run."""
+    now = time.time()
+    await db.run(
+        lambda c: c.executemany(
+            "INSERT INTO login_sessions"
+            " (token_hash, user_id, name, created_at, seen_at)"
+            " VALUES (?, 'u', 'Person A', ?, ?)",
+            [("a" * 64, now, now), ("b" * 64, now, now)],
+        )
+    )
+    ids = []
+    for _ in range(2):
+        sessions = Sessions(db)
+        await sessions.load()
+        ids.append({s.id for s in sessions.live()})
+    assert ids[0] == ids[1]
+    assert len(ids[0]) == 2
+    assert all(isinstance(i, str) and len(i) == 16 for i in ids[0])
+
+
 def test_the_export_leaves_the_sessions_out(tmp_path: Path) -> None:
     from hagent_app.backup.export import _drop_keys  # noqa: PLC0415
     from hagent_app.storage.database import connect  # noqa: PLC0415
@@ -1060,7 +1174,9 @@ def test_the_export_leaves_the_sessions_out(tmp_path: Path) -> None:
     conn = connect(path)
     migrate(conn)
     conn.execute(
-        "INSERT INTO login_sessions VALUES (?, 'u', 'Person A', 1, 1)", ("0" * 64,)
+        "INSERT INTO login_sessions (token_hash, user_id, name, created_at, seen_at)"
+        " VALUES (?, 'u', 'Person A', 1, 1)",
+        ("0" * 64,),
     )
     conn.close()
     _drop_keys(path)

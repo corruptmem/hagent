@@ -18,6 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from cryptography.hazmat.primitives.asymmetric import ec
 from hagent_app.backup.export import export
+from hagent_app.common.device_name import device_name
 from hagent_app.common.people import Person
 from hagent_app.login.component import SESSION_COOKIE
 from hagent_app.login.sessions import IDLE_SECONDS, key_of
@@ -25,7 +26,7 @@ from hagent_app.pins.notify import NoticeSender, PinNotice, PinTargets, Receiver
 from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.push import PushComponent
 from hagent_app.push import devices as device_rows
-from hagent_app.push.devices import device_name, is_handheld
+from hagent_app.push.devices import is_handheld
 from hagent_app.push.keys import (
     KEY_FILE,
     TOKEN_REFRESH_SECONDS,

@@ -4,6 +4,8 @@ Terms:
 
 - **Session value**: 256 random bits in the cookie of the browser. The app
   stores only its SHA-256, so a copy of the database opens no session.
+- **Session ID**: a random name of the session for the API (TASK-293.14). It tells
+  nothing about the session value.
 - **Open request**: a request of a session whose handler still runs, for
   example a stream, a WebSocket or a terminal.
 
@@ -61,6 +63,9 @@ class Session:
     seen_at: float
     # The ``seen_at`` of the table.
     stored_at: float
+    id: str
+    # The browser and the system at the login. ``None``: the app did not keep it yet.
+    device: str | None
     open: set[_Open] = field(default_factory=set)
 
     def expired(self, now: float) -> bool:
@@ -86,10 +91,17 @@ class Sessions:
         return len(self._by_key)
 
     async def load(self) -> None:
-        """Read the sessions of the table."""
-        rows = await self._db.run(
-            lambda c: c.execute("SELECT * FROM login_sessions").fetchall()
-        )
+        """Read the sessions of the table. An older release makes rows with no ID after
+        a rollback: give them one."""
+
+        def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+            conn.execute(
+                "UPDATE login_sessions SET id = lower(hex(randomblob(8)))"
+                " WHERE id IS NULL"
+            )
+            return conn.execute("SELECT * FROM login_sessions").fetchall()
+
+        rows = await self._db.run(read)
         self._by_key = {
             row["token_hash"]: Session(
                 row["token_hash"],
@@ -97,21 +109,24 @@ class Sessions:
                 row["created_at"],
                 row["seen_at"],
                 row["seen_at"],
+                row["id"],
+                row["device"],
             )
             for row in rows
         }
 
-    async def create(self, person: Person) -> str:
+    async def create(self, person: Person, device: str | None = None) -> str:
         """Start a session. Return the value for the cookie."""
         value = secrets.token_urlsafe(32)
         now = self._clock()
-        session = Session(key_of(value), person, now, now, now)
-        row = (session.key, person.id, person.name, now, now)
+        ident = secrets.token_hex(8)
+        session = Session(key_of(value), person, now, now, now, ident, device)
+        row = (session.key, person.id, person.name, now, now, ident, device)
         await self._db.run(
             lambda c: c.execute(
                 "INSERT INTO login_sessions"
-                " (token_hash, user_id, name, created_at, seen_at)"
-                " VALUES (?, ?, ?, ?, ?)",
+                " (token_hash, user_id, name, created_at, seen_at, id, device)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 row,
             )
         )
@@ -124,6 +139,16 @@ class Sessions:
         if session is None or session.expired(self._clock()):
             return None
         return session
+
+    def live(self) -> list[Session]:
+        """Each live session, the last login first. A session with an open request is
+        in use now."""
+        now = self._clock()
+        found = [s for s in self._by_key.values() if not s.expired(now)]
+        for session in found:
+            if session.open:
+                session.seen_at = now
+        return sorted(found, key=lambda s: s.created_at, reverse=True)
 
     def person(self, key: str) -> Person | None:
         """The person of a stored session, or ``None`` when it ended."""

@@ -1,11 +1,11 @@
 ---
 id: TASK-293.19
 title: 'Chat: tell the operator when the agent service fails at its start'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:52'
-updated_date: '2026-12-30 18:31'
+updated_date: '2026-12-30 23:23'
 labels:
   - review
   - idea
@@ -30,8 +30,8 @@ Source: code review of 2026-12-30, feature S19. The operator has not selected th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 When the unit of the agent fails N times after a machine start, the chat shows one notice with the last lines of the journal.
-- [ ] #2 The notice goes away when the agent reads its inbox again.
+- [x] #1 When the unit of the agent fails N times after a machine start, the chat shows one notice with the last lines of the journal.
+- [x] #2 The notice goes away when the agent reads its inbox again.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -45,3 +45,9 @@ Source: code review of 2026-12-30, feature S19. The operator has not selected th
 <!-- SECTION:NOTES:BEGIN -->
 The work is part of TASK-295.3 (agentd).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The chat shows one notice when the agent service does not start, with the last lines of the journal and the lines of systemd, and it goes away when the agent reads its inbox. Not checked on a real machine with systemd. On main in c808d3df.
+<!-- SECTION:FINAL_SUMMARY:END -->

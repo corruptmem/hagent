@@ -1,0 +1,2 @@
+- App: the new option `ingress.trusted_proxies` names the HTTP proxies in front of the app. Only such a proxy can give the address of the client, in `X-Forwarded-For`. `ingress.allowed_addresses`, the pages of the agents and the log then use the address of the client. With an empty list, the app reads no forwarded header, as before (TASK-293.13).
+- Login: the log names the address of a client that signs in, or whose login failed (TASK-293.13).

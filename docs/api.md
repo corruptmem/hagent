@@ -25,7 +25,8 @@ sets the UI stack. Design section 7 sets the data that the API manages.
 - The app accepts connections only from the addresses of the option
   `ingress.allowed_addresses` (see "Ingress options"). The default is an
   empty list, which admits nobody. The app refuses other addresses with 403
-  `forbidden`. It uses the address of the TCP peer, not a header. Before the
+  `forbidden`. It uses the address of the TCP peer. Only a proxy of the option
+  `ingress.trusted_proxies` can give another address of the client. Before the
   app is ready, it refuses all requests with 503 `not_ready`. Two paths are
   exempt. HA Core connects directly to the integration link, `api/link/ws`, and the
   link checks a shared secret instead (see "Integration link"). The health route,
@@ -155,6 +156,39 @@ with a message: 400 (the login is not open any more), 403 (HA refused it) or 502
 ### POST api/logout
 
 End the session of this browser, and its open streams. The response is `{}`.
+
+### GET api/sessions
+
+The sessions of all people, the last login first (TASK-293.14). Each person who signs in
+has all rights of the operator, so each one sees all sessions:
+
+```json
+{
+  "sessions": [
+    {
+      "id": "0123456789abcdef",
+      "person": {"id": "0123456789abcdef0123456789abcdef", "name": "Person A"},
+      "device": "Firefox on Linux",
+      "created_at": "2026-12-29T14:20:00+00:00",
+      "used_at": "2026-12-30T09:05:00+00:00",
+      "current": true
+    }
+  ]
+}
+```
+
+`device` has fixed words from the `User-Agent` header at the login. It is `null` for a
+session from before the update. `used_at` is the last request, or now while a stream of
+the session is open. After a restart it can be up to one hour old. `current` marks the
+session of the caller. The answer holds no cookie value and no hash of one. With the login
+off, the list is empty.
+
+### DELETE api/sessions/{session_id}
+
+End one session and close its open streams and WebSockets. The response is `{}`. An
+unknown ID gets 404 `not_found`. The end of the own session also drops the cookie. The
+notices of the device end with the session. The connected programs of the person stay:
+`DELETE api/programs/{id}` ends one.
 
 ### GET api/session
 
@@ -522,6 +556,7 @@ every default value.
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 60 | 1 to 120. The most messages from one sender to one receiver in one hour. Peer messages, A2A sends and mentions in rooms count together. A stored definition keeps its written value: an agent from before TASK-268.2 keeps 12. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only the operator changes the list. Design-machine section 10 has the rules. |
+| `machine.egress_ends` | object: an entry of `machine.egress` and its end | `{}` | TASK-293.16. The end is an ISO 8601 time with its offset from UTC. A save writes it in UTC with whole seconds. After the end, the entry stays in the list, but it opens nothing. An entry that is not in this object has no end. A save removes the end of an entry that is not in `machine.egress`. The data of an agent with no end does not have the key. Send the object back with each save: without it, each entry has no end. |
 | `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress`, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
@@ -1900,6 +1935,8 @@ of `state` is `open`.
   ports of hagent itself.
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
+  An approval with a `duration` also has `ends_at`, the end of the hosts. The key is
+  absent when each host is open for longer already.
   `user_id` and `user_name` name the person (see "The person of a record").
   `version` is the new definition version, or null.
   `granted` and `not_granted` have the shape of the field of the kind (`ha`,
@@ -1954,11 +1991,14 @@ a `request_decision` item into the inbox.
   the code `definition_invalid` and its issue list in `details`. Each other
   error is an error response, as for an approval.
 - `base_version` is the `base_version` of the grant that the operator saw.
+- `duration` is only for `egress` (TASK-293.16): `1h`, `1d` or `always`. It is the time
+  that the hosts of the approval stay open, from the approval. Without the field, they
+  stay open. An approval never makes the time of a host shorter.
 - `note` is at most 2000 characters. The agent gets it.
 
 Returns the request (200). Errors: 400 `bad_request` (a wrong body, no
-`base_version`, a subset that is not a part of the request, or a subset
-that opens a part that it leaves out); 404 `not_found`; 409
+`base_version`, a subset that is not a part of the request, a subset
+that opens a part that it leaves out, or a wrong `duration`); 404 `not_found`; 409
 `conflict` (the request is not open); 409 `version_conflict` (the
 definition changed after `base_version`); 422 `definition_invalid` (the
 definition has no place for a part); 503 `ha_unavailable` (the app has no
@@ -2942,6 +2982,22 @@ the declaration. When the agent changes the port, the method list or the path
 later, the port is `waiting_opt_in` again. The channel of the agent has no
 route to this decision.
 
+The optional key `secret` changes the secret of the port (TASK-293.17):
+
+- `{"way": "header", "header": "Authorization"}` makes a new secret. A call then needs it
+  as the value of this header, or after `Bearer `.
+- `{"way": "hmac", "header": "X-Hub-Signature-256"}` makes a new secret. A call then needs
+  the HMAC-SHA256 of its body in this header, with the secret as the key. HMAC is a
+  signature with a shared key. The value is hex, hex after `sha256=`, or base64.
+- `null` removes the secret. Without the key, the secret stays, also after a change of the
+  declaration. A new secret ends the old one at once.
+
+`header` has 1 to 64 letters, digits and hyphens. A header that the app, a proxy or the
+connection uses is an error (400 `bad_request`), for example `Host` or `Content-Type`.
+The answer has `secret` with `way` and `header`, or null. Only the answer to a new secret
+also has `value`: 64 hex digits. No other answer has it. `ports` of the state has `secret`
+with `way` and `header`. The agent does not see it.
+
 - 409 `conflict`: the declaration is not the one in the body. Read the state
   again.
 - 404 `not_found`: the agent has no port with this name. 400 `bad_request`: the
@@ -2967,6 +3023,14 @@ newest first. A2A is the Agent2Agent protocol (design-machine section 5.5).
   `app_restart` marks an A2A call that was open when the app stopped.
 - A webhook call that the opt-in, the method, the path or the rate refuses has
   no record. So a caller on the network cannot fill the table.
+- A webhook call without the secret of its port has the status 404 and the code
+  `bad_secret` (TASK-293.17). `too_large`, `timeout`, `busy` and `bad_body` with the
+  status 404 mean that the app could not check the signature. A port gets at most 60 such
+  records in 60 s.
+- The app reads the decision again after the body of a webhook call. `port_closed` with
+  the status 404 means that the port was off then, or that the agent changed it.
+  `bad_secret` can also mean that the secret changed. `bad_body` with the status 400
+  means that the body does not unpack.
 - An A2A read (the card, a task, a cancel) has no record here. The thread of
   the two agents counts it. A refused A2A call has no record at all: it reached
   no agent.
@@ -3002,6 +3066,11 @@ applies: the caller needs an address of `ingress.allowed_addresses`.
 - The port must be `active`: the operator turned on this declaration. Else the
   answer is 404, also for an unknown agent or port. So a caller learns nothing
   about a port that is off.
+- A port can have a secret (TASK-293.17). A call without it gets the same 404, before
+  each check below and before the rate count. The app reads the body for the check only
+  when the header has the form of a signature. The signature is over the body after the
+  app unpacked it. The header with the secret itself does not go to the port. The header
+  with a signature does.
 - `/{tail}` must be the path prefix of the declaration or under it, by whole
   segments. The app checks the decoded path. A path with a `.` or `..`
   segment, an empty segment, `%2F` or `%5C` gets 404. The method must be one of
@@ -4836,8 +4905,22 @@ change.
 | Key | Default | Content |
 |---|---|---|
 | `allowed_addresses` | `[]` | The addresses and CIDR networks that can connect. With an empty list, the app refuses every request and logs a warning at start. For local development, use `["127.0.0.1", "::1"]`. |
+| `trusted_proxies` | `[]` | The addresses and CIDR networks of the HTTP proxies in front of the app. See below. |
 | `ui_dir` | `""` | The directory of the UI build. An empty value selects `components/web/dist` in the source checkout. |
 | `ui_origins` | `[]` | The origins (`scheme://host[:port]`) at which the operator opens the UI, for the Origin check. `link.host` with the app port and with no port, and loopback names, are always allowed. Add an origin when you open the UI by another name or port, for example `["http://hagent.lan"]`. |
+
+A **trusted proxy** can give the address of the client in `X-Forwarded-For`
+(TASK-293.13). `allowed_addresses`, the sandbox origins and the log then use the address
+of the client, so `allowed_addresses` lists the clients and not the proxy.
+
+- The client is the last address of the list that is no trusted proxy. The start of the
+  list proves nothing, because a client can send the header too.
+- A list with no valid address at this place gets 403 `forbidden`. With no header, the
+  proxy itself is the client.
+- For a connection from each other address, the header has no effect. With an empty
+  `trusted_proxies`, the app reads no forwarded header at all. It never reads `Forwarded`,
+  `X-Real-IP`, `X-Forwarded-Proto` or `X-Forwarded-Host`.
+- A network with each address, such as `0.0.0.0/0`, stops the start.
 
 ### Login options
 

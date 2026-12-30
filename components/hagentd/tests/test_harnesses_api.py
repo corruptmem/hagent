@@ -42,6 +42,7 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
     assert machine["definition_fields"] == [
         "machine.effort_caps",
         "machine.egress",
+        "machine.egress_ends",
         "machine.limits",
         "machine.notify_critical",
         "machine.provider_tools",

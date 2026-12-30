@@ -1025,6 +1025,20 @@ the field from each definition version, the column `provider_calls.web_searches`
 row of the migration. The provider tools of each agent and the counts of the web
 searches are lost. Run it with `sqlite3 -bail` and the steps above.
 
+Migration `20261230204247_egress_ends` (TASK-293.16) has a revert file. The release
+before it has no definition field `machine.egress_ends`, and refuses a definition with
+it. That release keeps each host of the egress list open. So the revert file
+`src/hagent_app/storage/revert/20261230204247_egress_ends.sql` removes each host with
+an end from the list, also one that is still open. Then it removes the field and the row
+of the migration. Run it with `sqlite3 -bail` and the steps above.
+
+Migration `20261230205052_webhook_secrets` (TASK-293.17) has a revert file. The release
+before it does not check the secret of a webhook port. So the revert file
+`src/hagent_app/storage/revert/20261230205052_webhook_secrets.sql` removes the decision
+on each port with a secret, and the port waits for the operator again. Then it removes the
+columns and the row of the migration. The secrets are lost. Run it with `sqlite3 -bail`
+and the steps above.
+
 To go back over more than one migration, run the revert files from the newest
 to the oldest. Run each with `sqlite3 -bail` and the steps above. A copy of
 the data folder from before the update is the only way back with all rows.
@@ -1131,9 +1145,11 @@ fixtures come from `docs/spikes/task-9/record_fixtures.py`. Decision fixtures
 come from `docs/spikes/task-5/samples/`.
 ## Ingress options
 
-The `ingress` section of `options.json` has three keys (see
+The `ingress` section of `options.json` has four keys (see
 `docs/api.md`, "Ingress options"):
 
+- `trusted_proxies`: the proxies that can give the address of the client
+  (`ingress/client.py`). The default is the empty list.
 - `allowed_addresses`: the addresses and CIDR networks that can connect.
   The default is the empty list: the app then refuses each UI and API
   request and logs a warning. For local development, set it to

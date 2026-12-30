@@ -370,6 +370,8 @@ interface RequestOf<
     /** Null for a denied or expired request. */
     granted: Access | null;
     not_granted: Access | null;
+    /** The end of the hosts, when the operator gave one (TASK-293.16). */
+    ends_at?: string;
   } | null;
   /** The undos of the decisions on the request, oldest first (TASK-210.42). */
   undos: RequestUndo[];
@@ -505,6 +507,9 @@ export interface RequestApproval {
   subset?: RequestAccess;
   /** The version of the grant that the operator saw. */
   base_version: number;
+  /** The time that the hosts of an `egress` request stay open (TASK-293.16).
+   * Without it, they stay open. */
+  duration?: "1h" | "1d" | "always";
 }
 
 export type MachineEntry =

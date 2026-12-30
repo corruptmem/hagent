@@ -13,10 +13,17 @@ from aiohttp.test_utils import make_mocked_request
 from hagent_app.app import App, default_components
 from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
+from hagent_app.http.errors import ApiError
 from hagent_app.ingress import IngressGuard
-from hagent_app.ingress.guard import address_allowed, parse_networks
+from hagent_app.ingress.client import (
+    Clients,
+    address_allowed,
+    client_of,
+    parse_networks,
+)
 from hagent_app.ingress.ui import inject_base
 from helpers.fake_ha import TOKEN, FakeHA
+from multidict import CIMultiDict
 from yarl import URL
 
 INDEX = (
@@ -49,12 +56,16 @@ def _ui_dir(tmp_path: Path) -> Path:
     return ui
 
 
-def _request(remote: str) -> web.Request:
+def _request(remote: str, *forwarded: str, **other: str) -> web.Request:
     transport = MagicMock()
     transport.get_extra_info.side_effect = lambda name, default=None: (
         (remote, 40000) if name == "peername" else default
     )
-    return make_mocked_request("GET", "/api/agents", transport=transport)
+    headers = CIMultiDict[str]([("X-Forwarded-For", value) for value in forwarded])
+    headers.extend({name.replace("_", "-"): value for name, value in other.items()})
+    return make_mocked_request(
+        "GET", "/api/agents", headers=headers, transport=transport
+    )
 
 
 async def _ok(_request: web.Request) -> web.Response:
@@ -187,6 +198,96 @@ async def test_default_app_refuses_local_clients(
             assert info.value.status == 403
     finally:
         await app.stop()
+
+
+# ------------------------------------------- the trusted proxies (TASK-293.13)
+
+PROXY = "192.0.2.10"
+PERSON = "198.51.100.7"
+
+
+@pytest.mark.parametrize(
+    ("proxies", "remote", "forwarded", "client"),
+    [
+        # A peer that is no trusted proxy speaks only for itself.
+        ([], PROXY, [PERSON], PROXY),
+        ([PROXY], "192.0.2.11", [PERSON], "192.0.2.11"),
+        # A trusted proxy names the client. With no header, it is the client.
+        ([PROXY], PROXY, [PERSON], PERSON),
+        ([PROXY], f"::ffff:{PROXY}", [PERSON], PERSON),
+        ([PROXY], PROXY, [], PROXY),
+        # The client wrote the start of the list.
+        ([PROXY], PROXY, [f"127.0.0.1, {PERSON}"], PERSON),
+        ([PROXY], PROXY, ["127.0.0.1", PERSON], PERSON),
+        ([PROXY], PROXY, [f"not an address, {PERSON}"], PERSON),
+        # A chain of two trusted proxies.
+        (["192.0.2.0/24"], PROXY, [f"{PERSON}, 192.0.2.20"], PERSON),
+        (["192.0.2.0/24"], PROXY, ["192.0.2.30, 192.0.2.20"], "192.0.2.30"),
+        # One form for each address.
+        ([PROXY], PROXY, [f"::ffff:{PERSON}"], PERSON),
+        ([PROXY], PROXY, ["2001:DB8:0::1"], "2001:db8::1"),
+        # No address at the place of the client: nobody.
+        ([PROXY], PROXY, ["unknown"], None),
+        ([PROXY], PROXY, [f"{PERSON}, "], None),
+        ([PROXY], PROXY, [""], None),
+    ],
+)
+def test_only_a_trusted_proxy_names_the_client(
+    proxies: list[str], remote: str, forwarded: list[str], client: str | None
+) -> None:
+    clients = Clients(parse_networks(proxies))
+    assert clients.address(_request(remote, *forwarded)) == client
+
+
+async def test_the_guard_checks_the_client_behind_a_trusted_proxy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    guard = IngressGuard()
+    options = {"allowed_addresses": [PERSON], "trusted_proxies": [PROXY]}
+    await guard.start(_Ctx({"ingress": options}))  # type: ignore[arg-type]
+
+    async def seen(request: web.Request) -> web.Response:
+        return web.json_response(client_of(request))
+
+    response = await guard.middleware(_request(PROXY, PERSON), seen)
+    assert isinstance(response, web.Response)
+    assert response.text == f'"{PERSON}"'
+    refused = [
+        # The address of the proxy itself opens nothing.
+        (PROXY, _request(PROXY)),
+        ("198.51.100.8", _request(PROXY, "198.51.100.8")),
+        ("192.0.2.11", _request("192.0.2.11", PERSON)),
+        # The app reads one header only.
+        (PROXY, _request(PROXY, Forwarded=f"for={PERSON}", X_Real_IP=PERSON)),
+    ]
+    for address, request in refused:
+        caplog.clear()
+        with pytest.raises(ApiError) as info:
+            await guard.middleware(request, _ok)
+        assert info.value.status == 403
+        assert f"refused a connection from {address}" in caplog.text
+    caplog.clear()
+    with pytest.raises(ApiError):
+        await guard.middleware(_request(PROXY, "x\u2028evil"), _ok)
+    assert "evil" not in caplog.text
+    assert "gave no valid client address" in caplog.text
+
+
+async def test_with_no_proxy_option_the_header_has_no_effect() -> None:
+    guard = IngressGuard()
+    await guard.start(_Ctx(ALLOWED))  # type: ignore[arg-type]
+    # The proxy of an install from before the option goes on.
+    assert (await guard.middleware(_request(PROXY, PERSON), _ok)).status == 200
+    with pytest.raises(ApiError):
+        await guard.middleware(_request("192.0.2.11", PROXY), _ok)
+
+
+@pytest.mark.parametrize("value", ["192.0.2.10", ["x"], ["0.0.0.0/0"], ["::/0"]])
+async def test_a_bad_proxy_option_stops_the_start(value: Any) -> None:
+    guard = IngressGuard()
+    ctx = _Ctx({"ingress": {"trusted_proxies": value}})
+    with pytest.raises(ConfigError, match=r"ingress\.trusted_proxies"):
+        await guard.start(ctx)  # type: ignore[arg-type]
 
 
 # ----------------------------------------------------------- the UI files

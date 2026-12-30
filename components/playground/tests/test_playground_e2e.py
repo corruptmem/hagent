@@ -169,8 +169,9 @@ class World:
 
     def run(self, agent: str, command: str) -> str:
         """The output of a command that the agent runs."""
-        found = re.search(r"```\n(.*)\n```", self.say(agent, f"run: {command}"), re.S)
-        assert found
+        said = self.say(agent, f"run: {command}")
+        found = re.search(r"```\n(.*)\n```", said, re.S)
+        assert found, said
         return found[1]
 
     def new_agent(self, name: str) -> str:
@@ -1040,22 +1041,30 @@ def proxy(world: World, tmp_path: Path) -> Iterator[None]:
         await asyncio.gather(copy(reader, inner_writer), copy(inner_reader, writer))
 
     async def serve() -> None:
-        servers = [
-            await asyncio.start_server(connected, PROXY, port, ssl=tls)
-            for port in range(first, first + 3 + play.PAGE_PORTS)
-        ]
-        ready.set()
-        await asyncio.to_thread(ends.wait)
-        # The next test needs the same ports.
-        for server in servers:
-            server.close()
+        servers: list[asyncio.Server] = []
+        try:
+            for port in range(first, first + 3 + play.PAGE_PORTS):
+                server = await asyncio.start_server(connected, PROXY, port, ssl=tls)
+                # One by one: after an error, the clean-up closes the ones before.
+                servers.append(server)
+            ready.set()
+            await asyncio.to_thread(ends.wait)
+        finally:
+            # The next test needs the same ports. The browser can still have a
+            # connection.
+            for server in servers:
+                server.close()
+                server.abort_clients()
 
     thread = Thread(target=lambda: asyncio.run(serve()), daemon=True)
     thread.start()
-    assert ready.wait(10)
-    yield
-    ends.set()
-    thread.join(10)
+    try:
+        assert ready.wait(10)
+        yield
+    finally:
+        ends.set()
+        thread.join(10)
+    assert not thread.is_alive()
 
 
 @pytest.mark.usefixtures("proxy")
@@ -1258,6 +1267,9 @@ def test_a_person_signs_in_with_home_assistant(world: World, page: Page) -> None
     world.order(change, user_id=user["id"], password=password)
     page.route("**/auth/providers*", _only_the_password)
     for path in ("/", "/agents", f"/agents/{world.agents[0]}/chat"):
+        # An open page of the UI goes to the login when its session is gone. This would
+        # stop the next ``goto``.
+        page.goto("about:blank")
         page.context.clear_cookies()
         page.goto(f"{ui}{path}")
         page.get_by_role("button", name="Sign in with Home Assistant").click()

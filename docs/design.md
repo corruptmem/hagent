@@ -289,6 +289,9 @@ The app decides by address, by origin and by session:
   `ingress.allowed_addresses`. An empty list refuses each request, and the
   app logs a warning at the start. The name `ingress` comes from the
   removed HA app install.
+- The address is the one of the TCP peer. An HTTP proxy in front of the app can give
+  the address of the client, but only when the operator names the proxy in
+  `ingress.trusted_proxies`. With no such proxy, the app reads no forwarded header.
 - The Origin check refuses a request for a host name that the app does not
   know, and a write from another origin. `ingress.ui_origins` adds the
   origins at which the operator opens the UI. This check stops a hostile web
@@ -332,6 +335,8 @@ login at each start.
   while HA is down.
 - A session ends after 30 days without use, and 180 days after the login. The
   end of a session also closes its open streams, WebSockets and terminals.
+- Settings > Account lists the open sessions of all people. A person can end each one
+  there, for example the session of a lost phone.
 - Each handler can read the person of the request (`person_of`).
 - The app trusts no header about HTTPS. The `https` origins of
   `ingress.ui_origins` tell it that a TLS proxy is in front.

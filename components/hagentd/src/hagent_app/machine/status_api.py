@@ -92,6 +92,7 @@ class StatusApi:
             found = dict(await parts.monitor.read(agent.id))
         listening = found.pop("listening")
         origin = await parts.machine.origin_port(agent.id)
+        hooks = await parts.machine.hook_secrets(agent.id)
         ports = [
             {
                 "name": p["name"],
@@ -103,6 +104,8 @@ class StatusApi:
                 "methods": p.get("methods"),
                 # True: linked peers can call the api port. None: another mode.
                 "peers": p.get("peers"),
+                # How a call shows the secret of a webhook port, never the secret.
+                "secret": hooks.get(p["name"]) if p["mode"] == "webhook" else None,
                 "url": _url(request, origin, p),
                 # True: a program of the machine listens there. None: the app
                 # could not read it.
