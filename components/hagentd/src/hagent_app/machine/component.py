@@ -468,7 +468,12 @@ class MachineComponent:
             changed=self._state_changed,
         )
         self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
-        self.logs = MachineLogs(self._incus, self._running_machine, self._log_days)
+        self.logs = MachineLogs(
+            self._incus,
+            self._running_machine,
+            self._log_days,
+            secrets=self._known_secrets,
+        )
         self.egress = self._make_egress(
             ctx.db,
             config,
@@ -773,12 +778,16 @@ class MachineComponent:
             *StatusApi(self._status_parts).routes(),
             *self.terminals.routes(),
             *RepoApi(self._repo_parts).routes(),
-            *NoteApi(self._note_parts).routes(),
+            *NoteApi(self._note_parts, self._known_secrets).routes(),
             web.get("/api/machine/pool", self._pool_route),
             # The webhook ports (TASK-210.6): on the main HTTP port, outside
             # /api/.
             *self.hooks.routes(),
         ]
+
+    def _known_secrets(self) -> Iterable[str]:
+        """The secrets of now: ``app.py`` binds ``secrets`` after the routes."""
+        return self.secrets()
 
     def _note_parts(self) -> tuple[HAServices, Database] | None:
         if self._ha_services is None or self._db is None:

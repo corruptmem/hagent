@@ -29,6 +29,9 @@ MIN_SECRET_LENGTH: Final = 8
 PROGRAM_SECRET: Final = re.compile(r"hagent_(?:at|rt|pat)_[A-Za-z0-9_-]+")
 
 
+_JSON_STRING = re.compile(rb'"[^"\\]*+(?:\\.[^"\\]*+)*+"', re.DOTALL)
+
+
 def forms(secrets: Iterable[str]) -> list[str]:
     """Each form of each secret in a text: as it is, in a JSON string with and
     without ASCII escapes, and in a URL. The longest is first, so that no short
@@ -56,12 +59,39 @@ def scrub(text: str, secret_forms: Iterable[str]) -> str:
     return text
 
 
-def scrub_bytes(data: bytes, secret_forms: Iterable[str]) -> bytes:
-    """As ``scrub``, for the UTF-8 bytes of a text. A trace can hold many MiB,
-    and it needs no decoded copy."""
-    for form in secret_forms:
-        data = data.replace(form.encode("utf-8", "replace"), REDACTED.encode())
-    return data
+def scrub_json(data: bytes, secret_forms: Iterable[str]) -> bytes:
+    """The UTF-8 bytes of a JSON text, with no known secret in its strings. The
+    result is JSON again: a number, a name such as ``true`` and the quotes of a
+    string stay, also when a secret has the same characters.
+
+    A trace can hold many MiB. So only a text with a secret in it needs a second
+    look, and only its strings with a secret are decoded."""
+    shown = list(secret_forms)
+    # A string of the JSON text holds each form once more in its JSON form.
+    written = {
+        text.encode("utf-8", "replace")
+        for form in shown
+        for text in (
+            form,
+            json.dumps(form)[1:-1],
+            json.dumps(form, ensure_ascii=False)[1:-1],
+        )
+    }
+    if not any(text in data for text in written):
+        return data
+
+    def cleaned(match: re.Match[bytes]) -> bytes:
+        found = match[0]
+        if not any(text in found for text in written):
+            return found
+        try:
+            text = json.loads(found.decode("utf-8", "replace"), strict=False)
+        except ValueError:
+            return json.dumps(REDACTED).encode()
+        shorter = scrub(text, shown)
+        return found if shorter == text else json.dumps(shorter).encode()
+
+    return _JSON_STRING.sub(cleaned, data)
 
 
 def clean(text: str, secrets: Iterable[str]) -> str:
@@ -72,4 +102,5 @@ def clean(text: str, secrets: Iterable[str]) -> str:
 def dumps_clean(data: Any, secrets: Iterable[str]) -> str:
     """The JSON text of ``data`` with no known secret. It is ASCII, because a
     text of an agent can hold half of a character that UTF-8 cannot write."""
-    return clean(json_text.dumps(data, default=str), secrets)
+    text = json_text.dumps(data, default=str)
+    return scrub_json(text.encode(), forms(secrets)).decode()

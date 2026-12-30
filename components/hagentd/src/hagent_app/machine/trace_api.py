@@ -32,7 +32,7 @@ from hagent_app.common.traces import utc_text
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.machine import trace_view
-from hagent_app.redact import forms, scrub_bytes
+from hagent_app.redact import forms, scrub_json
 
 if TYPE_CHECKING:
     from hagent_app.chat.component import ChatComponent
@@ -113,7 +113,7 @@ class MachineTraceApi:
         worker thread makes the body."""
         secret_forms = forms(self._secrets())
         body = await asyncio.to_thread(
-            lambda: b"".join(scrub_bytes(piece, secret_forms) for piece in pieces)
+            lambda: b"".join(scrub_json(piece, secret_forms) for piece in pieces)
         )
         return json_response(body=body)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -9,8 +10,9 @@ from pathlib import Path
 import hagent_app
 import pytest
 from hagent_app.chat.component import ChatComponent
+from hagent_app.machine.component import MachineComponent
 from hagent_app.pins.component import PinsComponent
-from hagent_app.redact import REDACTED, clean, dumps_clean
+from hagent_app.redact import REDACTED, clean, dumps_clean, forms, scrub_json
 
 SOURCE = Path(hagent_app.__file__).parent
 DATA = {"trace_id": "0af7651916cd43dd", "count": 11, "error": None}
@@ -26,6 +28,39 @@ def test_no_form_of_a_secret_stays(secret: str) -> None:
     found = json.loads(dumps_clean({"text": f"x {secret} y", "n": 1}, [secret]))
     assert found == {"text": f"x {REDACTED} y", "n": 1}
     assert clean(f"x {secret} y", [secret]) == f"x {REDACTED} y"
+
+
+@pytest.mark.parametrize(
+    "secret", ["12345678", 'abcdefg"', "nabcdefg", "\\nabcdefg", "u00e9abc", "false,12"]
+)
+def test_the_answer_stays_json_with_each_secret(secret: str) -> None:
+    """``settings.keys.check_key`` accepts each of these keys. The filter reads the
+    strings only: a number of the app is no secret."""
+    data = {
+        "count": 12345678,
+        "share": 0.12345678,
+        "near": "abcdefg",
+        "line": "\nabcdefg \u00e9abc",
+        "on": [False, 12],
+        "text": f"x {secret} y",
+        "json": json.dumps({"k": secret}),
+        secret: 1,
+    }
+    want = {
+        **{k: v for k, v in data.items() if k != secret},
+        "text": f"x {REDACTED} y",
+        "json": json.dumps({"k": REDACTED}),
+        REDACTED: 1,
+    }
+    assert json.loads(dumps_clean(data, [secret])) == want
+    for ascii_only in (True, False):
+        raw = json.dumps(data, ensure_ascii=ascii_only).encode()
+        assert json.loads(scrub_json(raw, forms([secret]))) == want
+
+
+def test_an_answer_with_no_secret_stays_the_same_bytes() -> None:
+    raw = b'{"a": "\\u00e9", "b":  [1.50, "\xc3\xa9"]}'
+    assert scrub_json(raw, forms(["plain-key"])) is raw
 
 
 def test_a_secret_in_a_longer_one_does_not_break_it() -> None:
@@ -46,6 +81,16 @@ def test_no_other_module_has_a_filter_of_its_own() -> None:
     }
     # ``link/secret.py`` has the shortest link secret that the app accepts.
     assert found == {"redact.py", "link/secret.py"}
+
+
+def test_the_machine_gives_its_logs_and_notes_the_secrets_of_now() -> None:
+    machine = MachineComponent.__new__(MachineComponent)
+    known = machine._known_secrets
+    machine.secrets = lambda: ["plain-key"]
+    assert list(known()) == ["plain-key"]
+    source = inspect.getsource(MachineComponent)
+    assert "secrets=self._known_secrets" in source
+    assert "NoteApi(self._note_parts, self._known_secrets)" in source
 
 
 def test_the_chat_and_the_pins_use_the_same_values(

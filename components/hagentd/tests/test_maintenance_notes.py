@@ -66,7 +66,7 @@ async def test_no_agent_changes_a_note_and_a_person_still_decides(
 
     # A person puts the old text back.
     app = aiohttp.web.Application()
-    app.add_routes(NoteApi(env.machine._note_parts).routes())
+    app.add_routes(NoteApi(env.machine._note_parts, list).routes())
     async with TestClient(TestServer(app)) as api:
         base = f"/api/agents/{agent.id}/notes/changes"
         rows = (await (await api.get(base)).json())["items"]
