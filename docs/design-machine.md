@@ -582,10 +582,21 @@ no command, and when a command names a route that is gone.
   the variable `TRACEPARENT` as the header `traceparent` (section 5.11).
 - **No second try.** The program sends each request one time. After a cut
   connection, a call that can have an effect or a cost fails with the text
-  "The result is unknown", and the next step says how to find the result.
+  "The result is unknown", and the next step says how to find the result. The
+  one exception is `--reconnect` of the two radio streams, which only read.
 - **Errors.** An error goes to stderr as `error: <code>: <reason>`, then
   `next: <what to do>`. The exit status shows the class of the error, for
-  example 6 for a scope refusal and 7 for a spent budget.
+  example 6 for a scope refusal and 7 for a spent budget. With `--json`, the
+  error is one JSON object on one line: `code`, `message`, `retry_after` (a
+  number of seconds or `null`) and `next`. Also a usage error has this form.
+- **`--reconnect` (TASK-293.21).** `radio stream-records` and `radio
+  stream-events` connect again after a cut connection, a `rate_limited` answer
+  or a failure behind the channel. The pause starts at 1 s and doubles up to
+  30 s. A longer `retry_after` wins. After a connection of 30 s or more, the
+  pause starts at 1 s again. The record stream sends the ID of the last event
+  as `Last-Event-ID`. With no event before the cut, it goes on from the time
+  when the program started. Each other refusal, and a failure of the first
+  connection, ends the program.
 
 ## 4. Error model
 

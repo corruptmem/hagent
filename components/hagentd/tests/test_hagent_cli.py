@@ -12,8 +12,11 @@ import os
 import re
 import shlex
 import sys
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -49,7 +52,8 @@ from test_machine_requests import Env as RequestEnv
 from test_machine_requests import env as request_env  # noqa: F401 - the fixture
 from test_outside_git import Git, commit, git
 from test_outside_git import out as out  # noqa: PLC0414 - the fixture
-from test_radio_stream import FakeFeed
+from test_radio_stream import KITCHEN, PHONE, FakeFeed
+from test_radio_stream import record as radio_record
 from test_radio_tools import FakeStore, radio_env
 
 CLI = os.environ.get("HAGENT_CLI", "")
@@ -95,9 +99,14 @@ async def cli(sock: Path, *args: str, stdin: str = "") -> Done:
 
 
 def refused(done: Done, code: str, exit_status: int) -> None:
-    """The refusal is on stderr only, with its code and a next step."""
-    assert done.err.startswith(f"error: {code}: "), (done.err, done.out)
-    assert "\nnext: " in done.err
+    """The refusal is on stderr only, with its code and a next step. With
+    ``--json`` it is one JSON object."""
+    if done.err.startswith("{"):
+        error = json.loads(done.err)
+        assert (error["code"], bool(error["next"])) == (code, True), done.err
+    else:
+        assert done.err.startswith(f"error: {code}: "), (done.err, done.out)
+        assert "\nnext: " in done.err
     assert (done.code, done.out) == (exit_status, "")
 
 
@@ -897,6 +906,57 @@ async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:
         finally:
             await streams.stop()
             await server.close_all()
+
+
+def _has_stream(streams: RadioStreams, agent_id: str) -> bool:
+    return streams.open_count(agent_id) > 0
+
+
+async def test_a_radio_stream_goes_on_after_a_restart_of_the_channel(
+    tmp_path: Path,
+) -> None:
+    """No record gets lost, also when none came before the cut."""
+    async with radio_env(tmp_path, FakeStore()) as env, short_dir() as folder:
+        audit, feed = AuditLog(env.db), FakeFeed()
+        data = json.dumps(definition(name="Radio", tools__radio=True))
+        agent = await env.agents.create(AgentDefinition.from_json(data))
+        sock = folder / "a.sock"
+
+        async def facts(_agent_id: str) -> dict[str, Any] | None:
+            return {}
+
+        @asynccontextmanager
+        async def channel() -> AsyncIterator[RadioStreams]:
+            streams = RadioStreams(
+                lambda: cast("Any", feed), env.agents.reader, lambda: audit
+            )
+            server = ChannelServer(facts, ChannelServices(radio_streams=streams))
+            await server.open(agent.id, sock, None)
+            try:
+                yield streams
+            finally:
+                await streams.stop()
+                await server.close_all()
+
+        line = ("radio", "stream-records", "--reconnect", "--limit", "4", "--json")
+        running: asyncio.Task[Done] | None = None
+        for number in range(3):
+            async with channel() as streams:
+                if running is None:
+                    running = asyncio.create_task(cli(sock, *line))
+                await wait_until(partial(_has_stream, streams, agent.id))
+                if number:
+                    # While the program listens, and in the next cut.
+                    feed.commit([(KITCHEN, radio_record(PHONE, -60, time.time()))])
+                    await asyncio.sleep(0.3)
+            feed.commit([(KITCHEN, radio_record(PHONE, -60, time.time()))])
+            assert not running.done() or number == 2
+        assert running is not None
+        done = await asyncio.wait_for(running, WAIT_SECONDS)
+        assert (done.code, done.err) == (0, "")
+        events = [json.loads(row) for row in done.out.splitlines()]
+        ids = [e["id"] for e in events if e["event"] == "record"]
+        assert ids == ["1", "2", "3", "4"]
 
 
 # ----------------------------------------------------------------- models

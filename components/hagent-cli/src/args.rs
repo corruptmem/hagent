@@ -500,7 +500,7 @@ fn time(text: &str, future: bool) -> Option<String> {
 }
 
 /// ISO 8601 text in UTC of seconds since the epoch.
-fn iso(at: u64) -> String {
+pub fn iso(at: u64) -> String {
     let (days, rest) = (at / 86400, at % 86400);
     // The civil calendar from a day count (Howard Hinnant, days_from_civil).
     let z = days + 719_468;

@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use serde_json::Value;
+use serde_json::{Number, Value, json};
 
 use crate::table::{self, Command};
 
@@ -15,6 +15,8 @@ pub struct Failure {
     pub reason: String,
     pub next: String,
     pub exit: u8,
+    /// The seconds to wait before the next try, when the channel gives them.
+    pub retry_after: Option<Number>,
 }
 
 impl Failure {
@@ -26,6 +28,7 @@ impl Failure {
             reason: reason.into(),
             next: known.map_or("", |c| c.next).to_owned(),
             exit: known.map_or(10, |c| c.exit),
+            retry_after: None,
         }
     }
 
@@ -76,8 +79,20 @@ impl Failure {
             .or_else(|| retry_after.map(str::to_owned));
         if let Some(seconds) = seconds {
             found.next = format!("wait {seconds} s; {}", found.next);
+            found.retry_after = seconds.trim().parse().ok();
         }
         found
+    }
+
+    /// The JSON object for stderr with `--json`, on one line.
+    pub fn json(&self) -> String {
+        let body = json!({
+            "code": self.code,
+            "message": self.reason,
+            "retry_after": self.retry_after,
+            "next": self.next,
+        });
+        printable_json(&body.to_string())
     }
 
     /// The text for stderr.
