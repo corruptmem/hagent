@@ -64,6 +64,6 @@ afterEach(() => {
   window.localStorage.removeItem(HARNESSES_KEY);
   // The draft of the message box (TASK-263).
   for (const key of Object.keys(window.localStorage))
-    if (/^hagent\.(draft|options)\./.test(key))
+    if (/^hagent\.(draft|options|send)\./.test(key))
       window.localStorage.removeItem(key);
 });

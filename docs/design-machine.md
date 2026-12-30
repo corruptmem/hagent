@@ -5712,7 +5712,10 @@ where a point says otherwise:
   message has a `client_id`. A send again of the same message keeps the ID,
   so it makes no second inbox item. The server decides: the table
   `machine_chat_sends` has one key for each agent and ID. The app writes it
-  in the transaction that writes the invocation.
+  in the transaction that writes the invocation. The browser keeps the
+  message and its ID until it has the answer, also across a reload. A
+  message with no answer comes back into the box with its files. Send waits
+  while a message of the agent is on its way.
 - **A reload of the chat** (TASK-292.41). A customised request card keeps its
   changes and its Approve button while the app reads the grant again. A new
   grant restarts the 500 ms of the button.

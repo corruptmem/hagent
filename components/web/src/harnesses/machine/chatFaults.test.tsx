@@ -64,6 +64,13 @@ const OPTIONS: MachineOption[] = [
   },
 ];
 
+const PHOTO = {
+  id: "file-1",
+  name: "hall.png",
+  size: 3,
+  content_type: "image/png",
+};
+
 interface Chat {
   entries: MachineEntry[];
   requests: HaScopeRequest[];
@@ -97,6 +104,8 @@ function app(chat: Partial<Chat> = {}) {
         status: 200,
         body: { grant: REQUEST.grant, grant_problem: null },
       };
+    if (call.method === "POST" && path === `${BASE}/files`)
+      return { status: 201, body: PHOTO };
     if (call.method === "POST" && path.endsWith("/chat/messages"))
       return {
         status: 202,
@@ -107,17 +116,21 @@ function app(chat: Partial<Chat> = {}) {
   return { ...api, state };
 }
 
-/** Hold each request that `held` names, until `release`. */
+/**
+ * Hold the answer of each request that `held` names, until `release`. The app
+ * gets each request at once. `release(true)` loses the answers.
+ */
 function hold(held: (url: string, init?: RequestInit) => boolean) {
   const real = globalThis.fetch;
   const waiting: ((fail: boolean) => void)[] = [];
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     if (!held(url, init)) return real(input, init);
+    const answer = real(input, init);
     return new Promise<Response>((resolve, reject) => {
       waiting.push((fail) => {
         if (fail) reject(new TypeError("no network"));
-        else resolve(real(input, init));
+        else resolve(answer);
       });
     });
   });
@@ -198,13 +211,24 @@ describe("a send of the chat", () => {
     expect(posts(calls)).toHaveLength(1);
   });
 
+  const chatPost = (url: string, init?: RequestInit) =>
+    url.endsWith("/chat/messages") && init?.method === "POST";
+
+  const sent = (calls: Call[]) =>
+    posts(calls).map(
+      (c) => c.body as { client_id: string; attachments?: string[] },
+    );
+
+  async function open() {
+    const view = renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText("Write a message to start.");
+    return view;
+  }
+
   it("sends a message again with the same client ID after a lost answer", async () => {
     const { calls } = app();
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    await screen.findByText("Write a message to start.");
-    const release = hold(
-      (url, init) => url.endsWith("/chat/messages") && init?.method === "POST",
-    );
+    await open();
+    const release = hold(chatPost);
     await userEvent.type(box(), "Open the vent{Enter}");
     await release(true);
     await waitFor(() => {
@@ -219,13 +243,101 @@ describe("a send of the chat", () => {
     await userEvent.type(box(), "Open the vent{Enter}");
     await release();
     await waitFor(() => {
+      expect(posts(calls)).toHaveLength(3);
+    });
+    const [first, again, later] = sent(calls).map((body) => body.client_id);
+    expect(first).toMatch(/^[0-9a-f]{32}$/);
+    expect(again).toBe(first);
+    expect(later).not.toBe(first);
+  });
+
+  it("keeps the ID and the files of a lost answer across a reload", async () => {
+    const { calls } = app();
+    const view = await open();
+    await userEvent.upload(
+      screen.getByTestId("attach-input"),
+      new File(["png"], "hall.png", { type: "image/png" }),
+    );
+    await screen.findByRole("button", { name: "Remove hall.png" });
+    const release = hold(chatPost);
+    await userEvent.type(box(), "Look at this{Enter}");
+    await release(true);
+    await waitFor(() => {
+      expect(box()).toHaveValue("Look at this");
+    });
+    view.unmount();
+    await open();
+    expect(box()).toHaveValue("Look at this");
+    expect(
+      screen.getByRole("button", { name: "Remove hall.png" }),
+    ).toBeVisible();
+    await userEvent.type(box(), "{Enter}");
+    await release();
+    await waitFor(() => {
       expect(posts(calls)).toHaveLength(2);
     });
-    const ids = posts(calls).map(
-      (c) => (c.body as { client_id: string }).client_id,
+    const [first, again] = sent(calls);
+    expect(again).toEqual(first);
+    expect(again?.attachments).toEqual(["file-1"]);
+  });
+
+  it("keeps the ID when the page reloads before the answer", async () => {
+    const { calls } = app();
+    const view = await open();
+    const release = hold(chatPost);
+    await userEvent.type(box(), "Open the vent{Enter}");
+    view.unmount();
+    await open();
+    await waitFor(() => {
+      expect(box()).toHaveValue("Open the vent");
+    });
+    await userEvent.type(box(), "{Enter}");
+    await release();
+    await waitFor(() => {
+      expect(posts(calls)).toHaveLength(2);
+    });
+    const [first, again] = sent(calls);
+    expect(again?.client_id).toBe(first?.client_id);
+  });
+
+  it("puts a failed message into the chat that opened again during the send", async () => {
+    const { calls } = app();
+    const { router } = await open();
+    const release = hold(chatPost);
+    await userEvent.type(box(), "Open the vent{Enter}");
+    await act(() => router.navigate({ to: "/" }));
+    await act(() =>
+      router.navigate({
+        to: "/agents/$agentId/chat",
+        params: { agentId: AGENT_ID },
+      }),
     );
-    expect(ids[0]).toMatch(/^[0-9a-f]{32}$/);
-    expect(ids[1]).not.toBe(ids[0]);
+    // The first send is on its way: no second one goes before its end.
+    await userEvent.type(box(), "and the door{Enter}");
+    expect(posts(calls)).toHaveLength(1);
+    await release(true);
+    await waitFor(() => {
+      expect(box()).toHaveValue("Open the vent\nand the door");
+    });
+  });
+
+  it("forgets the ID of a message that the operator removed", async () => {
+    const { calls } = app();
+    await open();
+    const release = hold(chatPost);
+    await userEvent.type(box(), "Open the vent{Enter}");
+    await release(true);
+    await waitFor(() => {
+      expect(box()).toHaveValue("Open the vent");
+    });
+    await userEvent.clear(box());
+    await userEvent.type(box(), "Open the vent{Enter}");
+    await release();
+    await waitFor(() => {
+      expect(posts(calls)).toHaveLength(2);
+    });
+    const [first, again] = sent(calls);
+    expect(again?.client_id).not.toBe(first?.client_id);
   });
 
   it("puts the failed message before the text typed since", async () => {

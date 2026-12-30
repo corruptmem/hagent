@@ -9,7 +9,12 @@
  * address (`?view=`). A `/word` in agent text opens a panel and nothing
  * else.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   useEffect,
   useLayoutEffect,
@@ -45,6 +50,7 @@ import {
 } from "./ComposerTools";
 import { ChatBlock } from "./ChatBlock";
 import { readDraft, useDraft } from "./chatDraft";
+import { changePending, readPending, writePending } from "./chatPending";
 import { useOptionValues } from "./chatOptions";
 import { OlderRequests } from "./OlderRequests";
 import { newSendId } from "./sendId";
@@ -255,16 +261,17 @@ function Conversation({
   useEffect(() => {
     textRef.current = text;
   });
-  const [files, setFiles] = useState<MachineFile[]>([]);
+  // The files of a message that came back stay with its text after a reload.
+  const [files, setFiles] = useState<MachineFile[]>(() => {
+    const left = readPending(agentId);
+    return left?.back ? left.files : [];
+  });
   const { pages, entries } = useMachinePages(agentId);
   const options = useQuery({
     queryKey: machineChatKeys.options(agentId),
     queryFn: () => machineChatApi.options(agentId),
   });
   const [values, setValues] = useOptionValues(agentId, options.data ?? []);
-  // The ID of the message on its way, and of what it holds. A send again of
-  // the same message keeps the ID.
-  const attempt = useRef({ of: "", id: "" });
   const newest = entries.at(-1);
   const newestKey = newest
     ? `${entryKey(newest)}:${newest.type === "message" ? newest.text.length : 0}`
@@ -327,6 +334,7 @@ function Conversation({
   const missing = useShowMessage(scrollRef, pages, target, onTarget);
 
   const send = useMutation({
+    mutationKey: ["machine-chat-send", agentId],
     mutationFn: async (sent: Outgoing) => {
       await machineChatApi.send(agentId, sent.text, {
         ...(Object.keys(sent.options).length > 0
@@ -337,7 +345,7 @@ function Conversation({
           : {}),
         client_id: sent.id,
       });
-      attempt.current = { of: "", id: "" };
+      if (readPending(agentId)?.id === sent.id) writePending(agentId, null);
       await client.invalidateQueries({
         queryKey: machineChatKeys.agent(agentId),
       });
@@ -349,16 +357,40 @@ function Conversation({
       setFiles([]);
       setSending(sent.text);
     },
-    onError: (_error, sent) => {
-      // Text that the operator typed since the send stays, below the message.
-      const typed = readDraft(agentId) || textRef.current;
-      setText(typed ? `${sent.text}\n${typed}` : sent.text);
-      setFiles((now) => [...sent.files, ...now]);
-    },
     onSettled: () => {
       setSending(null);
     },
   });
+  // The sends of this agent on their way, also of a chat that closed since.
+  const flying = useIsMutating({ mutationKey: ["machine-chat-send", agentId] });
+  // A message with no answer comes back into the box: after a failure, after
+  // a reload and in a chat that opened again during the send. Text that the
+  // operator typed since stays, below the message.
+  useEffect(() => {
+    const cache = client.getMutationCache();
+    const giveBack = () => {
+      const sends = cache.findAll({
+        mutationKey: ["machine-chat-send", agentId],
+      });
+      // A send that starts is "idle" for a moment.
+      if (sends.some((m) => ["idle", "pending"].includes(m.state.status)))
+        return;
+      const left = readPending(agentId);
+      if (!left || left.back) return;
+      const typed = readDraft(agentId) || textRef.current;
+      setText(typed ? `${left.text}\n${typed}` : left.text);
+      setFiles((now) => [...left.files, ...now]);
+      writePending(agentId, { ...left, back: true });
+    };
+    const first = window.setTimeout(giveBack);
+    const stop = cache.subscribe(giveBack);
+    return () => {
+      window.clearTimeout(first);
+      stop();
+    };
+  }, [agentId, client, setText]);
+  const busy = send.isPending || flying > 0;
+
   const upload = useMutation({
     mutationFn: async (chosen: File[]) => {
       for (const file of chosen) {
@@ -370,13 +402,7 @@ function Conversation({
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
-    if (
-      !text.trim() ||
-      send.isPending ||
-      upload.isPending ||
-      disabled ||
-      agentLoading
-    )
+    if (!text.trim() || busy || upload.isPending || disabled || agentLoading)
       return;
     // A send always goes to the bottom, and its message stays there.
     toEnd();
@@ -386,8 +412,10 @@ function Conversation({
       files,
     };
     const of = JSON.stringify([text, values, files.map((f) => f.id)]);
-    if (attempt.current.of !== of) attempt.current = { of, id: newSendId() };
-    send.mutate({ ...message, id: attempt.current.id });
+    const left = readPending(agentId);
+    const id = left?.of === of ? left.id : newSendId();
+    writePending(agentId, { id, of, text, files, back: false });
+    send.mutate({ ...message, id });
   };
 
   return (
@@ -491,11 +519,16 @@ function Conversation({
       <ChatComposer
         boxRef={boxRef}
         text={text}
-        setText={setText}
+        setText={(next) => {
+          setText(next);
+          // The operator removed the message: its ID goes with it.
+          if (!next && files.length === 0 && readPending(agentId)?.back)
+            writePending(agentId, null);
+        }}
         commands={MACHINE_COMMANDS}
         disabled={disabled}
         agentLoading={agentLoading}
-        pending={send.isPending || upload.isPending}
+        pending={busy || upload.isPending}
         error={send.error ?? upload.error}
         onSubmit={submit}
         onCommand={onCommand}
@@ -503,7 +536,10 @@ function Conversation({
           <FileChips
             files={files}
             onRemove={(id) => {
-              setFiles(files.filter((f) => f.id !== id));
+              const rest = files.filter((f) => f.id !== id);
+              setFiles(rest);
+              if (readPending(agentId)?.back)
+                changePending(agentId, { files: rest });
             }}
           />
         }
