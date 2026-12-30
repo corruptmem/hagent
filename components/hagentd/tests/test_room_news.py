@@ -849,7 +849,9 @@ async def test_news_waits_for_an_agent_that_is_off(talk: Talk) -> None:
     # A step of the machine holds the lock, so the machine does not stop.
     async with talk.env.machine._agent_lock(b.id):
         await talk.env.h.agents.set_enabled(b.id, enabled=False)
-        assert await talk.news(b) == []
+        # The channel refuses the read, so no read takes the news (TASK-292.12).
+        status, body = await talk.env.call(b.id, "GET", "/inbox")
+        assert (status, body["error"]["code"]) == (403, "agent_off")
         (row,) = await talk.env.db(NEWS)
         assert (row["state"], row["attempt"]) == ("queued", 0)
         await talk.env.h.agents.set_enabled(b.id, enabled=True)
@@ -1199,3 +1201,44 @@ def test_the_migration_starts_each_member_at_the_newest_message(
     assert tuple(row) == ("all", 7)
     assert conn.execute("SELECT quiet_after FROM rooms").fetchone()[0] is None
     assert conn.execute("SELECT COUNT(*) FROM room_hearing").fetchone()[0] == 0
+
+
+async def test_person_deletes_room_and_news(talk: Talk) -> None:
+    a, b = await _linked(talk.env, "A", "B")
+    room = await talk.rooms.room(a, b)
+    await talk.hear(b)
+    await talk.rooms.post(a, room)
+    await talk.later()
+    assert await talk.env.db(NEWS)
+    await talk.rooms.person("DELETE", f"/{room}")
+    assert not await talk.env.db(NEWS)
+    for table in ("rooms", "room_members", "room_messages", "room_wakes"):
+        assert not await talk.env.db(f"SELECT * FROM {table}")  # noqa: S608
+
+
+async def test_quiet_and_pair_news_across_rooms(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(news, "NEWS_PER_HOUR", 2, raising=False)
+    a, b, c = await _linked(talk.env, "Ada", "Ben", "Cid")
+    first, second = [await talk.rooms.room(a, b, c) for _ in range(2)]
+    await talk.hear(b)
+    for room in (first, second):
+        await talk.rooms.post(a, room)
+        await talk.later()
+        assert await talk.spans(b) == [(1, 1, 1)]
+    await _restart(talk.rooms)
+    await talk.rooms.post(a, first)
+    await talk.later()
+    assert await talk.spans(b) == []
+    assert not (await talk.rooms.person("GET", f"/{first}"))["quiet"]
+    await talk.rooms.post(c, first)
+    await talk.later()
+    assert await talk.spans(b) == [(3, 3, 1)]
+    await talk.rooms.say(second)
+    await talk.later()
+    assert await talk.spans(b) == [(2, 2, 1)]
+    await talk.later(3600)
+    await talk.rooms.post(a, second)
+    await talk.later()
+    assert await talk.spans(b) == [(3, 3, 1)]

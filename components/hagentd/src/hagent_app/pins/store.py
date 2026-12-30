@@ -25,12 +25,15 @@ import re
 import sqlite3
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from hagent_app.common.people import Person, person_fields
 
 # The most open pins of one agent. It only stops a runaway agent.
 MAX_OPEN_PINS = 20
+# Six complete sets of open pins in one hour.
+PINS_PER_HOUR = 120
 MAX_TITLE_CHARS = 120
 MAX_POST_CHARS = 8000
 # The most replies of one pin in a list. The newest replies stay.
@@ -167,6 +170,18 @@ def pin(  # noqa: PLR0913 - one argument per column, and the limit switch
             f"you have {count} open pins; the limit is {MAX_OPEN_PINS}. Unpin "
             "a resolved pin with self.unpin first",
         )
+    if limit:
+        since = (datetime.fromisoformat(at) - timedelta(hours=1)).isoformat(
+            timespec="microseconds"
+        )
+        recent = conn.execute(
+            "SELECT COUNT(*) FROM code_pins p WHERE agent_id=? AND pinned_at>?"
+            " AND NOT EXISTS (SELECT 1 FROM machine_messages m"
+            " WHERE m.id=substr(p.message_id,6) AND m.request_id IS NOT NULL)",
+            (agent_id, since),
+        ).fetchone()[0]
+        if recent >= PINS_PER_HOUR:
+            raise PinError("pin_limit", f"at most {PINS_PER_HOUR} new pins in one hour")
     ident = new_id()
     conn.execute(
         "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at) "

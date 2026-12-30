@@ -413,7 +413,7 @@ class ToolExecutor:
         if audit_id is None:
             return await self._deny(call, err.code, err.message)
         try:
-            await self._audit.refused(audit_id, err.code, err.message)
+            await self._audit.refused(audit_id, call, err.code, err.message)
         except Exception:
             _LOG.exception("cannot record the refusal in audit row %s", audit_id)
         return ToolResult(

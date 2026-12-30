@@ -117,7 +117,12 @@ def sent_in_window(
         " AND json_extract(request, '$.caller.peer.agent_id') = ?",
         (receiver_id, PEER_SOURCE, since, sender_id),
     ).fetchone()
-    return int(row[0]) + int(mentions[0])
+    removed = conn.execute(
+        "SELECT COUNT(*) FROM room_rate_history WHERE sender=? AND"
+        " recipient=? AND at>=?",
+        (sender_id, receiver_id, since),
+    ).fetchone()
+    return int(row[0]) + int(mentions[0]) + int(removed[0])
 
 
 def forwarded_in_window(

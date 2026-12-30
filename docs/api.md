@@ -1611,6 +1611,44 @@ decision D3). The System health page shows them.
   the pool).
 - `message` is text for a person. It names the effect and the next step.
 
+##### Machines without an agent
+
+An **unknown machine** is a machine that no agent of the database has
+(TASK-292.8, `design-machine.md` section 14). The app stops it and never deletes
+it by itself.
+
+`GET api/machine/unknown`
+
+```json
+{"available": true,
+ "machines": [{"name": "hagent-3f2a…", "reason": "no_agent", "agent": null,
+               "state": "stopped", "created_at": "2026-12-09T00:00:00Z",
+               "versions": 3, "deletable": true, "adoptable": true,
+               "error": null}]}
+```
+
+- `available` is false while the machine harness does not run.
+- `reason` is `no_agent`, `other_installation` (the machine has the ID of another
+  install, and the app does not change it), `other_name` (an agent has the ID of
+  the machine, but its machine has another name) or `delete_failed` (a person
+  deleted the agent, but Incus did not delete the machine: the app tries again, and
+  `error` says why it failed).
+- `agent` is the name of the agent of the database with the ID of the machine, else
+  `null`. `versions` is the number of its saved versions.
+
+`DELETE api/machine/unknown/{name}` stops and deletes the machine with its
+versions. It returns `{"deleted": true}`. 409 `agent_exists`: an agent of the
+database has the ID of this machine.
+
+`POST api/machine/unknown/{name}/adopt` with `{"name": "Heating"}` makes an agent
+with this name and the ID of the machine. It returns 201 with `agent_id` and
+`name`. The agent is off and has no permissions. When `agent` is not `null`, send
+`{}`: the answer is 200, and the agent has its machine again. 409
+`not_adoptable`: hagent cannot run this machine.
+
+Both give 404 `not_found` for the machine of an agent, 409 `not_writable` for a
+machine whose name does not start with `name_prefix`, and 502 `incus_failed`.
+
 ##### Harness requests
 
 A **harness request** is a request of a machine agent for a permission
@@ -2355,7 +2393,8 @@ characters. The machine can run or stop. The route waits for the lock of the
 agent, so a save never runs beside a start, a stop or a revert. 201 with the
 version, as in the list. 400 `bad_request`: a bad body. 404 `not_found`: the
 agent has no machine yet. 413 `too_large`: no room below the cap; the save
-removed no version. Retention never removes the newest operator version.
+removed no version. Past `versions_operator`, the save removes the oldest operator
+version after the new one is there. A save that fails removes no operator version.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`
 
@@ -2601,7 +2640,7 @@ good for 1.5 seconds.
  "processes": {"items": [{"pid": 212, "command": "python -m hagent_agent",
                           "cpu": 0.08, "memory": 148897792}],
                "count": 1, "more": false},
- "enabled": true, "fault": false, "held": false, "failed": null,
+ "enabled": true, "fault": false, "held": false, "failed": null, "failed_error": null,
  "ports": [{"name": "graph", "mode": "ui", "port": 8080, "title": "Heating graph",
             "path": "/", "state": "active", "methods": null,
             "url": "http://hagent.local:18000/graph/", "listening": true}],
@@ -2634,9 +2673,13 @@ good for 1.5 seconds.
 - `held` is true when the operator stopped the machine. It stays true when the
   stop failed or when a program on the host starts the machine, so `state` can be
   `running`.
-- `failed` is the last step that failed: `stop`, `start`, `restart` or `null`. A
-  start of the app counts too. It is `null` again when the machine reaches the
-  state of that step.
+- `failed` is the last step that failed: `stop`, `start`, `restart`, `limits` (Incus
+  did not take the limits of the agent) or `null`. A step of the app counts too. It
+  is `null` again when the machine reaches the state of that step. The app runs a
+  failed step of its own again each minute, and then less often (design-machine
+  section 14).
+- `failed_error` is the error of that step in one line of at most 300 characters,
+  else `null`.
 - `fault` is true when the machine is off after a crash or after a start that
   failed. The status sensor then shows `error`.
 
@@ -2705,7 +2748,8 @@ design-machine section 18.17). The default size is 80 columns and 24 rows.
   closes the WebSocket after each of them.
 - The error codes are `agent_not_found`, `harness_unavailable`,
   `machine_not_running`, `busy` (2 terminals for each agent, 8 for all),
-  `timeout`, `open_failed` and `audit_failed`.
+  `timeout`, `open_failed` and `audit_failed`. `timeout` says that the machine did
+  not open the shell in 15 s, or did not take an input in 10 s.
 - When the WebSocket closes, the app ends the shell. The audit log records each
   terminal.
 
@@ -2938,7 +2982,8 @@ the sender are `null`, and all people share one read mark.
 
 | Request | Body | Answer |
 |---|---|---|
-| `GET api/rooms` | none | `{"items": [<room>]}`, the last changed first |
+| `GET api/rooms?limit=&offset=` | none | `{"items": [<room>], "next_offset": 50}`, newest change first. The limit is 1 to 200, default 50. Start at offset 0. The last page gives `null` for the next offset. |
+| `DELETE api/rooms/{room_id}` | none | `{"deleted": true}`. A person deletes the room for everyone. Its messages, members, read marks, reactions and news go with it. |
 | `POST api/rooms` | `name` (1 to 120 characters), `agents` (a list of agent IDs, optional) | `201` with the room |
 | `GET api/rooms/{room_id}` | none | the room |
 | `PATCH api/rooms/{room_id}` | `name`, `paused` (true or false), each optional | the room |
@@ -3529,6 +3574,8 @@ targets of the calls of the agent in the last `days` days, newest first:
 
 - One item for each target and source. `source` is `audit` (change rows)
   or `testing` (record writes). A call to two entities counts for each.
+- If the latest audit entry for a target holds only some target IDs,
+  `last_target_count` gives the number before the app shortened the list.
 - `kind` is `entity`, `all`, `area`, `device`, `floor`, `label`, `service`
   or `command`. `entity_id` is the entity ID for the kind `entity`, else
   `null`.
@@ -3550,8 +3597,7 @@ targets of the calls of the agent in the last `days` days, newest first:
   is an ISO time that is not after the write time, in UTC. Else it is the
   write time. The window and the order use this time.
 - `skipped` counts the values of a record output that have another shape,
-  and the targets over 255 characters. The list leaves them out: the
-  history route refuses such a target.
+  targets over 255 characters and target IDs omitted from large audit requests.
 - `last_error` passes the redaction of the audit view (see "Audit log").
 
 Errors: `bad_request` (400) for a bad parameter, `agent_not_found` (404).
@@ -4621,14 +4667,15 @@ provider sends the reply in chunks as it makes them.
 
 | Key | Default | Content |
 |---|---|---|
-| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above the request limit is cut to that limit, and the app logs a warning at start. |
+| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above the request limit is cut to that limit, and the app logs a warning at start. The streamed model calls of a machine have the same limit. |
 
 The **request limit** is fixed at 900 s (TASK-82.1 removed the option
 `chat_request_timeout_seconds`). It is the longest time for one chat
 request. It includes all retries and the read of the whole reply. A request
 past this limit fails with `ModelRequestTimeout` and is not retried. A
 native compaction request (`/responses/compact`) does not stream: the
-request limit is its read timeout and its deadline. An old stored value of
+request limit is its read timeout and its deadline. It is also the read timeout of an
+unstreamed model call of a machine. An old stored value of
 the removed option still loads, so that an upgrade does not fail.
 
 A failed call with no usage costs an estimate when the provider can have
@@ -4666,7 +4713,7 @@ Terms:
 - **Reply**: a chat message of the operator that answers a pin.
 
 A machine agent pins a message through its channel ("Chat of a machine
-agent"). An agent has at most 20 open pins. Each new pin sends one notice
+agent"). An agent has at most 20 open pins and can add 120 in one hour. Each new pin sends one notice
 (see "Pin notice settings") and a `pins` change event. A runaway guard
 limits the notices: at most 10 for each agent in one hour. Above the limit,
 the app logs the pin and sends no notice. The pin itself works.
@@ -5109,18 +5156,24 @@ tool call or an audit write waits for at most one batch. The setting
 
 | Rows | The rows go when |
 |---|---|
+| Denied calls and their daily summaries | older than 30 days |
 | Permitted reads in the audit log | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows of the agent |
 | Invocations that ended | older than `chat_days`, or past the newest `chats_per_agent` rows of the agent |
 | Messages of the agent, and the ended operator messages and answers of its inbox | older than `chat_days`, or past the newest `chats_per_agent` rows of each of the two kinds |
+| Closed pins and their replies | closed for more than `chat_days`. A pin protects its post from the age and count rules until the pin expires. All pins go with a deleted agent. |
 | Decided harness requests | the message of the card is deleted |
 | Each row above | the agent is deleted. An invocation that a provider call names stays until `chat_days` |
 
 A **permitted read** is an audit row of a call that the scope check
 allowed, that changes no HA state and writes nothing. The rule never deletes
-an audit row of an HA change or of a denied call, a running invocation, or a
+an audit row of an HA change, a running invocation, or a
 pinned message. The provider calls stay, so the cost totals stay. The cap
 never deletes an invocation that a provider call names, and no row that is
 newer than 8 days.
+
+The byte limit of 256 MiB for agent posts also applies to recent posts.
+Each post counts for at least 1 KiB. Open pins, requests, questions and
+drafts stay. The app counts existing posts in batches after an update.
 
 ### Audit log
 
@@ -5131,7 +5184,7 @@ holds each change to HA, each denied call and each call of a machine through
 its channel (origin `machine`, also a read). Old rows can have the level
 `manage` or the origin `code`. `decision=allowed` lists the permitted rows, and
 `decision=denied` the denied calls only. `before` is an audit row ID: only
-older rows. The retention rule deletes the old permitted reads (see
+older rows. The retention rule deletes old permitted reads and denials (see
 "Retention of agent rows"). The other rows stay.
 
 `view` is `all` (the default), `changes` or `actions`. `view=changes` is the "Changes
@@ -5170,6 +5223,14 @@ has `shadow`: `true` for an old would-be write of the removed code harness.
 ```
 
 - `status` is `pending`, `ok`, `error`, `denied` or `dry_run`.
+- After 1,000 denials of one agent in a UTC day, one `audit.denied` row
+  holds the additional count in `request.count`. Its reason code is
+  `daily_summary`. It has no invocation or trace.
+- The app keeps requests up to 4 KiB for reads and denials and 256 KiB
+  for permitted changes. Above that limit it keeps the full size
+  (`request_bytes`) and the SHA-256 digest (`sha256`) of the sorted ASCII
+  JSON. It keeps short scalar fields (up to 255 characters), the first 20
+  IDs per target list and the total (`target_count`) as space permits.
 - `origin` is `machine` for an HA call from a machine through its channel.
   An old row can have `code` or `null`.
 - `previous` is the previous version of the item of an `admin` change.
@@ -5792,7 +5853,7 @@ Each later message has this form:
 | `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
 | `inputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed input: its spec, or its value (`value`). `id` is the agent ID. |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
-| `rooms` | `created`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
+| `rooms` | `created`, `deleted`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
 | `chats` | `read` | none. The app sends it when a reader read more of a chat (TASK-267.3). It does not name the reader. `id` is the agent ID. |

@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   createColumnHelper,
   createSortedRowModel,
@@ -292,8 +297,25 @@ export function AgentsList() {
   const phone = useMediaQuery(PHONE_QUERY);
   const chats = useQuery(chatsQuery());
   // The rooms (TASK-268.3). They can exist with no agent.
-  const roomsList = useQuery(roomsQuery());
-  const rooms = roomsList.data ?? [];
+  const roomsList = useInfiniteQuery(roomsQuery());
+  const rooms = Array.from(
+    new Map(
+      roomsList.data?.pages.flatMap((page) =>
+        page.items.map((room) => [room.id, room] as const),
+      ),
+    ).values(),
+  );
+  const moreRooms = roomsList.hasNextPage ? (
+    <button
+      type="button"
+      disabled={roomsList.isFetching}
+      onClick={() => {
+        void roomsList.fetchNextPage();
+      }}
+    >
+      {ROOMS_TEXT.more}
+    </button>
+  ) : null;
   const [newRoom, setNewRoom] = useState(false);
   const unread = useMemo(
     () => new Map((chats.data ?? []).map((c) => [c.agent_id, c.unread])),
@@ -529,6 +551,7 @@ export function AgentsList() {
               <RoomRow key={room.id} room={room} />
             ))}
           </ul>
+          {moreRooms}
         </section>
       ) : null}
       {deleting ? (
@@ -577,6 +600,7 @@ export function AgentsList() {
             rooms={rooms}
             pins={pinned}
           />
+          {moreRooms}
           <ErrorMessage error={chats.error} />
           <PinnedList />
           <LazyDetails className="agents-manage" summary={CHATS_TEXT.manage}>

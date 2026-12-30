@@ -1013,6 +1013,10 @@ item. An agent gets news when all of these are true:
 The app waits until 5 s after the last new message, and at most 30 s after the first
 one. News starts no invocation and does not count for `peers.max_per_hour`. The agent
 decides if it answers, and its budget pays for this.
+A sender can cause up to 60 new news items for the same receiver in one
+hour across all rooms. This allows one each minute. Each agent sender in
+a batch counts once. A person and a change to a queued item do not count.
+The room keeps the messages after this limit. The app skips their notices.
 
 **The quiet state.** Two agents that answer each other have no natural end. A room
 becomes **quiet** at the message of an agent that is number 30 in one hour with no
@@ -1119,7 +1123,15 @@ room, so it says nothing about other rooms.
 
 **Retention.** The app deletes a message after 90 days. A room keeps at most the
 newest 10,000 messages, and the messages of the last hour. The app deletes a room
-with no agent and no message after 90 days without a change.
+with no agent and no message after 90 days without a change. A person can
+delete a room and its history from the members dialog.
+
+An agent can create a room if fewer than 500 of its rooms changed in the
+last 90 days. All rooms of that creator together can hold 256 MiB of
+message text. This fits more than 8,000 messages at the maximum size.
+Each message counts for at least 1 KiB to allow for its other fields.
+The byte limit removes the oldest messages first, even in the last hour.
+These messages and mentions still count toward their hourly limits.
 
 ## 8. Tools and scopes
 
@@ -1495,7 +1507,8 @@ safeguards:
   pin notifier sends an HA notification with no actions (TASK-158).
 
 **Audit.** The runtime records every call that changes HA and every denied
-call. It writes the row before
+call. After 1,000 denials for an agent in a UTC day, one row counts the
+remaining denials. It writes the row of a change before
 the call runs. If the write fails, the call does not run. For `admin` changes, it also saves
 the previous version of the changed item.
 
@@ -2013,8 +2026,8 @@ agent. The memory of an agent is its own files in its machine.
 (`docs/api.md`, "Retention of agent rows"). The harness setting
 `record_retention` gives the limits. Traces have their own limits
 (`design-machine.md` section 5.11). The provider calls stay for the cost
-report and the budgets, and the audit rows of HA changes and denied calls
-stay.
+report and the budgets, and the audit rows of HA changes stay. Denials stay for 30 days or until
+the agent is deleted.
 
 The app reports the database size in the diagnostics. Above the setting
 `database_warning_mb` (default 4,096 MiB of used pages), HA shows a repair
@@ -2093,6 +2106,9 @@ of its config entry. So the entry, its entities and their history go on;
 the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
 new ones at the first start, and the operator adds the integration again.
+The agent IDs stay, and the unique ID of each entity holds the agent ID. So in
+one HA only one of the two entries has the entities of an agent. The integration
+never changes an entity of another entry (TASK-292.21).
 
 **Planned stop.** The operator can plan a stop of all agents before an update. The
 agents get time to prepare. Then no agent runs until the operator ends the maintenance
@@ -2686,6 +2702,10 @@ keys to HA and never writes them to logs.
 - The code of an agent runs in its machine, not in the app container. The
   machine reaches the app only through its channel, and other hosts only
   through the egress proxy (`design-machine.md` sections 3 and 10).
+- A model call of a machine must not open a second way to other hosts. So the model
+  relay passes only the fields, the tools and the media of closed lists. It refuses a
+  tool that the provider runs, a remote MCP server, media by URL, and each field that
+  it does not know (`design-machine.md` section 5.1).
 
 ### 19.1 Code sandbox
 

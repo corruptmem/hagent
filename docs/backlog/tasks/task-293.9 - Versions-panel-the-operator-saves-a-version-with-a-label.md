@@ -1,9 +1,11 @@
 ---
 id: TASK-293.9
 title: 'Versions panel: the operator saves a version with a label'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:51'
+updated_date: '2026-12-30 17:58'
 labels:
   - review
   - idea
@@ -32,3 +34,9 @@ Source: code review of 2026-12-30, feature S9. The operator has not selected thi
 - [ ] #2 The retention keeps a fixed number of them and never removes the newest one.
 - [ ] #3 The versions panel has the control and shows the new version with its label.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "files"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

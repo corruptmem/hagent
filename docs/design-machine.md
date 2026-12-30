@@ -614,6 +614,7 @@ of its own error shape that best fits it.
 | `person_not_found` | A message names a person who is not in the list of the people (section 5.7.2). | 404 | n/a | n/a | n/a | n/a |
 | `not_supported` | The path or command is outside the subset. | 404 | `invalid_request_error`, `not_supported` | `not_found_error` | 404 | `unknown_command` |
 | `scope_denied` | The scope check refused the call. | 403 | `permission_error`, `scope_denied` | `permission_error` | 403 | `unauthorized` |
+| `agent_off` | The operator turned the agent off or deleted it, and its machine still stops (section 5). | 403 | `permission_error`, `agent_off` | `permission_error` | 403 | n/a |
 | `model_not_allowed` | The model is unknown or `allowed_models` does not allow it. | 403 | `permission_error`, `model_not_allowed` | `permission_error` | n/a | n/a |
 | `budget_spent` | A budget refused the reservation. | 402 | `insufficient_quota`, `budget_spent` | `billing_error` | n/a | n/a |
 | `rate_limited` | A runaway limit refused the call. | 429 | `rate_limit_error`, `rate_limited` | `rate_limit_error` | 429 | `home_assistant_error` |
@@ -639,7 +640,7 @@ of its own error shape that best fits it.
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request, an output with a new unit (sections 5.3, 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
 | `inbox_full` | An inbox has too many waiting items (sections 5.7.6, 6). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
-| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). | 403 | n/a | n/a | n/a | n/a |
+| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). Or a model call has a field, a tool or media that the channel does not pass (section 5.1). | 403 | `permission_error` | `invalid_request_error` | n/a | n/a |
 
 Rules:
 
@@ -718,6 +719,16 @@ SDKs retry such a status. This also covers faults that can pass, such as
 `ha_unavailable` (503). That is intended: the SDKs retry at once in a
 short loop, and the agent code decides when to try again.
 
+**An agent that is off (TASK-292.12).** The machine needs time to stop: up to 30 s, or
+longer when the stop fails. The channel does not wait for this. When the operator turns
+the agent off or deletes it:
+
+- Each new request gets the code `agent_off`. HA and the provider get nothing. The app
+  reads the switch in the database for each request.
+- The app ends the open requests of the agent at once: the HA WebSockets, the radio
+  streams, the model calls and the long polls.
+- `/otel/...` still takes the traces. They only record what the agent did.
+
 ### 5.1 Model APIs: `/llm/openai/v1/...` and `/llm/anthropic/v1/...`
 
 **Subset.** Pydantic AI 2.80.0, `openai` 3.66.0 and `anthropic` 2.18.0
@@ -742,7 +753,11 @@ and other tools read it to check a key.
 - The channel accepts a key in `Authorization: Bearer` or in
   `x-api-key`, and ignores it. It removes both headers and adds the
   upstream key of the surface.
-- It passes `anthropic-version` and `anthropic-beta` through.
+- It passes `anthropic-version` through. Of `anthropic-beta`, it passes only the
+  values of the list `ANTHROPIC_BETAS` in `providers/relay.py`. It drops each other
+  value.
+- It passes only the fields, the tools and the media of closed lists. See "Closed
+  lists" below.
 - `model` must name a model that the meter knows and that the setting
   `allowed_models` allows (TASK-157). The harness settings of the machine
   harness can narrow the list (ADR note of 2026-12-09 on per-harness
@@ -771,8 +786,9 @@ and other tools read it to check a key.
   refuses a higher, unknown or unbounded effort with HTTP 403
   `model_not_allowed`.
 - **The check is closed.** On a capped model, the relay refuses each
-  top-level field that `json_effort.py` does not list, and the text names the
-  field. It also refuses an effort inside the conversation
+  top-level field that `json_effort.py` does not know, and the text names the
+  field. Its lists are the closed lists below, without the fields that can hide an
+  effort. It also refuses an effort inside the conversation
   (`configuration_update`, or `output_config` in a message), the effort of a
   hosted tool, the reasoning mode `pro`, and a conversation that the provider
   holds (`previous_response_id`, `conversation`, `thread`). For OpenRouter it
@@ -831,9 +847,8 @@ The rules of this section apply, with these differences:
 
 - The meter reserves the expected cost before the upstream call, as
   design section 17 says: the prompt with a cold cache, and the full
-  output limit. A request without `max_tokens` (OpenAI) reserves the
-  output limit of the model from the price table. The channel does not
-  add a field to the request.
+  output limit. A request without an output limit gets the limit that the
+  app reserves (see "Output limit" below).
 - **Prompt cache (TASK-210.37).** The channel sends the cache marks of a
   request to the provider. A write into the prompt cache can
   cost more than uncached input: for Anthropic 1.25 times for 5 minutes, and 2
@@ -914,24 +929,33 @@ The rules of this section apply, with these differences:
   - An inline PDF keeps the request text rate of 1 token per 3 base64
     characters. The relay has no quick, reliable way to estimate how
     much text the provider extracts. A small compressed PDF can expand
-    to much more text. For media by URL or file ID, the estimate counts
-    the reference in the request. Reported usage corrects the estimate
-    after the call.
+    to much more text. Reported usage corrects the estimate after the call.
   - A known context window caps the total input estimate. The estimate
     works without a known context window.
-- The output reservation uses the request limit
-  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
-  The price table has no output limit for each model. So a request
-  without a limit reserves the setting `chat_max_output_tokens`, and the
-  meter records the real cost after the call.
-- The reservation counts one choice. A chat request with `n` above 1
-  makes more output. The tools of the responses API that have a fee of
-  their own (`web_search`, `code_interpreter`) are not in the token
-  price. After an OpenRouter call, the meter records the real cost
-  (`usage.cost`). After a direct OpenAI call, the recorded cost does not
-  hold these parts.
+- **Output limit (TASK-292.44).** The output reservation uses the request limit
+  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`). A value that is
+  not a whole number above 0 is refused. Only for Anthropic, `max_tokens: 0` passes: the
+  call fills the prompt cache and makes no output, so the app reserves the input. When a request has no limit, the relay puts
+  the limit that it reserves into the request. The provider then cannot make more
+  output than the reservation has. The limit also counts the thinking of the model.
+  - The relay tries 32,000, 16,000 and 8,000 tokens and then the setting
+    `chat_max_output_tokens` (default 4,096). It takes the first one that fits the
+    budgets. A step above the last one must fit two times, so that one call leaves
+    room for other calls. A larger setting is the lowest limit.
+  - No limit is above the maximum of the model. The daily OpenRouter list has this
+    maximum (`top_provider.max_completion_tokens`), and `output_limits.py` has it for
+    the older OpenAI models. The steps above the setting also stay in the rest of
+    the context window.
+  - The limit is above the token budget for the thinking in the request
+    (`reasoning.max_tokens` or `thinking.budget_tokens`). When this budget is not below
+    the maximum of the model, the relay refuses the call (`bad_request`), and the text
+    names both numbers.
+  - A decision call gets no limit, because its output costs nothing.
+- The output reservation counts each answer that a chat request asks for (`n`).
 - A direct OpenAI chat stream sends its usage only when the request sets
-  `stream_options.include_usage`. The channel does not add the field. A
+  `stream_options.include_usage`. The relay always sets it (TASK-292.44). When the
+  program did not ask for it, the relay removes the usage chunk from the stream: the
+  chunk with `usage` and an empty list `choices`. A
   stream without usage costs an estimate (design section 18). The relay
   counts the UTF-8 bytes of the streamed output (the text, the thinking
   text and the tool call arguments of each delta, also of each choice).
@@ -965,6 +989,70 @@ The rules of this section apply, with these differences:
   of the channel itself (a refusal, the 502 of the key case, a reply that
   is not JSON) carry `x-should-retry: false`.
 - The meter records each call with the purpose `machine`.
+- **A call that breaks (TASK-292.2).** The connection to the provider can fail before
+  the machine has a part of the answer. The machine then gets `upstream_error` (502)
+  with `x-should-retry: false`, because a retry of the SDK would pay again. When the
+  request had left the app, the provider can have done the work. So the call costs
+  the estimate, which is the input of the reservation. A program that closes its
+  connection before the answer starts causes the same cost. A connect error costs
+  nothing, because no request left the app.
+- **Time limits (TASK-292.2).** The read timeout of a stream is
+  `chat_read_timeout_seconds` (default 120 s). It limits each gap between two parts.
+  An unstreamed call sends nothing until its end, so its read timeout is the request
+  limit of 900 s.
+
+**Closed lists (TASK-292.1).** The provider reads each field of a request, and it
+adds new fields at any time. So the relay passes only what `json_fields.py` lists.
+It refuses each other request with HTTP 403 `request_not_allowed`, and the provider
+gets no request. The text names the field, for example `tools[0]`. The SDK of the
+agent puts this text into its error. The default agent shows it in the span of the
+model call and as the cause of the item that waits.
+
+A **provider tool** is a tool that the provider runs, for example a web search. The
+provider can then connect to a host that the request names. The egress list of the
+machine does not see this connection.
+
+| Part of a request | What passes | What the relay refuses |
+|---|---|---|
+| Top-level fields | The list of the surface | Each other field, also with the value `null` |
+| Tools | `function`, `custom`, and the tools that the program runs: `apply_patch`, `local_shell`, `shell` with the environment `local`, `computer`, and the bash, text editor, memory, computer and browser tools of Anthropic. Also `tool_search` with `execution: "client"`, and the tool search of Anthropic (see below). | Each other type, for example `web_search`, `web_fetch`, `code_interpreter`, `code_execution`, `image_generation`, `file_search`, `tool_search` that the provider runs, `mcp`, `mcp_toolset` and `openrouter:*` |
+| Other ways to a provider tool | Nothing | `web_search_options`, `plugins`, `container`, `mcp_servers`, and a model that searches in each call (`:online`, `perplexity/*`, and the search and research models of OpenAI) |
+| Media | Data in the request: a data URL or base64 | A URL, and a file ID |
+| Content | The part types and the item types of the list | Each other type, for example `item_reference` and `compaction_trigger` |
+| Data that the provider holds | Nothing: the account of the app is the same for each agent | `previous_response_id`, `conversation`, `prompt`, `thread` |
+| Price | `service_tier` as `auto` or `default` (Anthropic: `auto` or `standard_only`), `speed` as `standard`, `inference_geo` as `global` | Each other value, for example `priority`, `flex`, `fast` and `us`. The price table does not have these prices. |
+| Audio | Audio input on OpenRouter, which reports the cost | Audio output, and audio input on OpenAI: the price table has no audio price |
+| Work that the usage does not count, or that comes later | `context_management` of Anthropic that removes old tool results or old thinking | `background`, a compaction by the provider, `fallbacks`, the reasoning mode `pro` |
+
+- A field of the list with a value that asks for nothing passes, for example
+  `background: false`, `mcp_servers: []` or `previous_response_id: null`.
+- The arguments of a tool call, a JSON schema and the past work of a provider tool in
+  the history are data. The relay checks only the files in such a record, for example
+  the document in a `web_fetch_tool_result`: the provider reads the file again, so the
+  media rules apply. The URL of the record itself only says where the answer came from.
+- **The tier of OpenAI.** In a chat or a Responses call to OpenAI, the relay always
+  sends `service_tier: default`, the standard price. Without the field, or with `auto`,
+  OpenAI takes the tier of the project of the operator. That tier can have a higher
+  price, and the price table does not have it.
+- **Tool search.** This tool finds the tools that the model needs, so that a request
+  can have many tools. The relay passes the one of Anthropic (`tool_search_tool_*`),
+  although Anthropic runs it. The documents of Anthropic say that it searches only the
+  tools of the request, in memory. They also say that it is not metered, and that a tool
+  that it loads counts as input tokens. So it uses no host and its price is known. The
+  documents of OpenAI do not give the cost of a search that OpenAI runs. OpenRouter runs
+  more than one model turn for it. So there, only a search that the program runs passes.
+- **A model that searches the web in each call** is not in the model list of the agent.
+  When it is the saved model of the agent, `/self` keeps it and says why it is blocked.
+- A cache breakpoint of OpenAI must have the lifetime `30m`. The reservation reads
+  only the lifetime of the request.
+- The lists come from the request types of the SDKs, the references of the providers,
+  and the requests that real programs send: the default agent, Codex CLI, Claude Code
+  and pi. `tests/fixtures/relay_requests.json` has the shapes of these requests. An
+  SDK update with a new field fails a test, and the field then needs a decision.
+- **Coding programs in a machine.** Codex sends the tool `web_search` by default for
+  some models. Set `web_search = "disabled"` in its `config.toml`. Do not use its
+  fast mode: it sends `service_tier: priority`. In Claude Code, forbid the tool
+  `WebSearch`, and do not use the fast mode.
 
 ### 5.2 HA APIs: `/ha/api/...` and `/ha/api/websocket`
 
@@ -1496,6 +1584,9 @@ budget day from the meter (TASK-210.4).
   is 0 or less, or it refused a call of this agent in the last 30 minutes that
   needs more than the rest. A refused call of another agent does not count. So
   no agent can stop the others with a large call that costs nothing.
+- `limits` gives the limits in the Incus config of the machine (TASK-292.22). A
+  value is `null` when Incus has no limit that the app can read. While Incus does
+  not answer, each value is `null`: the app does not know the limits then.
 - `allowed_models` gives each permitted model key once. The previous
   choice of an existing machine comes first if permitted. Next comes
   `openai/gpt-5-mini` if permitted, then literal entries in setting order,
@@ -3086,8 +3177,8 @@ Rules:
   `machine`. The executor refuses a call of an agent without the group with
   `tool_off`, before the tool reads the store. The channel answers
   `scope_denied` (403). The agent is the agent of the socket, with its
-  current definition. Each call gets an audit row, as each HA read of the
-  channel does.
+  current definition. Calls within the channel limit use the audit rules
+  of section 8 of the design.
 - **Times.** A query time is ISO 8601 text or seconds since the epoch. A
   time without a zone is UTC. A time in an answer is seconds since the
   epoch (UTC), as the store keeps it.
@@ -3330,7 +3421,9 @@ Room and message:
   number, the page holds the newest messages. `limit` is 1 to 200, default 50.
 - Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`,
   `peer_sub_agent`, `mention_all_not_allowed` (403), `peer_not_found`,
-  `peer_off`, `room_full` (409), `rate_limited` and `unavailable`.
+  `peer_off`, `room_full`, `room_limit` (409), `rate_limited` and `unavailable`.
+  At `room_limit`, use an existing room or ask a person to delete an unused room.
+  A room stops counting after 90 days without a change.
 - An invite of an agent that is not in `peers.send_to` gives `peer_not_allowed`,
   also when no agent has the ID.
 - `hears` of a member is `all` or `mentions`. A person sets it for each room.
@@ -3818,9 +3911,24 @@ does not report the unpacked image size). `GET /self` shows
 `machine.limits` can set a lower memory, CPU or disk limit for one machine.
 The settings are the ceilings: a save above a setting fails, and the outer
 shell also clamps each value to the setting when it applies it. So a later
-lower setting applies at once. The outer shell patches the Incus config and
-the root disk at the next converge, with no restart. Section 19 has the
-rules.
+lower setting applies at the next start of the app. The outer shell patches the
+Incus config and the root disk at the next converge, with no restart of the
+machine. Section 19 has the rules.
+
+The config key `user.hagent.limits` holds the limits that the app wrote last
+(TASK-292.22). The app writes the limits when this key is not the wanted value,
+in one patch with the key. So a patch that failed runs again. A limit that a
+person changed with Incus stays until the limits of the agent or the settings
+change. A machine from an app without this key gets the limits once, at the first
+start after the update. This can raise a limit that a person lowered with Incus,
+because the app cannot tell it from an old one.
+
+The app writes the root disk only when its size is another one. It then keeps the
+settings `limits.read`, `limits.write`, `limits.max`, `size.state` and
+`boot.priority` of the disk. It names each other setting that it removes in the log.
+
+`GET /self` reads the limits from the Incus config, so it shows what the
+machine has. A limit that Incus does not have is `null`.
 
 **A full disk (TASK-210.38).** Incus writes its own files, for example
 `backup.yaml`, into the volume of the machine at each start and each
@@ -3942,13 +4050,16 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | HA WebSocket subscriptions | 200 for all connections of one agent together | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
+| Changes to output and device definitions | 600 in 60 s, enough to create 500 outputs and 50 devices and make 50 edits | output service | `rate_limited` |
 | Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |
 | Input changes | `guardrails.max_output_changes` in 60 s for the changes from HA, and the same number for the values that the agent sets | input service | `rate_limited`; HA shows an error for a change from HA |
 | Outputs and inputs | `guardrails.max_outputs` together (default 100) | output and input service | `bad_request` |
 | Ports | 16 | channel server | `rate_limited` |
-| Pins | 20 open | pin service | `rate_limited` |
+| Pins | 20 open, 120 new in one hour (six sets of 20) | pin service | `rate_limited` |
 | Drafts | 20 at the same time | message service | `rate_limited` |
 | Named people | 50 on one message | message service | `bad_request` |
+| Radio queries and stream starts | 600 in 60 s per channel, as for HA reads | channel server | `rate_limited` |
+| Agent messages | 600 new texts in one hour including drafts, as for steps. Texts and steps share 256 MiB per agent, at least 1 KiB per post for metadata. This fits 1,000 maximum-size posts. | message service | `rate_limited` or remove oldest unpinned posts first |
 | Steps | 600 in one hour | message service | `rate_limited` |
 | Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
 | Inbox items waiting | 1000 queued or leased for each inbox; events count only against events; changes of inputs count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
@@ -3964,9 +4075,10 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | A2A sends and mentions in rooms | `peers.max_per_hour` for each pair, together | peer service | `peer_rate_limit` |
 | API calls (section 5.15) | 600 in 60 s for each caller and receiver; 8 open for each caller and port; 4 MiB for one request body; 300 s to the start of the answer and between two parts of it | channel server | `rate_limited`, `too_large`, `port_timeout` |
 | Stored bodies of the calls to one agent (section 18.20) | 64 MiB for the A2A and API calls together, queries included; 250,000 API calls | traffic record | the app removes the oldest API bodies, then the oldest queries, then the oldest message bodies |
-| Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 600 posts of one agent in one hour | room service | `room_full`, `rate_limited` |
+| Rooms | 20 agents in a room, 50 new rooms of one agent in 24 hours, 500 rooms changed in the last 90 days per agent creator (ten days at the creation limit), 256 MiB of messages for each agent creator, 600 posts of one agent in one hour | room service | `room_full`, `room_limit`, `rate_limited` |
 | Reactions | 5 emojis of one sender and 20 different emojis on a message | room service | `conflict` |
 | Changes of rooms | 600 changes of reactions, and 600 of `PUT /rooms/hearing`, of one agent in one hour. A call that changes nothing does not count | room service | `rate_limited` |
+| News of one agent for another | 60 new items in one hour across all rooms | room service | further messages stay in the room without a new item |
 | Talk of agents only | 30 messages in one hour with no message of a person (design section 7.8) | room service | no news, and `room_quiet` for a mention |
 | Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
@@ -3979,6 +4091,131 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 Root in the machine cannot change a limit (spike, section 5). The
 settings view shows the limits. A hit of a limit goes into the record of
 the agent and into Report.
+
+### Store bounds
+
+A row limit applies to the named field or payload.
+A rate limits new rows.
+It does not set a maximum size on disk. Sizes exclude SQLite pages and
+indexes. The table gives the default settings. The code paths start in
+`components/hagentd/src/hagent_app/`.
+
+In the retention column, **delete** means that the app removes the rows
+when it deletes the agent. This can take several background batches.
+`agents/store.py` does the immediate work. `agents/retention.py` and
+`agents/record_retention.py` do the background work. The **chat rule**
+keeps 400 days or 20,000 rows of each kind. The count limit protects the
+last eight days. The byte limit can remove newer posts. The **trace rule**
+keeps seven days, 256 MiB of spans and model messages per agent and 2 GiB
+in all. See the setting descriptions in `api.md` for the exceptions.
+
+| Store | One row or item | Per agent or stated scope | Retention and agent deletion | Code |
+|---|---|---|---|---|
+| `agents` | Identity and current version | One | Keep the identity for history | `agents/store.py` |
+| `agent_versions` | One validated definition | One per change, no count cap | Keep for history and references from the audit | `agents/store.py` |
+| `invocations` | One request and result, size varies by source | Chat rule for ended runs | Delete ended runs. Keep paid runs until the age limit for reports. Keep legacy history, active runs and the last row ID | `agents/record_retention.py` |
+| `invocation_records` | Legacy run details | No new records | Delete in windows | `agents/retention.py` |
+| `pipeline_prune` | Position and time | One | Keep progress so the next prune can skip completed work | `agents/retention.py` |
+| `provider_calls` | One metered call | No count cap | Keep for costs and budgets | `providers/meter.py` |
+| `budget_reservations` | One amount per pending call | Active reservations | Release on completion or startup. Keep pending charges through deletion | `providers/meter.py` |
+| `budget_holds` | Amount and day | By payer | Keep for the budget day or until reset at startup | `providers/meter.py` |
+| `tool_audit` | Requests of reads and denials 4 KiB, permitted changes 256 KiB. No size limit on the previous value (`previous`) | No count limit on permitted changes. Reads 100,000. Denials 1,000 plus one summary per UTC day | Reads 14 days and denials 30 days, then delete. Keep the last read ID and the permanent change history | `tools/audit.py`, `agents/record_retention.py` |
+| `audit_large_calls` | Group target up to 200 characters, status and trace flag | One per large audit row | Keep with its audit row for the hourly view. Remove with the row | `machine/trace_view.py` and `storage/migrations/20261230172509_audit_large_calls.sql` |
+| `audit_denials` | Day, count and summary ID | One per active day | Delete. Prune previous days | `tools/audit.py` |
+| `audit_sequence` | One integer | One per installation | Keep to prevent ID reuse | `tools/audit.py` |
+| `tool_scope_snapshots` | Entity sets from the registry | One | Keep last comparison state with the agent identity | `tools/monitor.py` |
+| `code_chat_posts` | Text 64,000 characters or step 200 | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `machine_messages` | One post, up to 6 choices and 10 attachments | One per post | Prune with missing posts. Delete | `machine/messages.py` |
+| `machine_chat_order` | One sequence number | One per ended text or card | Prune with missing posts. Delete | `machine/chat_reads.py` |
+| `machine_chat_reads` | One read position | One per reader | Replace on read. Delete | `machine/chat_reads.py` |
+| `machine_chat_readers` | Initial position | One per reader across agents | Keep for unread counts in other chats | `machine/chat_reads.py` |
+| `code_pins` | Title 120 characters | 20 open and 120 new per hour, separate request cards | Keep open pins. Prune after 400 days closed. Delete | `pins/store.py`, `agents/record_retention.py` |
+| `code_pin_replies` | One operator reply | No count cap per pin | Remove with the pin. Delete | `pins/store.py`, `agents/record_retention.py` |
+| `machine_requests` | One validated request and decision | 10 open, 30 new per day | Keep open requests. Prune decided requests with the card. Delete | `machine/requests.py` |
+| `machine_options` | 8 options, 8 choices each | One set, 60 changes per hour | Replace on change. Delete | `machine/options.py` |
+| `machine_files` | 25 MiB per file | 1 GiB, 120 uploads per hour, 10 GiB in all | Prune unused files after 24 hours and attachments after their messages go. Delete | `machine/files.py` |
+| `machine_inbox` | By kind, event data 64 KiB | 1,000 waiting per inbox, 10,000 waiting events in all, 1 GiB of ended events | Keep waiting items. Chat rule for messages and answers, 30 days for other ended items. Delete. Preserve the last chat ID | `machine/inbox.py`, `agents/retention.py` |
+| `machine_inbox_drops` | One drop and reason | No separate count cap | 24 hours. Delete | `machine/inbox.py`, `agents/retention.py` |
+| `message_sizes` | One size and lookup key | One per chat post or message of an agent-created room | Remove with the source. Shared room history survives deletion | `storage/message_limits.py` and SQL triggers |
+| `message_usage` | One byte count | One per store kind | Remove at zero. Shared rooms retain their count | `storage/message_limits.py` and SQL triggers |
+| `message_backfill` | One position | One per store during upgrade | Remove after the last batch | `storage/message_limits.py` |
+| `machine_traces` | One trace ID and summary | One per trace | Trace age rule. Delete | `machine/traces.py` |
+| `machine_spans` | 64 KiB per span | 5,000 per request, 50,000 per hour, 200,000 per day | Trace rule. Delete | `machine/traces.py` |
+| `machine_model_messages` | 4 MiB per model message | Shared trace allowance | Remove after the last reference. Delete | `machine/traces.py` |
+| `machine_span_refs` | One span and message ID | 10,000 references per span | Remove with the span. Delete | `machine/traces.py` |
+| `machine_span_counts` | Counts per hour and reason | By trace age | Trace age rule. Delete | `machine/traces.py` |
+| `machine_trace_usage` | Byte count | One | Update with trace changes. Delete | `machine/traces.py` |
+| `machine_agent_images` | One image reference | One | Delete by trigger | `machine/images.py` |
+| `machine_images` | Image fingerprint, size and state | Shared by image | Keep images while in use by other machines | `machine/images.py` |
+| `machine_legacy_models` | Model key and effort | At most one | Preserve the migrated choice with the old agent identity | `machine/component.py`, `agents/store.py` |
+| `machine_states` | State change, reason and count | By age | 30 days. Delete | `machine/states.py`, `agents/retention.py` |
+| `machine_state_marks` | One observation | One | Replace on observation. Delete | `machine/states.py` |
+| `machine_wake_marks` | Version number | One | Replace on definition wake. Delete | `machine/definition_wake.py` |
+| `machine_holds` | Time | One | Remove on release. Delete | `machine/states.py` |
+| `machine_steps` | Action and time | One | Clear after the action or at restart. Delete | `machine/states.py` |
+| `Machine disk` | One root volume | 10 GiB plus image allowance | Delete the machine and its snapshots | `machine/config.py`, `machine/limits.py`, `machine/lifecycle.py` |
+| `machine_versions` | Snapshot reference and label of 200 characters | 60 agent saves per day, machine disk cap | Version policy. Keep removed references for two days. Delete | `machine/versions.py` |
+| `machine_reverts` | Two version names, the time and the installation ID | One, only for an agent that exists | Remove at the end of the revert, also after a fault that ends it. A revert that the app did not finish keeps it until the next start or repair. Delete | `machine/versions.py`, `agents/store.py` |
+| `machine_backup` | 100 exclusion patterns | One list | Replace on change. Delete | `machine/export.py`, `machine/versions.py` |
+| `machine_repos` | Path 4,096 bytes | 16 registrations, 2 GiB per mirror and 8 GiB with quarantines per agent | Unregister releases sync and push state. Delete | `agents/definition.py`, `machine/repos.py`, `machine/mirror.py` |
+| `machine_origins` | Port | One from the configured range | Delete | `machine/origins.py` |
+| `machine_origin_freed` | Port and time | One per freed port across agents | Keep for port reuse order | `machine/origins.py` |
+| `machine_ports` | Title 120 and path 256 characters | 16 | Remove on unregister. Delete | `machine/ports.py` |
+| `machine_port_optins` | One webhook decision | One per port name | Remove on port removal or relevant change. Delete | `machine/ports.py` |
+| `machine_port_calls` | Call metadata | Peer limit for counted sends, no total row cap | 30 days. Delete for the receiving agent | `machine/a2a.py`, `agents/retention.py` |
+| `machine_api_calls` | Path 512 and query 4,096 characters | 250,000 calls, query shares the body allowance | 30 days or size limit. Delete for the receiving agent | `machine/traffic.py` |
+| `machine_call_bodies` | Stored text 65,536 characters | 64 MiB with queries per receiver | 30 days or size limit. Delete for the receiving agent | `machine/traffic_text.py`, `machine/traffic.py` |
+| `machine_call_reads` | Method, path and count | 200 paths per pair | 30 days. Delete for the receiving agent | `machine/traffic.py` |
+| `machine_egress` | Host, port, result and counts | 10,000 refused and 10,000 other records | 30 days. Delete | `machine/egress_log.py`, `machine/egress.py` |
+| `machine_egress_days` | Two byte counts | One per day | 30 days. Delete | `machine/egress_log.py`, `agents/retention.py` |
+| `managed_devices` | One device spec | 50 devices, 600 changes per minute with outputs | Remove on request. Delete | `outputs/component.py` |
+| `managed_outputs` | Spec and value, snapshot limit 1 MiB | 100 with inputs, 600 spec changes per minute with devices | Remove on request. Delete | `outputs/component.py`, `outputs/spec.py` |
+| `managed_inputs` | One spec and value | 100 with outputs | Remove on request. Delete | `inputs/store.py`, `inputs/component.py` |
+| `Output images` | 4 MiB | 32 MiB | Keep only the latest image of each output. Delete | `outputs/images.py`, `outputs/component.py` |
+| `output_writes` | One value and attributes | 2,000 per key and shadow flag | Oldest go first. Delete | `outputs/history.py` |
+| `rooms` | Name 120 characters | 500 changed in the last 90 days per agent creator, 50 new per day | Keep for other members. A person can delete. Remove empty inactive rooms after 90 days | `rooms/store.py` |
+| `room_members` | Membership and cursor | 20 agents per room | Leave on removal. Delete | `rooms/store.py`, `agents/store.py` |
+| `room_messages` | 8,000 characters | 600 posts per hour, 256 MiB across an agent creator's rooms | Keep for readers for 90 days, newest 10,000 and last hour subject to byte limit | `rooms/store.py` |
+| `room_mentions` | One target and state | 20 per message, accepted sends share the peer limit | Keep with shared messages for delivery history | `rooms/store.py`, `peers/service.py` |
+| `room_withheld` | One target ID | At most one per member per message | Keep with shared messages to enforce visibility | `rooms/store.py` |
+| `room_reads` | Read position | One per person per room | Keep with shared rooms for unread counts | `rooms/store.py` |
+| `room_reactions` | One emoji | Five per sender and 20 distinct per message | Keep with shared message history | `rooms/reactions.py` |
+| `room_hearing` | Hearing flags | One | Replace on change. Delete | `rooms/hearing.py`, `agents/store.py` |
+| `room_wakes` | Retry count and times | One | Remove after wake. Delete | `rooms/news.py`, `agents/store.py` |
+| `room_rate_history` | Time and sender with optional recipient | One per removed recent agent post or counted mention | Keep through the one-hour rate window across removals | `rooms/store.py`, `peers/service.py` |
+| `room_news_rate` | Pair and time | 60 new deliveries per directed pair per hour | Keep through the one-hour rate window across removals | `rooms/news.py`, `rooms/store.py` |
+| `scheduler_items` | Trigger data and instructions, 4,000 characters each | 20 triggers | Remove with the schedule or subscription. Delete | `scheduler/specs.py`, `scheduler/component.py`, `scheduler/store.py` |
+| `scheduler_runs` | One due run | By age | Keep for scheduler history for 30 days even after deletion | `scheduler/store.py` |
+| `scheduler_events` | One received event | By age | Keep for scheduler history for 30 days even after deletion | `scheduler/store.py` |
+| `shutdowns` | Reason 500 characters | One per installation shutdown | Preserve maintenance history across deletion | `maintenance/service.py`, `maintenance/store.py` |
+| `shutdown_agents` | Note 500 characters | One per shutdown | Keep with shutdown history for the maintenance report | `maintenance/service.py`, `maintenance/store.py` |
+| `outside_proposals` | Title 200 and note 2,000 characters | 100 open | Keep closed proposals for 180 days. Delete | `outside/proposals.py`, `outside/stores.py` |
+| `outside_access` | One grant | 200 connected programs per installation | Shared grant follows its access policy | `outside/access.py` |
+| `outside_tokens` | One token hash and times | Token issue rate per grant | Remove on expiry or grant cleanup | `outside/access.py` |
+| `skills` | One skill identity | By skill ID | Keep library entries until skill removal | `skills/store.py` |
+| `skill_versions` | 1 MiB per skill | No separate per-agent version cap | Keep shared version history with the skill | `skills/format.py`, `skills/store.py` |
+| `app_info` | Key and value | Installation keys | Keep installation identity | `app.py` |
+| `app_settings` | One validated setting | One per key | Replace or reset for the installation | `settings/service.py` |
+| `app_settings_history` | One settings change | No count cap | Keep installation history | `settings/service.py` |
+| `openrouter_prices` | One catalogue entry | One per model | Replace on catalogue refresh | `providers/openrouter_prices.py` |
+| `login_sessions` | One session | By user | Expire on inactivity or after 180 days | `login/sessions.py` |
+| `push_devices` | One subscription | One per session or endpoint | Follow the user session and push key | `push/devices.py` |
+| `approval_requests_backup` | Legacy request | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `approval_answers_backup` | Legacy answer | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `approval_rules_backup` | Legacy rule | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `code_requests_backup` | Legacy request | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `code_settings_backup` | Legacy settings | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `code_summary_backup` | Legacy summary | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `guardrail_models_backup` | Legacy model rules | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `harness_settings_backup` | Legacy settings | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `knowledge_store_types_backup` | Legacy type | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `pipeline_settings_backup` | Legacy settings | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `runaway_limits_backup` | Legacy settings | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `settings_backup_task159` | Legacy settings | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `trigger_items_backup` | Legacy trigger | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `trigger_wake_up_backup` | Legacy flag | Fixed at migration | Keep for migration history | `storage/migrate.py` |
+| `schema_migrations` | Version and name | One per migration | Keep installation schema history | `storage/migrate.py` |
+| `sqlite_sequence` | Last assigned ID | One per table with automatic numbering | SQLite keeps it for the installation | `storage/migrate.py` |
 
 ## 7. Delivery and inbound calls
 
@@ -4686,7 +4923,11 @@ The operator sees the records in the /report panel (`GET
   The prefixes are `agent`, `schedule`, `definition`, `operator` and `broken`. So
   retention works also without a record in the database. The table
   `machine_versions` holds the label and the time of each agent save.
-  Retention ignores a snapshot with another name.
+  Retention ignores a snapshot with another name. The order of two versions of
+  one second comes from their records, because the end of the name is random. A
+  version with no record has the time of Incus.
+- **Save of the operator.** The version that it replaces goes only after the
+  new one is there, so a save that fails removes no version of the operator.
 - **Schedule.** An app task saves the daily version, not
   `snapshots.schedule`. Reason: a save past the cap must first run
   retention and can fail with `too_large` (section 5.8). Incus cannot do
@@ -4780,6 +5021,8 @@ The operator sees the records in the /report panel (`GET
     shell restores the broken version, starts the machine again and
     gives the error. So the machine is never on the target version with
     an error to the operator.
+  - The app stops in the middle: the next start finishes the revert
+    (section 14, "The start of the app").
   - The `/mnt/broken` device fails: the revert goes on without it. The
     answer and the wake item have `broken_mounted: false`.
   - A version can lack the disk devices below `/hagent` after a failed
@@ -4996,17 +5239,101 @@ Implementation (TASK-210.3):
   other harnesses and the app go on.
 - After the check passes, the app converges each machine in a
   background task: each machine agent and each machine of the install.
-  A machine without an agent goes. A machine of an agent that is off
+  The machine of an agent that a person deleted goes. A machine that no agent
+  ever had stops and stays (see "Unknown machines"). A machine of an agent that is off
   stops. A machine of an agent that is on starts (machines have
   `boot.autostart=false`), and an agent made while the harness was
   unavailable gets its machine.
 - Each change of one agent runs under one lock of that agent. The step
   reads the agent again under the lock, so the end state follows the
   last change. A delete during a slow create leaves no machine.
+- A step that fails runs again with no restart of the app (see "The repair").
 - The check runs at each app start, on the event loop. The Settings
   action "Check again" (`POST api/harnesses/machine/check`, TASK-210.10)
   runs it again in a thread. Only a start binds the runtime: a check that
   passes after a start without the runtime gives `restart_needed`.
+
+### The repair (TASK-292.22)
+
+Each 60 s the app compares the agents with the instances in Incus. This check is
+the **repair**. It does these steps:
+
+| What it finds | What it does |
+|---|---|
+| The agent is off, and its machine runs | Stop the machine. |
+| A person deleted the agent, and its machine exists | Delete the machine. |
+| The last converge of the agent failed | Converge again. |
+| A stop failed | Stop the machine again. |
+| Incus did not take the limits | Set the limits again. |
+
+- The repair starts a machine only after a start of the app that failed. It starts
+  no machine in the maintenance mode, and it plans no start for the end of the mode.
+- A machine that crashed stays off. So does a machine that the operator stopped.
+- After each failure of one step of an agent, the next try of this step waits
+  longer: 1, 2, 4, 8 and then 15 minutes. Another step has its own time: a new stop
+  does not wait because an old start or a change of the limits failed.
+- At most 4 repair tasks run. The next look does not wait for them, so one slow
+  machine does not hold the others. The stops and the deletes go first, and the
+  other steps take at most 2 of the tasks.
+- The repair skips an agent while another step of its machine runs.
+- The status of the agent names the failed step and its error until the step
+  works. A deleted agent has no status, so System health shows its machine.
+
+### The start of the app (TASK-292.34)
+
+- **The channels come first.** The app opens the channel of each machine that runs,
+  for all agents at the same time. So one slow machine does not hold the channels of
+  the others. A machine that does not run gets its channel at its start.
+- **The converge** then runs for at most 4 agents at the same time.
+- **A revert that the app did not finish.** The table `machine_reverts` has a row
+  while a revert runs: from the save of the broken version to the wake item. When the
+  app finds a row, it stops the machine, restores the version again, sets the values
+  of the outer shell and puts the wake item into the inbox. It deletes the row in the
+  same transaction, so the agent gets one item. The item goes in also when the inbox
+  is full. Only after this can the machine start. When the transaction fails, the
+  row stays and the machine stays off until the repair tries again.
+- The second restore loses no work, because the app first looks at the time of the
+  last start in Incus. When the machine started since the revert began, the app
+  keeps the disk as it is, deletes the row and writes an error to the log. This is
+  also the case when a restored database has the row of an old revert.
+- The app finishes such a revert also for an agent that is off and in the maintenance
+  mode. It does not start the machine then.
+- When a version of the revert is gone, the app does the same.
+- A fault of Incus leaves the row. The repair tries again.
+- The row holds the installation ID of the app that began the revert. Another
+  install, for example one with a restored database and a new ID, does not go on
+  with it and does not change the machine. After a person adopted the machine, the
+  app deletes the row and keeps the disk.
+
+### Unknown machines (TASK-292.8)
+
+Incus keeps the machines, and the database keeps the agents. After the restore
+of an older export, or with an empty database, Incus can have machines that no
+agent of the database has. Such a machine is an **unknown machine**. Its files
+and versions can be the only copy of the work of an agent.
+
+- Each machine has the config key `user.hagent.installation_id`: the
+  **installation ID** of the hagent that made it or that adopted it. An
+  installation ID is the random ID of one install, and an export keeps it.
+- A machine from an older hagent has no such key. When the database has its
+  agent, the app writes the key at the next start, and the machine goes on.
+- The app never deletes an unknown machine by itself. Only a delete of the
+  agent, which the database records, deletes a machine.
+- At its start, the app stops each unknown machine that has no ID or its own ID.
+  Its disk and its versions stay. The retention of the versions leaves it alone.
+- The app never changes a machine with the ID of another install: it does not
+  start, stop or delete it, also not when the database has an agent with the same
+  ID. It also leaves the files below `/hagent/run` of this machine as they are, and
+  it writes none before Incus tells the ID. The maintenance mode of this install
+  does not count it.
+- An empty database has a new installation ID. The machines of the old database
+  then count as machines of another install, so the app names them and leaves
+  them as they are.
+- The log names each unknown machine at the start. The System health page shows
+  them. There a person deletes a machine or adopts it.
+- **Adopt** makes an agent with the ID of the machine. The agent is off and has no
+  HA access, no web access and no skill. When the database has the agent already,
+  adopt only writes the key.
 
 ## 15. Changes to the ADR
 
@@ -5802,9 +6129,10 @@ option for each one:
   16 KiB. The worker is a **sub-interpreter**: a second Python interpreter in the
   same process, with its own interpreter lock. The rules:
   - **Steps.** The step `read` counts and parses the body. It returns only small
-    values: the model, the output limit, `stream`, the count of the values and
-    the names of the OpenRouter fallback fields. The app then checks the key, the
-    model and the fallback fields, as before. The step `write` applies the
+    values: the model, the output limit, `n`, the thinking budget, `stream`, whether
+    the program asks for the usage, the count of the values, the names of the
+    OpenRouter fallback fields and the refused parts. The app then checks the key,
+    the model and these parts. The step `write` applies the
     changes of the app and writes the bytes. The step `answer` reads the usage from
     the answer to a decision call (section 5.1). `json_body.py` has the code of the
     steps, and a small body uses the same code in the app.
@@ -7099,6 +7427,9 @@ device that makes a program act as if a person types at a real terminal.
 - **The end of a shell.** When the panel closes, the app sends `SIGHUP` to
   the shell. After 2 seconds it sends `SIGKILL`. So no shell stays after its
   panel. When the shell ends, the panel tells so and offers a new shell.
+- **An input that waits (TASK-292.34).** A program that reads no input fills the
+  buffers. When one input waits 10 s for the machine, the app ends the terminal with
+  the error `timeout`, and its place is free.
 - **Limits.** 2 open terminals for each agent and 8 for all agents. An input
   message has at most 64 KiB, so the panel sends a long paste in parts of
   32 KiB. The machine must run: the route does not start
@@ -7418,16 +7749,27 @@ installed skill. The metadata writer puts each skill into
 ### 19.10 A machine from an export (TASK-293.20)
 
 `python -m hagent_app.backup export --machines` adds the root file system of one new
-version of each machine to the export (`backup/machines.py`). On a new host, the app
+snapshot of each machine to the export (`backup/machines.py`). On a new host, the app
 makes the machine from it. `deploy/standalone/README.md` gives the steps for the
 operator.
 
 **The export.** It is a process of its own beside the app. Only the app has the lock of
 an agent and writes to Incus. So the export sends the command `machine-export` through
-the control socket (`machine/export_control.py`): `list`, `save` and `delete`. The
-version has the reason `operator` and the label `Export`. The save removes no other
-version, and the export removes this one after the copy. The export reads the files from
-the read-only mount of the pool.
+the control socket (`machine/export_control.py`): `check`, `save` and `delete`. The
+export reads the files from the read-only mount of the pool.
+
+The machine agents of the copied database are the work list. So the list of the machines
+and the database are from the same moment. For each agent, `save` looks at the agent and
+its machine again, under the lock of the agent. It refuses these agents:
+
+- An agent that a person deleted since the copy.
+- A machine that Incus lost, or that belongs to another installation.
+- A machine with a revert that did not end.
+- A machine that waits for its first start after a restore.
+
+The snapshot has the name `export-<time>-<6 characters>`. It is no version: no list shows
+it, and retention does not count it. The export removes it after the copy. The hourly
+task removes one that is older than 6 hours, because its export ended.
 
 **The archive** (`export.write_whole`) is a gzip tar in the PAX format for GNU tar. It
 differs from the export of a version in section 11:
@@ -7444,11 +7786,14 @@ The export process follows no link and opens only regular files. It has a memory
 
 `machines.json` is the last member of the export file. It has the SHA-256 and the sizes
 of each archive, each machine that failed with its reason, and each agent with no
-machine yet. The export file gets only an archive that is complete. A restore refuses an
-export with format 2 and no such member.
+machine yet. Each machine agent of the database is in exactly one of these three lists.
+The export file gets only an archive that is complete.
 
-**The restore** checks each SHA-256 and writes the archives to `machine-restore/` in the
-data folder. Before the app makes a machine (section 19.4), it looks for the archive of
+**The restore** compares the lists with the database and with the archives. It refuses
+the export when an agent is in no list or in two, or when an archive is missing or has no
+entry. It checks each SHA-256 and writes the archives to `machine-restore/` in the
+data folder. For a machine that failed, it writes `<agent ID>.json` with the reason.
+Before the app makes a machine (section 19.4), it looks for the archive of
 the agent there (`machine/restores.py`):
 
 1. It checks the free space of the pool and the SHA-256.
@@ -7460,7 +7805,14 @@ the agent there (`machine/restores.py`):
 
 A fault in steps 1 to 3 stops the start, and the archive stays for the next try. The app
 never takes the published image in its place, because the agent would lose its files with
-no word. When the agent has a machine already, the app keeps it and logs a warning.
+no word. The same applies in these cases:
+
+- The export names the machine and does not hold it.
+- One of the two files of the agent is missing, or it is not a regular file.
+- The app cannot look into the folder.
+
+A person then repairs the files, restores another export, or moves the files of the agent
+away to start with a new machine. When the agent has a machine already, the app keeps it and logs a warning.
 
 **Known gaps.**
 

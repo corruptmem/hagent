@@ -104,9 +104,12 @@ RADIO_RECORDS: Final = "radio_records"
 INBOX_REVISION: Final = 19
 # The link revision that added the light inputs (TASK-275). Revision 21 added more
 # kinds of entities and options (TASK-272).
-# It is also the revision of this integration: the upgrade request of the link
-# names it, so that the app sends only what this integration can handle.
-PROTOCOL_REVISION: Final = 23
+# Revision 24 added the snapshot field ``cost_day_start`` (TASK-292.36). An app
+# before it sends no field: the cost sensor then has no ``last_reset``.
+COST_DAY_START: Final = "cost_day_start"
+# The revision of this integration: the upgrade request of the link names it, so
+# that the app sends only what this integration can handle.
+PROTOCOL_REVISION: Final = 24
 REVISION_HEADER: Final = "X-Hagent-Integration-Revision"
 # The option of the config entry that allows the radio tap. True (the
 # default) lets the app start it. False keeps it off, also when the app asks.
@@ -161,6 +164,10 @@ EVENT_RESULT: Final = "hagent_result"
 # Reconnect back-off in seconds.
 BACKOFF_INITIAL: Final = 1.0
 BACKOFF_MAX: Final = 60.0
+# The back-off starts again after a connection that stayed open for this time.
+# A connection that drops sooner counts as a failure: each connect writes the
+# state of every entity.
+STABLE_SECONDS: Final = 60.0
 
 # HA limits a state to 255 characters.
 STATE_MAX_CHARS: Final = 255

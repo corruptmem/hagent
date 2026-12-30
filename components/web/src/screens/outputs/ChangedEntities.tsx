@@ -179,6 +179,9 @@ function ChangedRow({
           <code>{item.target}</code>
           <span className="machine-output-time">
             {nameText(item.last_service, 80)} · {timeText(item.last_at)}
+            {item.last_target_count != null
+              ? ` · ${String(item.last_target_count)} targets (partial list)`
+              : null}
           </span>
         </span>
         <span className="machine-output-state">

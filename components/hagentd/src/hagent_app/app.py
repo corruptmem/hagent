@@ -279,6 +279,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     new_agents = machine.new_agent_api(agents)
     http.add_routes(new_agents.routes())
     agents.bind_new_agents(MACHINE.kind, new_agents.create, new_agents.copy)
+    # TASK-292.8: the machines that no agent has.
+    http.add_routes(machine.unknown_api(agents).routes())
     # TASK-264.2: the image of a new machine agent.
     machine.default_image = machine_settings.default_image
     settings.image_origins = machine.image_origins
@@ -323,9 +325,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         ).routes()
     )
 
-    async def agent_cost(agent_id: str) -> tuple[Decimal, Decimal]:
+    async def agent_cost(agent_id: str) -> tuple[Decimal, Decimal, datetime]:
         state = await providers.meter.budget_state(agent_id)
-        return state.spent_usd, state.remaining_usd
+        # The start of the day of this spend, also at midnight.
+        start = providers.meter.day_start(state.day)
+        return state.spent_usd, state.remaining_usd, start
 
     async def spent_budgets(agent_id: str) -> list[dict[str, Any]]:
         return [b.to_data() for b in await providers.meter.spent_budgets(agent_id)]

@@ -123,6 +123,8 @@ class MachineConfig:
       0 calculates it from the memory of the host (``default_held_mib``).
     - ``egress_day_gib``: the web traffic of one machine in a budget day, both
       directions together (design-machine section 10, TASK-210.39).
+    - ``installation_id``: no option. The app sets the ID of this install
+      (``check.own_config``), and each machine carries it (TASK-292.8).
     """
 
     incus_socket: str = "/var/lib/incus/unix.socket"
@@ -161,6 +163,7 @@ class MachineConfig:
     agent_uploads_per_hour: int = 120
     held_mib: int = 0
     egress_day_gib: int = 1
+    installation_id: str = ""
 
     def __post_init__(self) -> None:
         if self.idmap_end > 2**32 - 1:

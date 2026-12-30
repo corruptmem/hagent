@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 23. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 24. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from hagent_app.agents import Agent
@@ -52,9 +53,10 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # field ``device`` and the field ``user_name`` of the command ``input``. The
 # managed inputs of machine agents use the messages of revision 4. TASK-279:
 # revision 23 adds the field ``unit`` of the command ``input`` for a number
-# and for the temperatures of a climate.
+# and for the temperatures of a climate. TASK-292.36: revision 24 adds the
+# snapshot field ``cost_day_start``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 23
+PROTOCOL_REVISION = 24
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
 # sends its own revision in this header of the upgrade request. No header means
 # an older integration: the app then leaves out what it cannot handle
@@ -159,7 +161,7 @@ def _old_agent(agent: Mapping[str, Any], revision: int) -> dict[str, Any]:
 def for_revision(message: dict[str, Any], revision: int) -> dict[str, Any]:
     """``message`` without the outputs and the inputs that an integration of
     ``revision`` cannot handle. The other entities of the agent stay."""
-    # The newest revision that added a kind: revision 23 adds none.
+    # The newest revision that added a kind: revisions 23 and 24 add none.
     if revision >= LIGHT_REVISION:
         return message
     if message.get("type") == "agent":
@@ -419,6 +421,7 @@ def agent_snapshot(  # noqa: PLR0913
     devices: list[dict[str, Any]] | None = None,
     durations: Mapping[str, Mapping[str, Any] | None] | None = None,
     pins: Mapping[str, Any] | None = None,
+    cost_day_start: datetime | None = None,
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
@@ -451,6 +454,9 @@ def agent_snapshot(  # noqa: PLR0913
     ``pins`` holds the open pins of the agent (revision 11, TASK-158):
     ``open`` (the count) and ``titles``. ``None`` leaves the field out: the
     agent has no pins, or the app could not read the pins.
+
+    ``cost_day_start`` is the start of the budget day of ``cost_today_usd``
+    (revision 24). ``None`` leaves the field out: the app does not know the cost.
     """
     definition = agent.definition
     snapshot = {
@@ -467,6 +473,8 @@ def agent_snapshot(  # noqa: PLR0913
         "cost_today_usd": cost_today_usd,
         "last_result": None if last_result is None else dict(last_result),
     }
+    if cost_day_start is not None:
+        snapshot["cost_day_start"] = cost_day_start.isoformat()
     if outputs is not None:
         snapshot["outputs"] = list(outputs)
         if devices is not None:

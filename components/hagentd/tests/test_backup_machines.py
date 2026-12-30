@@ -44,7 +44,11 @@ from hagent_app.machine.export_process import whole_chunks
 from hagent_app.machine.images import Image, Images, metadata_tar
 from hagent_app.machine.incus import IMAGE_MARK, IncusClient
 from hagent_app.machine.lifecycle import MachineError, Machines, machine_name
-from hagent_app.machine.versions import VersionError
+from hagent_app.machine.versions import (
+    PendingRevert,
+    VersionError,
+    _begin_revert,
+)
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
@@ -873,6 +877,41 @@ async def test_an_export_accounts_for_each_agent_of_its_database(
     # The result names both.
     assert f"in the export: the machine of Late ({late[0]})" in caplog.text
     assert f"NOT in the export: the machine of Gone ({gone})" in caplog.text
+
+
+async def test_an_export_takes_no_disk_in_the_middle_of_a_revert(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _install(fake_ha, tmp_path / "old") as old:
+        fill = _snapshots(old, monkeypatch)
+        agent = await old.add("Heating")
+        fill(agent, {"notes": "x"})
+        versions = old.machine.versions
+        assert versions is not None
+        revert = PendingRevert("a", "b", False, "2026-12-30T00:00:00Z", "own")
+        await versions._db.run(lambda c: _begin_revert(c, agent, revert))
+        control = ExportControl(old.machine.export_parts)
+        answer = await control(json.dumps({"do": "save", "agent": agent}))
+        assert not answer["ok"]
+        assert "revert" in answer["error"]
+        assert old.snaps(agent) == []
+
+
+async def test_a_machine_that_incus_lost_is_named(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    async with _install(fake_ha, tmp_path / "old") as old:
+        agent = await old.add("Heating")
+        marks = "SELECT COUNT(*) FROM machine_state_marks"
+        records = old.machine.records
+        assert records is not None
+        await records.look()
+        assert await old.machine._db.run(lambda c: c.execute(marks).fetchone()[0]) == 1
+        del old.fake.instances[old.name(agent)]
+        control = ExportControl(old.machine.export_parts)
+        answer = await control(json.dumps({"do": "save", "agent": agent}))
+        assert not answer["ok"]
+        assert "Incus does not have it now" in answer["error"]
 
 
 def _changed(source: Path, target: Path, change: Callable[[str, bytes], Any]) -> None:

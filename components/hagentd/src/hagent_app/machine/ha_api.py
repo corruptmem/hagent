@@ -555,7 +555,7 @@ class HAGateway:
             scoped = await self._readable(agent_id)
         except HAFailure as err:
             # HA gets nothing.
-            await audit.refused(row, err.code, err.message)
+            await audit.refused(row, call, err.code, err.message)
             raise
         try:
             yield scoped

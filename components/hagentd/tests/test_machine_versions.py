@@ -156,7 +156,7 @@ async def _box(
     async def agent_on(agent_id: str) -> bool:
         return on.get(agent_id, False)
 
-    async def wake(agent_id: str, event: dict[str, Any]) -> None:
+    def wake(_conn: Any, agent_id: str, event: dict[str, Any]) -> None:
         wakes.append((agent_id, event))
 
     versions = MachineVersions(

@@ -28,7 +28,7 @@ import aiohttp
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError
-from hagent_app.machine.versions import VersionError
+from hagent_app.machine.versions import VersionError, pending_reverts
 
 if TYPE_CHECKING:
     from hagent_app.agents import AgentReader
@@ -115,6 +115,10 @@ async def _save(parts: ExportParts, agent_id: str) -> dict[str, Any]:
     if await parts.machines.get(agent_id) is None:
         await _check_new(parts, agent_id)
         return {"version": None}
+    if agent_id in await parts.db.run(pending_reverts):
+        # The disk can be of the version or of the time before the revert.
+        msg = "a revert of it did not end yet; start the agent, then export again"
+        raise VersionError("reverting", msg)
     found = (await parts.machines.listing()).get(agent_id) or {}
     if _shifted(found.get("config") or {}):
         msg = "the pool holds its files with the user IDs of the host"

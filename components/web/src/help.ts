@@ -1173,6 +1173,10 @@ export const CHATS_TEXT = {
 
 /** The rooms (TASK-268.3): conversations of agents and people. */
 export const ROOMS_TEXT = {
+  more: "More rooms",
+  delete: "Delete room",
+  permanent: "Delete permanently",
+  deleteWarning: "This deletes the room and its messages for everyone.",
   list: "Rooms",
   create: "New room",
   nameLabel: "Name",
@@ -1393,3 +1397,49 @@ export const NEW_AGENT_TEXT = {
     },
   ],
 } as const;
+
+/** The machines that no agent has, on the System health page (TASK-292.8). */
+export const UNKNOWN_MACHINES = {
+  title: "Machines without an agent",
+  status: "Machines without an agent status",
+  intro: (count: number) =>
+    `${count === 1 ? "One machine has" : `${String(count)} machines have`} no agent here. hagent never deletes such a machine by itself. Adopt it to use it again, or delete it.`,
+  state: { running: "Running", stopped: "Stopped" },
+  reason: (machine: {
+    reason: "no_agent" | "other_installation" | "other_name" | "delete_failed";
+    agent: string | null;
+    error: string | null;
+  }) => {
+    if (machine.reason === "delete_failed")
+      return `You deleted the agent of this machine, but the delete of the machine failed. hagent tries again. Error: ${machine.error ?? "unknown"}.`;
+    if (machine.reason === "other_installation")
+      return machine.agent === null
+        ? "Another installation of hagent made this machine. hagent does not change it."
+        : `Another installation of hagent made this machine. The agent ${machine.agent} here has the same ID and cannot use it before you adopt it.`;
+    if (machine.reason === "other_name")
+      return `This machine has the ID of an agent${machine.agent === null ? "" : ` (${machine.agent})`}, but another name. hagent does not use it.`;
+    return "The database has no agent for this machine, for example after the restore of an older export.";
+  },
+  versions: (count: number) =>
+    count === 1
+      ? "It has 1 saved version."
+      : `It has ${String(count)} saved versions.`,
+  adopt: "Adopt",
+  adoptLabel: (name: string) => `Adopt ${name}`,
+  adoptText: (machine: { reason: string; agent: string | null }) =>
+    (machine.agent === null
+      ? "hagent makes a new agent for this machine. The agent is off, and it has no access to Home Assistant or the web. Set its permissions, then turn it on. The files and the versions of the machine stay."
+      : `The agent ${machine.agent} gets this machine with its files and versions. When the agent is on, the machine starts.`) +
+    (machine.reason === "other_installation"
+      ? " Make sure that the other installation does not run any more."
+      : ""),
+  name: "Name of the agent",
+  delete: "Delete",
+  deleteLabel: (name: string) => `Delete ${name}`,
+  deleteText: (machine: { reason: string }) =>
+    "This deletes the machine with all its files and saved versions. You cannot undo it." +
+    (machine.reason === "other_installation"
+      ? " Another installation of hagent made this machine and can still use it."
+      : ""),
+  cancel: "Cancel",
+};

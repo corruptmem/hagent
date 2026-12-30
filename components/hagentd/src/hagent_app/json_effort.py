@@ -1,8 +1,8 @@
 """Bounded facts from the effort controls of a model request.
 
 An effort cap must hold also for a field that a provider adds later. So the check
-is closed: on a capped model, the relay refuses each field that this module does
-not list. A request to a model with no cap does not use these facts.
+is closed: on a capped model, the relay refuses each field that is not in
+``FIELDS``. A request to a model with no cap does not use these facts.
 
 The rules come from the documents of the providers (read 2026-12-29):
 
@@ -21,6 +21,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from hagent_app import json_fields
+
 # Source: THINKING_TOKENS in components/default-template/agentd/src/agentd/models.py.
 # Independent releases share the channel contract and cannot import each other.
 BUDGET_TOKENS = {"minimal": 1024, "low": 2048, "medium": 10_000, "high": 16_384}
@@ -36,144 +38,20 @@ type Bound = tuple[int, int, str]
 # One for each entry of ``FORMS``.
 type Effort = tuple[Bound, ...]
 
-_CHAT = frozenset(
-    {
-        "audio",
-        "frequency_penalty",
-        "function_call",
-        "functions",
-        "logit_bias",
-        "logprobs",
-        "max_completion_tokens",
-        "max_tokens",
-        "messages",
-        "metadata",
-        "modalities",
-        "model",
-        "moderation",
-        "n",
-        "parallel_tool_calls",
-        "prediction",
-        "presence_penalty",
-        "prompt_cache_key",
-        "prompt_cache_options",
-        "prompt_cache_retention",
-        "reasoning_effort",
-        "response_format",
-        "safety_identifier",
-        "seed",
-        "service_tier",
-        "stop",
-        "store",
-        "stream",
-        "stream_options",
-        "temperature",
-        "tool_choice",
-        "tools",
-        "top_logprobs",
-        "top_p",
-        "user",
-        "web_search_options",
-    }
-)
-# Not here: ``previous_response_id``, ``conversation`` and ``prompt``. The provider
-# holds their content, so an effort in it is not visible.
-_RESPONSES = frozenset(
-    {
-        "background",
-        "context_management",
-        "include",
-        "input",
-        "instructions",
-        "max_output_tokens",
-        "max_tool_calls",
-        "metadata",
-        "model",
-        "moderation",
-        "parallel_tool_calls",
-        "prompt_cache_key",
-        "prompt_cache_options",
-        "prompt_cache_retention",
-        "reasoning",
-        "safety_identifier",
-        "service_tier",
-        "store",
-        "stream",
-        "stream_options",
-        "temperature",
-        "text",
-        "tool_choice",
-        "tools",
-        "top_logprobs",
-        "top_p",
-        "truncation",
-        "user",
-    }
-)
-# Not here: ``verbosity``, the effort of an Anthropic model on OpenRouter. The
-# relay refuses ``models`` and ``route`` with a text of their own.
-_OPENROUTER = frozenset(
-    {
-        "include_reasoning",
-        "min_p",
-        "models",
-        "provider",
-        "reasoning",
-        "repetition_penalty",
-        "route",
-        "session_id",
-        "structured_outputs",
-        "top_a",
-        "top_k",
-        "usage",
-    }
-)
-# Not here: ``thread``, a conversation that the provider holds, and ``fallbacks``,
-# other models with an effort of their own.
-_MESSAGES = frozenset(
-    {
-        "cache_control",
-        "container",
-        "context_management",
-        "inference_geo",
-        "max_tokens",
-        "mcp_servers",
-        "messages",
-        "metadata",
-        "model",
-        "output_config",
-        "output_format",
-        "service_tier",
-        "speed",
-        "stop_sequences",
-        "stream",
-        "system",
-        "temperature",
-        "thinking",
-        "tool_choice",
-        "tools",
-        "top_k",
-        "top_p",
-    }
-)
-# The Decisions API has no field for the effort (its reference, read 2026-12-30).
-_DECISIONS = frozenset(
-    {
-        "input",
-        "model",
-        "prompt_cache_key",
-        "prompt_cache_options",
-        "questions",
-        "safety_identifier",
-    }
-)
+# The fields of ``json_fields.FIELDS`` that can hide an effort, for each form:
+# - the provider holds the content (``previous_response_id``, ``thread`` ...);
+# - another model has an effort of its own (``fallbacks``);
+# - ``verbosity`` is the effort of an Anthropic model on OpenRouter.
+_HELD = frozenset({"previous_response_id", "conversation", "prompt"})
+_HIDES = {
+    "openrouter/openai_chat": frozenset({"verbosity"}),
+    "openai/openai_responses": _HELD,
+    "openrouter/openai_responses": _HELD,
+    "anthropic/anthropic_messages": frozenset({"thread", "fallbacks"}),
+}
 FIELDS: Mapping[str, frozenset[str]] = {
-    "openai/openai_chat": _CHAT | {"verbosity"},
-    "openrouter/openai_chat": _CHAT | _OPENROUTER,
-    "openai/openai_responses": _RESPONSES,
-    "openrouter/openai_responses": _RESPONSES | _OPENROUTER,
-    "anthropic/anthropic_messages": _MESSAGES,
-    "openai/openai_decisions": _DECISIONS,
+    form: known - _HIDES.get(form, frozenset())
+    for form, known in json_fields.FIELDS.items()
 }
 # The provider and the API of a request.
 FORMS = tuple(FIELDS)

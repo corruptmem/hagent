@@ -34,10 +34,11 @@ The rules, with the fields of the ``record_retention`` setting:
 
 The rule never deletes:
 
-- an audit row of an HA change, of an audited tool or of a denied call:
+- an audit row of an HA change, of an audited tool that ran:
   these rows have ``code_read = 0``;
 - a post that a pin names, and a queued or running invocation;
-- the row with the highest ID of a table: SQLite gives the next row
+- the row with the highest ID of a chat table or permitted read. SQLite gives
+  the next row
   ``MAX(id) + 1``, so the ID of a deleted top row would come back. The chat
   pages read the rowid of ``invocations``.
 - the invocations of a deleted agent of the removed pipeline harness: the
@@ -65,6 +66,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.harness.kinds import LEGACY_KIND
 from hagent_app.settings.model import DEFAULT_RECORD_RETENTION
+from hagent_app.storage import message_limits
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -75,6 +77,8 @@ _LOG = logging.getLogger(__name__)
 
 # The most rows that one batch deletes.
 BATCH_ROWS = 1000
+# Four of the largest legacy requests per transaction, or one larger row.
+DENIAL_BATCH_BYTES = 16 * 1024**2
 # The pause between two batches, so that other database work runs.
 PAUSE_SECONDS = 0.05
 # The time from the start of the app to the first prune, and between two.
@@ -85,6 +89,8 @@ _ALL = "9999"
 # The cap of the invocation rows, the posts and the inbox items never
 # deletes a row newer than this.
 CAP_FLOOR_DAYS = 8
+# Keep a month for investigations, independently of the permitted read setting.
+DENIAL_DAYS = 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,9 +121,7 @@ _KINDS = (
         "code_chat_posts",
         "id",
         "created_at",
-        # A pin names its post as ``post-<ID>`` (``pins.store``).
-        "'post-' || id NOT IN"
-        " (SELECT message_id FROM code_pins WHERE agent_id = :agent)",
+        message_limits.CHAT_REMOVABLE,
     ),
     # The operator side of the chat of a machine agent (TASK-210.16): its
     # messages and answers are inbox items. A waiting item stays.
@@ -251,6 +255,38 @@ def prune_audit_batch(
         return _delete_ids(conn, "tool_audit", ids)
 
 
+def _denials(
+    conn: sqlite3.Connection, before: str, cursor: tuple[str, int]
+) -> tuple[int, tuple[str, int] | None]:
+    """Page through the decision index. Limit rows examined as well as deletes."""
+    with transaction(conn):
+        rows = conn.execute(
+            "SELECT created_at,id,octet_length(request), created_at < ? OR NOT EXISTS"
+            " (SELECT 1 FROM agents WHERE agents.id=tool_audit.agent_id AND"
+            " deleted_at IS NULL)"
+            " FROM tool_audit WHERE decision='denied' AND (created_at,id) > (?,?)"
+            " ORDER BY created_at,id LIMIT ?",
+            (before, *cursor, BATCH_ROWS),
+        )
+        doomed: list[tuple[int]] = []
+        size = 0
+        resume = None
+        for index, (created, ident, length, expired) in enumerate(rows, 1):
+            if expired:
+                if doomed and size + length > DENIAL_BATCH_BYTES:
+                    resume = cursor
+                    break
+                doomed.append((ident,))
+                size += length
+            cursor = (created, ident)
+            if size >= DENIAL_BATCH_BYTES or index == BATCH_ROWS:
+                resume = cursor
+                break
+        rows.close()
+        conn.executemany("DELETE FROM tool_audit WHERE id=?", doomed)
+        return len(doomed), resume
+
+
 # ------------------------------------------------------------ the chat
 
 
@@ -278,6 +314,7 @@ def chat_agents(conn: sqlite3.Connection) -> list[str]:
     still find the agent."""
     found = set(_agents_of(conn, "code_chat_posts"))
     found.update(_agents_of(conn, "machine_inbox"))
+    found.update(_agents_of(conn, "code_pins"))
     found.update(
         r[0]
         for r in conn.execute(
@@ -314,6 +351,37 @@ def chat_cutoff(  # noqa: PLR0913 - one value for each cutoff
     return cut if cut > before else ""
 
 
+def _pins(
+    conn: sqlite3.Connection, agent: str, before: str, report: PruneReport
+) -> int:
+    """Delete replies first. A pin with many replies takes several batches."""
+    with transaction(conn):
+        if before == _ALL:
+            rows = conn.execute(
+                "SELECT id FROM code_pins WHERE agent_id=? LIMIT ?", (agent, BATCH_ROWS)
+            )
+        else:
+            rows = conn.execute(
+                "SELECT id FROM code_pins WHERE agent_id=? AND unpinned_at<? LIMIT ?",
+                (agent, before, BATCH_ROWS),
+            )
+        ids = json.dumps([r[0] for r in rows])
+        replies = conn.execute(
+            "DELETE FROM code_pin_replies WHERE id IN (SELECT id FROM code_pin_replies"
+            " WHERE pin_id IN (SELECT value FROM json_each(?)) LIMIT ?)",
+            (ids, BATCH_ROWS),
+        ).rowcount
+        pins = conn.execute(
+            "DELETE FROM code_pins WHERE id IN (SELECT value FROM json_each(?) LIMIT ?)"
+            " AND NOT EXISTS (SELECT 1 FROM code_pin_replies WHERE"
+            " pin_id=code_pins.id)",
+            (ids, BATCH_ROWS - replies),
+        ).rowcount
+    report.add("code_pin_replies", replies)
+    report.add("code_pins", pins)
+    return replies + pins
+
+
 def prune_chat_batch(
     conn: sqlite3.Connection, kind: _Kind, agent_id: str, age: str, cap: str
 ) -> int:
@@ -329,9 +397,15 @@ def prune_chat_batch(
                 f" OR ({kind.time} <= :cap{kind.cap}))"
                 # The top rowid stays: SQLite gives the next row MAX(rowid)
                 # + 1, and the chat pages read the rowid (review N7).
-                f" AND rowid < (SELECT MAX(rowid) FROM {kind.table})"
+                f" AND (:uuid OR rowid < (SELECT MAX(rowid) FROM {kind.table}))"
                 f" ORDER BY {kind.time} LIMIT :rows",
-                {"agent": agent_id, "age": age, "cap": cap, "rows": BATCH_ROWS},
+                {
+                    "agent": agent_id,
+                    "age": age,
+                    "cap": cap,
+                    "rows": BATCH_ROWS,
+                    "uuid": kind.table == "code_chat_posts",
+                },
             )
         ]
         if not keys:
@@ -363,8 +437,21 @@ async def _prune_chat(  # noqa: PLR0913 - the parts of the run
     each kind (``_KINDS``)."""
     chat_before = _cutoff(now, policy.chat_days)
     floor = _cutoff(now, CAP_FLOOR_DAYS)
+    while await batch(message_limits.backfill):
+        pass
     for agent_id in await db.run(chat_agents):
-        for rule in _KINDS:
+        pins = partial(
+            _pins,
+            agent=agent_id,
+            before=chat_before if agent_id in live else _ALL,
+            report=report,
+        )
+        while await batch(pins):
+            pass
+        while count := await batch(partial(message_limits.prune_chat, agent=agent_id)):
+            report.add("code_chat_posts", count)
+        for kind in _KINDS:
+            rule = kind
             if agent_id in live:
                 age = chat_before
                 cap = await db.run(
@@ -382,6 +469,8 @@ async def _prune_chat(  # noqa: PLR0913 - the parts of the run
                 # report keeps the invocations of its provider calls up to
                 # chat_days.
                 age, cap = chat_before, _ALL
+            if agent_id not in live and rule.table == "code_chat_posts":
+                rule = _Kind(rule.table, rule.key, rule.time, "1")
             step = partial(
                 prune_chat_batch, kind=rule, agent_id=agent_id, age=age, cap=cap
             )
@@ -412,6 +501,26 @@ async def prune(
 
     live = await db.run(_live_agents)
     audit_before = _cutoff(now, policy.audit_read_days)
+
+    cursor: tuple[str, int] | None = ("", 0)
+    while cursor is not None:
+        deleted, cursor = await batch(
+            partial(_denials, before=_cutoff(now, DENIAL_DAYS), cursor=cursor)
+        )
+        report.add("tool_audit", deleted)
+    while await batch(
+        lambda c: (
+            c.execute(
+                "DELETE FROM audit_denials WHERE rowid IN (SELECT rowid FROM"
+                " audit_denials"
+                " WHERE day < ? OR NOT EXISTS (SELECT 1 FROM agents WHERE"
+                " agents.id=audit_denials.agent_id"
+                " AND deleted_at IS NULL) LIMIT ?)",
+                (now.date().isoformat(), BATCH_ROWS),
+            ).rowcount
+        )
+    ):
+        pass
 
     # The permitted reads in tool_audit.
     for agent_id in await db.run(audit_agents):

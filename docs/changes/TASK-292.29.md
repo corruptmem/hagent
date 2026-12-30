@@ -1,0 +1,3 @@
+- The rooms list loads in pages. People can delete a room from the members dialog. Rooms share a message limit per agent creator.
+- Chat loads pin history by message. Closed pins expire with chat history. The app limits new pins and changes to output and device definitions.
+- Removing a machine repository releases its sync and push resources.

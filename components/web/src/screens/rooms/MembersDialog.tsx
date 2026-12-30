@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { agentsQuery } from "../../api/queries";
 import {
+  roomKeys,
   roomsApi,
   storeRoom,
   type Hears,
@@ -22,6 +24,17 @@ export function MembersDialog({
   onClose: () => void;
 }) {
   const client = useQueryClient();
+  const navigate = useNavigate();
+  const [confirm, setConfirm] = useState(false);
+  const removeRoom = useMutation({
+    mutationFn: () => roomsApi.delete(room.id),
+    onSuccess: async () => {
+      client.setQueryData(roomKeys.one(room.id), null);
+      client.removeQueries({ queryKey: roomKeys.messages(room.id) });
+      void client.invalidateQueries({ queryKey: roomKeys.list });
+      await navigate({ to: "/agents" });
+    },
+  });
   const agents = useQuery(agentsQuery());
   const [said, setSaid] = useState("");
   const status = useRef<HTMLParagraphElement>(null);
@@ -47,12 +60,26 @@ export function MembersDialog({
       label={ROOMS_TEXT.members}
       onClose={onClose}
       actions={
-        <button type="button" onClick={onClose}>
-          Close
-        </button>
+        <>
+          <button
+            type="button"
+            className="danger"
+            disabled={removeRoom.isPending || change.isPending}
+            onClick={() => {
+              if (confirm) removeRoom.mutate();
+              else setConfirm(true);
+            }}
+          >
+            {confirm ? ROOMS_TEXT.permanent : ROOMS_TEXT.delete}
+          </button>
+          <button type="button" onClick={onClose}>
+            Close
+          </button>
+        </>
       }
     >
-      <ErrorMessage error={change.error ?? agents.error} />
+      {confirm ? <p role="alert">{ROOMS_TEXT.deleteWarning}</p> : null}
+      <ErrorMessage error={removeRoom.error ?? change.error ?? agents.error} />
       <p ref={status} className="room-said" role="status" tabIndex={-1}>
         {said}
       </p>

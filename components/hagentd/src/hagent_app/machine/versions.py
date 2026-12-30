@@ -45,13 +45,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from hagent_app.machine.allowlist import SNAPSHOT_NAME, old_mount
+from hagent_app.machine.allowlist import INSTALLATION_KEY, SNAPSHOT_NAME, old_mount
 from hagent_app.machine.definition_wake import (
     BUDGET,
     changed_fields,
     compared_version,
 )
-from hagent_app.machine.states import caused
+from hagent_app.machine.incus import IncusError
+from hagent_app.machine.lifecycle import MachineError, foreign_text
+from hagent_app.machine.states import caused, iso
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -165,6 +167,17 @@ class RevertResult:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class PendingRevert:
+    """A row of ``machine_reverts``: a revert that did not end yet."""
+
+    version: str
+    broken: str
+    mount_broken: bool
+    started_at: str
+    installation_id: str
+
+
 def snapshot_name(reason: Reason, now: datetime) -> str:
     return _name(PREFIX[reason], now)
 
@@ -201,6 +214,8 @@ class _Snap:
     time: datetime
     bytes: int
     revert_error: str | None = None
+    # The ID in the config of the version.
+    installation_id: str = ""
     # The order in the second of ``time``: the microsecond and the row.
     order: tuple[int, int] = (0, 0)
 
@@ -364,6 +379,63 @@ def _insert(  # noqa: PLR0913, PLR0917 - one row
         )
 
 
+def _begin_revert(
+    conn: sqlite3.Connection, agent_id: str, revert: PendingRevert
+) -> bool:
+    """Write the row. False: a person deleted the agent meanwhile. Its delete
+    removes the row, so none may come after it."""
+    with transaction(conn):
+        cursor = conn.execute(
+            "INSERT OR REPLACE INTO machine_reverts (agent_id, version, broken,"
+            " mount_broken, started_at, installation_id)"
+            " SELECT id, ?, ?, ?, ?, ? FROM agents"
+            " WHERE id = ? AND deleted_at IS NULL",
+            (
+                revert.version,
+                revert.broken,
+                int(revert.mount_broken),
+                revert.started_at,
+                revert.installation_id,
+                agent_id,
+            ),
+        )
+        return cursor.rowcount == 1
+
+
+def _end_revert(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    wake: Callable[[sqlite3.Connection], None] | None = None,
+) -> None:
+    """Delete the row. ``wake`` puts the wake item into the inbox, in the same
+    transaction: so one revert gives one item."""
+    with transaction(conn):
+        if wake is not None:
+            wake(conn)
+        conn.execute("DELETE FROM machine_reverts WHERE agent_id = ?", (agent_id,))
+
+
+def _pending_revert(conn: sqlite3.Connection, agent_id: str) -> PendingRevert | None:
+    row = conn.execute(
+        "SELECT version, broken, mount_broken, started_at, installation_id"
+        " FROM machine_reverts WHERE agent_id = ?",
+        (agent_id,),
+    ).fetchone()
+    return (
+        None
+        if row is None
+        else PendingRevert(row[0], row[1], bool(row[2]), row[3], row[4])
+    )
+
+
+def pending_reverts(conn: sqlite3.Connection) -> dict[str, str]:
+    """The agents with a revert that did not end, and the install that began it."""
+    return {
+        row[0]: row[1]
+        for row in conn.execute("SELECT agent_id, installation_id FROM machine_reverts")
+    }
+
+
 def _mark_deleted(
     conn: sqlite3.Connection, agent_id: str, names: list[str], now: datetime
 ) -> None:
@@ -414,8 +486,11 @@ def _put_exclude(
 
 # Is the agent on: a revert starts the machine only then.
 type AgentOn = Callable[[str], Awaitable[bool]]
-# Send the wake run with the ``reverted`` event.
-type Wake = Callable[[str, dict[str, Any]], Awaitable[None]]
+# Put the wake item with the ``reverted`` event into the inbox, in the transaction of
+# the caller.
+type Wake = Callable[[sqlite3.Connection, str, dict[str, Any]], None]
+# Tell the readers of the inbox after the commit.
+type Woken = Callable[[str], None]
 # Make the machine run. The component gives its own way to start a machine, so a
 # revert and each other start do the same work. The caller holds the lock of the
 # agent.
@@ -438,6 +513,7 @@ class MachineVersions:
         *,
         agent_on: AgentOn,
         wake: Wake | None = None,
+        woken: Woken = lambda _agent_id: None,
         start: Start | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -447,6 +523,7 @@ class MachineVersions:
         self._lock = lock
         self._agent_on = agent_on
         self._wake = wake
+        self._woken = woken
         self._start_machine = start or machines.start
         self._clock = clock
 
@@ -469,6 +546,7 @@ class MachineVersions:
                     at,
                     int(size) if isinstance(size, int) and size > 0 else 0,
                     "old_layout" if old_mount(item) else None,
+                    str((item.get("config") or {}).get(INSTALLATION_KEY) or ""),
                     order=_order(at, item, records.get(name)),
                 )
             )
@@ -654,7 +732,10 @@ class MachineVersions:
     ) -> RevertResult:
         """Revert the machine to ``version`` (section 11). The wake item goes
         to the inbox as soon as the disk is back: also when the machine stays
-        off, and before a start that can fail."""
+        off, and before a start that can fail.
+
+        The table ``machine_reverts`` has a row while the revert runs. When the
+        app stops in the middle, ``finish_revert`` does the rest."""
         async with self._lock(agent_id):
             snaps = await self._snaps(agent_id)
             target = next((s for s in snaps if s.name == version), None)
@@ -665,6 +746,15 @@ class MachineVersions:
             broken = await self.save_locked(
                 agent_id, "before_revert", f"before the revert to {version}"
             )
+            revert = PendingRevert(
+                version,
+                broken.id,
+                mount_broken,
+                iso(self._clock()),
+                self._config.installation_id,
+            )
+            if not await self._db.run(lambda c: _begin_revert(c, agent_id, revert)):
+                raise VersionError("not_found", "a person deleted the agent")
             try:
                 with caused("app", "The app restores a version"):
                     await self._machines.stop(agent_id)
@@ -673,6 +763,7 @@ class MachineVersions:
                 # Incus did not restore: the agent that is on gets its
                 # machine back as it was, then the error goes to the
                 # operator.
+                await self._forget_revert(agent_id)
                 await self._start_again(agent_id)
                 raise
             try:
@@ -682,24 +773,12 @@ class MachineVersions:
                 # outer shell: go back to the broken version, so the error
                 # to the operator is true (review S1).
                 await self._back_to(agent_id, broken.id)
+                await self._forget_revert(agent_id)
                 await self._start_again(agent_id)
                 raise
-            mounted = False
-            if mount_broken:
-                try:
-                    await self._machines.mount_broken(agent_id, broken.id)
-                    mounted = True
-                except Exception:
-                    # /mnt/broken is an option: the revert goes on without
-                    # it, and the result says so.
-                    _LOG.exception(
-                        "machine of agent %s: /mnt/broken of %s failed",
-                        agent_id,
-                        broken.id,
-                    )
+            mounted = await self._end(agent_id, revert)
             started = await self._agent_on(agent_id)
             result = RevertResult(version, broken.id, mounted, started)
-            await self._send_wake(agent_id, result.event())
             if started:
                 await self._start(agent_id)
         _LOG.warning(
@@ -709,6 +788,102 @@ class MachineVersions:
             broken.id,
         )
         return result
+
+    async def finish_revert(self, agent_id: str) -> bool:
+        """Finish a revert that a stop of the app cut. The caller holds the lock of
+        the agent. False: there is none. It does the restore again, because the app
+        does not know how far Incus came. A machine that started since then keeps
+        its disk: the agent can have new work on it. That is also the case of an
+        old row in a restored database. This starts nothing. A fault leaves the
+        row, so the next converge tries again.
+
+        Only the install that began the revert goes on. Raise ``MachineError``
+        for a machine of another install, and change nothing. After a person
+        adopted the machine, the row of the other install ends."""
+        revert = await self._db.run(lambda c: _pending_revert(c, agent_id))
+        if revert is None:
+            return False
+        try:
+            snaps = {s.name: s for s in await self._snaps(agent_id)}
+            owner, last_start = await self._machines.owner(agent_id)
+        except IncusError as err:
+            if not err.not_found:
+                raise
+            await self._forget_revert(agent_id)
+            return False
+        own = self._config.installation_id
+        ours = revert.installation_id == own
+        target = snaps.get(revert.version)
+        # The restore brings back the config of the version. A version from before
+        # an adoption, or from before TASK-292.8, has another ID or none.
+        restored = "" if target is None else target.installation_id
+        if owner != own and not (ours and owner in {"", restored}):
+            raise MachineError(foreign_text(self._machines.paths(agent_id).machine))
+        goes_on = (
+            ours
+            and target is not None
+            and revert.broken in snaps
+            and (last_start is None or last_start < revert.started_at)
+        )
+        if goes_on:
+            await self._machines.claim(agent_id, adopt=True)
+        with caused("app", "The app restores a version"):
+            await self._machines.stop(agent_id)
+        if not goes_on:
+            _LOG.error(
+                "the revert of agent %s to %s does not go on: a version is gone, the"
+                " machine started since then, or another installation began the"
+                " revert. Its disk stays as it is",
+                agent_id,
+                revert.version,
+            )
+            await self._machines.reset_after_restore(agent_id)
+            await self._forget_revert(agent_id)
+            return True
+        await self._machines.restore(agent_id, revert.version)
+        await self._machines.reset_after_restore(agent_id)
+        await self._end(agent_id, revert)
+        _LOG.warning(
+            "finished the revert of agent %s to %s; broken version %s",
+            agent_id,
+            revert.version,
+            revert.broken,
+        )
+        return True
+
+    async def _end(self, agent_id: str, revert: PendingRevert) -> bool:
+        """The steps of a revert between the disk and the start: ``/mnt/broken``,
+        the wake item, the end of the row. Return whether ``/mnt/broken`` is
+        there. The item and the end of the row are one transaction. A fault there
+        leaves the row, and the machine does not start. The row ends before the
+        start: after it, the agent works on the disk, and nothing may restore it
+        again."""
+        mounted = False
+        if revert.mount_broken:
+            try:
+                await self._machines.mount_broken(agent_id, revert.broken)
+                mounted = True
+            except Exception:
+                # /mnt/broken is an option: the revert goes on without
+                # it, and the result says so.
+                _LOG.exception(
+                    "machine of agent %s: /mnt/broken of %s failed",
+                    agent_id,
+                    revert.broken,
+                )
+        result = RevertResult(revert.version, revert.broken, mounted, started=False)
+        event, put = result.event(), self._wake
+
+        def wake(conn: sqlite3.Connection) -> None:
+            if put is not None:
+                put(conn, agent_id, event)
+
+        await self._db.run(lambda c: _end_revert(c, agent_id, wake))
+        self._woken(agent_id)
+        return mounted
+
+    async def _forget_revert(self, agent_id: str) -> None:
+        await self._db.run(lambda c: _end_revert(c, agent_id))
 
     async def _back_to(self, agent_id: str, broken: str) -> None:
         """Restore the broken version after a revert that failed after its
@@ -788,6 +963,8 @@ class MachineVersions:
         async with self._lock(agent_id):
             if await self._machines.get(agent_id) is None:
                 return
+            if await self._db.run(lambda c: _pending_revert(c, agent_id)):
+                return  # the retention could remove its version
             now = self._clock()
             await self._drop_old_exports(agent_id, now)
             plan = await self._retention(agent_id, now)
@@ -837,11 +1014,3 @@ class MachineVersions:
             await self._machines.delete_snapshot(agent_id, name)
             _LOG.info("machine version %s of agent %s removed", name, agent_id)
         await self._db.run(lambda c: _mark_deleted(c, agent_id, names, now))
-
-    async def _send_wake(self, agent_id: str, event: dict[str, Any]) -> None:
-        if self._wake is None:
-            return
-        try:
-            await self._wake(agent_id, event)
-        except Exception:
-            _LOG.exception("the reverted wake item of agent %s failed", agent_id)
