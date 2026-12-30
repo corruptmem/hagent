@@ -23,11 +23,14 @@ AGENT = {
     "src/agent_cli/instructions.md",
     "src/agentd/__init__.py",
     "src/agentd/__main__.py",
+    "src/agentd/processes.py",
+    "src/agentd/root.py",
     *(
         f"src/agent_cli/{name}.py"
         for name in (
             "__init__",
             "__main__",
+            "alive",
             "answer",
             "app",
             "args",

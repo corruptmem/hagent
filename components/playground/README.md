@@ -295,7 +295,8 @@ part of `mise run check`.
 - **Four agents at most.** A fifth agent gets no machine: its status page shows "No
   machine yet" and "The machine did not start". Delete an agent first.
 - **No systemd.** `systemctl`, timers and `systemd-run` fail. The instructions of the
-  agent name them. Use a background process or `tmux`.
+  agent name them. Use a background process or `tmux`. For `systemctl reload agentd`,
+  use `kill -HUP $(pgrep -o -f 'python -m agentd')`.
 - **No internet.** An agent cannot install packages, also not from a host that you
   allow. The app cannot fetch skills. It fetches new prices only from OpenRouter, and
   only with a real key.

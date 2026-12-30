@@ -105,6 +105,13 @@ compression. It must have these parts:
 | Each service and each login shell loads `/hagent/run/env` | The file has the addresses of hagent and of the network proxy. |
 | `/etc/hagent-image` with the line `IMAGE_VERSION=12` | The version of this contract. |
 
+hagent shows the journal of `agentd.service` as the log of the agent. When the program
+ends 3 times with no read of the inbox `default`, the operator sees the last lines in the
+chat. One of these two lines counts as an end:
+
+- a line of the service that starts with `agentd: the agent program ended`;
+- the line of systemd about a new start of the service (`Scheduled restart job`).
+
 hagent sets the name of the machine and its limits. The rest is free. This image
 also has a link `/usr/local/bin/hagent-cli`, and runs the agent as
 `agentd.service`.
@@ -120,11 +127,11 @@ changes them. So a new release changes only new machines.
 
 | Program | Work |
 |---|---|
-| `agentd` | The service of the machine. It starts the main session of the agent. |
+| `agentd` | The service of the machine and the root process of the agent. It starts the main session and takes care of all processes below it. |
 | `agent-cli` | The whole agent: one process for one session. |
 
 A **session** is one history with its turns. A **turn** is the work on one prompt or on
-one inbox item. The service runs this command:
+one inbox item. `agentd` runs this command:
 
 ```sh
 agent-cli --session main --inbox default --instructions instructions.md
@@ -233,6 +240,34 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 - An older agent kept its history in `threads/chat.json`. The first start of this
   version moves it into the session `main`. A move that a stop cuts goes on at the next
   start.
+
+### The root process agentd
+
+`agentd` uses only the standard library and knows nothing of hagent or of models. So it
+is small (20 MB), and a fault in the agent does not end it.
+
+- **New start.** After an end of the main session, `agentd` starts it again: after 2 s,
+  then 4 s, 8 s and so on, with at most 60 s. After a good run of 60 s, the wait is 2 s
+  again. `systemctl reload agentd` starts only the main session again, with no wait.
+- **Orphans.** A process that loses its parent goes to `agentd`, for example the server
+  of tmux. So a sub-agent goes on when the main session starts again. `agentd` takes the
+  exit code of each process that it adopted.
+- **Hang.** `agentd` gives the main session a socket in `NOTIFY_SOCKET`, as systemd does
+  for `sd_notify`. The main session says "I respond" each 30 s, also during a long
+  model call or a long command. After 120 s with no such signal, `agentd` ends it and
+  starts it again. The journal then has the places in the code. The first signal has
+  180 s, because the load of the model libraries takes long on a small machine. The main
+  session removes the variable at its start, so no other program can send the signal.
+- **Stop.** The main session ends first and gives its items back. It has 8 s. Then all
+  other processes have 4 s.
+- **Journal.** `agentd` writes the end of the main session and of each adopted process
+  that failed or ran for 10 s or more: the exit code, the CPU time and the most memory.
+  Each 10 minutes, it writes the memory and the CPU time of the processes when something
+  changed. It writes the short name of a process, and never its command line. That can
+  hold private text. The exit code of a process with another parent stays with this
+  parent.
+- **Memory.** When the memory of the machine is full, the kernel ends one process, and
+  the others go on (`OOMPolicy=continue`).
 
 ### The way back to an older agent
 

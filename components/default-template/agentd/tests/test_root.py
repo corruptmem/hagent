@@ -233,6 +233,9 @@ def test_a_stop_ends_the_main_session_first(root: Running) -> None:
     root.until((root.folder / "ready").exists, "the start")
     root.stop()
     assert (root.folder / "order").read_text().split() == ["main", "other"]
+    # A stop is no failure, so hagent must not count it.
+    assert not _waits(root.text())
+    assert "<6>agentd: the agent program stopped (exit code 0, " in root.text()
 
 
 def test_a_stop_has_an_end_for_deaf_programs(root: Running) -> None:

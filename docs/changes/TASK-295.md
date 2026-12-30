@@ -23,5 +23,13 @@
   the model provider any more. The folder of the turn has the cause (TASK-295.1).
 - The default agent ends when a stop of its machine comes at the end of a failed turn. It
   waited for the time limit of systemd before.
+- `agentd` is now a small root process of the default agent. It starts the main session
+  again after an end or a hang, and the programs of the agent go on in this time, for
+  example in tmux. The journal of the machine has the exit code, the memory and the CPU
+  time of the processes. `systemctl reload agentd` starts only the main session again
+  (TASK-295.3).
+- The chat shows a notice when the agent program ends 3 times and does not read its
+  messages. The notice has the last lines of the log. It goes away when the agent reads
+  its inbox again (TASK-293.19).
 - `GET /self` of the machine channel and the model list of the management API give the
   `price` of each model: the USD for one million tokens, or null (TASK-295.2).

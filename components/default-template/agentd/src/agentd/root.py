@@ -242,6 +242,9 @@ class Root:
         that the agent does not start (README.md, "The contract with hagent")."""
         now = time.monotonic()
         lived, self._main, self._kill_at = now - self._started, None, None
+        if self._stop:
+            say(INFO, f"the agent program stopped ({end}{use})")
+            return
         if self._asked:
             self._asked, self._next_start = False, now
             say(INFO, f"the agent program starts again, as asked ({end}{use})")
@@ -321,8 +324,7 @@ class Root:
     def _end_all(self) -> None:
         """End the main session first, so that it gives its inbox items back. Then end
         each other process."""
-        # A last start is not wanted, and ``_reap`` must not say that one comes.
-        main, self._main = self._main, None
+        main = self._main
         if main is not None:
             self._send(main, signal.SIGTERM)
             self._wait(self._limits.stop_main, lambda: not self._has(main))
