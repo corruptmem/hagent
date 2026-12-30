@@ -236,8 +236,9 @@ describe("a new or changed automation (TASK-290)", () => {
   });
 
   it("offers no decision while the app does not know the result", async () => {
-    app(change({ writing: true }));
+    app(change({ writing: true, right_off: true }));
     const view = await card();
+    expect(view.queryByText(/Your approval still works/)).toBeNull();
     expect(view.getByText(/waits for the answer/)).toBeVisible();
     expect(view.queryByRole("group", { name: "Decision" })).toBeNull();
   });

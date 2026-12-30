@@ -215,7 +215,7 @@ export function OpenChange({ agentId, request }: Props) {
           each entity and call each service, also outside the access of this
           agent. hagent does not check what it does: read it before you approve.
         </p>
-        {rightOff ? (
+        {rightOff && !writing ? (
           <p>
             The agent has no right to propose this any more. Your approval still
             works.

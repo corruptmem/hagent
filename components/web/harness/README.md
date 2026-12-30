@@ -69,7 +69,7 @@ Add `?fault=offline` for a page that lost the app (TASK-267.3).
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
 
 Add `?fault=automations` for the requests about automations of HA
-(TASK-290): the rights, a change and a change with no question.
+(TASK-290): the rights, a change, a change that waits for HA, and a change with no question.
 
 Add `?fault=named-inboxes` for an agent with more than one inbox
 (TASK-266.3): the `/inbox` panel, and the two problems of an inbox.

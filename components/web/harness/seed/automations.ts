@@ -104,6 +104,13 @@ const DIRECT: AutomationChangeRequest = {
   },
 };
 
+/** HA gave no answer, and the agent lost its right meanwhile. */
+const WAITING: AutomationChangeRequest = {
+  ...CHANGE,
+  ...common(4, 5),
+  change: { ...CHANGE.change, right_off: true, writing: true },
+};
+
 const NO_NAMES = { devices: [], areas: [], floors: [], labels: [] };
 const added = (text: string) =>
   text.split("\n").map((line) => ({ mark: "+" as const, text: line }));
@@ -137,6 +144,18 @@ const CONTENTS: Record<string, AutomationContent> = {
       templates: false,
     },
   },
+  [WAITING.id]: {
+    digest: digest(2),
+    name: NIGHT.name,
+    diff: added("use_blueprint:\n  path: homeassistant/motion_light.yaml"),
+    names: {
+      ...NO_NAMES,
+      entities: ["binary_sensor.hall_motion"],
+      services: ["light.turn_off", "light.turn_on"],
+      blueprint: "homeassistant/motion_light.yaml",
+      templates: false,
+    },
+  },
   [DIRECT.id]: {
     digest: digest(3),
     name: "Water the plants",
@@ -153,5 +172,10 @@ const CONTENTS: Record<string, AutomationContent> = {
   },
 };
 
-export const automationRequests: HarnessRequest[] = [RIGHTS, CHANGE, DIRECT];
+export const automationRequests: HarnessRequest[] = [
+  RIGHTS,
+  CHANGE,
+  WAITING,
+  DIRECT,
+];
 export const automationContent = (id: string) => CONTENTS[id];
