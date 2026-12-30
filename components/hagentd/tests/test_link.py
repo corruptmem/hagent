@@ -926,7 +926,7 @@ async def test_hello_keeps_protocol_1_and_adds_the_revision(env: Env) -> None:
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 24)
+    assert (hello["protocol"], hello["revision"]) == (1, 25)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1791,3 +1791,33 @@ async def test_the_router_knows_if_the_caller_waits(
     assert seen == ([1] if wait else [])
     assert await waits() == 0
     env.turns.release.set()
+
+
+async def test_an_invoke_carries_its_result_key(env: Env) -> None:
+    """TASK-293.4."""
+    agent = await env.agent()
+    ws = await env.connect(revision=PROTOCOL_REVISION)
+    await receive_type(ws, "hello")
+
+    async def keys() -> list[tuple[str, str | None]]:
+        def read(conn: sqlite3.Connection) -> list[tuple[str, str | None]]:
+            sql = "SELECT source, result_key FROM invocations ORDER BY rowid"
+            return [(r[0], r[1]) for r in conn.execute(sql)]
+
+        return await env.h.db.run(read)
+
+    ident = 0
+    for source, key in (("invoke", "plan"), ("ai_task", "report"), ("invoke", None)):
+        ident += 1
+        fields = {"agent_id": agent.id, "source": source, "result_key": key}
+        assert (await command(ws, ident, "invoke", **fields))["success"]
+    want = [("invoke", "plan"), ("ai_task", "report"), ("invoke", None)]
+    assert await keys() == want
+    for bad in ({"result_key": 5}, {"result_key": " "}, {"result_key": "x" * 201}):
+        ident += 1
+        answer = await command(ws, ident, "invoke", agent_id=agent.id, **bad)
+        assert answer["error"]["code"] == "invalid_message"
+    fields = {"source": "assist", "conversation_id": "c", "result_key": "k"}
+    answer = await command(ws, ident + 1, "invoke", agent_id=agent.id, **fields)
+    assert answer["error"]["code"] == "invalid_message"
+    assert await keys() == want

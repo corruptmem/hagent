@@ -34,6 +34,7 @@ from .const import (
     ATTR_DATA,
     ATTR_INBOX,
     ATTR_ON_TIMEOUT,
+    ATTR_RESULT_KEY,
     ATTR_TIMEOUT,
     ATTR_WAIT,
     COMMAND_TIMEOUT,
@@ -42,8 +43,10 @@ from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
     INBOX_REVISION,
+    MAX_RESULT_KEY,
     MAX_TIMEOUT,
     RADIO_RECORDS,
+    RESULT_KEY_REVISION,
     SERVICE_INVOKE,
 )
 from .entity import HagentConfigEntry
@@ -88,6 +91,9 @@ INVOKE_SCHEMA = probatio.Schema(
         probatio.Optional(ATTR_ON_TIMEOUT): probatio.In(["cancel", "continue"]),
         probatio.Optional(ATTR_INBOX): probatio.All(
             cv.string, probatio.Match(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
+        ),
+        probatio.Optional(ATTR_RESULT_KEY): probatio.All(
+            cv.string, probatio.Match(r"\s*\S"), probatio.Length(max=MAX_RESULT_KEY)
         ),
     }
 )
@@ -219,6 +225,11 @@ async def _async_invoke(hass: HomeAssistant, call: ServiceCall) -> ServiceRespon
             msg = "hagent.invoke with an inbox needs a newer hagent app"
             raise ServiceValidationError(msg)
         fields["inbox"] = call.data[ATTR_INBOX]
+    if ATTR_RESULT_KEY in call.data:
+        if runtime.revision < RESULT_KEY_REVISION:
+            msg = "hagent.invoke with a result key needs a newer hagent app"
+            raise ServiceValidationError(msg)
+        fields["result_key"] = call.data[ATTR_RESULT_KEY]
     try:
         data = await runtime.invoke(fields)
     except LinkError as err:

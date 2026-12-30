@@ -94,6 +94,10 @@
         "inbox": {
           "name": "Inbox",
           "description": "The inbox of a machine agent that gets the invocation. A program of the agent must read it. If empty, the agent itself gets the invocation."
+        },
+        "result_key": {
+          "name": "Result key",
+          "description": "The name of your question, for an agent that gives its last result when it cannot answer. It then gives only a result with the same key."
         }
       }
     }

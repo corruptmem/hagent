@@ -60,8 +60,9 @@ def insert(  # noqa: PLR0913 - one value for each column
     conn.execute(
         "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
         " conversation_id, dry_run, request, created_at, status,"
-        " parent_invocation_id, arrival, caller_waits, deadline)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " parent_invocation_id, arrival, caller_waits, deadline,"
+        " result_key, result_schema)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             invocation_id,
             request.agent_id,
@@ -79,6 +80,8 @@ def insert(  # noqa: PLR0913 - one value for each column
             arrival,
             int(waits),
             None if deadline is None else deadline.isoformat(),
+            request.result_key,
+            request.schema_text,
         ),
     )
 
@@ -227,18 +230,25 @@ def tree_cost_pusd(conn: sqlite3.Connection, invocation_id: str) -> int:
 
 
 def last_result(
-    conn: sqlite3.Connection, agent_id: str, source_key: str
+    conn: sqlite3.Connection, request: InvocationRequest
 ) -> tuple[bool, Any]:
-    """The result of the last successful invocation from the same source.
+    """The result of the last successful invocation that asked the same: the same
+    agent, source, ``result_key`` (or none) and result schema (or none).
 
     Return ``(found, result)``. Dry runs and fallback results do not count,
     so that a fallback never repeats an earlier fallback.
     """
     row = conn.execute(
-        "SELECT result FROM invocations WHERE agent_id = ? AND source_key = ?"
-        " AND status = 'ok' AND dry_run = 0"
+        "SELECT result FROM invocations INDEXED BY invocations_last_answer"
+        " WHERE agent_id = ? AND source_key = ? AND result_key IS ?"
+        " AND result_schema IS ? AND status = 'ok' AND dry_run = 0"
         " ORDER BY finished_at DESC LIMIT 1",
-        (agent_id, source_key),
+        (
+            request.agent_id,
+            request.source_key,
+            request.result_key,
+            request.schema_text,
+        ),
     ).fetchone()
     if row is None:
         return False, None

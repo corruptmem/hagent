@@ -1,0 +1,3 @@
+- Invocations: a caller can name its question with `result_key`, in the action `hagent.invoke` and in the link command `invoke`. The AI Task entity sends the name of the task. The on-failure result `last_result` then gives only a result of the same agent, source and key (TASK-293.4).
+- Invocations: `last_result` also gives only a result with the same result schema. With no such result, the caller gets the error `no_last_result` (TASK-293.4).
+- Upgrade note: the results from before the upgrade have no key. An AI Task gets `no_last_result` until its first success after the upgrade. The integration needs the link revision 25 of the app for `result_key` (TASK-293.4).

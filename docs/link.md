@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 24.
+integration. It describes the link protocol, version 1, revision 25.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -1177,7 +1177,8 @@ arrive in another order. `output_event_result` is no command: it answers an
 {"type": "invoke", "id": 1, "agent_id": "<ID>", "source": "invoke",
  "text": null, "data": {}, "conversation_id": null,
  "result_schema": null, "attachments": [], "caller": {},
- "wait": true, "timeout": 30, "on_timeout": null, "inbox": null}
+ "wait": true, "timeout": 30, "on_timeout": null, "inbox": null,
+ "result_key": null}
 ```
 
 | Field | Content |
@@ -1194,6 +1195,7 @@ arrive in another order. `output_event_result` is no command: it answers an
 | `timeout` | The longest wait in seconds, from 0 to 3600. The default is 30. |
 | `on_timeout` | `cancel` or `continue`. The default is `cancel` for agents that list control entities (`tools.ha.control.entities`) and `continue` for other agents. |
 | `inbox` | Revision 19 (TASK-266.2). Only for the source `invoke`. The inbox of the machine agent that gets the invocation: 1 to 64 characters of `a-z`, `0-9`, `_` and `-`, the first one a letter or a digit. `null` or no field means `default`. An app before revision 19 ignores the field, so the integration sends it only to an app of revision 19 or later. For an older app, the action fails. |
+| `result_key` | Revision 25 (TASK-293.4). Not for `assist`. The name of the question: 1 to 200 characters. The on-failure result `last_result` then answers only with a result of the same agent, source and key (design section 9.7). `null` or no field: no key. The AI Task entity sends the name of the task. An app before revision 25 ignores the field. The action `hagent.invoke` with a key fails for such an app. |
 
 Attachment rules:
 

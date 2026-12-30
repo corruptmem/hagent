@@ -54,9 +54,10 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # managed inputs of machine agents use the messages of revision 4. TASK-279:
 # revision 23 adds the field ``unit`` of the command ``input`` for a number
 # and for the temperatures of a climate. TASK-292.36: revision 24 adds the
-# snapshot field ``cost_day_start``.
+# snapshot field ``cost_day_start``. TASK-293.4: revision 25 adds the field
+# ``result_key`` of the command ``invoke``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 24
+PROTOCOL_REVISION = 25
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
 # sends its own revision in this header of the upgrade request. No header means
 # an older integration: the app then leaves out what it cannot handle
@@ -366,6 +367,13 @@ def parse_invoke(msg: Mapping[str, Any]) -> InvokeCommand:
     inbox = msg.get("inbox")
     if inbox is not None and source != "invoke":
         raise LinkError(INVALID_MESSAGE, "'inbox' needs the source 'invoke'")
+    result_key = msg.get("result_key")
+    if result_key is not None and (
+        not isinstance(result_key, str) or source == "assist"
+    ):
+        raise LinkError(
+            INVALID_MESSAGE, "'result_key' must be a text, and not for 'assist'"
+        )
     try:
         request = InvocationRequest(
             agent_id,
@@ -377,6 +385,7 @@ def parse_invoke(msg: Mapping[str, Any]) -> InvokeCommand:
             result_schema=result_schema,
             caller=_mapping(msg.get("caller"), "caller"),
             attachments=_attachments(msg.get("attachments")),
+            result_key=result_key,
         )
     except ValueError as err:
         raise LinkError(INVALID_MESSAGE, str(err)) from err
