@@ -29,6 +29,7 @@ from agent_cli.channel import (
     Item,
 )
 from agent_cli.delivery import Delivery
+from agent_cli.journal import log_cause
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +57,9 @@ async def must_arrive[T](call: Callable[[], T]) -> T:
             gone = isinstance(err, ChannelUnavailableError)
             if not gone and err.code != "rate_limited":
                 raise
-            log.info("the channel refused a call (%s); retry in %.0f s", err, wait)
+            log.info(
+                "the channel refused a call (%s); retry in %.0f s", log_cause(err), wait
+            )
             await asyncio.sleep(wait)
     return await asyncio.to_thread(call)
 
@@ -125,7 +128,7 @@ class Answer:
                 await asyncio.to_thread(self._draft.replace, text)
         except ChannelError as err:
             # The final message holds the whole text in any case.
-            log.info("the draft did not grow: %s", err)
+            log.info("the draft did not grow: %s", log_cause(err))
 
     def whole(self, *extra: str) -> str:
         """The text of the final answer. ``extra`` goes after the text of the
@@ -202,7 +205,7 @@ class RoomAnswer(Answer):
             if err.code != "not_found":
                 raise
             # The agent is not in the room now, so nobody there can get it.
-            log.warning("no answer to %s: %s", self._item, err)
+            log.warning("no answer to %s: %s", self._item, log_cause(err))
 
     def _post(self, result: Delivery) -> None:
         # A call that failed can have arrived: its response got lost.

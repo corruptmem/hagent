@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import sys
+import time
 from collections.abc import (
     AsyncIterable,
     AsyncIterator,
@@ -58,6 +60,7 @@ from agent_cli.history import (
     after_failure,
     smaller,
 )
+from agent_cli.journal import log_cause
 from agent_cli.models import (
     BlockedError,
     CallState,
@@ -108,6 +111,9 @@ log = logging.getLogger(__name__)
 MAX_CAUSE = 500
 # The tries for a result that the schema of the caller refuses.
 RESULT_TRIES = 3
+# The least time that the reader of stdout has for an answer. A turn that used all its
+# time can still tell so.
+READER_SECONDS = 10.0
 # The statuses that the content of a call can cause: the saved history, the
 # prompt or a tool output.
 CONTENT_REFUSED = frozenset({400, 413, 422})
@@ -144,15 +150,6 @@ def cause_of(err: BaseException) -> str:
         text = error_text(err) or err
         return f"the model call failed ({err.status_code}): {text}"[:MAX_CAUSE]
     return f"{err or type(err).__name__}"[:MAX_CAUSE]
-
-
-def log_cause(err: BaseException) -> str:
-    """The cause for the journal. The text of an error can have a part of the prompt, so
-    only its class and its code go there. The folder of the turn has the text."""
-    status = getattr(err, "status", None) or getattr(err, "status_code", None)
-    code = getattr(err, "code", None)
-    known = [str(v) for v in (code, status) if isinstance(v, str | int)]
-    return " ".join([type(err).__name__, *known])
 
 
 def build_agent(settings: Settings) -> Agent[Turn, str]:
@@ -216,7 +213,7 @@ def _output(data: Mapping[str, Any]) -> tuple[Any, bool]:
         try:
             return StructuredDict(dict(schema), name="result"), False
         except UserError as err:
-            log.info("the result schema goes into the prompt: %s", err)
+            log.info("the result schema goes into the prompt: %s", log_cause(err))
     return str, True
 
 
@@ -288,7 +285,6 @@ class Turns:
         self.failure: str | None = None
         # The items whose turn somebody stops, and who does it.
         self.stops: dict[str, str] = {}
-        self.on_gone: Callable[[], None] = lambda: None
         # Tells if the operator stopped the turn of an item. The worker sets it.
         self.halted: Callable[[Item], Awaitable[bool]] | None = None
         self._history = session.history
@@ -323,15 +319,12 @@ class Turns:
         history: list[ModelMessage],
         *,
         output: Any = str,
-        seconds: float | None = None,
         seen: Sequence[ModelMessage] = (),
     ) -> tuple[Any, list[ModelMessage]]:
         """One run. Raise ``BlockedError`` when no model call works now.
         ``seen`` gets the messages of the run (``capture_run_messages``)."""
         try:
-            done = await self._run_with(
-                basis, turn, text, history, output=output, seconds=seconds
-            )
+            done = await self._run_with(basis, turn, text, history, output=output)
         except (NoModelError, ModelHTTPError) as err:
             # After a call that worked, a refused call is the fault of this run:
             # the model takes calls. The run can have paid and used tools, so it
@@ -356,7 +349,7 @@ class Turns:
         self.worked += 1
         return done
 
-    async def _run_with(  # noqa: PLR0913 - the parts of one run
+    async def _run_with(
         self,
         basis: Basis,
         turn: Turn,
@@ -364,7 +357,6 @@ class Turns:
         history: list[ModelMessage],
         *,
         output: Any,
-        seconds: float | None,
     ) -> tuple[Any, list[ModelMessage]]:
         key = model_key(self._settings, basis.facts)
         model = self._models(key)
@@ -393,14 +385,14 @@ class Turns:
             if answer is not None:
                 await answer.stream(events)
 
-        async with asyncio.timeout(seconds or self._settings.turn_seconds):
+        async with asyncio.timeout_at(turn.deadline):
             result = await self._agent.run(
                 # The compaction keeps a pinned part. Without the pin, a turn
                 # with much tool output drops its own prompt.
                 pin(text).content,
                 output_type=output,
                 message_history=history,
-                model=self._metered(basis, key, model, turn.record.used),
+                model=self._metered(basis, turn.record.used, key, model),
                 model_settings=run_settings(
                     key,
                     model,
@@ -421,16 +413,16 @@ class Turns:
                 # not stop the turn, so the run never continues the workspace of
                 # the history.
                 workspace="new",
-                usage_limits=UsageLimits(request_limit=self._settings.max_requests),
+                # The meter counts the requests, because a turn can have more runs.
+                usage_limits=UsageLimits(request_limit=None),
                 event_stream_handler=None if answer is None else stream,
             )
         return result.output, result.all_messages()
 
-    def _metered(
-        self, basis: Basis, key: str, model: Model, used: Used | None = None
-    ) -> Model:
+    def _metered(self, basis: Basis, used: Used, key: str, model: Model) -> Model:
         price = price_of(basis.facts, key, self._settings.cache)
-        return MeteredModel(model, key, price, self._spending, used)
+        most = self._settings.max_requests
+        return MeteredModel(model, key, price, self._spending, used, max_requests=most)
 
     async def chat(self, item: Item, *, reply: bool) -> None:
         """A turn of the chat. With ``reply``, the operator waits: the whole
@@ -444,10 +436,13 @@ class Turns:
             return
         # The turn and its place come first, so an early failure has them too.
         place = place_of(item, self._default)
+        if place == "stdout":
+            self._need_reader()
         async with self._recorded(item, place) as record:
             answer = answer_at(place, item, self._channel, self._front, again=False)
             turn = Turn(self._channel, item, record, answer, reply=reply)
             turn.steps = self._main
+            turn.deadline = time.monotonic() + self._settings.turn_seconds
             try:
                 basis = await self._basis()
                 if item.kind in ROOM_KINDS and not await self._wakes(turn, basis):
@@ -488,7 +483,7 @@ class Turns:
         # A parked item can have the data of a merged one.
         data = {**item.raw, "attempt": item.attempt, "data": item.data}
         folder = await asyncio.to_thread(self._session.begin, data)
-        record = Record(folder, self._front.event, destination=place)
+        record = Record(folder, self._front, destination=place)
         path = str(folder.path / "input.json") if folder.path else None
         record.add("turn_started", item=item.id, kind=item.kind, input=path)
         try:
@@ -586,7 +581,7 @@ class Turns:
                     blocked = isinstance(err, BlockedError)
                     if not (more and blocked and _content_refused(err)):
                         return ChatRun(None, seen, past, lost, err)
-                    log.warning("try a smaller chat history: %s", err)
+                    log.warning("try a smaller chat history: %s", log_cause(err))
                 else:
                     return ChatRun(said, messages, past, lost)
             past, lost = more.pop(0)
@@ -712,19 +707,24 @@ class Turns:
                 self._deliveries.keep_text, result.id, text
             )
         await asyncio.to_thread(self._deliveries.save, result)
-        await self._deliver(answer, result, item, record)
+        await self._deliver(answer, result, item, turn)
 
     async def _deliver(
         self,
         answer: Answer,
         result: Delivery,
         item: Item,
-        record: Record | None = None,
+        turn: Turn | None = None,
     ) -> None:
-        """Bring ``result`` to its place. ``record`` is the turn that made it, when it
-        still runs."""
+        """Bring ``result`` to its place. ``turn`` made it, when it still runs."""
+        seconds = float(self._settings.turn_seconds)
+        if turn is not None and turn.deadline is not None:
+            seconds = max(turn.deadline - time.monotonic(), READER_SECONDS)
         try:
             await answer.finish(result)
+            if result.place == "stdout":
+                await self._front.drain(seconds)
+                self._need_reader()
         except ChannelError as err:
             if err.code != "stopped":
                 raise
@@ -735,15 +735,19 @@ class Turns:
         if lost and lost in result.text:
             self._history.told()
         # With JSON lines, this event is the result on stdout.
-        if record is None:
+        if turn is None:
             self._front.event(end_event(result))
         else:
-            record.ends(result)
-        if result.place == "stdout" and self._front.gone:
-            self.on_gone()
+            turn.record.ends(result)
+        if result.place == "stdout":
+            await self._front.drain(seconds)
+            self._need_reader()
+        await self._arrived(result)
+
+    def _need_reader(self) -> None:
+        if self._front.gone:
             msg = "nobody reads stdout"
             raise BrokenPipeError(msg)
-        await self._arrived(result)
 
     async def _arrived(self, result: Delivery) -> None:
         """Note that the place has the result. Nothing brings a prompt back, so its
@@ -762,7 +766,7 @@ class Turns:
         try:
             await asyncio.to_thread(self._history.save, messages, lost)
         except OSError as err:
-            log.warning("cannot save the chat history: %s", err)
+            log.warning("cannot save the chat history: %s", log_cause(err))
             cause = err.strerror or str(err) or type(err).__name__
             return (
                 f"I could not save the chat history: {cause}."
@@ -781,7 +785,7 @@ class Turns:
         except ChannelUnavailableError:
             raise
         except ChannelError as err:
-            log.warning("no question %s: %s", ident, err)
+            log.warning("no question %s: %s", ident, log_cause(err))
             return None
         return found.raw
 
@@ -800,7 +804,7 @@ class Turns:
         except ChannelUnavailableError:
             raise
         except ChannelError as err:
-            log.warning("no messages of the room %s: %s", mark.room, err)
+            log.warning("no messages of the room %s: %s", mark.room, log_cause(err))
             return False
         if acted and item.kind == "room_news":
             # The item can name messages that came after the first attempt.
@@ -841,7 +845,7 @@ class Turns:
             except ChannelUnavailableError:
                 raise
             except ChannelError as err:
-                log.warning("no messages of the room %s: %s", room, err)
+                log.warning("no messages of the room %s: %s", room, log_cause(err))
                 continue
             if acted:
                 await asyncio.to_thread(self._reads.free, room, mark.last)
@@ -854,15 +858,16 @@ class Turns:
         if view is None or not view.news:
             return False
         try:
-            return await must_read(
-                self._settings,
-                self._models,
-                metered=partial(self._metered, basis, used=turn.record.used),
-                facts=basis.facts,
-                brief=basis.brief,
-                view=view,
-                item_data=turn.item.data,
-            )
+            async with asyncio.timeout_at(turn.deadline):
+                return await must_read(
+                    self._settings,
+                    self._models,
+                    metered=partial(self._metered, basis, turn.record.used),
+                    facts=basis.facts,
+                    brief=basis.brief,
+                    view=view,
+                    item_data=turn.item.data,
+                )
         except BlockedError as err:
             err.worked = self.worked
             raise
@@ -883,6 +888,10 @@ class Turns:
             schema = json.dumps(item.data["result_schema"], ensure_ascii=False)
             text += f"\n\nAnswer only with a JSON value for this JSON schema:\n{schema}"
         turn = Turn(self._channel, item, record)
+        turn.deadline = time.monotonic() + min(
+            _seconds_left(item.deadline),
+            self._settings.invocation_seconds or math.inf,
+        )
         history: list[ModelMessage] = []
         for left in reversed(range(RESULT_TRIES)):
             value, history = await self._run(
@@ -891,7 +900,6 @@ class Turns:
                 text,
                 history,
                 output=output,
-                seconds=_seconds_left(item.deadline),
             )
             try:
                 result = _json(value) if as_json else value

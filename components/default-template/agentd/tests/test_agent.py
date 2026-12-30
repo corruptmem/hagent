@@ -2477,15 +2477,15 @@ async def test_only_a_killed_process_counts_as_ended(
 def deadlines(monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Timeout]:
     """The time limits of the turns. A test moves one to now."""
     found: list[asyncio.Timeout] = []
-    timeout = asyncio.timeout
+    timeout_at = asyncio.timeout_at
 
-    def record(delay: float | None) -> asyncio.Timeout:
-        limit = timeout(delay)
-        if delay is not None and delay > 60:
+    def record(when: float | None) -> asyncio.Timeout:
+        limit = timeout_at(when)
+        if when is not None and when - asyncio.get_running_loop().time() > 60:
             found.append(limit)
         return limit
 
-    monkeypatch.setattr(asyncio, "timeout", record)
+    monkeypatch.setattr(asyncio, "timeout_at", record)
     return found
 
 

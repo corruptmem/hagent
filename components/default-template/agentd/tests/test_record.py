@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -133,6 +134,66 @@ async def test_the_model_gets_a_large_output_as_a_file(settings: Settings) -> No
     assert step["size"] == output.stat().st_size
     assert step["end"].rstrip().endswith("exit_code: 0") or "20000" in step["end"]
     assert "text" not in step
+
+
+async def test_the_input_is_the_whole_item(settings: Settings) -> None:
+    """An older program must not lose a field that it does not know."""
+    fake = FakeChannel()
+    trace = "00-" + "a" * 32 + "-" + "b" * 16 + "-01"
+    item = fake.put("event", {"text": "Work."}, cause="agent", traceparent=trace)
+    fake.items[item]["new_field"] = {"a": 1}
+    await _do(settings, fake, lambda *_: SILENT, item)
+    (turn,) = _turns(settings)
+    data = json.loads((turn / "input.json").read_text())
+    assert data["traceparent"] == trace
+    assert data["new_field"] == {"a": 1}
+    assert {"inbox", "deadline", "state"} <= data.keys()
+    assert data.keys() == fake.items[item].keys()
+
+
+@pytest.mark.parametrize(
+    ("call", "cause"),
+    [
+        ({"shell": {"command": ["no text"]}}, "valid string"),
+        ({"no_such_tool": {}}, "no_such_tool"),
+    ],
+)
+async def test_a_call_that_does_not_run_has_a_result(
+    settings: Settings, call: dict[str, Any], cause: str
+) -> None:
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        return call if len(messages) == 1 else "Done."
+
+    fake = FakeChannel()
+    await _do(settings, fake, script, fake.put("message", {"text": "Hi"}))
+    (turn,) = _turns(settings)
+    asked, result = _calls(turn)
+    assert (result["id"], result["name"]) == (asked["id"], next(iter(call)))
+    assert result["ok"] is False
+    assert cause in result["text"]
+
+
+async def test_a_call_of_a_turn_that_ends_has_a_result(settings: Settings) -> None:
+    fake = FakeChannel()
+    wrong: Reply = {"no_such_tool": {}}
+    await _do(settings, fake, lambda *_: wrong, fake.put("message", {"text": "Hi"}))
+    calls = _calls(_turns(settings)[0])
+    assert len(calls) > 2
+    for asked, result in batched(calls, 2, strict=True):
+        assert (asked["type"], result["type"]) == ("tool_call", "tool_result")
+        assert asked["id"] == result["id"]
+        assert result["ok"] is False
+
+
+async def test_a_quiet_end_is_no_failed_call(settings: Settings) -> None:
+    fake = FakeChannel()
+    item = fake.put("trigger", {"trigger": {}}, cause="schedule")
+    await _do(settings, fake, lambda *_: SILENT, item)
+    assert "tool_result" not in [s["type"] for s in _calls(_turns(settings)[0])]
+
+
+def _calls(turn: Path) -> list[dict[str, Any]]:
+    return [s for s in _steps(turn) if s["type"].startswith("tool_")]
 
 
 async def test_a_full_store_keeps_the_whole_result_in_the_steps(

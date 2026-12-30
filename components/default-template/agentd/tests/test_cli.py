@@ -335,6 +335,75 @@ async def test_an_ended_item_only_gets_its_ack(program: Program) -> None:
 # ---------------------------------------------------- the end of an item
 
 
+class Blocked(io.StringIO):
+    """A pipe that is full: its reader waits."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waits, self.free = threading.Event(), threading.Event()
+
+    def write(self, text: str) -> int:
+        self.waits.set()
+        # Only a guard against a hang of the test.
+        self.free.wait(30)
+        return super().write(text)
+
+
+async def test_a_blocked_reader_stops_neither_the_leases_nor_the_stop(
+    program: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(worker, "RENEW_SECONDS", 0.05)
+    fake, out = program.fake, Blocked()
+    item = fake.event("jobs", "Do it")
+    options = parse(["--one", "--inbox", "jobs", "--session", "work"])
+    task = asyncio.create_task(_run(program, options, Front(out)))
+    try:
+        await _until(out.waits.is_set)
+        place = f"/inbox/{item}/lease"
+        before = sum(c.path == place for c in fake.calls)
+        await _until(lambda: sum(c.path == place for c in fake.calls) > before + 1)
+        assert fake.state(item) != "acked"
+        fake.stop(item)
+        assert await asyncio.wait_for(task, 15) == 1
+    finally:
+        out.free.set()
+    assert "stop_confirmed_at" in fake.items[item]["data"]
+
+
+async def test_the_prompts_that_wait_have_a_limit(
+    program: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(worker, "MAX_PROMPTS", 2)
+    taken, most = 0, 0
+    lines = [f"Prompt {n}" for n in range(8)]
+
+    async def source() -> AsyncIterator[str]:
+        nonlocal taken
+        for line in lines:
+            taken += 1
+            yield line
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        nonlocal most
+        most = max(most, taken - len(_prompts(messages)))
+        return "Hello."
+
+    program.model = FakeModel(script)
+    front = Front(io.StringIO())
+    code = await run(
+        parse([]),
+        program.settings,
+        program.fake.channel(),
+        program.model.make,
+        front,
+        lines=source(),
+    )
+    assert code == 0
+    assert len(program.model.seen) == len(lines)
+    # The one that runs, one that waits, and one that the feed holds.
+    assert most <= 2
+
+
 async def test_an_item_ends_only_after_its_result_is_safe(program: Program) -> None:
     class Closed(io.StringIO):
         def write(self, text: str) -> int:

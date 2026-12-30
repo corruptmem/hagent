@@ -61,11 +61,12 @@ from agent_cli.channel import (
     ChannelUnavailableError,
     Item,
 )
+from agent_cli.journal import log_cause
 from agent_cli.models import BlockedError, CallState
 from agent_cli.replies import PROMPT
 from agent_cli.store import DEFAULT_INBOX, InboxFiles
 from agent_cli.trace import trace_context
-from agent_cli.turns import Turns, cause_of
+from agent_cli.turns import Turns
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +80,8 @@ WAIT = 60
 PARKED_WAIT = 5
 LEASE = 120
 RENEW_SECONDS = 30.0
+# The prompts of stdin that wait or run. The program reads no more of stdin then.
+MAX_PROMPTS = 20
 # The lease of an item at a stop of the agent, and of a failed item.
 STOP_LEASE = 30
 # The end of the program stops its threads. It waits this long for a read that just got
@@ -196,6 +199,7 @@ class Worker:
         # True after the app knows that this program hears its rooms.
         self._hears = False
         self._freed = asyncio.Event()
+        self._prompt_ended = asyncio.Event()
         # True when the regular read ran out of room. One read at a time:
         # the reader and the chat both read then.
         self._full = False
@@ -242,6 +246,12 @@ class Worker:
                 traceparent=traceparent,
             )
         )
+
+    async def room_for_prompt(self) -> None:
+        """Wait while ``MAX_PROMPTS`` prompts are open."""
+        while self._open_prompts >= MAX_PROMPTS:
+            self._prompt_ended.clear()
+            await self._prompt_ended.wait()
 
     def no_more_prompts(self) -> None:
         self._last_prompt = True
@@ -297,7 +307,9 @@ class Worker:
                 if isinstance(err, ChannelUnavailableError):
                     # The app can be another one now.
                     self._hears = False
-                log.warning("cannot read the inbox: %s; retry in %.0f s", err, wait)
+                log.warning(
+                    "cannot read the inbox: %s; retry in %.0f s", log_cause(err), wait
+                )
                 await asyncio.sleep(wait)
                 wait = min(wait * 2, LAST_WAIT)
                 continue
@@ -338,7 +350,7 @@ class Worker:
                 try:
                     self._channel.renew(item.id, STOP_LEASE)
                 except ChannelError as err:
-                    log.info("cannot give %s back: %s", item.id, err)
+                    log.info("cannot give %s back: %s", item.id, log_cause(err))
         finally:
             self._quiet.set()
 
@@ -356,7 +368,7 @@ class Worker:
             try:
                 await self._read(0, 1, group)
             except ChannelError as err:
-                log.info("cannot look at the inbox before the turn: %s", err)
+                log.info("cannot look at the inbox before the turn: %s", log_cause(err))
 
     async def _hear(self) -> None:
         """Ask the app for the new messages of the rooms. A refusal never stops the
@@ -366,7 +378,7 @@ class Worker:
         except ChannelError as err:
             if isinstance(err, ChannelUnavailableError) and err.status is None:
                 raise
-            log.info("this app sends only the mentions of a room: %s", err)
+            log.info("this app sends only the mentions of a room: %s", log_cause(err))
             if isinstance(err, ChannelUnavailableError) or err.code == "rate_limited":
                 return
         self._hears = True
@@ -414,7 +426,7 @@ class Worker:
         try:
             await asyncio.to_thread(self._channel.renew, item_id, seconds)
         except ChannelError as err:
-            log.info("no new lease for %s: %s", item_id, err)
+            log.info("no new lease for %s: %s", item_id, log_cause(err))
             return isinstance(err, ChannelUnavailableError)
         return True
 
@@ -453,7 +465,7 @@ class Worker:
                 await asyncio.to_thread(self._channel.ack, old.id)
             except ChannelError as err:
                 # The item comes back, and the agent only acks it then.
-                log.info("no ack for the merged %s: %s", old.id, err)
+                log.info("no ack for the merged %s: %s", old.id, log_cause(err))
 
     async def _park_loop(self) -> None:
         rounds = 0
@@ -467,7 +479,7 @@ class Worker:
             try:
                 now = await self._turns.state()
             except ChannelError as err:
-                log.info("cannot read the budget: %s", err)
+                log.info("cannot read the budget: %s", log_cause(err))
                 continue
             if block is None or block.ended(now, self._turns.worked):
                 async with self._reads:
@@ -490,7 +502,7 @@ class Worker:
         try:
             await asyncio.to_thread(self._channel.post, WAITS_FOR_BUDGET)
         except ChannelError as err:
-            log.info("cannot tell that work waits for budget: %s", err)
+            log.info("cannot tell that work waits for budget: %s", log_cause(err))
         else:
             self._told = True
 
@@ -533,6 +545,7 @@ class Worker:
         except Exception as err:
             self._turns.unfinished(err, item)
         self._open_prompts -= 1
+        self._prompt_ended.set()
         if self._one:
             self.done.set()
         self._look_for_end()
@@ -559,6 +572,7 @@ class Worker:
             if item.id not in self._turns.stops or (own and own.cancelling()):
                 raise
             who = self._turns.stops[item.id]
+            self._turns.failure = f"the {who} stopped the turn"
             log.info("%s: the %s stopped it", item.id, who)
             return who
         finally:
@@ -583,7 +597,7 @@ class Worker:
         try:
             now = await asyncio.to_thread(self._channel.item, item.id)
         except ChannelError as err:
-            log.info("cannot look at %s: %s", item.id, err)
+            log.info("cannot look at %s: %s", item.id, log_cause(err))
             return False
         data = now.get("data")
         found = (
@@ -600,7 +614,7 @@ class Worker:
             with trace_context(item):
                 await self._work(item)
         except BlockedError as err:
-            log.warning("%s (%s) cannot run: %s", item.id, item.kind, err)
+            log.warning("%s (%s) cannot run: %s", item.id, item.kind, log_cause(err))
             if self._one:
                 self._turns.unfinished(err, item)
                 await self._lease(item.id, STOP_LEASE)
@@ -621,7 +635,7 @@ class Worker:
                 return
         except Exception as err:
             log.warning(
-                "%s (%s) failed: %s", item.id, item.kind, cause_of(err), exc_info=err
+                "%s (%s) failed: %s", item.id, item.kind, log_cause(err), exc_info=err
             )
             if self._one:
                 self._turns.unfinished(err, item)
@@ -687,4 +701,4 @@ class Worker:
             raise
         except ChannelError as err:
             # The item expired or failed in the app. The work is done.
-            log.info("the app refused an ack: %s", err)
+            log.info("the app refused an ack: %s", log_cause(err))

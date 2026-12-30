@@ -52,6 +52,7 @@ from pydantic_ai_harness.shell._toolset import _job_id
 
 from agent_cli.answer import Answer
 from agent_cli.channel import Channel, ChannelError, Item
+from agent_cli.journal import log_cause
 from agent_cli.prompts import room_late, room_post, room_react
 from agent_cli.record import Record
 from agent_cli.rooms import TALK_MESSAGES, RoomView
@@ -71,7 +72,8 @@ class Turn:
     that worked. ``view`` is the room of a room item. ``reminded`` is true after the
     one reminder for a turn that wants to end with nothing. ``held`` is true after
     the one post that waited for newer messages. ``steps`` is true when the chat shows
-    the steps. ``seen`` has the messages of the run so far."""
+    the steps. ``seen`` has the messages of the run so far. ``deadline`` is the end of
+    the turn (``time.monotonic``), with all its checks and repairs."""
 
     channel: Channel
     item: Item
@@ -84,6 +86,7 @@ class Turn:
     held: bool = False
     steps: bool = True
     seen: Sequence[ModelMessage] = ()
+    deadline: float | None = None
 
     async def late(self, command: str) -> str | None:
         """The notice for a ``command`` that posts in the room of this turn, when
@@ -105,7 +108,7 @@ class Turn:
                     limit=TALK_MESSAGES,
                 )
         except (ChannelError, TimeoutError) as err:
-            log.info("cannot look for newer messages before a post: %r", err)
+            log.info("cannot look for newer messages before a post: %s", log_cause(err))
             return None
         newer = [
             m
@@ -126,7 +129,7 @@ class Turn:
         try:
             return self.view.mark.acted(self.channel)
         except ChannelError as err:
-            log.info("cannot read what this turn did in the room: %s", err)
+            log.info("cannot read what this turn did in the room: %s", log_cause(err))
             return True
 
     @property
@@ -229,7 +232,9 @@ async def _stop_lost(ctx: RunContext[Turn]) -> None:
     except FileNotFoundError:
         return
     except (OSError, WorkspaceError, ValueError, KeyError, TypeError) as err:
-        log.warning("cannot stop the command of the call %s: %r", job_id, err)
+        log.warning(
+            "cannot stop the command of the call %s: %s", job_id, log_cause(err)
+        )
 
 
 def _leads(pid: int, job_id: str) -> bool:
@@ -294,7 +299,9 @@ def forget_jobs(folder: Path) -> None:
             if not runs and status.stat().st_mtime < old:
                 shutil.rmtree(status.parent)
         except (OSError, ValueError, KeyError, TypeError) as err:
-            log.warning("the log folder %s stays: %r", status.parent.name, err)
+            log.warning(
+                "the log folder %s stays: %s", status.parent.name, log_cause(err)
+            )
 
 
 def end_silently(ctx: RunContext[Turn]) -> None:
@@ -460,7 +467,7 @@ class Steps(AbstractCapability[Turn]):
                 await asyncio.to_thread(ctx.deps.channel.step, text)
             except ChannelError as err:
                 # A step is only information. It never stops the work.
-                log.info("the step did not post: %s", err)
+                log.info("the step did not post: %s", log_cause(err))
         context = traceparent()
         if call.tool_name == "shell" and context is not None:
             # hagent-cli sends it, so the app counts its calls under this step.

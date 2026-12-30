@@ -3,6 +3,9 @@
 As text, stdout has only the answers that go there. In a terminal, a person also sees
 the steps and the answers that go to another place. With ``--json``, stdout has each
 event (``record``), and nothing else.
+
+A thread writes, so a reader that takes nothing never stops the agent. The turn waits
+for its reader (``drain``), and its limits still apply.
 """
 
 from __future__ import annotations
@@ -11,18 +14,24 @@ import asyncio
 import contextlib
 import json
 import logging
+import queue
+import select
 import sys
 import threading
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
-from typing import IO, Any, TextIO
+from typing import Any, BinaryIO, TextIO
 
-from agent_cli.record import Event
+from agent_cli.journal import log_cause
+from agent_cli.record import Event, Listener
 
 log = logging.getLogger(__name__)
 
+# The bytes of one line, and of the prompt that is all of stdin.
+MAX_LINE = 1 << 20
 
-class Front:
+
+class Front(Listener):
     """Writes for the person or the program that started the agent. ``gone`` is true
     after a write failed: nobody reads stdout now."""
 
@@ -33,16 +42,79 @@ class Front:
         self.json_lines = json_lines
         self._terminal = terminal and not json_lines
         self.gone = False
+        self._on_gone: Callable[[], None] = lambda: None
+        self._lock = threading.Lock()
+        # The texts, and a call after the ones before it.
+        self._queue: queue.SimpleQueue[str | Callable[[], None]] = queue.SimpleQueue()
+        self._writer: threading.Thread | None = None
+
+    def watch(self, on_gone: Callable[[], None]) -> None:
+        """Call ``on_gone`` when nobody reads stdout any more, also while nothing goes
+        there. The call can come from another thread."""
+        self._on_gone = on_gone
+        if self.gone:
+            on_gone()
+            return
+        try:
+            number = self._out.fileno()
+        except (OSError, ValueError):
+            return
+        threading.Thread(target=self._look, args=(number,), daemon=True).start()
+
+    def _look(self, number: int) -> None:
+        poll = select.poll()
+        # With no event to wait for, only the end of the reader wakes it.
+        poll.register(number, 0)
+        poll.poll()
+        self._lose("nobody reads it")
+
+    def _lose(self, why: str) -> None:
+        with self._lock:
+            if self.gone:
+                return
+            self.gone = True
+        log.warning("cannot write to stdout: %s", why)
+        self._on_gone()
 
     def _write(self, text: str) -> None:
         if self.gone:
             return
+        if self._writer is None:
+            self._writer = threading.Thread(target=self._write_all, daemon=True)
+            self._writer.start()
+        self._queue.put(text)
+
+    def _write_all(self) -> None:
+        """The one writer. A reader that takes nothing blocks only this thread."""
+        while True:
+            found = self._queue.get()
+            if not isinstance(found, str):
+                found()
+            elif not self.gone:
+                try:
+                    self._out.write(f"{found}\n")
+                    self._out.flush()
+                except (OSError, ValueError) as err:
+                    self._lose(type(err).__name__)
+
+    async def drain(self, seconds: float | None = None) -> None:
+        """Wait until the reader has everything. After ``seconds``, the reader counts
+        as gone."""
+        if self.gone or self._writer is None:
+            return
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+
+        def tell() -> None:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(_finish, done)
+
+        self._queue.put(tell)
         try:
-            self._out.write(f"{text}\n")
-            self._out.flush()
-        except (OSError, ValueError) as err:
-            log.warning("cannot write to stdout: %s", err)
-            self.gone = True
+            async with asyncio.timeout(seconds):
+                await done
+        except TimeoutError:
+            self._lose("its reader takes nothing")
 
     def event(self, event: Event) -> None:
         if self.json_lines:
@@ -104,6 +176,9 @@ def parse_line(line: str, *, json_lines: bool) -> Prompt | Stop | None:
     except ValueError:
         msg = "the line is no JSON"
         raise InputError(msg) from None
+    except RecursionError:
+        msg = "the line has too many levels"
+        raise InputError(msg) from None
     kind = found.get("type") if isinstance(found, dict) else None
     if kind == "stop":
         return Stop()
@@ -117,22 +192,47 @@ def parse_line(line: str, *, json_lines: bool) -> Prompt | Stop | None:
     raise InputError(msg)
 
 
-async def lines_of(file: IO[str] | None = None) -> AsyncIterator[str]:
+async def lines_of(file: BinaryIO | None = None) -> AsyncIterator[str | InputError]:
     """The lines of stdin. The read waits in a thread of its own, which never stops the
-    end of the program."""
-    source = file or sys.stdin
+    end of the program. It reads no further than the program works."""
+    source = file or sys.stdin.buffer
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    lines: asyncio.Queue[str | InputError | None] = asyncio.Queue(1)
+
+    def put(found: str | InputError | None) -> None:
+        asyncio.run_coroutine_threadsafe(lines.put(found), loop).result()
 
     def read() -> None:
         try:
-            for line in source:
-                loop.call_soon_threadsafe(queue.put_nowait, line)
+            while line := source.readline(MAX_LINE + 1):
+                if len(line) <= MAX_LINE or line.endswith(b"\n"):
+                    put(line.decode(errors="replace"))
+                    continue
+                while (rest := source.readline(MAX_LINE)) and rest[-1:] != b"\n":
+                    pass
+                put(InputError(f"the line is longer than {MAX_LINE} bytes"))
         except (OSError, ValueError) as err:
-            log.warning("cannot read stdin: %s", err)
+            log.warning("cannot read stdin: %s", log_cause(err))
         finally:
-            loop.call_soon_threadsafe(queue.put_nowait, None)
+            put(None)
 
     threading.Thread(target=read, daemon=True).start()
-    while (line := await queue.get()) is not None:
+    while (line := await lines.get()) is not None:
         yield line
+
+
+def whole_prompt(file: BinaryIO | None = None) -> str:
+    """The prompt that is all of stdin."""
+    text = (file or sys.stdin.buffer).read(MAX_LINE + 1)
+    if len(text) > MAX_LINE:
+        msg = f"the prompt is longer than {MAX_LINE} bytes"
+        raise InputError(msg)
+    if not text.strip():
+        msg = "stdin has no prompt"
+        raise InputError(msg)
+    return text.decode(errors="replace")
+
+
+def _finish(done: asyncio.Future[None]) -> None:
+    if not done.done():
+        done.set_result(None)

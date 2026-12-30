@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 import httpx2
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from opentelemetry import propagate
 from pydantic_ai.exceptions import ModelHTTPError, ModelQuotaExceededError
 from pydantic_ai.models import Model
@@ -16,6 +17,7 @@ from pydantic_ai.models.openai import (
     OpenAIChatModel,
     OpenAIResponsesModel,
     OpenAIResponsesModelSettings,
+    OpenAIStreamedResponse,
 )
 from pydantic_ai.profiles.openai import openai_model_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
@@ -365,6 +367,36 @@ def _plain(key: str, prefix: str) -> str:
     return key if "/" in ident else ident
 
 
+def _charge(usage: object) -> dict[str, Any]:
+    """The cost that OpenRouter puts beside the tokens."""
+    cost = getattr(usage, "cost", None)
+    return {} if cost is None else {"cost": cost}
+
+
+class ChargedStream(OpenAIStreamedResponse):
+    """Keeps the cost of a streamed call."""
+
+    def _map_chunk_provider_details(
+        self, chunk: ChatCompletionChunk
+    ) -> dict[str, Any] | None:
+        found = super()._map_chunk_provider_details(chunk) or {}
+        return {**found, **_charge(chunk.usage)} or None
+
+
+class ChargedModel(OpenAIChatModel):
+    """Keeps the cost of a call in the details of its response."""
+
+    @property
+    def streamed_response_cls(self) -> type[OpenAIStreamedResponse]:
+        return ChargedStream
+
+    def _process_provider_details(
+        self, response: ChatCompletion
+    ) -> dict[str, Any] | None:
+        found = super()._process_provider_details(response) or {}
+        return {**found, **_charge(response.usage)} or None
+
+
 def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model:
     """The Pydantic AI model of ``key`` on the channel. The API key is a
     dummy value: the channel adds the key of the app."""
@@ -394,4 +426,4 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
             # The history in the machine is the only copy of the chat.
             settings=OpenAIResponsesModelSettings(openai_store=False),
         )
-    return OpenAIChatModel(key, provider=provider)
+    return ChargedModel(key, provider=provider)

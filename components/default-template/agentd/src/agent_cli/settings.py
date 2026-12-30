@@ -63,7 +63,10 @@ class Settings:
     - ``cache``: the lifetime of the prompt cache of an Anthropic model
       (``AGENTD_CACHE``: ``1h``, ``5m`` or ``off``). Another value
       counts as the default.
-    - ``max_requests`` and ``turn_seconds``: runaway limits of one turn.
+    - ``max_requests`` and ``turn_seconds``: runaway limits of one turn, with all its
+      checks and repairs.
+    - ``invocation_seconds``: the time limit of an invocation (``--max-time``). The
+      deadline of the caller also counts, and the earlier one wins.
     """
 
     model: str = ""
@@ -80,6 +83,7 @@ class Settings:
     cache: CacheLifetime = "1h"
     max_requests: int = 500
     turn_seconds: int = 7200
+    invocation_seconds: int | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:

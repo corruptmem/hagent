@@ -22,7 +22,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +34,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     TextPart,
     ToolCallPart,
+    ToolReturnPart,
 )
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
@@ -47,11 +48,16 @@ from agent_cli.store import TurnFolder
 log = logging.getLogger(__name__)
 
 type Event = Mapping[str, Any]
-type Listener = Callable[[Event], None]
 
 
-def nobody(_event: Event) -> None:
-    """The listener of an agent that shows no events."""
+class Listener:
+    """Who gets the events. This one shows nothing."""
+
+    def event(self, event: Event) -> None:
+        """Take one event."""
+
+    async def drain(self, seconds: float | None = None) -> None:
+        """Wait until the reader has the events."""
 
 
 # A larger result of a tool also becomes a file.
@@ -72,7 +78,7 @@ class Record:
     tells why the turn failed."""
 
     folder: TurnFolder
-    listener: Listener = nobody
+    listener: Listener = field(default_factory=Listener)
     context: Path | None = None
     used: Used = field(default_factory=Used)
     ended: bool = False
@@ -82,23 +88,26 @@ class Record:
     sent: Delivery | None = None
     # The turn did nothing, so its folder goes.
     empty: bool = False
+    # The calls with no result yet: the ID and the name of the tool.
+    open: dict[str, str] = field(default_factory=dict)
+    # The calls that can end a turn (``end_silently``). A good one has no result.
+    last_calls: set[str] = field(default_factory=set)
 
     def add(self, kind: str, /, **data: Any) -> None:
         now = f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%S.%f}"[:-3] + "Z"
         event = {"type": kind, "turn": self.folder.name, "at": now, **data}
         self.folder.write(event)
-        self.listener(event)
+        self.listener.event(event)
 
     def ends(self, result: Delivery) -> None:
         """The turn ended with a result."""
-        self.ended = True
-        self.reason = result.reason
+        self._end(result.reason)
         found = end_event(result)
         self.add(found.pop("type"), **{k: v for k, v in found.items() if k != "turn"})
 
     def finished(self, answer: str, destination: str | None) -> None:
         """The turn ended well, and no result is on its way."""
-        self.ended = True
+        self._end()
         self.add(
             "turn_finished", answer=answer, destination=destination, **self.used.data()
         )
@@ -110,8 +119,7 @@ class Record:
 
     def failed(self, reason: str, *, delivered: bool) -> None:
         """The turn ended with no result, or its destination does not have it."""
-        self.ended = True
-        self.reason = reason
+        self._end(reason)
         self.add(
             "turn_failed",
             reason=reason,
@@ -121,8 +129,20 @@ class Record:
         )
 
     def result(self, call: ToolCallPart, *, ok: bool, text: str, **data: Any) -> None:
+        self.open.pop(call.tool_call_id, None)
         about = {"id": call.tool_call_id, "name": call.tool_name, "ok": ok}
         self.add("tool_result", **about, **data, **({"text": text} if text else {}))
+
+    def refused(self, ident: str, text: str) -> None:
+        """The tool of a call did not run, or the turn ended before its result."""
+        name = self.open.pop(ident)
+        self.add("tool_result", id=ident, name=name, ok=False, text=text)
+
+    def _end(self, reason: str | None = None) -> None:
+        self.ended, self.reason = True, reason
+        for ident in list(self.open):
+            if reason is not None or ident not in self.last_calls:
+                self.refused(ident, "the turn ended before a result")
 
 
 async def bring_files(item: Item, channel: Channel, folder: TurnFolder) -> Item:
@@ -199,18 +219,39 @@ class Recorder[T](AbstractCapability[T]):
         request_context: ModelRequestContext,
         response: ModelResponse,
     ) -> ModelResponse:
-        del ctx, request_context
+        del ctx
+        outputs = {
+            t.name for t in request_context.model_request_parameters.output_tools
+        }
         for part in response.parts:
             if isinstance(part, TextPart) and part.content.strip():
                 self.record.add("message", text=part.content)
             elif isinstance(part, ToolCallPart):
+                self.record.open[part.tool_call_id] = part.tool_name
+                if part.tool_name in outputs:
+                    self.record.last_calls.add(part.tool_call_id)
                 self.record.add(
                     "tool_call",
                     id=part.tool_call_id,
                     name=part.tool_name,
                     arguments=_arguments(part),
                 )
+        await self.record.listener.drain()
         return response
+
+    async def before_model_request(
+        self, ctx: RunContext[T], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        """A call with wrong arguments, or of an unknown tool, does not run. The model
+        gets the cause now, and the record gets it too."""
+        del ctx
+        last = request_context.messages[-1:]
+        for part in (p for m in last for p in m.parts):
+            if not isinstance(part, ToolReturnPart):
+                continue
+            if part.tool_call_id in self.record.open:
+                self.record.refused(part.tool_call_id, part.model_response_str())
+        return request_context
 
     async def wrap_tool_execute(
         self,
@@ -233,7 +274,9 @@ class Recorder[T](AbstractCapability[T]):
         except Exception as err:
             self.record.result(call, ok=False, text=str(err) or type(err).__name__)
             raise
-        return await asyncio.to_thread(self._keep, call, result)
+        kept = await asyncio.to_thread(self._keep, call, result)
+        await self.record.listener.drain()
+        return kept
 
     def _keep(self, call: ToolCallPart, result: Any) -> Any:
         """Record ``result``. A large one, and a file that the model looks at, gets a

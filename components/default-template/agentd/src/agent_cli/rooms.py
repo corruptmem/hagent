@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_cli.channel import Channel, ChannelError, ChannelUnavailableError, Item
+from agent_cli.journal import log_cause
 
 log = logging.getLogger(__name__)
 
@@ -129,14 +130,14 @@ async def look(channel: Channel, item: Item, own: str, read: int) -> RoomView | 
     except ChannelUnavailableError:
         raise
     except ChannelError as err:
-        log.warning("no messages of the room %s: %s", room, err)
+        log.warning("no messages of the room %s: %s", room, log_cause(err))
         return None
     try:
         facts = await asyncio.to_thread(channel.room, room)
     except ChannelUnavailableError:
         raise
     except ChannelError as err:
-        log.warning("no members of the room %s: %s", room, err)
+        log.warning("no members of the room %s: %s", room, log_cause(err))
         facts = {}
     return RoomView(
         room,

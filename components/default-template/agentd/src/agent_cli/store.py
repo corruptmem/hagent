@@ -54,6 +54,7 @@ from agent_cli.history import (
     try_write,
     write_file,
 )
+from agent_cli.journal import log_cause
 
 log = logging.getLogger(__name__)
 
@@ -221,7 +222,9 @@ class TurnFolder:
             text = json.dumps(data, ensure_ascii=False, indent=1, default=str)
             write_file(path / "input.json", text.encode(errors="replace"))
         except OSError as err:
-            log.warning("no complete folder for the turn %s: %s", path.name, err)
+            log.warning(
+                "no complete folder for the turn %s: %s", path.name, log_cause(err)
+            )
             if not path.is_dir():
                 return cls(None)
         return cls(path, room)
@@ -238,7 +241,11 @@ class TurnFolder:
             self._steps.flush()
         except OSError as err:
             self._failed = True
-            log.warning("the steps of the turn %s are not complete: %s", self.name, err)
+            log.warning(
+                "the steps of the turn %s are not complete: %s",
+                self.name,
+                log_cause(err),
+            )
 
     def place(self, kind: str, name: str, size: int = 0) -> Path:
         """A free path for the file ``name`` of ``size`` bytes in ``inputs`` or
@@ -259,7 +266,9 @@ class TurnFolder:
             with _create(path) as file:
                 file.write(data)
         except OSError as err:
-            log.warning("cannot keep a text of the turn %s: %s", self.name, err)
+            log.warning(
+                "cannot keep a text of the turn %s: %s", self.name, log_cause(err)
+            )
             return None
         return path
 
@@ -280,7 +289,9 @@ class TurnFolder:
                     _write_ends(data, file)
                 self._kept += file.tell()
         except OSError as err:
-            log.warning("cannot keep a result of the turn %s: %s", self.name, err)
+            log.warning(
+                "cannot keep a result of the turn %s: %s", self.name, log_cause(err)
+            )
             if path is not None:
                 with contextlib.suppress(OSError):
                     path.unlink(missing_ok=True)
@@ -300,7 +311,7 @@ class TurnFolder:
                 write_file(self.path / SNAPSHOT, _packed(context.read_bytes()))
         except OSError as err:
             self._failed = True
-            log.warning("the turn %s is not complete: %s", self.name, err)
+            log.warning("the turn %s is not complete: %s", self.name, log_cause(err))
         _mark(self.path, INCOMPLETE if self._failed else state)
         self._steps, self._failed = None, True
 
@@ -344,7 +355,7 @@ def _interrupted(turn: Path) -> None:
     try:
         write_file(steps, b"".join([*kept, json.dumps(end).encode() + b"\n"]))
     except OSError as err:
-        log.warning("cannot end the turn %s: %s", turn.name, err)
+        log.warning("cannot end the turn %s: %s", turn.name, log_cause(err))
     _mark(turn, INTERRUPTED)
 
 
@@ -430,12 +441,12 @@ class Session:
         room = self._store.room if self._store else None
         return TurnFolder.make(self.folder / "turns", self.last, data, room)
 
-    def save(self) -> None:
+    def save(self) -> bool:
         """Write the facts. Its time is the last use of the session. Turns that run
-        at the same time also save at the same time."""
+        at the same time also save at the same time. False when the disk refused."""
         with self._saves:
             self.facts["used_at"] = _now()
-            try_write(self._path, self.facts)
+            return try_write(self._path, self.facts)
 
     def end(self, turn: TurnFolder, state: str, context: Path | None) -> None:
         """Close the folder of a turn, and hold the limits of the store."""
@@ -672,7 +683,7 @@ class Store:
             self._delete_unused()
             self._shrink()
         except OSError as err:
-            log.warning("the clean-up of the sessions stopped: %s", err)
+            log.warning("the clean-up of the sessions stopped: %s", log_cause(err))
 
     def _folders(self) -> Iterator[Path]:
         yield from sorted(p for p in self.sessions.glob("*") if p.is_dir())
@@ -703,7 +714,9 @@ class Store:
                 try:
                     used, at = self._shrink(size), time.monotonic()
                 except OSError as err:
-                    log.warning("cannot measure the store of the sessions: %s", err)
+                    log.warning(
+                        "cannot measure the store of the sessions: %s", log_cause(err)
+                    )
             fits = used + size <= MAX_STORE
             self._size = used + size if fits else used, at
             return fits

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import signal
@@ -15,28 +16,11 @@ from agent_cli import telemetry
 from agent_cli.app import FAILED, REFUSED, WORKED, run
 from agent_cli.args import Options, parse
 from agent_cli.channel import Channel
+from agent_cli.journal import JournalFormatter, SafeFormatter
 from agent_cli.models import build_model, model_client
 from agent_cli.settings import Settings
 from agent_cli.store import DEFAULT_INBOX, StoreError
-from agent_cli.terminal import Front, lines_of
-
-
-class JournalFormatter(logging.Formatter):
-    """Puts the level of the journal before each line (``<3>`` is an error).
-    Without it, systemd gives each line of the output the level "info", and
-    the log panel of hagent cannot find the errors. systemd
-    takes the prefix out of the text."""
-
-    def format(self, record: logging.LogRecord) -> str:
-        if record.levelno >= logging.ERROR:
-            level = 3
-        elif record.levelno >= logging.WARNING:
-            level = 4
-        else:
-            level = 6 if record.levelno >= logging.INFO else 7
-        # A traceback has more than one line. Each line is an entry.
-        lines = super().format(record).split("\n")
-        return "\n".join(f"<{level}>{line}" for line in lines)
+from agent_cli.terminal import Front, InputError, lines_of, whole_prompt
 
 
 async def _serve(options: Options) -> int:
@@ -70,11 +54,7 @@ async def _serve(options: Options) -> int:
 
 
 def _prompt_of_stdin(options: Options) -> Options:
-    text = sys.stdin.read()
-    if not text.strip():
-        msg = "stdin has no prompt"
-        raise StoreError(msg)
-    return replace(options, prompt=text)
+    return replace(options, prompt=whole_prompt())
 
 
 def _log(options: Options) -> None:
@@ -86,7 +66,7 @@ def _log(options: Options) -> None:
         # stderr belongs to the person or the program that started this session. They
         # can do nothing about the warning of a library, for example about an old model.
         warnings.simplefilter("ignore")
-        handler.setFormatter(logging.Formatter("agent-cli: %(message)s"))
+        handler.setFormatter(SafeFormatter("agent-cli: %(message)s"))
         logging.basicConfig(level=logging.WARNING, handlers=[handler])
     # httpx2 logs one line for each call, also for each long poll.
     logging.getLogger("httpx2").setLevel(logging.WARNING)
@@ -100,17 +80,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     loop = asyncio.new_event_loop()
     try:
         code = loop.run_until_complete(_serve(options))
-    except StoreError as err:
+    except (StoreError, InputError) as err:
         print(f"agent-cli: {err}", file=sys.stderr)
         code = REFUSED
     except Exception:
         logging.getLogger("agent_cli").exception("the agent stopped")
     provider.shutdown()
-    try:
-        sys.stdout.flush()
+    # Not stdout: it has everything, or its reader can block the flush for ever.
+    with contextlib.suppress(OSError):
         sys.stderr.flush()
-    except OSError:
-        code = code or FAILED
     # A thread can still wait up to 60 s in the long poll. A normal exit joins
     # it, and the stop of the machine would wait too.
     os._exit(code)

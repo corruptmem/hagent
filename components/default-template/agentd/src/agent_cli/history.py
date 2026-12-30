@@ -28,6 +28,7 @@ from pydantic_ai.messages import (
 )
 
 from agent_cli.files import without_files
+from agent_cli.journal import log_cause
 from agent_cli.rooms import Mark
 
 log = logging.getLogger(__name__)
@@ -94,7 +95,7 @@ def try_write(path: Path, value: Any) -> bool:
     try:
         write_file(path, json.dumps(value).encode())
     except OSError as err:
-        log.warning("cannot write %s: %s", path, err)
+        log.warning("cannot write %s: %s", path, log_cause(err))
         return False
     return True
 
@@ -144,7 +145,9 @@ class History:
             try:
                 self._keep()
             except OSError as err:
-                log.warning("cannot keep the chat history that is not valid: %s", err)
+                log.warning(
+                    "cannot keep the chat history that is not valid: %s", log_cause(err)
+                )
             self._write_loss()
             return []
 
@@ -156,7 +159,7 @@ class History:
         try:
             write_file(self._note, self._unwritten.encode())
         except OSError as err:
-            log.warning("cannot note the lost chat history: %s", err)
+            log.warning("cannot note the lost chat history: %s", log_cause(err))
         else:
             self._unwritten = ""
 
@@ -380,7 +383,7 @@ class RoomReads:
             for room, (number, at) in data.get("holds", {}).items():
                 self._holds[room] = (int(number), float(at))
         except (AttributeError, KeyError, TypeError, ValueError) as err:
-            log.warning("%s has a wrong form: %r", self._path, err)
+            log.warning("%s has a wrong form: %s", self._path, log_cause(err))
 
     def read(self, room: str) -> int | None:
         """The newest read message, or ``None`` for an unknown room."""

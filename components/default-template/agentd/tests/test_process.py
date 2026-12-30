@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from agent_cli.store import Store
+from agent_cli.terminal import MAX_LINE
 
 PROGRAM = Path(__file__).with_name("program.py")
 # Only a guard against a hang: the start loads the model libraries.
@@ -117,10 +118,52 @@ def test_a_signal_ends_the_wait_for_an_item(home: Home) -> None:
     store.inbox("jobs").close()
 
 
-def test_an_answer_that_nobody_reads_is_a_failure(home: Home) -> None:
+def test_no_turn_starts_when_nobody_reads_the_answer(home: Home) -> None:
+    """Such a turn costs money and one attempt of the item, for nothing."""
     process = home.start("--one", "--inbox", "jobs", "--session", "job", item="Go")
     assert process.stdout is not None
     process.stdout.close()
     assert process.wait(LIMIT) == 1
-    (ready,) = (home.folder / "state" / "deliveries").glob("*.json")
-    assert "You said" in ready.read_text()
+    state = home.folder / "state"
+    assert list(state.glob("deliveries/*.json")) == []
+    assert list(state.glob("sessions/job/turns/*/*")) == []
+
+
+def test_a_reader_that_goes_ends_the_wait_for_an_item(home: Home) -> None:
+    process = home.start("--inbox", "jobs", "--json", "--new", "job")
+    assert process.stdout is not None
+    assert json.loads(process.stdout.readline())["type"] == "session"
+    start = time.monotonic()
+    process.stdout.close()
+    assert process.wait(LIMIT) == 1
+    # A long poll can take 50 s.
+    assert time.monotonic() - start < 25
+
+
+def test_a_reader_that_takes_nothing_cannot_hold_the_agent(home: Home) -> None:
+    """The answer is larger than the pipe. The agent keeps its limits and ends."""
+    argv = ("--one", "--prompt", "Hi", "--max-time", "1", "--ephemeral")
+    found = [home.start(*argv, *e, model="long") for e in ((), ("--json",))]
+    assert [process.wait(LIMIT) for process in found] == [1, 1]
+
+
+def test_a_line_that_is_no_command_does_not_stop_the_next_one(home: Home) -> None:
+    deep = "[" * 100_000 + "]" * 100_000
+    long = json.dumps({"type": "prompt", "text": "x" * MAX_LINE})
+    good = json.dumps({"type": "prompt", "text": "Hi"})
+    code, out, _ = home.run("--json", stdin=f"{deep}\n{long}\n{good}\n")
+    assert code == 0
+    events = [json.loads(line) for line in out.splitlines()]
+    reasons = [e["reason"] for e in events if e["type"] == "error"]
+    assert reasons == [
+        "the line has too many levels",
+        "the line is longer than 1048576 bytes",
+    ]
+    assert events[-1]["answer"] == "You said: Hi"
+
+
+def test_a_prompt_has_a_largest_size(home: Home) -> None:
+    code, out, err = home.run("--one", "--prompt", "-", stdin="x" * (MAX_LINE + 1))
+    assert (code, out) == (2, "")
+    assert err == "agent-cli: the prompt is longer than 1048576 bytes\n"
+    assert list((home.folder / "state").glob("sessions/*")) == []

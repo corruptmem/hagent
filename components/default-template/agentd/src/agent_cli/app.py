@@ -14,7 +14,8 @@ from pydantic_ai.models import Model
 from agent_cli.args import STDOUT, Options
 from agent_cli.channel import Channel
 from agent_cli.settings import Settings
-from agent_cli.store import InboxFiles, Session, Store
+from agent_cli.spending import set_limit
+from agent_cli.store import InboxFiles, Session, Store, StoreError
 from agent_cli.terminal import Front, InputError, Prompt, Stop, parse_line
 from agent_cli.turns import Turns
 from agent_cli.worker import Worker
@@ -22,6 +23,10 @@ from agent_cli.worker import Worker
 log = logging.getLogger(__name__)
 
 WORKED, FAILED, REFUSED = 0, 1, 2
+# At the end: the time of the reader of stdout for the last events.
+CLOSE_SECONDS = 5.0
+
+Lines = AsyncIterator[str | InputError]
 
 
 def open_session(store: Store, options: Options) -> Session:
@@ -34,8 +39,11 @@ def open_session(store: Store, options: Options) -> Session:
     else:
         session = store.new(options.new, options.fork)
     if options.max_cost is not None:
-        session.facts["max_cost_usd"] = options.max_cost
-        session.save()
+        try:
+            set_limit(session, options.max_cost)
+        except StoreError:
+            session.close()
+            raise
     return session
 
 
@@ -47,6 +55,7 @@ def settings_for(settings: Settings, options: Options) -> Settings:
         model=options.model or settings.model,
         effort=options.effort or settings.effort,
         turn_seconds=options.max_time or settings.turn_seconds,
+        invocation_seconds=options.max_time,
         max_requests=options.max_requests or settings.max_requests,
     )
 
@@ -58,7 +67,7 @@ async def run(  # noqa: PLR0913 - the parts of the process
     models: Callable[[str], Model],
     front: Front,
     *,
-    lines: AsyncIterator[str] | None = None,
+    lines: Lines | None = None,
     traceparent: str | None = None,
 ) -> int:
     """Run the agent to its end. ``lines`` are the lines of stdin. Raise ``StoreError``
@@ -98,6 +107,7 @@ async def run(  # noqa: PLR0913 - the parts of the process
                 worker, turns, options, front, lines=lines, traceparent=traceparent
             )
         finally:
+            await front.drain(CLOSE_SECONDS)
             inbox.close()
     finally:
         await asyncio.to_thread(session.close)
@@ -109,7 +119,7 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
     options: Options,
     front: Front,
     *,
-    lines: AsyncIterator[str] | None,
+    lines: Lines | None,
     traceparent: str | None,
 ) -> int:
     if options.prompt is not None:
@@ -122,7 +132,14 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
     work = asyncio.create_task(worker.run())
     if options.default_reply == STDOUT:
         # Without a reader, no answer can arrive any more.
-        turns.on_gone = worker.done.set
+        loop = asyncio.get_running_loop()
+
+        def gone() -> None:
+            # The call comes from a thread, and the loop can be at its end.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(worker.done.set)
+
+        front.watch(gone)
     done = asyncio.create_task(worker.done.wait())
     tasks = [t for t in (feed, work, done) if t is not None]
     try:
@@ -139,16 +156,27 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
 
 
 async def _feed(
-    worker: Worker, front: Front, lines: AsyncIterator[str], traceparent: str | None
+    worker: Worker, front: Front, lines: Lines, traceparent: str | None
 ) -> None:
-    async for line in lines:
-        try:
-            found = parse_line(line, json_lines=front.json_lines)
-        except InputError as err:
-            front.event({"type": "error", "reason": str(err)})
-            continue
-        if isinstance(found, Prompt):
-            worker.prompt(found.text, traceparent)
-        elif isinstance(found, Stop):
-            worker.stop_running()
-    worker.no_more_prompts()
+    """Give the lines to the worker. After a failure, the session ends as after the
+    last line."""
+    try:
+        async for line in lines:
+            try:
+                if isinstance(line, InputError):
+                    raise line
+                found = parse_line(line, json_lines=front.json_lines)
+            except InputError as err:
+                if front.json_lines:
+                    front.event({"type": "error", "reason": str(err)})
+                    await front.drain()
+                else:
+                    front.note(str(err))
+                continue
+            if isinstance(found, Prompt):
+                await worker.room_for_prompt()
+                worker.prompt(found.text, traceparent)
+            elif isinstance(found, Stop):
+                worker.stop_running()
+    finally:
+        worker.no_more_prompts()

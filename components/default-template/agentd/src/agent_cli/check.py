@@ -17,6 +17,7 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import Model
 
+from agent_cli.journal import log_cause
 from agent_cli.models import (
     BlockedError,
     all_blocked,
@@ -117,8 +118,9 @@ async def must_read(  # noqa: PLR0913 - the facts of one check
                 budget=budget_spent(err),
                 status=err.status_code,
             ) from err
-        log.warning("the quick check of %s failed: %r", view.room, err)
+        log.warning("the quick check of %s failed: %s", view.room, log_cause(err))
         return True
     words = re.findall(r"\w+", result.output.lower())
-    log.info("quick check of %s with %s: %s", view.room, key, words[:1])
-    return words[:1] != ["no"] or "yes" in words
+    wakes = words[:1] != ["no"] or "yes" in words
+    log.info("quick check of %s with %s: %s", view.room, key, "yes" if wakes else "no")
+    return wakes
