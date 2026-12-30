@@ -863,7 +863,9 @@ async def test_an_entry_ends_by_itself(tmp_path: Path) -> None:
         hosts = ("a.example:443", "a.example:80", "b.example:443")
         await rig.allow(agent, *hosts, ends=ends)
         rig.web.answer(OK)
-        assert b" 200 " in await rig.ask(agent, _get("a.example"))
+        # ``ask`` reads to the end of the connection.
+        plain = _get("a.example", "/", "Connection: close")
+        assert b" 200 " in await rig.ask(agent, plain)
         rig.web.serve = None
         gone = await rig.tunnel(agent, "a.example:443")
         stays = await rig.tunnel(agent, "b.example:443")

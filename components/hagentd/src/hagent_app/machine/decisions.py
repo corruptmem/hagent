@@ -210,14 +210,17 @@ class RequestDecisions:
                 asked, granted, agent.definition, agent.version, view, until=until
             )
             parts.update(row=row, granted=granted, seen=agent.version)
+            # A host that is open for longer keeps its time: then nothing ends here.
+            changed = definition != agent.definition
+            parts["ends_at"] = ends_at if changed else None
             parts["rest"] = kind.rest(asked, granted)
             note = kind.version_note(ident, asked, granted)
-            if ends_at is not None:
+            if parts["ends_at"] is not None:
                 note = f"{note} It ends at {ends_at}."[:MAX_VERSION_NOTE]
             return Amendment(definition, note, ident)
 
         def done(conn: sqlite3.Connection, version: int | None) -> dict[str, Any]:
-            rest = parts["rest"]
+            rest, end_time = parts["rest"], parts["ends_at"]
             whole = not rest
             return end(
                 conn,
@@ -231,7 +234,7 @@ class RequestDecisions:
                 granted=parts["granted"],
                 rest=rest,
                 seen_version=parts["seen"],
-                extra=None if ends_at is None else {"ends_at": ends_at},
+                extra=None if end_time is None else {"ends_at": end_time},
             )
 
         found = await self._service().amend(

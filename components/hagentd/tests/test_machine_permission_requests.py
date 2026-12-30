@@ -740,9 +740,40 @@ async def test_an_approval_keeps_the_other_ended_hosts(env: Env) -> None:
     fields = await _fields(env, agent)
     assert (fields.egress, set(fields.egress_ends)) == ((B, A), {B})
     _, back = await _undo(env, agent, found)
-    assert back["undos"][0]["taken_back"] == [A]
+    assert (back["undos"][0]["taken_back"], back["undos"][0]["kept"]) == ([A], [])
     fields = await _fields(env, agent)
     assert (fields.egress, set(fields.egress_ends)) == ((B,), {B})
+
+
+async def test_the_undo_ignores_an_ended_host_that_the_operator_renewed(
+    env: Env,
+) -> None:
+    """The request never named B, so B is no reason to refuse the undo."""
+    agent = await env.agent(machine={"egress": [B]})
+    await _timed(env, agent, b=-1)
+    found = await _ask(env, agent, "egress", egress=[A])
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    await _edit(env, agent, hosts=[B])
+    await _timed(env, agent, b=24)
+    fields = await _fields(env, agent)
+    status, back = await _undo(env, agent, found)
+    assert status == 200, back
+    undo = back["undos"][0]
+    assert undo["taken_back"] == []
+    assert [k["part"] for k in undo["kept"]] == [A]
+    assert await _fields(env, agent) == fields
+
+
+async def test_an_approval_that_changes_no_time_names_no_end(env: Env) -> None:
+    agent = await env.agent(machine={"egress": []})
+    found = await _ask(env, agent, "egress", egress=[A])
+    await _edit(env, agent, hosts=[A])
+    _, done = await env.decide(agent, found, "approve", duration="1h")
+    assert (await _fields(env, agent)).egress_ends == {}
+    assert done["decision"]["version"] is None
+    assert "ends_at" not in done["decision"]
+    (item,) = await env.items(agent)
+    assert "ends_at" not in item["data"]
 
 
 async def test_the_undo_of_an_ended_grant_takes_nothing(env: Env) -> None:

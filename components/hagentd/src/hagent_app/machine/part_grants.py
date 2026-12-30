@@ -306,11 +306,14 @@ def undo_hosts(
     current = history[-1].definition
     given, fields = after.egress_ends, current.machine
     longer = {h for h, e in before.egress_ends.items() if given.get(h) != e}
-    old = _without(history[0].definition, lambda end: end <= at)
+    old = live(history[0].definition, at)
     old = _with_hosts(old, [h for h in old.machine.egress if h not in longer], {})
-    seen = [Version(history[0].number, old), history[1]]
-    seen += [Version(v.number, live(v.definition, now)) for v in history[2:]]
-    seen.append(Version(history[-1].number, live(current, now)))
+    # A host that ended before the approval is not a part of it.
+    new = live(history[1].definition, at)
+    seen = [Version(history[0].number, old), Version(history[1].number, new)]
+    # With no version after the approval, the current one is the one of the approval.
+    rest = history[2:] or history[-1:]
+    seen += [Version(v.number, live(v.definition, now)) for v in rest]
     open_now = fields.open_egress(now)
     known = {h: "its time ended" for h in fields.egress if h not in open_now}
     for host in open_now:

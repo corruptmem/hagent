@@ -11,13 +11,28 @@ export const HOST_TIMES: { value: HostTime; label: string }[] = [
 
 const HOURS = { "1h": 1, "1d": 24 };
 
-/** The definition with `host` on the list, open for `time` from now. */
+/**
+ * The form of an entry that the app keeps (`common/egress_hosts.py`): lower case, no dot
+ * at the end of the name, and the short form of an IPv6 address. The app checks the
+ * entry, so a wrong text stays as it is.
+ */
+function entryOf(text: string): string {
+  const [, host, port] = /^(\[[^\]]*\]|[^:]+)(:\d+)$/.exec(text) ?? [];
+  if (!host || !port) return text;
+  if (!host.startsWith("["))
+    return host.toLowerCase().replace(/\.$/, "") + port;
+  const address = `http://${host}`;
+  return URL.canParse(address) ? new URL(address).hostname + port : text;
+}
+
+/** The definition with the host `text` on the list, open for `time` from now. */
 export function withHost(
   definition: AgentDefinition,
-  host: string,
+  text: string,
   time: HostTime,
   now = Date.now(),
 ): AgentDefinition {
+  const host = entryOf(text);
   const { egress = [], egress_ends = {}, ...rest } = definition.machine;
   const ends = Object.entries(egress_ends).filter(([h]) => h !== host);
   if (time !== "always")
