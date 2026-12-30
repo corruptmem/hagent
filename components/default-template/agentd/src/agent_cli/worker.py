@@ -165,6 +165,7 @@ class Worker:
     ) -> None:
         self._channel = channel
         self._turns = turns
+        turns.halted = self._stopped_by_operator
         self._inbox = inbox
         self._name = inbox.name if inbox else ""
         self._ended = inbox.ended if inbox else ()
@@ -545,6 +546,12 @@ class Worker:
 
     async def _attempt(self, item: Item, work: Coroutine[Any, Any, None]) -> str | None:
         """Run the turn of ``item``. Return who stopped it."""
+        if item.kind != PROMPT and await self._stopped_by_operator(item):
+            # The operator stopped it while it waited here for its turn.
+            work.close()
+            self._turns.stops.pop(item.id, None)
+            self._turns.failure = "the operator stopped the turn"
+            return OPERATOR
         task = asyncio.ensure_future(work)
         watch = None
         if item.kind != "invocation":
@@ -571,25 +578,29 @@ class Worker:
 
     async def _watch(self, item: Item, task: asyncio.Task[None]) -> None:
         while True:
+            await asyncio.sleep(STOP_POLL_SECONDS)
             if await self._stopped_by_operator(item):
                 self._stop(item, task, OPERATOR)
                 return
-            await asyncio.sleep(STOP_POLL_SECONDS)
 
     async def _stopped_by_operator(self, item: Item) -> bool:
-        """The app ends an item also for another reason, for example a reply to it that
-        the model posted. Then the turn goes on."""
+        """Look at the item in the app, and note a stop. The app ends an item also for
+        another reason, for example a reply to it that the model posted. Then the turn
+        goes on."""
         try:
             now = await asyncio.to_thread(self._channel.item, item.id)
         except ChannelError as err:
             log.info("cannot look at %s: %s", item.id, err)
             return False
         data = now.get("data")
-        return (
+        found = (
             now.get("state") == "expired"
             and isinstance(data, dict)
             and data.get("ended_by") == OPERATOR
         )
+        if found:
+            self._turns.stops[item.id] = OPERATOR
+        return found
 
     async def _handle_item(self, item: Item) -> None:
         try:

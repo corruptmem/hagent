@@ -542,7 +542,17 @@ can change each file. The service is `agentd.service`.
 - `pyproject.toml` and `uv.lock` hold the packages. To change one, edit
   `pyproject.toml` and run `uv lock && uv sync --no-dev` in `/srv/agent`.
 
-Your chat history is in `/var/lib/agentd`, not in the repository.
+Your history is in `/var/lib/agentd/sessions/main`, not in the repository. A long
+history becomes a summary, but the folder of each turn keeps everything:
+
+- `turns/<year-month>/<number>-<id>/turn.jsonl` has each step of the turn, one JSON
+  object on each line. `input.json` is the message or the item as it came.
+- `inputs/` has the files that the operator sent, and a long text of a message.
+- `outputs/` has each large result of a tool. The result names the file.
+
+Read these files when you need a detail of an earlier turn. Use `rg` or `jq`: a file
+can be large. Do not change or delete them. When the store is full, the program deletes
+the oldest results first.
 
 A fault in your program can stop your chat, and then only the operator can
 repair it. So do these steps for each change:

@@ -551,6 +551,43 @@ async def test_the_operator_stops_a_running_turn(
     assert {"ids": [first]} not in acks
 
 
+async def test_a_stop_at_the_end_of_a_turn_posts_no_answer(program: Program) -> None:
+    """The next look of the agent comes too late, so it looks again before it posts."""
+    fake = program.fake
+    item = fake.put("message", {"text": "Hi"})
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        fake.stop(item)
+        return "Done."
+
+    argv = ("--one", "--session", "main", "--inbox", "default")
+    await program.run(*argv, script=script)
+    assert [m for m in fake.posted() if m["state"] == "final"] == []
+    assert fake.state(item) == "expired"
+
+
+async def test_an_item_that_stops_before_its_turn_calls_no_model(
+    program: Program,
+) -> None:
+    """The agent holds more items than the one that runs."""
+    fake = program.fake
+    items = [fake.put("message", {"text": f"Hi {n}"}) for n in range(2)]
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        fake.stop(items[1])
+        return "Done."
+
+    argv = ("--session", "main", "--inbox", "default")
+    task = asyncio.create_task(program.run(*argv, script=script))
+    await _until(lambda: fake.state(items[0]) == "acked")
+    third = fake.put("message", {"text": "Hi 3"})
+    await _until(lambda: fake.state(third) == "acked")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(program.model.seen) == 2
+
+
 async def test_an_item_that_ended_in_another_way_goes_on(
     program: Program, monkeypatch: pytest.MonkeyPatch
 ) -> None:

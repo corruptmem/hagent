@@ -6,7 +6,14 @@ import asyncio
 import json
 import logging
 import sys
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -266,6 +273,8 @@ class Turns:
         # The items whose turn somebody stops, and who does it.
         self.stops: dict[str, str] = {}
         self.on_gone: Callable[[], None] = lambda: None
+        # Tells if the operator stopped the turn of an item. The worker sets it.
+        self.halted: Callable[[Item], Awaitable[bool]] | None = None
         self._history = session.history
         self._ready = inbox.ready
         self._briefs = Briefs(session.folder)
@@ -645,6 +654,8 @@ class Turns:
         With a ``reason``, the turn failed."""
         item = turn.item
         if item.kind != PROMPT:
+            if self.halted is not None and await self.halted(item):
+                raise asyncio.CancelledError
             await asyncio.to_thread(self._ready.add, item.id, text)
         await self._post(answer, text)
         if reason is None:
