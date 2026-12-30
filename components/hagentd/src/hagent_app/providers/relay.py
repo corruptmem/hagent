@@ -218,6 +218,15 @@ _RESPONSE_ENDS = frozenset(
 # agent reads an error event in the same way.
 _STREAM_STATUSES = {"context_length_exceeded": 400, **dict.fromkeys(QUOTA_CODES, 429)}
 MAX_ERROR_BYTES = 64 * 1024
+# The transport errors before the request left the app. After each other one, the
+# provider can have read the request and done the work.
+_UNSENT = (
+    httpx2.ConnectError,
+    httpx2.ConnectTimeout,
+    httpx2.PoolTimeout,
+    httpx2.UnsupportedProtocol,
+)
+CONNECT_SECONDS = 10.0
 # A provider reply with one of these statuses can echo a part of the key.
 _AUTH_STATUSES = frozenset({401, 403})
 _HTTP_ERROR = 400
@@ -901,6 +910,7 @@ class ModelRelay:
                 **self._headers(family, key, headers),
                 "content-length": str(size),
             },
+            timeout=self._timeout(stream=fields.stream),
         )
         return PreparedCall(family, spec, estimate, request, fields.stream, size, plain)
 
@@ -979,7 +989,7 @@ class ModelRelay:
             raise RelayRefusal("model_not_allowed", msg) from None
         except MaintenanceError as err:
             raise RelayRefusal(err.code, str(err)) from None
-        except UpstreamError:
+        except ProviderHTTPError:
             pass  # the reply went to the agent; the meter has the record
         finally:
             current_operator.reset(token)
@@ -1035,6 +1045,15 @@ class ModelRelay:
             headers["authorization"] = f"Bearer {key}"
         return headers
 
+    def _timeout(self, *, stream: bool) -> httpx2.Timeout:
+        """The time limits of a call. An unstreamed call sends nothing until its
+        end, so its limit is the one of the whole request."""
+        config = self._config()
+        read = config.chat_request_timeout_seconds
+        if stream:
+            read = min(read, config.chat_read_timeout_seconds)
+        return httpx2.Timeout(read, connect=CONNECT_SECONDS)
+
     def _estimate(self, target: _Target, limit: int, content: Content) -> TokenUsage:
         """The reservation (design section 17): the whole request as input
         with a cold cache, and the output limit of the request, else the
@@ -1051,6 +1070,28 @@ class ModelRelay:
         return TokenUsage(input_tokens=input_tokens, output_tokens=limit)
 
     async def _send(
+        self,
+        family: Family,
+        request: httpx2.Request,
+        stream: bool,
+        call: MeteredCall,
+        writer: ChannelWriter,
+    ) -> None:
+        """One call to the provider. Raise ``ProviderHTTPError`` after the agent has
+        its answer."""
+        try:
+            await self._exchange(family, request, stream, call, writer)
+        except httpx2.HTTPError as err:
+            # ``_stream`` handles an error in an open stream, so the agent has
+            # nothing yet.
+            name = type(err).__name__
+            message = f"the connection to the provider failed: {name}"
+            body = family_error(family, "upstream_error", message)
+            await writer.json(502, body, NO_RETRY)
+            sent = not isinstance(err, _UNSENT)
+            raise ProviderHTTPError(message, sent=sent) from None
+
+    async def _exchange(
         self,
         family: Family,
         request: httpx2.Request,
@@ -1114,7 +1155,9 @@ class ModelRelay:
         writer: ChannelWriter,
     ) -> None:
         status = response.status_code
-        raw = (await response.aread())[:MAX_ERROR_BYTES]
+        raw = b""
+        with contextlib.suppress(httpx2.HTTPError):  # the status is enough
+            raw = (await response.aread())[:MAX_ERROR_BYTES]
         text = redact(raw.decode("utf-8", "replace"), self._keys)
         if status in _AUTH_STATUSES:
             # The body can hold a part of the key (for example "sk-...abcd").

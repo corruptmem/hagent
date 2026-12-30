@@ -965,6 +965,16 @@ The rules of this section apply, with these differences:
   of the channel itself (a refusal, the 502 of the key case, a reply that
   is not JSON) carry `x-should-retry: false`.
 - The meter records each call with the purpose `machine`.
+- **A call that breaks (TASK-292.2).** The connection to the provider can fail before
+  the machine has a part of the answer. The machine then gets `upstream_error` (502)
+  with `x-should-retry: false`, because a retry of the SDK would pay again. When the
+  request had left the app, the provider can have done the work. So the call costs
+  the estimate, which is the input of the reservation. A connect error costs nothing,
+  because no request left the app.
+- **Time limits (TASK-292.2).** The read timeout of a stream is
+  `chat_read_timeout_seconds` (default 120 s). It limits each gap between two parts.
+  An unstreamed call sends nothing until its end, so its read timeout is the request
+  limit of 900 s.
 
 **Closed lists (TASK-292.1).** The provider reads each field of a request, and it
 adds new fields at any time. So the relay passes only what `json_fields.py` lists.
