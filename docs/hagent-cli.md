@@ -102,6 +102,7 @@ Route: `GET /inbox`
 | `--inbox NAME` | The inbox: 1 to 64 characters of a-z, 0-9, _ and -. The default is default. |
 | `--wait SECONDS` | Wait for an item, 0 to 60. The default is 0. |
 | `--limit N` | The most items, 1 to 100. The default is 20. |
+| `--kind KIND` | Take only items of this kind, for example invocation. |
 | `--lease SECONDS` | The time that the items are yours, 30 to 3600. The default is 600. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is --wait and 30 s more. |

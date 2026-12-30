@@ -33,6 +33,8 @@ type Reveal = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 _INT = re.compile(r"[0-9]{1,6}")
 _PIN = re.compile(r"[0-9a-f]{32}")
+# The form of the kind of an inbox item.
+_KIND = re.compile(r"[a-z_]{1,32}")
 
 
 class _BadQueryError(Exception):
@@ -47,6 +49,14 @@ def _int(request: web.Request, name: str, default: int, low: int, high: int) -> 
         msg = f"{name} must be {low} to {high}"
         raise _BadQueryError(msg)
     return int(raw)
+
+
+def _item_kind(request: web.Request) -> str | None:
+    kind = request.query.get("kind")
+    if kind is not None and not _KIND.fullmatch(kind):
+        msg = "kind has 1 to 32 characters [a-z_]"
+        raise _BadQueryError(msg)
+    return kind
 
 
 class MessageRoutes:
@@ -234,6 +244,7 @@ class MessageRoutes:
                 inbox_rows.MIN_LEASE_SECONDS,
                 inbox_rows.MAX_LEASE_SECONDS,
             )
+            kind = _item_kind(request)
         except (_BadQueryError, InboxError) as err:
             return self._error("bad_request", str(err))
 
@@ -249,6 +260,7 @@ class MessageRoutes:
                 lease=lease,
                 alive=alive,
                 inbox=inbox,
+                kind=kind,
             )
         except InboxError as err:
             return self._refused(err)

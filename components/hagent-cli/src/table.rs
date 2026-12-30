@@ -623,6 +623,7 @@ allowed. --json prints the whole answer of the route, as self get --json does.",
                 "Wait for an item, 0 to 60. The default is 0.",
             ),
             arg("limit", "N", To::Query("limit"), Ty::Int, "The most items, 1 to 100. The default is 20."),
+            arg("kind", "KIND", To::Query("kind"), Ty::Word, "Take only items of this kind, for example invocation."),
             arg(
                 "lease",
                 "SECONDS",

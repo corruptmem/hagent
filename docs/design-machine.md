@@ -2061,7 +2061,7 @@ Routes:
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
+| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>&kind=<kind>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
 | `POST /inbox/items` | `{"name": "tank-low", "inbox"?, "text"?, "data"?, "key"?, "merge"?}` | `201` with `{"id", "inbox", "created": true, "merged": false}`; `200` for a repeated key or a merge |
 | `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
 | `POST /inbox/<id>/lease` | `{"seconds": 600}` | `200` with `<item>`: the lease starts again |
@@ -2098,6 +2098,9 @@ inboxes of the agent. One ack can hold items of more than one inbox.
 - `queued` counts the items of this inbox that wait after this read.
   `dropped` counts the items of this inbox that the limits dropped in the last
   24 hours. A refused add is no drop.
+- If `kind` is set, the read waits for and leases only items of that kind.
+  The counts still cover the whole inbox. The default agent uses
+  `kind=invocation` for a few more items when it holds its limit of items.
 
 `POST /inbox/items` adds one event to an inbox of the agent:
 

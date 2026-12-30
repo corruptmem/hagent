@@ -1282,9 +1282,11 @@ class Inbox:
         lease: int,
         alive: Callable[[], bool] = lambda: True,
         inbox: str = DEFAULT_INBOX,
+        kind: str | None = None,
     ) -> Read:
         """Lease the oldest items of one inbox that are queued or whose lease
-        ended. The items of a planned shutdown come first. With none, wait at most
+        ended. If set, ``kind`` selects the items to lease. The items of a planned
+        shutdown come first. With none, wait at most
         ``wait`` seconds for one. Raise
         ``InboxError`` ``rate_limited`` past a limit of long polls.
 
@@ -1307,7 +1309,7 @@ class Inbox:
                 if polling:
                     event = self._signals.setdefault(key, event)
                 found, failed, next_lease = await self._db.run(
-                    lambda c: self._lease(c, agent_id, inbox, limit, lease)
+                    lambda c: self._lease(c, agent_id, inbox, limit, lease, kind=kind)
                 )
                 if failed:
                     self._ended(failed)
@@ -1335,13 +1337,15 @@ class Inbox:
                     del self._polls[key]
                     self._signals.pop(key, None)
 
-    def _lease(
+    def _lease(  # noqa: PLR0913 - the query of a read
         self,
         conn: sqlite3.Connection,
         agent_id: str,
         inbox: str,
         limit: int,
         lease: int,
+        *,
+        kind: str | None,
     ) -> tuple[Read, list[Item], float | None]:
         now_dt = self.now()
         now = iso(now_dt)
@@ -1353,8 +1357,9 @@ class Inbox:
                 " FROM machine_inbox WHERE agent_id = ? AND inbox = ?"
                 " AND (state = 'queued' OR (state = 'leased' AND lease_until <= ?))"
                 " AND (deadline IS NULL OR deadline > ?)"
+                " AND (? IS NULL OR kind = ?)"
                 " ORDER BY kind != 'shutdown', id",
-                (agent_id, inbox, now, now),
+                (agent_id, inbox, now, now, kind, kind),
             ).fetchall()
             taken: list[Item] = []
             failed: list[Item] = []
@@ -1395,8 +1400,9 @@ class Inbox:
             ).fetchone()[0]
             soonest = conn.execute(
                 "SELECT MIN(lease_until) FROM machine_inbox WHERE agent_id = ?"
-                " AND inbox = ? AND state = 'leased' AND lease_until > ?",
-                (agent_id, inbox, now),
+                " AND inbox = ? AND state = 'leased' AND lease_until > ?"
+                " AND (? IS NULL OR kind = ?)",
+                (agent_id, inbox, now, kind, kind),
             ).fetchone()[0]
             dropped = _drop_count(conn, agent_id, inbox, iso(now_dt - DROP_WINDOW))
         next_lease = (

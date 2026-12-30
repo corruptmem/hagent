@@ -4,10 +4,10 @@
   an item that still waits in the app can merge with a newer one.
 - The items of the chat run one after the other, in the order of the inbox.
   They share one history. An invocation has a deadline, so it runs beside
-  them.
+  them. When the hold is full, the agent still takes ``MAX_EXTRA`` invocations.
 - An item about a planned stop of all agents (``shutdown``) goes before the other
   items of the chat, because it has a time limit. The app gives it first. While the
-  agent holds ``MAX_HELD`` items, it does not read, so it looks for such an item
+  agent holds ``MAX_HELD`` items, it looks for such an item
   before each turn. When the round of a notice is over, the notice needs no turn.
 - The agent renews the leases of the items that it holds. After a stop or a
   crash, the items come back soon.
@@ -44,6 +44,7 @@ import itertools
 import logging
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -63,7 +64,13 @@ from agentd.turns import Turns, cause_of
 log = logging.getLogger(__name__)
 
 MAX_HELD = 8
+# The invocations that the agent takes past a full hold, and the time between two
+# looks for one.
+MAX_EXTRA = 4
+FULL_POLL_SECONDS = 1.0
 WAIT = 60
+# The wait of a read while items are parked: they must not wait for its end.
+PARKED_WAIT = 5
 LEASE = 120
 RENEW_SECONDS = 30.0
 # The lease of an item at a stop of the agent, and of a failed item.
@@ -145,6 +152,8 @@ class Worker:
         self._turns = turns
         self._ended = EndedItems(settings.state)
         self._held: dict[str, Item] = {}
+        # The items of ``_held`` that came past the limit.
+        self._extra: set[str] = set()
         # The items that wait for the budget or a model, and the cause that
         # stops them. They do not count as held: the agent must still read
         # the messages of the operator.
@@ -162,7 +171,7 @@ class Worker:
         # True after the app knows that this program hears its rooms.
         self._hears = False
         self._freed = asyncio.Event()
-        # True while the agent held too many items to read more. One read at a time:
+        # True when the regular read ran out of room. One read at a time:
         # the reader and the chat both read then.
         self._full = False
         self._reads = asyncio.Lock()
@@ -193,19 +202,21 @@ class Worker:
     async def _read_loop(self, group: asyncio.TaskGroup) -> None:
         wait = FIRST_WAIT
         while True:
-            while len(self._held) >= MAX_HELD:
-                self._full = True
-                self._freed.clear()
-                await self._freed.wait()
+            self._freed.clear()
             try:
                 if not self._hears:
                     await self._hear()
                 async with self._reads:
-                    room = MAX_HELD - len(self._held)
+                    room = self._room()
                     if room > 0:
+                        idle = PARKED_WAIT if self._parked else WAIT
                         # The chat waits for this read, so it takes no time.
-                        await self._read(0 if self._full else WAIT, room, group)
+                        await self._read(0 if self._full else idle, room, group)
                         self._full = False
+                    else:
+                        self._full = True
+                        if (more := MAX_EXTRA - len(self._extra)) > 0:
+                            await self._read(0, more, group, kind="invocation")
             except ChannelError as err:
                 if isinstance(err, ChannelUnavailableError):
                     # The app can be another one now.
@@ -215,16 +226,30 @@ class Worker:
                 wait = min(wait * 2, LAST_WAIT)
                 continue
             wait = FIRST_WAIT
+            if self._full:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._freed.wait(), FULL_POLL_SECONDS)
 
-    async def _read(self, wait: int, room: int, group: asyncio.TaskGroup) -> None:
-        for item in await asyncio.to_thread(self._channel.read, wait, room, LEASE):
+    async def _read(
+        self, wait: int, room: int, group: asyncio.TaskGroup, *, kind: str | None = None
+    ) -> None:
+        for item in await asyncio.to_thread(
+            self._channel.read, wait, room, LEASE, kind=kind
+        ):
+            known = item.id in self._held
             self._take(item, group)
+            # An older app does not know ``kind`` and gives any item. It counts too.
+            if kind is not None and not known and item.id in self._held:
+                self._extra.add(item.id)
+
+    def _room(self) -> int:
+        return MAX_HELD - (len(self._held) - len(self._extra))
 
     async def _look_first(self, group: asyncio.TaskGroup) -> None:
         """Take the first item of the inbox before the next turn. The turn that ended
         made room for it."""
         async with self._reads:
-            if not self._full:
+            if not self._full or self._room() <= 0:
                 return
             try:
                 await self._read(0, 1, group)
@@ -341,7 +366,8 @@ class Worker:
                 log.info("cannot read the budget: %s", err)
                 continue
             if self._blocked is None or self._blocked.ended(now, self._turns.worked):
-                self._unpark(now)
+                async with self._reads:
+                    self._unpark(now)
             if self._stopped and not self._told:
                 await self._tell()
             rounds += 1
@@ -367,12 +393,16 @@ class Worker:
         changed = self._blocked is not None and self._blocked.state != now
         self._blocked = None
         free = [i for i in self._parked.values() if self._stopped.get(i.id) != now]
+        if changed:
+            for item in free:
+                self._paid.pop(item.id, None)
+        room = max(0, self._room())
+        # A refused item goes last. The others can run before it stops them again.
+        free = sorted(free, key=lambda i: i.id in self._refused)[:room]
         if free:
             log.info("a model call can work again; %d items go on", len(free))
-        # An item with a refused call goes last. When the fault is in this
-        # item, the others run before it stops them again.
-        for item in sorted(free, key=lambda i: i.id in self._refused):
-            if self._stopped.pop(item.id, None) is not None or changed:
+        for item in free:
+            if self._stopped.pop(item.id, None) is not None:
                 self._paid.pop(item.id, None)
             del self._parked[item.id]
             self._held[item.id] = item
@@ -429,6 +459,7 @@ class Worker:
 
     def _drop(self, item_id: str) -> None:
         self._held.pop(item_id, None)
+        self._extra.discard(item_id)
         self._freed.set()
 
     async def _work(self, item: Item) -> None:

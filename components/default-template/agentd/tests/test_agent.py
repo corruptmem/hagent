@@ -59,6 +59,7 @@ from agentd.history import (
 )
 from agentd.models import (
     BlockedError,
+    CallState,
     NoModelError,
     build_model,
     model_client,
@@ -410,8 +411,8 @@ async def test_an_item_that_comes_again_before_its_drop_gets_its_ack(
     again = threading.Event()
     read = fake._read
 
-    def read_again(limit: int) -> list[dict[str, Any]]:
-        found = read(limit)
+    def read_again(limit: int, kind: str | None) -> list[dict[str, Any]]:
+        found = read(limit, kind)
         if any(i["id"] == item and i["attempt"] == 2 for i in found):
             again.set()
         return found
@@ -2139,6 +2140,66 @@ async def test_an_invocation_gets_a_result_beside_a_long_turn(
         release.set()
         await _until(lambda: fake.state(chat) == "acked")
     assert fake.results == {one: {"on": True}, two: [1, 2], three: "[1, 2]"}
+
+
+async def test_invocations_get_a_result_with_twenty_waiting_chat_items(
+    settings: Settings,
+) -> None:
+    release = asyncio.Event()
+    started = asyncio.Event()
+    together = asyncio.Barrier(worker.MAX_EXTRA)
+
+    class Slow(FakeModel):
+        async def stream(self, messages: list[ModelMessage], info: AgentInfo) -> Any:
+            started.set()
+            await release.wait()
+            yield "Done."
+
+        async def call(  # type: ignore[override]
+            self, messages: list[ModelMessage], info: AgentInfo
+        ) -> ModelResponse:
+            # They run beside each other too.
+            await together.wait()
+            return super().call(messages, info)
+
+    fake = FakeChannel()
+    chat = fake.put("message", {"text": "Long work"})
+    waiting = [fake.put("message", {"text": f"Chat {n}"}) for n in range(20)]
+    async with _running(settings, fake, Slow(lambda *_: "ready")) as holds:
+        try:
+            await _until(
+                lambda: started.is_set() and holds(waiting[worker.MAX_HELD - 2])
+            )
+            asked = {_invocation(fake, None, seconds=5): "ready" for _ in range(4)}
+            async with asyncio.timeout(4):
+                await _until(lambda: fake.results == asked)
+            assert fake.state(chat) == "leased"
+            assert all(
+                fake.state(i) == "queued" for i in waiting[worker.MAX_HELD - 1 :]
+            )
+        finally:
+            release.set()
+
+
+def test_unpark_fills_only_the_available_slots(settings: Settings) -> None:
+    fake = FakeChannel()
+    channel = fake.channel()
+    agent = Worker(
+        settings, channel, Turns(settings, channel, FakeModel(lambda *_: "").make)
+    )
+    for n in range(worker.MAX_HELD + 3):
+        fake.put("message", {"text": f"Chat {n}"})
+    items = channel.read()
+    agent._held[items[0].id] = items[0]
+    agent._parked.update((item.id, item) for item in items[1:])
+    state = CallState("test", None, None, None, None)
+    agent._unpark(state)
+    assert list(agent._held) == [item.id for item in items[: worker.MAX_HELD]]
+    assert list(agent._parked) == [item.id for item in items[worker.MAX_HELD :]]
+    agent._drop(items[0].id)
+    agent._unpark(state)
+    assert items[worker.MAX_HELD].id in agent._held
+    assert len(agent._held) == worker.MAX_HELD
 
 
 async def test_a_refused_result_gets_a_second_try(settings: Settings) -> None:
