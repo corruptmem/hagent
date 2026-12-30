@@ -2524,6 +2524,26 @@ async def test_the_run_the_step_and_the_shell_share_the_trace_of_the_item(
     assert [c.traceparent for c in sent] == [TRACEPARENT] * 2
 
 
+@pytest.mark.parametrize(
+    "key", ["openai/gpt-5.2", "openrouter/x/y", "anthropic/claude-sonnet-5-5"]
+)
+async def test_the_trace_shows_why_the_relay_refused_a_call(
+    settings: Settings, spans: InMemorySpanExporter, key: str
+) -> None:
+    text = "the model API of hagent does not pass the field 'later_field'"
+    error = {"type": "permission_error", "code": "request_not_allowed", "message": text}
+
+    def handle(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(403, json={"type": "error", "error": error})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
+        with pytest.raises(ModelHTTPError):
+            await Agent(build_model(key, settings, http)).run("Hi")
+    chat = _named(spans, "chat ")
+    assert not chat.status.is_ok
+    assert text in (chat.status.description or "")
+
+
 async def test_a_model_call_sends_its_trace_context(
     settings: Settings, spans: InMemorySpanExporter
 ) -> None:
