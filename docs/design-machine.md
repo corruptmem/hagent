@@ -4258,12 +4258,12 @@ Rules:
 - **Deadline.** An `invocation` item has the deadline of the machine
   harness setting `invocation_seconds` (default 60, 5 to 600; TASK-210.16
   adds it), counted
-  from the creation of the item. The time includes a start of the
+  from the time when the router takes the call. The time includes a start of the
   machine. At the deadline, the item becomes `expired`, a read no longer
   returns it, and the invocation ends with the fallback result of the
   definition (design section 9.7) and the code `machine_busy`. A result
-  after the deadline fails with `expired`. The deadline starts when the router takes the
-  call, and a restart of the app does not change it. The deadline ends the call, not the
+  after the deadline fails with `expired`. A restart of the app does
+  not change the deadline. The deadline ends the call, not the
   turn that already read it: this turn can go on and can still act.
 - **Result.** `POST /inbox/<id>/result` takes one JSON value. A result
   type `text` needs a text. With a `result_schema`, the channel checks
