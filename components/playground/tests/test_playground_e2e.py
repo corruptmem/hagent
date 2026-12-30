@@ -1023,10 +1023,15 @@ def proxy(world: World, tmp_path: Path) -> Iterator[None]:
         await asyncio.gather(copy(reader, inner_writer), copy(inner_reader, writer))
 
     async def serve() -> None:
-        for port in range(first, first + 3 + play.PAGE_PORTS):
+        servers = [
             await asyncio.start_server(connected, PROXY, port, ssl=tls)
+            for port in range(first, first + 3 + play.PAGE_PORTS)
+        ]
         ready.set()
         await asyncio.to_thread(ends.wait)
+        # The next test needs the same ports.
+        for server in servers:
+            server.close()
 
     thread = Thread(target=lambda: asyncio.run(serve()), daemon=True)
     thread.start()
