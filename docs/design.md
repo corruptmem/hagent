@@ -2320,7 +2320,9 @@ A skill from GitHub is hostile input. These rules apply:
 - GitHub gives only a part of the file list of a very large repository. The
   app refuses such a repository, because a file of the skill can be missing.
 - The files are text in the database. The app writes no file of a skill to
-  its disk for an install, and runs none.
+  its disk for an install, and runs none. For a preview, the app starts
+  its own scanner in Python isolated mode with an empty environment. It
+  sends the file names and text as JSON through standard input.
 - The operator sees the repository, the folder, the commit, the text of
   `SKILL.md` and the text of each file before Install. The UI shows them as
   plain text, and each character with no visible form as its code. Two

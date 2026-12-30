@@ -6,7 +6,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import builtins
+import io
+import json
+import os
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -297,23 +302,72 @@ async def test_a_commit_link_and_hostile_text_give_a_warning(api: Api) -> None:
 async def test_an_install_runs_and_writes_nothing(
     api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC #2: the files are text in the database. No process starts, and no
-    file of the skill is on the disk of the host."""
+    """Only the app's isolated scanner can start. Its input is text on a pipe."""
+    marker = api.folder / "ran"
+    files = {
+        "SKILL.md": skill_text("charts", MARK),
+        "run.sh": f'#!/bin/sh\ntouch "{marker}"\n',
+        "probe.py": f"from pathlib import Path\nPath({str(marker)!r}).touch()\n",
+    }
+    api.github.repos[REPO].commit(
+        {
+            f"skills/charts/{name}": (SCRIPT, text.encode())
+            for name, text in files.items()
+        }
+    )
+    sent: list[dict[str, str]] = []
+    popen = subprocess.Popen
+    communicate = popen.communicate
 
-    def refuse(*args: Any, **_kwargs: Any) -> Any:
-        msg = f"a process started: {args}"
-        raise AssertionError(msg)
+    def scanner(
+        command: list[str], *, env: dict[str, str], stdin: int, stdout: int
+    ) -> subprocess.Popen[bytes]:
+        assert command == [sys.executable, "-I", "-m", "hagent_app.skills.scan"]
+        assert env == {}
+        assert stdin == stdout == subprocess.PIPE
+        assert not sent
+        return popen(command, env=env, stdin=stdin, stdout=stdout)
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse)
-    monkeypatch.setattr(asyncio, "create_subprocess_shell", refuse)
-    monkeypatch.setattr(subprocess, "Popen", refuse)
-    await api.install("skills/charts")
+    def exchange(
+        process: subprocess.Popen[bytes], data: bytes, *, timeout: float
+    ) -> tuple[bytes, bytes]:
+        sent.append(json.loads(data))
+        output, error = communicate(process, data, timeout=timeout)
+        assert process.returncode == 0
+        scanned = [json.loads(line) for line in output.splitlines()]
+        assert {row["file"] for row in scanned if "threats" in row} == files.keys()
+        return output, error
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("unexpected process or file access during install")
+
+    # Popen wraps the two pipe descriptors with io.open. No path is needed,
+    # even for a temporary copy of the skill.
+    real_open = io.open
+
+    def pipe(fd: int, *args: Any, **kwargs: Any) -> Any:
+        assert isinstance(fd, int)
+        return real_open(fd, *args, **kwargs)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(asyncio, "create_subprocess_exec", refuse)
+        guard.setattr(asyncio, "create_subprocess_shell", refuse)
+        guard.setattr(os, "system", refuse)
+        guard.setattr(popen, "communicate", exchange)
+        guard.setattr(subprocess, "Popen", scanner)
+        guard.setattr(builtins, "open", refuse)
+        guard.setattr(io, "open", pipe)
+        guard.setattr(os, "open", refuse)
+        await api.install("skills/charts")
+    assert sent == [files]
+    # Importing probe.py or running either script would create the marker.
+    assert not marker.exists()
     [skill] = await api.skills.library().list_skills("shared")
     version = await api.skills.library().read_version(skill.id, None)
     assert version is not None
-    assert sorted(version.files) == ["run.sh"]
+    assert version.files == {k: v for k, v in files.items() if k != "SKILL.md"}
     names = {p.name for p in api.folder.rglob("*")}
-    assert not names & {"run.sh", "SKILL.md", "charts"}
+    assert not names & {*files, "charts"}
 
 
 async def test_the_size_limits_hold(api: Api) -> None:

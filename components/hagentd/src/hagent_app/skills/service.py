@@ -708,7 +708,8 @@ def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:
     failure: str | None
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "hagent_app.skills.scan"],
+            [sys.executable, "-I", "-m", "hagent_app.skills.scan"],
+            env={},
             input=json.dumps(texts).encode(),
             stdout=subprocess.PIPE,
             timeout=30,
