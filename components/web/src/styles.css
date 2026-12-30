@@ -5749,6 +5749,32 @@ button.ghost.machine-skill-bin {
   font-size: 13px;
 }
 
+.machine-exceptions {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.machine-exceptions .machine-permission-form > input {
+  flex-basis: 100%;
+}
+
+@media (max-width: 540px) {
+  .machine-ha-row {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 0;
+  }
+
+  .machine-ha-row > .machine-permission-name {
+    flex-basis: 100%;
+    order: -1;
+  }
+
+  .machine-ha-row > .machine-skill-bin {
+    margin-left: auto;
+  }
+}
+
 .machine-permission-row[aria-busy="true"] {
   opacity: 0.6;
 }

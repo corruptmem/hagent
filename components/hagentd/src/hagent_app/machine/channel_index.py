@@ -224,7 +224,7 @@ TEXTS: Mapping[str, str] = {
     "DELETE /pins/<id>": "Unpin a message.",
     "POST /files": "Upload a file. Query: name. The body is the file.",
     "GET /files/<id>": "A file that you uploaded.",
-    "GET /inbox": "Take items of one inbox. Query: inbox, wait, limit, lease.",
+    "GET /inbox": "Take items of one inbox. Query: inbox, wait, limit, lease, kind.",
     "POST /inbox/items": (
         "Add an item to an inbox of yours: {name, text, data, inbox, key, merge}."
         " A second add with the same key makes no second item."

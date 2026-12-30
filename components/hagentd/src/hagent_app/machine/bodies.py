@@ -46,6 +46,7 @@ from aiohttp.http_exceptions import HttpProcessingError
 
 from hagent_app import json_body, json_text
 from hagent_app.json_body import BodyRefusedError, InlineBody, ModelBody
+from hagent_app.json_media import Family
 from hagent_app.machine.json_worker import JsonWorker
 
 MIB = 1024 * 1024
@@ -236,13 +237,15 @@ async def load(
         raise BodyError("bad_request", "the body is not JSON") from None
 
 
-async def open_model_body(worker: JsonWorker, raw: json_text.Raw) -> ModelBody:
+async def open_model_body(
+    worker: JsonWorker, raw: json_text.Raw, family: Family
+) -> ModelBody:
     """The parsed body of a model call. Raise ``BodyError``. The caller has the
     turn (``Bodies.turn``)."""
     try:
         if len(raw) <= INLINE_BYTES:
-            return InlineBody(raw)
-        return await worker.read(raw)
+            return InlineBody(raw, family)
+        return await worker.read(raw, family)
     except BodyRefusedError as err:
         raise BodyError("bad_request", str(err)) from None
 

@@ -3,11 +3,11 @@ id: TASK-292.37
 title: >-
   Default agent: smaller history file, a note for a lost history, safe number
   settings
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:49'
-updated_date: '2026-12-30 16:21'
+updated_date: '2026-12-30 18:31'
 labels:
   - review
   - default-template
@@ -28,10 +28,10 @@ Source: code review of 2026-12-30, finding F71. The private review report holds 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The saved history holds no copy of the instructions text.
-- [ ] #2 A history file that does not parse gives the `NO_HISTORY` note in the next answer.
-- [ ] #3 A wrong number in `settings.env` falls back to the default with a log line.
-- [ ] #4 The design names the real instructions file.
+- [x] #1 The saved history holds no copy of the instructions text.
+- [x] #2 A history file that does not parse gives the `NO_HISTORY` note in the next answer.
+- [x] #3 A wrong number in `settings.env` falls back to the default with a log line.
+- [x] #4 The design names the real instructions file.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -39,3 +39,9 @@ Source: code review of 2026-12-30, finding F71. The private review report holds 
 <!-- SECTION:PLAN:BEGIN -->
 1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "cli"). 4. Review by a model of another company, full check, land.
 <!-- SECTION:PLAN:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The saved history holds no copy of the instructions, a lost history is told to the operator also when the note cannot be written, and wrong numbers fall back to the defaults. Reviewed by a model of another company. On main as c3fce070 with the full check (7844 app tests). Not live yet; the default agent needs a new image.
+<!-- SECTION:FINAL_SUMMARY:END -->
