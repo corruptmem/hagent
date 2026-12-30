@@ -51,10 +51,24 @@ NEW_SCOPE = (
     " gives the whole scope.]"
 )
 
-# The kinds of a request with no Home Assistant scope: hosts, or the radio data.
+# The kinds of a request with no Home Assistant scope: hosts, the radio data, or
+# the rights on the automations.
 NEW_ACCESS = (
     "[The access that `granted` names applies now: the hosts through the egress"
-    " proxy, or `true` for the radio data (`hagent-cli help radio`).]"
+    " proxy, `true` for the radio data (`hagent-cli help radio`), or the rights"
+    " on the automations (`hagent-cli help automation`).]"
+)
+
+# A new or changed automation. It gives no access.
+WRITTEN = (
+    "[A person approved your change, and Home Assistant has the automation now."
+    " The operator can wait for the result. Your text is the answer: say in short"
+    " what the automation does now, and do the work that is left.]"
+)
+NOT_WRITTEN = (
+    "[Home Assistant did not get your change of the automation. Your text goes to"
+    " the operator: answer in short. Do not send the same change again, unless the"
+    " operator asks for it.]"
 )
 
 # The bare event reads as news for the operator, but the operator made the
@@ -373,13 +387,19 @@ def _decision(item: Item) -> list[str]:
     # The operator writes the note of a decision, so it is not only data.
     note = data.pop("note", None)
     parts = [frame(item.kind, {"cause_text": item.cause_text, **data})]
-    if data.get("decision") not in {"approved", "partially_approved"}:
+    approved = data.get("decision") in {"approved", "partially_approved"}
+    if data.get("kind") == "automation_change":
+        parts.append(WRITTEN if approved else NOT_WRITTEN)
+    elif not approved:
         parts.append(REFUSED)
     elif data.get("version") is None:
         parts += [HELD, APPROVED]
     else:
         # The scope is an object, the hosts are a list, and the radio data is true.
-        scope = isinstance(data.get("granted"), Mapping)
+        # An older app gives no kind.
+        scope = isinstance(data.get("granted"), Mapping) and (
+            data.get("kind") != "automations"
+        )
         parts += [NEW_SCOPE if scope else NEW_ACCESS, APPROVED]
     if note:
         parts.append(f"The operator writes about this decision:\n{note}")

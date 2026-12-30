@@ -73,8 +73,10 @@ from agentd.prompts import (
     NEW_DEFINITION,
     NEW_SCOPE,
     NOBODY_WAITS,
+    NOT_WRITTEN,
     REFUSED,
     SAME_BRIEF,
+    WRITTEN,
     brief_change,
     prompt,
 )
@@ -1500,6 +1502,34 @@ async def test_a_decision_on_hosts_or_radio_names_no_scope(
     model = await _do(settings, fake, lambda *_: "Done.", item)
     text = _prompts(model.seen[0])[-1]
     assert (NEW_ACCESS in text, APPROVED in text, NEW_SCOPE in text) == (1, 1, 0)
+
+
+async def test_a_decision_on_the_rights_on_automations_names_no_scope(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    data = {"kind": "automations", "decision": "approved", "version": 2}
+    item = fake.put("request_decision", {**data, "granted": {"view": True}})
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    assert (NEW_ACCESS in text, APPROVED in text, NEW_SCOPE in text) == (1, 1, 0)
+
+
+@pytest.mark.parametrize(
+    ("decision", "wanted"),
+    [("approved", WRITTEN), ("denied", NOT_WRITTEN), ("expired", NOT_WRITTEN)],
+)
+async def test_a_decision_on_an_automation_is_no_access(
+    settings: Settings, decision: str, wanted: str
+) -> None:
+    fake = FakeChannel()
+    data = {"kind": "automation_change", "decision": decision, "version": None}
+    item = fake.put("request_decision", {**data, "granted": None}, cause="request")
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    others = {WRITTEN, NOT_WRITTEN, HELD, REFUSED, APPROVED, NEW_ACCESS} - {wanted}
+    assert wanted in text
+    assert not [t for t in others if t in text]
 
 
 @pytest.mark.parametrize("decision", ["approved", "partially_approved"])
