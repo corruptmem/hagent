@@ -7487,14 +7487,19 @@ and no git process of the app reads a file of the machine.
    does not have yet. It writes each file to a temporary name and renames
    it at the end. A short read gives `changed`.
 4. **Index.** For each new pack, the app runs
-   `git index-pack --strict --threads=1`. The app writes the `.idx` itself:
-   it never takes the `.idx` of the machine.
+   `git index-pack --fsck-objects --threads=1`. The app writes the `.idx`
+   itself: it never takes the `.idx` of the machine. This step checks each
+   object of the pack, but not the links between objects. A repository can
+   have more than one pack, and an object of one pack can name an object of
+   another pack. A cruft pack (a pack of unreachable objects, from `git gc`)
+   can name an object that no longer exists.
 5. **Ref.** The app writes `refs/heads/main` and `HEAD` of the quarantine
    itself.
 6. **Fetch.** `git fetch` copies `main` of the quarantine into the
    staging ref `refs/hagent/incoming` of the mirror, with
-   `transfer.fsckObjects`. A corrupt object stops the fetch
-   (`git_failed`).
+   `transfer.fsckObjects`. A corrupt object, or an object of `main` that is
+   missing, stops the fetch (`git_failed`). Unreachable objects do not go
+   into the mirror.
 7. **Fast-forward only.** When `main` of the mirror is an ancestor of the
    new commit, `git update-ref` moves `main` with a compare-and-swap. Else
    the app sets `diverged` and keeps `main`. It never forces. The state
@@ -7600,8 +7605,8 @@ machine").
   fetches from its own quarantine. So no file of the machine reaches the
   config of a git process.
 - **The app writes the `.idx`.** An index of the machine could point at
-  other data. `index-pack --strict` builds it from the pack and checks
-  each object.
+  other data. `index-pack --fsck-objects` builds it from the pack and
+  checks each object.
 - **Refs in Python.** HEAD and the refs are short text. Python reads them
   with a size limit, so the app runs no git command on them.
 - **Staging ref and compare-and-swap.** The fetch never moves `main`. Only

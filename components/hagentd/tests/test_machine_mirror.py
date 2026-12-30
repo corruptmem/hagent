@@ -205,6 +205,98 @@ async def test_a_packed_repository_and_packed_refs(
     assert packs[:2] == [".idx", ".pack"]
 
 
+def pack_new_objects(repo: Path, name: str) -> Path:
+    """Pack the loose objects of ``repo`` alone. ``name`` is one hexadecimal
+    digit: it sets the place of the pack in the order of the names."""
+    folder = repo / ".git" / "objects" / "pack"
+    before = set(folder.glob("*.pack"))
+    git(repo, "repack", "-q", "-d")
+    (made,) = set(folder.glob("*.pack")) - before
+    for path in folder.glob(f"{made.stem}.*"):
+        path.rename(folder / f"pack-{name * 40}{path.suffix}")
+    return folder / f"pack-{name * 40}.pack"
+
+
+@pytest.mark.parametrize("names", [("0", "f"), ("f", "0")])
+async def test_two_packs_sync_in_each_order(
+    mirror: Mirror, machine: Path, names: tuple[str, str]
+) -> None:
+    repo = machine / "srv" / "climate-agent"
+    commit(repo)
+    pack_new_objects(repo, names[0])
+    # The second commit and its tree name objects of the first pack.
+    head = commit(repo, "b.txt", "two")
+    pack_new_objects(repo, names[1])
+    assert not list((repo / ".git" / "objects").glob("[0-9a-f][0-9a-f]"))
+    state = await sync(mirror, machine)
+    assert (state.error, state.commit) == (None, head)
+    assert mirror_git(mirror, "cat-file", "-p", f"{head}:a.txt") == "one"
+    mirror_git(mirror, "fsck", "--full", "--strict")
+
+
+async def test_a_cruft_pack_with_a_missing_object_syncs(
+    mirror: Mirror, machine: Path
+) -> None:
+    repo = machine / "srv" / "climate-agent"
+    commit(repo)
+    dropped = commit(repo, "b.txt", "two")
+    blob = git(repo, "rev-parse", f"{dropped}:b.txt")
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    head = commit(repo, "c.txt", "three")
+    git(repo, "reflog", "expire", "--expire=all", "--all")
+    # git keeps unreachable objects by age, so a cruft pack can hold a tree
+    # without its blob.
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    git(repo, "gc", "-q", "--cruft", "--prune=2.weeks.ago")
+    folder = repo / ".git" / "objects" / "pack"
+    assert len(list(folder.glob("*.mtimes"))) == 1
+    assert len(list(folder.glob("*.pack"))) == 2
+    state = await sync(mirror, machine)
+    assert (state.error, state.commit) == (None, head)
+    # An unreachable commit does not reach the mirror.
+    with pytest.raises(subprocess.CalledProcessError):
+        mirror_git(mirror, "cat-file", "-e", dropped)
+
+
+async def test_a_pack_without_a_needed_object_stores_nothing(
+    mirror: Mirror, machine: Path
+) -> None:
+    repo = machine / "srv" / "climate-agent"
+    good = commit(repo)
+    assert (await sync(mirror, machine)).commit == good
+    commit(repo, "b.txt", "two")
+    lost = pack_new_objects(repo, "0")
+    commit(repo, "c.txt", "three")
+    pack_new_objects(repo, "f")
+    lost.unlink()
+    state = await sync(mirror, machine)
+    assert state.error is not None
+    assert state.commit == good
+    assert await mirror.head("a1", "climate") == good
+    assert not mirror.paths("a1", "climate").quarantine.exists()
+    mirror_git(mirror, "fsck", "--full", "--strict")
+
+
+async def test_a_corrupt_object_in_a_pack_stores_nothing(
+    mirror: Mirror, machine: Path
+) -> None:
+    repo = machine / "srv" / "climate-agent"
+    good = commit(repo)
+    assert (await sync(mirror, machine)).commit == good
+    # A tree with a file name that git does not accept.
+    blob = git(repo, "rev-parse", f"{good}:a.txt")
+    raw = b"100644 .git\0" + bytes.fromhex(blob)
+    (repo / "tree").write_bytes(raw)
+    tree = git(repo, "hash-object", "-t", "tree", "-w", "--literally", "tree")
+    bad = git(repo, "commit-tree", tree, "-p", good, "-m", "bad")
+    git(repo, "update-ref", MAIN, bad)
+    pack_new_objects(repo, "0")
+    state = await sync(mirror, machine)
+    assert state.error is not None
+    assert state.commit == good
+    assert not mirror.paths("a1", "climate").quarantine.exists()
+
+
 async def test_only_new_object_files_are_copied(mirror: Mirror, machine: Path) -> None:
     repo = machine / "srv" / "climate-agent"
     commit(repo)
