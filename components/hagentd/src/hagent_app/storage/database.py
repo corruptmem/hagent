@@ -64,6 +64,8 @@ class Database:
         self._conn = conn
         self._executor = executor
         self.applied_migrations: list[int] = []
+        # The device and the inode of the file. ``None`` for a database in memory.
+        self.file: tuple[int, int] | None = None
 
     @classmethod
     async def open(cls, path: Path | str) -> Database:
@@ -77,6 +79,9 @@ class Database:
             raise
         db = cls(conn, executor)
         try:
+            if str(path) != ":memory:":
+                found = await loop.run_in_executor(executor, Path(path).stat)
+                db.file = found.st_dev, found.st_ino
             db.applied_migrations = await db.run(migrate)
         except BaseException:
             await db.close()

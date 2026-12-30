@@ -251,7 +251,8 @@ async def test_an_export_and_a_restore_bring_back_each_agent(
         before = await _fill(old, data)
         assert await _cli("export", "--output", str(archive)) == 0
         # The export paused the git writes of the running app, and resumed.
-        assert old.commands == ["pause", "resume"]
+        # First it asked if the app uses this data folder.
+        assert [c.split()[0] for c in old.commands] == ["check", "pause", "resume"]
         assert not GIT_WRITES.paused
     _check_file(archive, data, fake_ha)
 
@@ -490,5 +491,5 @@ async def test_an_export_sends_resume_after_a_pause_timeout(
     out = tmp_path / "x.tar.gz"
     with pytest.raises(ex.ExportError, match="in time"):
         await ex.export(_config(fake_ha, data), out, control=sock_dir / "c.sock")
-    assert sent == ["pause", "resume"]
+    assert [s.split()[0] for s in sent] == ["check", "pause", "resume"]
     assert not out.exists()

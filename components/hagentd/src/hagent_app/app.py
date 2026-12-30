@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.agents import AgentsComponent
 from hagent_app.agents.record_retention import RecordRetentionComponent
 from hagent_app.agents.retention import AgentRetentionComponent
-from hagent_app.backup import BackupComponent
+from hagent_app.backup import BackupComponent, machines
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.github import GitHubComponent
@@ -114,6 +114,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     from hagent_app.machine.decisions import (  # noqa: PLC0415 - import cycle
         RequestDecisions,
+    )
+    from hagent_app.machine.export_control import (  # noqa: PLC0415 - import cycle
+        ExportControl,
     )
     from hagent_app.machine.hooks import (  # noqa: PLC0415 - import cycle
         ROUTES as HOOK_ROUTES,
@@ -365,6 +368,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         providers.credits.status() if providers.credits is not None else None
     )
     providers.on_credit_change = link.credit_changed
+    # TASK-293.12: so does a provider spend above the recorded spend.
+    link.spend = providers.spend_status
+    providers.on_spend_change = link.spend_changed
 
     async def installation_budgets() -> list[dict[str, Any]]:
         # TASK-208.6: the spent budgets of the harnesses go to HA as repair
@@ -485,6 +491,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # stops late.
     backup = BackupComponent()
     backup.handlers[MAINTENANCE_COMMAND] = MaintenanceControl(maintenance)
+    backup.handlers[machines.COMMAND] = ExportControl(machine.export_parts)
     # The stall watch and the memory report (TASK-180). It starts first and
     # stops last, so that the watch sees the start and the stop of the
     # other components.

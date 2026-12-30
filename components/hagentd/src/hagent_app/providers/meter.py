@@ -585,7 +585,7 @@ class Meter:
         """
         try:
             priced = self.prices.cost(
-                spec.price_provider, spec.model, usage, spec.cache
+                spec.price_provider, spec.model, usage, spec.cache, most=True
             )
             if spec.cache is not None and usage.uncached_input_tokens > 0:
                 cold = replace(
@@ -594,7 +594,7 @@ class Meter:
                     + usage.uncached_input_tokens,
                 )
                 written = self.prices.cost(
-                    spec.price_provider, spec.model, cold, spec.cache
+                    spec.price_provider, spec.model, cold, spec.cache, most=True
                 )
                 priced = max(priced, written, key=lambda p: p.usd)
         except PriceUnknownError:
@@ -934,6 +934,10 @@ class Meter:
             call.estimate or TokenUsage(),
             output_tokens=output if isinstance(output, int) and output > 0 else 0,
         )
+        if stats.get("streamed"):
+            # The stream shows each web search. Else all that the call can make count.
+            tokens = replace(tokens, web_searches=stats.get("web_searches", 0))
+        call.estimate = tokens
         if call.stream is not None:
             call.stream = {
                 **stats,
@@ -946,7 +950,7 @@ class Meter:
             # The uncached input rate, but for the cache tokens that the
             # provider reported before the cut (``relay.ModelRelay._complete``).
             priced = self.prices.cost(
-                spec.price_provider, spec.model, tokens, spec.cache
+                spec.price_provider, spec.model, tokens, spec.cache, most=True
             )
         except PriceUnknownError:
             return reserved, "reserved"
@@ -982,6 +986,9 @@ class Meter:
             cost, source = 0, "refused"
         else:
             cost, source = 0, "none"
+        searches = usage.web_searches
+        if source == "estimated" and call.estimate is not None:
+            searches = call.estimate.web_searches
         rates = None if computed is None else computed.rates
         rate_columns = (
             (None, None, None, None)
@@ -1040,6 +1047,7 @@ class Meter:
             call.upstream,
             *(call.trace or (None, None)),
             _harness_of(spec),
+            searches,
         )
         reservation_id = call.reservation.id
 
@@ -1066,9 +1074,9 @@ _INSERT_CALL = (
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
     " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
     " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent,"
-    " request_id, stream_stats, upstream, trace_id, span_id, harness)"
+    " request_id, stream_stats, upstream, trace_id, span_id, harness, web_searches)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 

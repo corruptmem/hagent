@@ -1,6 +1,8 @@
 /**
  * The files on the disk of the machine (TASK-210.14). The panel only reads.
  *
+ * - The operator can choose a version of the machine (TASK-293.18). Its files
+ *   show also when the machine is off.
  * - The machine is not trusted. Its names and texts show as text, with the
  *   hidden characters as codes. A path goes back to the app as the app gave
  *   it. The app follows a link inside the machine and gives the real place.
@@ -30,8 +32,15 @@ import {
   type MachineDirEntry,
   type MachineFileView,
   type MachineOffState,
+  type FilesVersion,
   type MachineView,
 } from "../../../api/machineFiles";
+import {
+  machineVersionsQuery,
+  VERSION_REASON,
+  type MachineVersion,
+} from "../../../api/machineVersions";
+import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { formatBytes } from "../../../components/format";
 import { nameText, visible } from "../../../components/plainText";
@@ -78,9 +87,48 @@ interface Ask {
   file?: string;
 }
 
+const versionText = ({ time, reason, label }: MachineVersion) =>
+  [
+    formatDate(time),
+    VERSION_REASON[reason],
+    ...(label ? [visible(label)] : []),
+  ].join(" · ");
+
 export default function FilesPanel({ agentId }: PanelProps) {
+  const { data } = useQuery(machineVersionsQuery(agentId));
+  const [chosen, setChosen] = useState<FilesVersion>(null);
+  const versions = data?.versions ?? [];
+  // A version can go away while the panel is open.
+  const version = versions.some((v) => v.id === chosen) ? chosen : null;
+  return (
+    <>
+      {versions.length ? (
+        <label className="machine-fs-version">
+          Files of
+          <select
+            value={version ?? ""}
+            onChange={(e) => {
+              setChosen(e.target.value || null);
+            }}
+          >
+            <option value="">The machine now</option>
+            {versions.map((v) => (
+              <option key={v.id} value={v.id}>
+                {versionText(v)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {/* Each version is a place of its own: no path and no file stays. */}
+      <Files key={version ?? ""} agentId={agentId} version={version} />
+    </>
+  );
+}
+
+function Files({ agentId, version }: PanelProps & { version: FilesVersion }) {
   const client = useQueryClient();
-  const start = useQuery(machineStartQuery(agentId));
+  const start = useQuery(machineStartQuery(agentId, version));
   const [moved, setMoved] = useState<MachineDirectory | null>(null);
   const [file, setFile] = useState<MachineFileView | null>(null);
   // The row of the file: a link has another path than its file.
@@ -109,11 +157,11 @@ export default function FilesPanel({ agentId }: PanelProps) {
     mutationFn: async ({ path, file: again }: Ask) => {
       reading.current?.abort();
       const { signal } = (reading.current = new AbortController());
-      const view = await readMachinePath(agentId, path, signal);
+      const view = await readMachinePath(agentId, path, version, signal);
       const fresh =
         again === undefined
           ? null
-          : await readMachinePath(agentId, again, signal);
+          : await readMachinePath(agentId, again, version, signal);
       return [view, fresh] as const;
     },
     // The content does not stay in the memory of the page.
@@ -130,7 +178,9 @@ export default function FilesPanel({ agentId }: PanelProps) {
         if (machineOff(error) === null) return;
         setMoved(null);
         setFile(null);
-        void client.resetQueries({ queryKey: machineStartKey(agentId) });
+        void client.resetQueries({
+          queryKey: machineStartKey(agentId, version),
+        });
       },
     });
   };
@@ -276,7 +326,7 @@ export default function FilesPanel({ agentId }: PanelProps) {
             <p className="machine-fs-note">The directory is empty.</p>
           ) : null}
           {file ? (
-            <File agentId={agentId} file={file} />
+            <File agentId={agentId} file={file} version={version} />
           ) : (
             <p className="machine-fs-none">Choose a file to see it.</p>
           )}
@@ -430,7 +480,15 @@ function cutOf(file: MachineFileView, shown: number): string | null {
     : `${what} The app cannot send the whole file.`;
 }
 
-function File({ agentId, file }: { agentId: string; file: MachineFileView }) {
+function File({
+  agentId,
+  file,
+  version,
+}: {
+  agentId: string;
+  file: MachineFileView;
+  version: FilesVersion;
+}) {
   const name = nameText(file.name);
   const lines = file.text === undefined ? [] : file.text.split("\n");
   const cut = cutOf(file, lines.length);
@@ -441,7 +499,7 @@ function File({ agentId, file }: { agentId: string; file: MachineFileView }) {
         <span className="meta">{factsOf(file)}</span>
         {file.download ? (
           <a
-            href={machineDownloadUrl(agentId, file.path).toString()}
+            href={machineDownloadUrl(agentId, file.path, version).toString()}
             download
             aria-label={`Download ${name}`}
             title="Download"

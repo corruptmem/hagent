@@ -121,6 +121,7 @@ MODEL_LABEL_SUGGESTIONS: dict[str, dict[str, str]] = {
 # The general settings, in display order.
 GENERAL_SETTINGS = (
     "low_credit_threshold_usd",
+    "spend_difference_usd",
     "price_overrides",
     "genai_prices_auto_update",
     "openrouter_anthropic_first_party",
@@ -146,6 +147,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "pin_notify",
         # TASK-186: an agent must not turn off the low credit warning.
         "low_credit_threshold_usd",
+        # TASK-293.12: an agent must not turn off the check of its own spend.
+        "spend_difference_usd",
         # TASK-66.16: an agent must not shorten its own audit trail.
         "record_retention",
         # TASK-219: an agent must not turn off the database size warning.
@@ -324,6 +327,8 @@ class GeneralPatch(_Strict):
 
     # TASK-186: the low credit warning of OpenRouter, in USD; 0 is off.
     low_credit_threshold_usd: Usd | None = None
+    # TASK-293.12: the provider spend of a day above the recorded one, in USD; 0 is off.
+    spend_difference_usd: Usd | None = None
     price_overrides: dict[str, PriceOverride] | None = None
     genai_prices_auto_update: bool | None = None
     # TASK-198: send the OpenRouter calls of anthropic/* models to the
