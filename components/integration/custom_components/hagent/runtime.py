@@ -136,7 +136,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
+from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -157,6 +158,7 @@ from .const import (
     INPUTS_REVISION,
     INSTALLATION_BUDGETS,
     ISSUE_AGENT_BUDGET,
+    ISSUE_ANOTHER_APP,
     ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
     ISSUE_DATABASE_SIZE,
@@ -407,6 +409,11 @@ def spend_issue_id(entry_id: str) -> str:
     return f"{ISSUE_SPEND_DIFFERENCE}_{entry_id}"
 
 
+def another_app_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of another app at the address (TASK-293.15)."""
+    return f"{ISSUE_ANOTHER_APP}_{entry_id}"
+
+
 def database_issue_id(entry_id: str) -> str:
     """The ID of the repair issue of a large database (TASK-219)."""
     return f"{ISSUE_DATABASE_SIZE}_{entry_id}"
@@ -424,6 +431,7 @@ def issue_prefixes(entry_id: str) -> tuple[str, ...]:
         delivery_issue_id(entry_id),
         credit_issue_id(entry_id),
         spend_issue_id(entry_id),
+        another_app_issue_id(entry_id),
         database_issue_id(entry_id),
     )
 
@@ -608,7 +616,9 @@ class HagentRuntime:
 
     @callback
     def on_connection(self, connected: bool) -> None:
-        """The link opened or closed."""
+        """The link opened or closed, or it stays down for a new reason."""
+        ident = another_app_issue_id(self.entry.entry_id)
+        ir.async_delete_issue(self.hass, DOMAIN, ident)
         if not connected and self.radio is not None:
             self.radio.apply(None)
         if not connected:
@@ -618,8 +628,39 @@ class HagentRuntime:
         )
 
     @callback
+    def on_refused(self) -> None:
+        """The app refused the secret: HA asks the user for the new one. HA keeps
+        one flow for each entry."""
+        self.entry.async_start_reauth(self.hass)
+
+    @callback
+    def on_another_app(self) -> None:
+        """Another installation answers. It took the secret, so a new secret does
+        not help. Nothing changes until the user removes the entry."""
+        self._end_reauth()
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            another_app_issue_id(self.entry.entry_id),
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_ANOTHER_APP,
+            translation_placeholders={
+                "host": str(self.entry.data[CONF_HOST]),
+                "port": str(self.entry.data[CONF_PORT]),
+            },
+        )
+
+    def _end_reauth(self) -> None:
+        """End the flow that asks for the secret: the app took the old one."""
+        for flow in list(self.entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})):
+            self.hass.config_entries.flow.async_abort(flow["flow_id"])
+
+    @callback
     def on_hello(self, hello: Mapping[str, Any]) -> None:
         """Replace the agent list with the full list from the app."""
+        self._end_reauth()
         self.installation_id = str(hello.get("installation_id") or "") or None
         revision = hello.get("revision")
         self.revision = revision if isinstance(revision, int) else 1

@@ -2171,7 +2171,9 @@ link secret. The HA integration uses the installation ID as the unique ID
 of its config entry. So the entry, its entities and their history go on;
 the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
-new ones at the first start, and the operator adds the integration again.
+new ones at the first start. When the new install has the address of the old one, the
+integration changes nothing and says that another hagent answers. The operator removes the
+config entry, and HA removes its entities. Then the operator adds the integration again.
 The agent IDs stay, and the unique ID of each entity holds the agent ID. So in
 one HA only one of the two entries has the entities of an agent. The integration
 never changes an entity of another entry (TASK-292.21).

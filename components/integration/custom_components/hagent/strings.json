@@ -9,6 +9,13 @@
           "port": "Port",
           "secret": "Secret"
         }
+      },
+      "reauth_confirm": {
+        "title": "New secret of the hagent app",
+        "description": "The hagent app at {host}, port {port}, refuses the secret of this entry. Enter the secret that the app has now. The app shows it in its set-up information (api/integration).",
+        "data": {
+          "secret": "Secret"
+        }
       }
     },
     "error": {
@@ -17,7 +24,10 @@
       "protocol": "The app uses another link protocol version. Update the integration or the app."
     },
     "abort": {
-      "already_configured": "This hagent app is already configured."
+      "already_configured": "This hagent app is already configured.",
+      "entry_changed": "The entry changed during this step, so nothing was written. If Home Assistant still asks, open the entry again.",
+      "same_address": "Another hagent entry already has this host and port. To use the hagent that answers there now, remove that entry and add hagent again.",
+      "another_app": "Another hagent answers at this address. To use it, remove this entry and add hagent again."
     }
   },
   "entity": {
@@ -130,6 +140,10 @@
     "repo_too_large": {
       "title": "The repository of hagent agent {agent} is large",
       "description": "The git directory of the code agent {agent} holds {size} MiB. The warning limit is {limit} MiB. A large repository makes backups larger and git commands slower. Remove large files from the history of the agent, or raise the limit in the hagent settings (repo_git_warning_mb). This is a notification only. The issue clears when the size falls to the limit or below. hagent measures the size every hour."
+    },
+    "another_app": {
+      "title": "Another hagent answers at {host}, port {port}",
+      "description": "Another hagent answers at this address. To use it, remove this entry and add hagent again. Home Assistant then removes the devices and entities of this entry. Until you do this, nothing changes: the entities of this entry are unavailable. The issue clears when the hagent of this entry answers again."
     },
     "database_size": {
       "title": "The hagent database is large",
