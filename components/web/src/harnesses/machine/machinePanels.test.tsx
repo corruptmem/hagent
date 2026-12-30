@@ -449,13 +449,37 @@ describe("the stop of a turn (TASK-293.1)", () => {
     expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(
       [`${BASE}/machine/inbox/inbox-1/stop`],
     );
-    expect(await panel.findByText(/Message · stopped/)).toBeVisible();
-    expect(panel.getByRole("status")).toHaveTextContent("Stopped: Text 1");
+    // An older agent program can go on, so the panel does not say "stopped".
+    expect(await panel.findByText(/Message · stop asked/)).toBeVisible();
+    expect(panel.getByRole("status")).toHaveTextContent(
+      "Asked the agent to stop: Text 1",
+    );
+  });
+
+  it.each([
+    [{ stop_confirmed: true }, /Message · stopped \d/],
+    [{ answered: true }, /Message · stopped after its answer/],
+  ])("shows how a stop ended: %o", async (more, words) => {
+    const mine = item(1, {
+      state: "expired",
+      removable: false,
+      stopped: true,
+      ended_at: ago(1),
+      ...more,
+    });
+    app({
+      [`${BASE}/machine/inbox`]: (q: URLSearchParams) => ({
+        items: q.get("state") === "waiting" ? [] : [mine],
+        next_cursor: null,
+      }),
+    });
+    const { panel } = await open("inbox", "Inbox");
+    expect(await panel.findByText(words)).toBeVisible();
   });
 
   it("stops the turn that runs from the chat", async () => {
     let stopped = false;
-    const said = (n: number) => ({
+    const said = (n: number, more: Record<string, unknown> = {}) => ({
       type: "message",
       cursor: `c${String(n)}`,
       id: `inbox-${String(n)}`,
@@ -467,25 +491,34 @@ describe("the stop of a turn (TASK-293.1)", () => {
       failed: false,
       removed: false,
       stopped,
+      ...more,
     });
     const { calls } = app({
       [`${BASE}/machine/chat`]: () => ({
         agent_id: AGENT_ID,
         next_cursor: null,
-        entries: [said(2), said(1)],
+        entries: [
+          said(3, { stop_confirmed: stopped }),
+          said(2, { answered: stopped }),
+          said(1),
+        ],
       }),
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
     const button = await screen.findByRole("button", { name: "Stop" });
     stopped = true;
     await userEvent.click(button);
-    // The agent has both messages. It works on the first one.
+    // The agent has all messages. It works on the first one.
     expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(
       [`${BASE}/machine/inbox/inbox-1/stop`],
     );
-    expect(await screen.findAllByText("Stopped before the end")).toHaveLength(
-      2,
-    );
+    // Only the agent can say that its work is over.
+    expect(await screen.findByText("Stop asked")).toBeVisible();
+    expect(
+      screen.getByText(/stop its machine on the Status panel/),
+    ).toBeVisible();
+    expect(screen.getByText("Stopped before the end")).toBeVisible();
+    expect(screen.getByText("Stop came after the answer")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 });

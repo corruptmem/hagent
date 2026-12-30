@@ -144,12 +144,17 @@ const useItems = (agentId: string, state: "waiting" | "ended", limit: number) =>
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
 
+function stopWords(item: MachineInboxItem): string {
+  if (item.answered) return "stopped after its answer";
+  return item.stop_confirmed ? "stopped" : "stop asked";
+}
+
 /** How a previous item ended. */
 function endOf(item: MachineInboxItem): string {
   const how = item.removed
     ? "removed"
     : item.stopped
-      ? "stopped"
+      ? stopWords(item)
       : item.state === "acked"
         ? "read"
         : item.state === "failed"
@@ -191,7 +196,7 @@ export default function InboxPanel({ agentId }: PanelProps) {
     mutationFn: (item: MachineInboxItem) =>
       machineChatApi.stopItem(agentId, item.id),
     onSuccess: (_, item) => {
-      setSaid(`Stopped: ${textOf(item)}`);
+      setSaid(`Asked the agent to stop: ${textOf(item)}`);
     },
     onSettled: () =>
       client.invalidateQueries({ queryKey: machineChatKeys.agent(agentId) }),

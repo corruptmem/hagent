@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -89,7 +89,7 @@ from agent_cli.rooms import look
 from agent_cli.settings import INSTRUCTIONS, Settings
 from agent_cli.store import InboxFiles, Store
 from agent_cli.tools import JOBS, forget_jobs
-from agent_cli.turns import starter_instructions
+from agent_cli.turns import Turns, starter_instructions
 from agent_cli.worker import Block, Worker
 
 type Reply = str | list[str] | dict[str, Any] | Exception
@@ -2644,6 +2644,29 @@ async def test_the_stop_button_ends_the_command_of_a_chat_turn(
     await asyncio.wait_for(serve, 20)
     assert family.gone()
     assert fake.state(item) != "acked"
+
+
+@pytest.mark.parametrize("fails", [True, False])
+async def test_a_turn_cannot_lose_the_stop_of_the_agent(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """The stop comes while the turn ends by itself, and a library gives the error or
+    the result of the turn in place of the cancel."""
+    runs = asyncio.Event()
+
+    async def chat(*_: object, **__: object) -> None:
+        runs.set()
+        with suppress(asyncio.CancelledError):
+            await asyncio.sleep(3600)
+        if fails:
+            raise ModelHTTPError(500, "m", None)
+
+    monkeypatch.setattr(Turns, "chat", chat)
+    fake = FakeChannel()
+    fake.put("event", {"text": "Work."}, cause="agent")
+    async with asyncio.timeout(20):
+        async with _running(settings, fake, FakeModel(lambda *_: "Hello.")):
+            await runs.wait()
 
 
 @pytest.mark.parametrize("options", [{"mode": "background"}, {"timeout": 0.1}])

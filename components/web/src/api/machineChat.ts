@@ -44,8 +44,19 @@ export type MachineOption =
 /** The values of the options that the operator changed. */
 export type OptionValues = Record<string, string | boolean>;
 
+/** The stop of a turn (TASK-293.1). The app can only ask: the agent program ends its
+ * own work, and an older one does not know the stop. */
+export interface StopState {
+  /** The operator asked the agent to stop the turn. */
+  stopped?: boolean;
+  /** The agent said that the turn is over. */
+  stop_confirmed?: boolean;
+  /** The answer was there before the stop. */
+  answered?: boolean;
+}
+
 /** An item of the inbox of the agent. */
-export interface MachineInboxItem {
+export interface MachineInboxItem extends StopState {
   id: string;
   /** The name of its inbox (TASK-266). */
   inbox?: string;
@@ -62,8 +73,6 @@ export interface MachineInboxItem {
   removed?: boolean;
   /** The agent has the item, so the operator can stop its turn (TASK-293.1). */
   stoppable?: boolean;
-  /** The operator stopped the turn of the item. */
-  stopped?: boolean;
 }
 
 /** The waiting items of one inbox. */
@@ -84,7 +93,7 @@ export interface MachineInboxPage {
 }
 
 /** A turn of `GET .../machine/turns`, from the records of the app. */
-export interface MachineTurnRow {
+export interface MachineTurnRow extends StopState {
   trace_id: string;
   cause_text: string;
   started_at: string | null;
@@ -96,8 +105,6 @@ export interface MachineTurnRow {
   text: string | null;
   state?: MachineInboxItem["state"] | null;
   removed?: boolean;
-  /** The operator stopped the turn (TASK-293.1). */
-  stopped?: boolean;
   /** The spans that the agent sent, and those with an error. */
   spans?: number;
   reported_errors?: number;
@@ -175,7 +182,7 @@ interface EntryNotice {
 
 /** A message of the agent, of the operator or of a connected program. The agent
  * text is model text. */
-export interface MachineMessageEntry extends EntryNotice {
+export interface MachineMessageEntry extends EntryNotice, StopState {
   type: "message";
   cursor: string;
   id: string;
@@ -219,8 +226,6 @@ export interface MachineMessageEntry extends EntryNotice {
   failed?: boolean;
   /** The operator removed the message from the inbox (TASK-210.26). */
   removed?: boolean;
-  /** The operator stopped the turn of the message (TASK-293.1). */
-  stopped?: boolean;
   /** The inbox of the item: `default`, or the one of the question that the
    * message answers (TASK-266.2). */
   inbox?: string;

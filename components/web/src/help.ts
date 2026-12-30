@@ -992,7 +992,10 @@ export const NOTES = {
   chatComposerTouch:
     "The agent answers with its own tools and scopes. Enter starts a new line. The Send button sends.",
   stopTurn:
-    "Ends the work on this message. The agent posts no answer, and its machine goes on.",
+    "Asks the agent to end the work on this message. The app takes no answer to it any more, and the machine goes on.",
+  stopAsked:
+    "The agent did not confirm the stop yet. An older agent program does not know this stop and can go on with its work. To end all its work, stop its machine on the Status panel.",
+  stopLate: "The answer was there before the stop.",
   chatJump:
     "Scroll to the newest entry. The chat then stays at the bottom when new entries arrive.",
   chatShowMore:

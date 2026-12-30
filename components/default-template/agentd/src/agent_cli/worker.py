@@ -414,6 +414,11 @@ class Worker:
                 await self._park(item, self._blocked)
             else:
                 await self._handle(item)
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                # The turn ended by itself at the time of the stop, and its error or
+                # its result came in place of the cancel. No second cancel comes.
+                raise asyncio.CancelledError
 
     async def _renew_loop(self) -> None:
         while True:
