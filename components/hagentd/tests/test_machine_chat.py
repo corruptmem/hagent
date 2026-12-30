@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -42,6 +43,7 @@ from hagent_app.http.events import ChangeEvents
 from hagent_app.http.server import HttpServer
 from hagent_app.inputs.component import InputsComponent
 from hagent_app.machine import inbox as inbox_rows
+from hagent_app.machine import messages
 from hagent_app.machine.allowlist import (
     ForbiddenConfigError,
     check_create,
@@ -55,12 +57,14 @@ from hagent_app.machine.files import FileError, Files
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.maintenance.service import Maintenance
 from hagent_app.outputs import OutputsComponent
+from hagent_app.pins import store as pin_store
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
+from hagent_app.storage import message_limits
 from helpers.fake_incus import FakeIncus, fake_incus, reserve_origin_ports, short_dir
 from helpers.images import TEST_IMAGE
 from helpers.no_machines import NO_MACHINES
@@ -1844,3 +1848,78 @@ async def test_the_next_start_removes_an_old_agui_device(
     assert instance["config"]["raw.lxc"] == paths.raw_lxc()
     assert set(instance["devices"]) == before
     assert caplog.text.count(reset) == (0 if edit == "none" else 1)
+
+
+async def test_hour_of_text_posts(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = await env.machine_agent()
+    monkeypatch.setattr(messages, "MAX_TEXTS_PER_HOUR", 2, raising=False)
+    await env.post(agent.id, {"text": "first"})
+    await env.post(agent.id, {"draft": True})
+    status, body = await env.call(agent.id, "POST", "/messages", {"text": "third"})
+    assert (status, body.get("error", {}).get("code")) == (429, "rate_limited")
+    env.clock.shift += timedelta(hours=1)
+    await env.post(agent.id, {"text": "later"})
+
+
+async def test_chat_bytes_preserve_pins_and_drafts(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.machine_agent()
+    monkeypatch.setattr(message_limits, "CHAT_BYTES", 4096, raising=False)
+    pinned = await env.post(agent.id, {"pin": True, "title": "Note", "text": "keep"})
+    first = await env.post(agent.id, {"text": "old"})
+    draft = await env.post(agent.id, {"draft": True})
+    newest = await env.post(agent.id, {"text": "recent"})
+    status, _ = await env.call(
+        agent.id, "PATCH", "/messages/" + draft["id"], {"append": "🎵" * 512}
+    )
+    assert status == 200
+    for post in (pinned, draft, newest):
+        assert (await env.call(agent.id, "GET", "/messages/" + post["id"]))[0] == 200
+    assert (await env.call(agent.id, "GET", "/messages/" + first["id"]))[0] == 404
+    status, _ = await env.call(agent.id, "POST", "/messages", {"text": "large" * 1000})
+    assert status == 429
+
+
+async def test_pin_window_after_unpin(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pin_store, "PINS_PER_HOUR", 1, raising=False)
+    agent = await env.machine_agent()
+    body = {"pin": True, "title": "Note", "text": "keep"}
+    pin = (await env.post(agent.id, body))["pin"]["id"]
+    await env.call(agent.id, "DELETE", f"/pins/{pin}")
+    status, found = await env.call(agent.id, "POST", "/messages", body)
+    assert (status, found.get("error", {}).get("code")) == (429, "rate_limited")
+    env.clock.shift += timedelta(hours=1)
+    await env.post(agent.id, body)
+
+
+async def test_chat_page_with_pin_history(env: Env) -> None:
+    agent = await env.machine_agent()
+    for _ in range(20):
+        post = await env.post(agent.id, {"text": "note"})
+
+    def run(c: sqlite3.Connection) -> None:
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n"
+            " WHERE i<100000)"
+            " INSERT INTO code_pins(id,agent_id,message_id,title,pinned_at,unpinned_at)"
+            " SELECT CAST(i AS TEXT),?,?,'note','2025','2026' FROM n",
+            (agent.id, post["id"]),
+        )
+        start = time.thread_time()
+        page = messages.chat_rows(
+            c,
+            agent.id,
+            after=None,
+            before=None,
+            limit=20,
+            newest_first=True,
+            for_agent=False,
+        )
+        assert time.thread_time() - start < 0.05
+        assert len(page) == 20
+        assert not page[0]["pin"]["open"]
+
+    await env.h.db.run(run)

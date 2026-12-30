@@ -34,6 +34,7 @@ from hagent_app.tools.output_file import (
 )
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
+    GROUP_ATTRIBUTES,
     AgentScope,
     PreparedCall,
     ScopeDeniedError,
@@ -430,14 +431,16 @@ class CallServiceArgs(Args):
 
 
 def group_members(env: ToolEnv) -> dict[str, tuple[str, ...]]:
-    """The members of every group entity, from the ``entity_id`` attribute."""
+    """Collect the union of the member lists that HA reports."""
     members = {}
     for state in env.states:
-        value = state.attributes.get("entity_id")
-        if isinstance(value, (list, tuple)):
-            names = tuple(v.lower() for v in value if isinstance(v, str))
-            if names:
-                members[state.entity_id] = names
+        names: set[str] = set()
+        for key in GROUP_ATTRIBUTES:
+            value = state.attributes.get(key)
+            if isinstance(value, (list, tuple)):
+                names.update(v.lower() for v in value if isinstance(v, str))
+        if names:
+            members[state.entity_id] = tuple(sorted(names))
     return members
 
 

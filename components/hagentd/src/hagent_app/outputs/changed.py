@@ -154,7 +154,7 @@ class Call:
     invocation_id: str | None = None
     origin: str | None = None
     truncated: bool = False
-    # The targets over ``MAX_TARGET`` characters that ``targets`` leaves out.
+    # Targets over MAX_TARGET characters and IDs omitted from the audit sample.
     dropped: int = 0
 
     def public(self) -> dict[str, Any]:
@@ -297,13 +297,19 @@ def _audit_call(row: sqlite3.Row) -> Call:
         data = {k: v for k, v in request.items() if k != "type"}
     origin = "machine" if row["machine"] else row["origin"]
     targets, dropped = bounded_targets(call_targets(tool, request))
+    omitted = 0
+    if isinstance(request, dict) and "sha256" in request and "request_bytes" in request:
+        total = request.get("target_count")
+        if isinstance(total, int):
+            omitted = max(0, total - len(targets) - dropped)
     return Call(
         id=int(row["id"]),
         source="audit",
         at=row["created_at"],
         service=_service(tool, request),
         targets=targets,
-        dropped=dropped,
+        dropped=dropped + omitted,
+        truncated=omitted > 0,
         data=data,
         status=row["status"],
         would_change=False,
@@ -501,6 +507,11 @@ def _group(calls: Iterable[Call]) -> list[dict[str, Any]]:
             "entity_id": target if target_kind(target) == "entity" else None,
             "source": source,
             "last_service": call.service,
+            **(
+                {"last_target_count": len(call.targets) + call.dropped}
+                if call.source == "audit" and call.truncated
+                else {}
+            ),
             "last_at": call.at,
             "last_status": call.status,
             "last_error": _error_text(call.error),

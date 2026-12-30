@@ -1,0 +1,1 @@
+- The tool log limits request data, counts excess denials per day and keeps denials for 30 days. Radio calls share a limit per channel.

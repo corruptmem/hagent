@@ -1,0 +1,1 @@
+- Undo checks the HA access that the agent has now. It keeps HA access off when it is off and accounts for input devices.

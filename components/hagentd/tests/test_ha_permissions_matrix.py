@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import random
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,6 +24,8 @@ from helpers import legacy_scope as old
 from helpers.agents import definition
 from helpers.home import DEV_BEDROOM, DEV_KITCHEN, DEV_THERMO, ENTITIES, SERVICES
 from helpers.home import snapshot as home_snapshot
+from helpers.tools import harness
+from helpers.wait import wait_until
 
 REG = home_snapshot()
 KNOWN = frozenset(e["entity_id"] for e in ENTITIES)
@@ -484,3 +487,42 @@ def test_new_saves_use_the_new_form() -> None:
         assert AgentDefinition.from_json(loaded.to_json()) == loaded
         again = AgentDefinition.model_validate(data, strict=False, by_alias=True)
         assert again == loaded
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"entity_id": ["light.lounge"]},
+        {"group_entities": ["light.lounge"]},
+        {"entity_id": ["light.kitchen"], "group_entities": ["light.lounge"]},
+    ],
+)
+async def test_each_group_member_needs_control(
+    tmp_path: Path, attributes: dict[str, list[str]]
+) -> None:
+    async with harness(tmp_path) as h:
+        agent = await h.agent(
+            tools__ha={
+                "control": {"entities": ["light.hall", "light.kitchen"]},
+                "services": {"any": True},
+            }
+        )
+        await h.ha.set_state("light.hall", "off", attributes)
+        await wait_until(
+            lambda: (
+                (state := h.states.get("light.hall")) is not None
+                and state.attributes == attributes
+            )
+        )
+        h.reset()
+        result = await h.call(
+            agent,
+            "ha.call_service",
+            {
+                "domain": "light",
+                "service": "turn_on",
+                "target": {"entity_id": "light.hall"},
+            },
+        )
+        assert result.error_code == "out_of_scope"
+        assert not h.ha.commands_of("call_service")
