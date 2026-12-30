@@ -9648,3 +9648,11 @@ button.ghost.room-tag {
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
 }
+
+/* The open requests older than the loaded chat (TASK-292.41). */
+.machine-older-requests {
+  flex: 0 1 auto;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: var(--hg-space-2) var(--hg-space-3) 0;
+}

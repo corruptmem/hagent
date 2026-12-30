@@ -254,6 +254,7 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 "title": reply.get("title"),
                 "quote": reply.get("quote"),
             }
+        sent_as = caller.get("client_id")
         return ItemSpec(
             "message",
             "operator",
@@ -267,6 +268,7 @@ def item_spec(  # noqa: PLR0911 - one return for each kind
                 "in_reply_to": in_reply_to,
                 **person,
                 **({ANSWERS: answers} if answers else {}),
+                **({"client_id": sent_as} if sent_as else {}),
             },
         )
     if source == "outside":

@@ -91,6 +91,9 @@ DEFAULT_READ_LIMIT = 20
 MAX_READ_LIMIT = 100
 MAX_ACK_IDS = 100
 MAX_CAUSE_TEXT = 120
+# The data of a message that is for the app only, not for the agent: the labels
+# of its options in the chat, and the ID that its sender gave it.
+_APP_DATA = frozenset({"chips", "client_id"})
 # The fields of an event. The name is also the ``cause_text``. The text has the
 # limit of an operator message.
 MAX_EVENT_TEXT = 8000
@@ -263,8 +266,7 @@ class Item:
             "deadline": self.deadline,
             "invocation_id": self.invocation_id,
             "traceparent": self.traceparent,
-            # The chips are for the chat of the operator, not for the agent.
-            "data": {k: v for k, v in self.data.items() if k != "chips"},
+            "data": {k: v for k, v in self.data.items() if k not in _APP_DATA},
         }
 
     def for_operator(self) -> dict[str, Any]:
@@ -634,6 +636,19 @@ def item_of_invocation(conn: sqlite3.Connection, invocation_id: str) -> Item | N
     row = conn.execute(
         "SELECT * FROM machine_inbox WHERE invocation_id = ? ORDER BY id LIMIT 1",
         (invocation_id,),
+    ).fetchone()
+    return None if row is None else Item.from_row(row)
+
+
+def item_of_client(
+    conn: sqlite3.Connection, agent_id: str, client_id: str
+) -> Item | None:
+    """The message of the operator with this client ID, or ``None``."""
+    row = conn.execute(
+        "SELECT * FROM machine_inbox WHERE agent_id = ?"
+        " AND kind IN ('message', 'answer') AND data ->> '$.client_id' = ?"
+        " ORDER BY id LIMIT 1",
+        (agent_id, client_id),
     ).fetchone()
     return None if row is None else Item.from_row(row)
 
@@ -1603,6 +1618,9 @@ class Inbox:
 
     async def get_for_agent(self, agent_id: str, ident: str) -> Item | None:
         return await self._db.run(lambda c: item_for_agent(c, agent_id, ident))
+
+    async def of_client(self, agent_id: str, client_id: str) -> Item | None:
+        return await self._db.run(lambda c: item_of_client(c, agent_id, client_id))
 
     async def of_invocation(self, invocation_id: str) -> Item | None:
         return await self._db.run(lambda c: item_of_invocation(c, invocation_id))

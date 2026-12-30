@@ -44,7 +44,10 @@ import {
   OptionControls,
 } from "./ComposerTools";
 import { ChatBlock } from "./ChatBlock";
-import { readDraft, useDraft, writeDraft } from "./chatDraft";
+import { readDraft, useDraft } from "./chatDraft";
+import { useOptionValues } from "./chatOptions";
+import { OlderRequests } from "./OlderRequests";
+import { newSendId } from "./sendId";
 import { MachineProblems } from "./MachineProblems";
 import { PanelFrame } from "./PanelFrame";
 import { activityOf, blocksOf, entryKey, useMachinePages } from "./entries";
@@ -171,6 +174,14 @@ export default function MachineChat({
   );
 }
 
+/** A message of the composer, as it goes to the app. */
+interface Outgoing {
+  id: string;
+  text: string;
+  options: OptionValues;
+  files: MachineFile[];
+}
+
 /** The most pages that the chat loads to find a message. */
 const FIND_PAGES = 20;
 
@@ -239,13 +250,21 @@ function Conversation({
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const height = useFillHeight(sectionRef);
   const [text, setText] = useDraft(agentId);
+  // The newest text of the box, for the end of a send.
+  const textRef = useRef(text);
+  useEffect(() => {
+    textRef.current = text;
+  });
   const [files, setFiles] = useState<MachineFile[]>([]);
-  const [values, setValues] = useState<OptionValues>({});
   const { pages, entries } = useMachinePages(agentId);
   const options = useQuery({
     queryKey: machineChatKeys.options(agentId),
     queryFn: () => machineChatApi.options(agentId),
   });
+  const [values, setValues] = useOptionValues(agentId, options.data ?? []);
+  // The ID of the message on its way, and of what it holds. A send again of
+  // the same message keeps the ID.
+  const attempt = useRef({ of: "", id: "" });
   const newest = entries.at(-1);
   const newestKey = newest
     ? `${entryKey(newest)}:${newest.type === "message" ? newest.text.length : 0}`
@@ -269,6 +288,8 @@ function Conversation({
     if (el) el.scrollTop = el.scrollHeight;
   };
   const { handlers: cardHandlers, held } = useHeldCard();
+  // The text of the message on its way.
+  const [sending, setSending] = useState<string | null>(null);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || !atEndRef.current) return;
@@ -280,7 +301,7 @@ function Conversation({
     el.scrollTop = el.scrollHeight;
     setSeenKey(lastKey);
     // The on-screen keyboard changes the height.
-  }, [newestKey, lastKey, activity, height, held]);
+  }, [newestKey, lastKey, activity, height, held, sending]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -306,31 +327,36 @@ function Conversation({
   const missing = useShowMessage(scrollRef, pages, target, onTarget);
 
   const send = useMutation({
-    mutationFn: (message: string) => {
-      // The agent can change its options: send only the known keys.
-      const known = new Set((options.data ?? []).map((o) => o.key));
-      const chosen = Object.fromEntries(
-        Object.entries(values).filter(([key]) => known.has(key)),
-      );
-      return machineChatApi.send(agentId, message, {
-        ...(Object.keys(chosen).length > 0 ? { options: chosen } : {}),
-        ...(files.length > 0 ? { attachments: files.map((f) => f.id) } : {}),
+    mutationFn: async (sent: Outgoing) => {
+      await machineChatApi.send(agentId, sent.text, {
+        ...(Object.keys(sent.options).length > 0
+          ? { options: sent.options }
+          : {}),
+        ...(sent.files.length > 0
+          ? { attachments: sent.files.map((f) => f.id) }
+          : {}),
+        client_id: sent.id,
       });
-    },
-    // The draft goes at the send, not at its answer: a chat that opens in
-    // between must not offer the same message again.
-    onMutate: () => {
-      writeDraft(agentId, "");
-    },
-    onError: (_error, message) => {
-      if (!readDraft(agentId)) writeDraft(agentId, message);
-    },
-    onSuccess: async () => {
-      setText("");
-      setFiles([]);
+      attempt.current = { of: "", id: "" };
       await client.invalidateQueries({
         queryKey: machineChatKeys.agent(agentId),
       });
+    },
+    // The box is free at once, for the next message. The draft goes too: a
+    // chat that opens in between must not offer the same message again.
+    onMutate: (sent) => {
+      setText("");
+      setFiles([]);
+      setSending(sent.text);
+    },
+    onError: (_error, sent) => {
+      // Text that the operator typed since the send stays, below the message.
+      const typed = readDraft(agentId) || textRef.current;
+      setText(typed ? `${sent.text}\n${typed}` : sent.text);
+      setFiles((now) => [...sent.files, ...now]);
+    },
+    onSettled: () => {
+      setSending(null);
     },
   });
   const upload = useMutation({
@@ -354,7 +380,14 @@ function Conversation({
       return;
     // A send always goes to the bottom, and its message stays there.
     toEnd();
-    send.mutate(text);
+    const message = {
+      text,
+      options: values,
+      files,
+    };
+    const of = JSON.stringify([text, values, files.map((f) => f.id)]);
+    if (attempt.current.of !== of) attempt.current = { of, id: newSendId() };
+    send.mutate({ ...message, id: attempt.current.id });
   };
 
   return (
@@ -372,7 +405,10 @@ function Conversation({
           The message is older than the loaded chat.
         </p>
       ) : null}
-      {pages.data && entries.length === 0 ? (
+      {pages.data ? (
+        <OlderRequests agentId={agentId} entries={entries} />
+      ) : null}
+      {pages.data && entries.length === 0 && sending === null ? (
         <EmptyState>Write a message to start.</EmptyState>
       ) : null}
       <div
@@ -414,6 +450,17 @@ function Conversation({
               <ChatBlock agentId={agentId} block={block} />
             </div>
           ))}
+          {sending === null ? null : (
+            <div role="listitem" className="machine-row">
+              <div className="machine-operator">
+                <div className="machine-bubble">
+                  <span className="visually-hidden">You: </span>
+                  <span className="chat-user-text">{sending}</span>
+                </div>
+                <span className="meta">Sending…</span>
+              </div>
+            </div>
+          )}
           {activity ? (
             <div role="listitem" className="machine-row">
               <p className="machine-activity">

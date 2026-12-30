@@ -5582,8 +5582,18 @@ where a point says otherwise:
   downloads (section 5.7.8).
 - **Composer options** replace the model picker (section 5.7.7). The
   composer draws the declared controls, and none when the agent declared
-  none. It remembers the last values for each agent. Each value that is
-  not the default shows as a chip on the operator message.
+  none. The browser keeps the last values for each agent, so a reload does
+  not lose them (TASK-292.41). The composer sends only a value that the
+  agent still declares. Each value that is not the default shows as a chip
+  on the operator message.
+- **Send** (TASK-292.41). The box empties when the send starts. The message
+  shows with "Sending…". Text that the operator types during the send stays.
+  After a failure, the message goes back into the box, above that text. Each
+  message has a `client_id`. A send again of the same message keeps the ID,
+  so it makes no second inbox item.
+- **A reload of the chat** (TASK-292.41). A customised request card keeps its
+  changes and its Approve button while the app reads the grant again. A new
+  grant restarts the 500 ms of the button.
 - **Step trace link.** Each step line has the link "Open the trace of
   this step". It shows on hover and on keyboard focus, and always on a
   touch screen. It opens the trace view at the turn of the step
@@ -5759,7 +5769,8 @@ option for each one:
 - **Operator unpin.** An unpin is not a decision. It removes only the pin.
   The request stays open, and the chat still shows it above the messages.
 - **Older cards.** The chat view reads the open requests on their own
-  route. So it shows a request that is older than the loaded entries.
+  route. So it shows a request that is older than the loaded entries. Such a
+  card is in the section "Older requests", above the messages (TASK-292.41).
 - **Retention.** A decided request goes with the chat post of its card.
   The requests of a deleted agent go with its other rows.
 

@@ -14,7 +14,9 @@ agent.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from aiohttp import web
@@ -77,6 +79,13 @@ class MachineChatHooks(Protocol):
         it, or ``None`` when the invocation ended first."""
         ...
 
+    async def sent_message(
+        self, agent_id: str, client_id: str
+    ) -> dict[str, Any] | None:
+        """The answer of the send that made a message with this client ID, or
+        ``None``."""
+        ...
+
 
 def _answered(caller: Mapping[str, Any]) -> str | None:
     """The question that a chat message closes: by a choice (``answer``) or by
@@ -105,6 +114,8 @@ class ChatComponent:
         self._reader: AgentReader | None = None
         # The inbox path of machine agents (TASK-210.16). The app binds it.
         self.machine: MachineChatHooks | None = None
+        # One send with a client ID at a time, for each agent (TASK-292.41).
+        self._send_locks: dict[str, asyncio.Lock] = {}
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""
@@ -193,6 +204,11 @@ class ChatComponent:
         await self._raise_refusal(handle)
         return {"invocation_id": str(handle.invocation_id)}
 
+    def _hooks(self) -> MachineChatHooks:
+        if self.machine is None:
+            raise ApiError(503, "not_ready", "the machine harness does not run")
+        return self.machine
+
     async def _send_machine(
         self,
         agent: Agent,
@@ -201,13 +217,31 @@ class ChatComponent:
         reply_to: dict[str, Any] | None,
         fields: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
-        """One message to a machine agent: an inbox item (section 7.1)."""
-        if self.machine is None:
-            raise ApiError(503, "not_ready", "the machine harness does not run")
+        """One message to a machine agent: an inbox item (section 7.1). A send
+        with the client ID of a message of the agent makes no second one."""
+        machine = self._hooks()
         fields = fields or {}
+        put = partial(self._put_machine, agent, text, person, reply_to, fields)
+        client_id = fields.get("client_id")
+        if client_id is None:
+            return await put()
+        # Two sends of one ID at one time make one message too.
+        async with self._send_locks.setdefault(agent.id, asyncio.Lock()):
+            sent = await machine.sent_message(agent.id, client_id)
+            return sent if sent is not None else await put()
+
+    async def _put_machine(
+        self,
+        agent: Agent,
+        text: str,
+        person: Person | None,
+        reply_to: dict[str, Any] | None,
+        fields: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        machine = self._hooks()
         caller: dict[str, Any] = {"chat": True, PERSON_KEY: person_fields(person)}
         caller.update(
-            await self.machine.chat_caller(
+            await machine.chat_caller(
                 agent.id,
                 reply_to=reply_to,
                 in_reply_to=fields.get("in_reply_to"),
@@ -215,6 +249,8 @@ class ChatComponent:
                 attachments=fields.get("attachments"),
             )
         )
+        if fields.get("client_id") is not None:
+            caller["client_id"] = fields["client_id"]
         if reply_to is not None:
             caller[queries.REPLY_TO] = reply_to
         if fields.get("answer") is not None:
@@ -226,11 +262,11 @@ class ChatComponent:
             conversation_id=queries.CHAT_CONVERSATION,
             caller=caller,
             operator=True,
-            inbox=await self.machine.answer_inbox(agent.id, _answered(caller)),
+            inbox=await machine.answer_inbox(agent.id, _answered(caller)),
         )
         handle = await self._submit(lambda: self._router.submit(request))
         ident = str(handle.invocation_id)
-        item = await self.machine.chat_item(ident, handle.done)
+        item = await machine.chat_item(ident, handle.done)
         await self._raise_refusal(handle)
         return {
             "invocation_id": ident,

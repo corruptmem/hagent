@@ -644,6 +644,12 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   Revert and Delete of a version. The chat does not follow a new entry while
   the pointer or a finger is on a card with `data-hold` (`useHeldCard`). The
   tests set the time to 0 (`src/test/setup.ts`).
+- The send of the chat empties the box at its start. A failure puts the text
+  back, above text typed since. Each message has an ID (`sendId.ts`), and a
+  send again of the same message keeps it. The browser keeps the draft
+  (`chatDraft.ts`) and the composer options (`chatOptions.ts`) for each agent.
+- An open request with no loaded entry shows above the messages
+  (`OlderRequests.tsx`).
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
 - The screen has no tab strip (TASK-231.10). `/versions` shows the versions with Revert, Export and Delete. `/report` shows

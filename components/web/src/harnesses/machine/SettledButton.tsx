@@ -8,15 +8,23 @@ import { isSettled, watch } from "./settled";
 
 export function SettledButton({
   onPress,
+  aim,
   ...props
 }: Omit<
   ComponentProps<"button">,
   "onClick" | "onPointerDown" | "onKeyDown" | "ref" | "type"
-> & { onPress: () => void }) {
+> & {
+  onPress: () => void;
+  /** What the press does. After a change of it, the button counts as new. */
+  aim?: string;
+}) {
   const node = useRef<HTMLButtonElement>(null);
   // A press that began too early stays refused at its release.
   const early = useRef(false);
-  useLayoutEffect(() => (node.current ? watch(node.current) : undefined), []);
+  useLayoutEffect(
+    () => (node.current ? watch(node.current) : undefined),
+    [aim],
+  );
   return (
     <button
       {...props}

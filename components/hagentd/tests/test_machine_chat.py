@@ -1529,6 +1529,46 @@ async def test_the_chips_of_a_message_keep_the_labels_of_its_send(env: Env) -> N
     assert "chips" not in item["data"]
 
 
+async def test_a_client_id_makes_one_message(env: Env) -> None:
+    """TASK-292.41: the chat sends a message again when it got no answer."""
+    agent = await env.machine_agent()
+    other = await env.machine_agent(name="Other")
+    url = f"/api/agents/{agent.id}/chat/messages"
+    body = {"text": "open the vent", "client_id": "a" * 32}
+
+    async def post(to: str, sent: dict[str, Any]) -> dict[str, Any]:
+        response = await env.api.post(to, json=sent)
+        assert response.status == 202, await response.text()
+        found: dict[str, Any] = await response.json()
+        return found
+
+    first, second = await asyncio.gather(post(url, body), post(url, body))
+    assert first == second
+    assert await post(url, body) == first
+    (item,) = await env.read(agent.id, wait=25)
+    assert item["id"] == first["item_id"]
+    # The ID is for the app: the agent does not get it.
+    assert "client_id" not in item["data"]
+
+    # Another ID, no ID and another agent make their own message.
+    fresh = await post(url, {**body, "client_id": "b" * 32})
+    plain = await post(url, {"text": "open the vent"})
+    there = await post(f"/api/agents/{other.id}/chat/messages", body)
+    items = {r["item_id"] for r in (first, fresh, plain, there)}
+    assert len(items) == 4
+
+
+@pytest.mark.parametrize("client_id", ["", "a b", "x" * 65, 5, ["a"]])
+async def test_a_client_id_is_a_short_name(env: Env, client_id: Any) -> None:
+    agent = await env.machine_agent()
+    response = await env.api.post(
+        f"/api/agents/{agent.id}/chat/messages",
+        json={"text": "go", "client_id": client_id},
+    )
+    assert response.status == 400
+    assert (await response.json())["error"]["code"] == "invalid_body"
+
+
 async def test_a_machine_agent_takes_no_model_choice(env: Env) -> None:
     agent = await env.machine_agent()
     response = await env.api.post(

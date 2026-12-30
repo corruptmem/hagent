@@ -48,6 +48,15 @@ beforeEach(() => {
   settle.now = () => now;
 });
 
+const GRANT = {
+  base_version: 3,
+  read_add: NONE,
+  control_add: { entities: ["light.hall"], domains: [] },
+  services_add: [],
+  services_any: { from: false, to: false },
+  changes: ["Control: 1 entity"],
+};
+
 function request(changes: Partial<HaScopeRequest> = {}): HaScopeRequest {
   return {
     id: `req-${"a".repeat(32)}`,
@@ -67,14 +76,7 @@ function request(changes: Partial<HaScopeRequest> = {}): HaScopeRequest {
       services: { any: false, allow: [] },
     },
     entities: [{ entity_id: "light.hall", name: "Hall", known: true }],
-    grant: {
-      base_version: 3,
-      read_add: NONE,
-      control_add: { entities: ["light.hall"], domains: [] },
-      services_add: [],
-      services_any: { from: false, to: false },
-      changes: ["Control: 1 entity"],
-    },
+    grant: GRANT,
     ...changes,
   };
 }
@@ -185,6 +187,32 @@ describe("a press on a button that is new or just moved", () => {
     wait(SETTLE_MS);
     fireEvent.click(approve);
     expect(sent("/approve")).toBe(0);
+  });
+
+  it("does not approve a grant that just changed", async () => {
+    const { sent, chat } = app([entry(request())]);
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+    const card = await openCard();
+    const approve = card.getByRole("button", { name: "Approve all" });
+    wait(10 * SETTLE_MS);
+    chat.entries = [
+      entry(
+        request({
+          grant: {
+            ...GRANT,
+            base_version: 4,
+            changes: ["Control: 2 entities"],
+          },
+        }),
+      ),
+    ];
+    await act(() => queryClient.invalidateQueries());
+    await card.findByText("Control: 2 entities");
+    await userEvent.click(approve);
+    expect(sent("/approve")).toBe(0);
+    wait(SETTLE_MS);
+    await userEvent.click(approve);
+    expect(sent("/approve")).toBe(1);
   });
 
   it("does not undo a decision of a new card", async () => {

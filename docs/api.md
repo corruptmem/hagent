@@ -1305,6 +1305,11 @@ agent and 404 `not_found` for an agent of another harness.
   missing key.
 - `attachments`: optional, at most 10 operator files from
   `POST .../machine/files` that no message uses yet.
+- `client_id`: optional, 1 to 64 letters, digits, `-` or `_`. The sender
+  gives each message its own ID. A second send with the same ID to the same
+  agent makes no second message: it answers with the IDs of the first one
+  (TASK-292.41). So a send again after a lost answer is safe. The item of the
+  agent does not hold the ID. Any other value gives 400 `invalid_body`.
 - `model` and `reasoning_effort`: refused with 400 `bad_request`.
 
 The answer (202):

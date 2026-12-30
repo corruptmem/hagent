@@ -1036,6 +1036,21 @@ class MachineComponent:
                 return None
             await asyncio.sleep(0.02)
 
+    async def sent_message(
+        self, agent_id: str, client_id: str
+    ) -> dict[str, Any] | None:
+        """The answer of the send that made a message with this client ID."""
+        if self.inbox is None:
+            return None
+        item = await self.inbox.of_client(agent_id, client_id)
+        if item is None:
+            return None
+        return {
+            "invocation_id": item.invocation_id,
+            "item_id": item.id,
+            "options": item.data.get("options", {}),
+        }
+
     def _publish(self, agent_id: str, action: str) -> None:
         """A change of the chat or the inbox: the chat and Inspect read
         again."""

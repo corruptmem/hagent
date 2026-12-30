@@ -550,11 +550,16 @@ export const machineChatApi = {
         before ? `&before=${encodeURIComponent(before)}` : ""
       }`,
     ),
-  /** `more` holds only the values that the operator set. */
+  /** `more` holds only the values that the operator set, and the ID of the
+   * message: the app takes one ID once. */
   send: (
     agentId: string,
     text: string,
-    more: { options?: OptionValues; attachments?: string[] } = {},
+    more: {
+      options?: OptionValues;
+      attachments?: string[];
+      client_id?: string;
+    } = {},
   ) =>
     request<{ invocation_id: string; item_id: string | null }>(
       "POST",

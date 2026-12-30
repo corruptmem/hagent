@@ -608,14 +608,16 @@ function OpenRequest({
     retry: false,
   });
   // The operator approves only what the card shows: the grant of these
-  // parts on this version of the definition.
+  // parts on this version of the definition. A reload of the preview keeps
+  // the last one on the card (TASK-292.41): a change of the definition since
+  // then fails at `base_version`.
   const grant = choosing
-    ? subset && !preview.isFetching && !preview.error
+    ? subset && !preview.error
       ? (preview.data?.grant ?? null)
       : null
     : request.grant;
   const problem = choosing
-    ? subset && !preview.isFetching
+    ? subset
       ? preview.data?.grant_problem
       : null
     : request.grant_problem;
@@ -689,7 +691,7 @@ function OpenRequest({
         ) : (
           <PartList request={request} grant={grant} />
         )}
-        {choosing && preview.isFetching ? <Loading inline /> : null}
+        {choosing && subset && preview.isPending ? <Loading inline /> : null}
         {choosing ? <ErrorMessage error={preview.error} /> : null}
         {grant ? <GrantEffects grant={grant} /> : null}
         <Problem problem={problem} />
@@ -728,6 +730,8 @@ function OpenRequest({
         </button>
         <SettledButton
           className="agent-card-primary"
+          // Another grant is another action: the button counts as new.
+          aim={JSON.stringify(grant)}
           disabled={decide.isPending || !grant}
           onPress={() => {
             if (grant) decide.mutate(grant);
