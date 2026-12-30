@@ -307,16 +307,6 @@ def running_marks(conn: sqlite3.Connection) -> list[str]:
     return [str(r[0]) for r in rows]
 
 
-def known_machine(conn: sqlite3.Connection) -> bool:
-    """The app saw a machine that can still be there: it ran at the last look, or its
-    agent still exists."""
-    found = conn.execute(
-        "SELECT 1 FROM machine_state_marks m LEFT JOIN agents a ON a.id = m.agent_id"
-        " WHERE m.running = 1 OR a.deleted_at IS NULL AND a.id IS NOT NULL LIMIT 1"
-    )
-    return found.fetchone() is not None
-
-
 def apply(  # noqa: PLR0913, PLR0917 - the facts of one look
     conn: sqlite3.Connection,
     agent_id: str,
@@ -537,8 +527,6 @@ class StateRecords:
         self._late: dict[str, dict[Change, tuple[Cause, datetime]]] = {}
         # The agents with a change that waits for its event.
         self._waits: set[str] = set()
-        # The agents whose machine was between two states at the last look.
-        self._between: set[str] = set()
         # The time of the last good look at each machine in this run. A look that
         # waits for an event, or that meets a machine between two states, is none.
         self._looked: dict[str, str] = {}
@@ -667,11 +655,6 @@ class StateRecords:
             _LOG.exception("the state records failed")
         return False
 
-    def unsettled(self) -> set[str]:
-        """The agents whose state the last look did not settle: the machine is
-        between two states, or its change waits for an event."""
-        return self._between | self._waits
-
     async def _look(self, *, metrics: bool) -> None:
         if not self._cut_read:
             await self._read_cut_steps()
@@ -686,12 +669,10 @@ class StateRecords:
                 _LOG.warning("cannot read the OOM counts of Incus: %r", err)
         now = self._clock()
         looks: list[tuple[str, str, Seen]] = []
-        between: set[str] = set()
         for agent_id, item in found.items():
             name, status = str(item.get("name")), str(item.get("status")).lower()
             if status not in {"running", "frozen", "stopped"}:
-                between.add(agent_id)
-                continue
+                continue  # between two states
             started = start_time(item.get("last_used_at"))
             old = started is not None and started < iso(now - OOM_AGE)
             looks.append(
@@ -703,7 +684,6 @@ class StateRecords:
                     ),
                 )
             )
-        self._between = between
         looks.extend(
             (agent_id, "", Seen(running=False))
             for agent_id in await self._db.run(running_marks)

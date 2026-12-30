@@ -240,6 +240,22 @@ def _port_device(paths: MachinePaths, key: str, port: int) -> dict[str, str]:
     }
 
 
+async def running_machines(incus: IncusClient, config: MachineConfig) -> dict[str, str]:
+    """Each instance of hagent that is not off, as Incus lists it now: the agent ID by
+    the name. An instance between two states, or with a state that Incus does not know,
+    counts as running."""
+    found: dict[str, str] = {}
+    for item in await incus.instances():
+        keys = item.get("config") or {}
+        if (
+            item.get("project") == config.project
+            and keys.get(MANAGED_KEY) == "true"
+            and str(item.get("status")).lower() != "stopped"
+        ):
+            found[str(item.get("name"))] = str(keys.get(AGENT_KEY) or "")
+    return found
+
+
 class Machines:
     """The lifecycle of the machines of one install."""
 

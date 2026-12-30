@@ -53,15 +53,21 @@ TICK_SECONDS = 1.0
 REST_SECONDS = 5.0
 # The time to the next try to stop a machine that still runs.
 RETRY_SECONDS = 2.0
+# The time of Incus for one list of the machines.
+LIST_SECONDS = 15.0
 # The machines that stop or start at the same time.
 PARALLEL = 6
 # The time that the open calls get to end after the last machine stopped. Then the
 # app cancels them.
 DRAIN_SECONDS = 10.0
 
-FAULT_HARNESS = (
-    "The machine harness does not run, so hagent cannot tell if a machine still runs."
-    " Look at the machine harness in Settings, repair it and restart hagent."
+FAULT_NO_INCUS = (
+    "There is no Incus socket that hagent can use, so it cannot tell if a machine still"
+    " runs. Look at the machine harness in Settings, and repair Incus or its socket."
+)
+FAULT_RUNS = (
+    "Still running: {names}. hagent tries to stop this again. When it does not help,"
+    " look at the machine harness in Settings, or stop the machine on the host."
 )
 FAULT_LOOK = (
     "Incus does not answer, so hagent cannot tell if a machine still runs. hagent"
@@ -90,7 +96,7 @@ class MachinePort(Protocol):
 
     def starting(self) -> set[str]: ...
 
-    async def look(self) -> set[str] | None: ...
+    async def instances(self) -> dict[str, str] | None: ...
 
     async def rest(self, agent_id: str) -> None: ...
 
@@ -127,6 +133,11 @@ def _on(conn: sqlite3.Connection) -> dict[str, Agent]:
         for a in agent_store.list_agents(conn)
         if a.enabled and not states.held(conn, a.id)
     }
+
+
+def _had_agent(conn: sqlite3.Connection) -> bool:
+    """An agent exists, or existed: a deleted one can still have its machine."""
+    return conn.execute("SELECT 1 FROM agents LIMIT 1").fetchone() is not None
 
 
 def _starts(conn: sqlite3.Connection, found: Shutdown) -> set[str]:
@@ -182,6 +193,12 @@ class Maintenance:
         self._running: frozenset[str] = frozenset()
         # The agents that start at the end, as the last step saw them.
         self._again: frozenset[str] = frozenset()
+        # The agents with a machine in the last list of Incus.
+        self._listed: frozenset[str] = frozenset()
+        # True after a list of Incus with no running machine, made after the last open
+        # call. Only then the app says "maintenance". A new run of the app checks again:
+        # another version, or a program on the host, can have started a machine.
+        self._checked = False
         # Why ``stopping`` does not go on.
         self.fault: str | None = None
         self.drain_seconds = DRAIN_SECONDS
@@ -192,6 +209,7 @@ class Maintenance:
         """Close the gate again when the app stopped in the maintenance mode, and
         also when the time to prepare ended while the app was off."""
         self._db = ctx.db
+        self._checked = False
         found = await ctx.db.run(store.open_shutdown)
         now = self.clock()
         if (
@@ -343,7 +361,7 @@ class Maintenance:
 
             ran, others = await self._run(write)
             self.gate.open()
-            self.fault = None
+            self.fault, self._checked, self._listed = None, False, frozenset()
         _LOG.info("the maintenance mode ended: %d agents start again", len(ran))
         self._changed(ran)
         task = asyncio.create_task(
@@ -429,12 +447,16 @@ class Maintenance:
     async def view(self) -> dict[str, Any]:
         """``GET /api/maintenance``."""
         running = await self._inventory()
+        listed = self._listed
 
         def read(conn: sqlite3.Connection) -> dict[str, Any]:
             found = store.open_shutdown(conn)
             last = store.last_shutdown(conn)
+            if found is not None and found.closed:
+                # The records can miss a machine that Incus shows.
+                running.update(listed)
             answer: dict[str, Any] = {
-                "state": "off" if found is None else found.state,
+                "state": self._state(found),
                 "now": iso(self.clock()),
                 "current": None,
                 "last": None if last is None else _shown(last),
@@ -454,7 +476,8 @@ class Maintenance:
                     _starts(conn, found) if found.closed else running & _on(conn).keys()
                 )
                 answer["current"] = _shown(found) | {
-                    "fault": self.fault if found.state == "stopping" else None,
+                    "state": self._state(found),
+                    "fault": self._fault(found),
                     "agents": [
                         _agent_row(a, found, known.get(a.id), a.id in again, running)
                         for a in agent_store.list_agents(conn)
@@ -467,8 +490,19 @@ class Maintenance:
     async def short(self) -> dict[str, Any]:
         """The state alone, for a program that waits."""
         found = await self._run(store.open_shutdown)
-        state = "off" if found is None else found.state
-        return {"state": state, "fault": self.fault if state == "stopping" else None}
+        return {"state": self._state(found), "fault": self._fault(found)}
+
+    def _state(self, found: Shutdown | None) -> str:
+        """The state for the operator and the host. ``maintenance`` says that no agent
+        runs, so it needs the check of this run of the app."""
+        if found is None:
+            return "off"
+        if found.state == "maintenance" and not self._checked:
+            return "stopping"
+        return found.state
+
+    def _fault(self, found: Shutdown | None) -> str | None:
+        return self.fault if self._state(found) == "stopping" else None
 
     # ---------------------------------------------------------- the loop
 
@@ -496,72 +530,105 @@ class Maintenance:
             return None
         if found.state == "planned":
             return TICK_SECONDS
-        if found.state == "maintenance":
-            await self._each(await self._inventory(), self._machine.rest, "stop")
-            await self._tell_starts(found)
-            return REST_SECONDS
-        wait = await self._stop(found)
+        if found.state != "maintenance" or not await self._holds():
+            wait = await self._stop(found)
+        else:
+            wait = REST_SECONDS
         await self._tell_starts(found)
         return wait
 
-    async def _inventory(self, *, look: bool = False) -> set[str]:
-        """The agents whose machine runs, starts, or has no settled state. ``look``:
-        ask Incus first, else use the last look. Raise ``CannotLookError``."""
-        unsettled: set[str] | None = set()
-        if look:
-            try:
-                unsettled = await self._machine.look()
-            except Exception as err:
-                raise CannotLookError(FAULT_LOOK) from err
-            if unsettled is None and await self._run(states.known_machine):
-                raise CannotLookError(FAULT_HARNESS)
+    async def _inventory(self) -> set[str]:
+        """The agents whose machine ran at the last look, or starts now."""
         marks = await self._run(states.running_marks)
-        return {*marks, *(unsettled or ()), *self._machine.starting()}
+        return {*marks, *self._machine.starting()}
+
+    async def _list(self) -> dict[str, str]:
+        """The machines that Incus says are not off: the agent by the name. Raise
+        ``CannotLookError``. An installation with no Incus and no agent, now or before,
+        has nothing to check."""
+        try:
+            async with asyncio.timeout(LIST_SECONDS):
+                found = await self._machine.instances()
+        except Exception as err:
+            raise CannotLookError(FAULT_LOOK) from err
+        if found is None:
+            if await self._run(_had_agent):
+                raise CannotLookError(FAULT_NO_INCUS)
+            found = {}
+        self._listed = frozenset(found.values())
+        return found
+
+    async def _look(self) -> set[str]:
+        """The agents whose machine runs or starts now, from Incus."""
+        return {*(await self._list()).values(), *self._machine.starting()}
+
+    async def _holds(self) -> bool:
+        """The maintenance mode is checked, and still no machine runs. A list that
+        fails changes nothing: the host can update Incus in the mode."""
+        if self._checked:
+            with contextlib.suppress(CannotLookError):
+                if await self._list():
+                    self._checked = False
+                    _LOG.warning("a machine runs in the maintenance mode; it stops")
+                    self._changed([], poke=False)
+        return self._checked
 
     async def _stop(self, found: Shutdown) -> float:
-        """``stopping``: stop the machines, end the open calls, and only then say that
-        no agent runs. What the app cannot check stays in this state with a fault."""
+        """Stop the machines, end the open calls, and only then say that no agent runs.
+        What the app cannot check stays in the state ``stopping`` with a fault. A mode
+        that began before this run of the app keeps its times and its agents."""
         try:
-            running = await self._inventory(look=True)
-            await self._run(lambda c: _note_ran(c, found.id, running))
-            await self._each(running, self._machine.rest, "stop")
-            # The machines had their time to end in a clean way.
-            async with self._lock:
-                if not await self._is_stopping(found):
-                    return TICK_SECONDS
-                self.gate.seal()
-                left = await self._inventory(look=True)
+            running = await self._look()
+            if found.state == "stopping":
+                await self._run(lambda c: _note_ran(c, found.id, running))
+            await self._each(running - {""}, self._machine.rest, "stop")
+            if not await self._settle(found):
+                return RETRY_SECONDS
         except CannotLookError as err:
             self._say(str(err))
             return RETRY_SECONDS
-        if left:
-            # A machine that does not stop: try again.
-            self._changed([], poke=False)
-            return RETRY_SECONDS
-        # A call can be open after its machine stopped, for example a model answer.
-        count = await self.gate.drain(self.drain_seconds)
-        async with self._lock:
-            if not await self._is_stopping(found):
-                return TICK_SECONDS
-            if count:
-                self._say(FAULT_CALLS.format(count=count))
-                return RETRY_SECONDS
-            now = iso(self.clock())
-            await self._run(
-                lambda c: store.move(c, found.id, ["stopping"], "maintenance", now)
-            )
-            self.fault = None
         _LOG.info("the maintenance mode is on: no machine runs")
         self._changed([], poke=False)
         return REST_SECONDS
 
-    async def _is_stopping(self, found: Shutdown) -> bool:
+    async def _settle(self, found: Shutdown) -> bool:
+        """End the open calls and check that all is off. True when the mode is on. The
+        machines had their time to end in a clean way."""
+        async with self._lock:
+            if not await self._is_closed(found):
+                return False
+            self.gate.seal()
+            if not await self._all_off():
+                return False
+        # A call can be open after its machine stopped, for example a model answer.
+        count = await self.gate.drain(self.drain_seconds)
+        async with self._lock:
+            if not await self._is_closed(found):
+                return False
+            if count:
+                self._say(FAULT_CALLS.format(count=count))
+                return False
+            # The wait took time, so the last list is old.
+            if not await self._all_off():
+                return False
+            if found.state == "stopping":
+                now = iso(self.clock())
+                await self._run(
+                    lambda c: store.move(c, found.id, ["stopping"], "maintenance", now)
+                )
+            self.fault, self._checked = None, True
+        return True
+
+    async def _all_off(self) -> bool:
+        """Incus shows no running machine, and none starts."""
+        left = await self._list()
+        if left:
+            self._say(FAULT_RUNS.format(names=", ".join(sorted(left))))
+        return not left and not self._machine.starting()
+
+    async def _is_closed(self, found: Shutdown) -> bool:
         now_open = await self._run(store.open_shutdown)
-        return (
-            now_open is not None
-            and now_open.id == found.id
-            and now_open.state == "stopping"
-        )
+        return now_open is not None and now_open.id == found.id and now_open.closed
 
     def _say(self, fault: str) -> None:
         if fault != self.fault:
@@ -588,7 +655,7 @@ class Maintenance:
             return found
         starts = self.gate.starts
         try:
-            running = await self._inventory(look=True)
+            running = await self._look()
         except CannotLookError as err:
             if not over:
                 # An agent that the app does not see can still prepare.
@@ -646,7 +713,7 @@ class Maintenance:
         except BaseException:
             self.gate.open()
             raise
-        self.fault, self._again = None, frozenset()
+        self.fault, self._again, self._checked = None, frozenset(), False
         _LOG.info("the maintenance mode begins: %d machines stop", len(running))
         return ended
 

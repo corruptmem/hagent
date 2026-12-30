@@ -6,16 +6,25 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.agents.retention import prune_machine_batch
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
+from hagent_app.machine.check import machine_config
 from hagent_app.machine.inbox import insert_item
+from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.maintenance.service import FAULT_HARNESS, FAULT_LOOK, TOPIC
+from hagent_app.maintenance.service import (
+    FAULT_LOOK,
+    FAULT_NO_INCUS,
+    FAULT_RUNS,
+    TOPIC,
+)
 from hagent_app.storage import transaction
 from helpers.wait import wait_until
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -23,10 +32,13 @@ from test_maintenance import Mode, _nothing_runs, _restart, eventually
 from test_maintenance import mode as mode  # noqa: PLC0414 - the fixture
 
 
+def _name(mode: Mode, agent: Agent) -> str:
+    return machine_name(machine_config(mode.env.ctx.config), agent.id)
+
+
 def _set(mode: Mode, agent: Agent, status: str) -> None:
     """Change the machine on the host. The app has no event and no look yet."""
-    name = machine_name(mode.env.machine._machines().config, agent.id)
-    mode.env.fake.instances[name]["status"] = status
+    mode.env.fake.instances[_name(mode, agent)]["status"] = status
 
 
 async def _look(mode: Mode) -> None:
@@ -55,8 +67,10 @@ def _no_harness() -> Iterator[None]:
 # ------------------------------------------- no all-clear without a check
 
 
-async def test_no_all_clear_while_the_harness_does_not_run(mode: Mode) -> None:
+async def test_no_all_clear_while_a_machine_runs_with_no_harness(mode: Mode) -> None:
+    """The app cannot stop the machine, but Incus still says that it runs."""
     agent = await mode.env.machine_agent()
+    name = _name(mode, agent)
     await mode.plan(60)
     with _no_harness():
         await _restart(mode)
@@ -65,20 +79,19 @@ async def test_no_all_clear_while_the_harness_does_not_run(mode: Mode) -> None:
         assert await mode.state() == "planned"
         await mode.step(61)
         found = await mode.call("GET")
-        assert found["state"] == "stopping"
-        assert found["current"]["fault"] == FAULT_HARNESS
+        fault = FAULT_RUNS.format(names=name)
+        assert (found["state"], found["current"]["fault"]) == ("stopping", fault)
         assert mode.env.maintenance.gate.closed
         assert (await mode.row(agent))["status"] == "stopping"
-        assert await mode.env.maintenance.short() == {
-            "state": "stopping",
-            "fault": FAULT_HARNESS,
-        }
+        short = {"state": "stopping", "fault": fault}
+        assert await mode.env.maintenance.short() == short
+        # A person stops the machine on the host.
+        _set(mode, agent, "Stopped")
+        await mode.step()
+        assert await mode.state() == "maintenance"
     await _restart(mode)
-    await wait_until(mode.env.machine._tasks[0].done)
     await mode.step()
-    found = await mode.call("GET")
-    assert (found["state"], found["current"]["fault"]) == ("maintenance", None)
-    assert not mode.runs(agent)
+    assert await mode.state() == "maintenance"
     assert (await mode.row(agent))["starts_again"]
 
 
@@ -86,14 +99,12 @@ async def test_no_all_clear_while_incus_does_not_answer(
     mode: Mode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await mode.env.machine_agent()
-    records = mode.env.machine.records
-    assert records is not None
 
-    async def away(**_: Any) -> bool:
-        return False
+    async def away(_: Any) -> Any:
+        raise TimeoutError
 
     with monkeypatch.context() as patch:
-        patch.setattr(records, "look", away)
+        patch.setattr(IncusClient, "instances", away)
         await mode.plan(0)
         await mode.step()
         found = await mode.call("GET")
@@ -102,12 +113,149 @@ async def test_no_all_clear_while_incus_does_not_answer(
     assert await mode.state() == "maintenance"
 
 
-async def test_an_installation_with_no_machine_reaches_the_mode(mode: Mode) -> None:
+async def test_only_an_installation_with_no_agent_needs_no_incus(mode: Mode) -> None:
+    env = mode.env
+    options = env.ctx.config.options
+    machine = {**options["machine"], "incus_socket": "/nonexistent/incus.socket"}
+    env.ctx = replace(
+        env.ctx, config=replace(env.ctx.config, options={**options, "machine": machine})
+    )
     with _no_harness():
         await _restart(mode)
-        await mode.plan()
+        await mode.on()
+        await mode.end()
+        agent = await env.h.agent(kind="machine", name="New")
+        # Also a deleted agent can still have its machine.
+        for deleted in (False, True):
+            if deleted:
+                await env.h.agents.delete(agent.id)
+            await mode.plan(0)
+            await mode.step()
+            found = await mode.call("GET")
+            assert found["state"] == "stopping"
+            assert found["current"]["fault"] == FAULT_NO_INCUS
+            await mode.end()
+
+
+async def test_a_machine_with_no_record_holds_the_mode_back(mode: Mode) -> None:
+    """The first look after the start failed, so the app knows no state."""
+    env = mode.env
+    agent = await env.machine_agent()
+    with _no_harness():
+        await _restart(mode)
+        await env.h.db.run(lambda c: c.execute("DELETE FROM machine_state_marks"))
+        await mode.plan(0)
+        await mode.step()
+        assert await mode.state() == "stopping"
+        assert (await mode.row(agent))["status"] == "stopping"
+    await _restart(mode)
+    await mode.step()
+    assert await mode.state() == "maintenance"
+    assert not mode.runs(agent)
+    # It ran before, so it starts again.
+    await mode.end()
+    assert mode.runs(agent)
+
+
+async def test_the_machine_of_a_deleted_agent_holds_the_mode_back(mode: Mode) -> None:
+    env = mode.env
+    agent = await env.machine_agent()
+    env.fake.stop_gate = asyncio.Event()
+    await env.h.agents.delete(agent.id)
+    await env.h.db.run(lambda c: prune_machine_batch(c, agent.id, limit=100))
+    await mode.plan(0)
+    step = asyncio.create_task(mode.step())
+    await mode.reaches("stopping")
+    await _nothing_runs(mode)
+    assert mode.runs(agent)
+    assert await mode.state() == "stopping"
+    env.fake.stop_gate.set()
+    await step
+    await mode.step()
+    assert await mode.state() == "maintenance"
+    assert not mode.runs(agent)
+    starts = mode.starts
+    await mode.end()
+    assert mode.starts == starts
+
+
+async def test_the_last_list_comes_after_the_last_call(mode: Mode) -> None:
+    """A machine starts on the host while the app waits for a model call."""
+    env = mode.env
+    agent = await _idle(mode)
+    inside, ends = asyncio.Event(), asyncio.Event()
+
+    async def call() -> None:
+        with env.maintenance.gate.enter("model"):
+            inside.set()
+            await ends.wait()
+
+    task = asyncio.create_task(call())
+    await inside.wait()
+    await mode.plan(0)
+    step = asyncio.create_task(mode.step())
+    await wait_until(lambda: env.maintenance.gate.sealed)
+    await _nothing_runs(mode)
+    _set(mode, agent, "Running")
+    ends.set()
+    await asyncio.gather(step, task)
+    assert await mode.state() == "stopping"
+    await mode.step()
+    assert await mode.state() == "maintenance"
+    assert not mode.runs(agent)
+
+
+async def test_a_restart_checks_the_stored_mode_again(mode: Mode) -> None:
+    """An older version ran meanwhile. It does not know the mode, so it started a
+    machine."""
+    env = mode.env
+    ran, idle = await env.machine_agent(), await _idle(mode)
+    await mode.on()
+    before = (await mode.call("GET"))["current"]
+    env.clock.shift += timedelta(seconds=60)
+    with _no_harness():
+        await _restart(mode, lambda: _set(mode, idle, "Running"))
+        assert env.maintenance.gate.sealed
+        # No step ran yet: nobody checked.
+        short = {"state": "stopping", "fault": None}
+        assert await env.maintenance.short() == short
+        await mode.step()
+        found = await env.maintenance.short()
+        fault = FAULT_RUNS.format(names=_name(mode, idle))
+        assert found == {"state": "stopping", "fault": fault}
+        assert (await mode.call("GET"))["state"] == "stopping"
+    await _restart(mode)
+    await mode.step()
+    after = (await mode.call("GET"))["current"]
+    assert await mode.state() == "maintenance"
+    assert not mode.runs(idle)
+    for name in ("closed_at", "reached_at"):
+        assert after[name] == before[name]
+    again = {a["name"]: a["starts_again"] for a in after["agents"]}
+    assert again == {a["name"]: a["starts_again"] for a in before["agents"]}
+    await mode.end()
+    assert mode.runs(ran)
+    assert not mode.runs(idle)
+
+
+async def test_a_failed_list_does_not_end_a_checked_mode(
+    mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host updates Incus in the mode."""
+    agent = await _idle(mode)
+    await mode.on()
+
+    async def away(_: Any) -> Any:
+        raise TimeoutError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(IncusClient, "instances", away)
         await mode.step()
         assert await mode.state() == "maintenance"
+    _set(mode, agent, "Running")
+    await mode.step()
+    assert await mode.state() == "maintenance"
+    assert not mode.runs(agent)
 
 
 # --------------------------------------- the time ends while the app is off

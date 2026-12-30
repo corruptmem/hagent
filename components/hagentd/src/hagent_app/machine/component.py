@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import os
 import sqlite3
 import time
 from collections.abc import (
@@ -45,6 +46,7 @@ from hagent_app.agents import store as agent_store
 from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.people import Person
+from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
@@ -84,6 +86,7 @@ from hagent_app.machine.lifecycle import (
     Machine,
     MachineError,
     Machines,
+    running_machines,
 )
 from hagent_app.machine.limits import LimitCheck, effective
 from hagent_app.machine.limits import Limits as MachineLimits
@@ -339,6 +342,7 @@ class MachineComponent:
         self._reader: AgentReader | None = None
         self._db: Database | None = None
         self._config: MachineConfig | None = None
+        self._app_config: Config | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._harness: MachineHarness | None = None
         # The images of new machine agents (TASK-264.2). The component holds no
@@ -367,6 +371,7 @@ class MachineComponent:
             raise
 
     async def _start(self, ctx: AppContext) -> None:  # noqa: PLR0915 - one wiring
+        self._app_config = ctx.config
         reason = DESCRIPTORS.unavailable_reason(MACHINE.kind)
         if reason is not None:
             _LOG.info("the machine harness is unavailable: %s", reason)
@@ -839,16 +844,23 @@ class MachineComponent:
             a for a, move in self._moves.items() if move in {"starting", "restarting"}
         }
 
-    async def look(self) -> set[str] | None:
-        """Ask Incus for each machine and write the marks. Return the agents whose
-        state is not settled, or ``None`` when the harness does not run. Raise
-        ``MachineError`` when Incus does not answer."""
-        if self.records is None:
-            return None
-        if not await self.records.look():
-            msg = "the app cannot read the states of the machines"
+    async def instances(self) -> dict[str, str] | None:
+        """The machines of hagent that are not off: the agent ID by the name. The
+        answer comes from Incus itself, so it also has the machine of a deleted agent
+        and a machine with no state record. It needs no machine harness. ``None``: no
+        Incus is set up, so the app has no socket that it can open. Raise an error when
+        Incus gives no list."""
+        if self._app_config is None:
+            msg = "the machine harness did not start yet"
             raise MachineError(msg)
-        return self.records.unsettled()
+        config = machine_config(self._app_config)
+        if not await asyncio.to_thread(os.access, config.incus_socket, os.W_OK):
+            return None
+        client = IncusClient(config)
+        try:
+            return await running_machines(client, config)
+        finally:
+            await client.close()
 
     def item_added(self, agent_id: str) -> None:
         """An item went into the inbox in the transaction of another area."""
@@ -858,7 +870,7 @@ class MachineComponent:
     async def rest(self, agent_id: str) -> None:
         """Stop the machine for the maintenance mode, in the normal clean way."""
         async with self._agent_lock(agent_id):
-            if not self.gate.closed:
+            if not self.gate.closed or self.machines is None:
                 return
             with caused("app", MAINTENANCE):
                 await self._stop_machine(agent_id)
