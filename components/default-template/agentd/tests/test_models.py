@@ -15,6 +15,7 @@ import httpx2
 import pytest
 from fake_channel import TRACE, FakeChannel
 from fake_provider import CHAT, MESSAGES, RESPONSES, SECRET, SIGNATURE, Provider
+from folders import main_turns
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import Model
@@ -34,7 +35,6 @@ from agent_cli.models import (
 )
 from agent_cli.settings import Settings
 from agent_cli.trace import trace_context
-from agent_cli.turns import Turns
 
 OPENAI = "openai/gpt-5.6-luna"
 OPENROUTER = "openrouter/deepseek/deepseek-v4"
@@ -83,7 +83,7 @@ async def _turn(
     (item,) = channel.read()
     before = len(fake.posted())
     with trace_context(item):
-        await Turns(settings, channel, make).chat(item, reply=True)
+        await main_turns(settings, channel, make).chat(item, reply=True)
     (answer,) = fake.posted()[before:]
     return str(answer["text"])
 
@@ -155,7 +155,7 @@ async def test_an_effort_forces_no_tool_call_of_an_openrouter_model(
     provider.handle = handle  # type: ignore[method-assign]
     async with _models(settings, provider) as make:
         with pytest.raises(BlockedError):
-            await Turns(settings, channel, make).invocation(item)
+            await main_turns(settings, channel, make).invocation(item)
     (body,) = seen
     assert "final_result" in {tool["function"]["name"] for tool in body["tools"]}
     assert body["tool_choice"] == "auto"
@@ -232,7 +232,7 @@ async def test_an_open_result_schema_goes_into_the_prompt(
     (item,) = channel.read()
     async with _models(settings, provider) as make:
         with pytest.raises(BlockedError):
-            await Turns(settings, channel, make).invocation(item)
+            await main_turns(settings, channel, make).invocation(item)
     (body,) = seen
     assert ("format" in body.get("output_config", {})) != is_open
     asked = body["messages"][-1]["content"][-1]["text"]

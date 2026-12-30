@@ -13,6 +13,7 @@ from agent_cli import telemetry
 from agent_cli.channel import Channel
 from agent_cli.models import build_model, model_client
 from agent_cli.settings import Settings
+from agent_cli.store import DEFAULT_INBOX, MAIN, Store
 from agent_cli.turns import Turns
 from agent_cli.worker import Worker
 
@@ -38,9 +39,17 @@ class JournalFormatter(logging.Formatter):
 async def _serve() -> None:
     settings = Settings.from_env(os.environ)
     channel = Channel()
+    store = Store(settings.state)
+    session, inbox = store.session(MAIN), store.inbox(DEFAULT_INBOX)
     async with model_client() as http:
-        turns = Turns(settings, channel, lambda key: build_model(key, settings, http))
-        task = asyncio.create_task(Worker(settings, channel, turns).run())
+        turns = Turns(
+            settings,
+            channel,
+            lambda key: build_model(key, settings, http),
+            session,
+            inbox,
+        )
+        task = asyncio.create_task(Worker(channel, turns, inbox.ended).run())
         loop = asyncio.get_running_loop()
         for name in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(name, task.cancel)

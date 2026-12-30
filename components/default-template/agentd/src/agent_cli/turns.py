@@ -42,8 +42,6 @@ from agent_cli.check import must_read
 from agent_cli.files import attach_file
 from agent_cli.history import (
     Briefs,
-    History,
-    ReadyAnswers,
     RoomReads,
     after_failure,
     smaller,
@@ -64,6 +62,7 @@ from agent_cli.models import (
 from agent_cli.prompts import prompt
 from agent_cli.rooms import RoomView, look
 from agent_cli.settings import Settings
+from agent_cli.store import InboxFiles, Session
 from agent_cli.tools import (
     QUIET_OUTPUT,
     REPLY_OUTPUT,
@@ -218,19 +217,26 @@ def _json(text: str) -> Any:
 
 
 class Turns:
-    """Runs the agent. ``models`` makes the model of a key."""
+    """Runs the agent. ``models`` makes the model of a key. The history is the one of
+    ``session``, and ``inbox`` has the answers that did not arrive yet."""
 
     def __init__(
-        self, settings: Settings, channel: Channel, models: Callable[[str], Model]
+        self,
+        settings: Settings,
+        channel: Channel,
+        models: Callable[[str], Model],
+        session: Session,
+        inbox: InboxFiles,
     ) -> None:
         self._settings = settings
         self._channel = channel
         self._models = models
         self._agent = build_agent(settings)
-        self._history = History(settings.state)
-        self._ready = ReadyAnswers(settings.state)
-        self._briefs = Briefs(settings.state)
-        self._reads = RoomReads(settings.state)
+        self._session = session
+        self._history = session.history
+        self._ready = inbox.ready
+        self._briefs = Briefs(session.folder)
+        self._reads = RoomReads(session.folder)
         # The runs that ended well. A higher number proves that the model
         # takes calls again.
         self.worked = 0

@@ -57,7 +57,6 @@ from agent_cli.channel import (
 )
 from agent_cli.history import EndedItems
 from agent_cli.models import BlockedError, CallState
-from agent_cli.settings import Settings
 from agent_cli.trace import trace_context
 from agent_cli.turns import Turns, cause_of
 
@@ -147,10 +146,10 @@ class Block:
 class Worker:
     """Takes the items of the inbox and ends each one."""
 
-    def __init__(self, settings: Settings, channel: Channel, turns: Turns) -> None:
+    def __init__(self, channel: Channel, turns: Turns, ended: EndedItems) -> None:
         self._channel = channel
         self._turns = turns
-        self._ended = EndedItems(settings.state)
+        self._ended = ended
         self._held: dict[str, Item] = {}
         # The items of ``_held`` that came past the limit.
         self._extra: set[str] = set()

@@ -21,6 +21,7 @@ from typing import Any
 import httpx2
 import pytest
 from fake_channel import ME, PEER, SPAN, TRACE, TRACEPARENT, Call, FakeChannel
+from folders import inbox_folder, main_folder, main_turns
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -85,7 +86,7 @@ from agent_cli.prompts import (
 from agent_cli.rooms import look
 from agent_cli.settings import INSTRUCTIONS, Settings
 from agent_cli.tools import JOBS, forget_jobs
-from agent_cli.turns import Turns, starter_instructions
+from agent_cli.turns import starter_instructions
 from agent_cli.worker import Worker
 
 type Reply = str | list[str] | dict[str, Any] | Exception
@@ -233,7 +234,11 @@ async def _running(
             fake.dropped(item_id)
 
     channel = fake.channel()
-    agent = TestWorker(settings, channel, Turns(settings, channel, model.make))
+    agent = TestWorker(
+        channel,
+        main_turns(settings, channel, model.make),
+        EndedItems(inbox_folder(settings)),
+    )
     task = asyncio.create_task(agent.run())
     try:
         yield agent.holds
@@ -530,7 +535,7 @@ def _no_space(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_full_disk_does_not_stop_the_answer(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    History(settings.state).save([ModelRequest(parts=[UserPromptPart("old")])])
+    History(main_folder(settings)).save([ModelRequest(parts=[UserPromptPart("old")])])
     _no_space(monkeypatch)
     # The ack gets lost too: the memory still knows that the item ended.
     fake = FakeChannel(lost_acks=1)
@@ -543,7 +548,7 @@ async def test_a_full_disk_does_not_stop_the_answer(
         " My next turn does not know this one."
     )
     # The old history stays, and a part of a file uses no space.
-    assert _prompts(History(settings.state).load()) == ["old"]
+    assert _prompts(History(main_folder(settings)).load()) == ["old"]
     assert list(settings.state.rglob("*.tmp")) == []
 
     # A failure still names its own cause.
@@ -588,7 +593,7 @@ async def test_a_ready_answer_waits_for_the_channel(settings: Settings) -> None:
         return "Hello."
 
     model = FakeModel(script)
-    ready = settings.state / "ready-answers.json"
+    ready = inbox_folder(settings) / "ready-answers.json"
     async with _running(settings, fake, model):
         await _until(lambda: 0 < fake.down < 990 and ready.exists())
     assert fake.posted() == []
@@ -1044,13 +1049,13 @@ async def test_a_good_invocation_gives_a_waiting_item_no_fault(
 def _talk(settings: Settings) -> Path:
     """Save a chat history with reasoning. Return its file."""
     thought = ThinkingPart("", signature="encrypted", provider_name="openai")
-    History(settings.state).save(
+    History(main_folder(settings)).save(
         [
             ModelRequest(parts=[UserPromptPart("Old question")]),
             ModelResponse(parts=[thought, TextPart("Old answer")]),
         ]
     )
-    return settings.state / "threads" / "chat.json"
+    return main_folder(settings) / "context.json"
 
 
 def _thinks(messages: list[ModelMessage]) -> bool:
@@ -1110,7 +1115,7 @@ def _hello(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
 async def test_a_history_that_is_too_long_keeps_its_newest_turns(
     settings: Settings,
 ) -> None:
-    History(settings.state).save(_turns(10))
+    History(main_folder(settings)).save(_turns(10))
 
     def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
         if sum(len(p) for p in _prompts(messages)) > 9000:
@@ -1123,7 +1128,7 @@ async def test_a_history_that_is_too_long_keeps_its_newest_turns(
     assert len(model.seen) == 3
     (message,) = fake.posted()
     assert message["text"] == f"Hello.\n\n{ONLY_NEWEST}"
-    prompts = _prompts(History(settings.state).load())
+    prompts = _prompts(History(main_folder(settings)).load())
     assert [p.split(" x")[0] for p in prompts[:-1]] == [
         f"question {n}" for n in range(5, 10)
     ]
@@ -1147,7 +1152,7 @@ def test_each_smaller_history_starts_with_a_prompt() -> None:
 async def test_one_wrong_refusal_loses_no_message(
     settings: Settings, kind: str
 ) -> None:
-    History(settings.state).save(_turns(3))
+    History(main_folder(settings)).save(_turns(3))
     replies: list[Reply] = [REFUSED_CALL]
 
     def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
@@ -1158,8 +1163,8 @@ async def test_one_wrong_refusal_loses_no_message(
     model = await _do(settings, fake, script, item)
     assert len(model.seen) == 2
     assert [m["text"] for m in fake.posted()] == ["Hello."] * (kind == "message")
-    assert len(_prompts(History(settings.state).load())) == 4
-    assert not (settings.state / "threads" / "chat.bad").exists()
+    assert len(_prompts(History(main_folder(settings)).load())) == 4
+    assert not (main_folder(settings) / "context.bad").exists()
 
 
 async def test_a_refused_message_does_not_cost_the_old_talk(
@@ -1235,7 +1240,7 @@ async def test_a_full_disk_keeps_the_refused_history(
 
     def write(path: Path, data: bytes) -> int:
         nonlocal writes
-        if path.parent == file.parent:
+        if path.name.startswith("context."):
             writes += 1
             if writes == step:
                 raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
@@ -1265,7 +1270,7 @@ async def test_a_full_disk_keeps_the_refused_history(
 async def test_a_quiet_turn_with_an_old_note_also_tells_a_failed_save(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    History(settings.state).save([], NO_HISTORY)
+    History(main_folder(settings)).save([], NO_HISTORY)
     _no_space(monkeypatch)
     fake = FakeChannel()
     item = fake.put("peer", {"text": "Hi"})
@@ -1320,7 +1325,7 @@ def test_a_stop_at_any_step_of_the_save_loses_nothing(
         history.save(new, NO_HISTORY)
         assert history.load() == new
         assert history.lost == NO_HISTORY
-        assert "question 2" in (tmp_path / f"{last}/threads/chat.bad").read_text()
+        assert "question 2" in (tmp_path / f"{last}/context.bad").read_text()
     # The new file, the link and its name, the note and its name, the new name.
     assert last == 7
 
@@ -1333,7 +1338,7 @@ def test_the_largest_loss_stays_until_the_operator_reads_it(tmp_path: Path) -> N
     history.save([], NO_REASONING)
     assert history.lost == NO_HISTORY
     # The larger file is the one with the old talk.
-    assert "question 2" in (tmp_path / "threads" / "chat.bad").read_text()
+    assert "question 2" in (tmp_path / "context.bad").read_text()
     history.told()
     history.save([], NO_REASONING)
     assert history.lost == NO_REASONING
@@ -1356,7 +1361,7 @@ async def test_a_call_that_no_history_repairs_keeps_the_history(
         f"I could not finish this. Cause: the model call failed ({status}): No."
     )
     assert not file.with_suffix(".bad").exists()
-    saved = History(settings.state).load()
+    saved = History(main_folder(settings)).load()
     assert _thinks(saved)
     assert len(_prompts(saved)) == 2
 
@@ -1390,7 +1395,7 @@ async def test_a_new_history_never_runs_a_tool_again(
     assert fake.posted() == []
     assert file.with_suffix(".bad").exists()
     # The history that worked is the new one, not the refused one.
-    saved = History(settings.state).load()
+    saved = History(main_folder(settings)).load()
     assert not _thinks(saved)
     assert _prompts(saved)[0] == "Old question"
 
@@ -1445,7 +1450,7 @@ async def test_one_bad_item_does_not_stop_the_others(settings: Settings) -> None
         assert refused[0] == refused[4] == 1
         assert refused[1] == refused[2] > refused[3] > 1
         # No history was the cause, so the chat keeps its history.
-        assert not (settings.state / "threads" / "chat.bad").exists()
+        assert not (main_folder(settings) / "context.bad").exists()
         # Now the item waits for its next attempt in the inbox of the app.
         # There it fails after 5 attempts, and it stops no other item.
         leases = len(_leases(fake, bad))
@@ -1465,7 +1470,7 @@ async def test_a_stop_gives_the_waiting_items_back(settings: Settings) -> None:
         await _until(lambda: 600 in _leases(fake, item))
     assert _leases(fake, item)[-1] == 30
     # The model never ran, so the chat history has no failed turn.
-    assert History(settings.state).load() == []
+    assert History(main_folder(settings)).load() == []
 
 
 # --------------------------------------------------------------- other kinds
@@ -1807,7 +1812,7 @@ async def test_a_second_attempt_shows_the_same_change(
         return "Done." if end == "told" else ModelHTTPError(500, "m", None)
 
     first = FakeModel(script)
-    ready = settings.state / "ready-answers.json"
+    ready = inbox_folder(settings) / "ready-answers.json"
     async with _running(settings, fake, first):
         await _until(lambda: 0 < fake.down < 990)
         if end == "told":
@@ -1851,7 +1856,7 @@ async def test_brief_changes_do_not_grow_the_history_without_a_bound(
     for n in range(12):
         item = _changed(fake, f"Brief {n}. " + "word " * 1400)
         await _do(small, fake, lambda *_: SILENT, item)
-        sizes.append((small.state / "threads" / "chat.json").stat().st_size)
+        sizes.append((main_folder(small) / "context.json").stat().st_size)
     assert max(sizes[6:]) <= max(sizes[:6]) * 1.1
     assert max(sizes) < 80_000
     # No change needed work, so the chat stays empty.
@@ -1896,7 +1901,7 @@ async def test_a_ready_text_of_a_trigger_waits_for_the_channel(
         return "It is cold."
 
     model = FakeModel(script)
-    ready = settings.state / "ready-answers.json"
+    ready = inbox_folder(settings) / "ready-answers.json"
     async with _running(settings, fake, model):
         await _until(lambda: 0 < fake.down < 990 and ready.exists())
     fake.down = 0
@@ -1913,8 +1918,8 @@ async def test_a_ready_text_of_a_trigger_waits_for_the_channel(
 async def test_a_ready_answer_of_an_older_image_still_posts(settings: Settings) -> None:
     fake = FakeChannel()
     item = fake.put("trigger", {"trigger": {}}, cause="schedule")
-    settings.state.mkdir(parents=True)
-    ready = settings.state / "ready-answers.json"
+    inbox_folder(settings).mkdir(parents=True)
+    ready = inbox_folder(settings) / "ready-answers.json"
     ready.write_text(json.dumps({item: "It is cold."}))
     model = await _do(settings, fake, lambda *_: "never", item)
     assert model.seen == []
@@ -2185,7 +2190,9 @@ def test_unpark_fills_only_the_available_slots(settings: Settings) -> None:
     fake = FakeChannel()
     channel = fake.channel()
     agent = Worker(
-        settings, channel, Turns(settings, channel, FakeModel(lambda *_: "").make)
+        channel,
+        main_turns(settings, channel, FakeModel(lambda *_: "").make),
+        EndedItems(inbox_folder(settings)),
     )
     for n in range(worker.MAX_HELD + 3):
         fake.put("message", {"text": f"Chat {n}"})
@@ -2634,7 +2641,7 @@ async def test_no_turn_forces_a_tool_call(settings: Settings, key: str) -> None:
     channel = fake.channel()
     transport = httpx2.MockTransport(handle)
     async with httpx2.AsyncClient(transport=transport) as http:
-        turns = Turns(settings, channel, lambda k: build_model(k, settings, http))
+        turns = main_turns(settings, channel, lambda k: build_model(k, settings, http))
         fake.put("trigger", {"trigger": {}}, cause="schedule")
         fake.put("message", {"text": "Hi"})
         quiet, reply = channel.read()
@@ -2828,7 +2835,7 @@ async def test_a_long_chat_stays_below_the_history_size(settings: Settings) -> N
                     calls.add(part.tool_call_id)
                 elif isinstance(part, ToolReturnPart):
                     assert part.tool_call_id in calls
-    saved = (settings.state / "threads" / "chat.json").stat().st_size
+    saved = (main_folder(settings) / "context.json").stat().st_size
     assert saved < 60_000
 
 
@@ -2841,7 +2848,7 @@ async def test_the_saved_history_has_no_copy_of_the_instructions(
     items = [fake.put("message", {"text": f"Hi {n}"}) for n in range(2)]
     model = await _do(settings, fake, _hello, *items)
     assert all(text in (info.instructions or "") for info in model.info)
-    saved = (settings.state / "threads" / "chat.json").read_text()
+    saved = (main_folder(settings) / "context.json").read_text()
     assert "Hi 1" in saved
     assert text not in saved
 
@@ -2862,7 +2869,7 @@ def test_a_full_disk_does_not_stop_a_turn_without_its_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     History(tmp_path).save(_turns(1))
-    (tmp_path / "threads" / "chat.json").write_text("{")
+    (tmp_path / "context.json").write_text("{")
     _no_space(monkeypatch)
     assert History(tmp_path).load() == []
 
@@ -2872,9 +2879,9 @@ def test_a_history_that_does_not_parse_never_stops_the_agent(tmp_path: Path) -> 
     assert history.load() == []
     history.save([ModelRequest(parts=[UserPromptPart("one")])])
     assert _prompts(history.load()) == ["one"]
-    (tmp_path / "threads" / "chat.json").write_text("{")
+    (tmp_path / "context.json").write_text("{")
     assert history.load() == []
-    assert (tmp_path / "threads" / "chat.bad").read_text() == "{"
+    assert (tmp_path / "context.bad").read_text() == "{"
     (tmp_path / "ended-items.json").write_text("{")
     ended = EndedItems(tmp_path)
     ended.add("inbox-1")
@@ -3113,7 +3120,7 @@ async def test_a_room_gets_an_answer_one_time(settings: Settings, lost: str) -> 
     channel = fake.channel()
     model = FakeModel(lambda *_: "Yes.")
     (first,) = channel.read()
-    await Turns(settings, channel, model.make).chat(first, reply=True)
+    await main_turns(settings, channel, model.make).chat(first, reply=True)
     assert _own(fake) == ["Yes."]
     fake.write("room-1", ANN, "Yes.")  # The same text of a person is no answer.
     fake.items[item]["state"] = "queued"
@@ -3184,7 +3191,7 @@ async def test_a_long_answer_fits_in_one_message_of_a_room(settings: Settings) -
 
 async def test_a_room_never_gets_a_note_for_the_operator(settings: Settings) -> None:
     """The next answer in the chat tells about the lost history."""
-    History(settings.state).save([], NO_HISTORY)
+    History(main_folder(settings)).save([], NO_HISTORY)
     fake = FakeChannel()
     person, agent = fake.mention(ANN, "Is it warm?"), fake.mention(BOILER, "Hi")
     model = lambda messages, _: (  # noqa: E731

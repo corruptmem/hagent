@@ -1,4 +1,6 @@
-"""The files that the default agent keeps between its turns."""
+"""The files that the default agent keeps between its turns.
+
+``store`` has the folders of these files."""
 
 from __future__ import annotations
 
@@ -51,13 +53,14 @@ LOSSES = (NO_REASONING, ONLY_NEWEST, NO_HISTORY)
 
 
 @contextlib.contextmanager
-def _replacing(path: Path, data: bytes) -> Iterator[None]:
+def replacing(path: Path, data: bytes) -> Iterator[None]:
     """Write with an atomic rename. The block runs when the new data is on the
     disk, just before the rename. A failure keeps the old file and frees the
     space of the new one."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp")
     try:
+        tmp.touch(mode=0o600)
         tmp.write_bytes(data)
         with tmp.open("rb") as file:
             os.fsync(file.fileno())
@@ -69,12 +72,12 @@ def _replacing(path: Path, data: bytes) -> Iterator[None]:
         raise
 
 
-def _write(path: Path, data: bytes) -> None:
-    with _replacing(path, data):
+def write_file(path: Path, data: bytes) -> None:
+    with replacing(path, data):
         pass
 
 
-def _read_json(path: Path) -> Any:
+def read_json(path: Path) -> Any:
     """The JSON value of ``path``, or ``None``."""
     try:
         return json.loads(path.read_bytes())
@@ -85,22 +88,22 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def _try_write(path: Path, value: Any) -> None:
+def try_write(path: Path, value: Any) -> None:
     """Write ``value`` as JSON. A full disk must not stop the agent: the
     process still has the value in its memory."""
     try:
-        _write(path, json.dumps(value).encode())
+        write_file(path, json.dumps(value).encode())
     except OSError as err:
         log.warning("cannot write %s: %s", path, err)
 
 
 class History:
-    """The model messages of the chat, in one file. A run compacts them, so
-    the file holds what the next run needs, not the whole past."""
+    """The model messages of a session, in one file of its folder. A run compacts
+    them, so the file holds what the next run needs, not the whole past."""
 
     def __init__(self, folder: Path) -> None:
-        self._path = folder / "threads" / "chat.json"
-        self._note = folder / "threads" / "chat.lost"
+        self._path = folder / "context.json"
+        self._note = folder / "context.lost"
 
     @property
     def lost(self) -> str:
@@ -117,6 +120,10 @@ class History:
         with contextlib.suppress(OSError):
             self._note.unlink(missing_ok=True)
 
+    @property
+    def path(self) -> Path:
+        return self._path
+
     def load(self) -> list[ModelMessage]:
         try:
             return ModelMessagesTypeAdapter.validate_json(self._path.read_bytes())
@@ -127,7 +134,7 @@ class History:
             log.exception("the chat history does not parse; the agent starts a new one")
             try:
                 self._keep()
-                _write(self._note, NO_HISTORY.encode())
+                write_file(self._note, NO_HISTORY.encode())
             except OSError as err:
                 log.warning("cannot note the lost chat history: %s", err)
             return []
@@ -138,22 +145,22 @@ class History:
         and the instructions go too: each run sends its own instructions.
 
         With ``lost``, the messages replace a history that the provider refused.
-        The old file stays as ``chat.bad``. A full disk changes nothing. After a
+        The old file stays as ``context.bad``. A full disk changes nothing. After a
         stop at any step, the old or the new history is there, and no loss is
         without its note."""
         if messages and _only_reasoning(messages[-1]):
             messages = messages[:-1]
         plain = [without_files(_plain(m)) for m in messages]
-        with _replacing(self._path, ModelMessagesTypeAdapter.dump_json(plain)):
+        with replacing(self._path, ModelMessagesTypeAdapter.dump_json(plain)):
             if lost:
                 self._keep()
                 # The operator did not read the old note yet: the larger loss
                 # stays.
                 if self.lost not in LOSSES[LOSSES.index(lost) :]:
-                    _write(self._note, lost.encode())
+                    write_file(self._note, lost.encode())
 
     def _keep(self) -> None:
-        """Keep the history file also as ``chat.bad``, but never in place of a
+        """Keep the history file also as ``context.bad``, but never in place of a
         larger one: after two losses, the first file holds the old talk. A
         hard link needs no space."""
         bad = self._path.with_suffix(".bad")
@@ -272,7 +279,7 @@ class EndedItems:
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / "ended-items.json"
-        found = _read_json(self._path)
+        found = read_json(self._path)
         self._ids = [str(i) for i in found] if isinstance(found, list) else []
 
     def __contains__(self, item_id: str) -> bool:
@@ -280,7 +287,7 @@ class EndedItems:
 
     def add(self, item_id: str) -> None:
         self._ids = [*self._ids, item_id][-MAX_ENDED:]
-        _try_write(self._path, self._ids)
+        try_write(self._path, self._ids)
 
 
 class Briefs:
@@ -292,7 +299,7 @@ class Briefs:
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / "brief.json"
-        found = _read_json(self._path)
+        found = read_json(self._path)
         data = found if isinstance(found, dict) else {}
         last, item, shown = (data.get(k) for k in ("last", "item", "shown"))
         self.last: str | None = last if isinstance(last, str) else None
@@ -312,7 +319,7 @@ class Briefs:
 
     def _save(self) -> None:
         item, shown = self._shown or (None, None)
-        _try_write(self._path, {"last": self.last, "item": item, "shown": shown})
+        try_write(self._path, {"last": self.last, "item": item, "shown": shown})
 
 
 # The longest time that open news holds its messages as new. An item comes back
@@ -334,7 +341,7 @@ class RoomReads:
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / "room-reads.json"
-        found = _read_json(self._path)
+        found = read_json(self._path)
         data = found if isinstance(found, dict) else {}
         self._read: dict[str, int] = {}
         self._open: dict[str, Mark] = {}
@@ -407,7 +414,7 @@ class RoomReads:
             }
             for item, m in self._open.items()
         }
-        _try_write(
+        try_write(
             self._path, {"read": self._read, "open": opened, "holds": self._holds}
         )
 
@@ -419,7 +426,7 @@ class ReadyAnswers:
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / "ready-answers.json"
-        found = _read_json(self._path)
+        found = read_json(self._path)
         self._posts: dict[str, str] = (
             {str(k): str(v) for k, v in found.items()}
             if isinstance(found, dict)
@@ -440,4 +447,4 @@ class ReadyAnswers:
             self._save()
 
     def _save(self) -> None:
-        _try_write(self._path, self._posts)
+        try_write(self._path, self._posts)

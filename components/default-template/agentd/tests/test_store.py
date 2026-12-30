@@ -1,0 +1,496 @@
+"""The sessions and the inboxes of the agent on the disk."""
+
+from __future__ import annotations
+
+import contextlib
+import gzip
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
+
+from agent_cli import store as stores
+from agent_cli.history import NO_HISTORY, EndedItems, History, ReadyAnswers
+from agent_cli.store import (
+    Fork,
+    Session,
+    Store,
+    StoreError,
+    TurnFolder,
+    safe_name,
+    turn_folders,
+)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Store:
+    return Store(tmp_path / "state")
+
+
+def _said(*texts: str) -> list[ModelMessage]:
+    return [ModelRequest(parts=[UserPromptPart(t)]) for t in texts]
+
+
+def _texts(history: History) -> list[str]:
+    return [str(m.parts[0].content) for m in history.load()]  # type: ignore[union-attr]
+
+
+def _turn(session: Session, text: str, output: bytes = b"") -> TurnFolder:
+    """One finished turn. The history then has the prompts of all turns."""
+    turn = session.begin({"text": text})
+    turn.write({"type": "turn_started"})
+    if output:
+        turn.keep_output("shell.txt", output)
+    session.history.save([*session.history.load(), *_said(text)])
+    turn.close(session.history.path)
+    session.save()
+    return turn
+
+
+def _age(path: Path, days: float) -> None:
+    then = time.time() - days * 86400
+    os.utime(path, (then, then))
+
+
+# ----------------------------------------------------------------------- names
+
+
+@pytest.mark.parametrize(
+    "name", ["", "..", ".new-1", "a/b", "/etc", "A", "ä", "-x", "x" * 65, "a\n", "a b"]
+)
+def test_a_name_from_outside_never_leaves_its_folder(store: Store, name: str) -> None:
+    for use in (store.new, store.existing, store.session, store.inbox):
+        with pytest.raises(StoreError, match="is no name of a"):
+            use(name)
+    with pytest.raises(StoreError, match="is no name of a"):
+        store.new("fork", Fork(name))
+    assert list(store.sessions.glob("*")) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "safe"),
+    [
+        ("plan.pdf", "plan.pdf"),
+        ("../../etc/passwd", "passwd"),
+        ("..\\..\\boot.ini", "boot.ini"),
+        (".bashrc", "bashrc"),
+        ("..", "file"),
+        ("", "file"),
+        ("-rf", "rf"),
+        ("a\x00b\n;$(id).txt", "a_b_id_.txt"),
+        ("grüße.txt", "grüße.txt"),
+    ],
+)
+def test_a_file_name_from_outside_is_safe(name: str, safe: str) -> None:
+    assert safe_name(name) == safe
+
+
+def test_a_long_file_name_keeps_its_ending() -> None:
+    name = safe_name("ü" * 300 + ".pdf")
+    assert name.endswith(".pdf")
+    assert len(name.encode()) <= 100
+
+
+# -------------------------------------------------------------------- sessions
+
+
+def test_new_continue_and_session(store: Store) -> None:
+    with pytest.raises(StoreError, match="there is no session work"):
+        store.existing("work")
+    first = store.new("work")
+    first.history.save(_said("one"))
+    first.close()
+    with pytest.raises(StoreError, match="the session work exists"):
+        store.new("work")
+    again = store.existing("work")
+    assert _texts(again.history) == ["one"]
+    again.close()
+    store.session("work").close()
+    store.session("other").close()
+    made = store.new()
+    assert (store.sessions / made.name).is_dir()
+    assert {p.name for p in store.sessions.iterdir()} == {"work", "other", made.name}
+
+
+def test_only_root_can_open_the_store(store: Store) -> None:
+    store.inbox("default")
+    session = store.new("work")
+    turn = _turn(session, "one", b"x")
+    turn.keep_text("prompt.txt", "long")
+    for path in [store.sessions, store.inboxes, *store.sessions.rglob("*")]:
+        assert path.stat().st_mode & 0o077 == 0, path
+    # A change by hand does not stay.
+    session.close()
+    store.sessions.chmod(0o755)
+    store.existing("work")
+    assert store.sessions.stat().st_mode & 0o777 == 0o700
+
+
+def test_one_process_uses_a_session_and_an_inbox(store: Store) -> None:
+    session, inbox = store.new("work"), store.inbox("jobs")
+    text = f"the session work is in use by the process {os.getpid()}"
+    with pytest.raises(StoreError, match=text):
+        store.existing("work")
+    with pytest.raises(StoreError, match="the inbox jobs is in use"):
+        store.inbox("jobs")
+    store.inbox("other").close()
+    session.close()
+    inbox.close()
+    store.existing("work").close()
+    store.inbox("jobs").close()
+
+
+def test_a_crash_leaves_the_lock_free_and_one_open_turn(store: Store) -> None:
+    code = f"""
+import os, time
+from pathlib import Path
+from agent_cli.store import Store
+session = Store(Path({str(store.sessions.parent)!r})).new("work")
+turn = session.begin({{"text": "one"}})
+turn.write({{"type": "turn_started"}})
+# A command of the agent must not keep the lock.
+import subprocess
+child = subprocess.Popen(["sleep", "30"], start_new_session=True)
+print(child.pid, flush=True)
+time.sleep(30)
+"""
+    with subprocess.Popen(  # noqa: S603 - the code of this test
+        [sys.executable, "-c", code], stdout=subprocess.PIPE, text=True
+    ) as process:
+        assert process.stdout is not None
+        child = int(process.stdout.readline())
+        with pytest.raises(StoreError, match=f"by the process {process.pid}"):
+            store.existing("work")
+        process.kill()
+    try:
+        session = store.existing("work")
+    finally:
+        os.kill(child, signal.SIGKILL)
+    (turn,) = turn_folders(session.folder)
+    assert json.loads((turn / "turn.jsonl").read_text()) == {"type": "turn_started"}
+    assert not (turn / "open").exists()
+    # The next turn has a number of its own.
+    assert session.begin({}).name.startswith("0002-")
+
+
+def test_an_ephemeral_session_leaves_nothing(store: Store) -> None:
+    session = store.ephemeral()
+    _turn(session, "one", b"x")
+    assert session.folder.is_dir()
+    session.close()
+    assert list(store.sessions.iterdir()) == []
+
+
+# ----------------------------------------------------------------------- turns
+
+
+def test_a_turn_has_its_input_its_steps_and_its_outputs(store: Store) -> None:
+    session = store.new("work")
+    turn = session.begin({"kind": "message", "data": {"text": "Grüße"}})
+    assert turn.path is not None
+    assert turn.path.parent.parent == session.folder / "turns"
+    assert (turn.path / "open").exists()
+    turn.write({"type": "tool_call", "text": "x" * 100_000})
+    first = turn.keep_output("../shell", b"one")
+    second = turn.keep_output("shell", b"two")
+    turn.close()
+    assert not (turn.path / "open").exists()
+    data = json.loads((turn.path / "input.json").read_text())
+    assert data["data"]["text"] == "Grüße"
+    (line,) = (turn.path / "turn.jsonl").read_text().splitlines()
+    assert len(json.loads(line)["text"]) == 100_000
+    assert first is not None
+    assert second is not None
+    assert (first.read_bytes(), second.read_bytes()) == (b"one", b"two")
+    assert {p.name for p in (turn.path / "outputs").iterdir()} == {"1-shell", "2-shell"}
+
+
+def test_a_large_output_keeps_its_ends(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stores, "MAX_OUTPUT", 10)
+    turn = store.new("work").begin({})
+    data = b"start" + b"-" * 1000 + b"final"
+    log = tmp_path / "log"
+    log.write_bytes(data)
+    for source in (data, log):
+        path = turn.keep_output("out", source)
+        assert path is not None
+        text = path.read_text()
+        assert text.startswith("start\n[... 1000 bytes of the middle")
+        assert text.endswith("final")
+
+
+def test_the_outputs_of_one_turn_have_a_limit(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stores, "MAX_TURN_OUTPUTS", 10)
+    turn = store.new("work").begin({})
+    assert turn.keep_output("a", b"123456") is not None
+    assert turn.keep_output("b", b"123456") is None
+    assert turn.keep_output("c", b"1234") is not None
+
+
+def test_a_full_disk_never_stops_a_turn(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = store.new("work")
+
+    def full(*_: object, **__: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    turn = session.begin({"text": "private"})
+    monkeypatch.setattr(stores, "_create", full)
+    turn.write({"text": "private"})
+    assert turn.keep_output("out", b"private") is None
+    assert turn.keep_text("in", "private") is None
+    turn.close()
+    monkeypatch.setattr(stores, "_make", full)
+    none = session.begin({"text": "private"})
+    assert none.path is None
+    none.write({"text": "private"})
+    assert none.keep_output("out", b"private") is None
+    none.close(session.history.path)
+    assert "No space left" in caplog.text
+    assert "private" not in caplog.text
+
+
+# ------------------------------------------------------------- the older files
+
+
+def _older(root: Path) -> None:
+    """The files of the program from before the sessions."""
+    History(root).save(_said("old talk"), NO_HISTORY)
+    (root / "threads").mkdir()
+    for end in ("json", "lost", "bad"):
+        source = root / f"context.{end}"
+        if source.exists():
+            source.rename(root / "threads" / f"chat.{end}")
+    EndedItems(root).add("inbox-1")
+    ReadyAnswers(root).add("inbox-2", "Ready.")
+    (root / "brief.json").write_text('{"last": "brief"}')
+    (root / "room-reads.json").write_text("{}")
+
+
+def test_the_older_files_become_main_and_default(store: Store) -> None:
+    root = store.sessions.parent
+    _older(root)
+    # A test start of another session leaves the files of a program that runs.
+    store.session("probe").close()
+    store.inbox("jobs").close()
+    assert (root / "threads" / "chat.json").exists()
+    assert (root / "ended-items.json").exists()
+
+    session, inbox = store.session("main"), store.inbox("default")
+    assert _texts(session.history) == ["old talk"]
+    assert session.history.lost == NO_HISTORY
+    assert "inbox-1" in inbox.ended
+    assert inbox.ready.get("inbox-2") == "Ready."
+    assert (session.folder / "brief.json").read_text() == '{"last": "brief"}'
+    assert (session.folder / "room-reads.json").exists()
+    assert [p for p in root.rglob("*") if p.is_file() and p.parent == root] == []
+
+
+def test_a_cut_move_goes_on_at_the_next_start(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = store.sessions.parent
+    _older(root)
+    real = Path.replace
+    moves = 0
+
+    class StopError(BaseException):
+        pass
+
+    def cut(self: Path, target: Path) -> Path:
+        nonlocal moves
+        if "sessions" in str(target) or "inboxes" in str(target):
+            moves += 1
+            raise StopError
+        return real(self, target)
+
+    for step in range(8):
+        # One more move works at each start.
+        left = step
+
+        def some(self: Path, target: Path) -> Path:
+            nonlocal left
+            if left == 0:
+                return cut(self, target)
+            left -= 1
+            return real(self, target)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "replace", some)
+            for use in (lambda: store.session("main"), lambda: store.inbox("default")):
+                with contextlib.suppress(StopError):
+                    use().close()
+    assert moves > 3
+    session, inbox = store.session("main"), store.inbox("default")
+    assert _texts(session.history) == ["old talk"]
+    assert session.history.lost == NO_HISTORY
+    assert "inbox-1" in inbox.ended
+    assert inbox.ready.get("inbox-2") == "Ready."
+
+
+def test_the_newer_file_wins_and_no_file_gets_lost(store: Store) -> None:
+    """An older program ran again after the move, and then the new one starts."""
+    root = store.sessions.parent
+    session = store.session("main")
+    session.history.save(_said("new talk"))
+    session.close()
+    History(root).save(_said("later old talk"))
+    (root / "threads").mkdir()
+    old = (root / "context.json").rename(root / "threads" / "chat.json")
+    _age(session.history.path, 1)
+    session = store.session("main")
+    assert _texts(session.history) == ["later old talk"]
+    aside = session.folder / "context.json.old"
+    assert "new talk" in aside.read_text()
+    session.close()
+
+    old.parent.mkdir(exist_ok=True)
+    old.write_text("[]")
+    _age(old, 2)
+    assert _texts(store.session("main").history) == ["later old talk"]
+    assert aside.read_text() == "[]"
+
+
+# ------------------------------------------------------------------------ fork
+
+
+def test_a_fork_has_the_talk_up_to_its_turn(store: Store) -> None:
+    session = store.new("work")
+    turns = [_turn(session, text, b"output") for text in ("one", "two", "three")]
+    # The old session is in use, also by a turn that runs.
+    session.begin({"text": "four"})
+    whole = store.new("whole", Fork("work"))
+    assert _texts(whole.history) == ["one", "two", "three"]
+    assert whole.facts["forked_from"] == {"session": "work", "turn": turns[2].name}
+    assert whole.begin({}).name.startswith("0004-")
+    number, _, ident = turns[1].name.partition("-")
+    for index, named in enumerate((number, "2", ident, turns[1].name)):
+        fork = store.new(f"part-{index}", Fork("work", named))
+        assert _texts(fork.history) == ["one", "two"]
+        assert [t.name for t in turn_folders(fork.folder)] == [
+            t.name for t in turns[:2]
+        ]
+    with pytest.raises(StoreError, match="no finished turn 9"):
+        store.new("bad", Fork("work", "9"))
+    with pytest.raises(StoreError, match="there is no session none"):
+        store.new("bad", Fork("none"))
+    assert not (store.sessions / "bad").exists()
+    assert not list(store.sessions.glob(".*"))
+
+
+def test_a_fork_lives_without_the_old_session(store: Store) -> None:
+    session = store.new("work")
+    turn = _turn(session, "one", b"output")
+    assert turn.path is not None
+    output = turn.path / "outputs" / "1-shell.txt"
+    session.history.save(_said(f"The result is in {output}."))
+    fork = store.new("fork", Fork("work"))
+    session.close()
+    shutil.rmtree(session.folder)
+    (text,) = _texts(fork.history)
+    path = Path(text.removeprefix("The result is in ").removesuffix("."))
+    assert path.is_relative_to(fork.folder)
+    assert path.read_bytes() == b"output"
+
+
+def test_a_fork_keeps_the_signed_reasoning(store: Store) -> None:
+    session = store.new("work")
+    turn = _turn(session, "one")
+    old = f"{turn.path}/outputs/1-x"
+    parts = [
+        {"part_kind": "thinking", "content": old, "signature": "s"},
+        {"part_kind": "text", "content": old},
+    ]
+    session.history.path.write_text(json.dumps([{"parts": parts}]))
+    fork = store.new("fork", Fork("work"))
+    data = json.loads(fork.history.path.read_text())
+    assert data[0]["parts"][0]["content"] == old
+    assert data[0]["parts"][1]["content"].startswith(f"{fork.folder}/turns/")
+
+
+# -------------------------------------------------------------------- clean-up
+
+
+def test_an_unused_session_goes_but_never_main(store: Store) -> None:
+    for name in ("main", "old", "used", "open"):
+        store.session(name).close()
+    kept = store.existing("open")
+    (store.sessions / ".new-1").mkdir()
+    for name in ("main", "old", "open"):
+        _age(store.sessions / name / "session.json", 31)
+    _age(store.sessions / "used" / "session.json", 29)
+    _age(store.sessions / ".new-1", 1)
+    ephemeral = store.ephemeral()
+    _age(ephemeral.folder, 1)
+    store.tidy()
+    names = {p.name for p in store.sessions.iterdir()}
+    assert names == {"main", "used", "open", ephemeral.name}
+    kept.close()
+
+
+def _files(session: Session, part: str) -> list[str]:
+    return [t.name[:4] for t in turn_folders(session.folder) if (t / part).exists()]
+
+
+def test_outputs_go_before_inputs_and_the_oldest_first(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = store.new("work")
+    for number in range(4):
+        turn = _turn(session, f"{number}", b"x" * 100_000)
+        turn.keep_text("prompt.txt", "y" * 50_000)
+        assert turn.path is not None
+        _age(turn.path / "input.json", 10 - number)
+    running = session.begin({})
+    running.keep_output("shell.txt", b"x" * 100_000)
+    newest = _turn(session, "last", b"x" * 100_000)
+    # 600,000 bytes of results and 200,000 of inputs, with some small files.
+    monkeypatch.setattr(stores, "MAX_STORE", 720_000)
+    store.tidy()
+    assert _files(session, "outputs") == ["0002", "0003", "0004", "0005", "0006"]
+    assert _files(session, "context.json.gz") == ["0002", "0003", "0004", "0006"]
+    assert len(_files(session, "inputs")) == 4
+    with pytest.raises(StoreError, match=r"the turn 0001-\w+ has no saved history"):
+        store.new("fork", Fork("work", "1"))
+
+    monkeypatch.setattr(stores, "MAX_STORE", 320_000)
+    store.tidy()
+    assert _files(session, "inputs") == ["0003", "0004"]
+    assert _files(session, "input.json") == ["0003", "0004", "0005", "0006"]
+    # The running turn and the newest one stay, also above the limit.
+    monkeypatch.setattr(stores, "MAX_STORE", 1)
+    store.tidy()
+    assert _files(session, "outputs") == [running.name[:4], newest.name[:4]]
+
+
+def test_the_limit_counts_a_shared_file_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = store.new("work")
+    for text in ("one", "two"):
+        _turn(session, text, b"x" * 100_000)
+    fork = store.new("fork", Fork("work"))
+    monkeypatch.setattr(stores, "MAX_STORE", 250_000)
+    store.tidy()
+    for each in (session, fork):
+        assert _files(each, "outputs") == ["0001", "0002"]
+
+
+def test_the_saved_history_of_a_turn_is_small(store: Store) -> None:
+    turn = _turn(store.new("work"), "word " * 10_000)
+    assert turn.path is not None
+    data = (turn.path / "context.json.gz").read_bytes()
+    assert len(data) < 5000
+    assert "word word" in gzip.decompress(data).decode()

@@ -14,6 +14,7 @@ import httpx2
 import pytest
 from fake_channel import ME, PEER, FakeChannel
 from fake_provider import CHAT, MESSAGES, RESPONSES, Provider
+from folders import main_folder, main_turns
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
@@ -44,7 +45,6 @@ from agent_cli.history import HOLD_SECONDS, History, RoomReads
 from agent_cli.models import BlockedError, small_model
 from agent_cli.prompts import room_post
 from agent_cli.settings import Settings
-from agent_cli.turns import Turns
 
 LUNA = "openai/gpt-6-luna"
 MINE = {"kind": "agent", "id": ME, "name": "Me"}
@@ -126,7 +126,7 @@ async def test_a_no_leaves_no_trace(settings: Settings) -> None:  # noqa: F811
     fake = _fake()
     first = fake.put("message", {"text": "Hi"})
     await _do(settings, fake, lambda *_: "Hello.", first)
-    path = settings.state / "threads" / "chat.json"
+    path = main_folder(settings) / "context.json"
     before = path.read_bytes()
     fake.write("room-1", ANN, "Good morning!")
     item = fake.news(1, 1)
@@ -240,7 +240,7 @@ async def test_a_refused_key_blocks_the_check(settings: Settings) -> None:  # no
     (item,) = channel.read()
     model = FakeModel(lambda *_: ModelHTTPError(401, "m", None))
     with pytest.raises(BlockedError) as caught:
-        await Turns(settings, channel, model.make).chat(item, reply=False)
+        await main_turns(settings, channel, model.make).chat(item, reply=False)
     assert caught.value.refused
     assert len(model.seen) == 1
 
@@ -346,7 +346,7 @@ async def test_a_check_does_not_break_the_prompt_cache(
     provider = Provider()
     provider.handle = handle  # type: ignore[method-assign]
     async with _models(chosen, provider) as make:
-        await Turns(chosen, channel, make).chat(item, reply=False)
+        await main_turns(chosen, channel, make).chat(item, reply=False)
     (body,) = seen
     assert "cache_control" not in json.dumps(body)
     assert "Starter text" not in json.dumps(body)
@@ -379,7 +379,7 @@ async def test_only_a_cap_adds_an_effort_to_a_check(
     provider = Provider()
     provider.handle = handle  # type: ignore[method-assign]
     async with _models(chosen, provider) as make:
-        await Turns(chosen, channel, make).chat(item, reply=False)
+        await main_turns(chosen, channel, make).chat(item, reply=False)
     (body,) = seen
     assert body["thinking"] == {"type": "enabled", "budget_tokens": 2048}
     assert body.get("output_config") == effort
@@ -398,7 +398,7 @@ async def test_waiting_news_become_one_turn(settings: Settings) -> None:  # noqa
     (call,) = _main_calls(model)
     assert len(model.seen) == 2
     assert len(_frame(_prompts(call)[0])["messages"]) == 3
-    assert RoomReads(settings.state).read("room-1") == 3
+    assert RoomReads(main_folder(settings)).read("room-1") == 3
 
 
 async def test_a_mention_and_the_news_share_the_cursor(
@@ -634,7 +634,7 @@ async def _stopped(
     """Run the oldest item, and stop before the mark of its end."""
     channel = fake.channel()
     (item,) = channel.read(limit=1)
-    turns = Turns(settings, channel, FakeModel(script).make)
+    turns = main_turns(settings, channel, FakeModel(script).make)
     await turns.chat(item, reply=item.from_person)
     fake.items[item.id]["state"] = "queued"
 
@@ -664,7 +664,7 @@ async def test_a_crash_after_a_post_gives_no_second_one(
     model = await _do(settings, fake, script, item)
     assert model.seen == []
     assert len(_own(fake)) == (act == "post")
-    assert RoomReads(settings.state).read("room-1") in (1, 2)
+    assert RoomReads(main_folder(settings)).read("room-1") in (1, 2)
 
 
 async def test_a_second_try_still_reads_the_rest_of_the_news(
@@ -710,7 +710,9 @@ async def test_newer_news_before_an_open_item_comes_back(
     channel = fake.channel()
     (item,) = channel.read()
     with pytest.raises(asyncio.CancelledError):
-        await Turns(settings, channel, FakeModel(stops).make).chat(item, reply=False)
+        await main_turns(settings, channel, FakeModel(stops).make).chat(
+            item, reply=False
+        )
     fake.write("room-1", ANN, "And outside?")
     newest = len(fake.rooms["room-1"])
     fake.items[first]["state"] = "leased"
@@ -738,7 +740,7 @@ async def test_an_item_that_never_comes_back_holds_nothing(
     settings: Settings,  # noqa: F811
 ) -> None:
     fake = _fake()
-    reads = RoomReads(settings.state)
+    reads = RoomReads(main_folder(settings))
     reads.hold("room-1", 0)
     for number in range(1, 4):
         fake.write("room-1", ANN, f"Message {number}")
@@ -774,7 +776,7 @@ async def test_a_second_try_after_no_post_runs_again(
     await _stopped(settings, fake, lambda *_: SILENT)
     model = await _do(settings, fake, lambda *_: SILENT, item)
     assert len(model.seen) == 2
-    assert RoomReads(settings.state).read("room-1") == 1
+    assert RoomReads(main_folder(settings)).read("room-1") == 1
 
 
 async def test_a_post_of_another_turn_does_not_end_a_waiting_mention(
@@ -787,11 +789,11 @@ async def test_a_post_of_another_turn_does_not_end_a_waiting_mention(
     (item,) = channel.read()
     refused = FakeModel(lambda *_: ModelHTTPError(401, "m", None))
     with pytest.raises(BlockedError):
-        await Turns(settings, channel, refused.make).chat(item, reply=False)
+        await main_turns(settings, channel, refused.make).chat(item, reply=False)
     fake.write("room-1", MINE, "Something else.")
     model = FakeModel(lambda *_: SILENT)
     again: Item = replace(item, attempt=2)
-    await Turns(settings, channel, model.make).chat(again, reply=False)
+    await main_turns(settings, channel, model.make).chat(again, reply=False)
     assert len(model.seen) == 2
 
 
@@ -805,5 +807,5 @@ async def test_the_history_holds_a_turn_of_news(settings: Settings) -> None:  # 
     fake = _fake()
     fake.write("room-1", ANN, "It is cold.")
     await _do(settings, fake, _script("yes", lambda *_: SILENT), fake.news(1, 1))
-    saved = await asyncio.to_thread(History(settings.state).load)
+    saved = await asyncio.to_thread(History(main_folder(settings)).load)
     assert "It is cold." in _last(saved)
