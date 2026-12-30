@@ -12,7 +12,10 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
-import { haCatalogQuery } from "../../../api/machinePermissions";
+import {
+  effectivePermissionsQuery,
+  haCatalogQuery,
+} from "../../../api/machinePermissions";
 import {
   agentQuery,
   agentsQuery,
@@ -36,6 +39,7 @@ import {
   hasControl,
   haRows,
   needsRegistry,
+  lostRead,
   registryOf,
   isIndirect,
   removalEffect,
@@ -50,6 +54,7 @@ import {
   type Registry,
 } from "../haAccess";
 import { machineChatApi, machineChatKeys } from "../../../api/machineChat";
+import { ExceptionButton, TargetPicker } from "./ScopeExceptions";
 import { Automations } from "./AutomationRights";
 import type { PanelProps } from "./registry";
 
@@ -176,6 +181,9 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
           definition.
         </p>
       ) : null}
+      {d.tools.ha.read.except || d.tools.ha.control.except ? (
+        <Exceptions agent={agent} saving={saving} editable={editable} />
+      ) : null}
       {rows.length ? (
         <ul className="machine-permission-rows" aria-label="Home Assistant">
           {rows.map((row) => (
@@ -229,6 +237,77 @@ function HomeAssistant({ agent, saving }: { agent: Agent; saving: Saving }) {
   );
 }
 
+function Exceptions({
+  agent,
+  saving,
+  editable,
+}: {
+  agent: Agent;
+  saving: Saving;
+  editable: boolean;
+}) {
+  const ha = agent.definition.tools.ha;
+  const resolved = useQuery(effectivePermissionsQuery(agent.id, agent.version));
+  const view = resolved.data;
+  return (
+    <div className="machine-exceptions">
+      <p>
+        Exceptions apply to every target below. A Read exception also blocks
+        Control.
+      </p>
+      {(["read", "control"] as const).map((key) => {
+        const rules = Object.entries(ha[key].except ?? {}).filter(
+          ([, ids]) => ids.length,
+        );
+        if (!rules.length) return null;
+        return (
+          <div key={key}>
+            <span>
+              {key === "read" ? "Read" : "Control"} exceptions ·{" "}
+              {rules
+                .map(([kind, ids]) => kind + " " + ids.join(", "))
+                .join(" · ")}
+            </span>{" "}
+            {editable ? (
+              <ExceptionButton
+                access={key}
+                rules={ha[key].except}
+                saving={saving}
+              />
+            ) : null}
+          </div>
+        );
+      })}
+      {resolved.error ? (
+        <ErrorMessage error={resolved.error} />
+      ) : !view ? (
+        <Loading />
+      ) : view.registry_stale ||
+        view.version !== agent.version ||
+        !view.ha.read ||
+        !view.ha.control ? (
+        <p role="status">The current scope is unavailable.</p>
+      ) : (
+        <details>
+          <summary>Entities after exceptions</summary>
+          <p>
+            Read ·{" "}
+            {view.ha.read.all
+              ? "All entities"
+              : view.ha.read.entities.join(", ") || "None"}
+          </p>
+          <p>
+            Control ·{" "}
+            {view.ha.control.all
+              ? "All entities"
+              : view.ha.control.entities.join(", ") || "None"}
+          </p>
+        </details>
+      )}
+    </div>
+  );
+}
+
 /** The access of a row in words: "Control (via lock)" or "Read". */
 function accessText(row: HaRow): string {
   const word = row.access === "read" ? "Read" : "Control";
@@ -253,6 +332,12 @@ function HaRowView({
   const busy = saving.busy === key;
   const name = row.kind === "all" ? "All entities" : row.name;
   const switchable = canSwitch(definition, row);
+  const [moving, setMoving] = useState(false);
+  const ha = definition.tools.ha;
+  const lost = moving ? lostRead(definition, reg) : [];
+  const exceptions = Object.entries(ha.control.except ?? {}).filter(
+    ([, ids]) => ids.length,
+  );
   // The effect of a removal that cuts the HA access of the agent. The
   // dialog names it before the save (TASK-246).
   const [effect, setEffect] = useState<string | null>(null);
@@ -261,6 +346,10 @@ function HaRowView({
   const change: (access: Access) => Change = (access) => (d) =>
     setAccess(d, row, access, reg);
   const set = (access: Access) => {
+    if (access === "read" && row.kind !== "entities" && exceptions.length) {
+      setMoving(true);
+      return;
+    }
     const found = firstControlOf(definition, change(access));
     if (found !== null) setFirst(found);
     else void saving.save(key, change(access));
@@ -280,8 +369,59 @@ function HaRowView({
     else setEffect(text);
   };
   return (
-    <li className="machine-permission-row" aria-busy={busy}>
-      {switchable ? (
+    <li className="machine-permission-row machine-ha-row" aria-busy={busy}>
+      {moving ? (
+        <Dialog
+          label={`Move ${name} to Read?`}
+          onClose={() => {
+            setMoving(false);
+          }}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoving(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={saving.busy !== null}
+                onClick={() => {
+                  setMoving(false);
+                  void saving.save(key, change("read"));
+                }}
+              >
+                Move to Read
+              </button>
+            </>
+          }
+        >
+          <p className="machine-exceptions">
+            These Control exceptions will also apply to Read. Other targets and
+            inputs lose Read for matching entities.
+          </p>
+          <p className="machine-exceptions">
+            {exceptions
+              .map(([kind, ids]) => kind + " " + ids.join(", "))
+              .join(" · ")}
+          </p>
+          {lost.length ? (
+            <p className="machine-exceptions">
+              The agent will lose Read for {lost.slice(0, 6).join(", ")}
+              {lost.length > 6 ? ` and ${String(lost.length - 6)} more` : ""}.
+            </p>
+          ) : null}
+        </Dialog>
+      ) : null}
+      {row.blocked ? (
+        <span className="machine-permission-limit">
+          Blocked by an exception
+        </span>
+      ) : switchable ? (
         <span
           className="machine-access"
           role="group"
@@ -314,12 +454,20 @@ function HaRowView({
           </span>
         ) : null}
         <code>{name}</code>
-        {row.access === "control" && row.limit.length ? (
+        {!row.blocked && row.access === "control" && row.limit.length ? (
           <span className="machine-permission-limit">
             {`Control: ${nameText(row.limit.join(", "), 200)} only`}
           </span>
         ) : null}
       </span>
+      {row.kind !== "entities" && !ha.admin && !locked ? (
+        <ExceptionButton
+          target={name}
+          access={row.access}
+          rules={ha[row.access].except}
+          saving={saving}
+        />
+      ) : null}
       {canRemove(definition, row) && !locked ? (
         <button
           type="button"
@@ -493,8 +641,6 @@ function AddTarget({
   const [access, setAccessChoice] = useState<Access>("read");
   // The effect of a first Control target on the services (review M1).
   const [first, setFirst] = useState<FirstControl | null>(null);
-  const catalog = useQuery(haCatalogQuery());
-  const list = useId();
   if (!open) {
     return (
       <button
@@ -508,21 +654,6 @@ function AddTarget({
       </button>
     );
   }
-  const query = text.trim().toLowerCase();
-  const data = catalog.data;
-  const suggestions = data
-    ? [
-        ...data.domains.filter((d) => d.includes(query)),
-        ...data.entities
-          .filter(
-            (e) =>
-              e.entity_id.includes(query) ||
-              e.name.toLowerCase().includes(query),
-          )
-          .map((e) => e.entity_id),
-      ].slice(0, SUGGESTIONS)
-    : [];
-  const names = new Map(data?.entities.map((e) => [e.entity_id, e.name]));
   const name = text.trim();
   const change: Change = everything
     ? (d) => addAll(d, access)
@@ -560,27 +691,7 @@ function AddTarget({
           All entities
         </label>
       )}
-      {everything ? null : (
-        <>
-          <input
-            aria-label="Entity ID or domain"
-            placeholder="light.hall or light"
-            list={list}
-            value={text}
-            autoFocus
-            onChange={(e) => {
-              setText(e.target.value);
-            }}
-          />
-          <datalist id={list}>
-            {suggestions.map((s) => (
-              <option key={s} value={s}>
-                {nameText(names.get(s) ?? "", 80)}
-              </option>
-            ))}
-          </datalist>
-        </>
-      )}
+      {everything ? null : <TargetPicker text={text} onText={setText} />}
       <span className="machine-access" role="group" aria-label="Access">
         {(["read", "control"] as const).map((a) => (
           <button
@@ -613,7 +724,6 @@ function AddTarget({
       >
         Cancel
       </button>
-      <ErrorMessage error={catalog.error} />
       {first !== null ? (
         <FirstControlDialog
           name={everything ? "all entities" : name}
