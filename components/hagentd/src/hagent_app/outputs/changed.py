@@ -51,6 +51,7 @@ for example ``code`` of ``lock.unlock``.
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import re
 import sqlite3
@@ -58,6 +59,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import batched, islice
 from typing import Any, Literal
 
 from hagent_app.outputs import history, store
@@ -454,31 +456,27 @@ async def record_calls(
     db: Database, agent_id: str, since: str
 ) -> tuple[list[Call], int, bool]:
     """Read all record outputs with one budget, newest write first."""
-    keys = set(await db.run(lambda c: record_keys(c, agent_id)))
+    keys = await db.run(lambda c: record_keys(c, agent_id))
+    pages = [
+        await db.run(
+            partial(history.recent_ids, agent_id=agent_id, key=key, since=since)
+        )
+        for key in keys
+    ]
+    ids = heapq.merge(*pages, reverse=True)
     calls: list[Call] = []
-    skipped = read = 0
-    before = 2**63 - 1
-    while keys:
+    skipped = 0
+    for batch in batched(islice(ids, MAX_SCAN), _BATCH, strict=False):
         writes = await db.run(
-            partial(history.agent_page, agent_id=agent_id, before=before, limit=_BATCH)
+            partial(history.by_ids, agent_id=agent_id, ids=list(batch))
         )
         for write in writes:
-            if write.written_at < since:
-                return calls, skipped, False
-            if write.key not in keys:
-                continue
-            if read == MAX_SCAN:
-                return calls, skipped, True
-            read += 1
             call = parse_record(write)
             if call is None:
                 skipped += 1
             elif call.at >= since:
                 calls.append(call)
-        if len(writes) < _BATCH:
-            break
-        before = writes[-1].id
-    return calls, skipped, False
+    return calls, skipped, next(ids, None) is not None
 
 
 # -------------------------------------------------------------------- list

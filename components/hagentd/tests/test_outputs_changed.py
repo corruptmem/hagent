@@ -805,8 +805,77 @@ async def test_record_page_uses_one_budget(env: Env, api: TestClient[Any, Any]) 
             (stamp, json.dumps(state), json.dumps(attrs), agent.id),
         )
 
+    def page_steps(conn: sqlite3.Connection) -> int:
+        # A page needs primary key lookups even when SQLite has no statistics.
+        steps = 0
+
+        def count() -> int:
+            nonlocal steps
+            steps += 100
+            return 0
+
+        conn.set_progress_handler(count, 100)
+        try:
+            rows = history.by_ids(conn, agent.id, list(range(1, 129)))
+        finally:
+            conn.set_progress_handler(None, 0)
+        assert len(rows) == 128
+        return steps
+
     await env.h.db.run(load)
+    assert await env.h.db.run(page_steps) < 50_000
     with measure() as cpu:
         body = await _list(api, agent)
     assert body["truncated"] and body["items"][0]["count"] == changed.MAX_SCAN
     assert cpu.database < 0.100
+
+
+@pytest.mark.parametrize("records", [1, 2000])
+async def test_only_record_outputs_contribute_history(
+    env: Env, monkeypatch: pytest.MonkeyPatch, records: int
+) -> None:
+    agent = await env.agent()
+    now = datetime.now(UTC)
+    stamp = now.isoformat()
+
+    def load(conn: sqlite3.Connection) -> None:
+        state, _, attrs = _value(1)
+        conn.executemany(
+            "INSERT INTO managed_outputs(id,agent_id,key,spec,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?)",
+            [
+                (
+                    str(n),
+                    agent.id,
+                    f"key{n}",
+                    json.dumps(dict(RECORD, key=f"key{n}")),
+                    stamp,
+                    stamp,
+                )
+                for n in range(101)
+            ],
+        )
+        conn.execute(
+            """WITH RECURSIVE series(n) AS
+          (VALUES(1) UNION ALL SELECT n+1 FROM series WHERE n<2000)
+          INSERT INTO output_writes(
+            agent_id,key,written_at,value,shadow,changed,attributes)
+          SELECT agent_id,key,?,?,0,1,CASE WHEN key='key0' THEN ? ELSE '{}' END
+          FROM managed_outputs CROSS JOIN series
+          WHERE agent_id=? AND (key!='key0' OR n<=?)""",
+            (stamp, json.dumps(state), json.dumps(attrs), agent.id, records),
+        )
+
+    await env.h.db.run(load)
+    decoded = 0
+    original = history._row
+
+    def counted(row: sqlite3.Row) -> history.Write:
+        nonlocal decoded
+        decoded += 1
+        return original(row)
+
+    monkeypatch.setattr(history, "_row", counted)
+    body = await changed.changed(env.h.db, agent.id, now=now)
+    assert body["items"][0]["count"] == records and not body["truncated"]
+    assert decoded <= 101 + records
