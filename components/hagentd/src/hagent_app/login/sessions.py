@@ -91,10 +91,17 @@ class Sessions:
         return len(self._by_key)
 
     async def load(self) -> None:
-        """Read the sessions of the table."""
-        rows = await self._db.run(
-            lambda c: c.execute("SELECT * FROM login_sessions").fetchall()
-        )
+        """Read the sessions of the table. An older release makes rows with no ID after
+        a rollback: give them one."""
+
+        def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+            conn.execute(
+                "UPDATE login_sessions SET id = lower(hex(randomblob(8)))"
+                " WHERE id IS NULL"
+            )
+            return conn.execute("SELECT * FROM login_sessions").fetchall()
+
+        rows = await self._db.run(read)
         self._by_key = {
             row["token_hash"]: Session(
                 row["token_hash"],

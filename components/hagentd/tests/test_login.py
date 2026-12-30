@@ -1143,6 +1143,28 @@ def test_no_person_without_a_login() -> None:
     assert person_of(make_mocked_request("GET", "/")) is None
 
 
+async def test_a_session_of_an_older_release_gets_an_id(db: Database) -> None:
+    """After a rollback, the older release makes rows with no ID. The next upgrade has
+    no migration to run."""
+    now = time.time()
+    await db.run(
+        lambda c: c.executemany(
+            "INSERT INTO login_sessions"
+            " (token_hash, user_id, name, created_at, seen_at)"
+            " VALUES (?, 'u', 'Person A', ?, ?)",
+            [("a" * 64, now, now), ("b" * 64, now, now)],
+        )
+    )
+    ids = []
+    for _ in range(2):
+        sessions = Sessions(db)
+        await sessions.load()
+        ids.append({s.id for s in sessions.live()})
+    assert ids[0] == ids[1]
+    assert len(ids[0]) == 2
+    assert all(isinstance(i, str) and len(i) == 16 for i in ids[0])
+
+
 def test_the_export_leaves_the_sessions_out(tmp_path: Path) -> None:
     from hagent_app.backup.export import _drop_keys  # noqa: PLC0415
     from hagent_app.storage.database import connect  # noqa: PLC0415
