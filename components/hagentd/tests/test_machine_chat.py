@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import threading
 import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -2040,3 +2041,38 @@ async def test_trailing_draft_event(env: Env) -> None:
             events.clear()
     assert not events.is_set()
     await asyncio.wait_for(events.wait(), 2)
+
+
+async def test_result_checks_admit_another_agent(env: Env) -> None:
+    inbox = env.machine.inbox
+    assert inbox is not None
+    first = await env.machine_agent()
+    other = await env.machine_agent(name="Other")
+    for agent in (first, other):
+        await inbox.put(agent.id, "invocation", "invoke", "Test", {})
+    (one,) = await env.read(first.id, wait=25)
+    (two,) = await env.read(other.id, wait=25)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def pause(_row: inbox_rows.Item, _value: Any) -> str:
+        loop.call_soon_threadsafe(started.set)
+        release.wait(timeout=WAIT_SECONDS)
+        return "no"
+
+    async def refused() -> None:
+        with pytest.raises(inbox_rows.InboxError):
+            await inbox.result(first.id, one["id"], [1] * 98000, pause)
+
+    calls = [asyncio.create_task(refused()) for _ in range(3)]
+    await started.wait()
+    try:
+        async with asyncio.timeout(3):
+            result = await inbox.result(
+                other.id, two["id"], [1, 2], lambda _r, _v: None
+            )
+            assert result.state == "acked"
+    finally:
+        release.set()
+        await asyncio.gather(*calls)

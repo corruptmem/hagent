@@ -45,6 +45,7 @@ import re
 import sqlite3
 import time
 import uuid
+import weakref
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -953,6 +954,7 @@ class Inbox:
         self._db = db
         self._publish = publish
         self._checks = asyncio.Semaphore(2)
+        self._agent_checks = weakref.WeakValueDictionary[str, asyncio.Lock]()
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
         # Gets (room ID, agent ID) when an item of a room comes or ends
         # (``RoomService.activity``).
@@ -1537,7 +1539,9 @@ class Inbox:
 
         # The schema belongs to the immutable invocation. Only the state
         # and deadline can change while the worker checks the value.
-        async with self._checks:
+        # Leave a slot for another agent even when this agent has a queue.
+        agent_check = self._agent_checks.setdefault(agent_id, asyncio.Lock())
+        async with agent_check, self._checks:
             original = await self._db.run(current)
             text = await asyncio.to_thread(validate, original)
 

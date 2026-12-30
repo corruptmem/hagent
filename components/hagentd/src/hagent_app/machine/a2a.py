@@ -57,6 +57,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
 
@@ -95,6 +96,8 @@ MAX_TEXT: Final = 4000
 # The body of a call, as each other command of the channel (section 6).
 MAX_BODY: Final = bodies.MAX_COMMAND_BYTES
 MAX_CARD: Final = 1024 * 1024
+_CARD_SLOTS = 8
+type _CardKey = tuple[str, str, str, int]
 RATE_WINDOW: Final = timedelta(hours=1)
 # A task ID in a path: one segment.
 _TASK = re.compile(r"^tasks/([^/:]{1,200})(:cancel)?$")
@@ -396,9 +399,9 @@ class A2a:
     def __init__(self, parts: A2aParts) -> None:
         self._parts = parts
         self._lock = parts.lock
-        # Bounded stripes share a concurrent read, including its parse.
-        self._card_locks = [asyncio.Lock() for _ in range(8)]
-        self._cards: dict[int, tuple[tuple[str, str, str, int], float, bytes]] = {}
+        # Concurrent readers of one address share its fetch and parse.
+        self._fetching: dict[_CardKey, asyncio.Task[bytes]] = {}
+        self._cards: dict[_CardKey, tuple[float, bytes]] = {}
         # The last peer message of each sender and receiver pair in
         # ``deliver``: each message waits for the one before it, so that the
         # messages of one sender reach the port in their order.
@@ -855,17 +858,35 @@ class A2a:
         # The port can vary its card by sender. The caller has already
         # checked the live link and port, including on a cache hit.
         key = (sender.id, receiver.id, socket, port)
-        slot = hash(key) % len(self._card_locks)
-        async with self._card_locks[slot]:
-            cached = self._cards.get(slot)
-            if cached and cached[0] == key and cached[1] > time.monotonic():
-                data = cached[2]
-                _tapped(tap, 200, {"Content-Type": MEDIA_TYPE}, data)
-            else:
-                data = await self._read_card(receiver, socket, port, sender, tap)
-                if len(data) <= 2 * MAX_CARD:
-                    self._cards[slot] = key, time.monotonic() + 5, data
+        cached = self._cards.get(key)
+        if cached is not None and cached[0] > time.monotonic():
+            data = cached[1]
+        else:
+            task = self._fetching.get(key)
+            if task is None:
+                task = asyncio.create_task(
+                    self._read_card(receiver, socket, port, sender, tap)
+                )
+                self._fetching[key] = task
+                task.add_done_callback(partial(self._card_done, key))
+                data = await asyncio.shield(task)
+                return web.Response(body=data, content_type=MEDIA_TYPE)
+            # Losing one reader must not cancel the fetch for the others.
+            data = await asyncio.shield(task)
+        _tapped(tap, 200, {"Content-Type": MEDIA_TYPE}, data)
         return web.Response(body=data, content_type=MEDIA_TYPE)
+
+    def _card_done(self, key: _CardKey, task: asyncio.Task[bytes]) -> None:
+        self._fetching.pop(key, None)
+        if task.cancelled() or task.exception() is not None:
+            return
+        data = task.result()
+        # At most eight rewritten cards of at most 2 MiB each.
+        if len(data) <= 2 * MAX_CARD:
+            self._cards.pop(key, None)
+            if len(self._cards) >= _CARD_SLOTS:
+                self._cards.pop(next(iter(self._cards)))
+            self._cards[key] = time.monotonic() + 5, data
 
     async def _read_card(
         self, receiver: Agent, socket: str, port: int, sender: Agent, tap: Tap

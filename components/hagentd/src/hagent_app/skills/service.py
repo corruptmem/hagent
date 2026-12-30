@@ -705,6 +705,7 @@ def _notice(err: FetchError) -> dict[str, Any]:
 def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:
     """Limit the whole scan, including all files of the skill."""
     texts = {SKILL_FILE: doc.text, **doc.files}
+    failure: str | None
     try:
         result = subprocess.run(
             [sys.executable, "-m", "hagent_app.skills.scan"],
@@ -713,16 +714,29 @@ def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:
             timeout=30,
             check=False,
         )
-    except subprocess.TimeoutExpired:
-        return [{"file": SKILL_FILE, "threats": ["timeout"]}]
-    if result.returncode:
-        return [
-            {
-                "file": SKILL_FILE,
-                "threats": ["timeout" if result.returncode < 0 else "scan_failed"],
-            }
-        ]
-    found: list[dict[str, Any]] = json.loads(result.stdout)
+    except subprocess.TimeoutExpired as err:
+        output = err.stdout or b""
+        failure = "timeout"
+    else:
+        output = result.stdout
+        failure = (
+            "timeout"
+            if result.returncode < 0
+            else "scan_failed"
+            if result.returncode
+            else None
+        )
+    found = []
+    current = SKILL_FILE
+    for line in output.splitlines(keepends=True):
+        if not line.endswith(b"\n"):
+            break
+        item = json.loads(line)
+        current = item["file"]
+        if item.get("threats"):
+            found.append(item)
+    if failure:
+        found.append({"file": current, "threats": [failure]})
     return found
 
 

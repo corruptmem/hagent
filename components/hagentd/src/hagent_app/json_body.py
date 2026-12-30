@@ -345,9 +345,11 @@ def answer(raw: memoryview) -> tuple[Any, ...]:
                 fields["provider"] = provider
         found = json_text.dumps(fields)
         if len(found) > 64 * 1024:
-            return REFUSED, "the metering fields are too large"
-    except json_text.JsonLimitError as err:
-        return REFUSED, str(err)
+            return OK, "{}"
+    except json_text.JsonLimitError:
+        # The provider already ran. Forward the bytes within the wire
+        # limit and estimate usage when we cannot inspect the JSON safely.
+        return OK, "{}"
     except ValueError:
         return REFUSED, "it is not JSON"
     except BaseException as err:

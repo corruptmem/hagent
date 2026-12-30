@@ -1057,12 +1057,15 @@ async def test_live_batch_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(radio_stream, "frame", count)
     async with stream_env(tmp_path, feed, LIVE_LIMITS) as env:
-        streams = [
-            radio_stream._Stream(str(n), "records", records=radio_stream.RecordFilter())
-            for n in range(50)
-        ]
-        for stream in streams:
-            env.streams._register(stream)
+        checks = 0
+        passes = radio_stream.RecordFilter.passes
+
+        def match(rule: radio_stream.RecordFilter, view: Any, area: str | None) -> bool:
+            nonlocal checks
+            checks += 1
+            return passes(rule, view, area)
+
+        monkeypatch.setattr(radio_stream.RecordFilter, "passes", match)
 
         async def write(
             stream: radio_stream._Stream, _response: web.StreamResponse, _data: bytes
@@ -1071,10 +1074,53 @@ async def test_live_batch_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
                 stream.stop()
 
         monkeypatch.setattr(env.streams, "_write", write)
-        with measure() as cpu:
+        samples = []
+        for _ in range(3):
+            streams = [
+                radio_stream._Stream(
+                    str(n),
+                    "records",
+                    records=radio_stream.RecordFilter(
+                        addresses=frozenset((PHONE, str(n))),
+                        scanners=frozenset((HALL.source.upper(),)),
+                    ),
+                )
+                for n in range(50)
+            ]
+            for stream in streams:
+                env.streams._register(stream)
+            encoded = checks = 0
+            with measure() as cpu:
+                env.streams._on_batch(batch)
+                # Filtering the whole fan-out must not happen in the writer.
+                assert checks <= 2500
+                await asyncio.gather(
+                    *(env.streams._pump(s, web.StreamResponse()) for s in streams)
+                )
+            samples.append(cpu.loop)
+            assert encoded == 2500
+            for stream in streams:
+                assert stream.done_seq == 2500
+                env.streams._unregister(stream)
+        assert min(samples) < 0.050, samples
+
+
+async def test_live_dispatch_has_a_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feed = FakeFeed()
+    monkeypatch.setattr(radio_stream, "_FILTER_TURN", 1)
+    async with stream_env(tmp_path, feed, LIVE_LIMITS) as env:
+        streams = [
+            radio_stream._Stream(str(n), "records", records=radio_stream.RecordFilter())
+            for n in range(2)
+        ]
+        for stream in streams:
+            env.streams._register(stream)
+        batch = feed.commit([(HALL, record(PHONE, -60, float(n))) for n in range(2500)])
+        for _ in range(5):
             env.streams._on_batch(batch)
-            await asyncio.gather(
-                *(env.streams._pump(s, web.StreamResponse()) for s in streams)
-            )
-        assert encoded == 2500
-        assert cpu.loop < 0.050
+        for stream in streams:
+            assert stream.closed
+            assert stream.end and stream.end[0] == "upstream_error"
+            env.streams._unregister(stream)

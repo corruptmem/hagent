@@ -840,9 +840,11 @@ The rules of this section apply, with these differences:
   of the answer as they came. One answer has at
   most 16 MiB. The app reads the usage from it: in the JSON worker (section 18.6) when
   the answer has more than 16 KiB. A larger answer, or one with no place in the held
-  bytes, gets `too_large`. An answer that is not JSON gets `upstream_error`. The
-  provider did the work in these cases, so the call costs the estimate, and the text
-  of a `too_large` says so.
+  bytes, gets `too_large`. When the reader detects invalid JSON, it gives
+  `upstream_error`. In both cases the provider did the work and the call
+  costs the estimate. If the JSON exceeds the value, depth or number limits
+  of the reader, or the usage and provider fields exceed 64 KiB, the channel
+  sends the original bytes and the meter uses the estimate.
 
 **Budget rules.**
 
@@ -4091,6 +4093,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Attached skills in `/hagent/run` | 8 MiB for each agent | metadata directory | `skills.json` shows the skill as `too_large` (section 3.6) |
 | Egress | 1 GiB in a budget day, 128 open connections; the other limits are in section 10.4 | egress proxy | `egress_denied` with HTTP 429; requests above the rate wait |
 | Radio streams (section 5.13) | 4 open for each agent, `/radio/stream` and `/radio/events` together | channel server | `rate_limited` |
+| Radio records waiting for filters | 10,000 across all record streams | channel server | ends the record streams with `upstream_error`. Resume by sequence number |
 | Radio stream buffer (section 5.13) | 5000 records or events for each stream, 10,000 for all streams of one agent | channel server | the oldest go first; the stream sends `dropped` with the count |
 | Radio stream heartbeat (section 5.13) | a comment line after 15 s with no data; the scope check runs at most 15 s after the last check, also while data flows | channel server | none |
 | Radio stream write (section 5.13) | 60 s for one write to a reader that does not read | channel server | the stream closes |

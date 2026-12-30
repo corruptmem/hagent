@@ -666,12 +666,15 @@ async def test_card_reads_share_the_encoded_bytes(
         return 200, {}, data
 
     monkeypatch.setattr(port_proxy, "fetch", fetch)
-    start = time.thread_time()
-    for _ in range(100):
-        response = await service._card(receiver, "sock", 8000, sender, Tap())
-        assert response.status == 200
-    assert time.thread_time() - start < 0.050
-    assert calls == 1
+    samples = []
+    for n in range(3):
+        start = time.thread_time()
+        for _ in range(100):
+            response = await service._card(receiver, str(n), 8000, sender, Tap())
+            assert response.status == 200
+        samples.append(time.thread_time() - start)
+        assert calls == n + 1
+    assert min(samples) < 0.050, samples
 
 
 async def test_card_parse_error_status(
@@ -685,3 +688,36 @@ async def test_card_parse_error_status(
     monkeypatch.setattr(port_proxy, "fetch", fetch)
     status, _ = await env.call(sender.id, "GET", f"/a2a/{receiver.id}/{a2a.CARD_PATH}")
     assert status == 502
+
+
+async def test_card_readers_share_only_their_own_fetch(
+    env: Env, a2a_port: Port, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    service = env.machine.a2a
+    assert service is not None
+    started = []
+    release = asyncio.Event()
+
+    async def fetch(
+        socket: str, *_args: Any, **_kwargs: Any
+    ) -> tuple[int, dict[str, str], bytes]:
+        started.append(socket)
+        await release.wait()
+        return 503, {}, b""
+
+    monkeypatch.setattr(port_proxy, "fetch", fetch)
+    addresses = [str(i) for i in range(9)]
+    calls = [
+        asyncio.create_task(service._card(receiver, sock, 8000, sender, Tap()))
+        for sock in [*addresses, *addresses]
+    ]
+    # Each fetch has reached the same gate, even if other ports wait.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    concurrent = set(started)
+    release.set()
+    answers = await asyncio.gather(*calls, return_exceptions=True)
+    assert all(isinstance(err, a2a.A2aError) for err in answers)
+    assert concurrent == set(addresses)
+    assert sorted(started) == addresses

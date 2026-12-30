@@ -256,3 +256,14 @@ async def test_chat_reply_budget(make_env: MakeEnv, size: int) -> None:
             )
             assert await env.providers.reservations() == 0
     assert min(samples) < 0.050, samples
+
+
+async def test_dense_reply_reaches_the_machine(make_env: MakeEnv) -> None:
+    env = await make_env()
+    data = b'{"choices":[' + b"0," * 1_000_001 + b"0]}"
+    env.upstream.reply = lambda _: httpx2.Response(200, content=data)
+    path, body = CALLS["chat"]
+    status, raw, _ = await env.call("POST", path, body)
+    assert status == 200 and raw == data
+    (row,) = await env.rows()
+    assert row["cost_source"] == "estimated"

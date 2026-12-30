@@ -46,7 +46,7 @@ import json
 import logging
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -78,7 +78,10 @@ PAGE = 1000
 # A write to a reader that does not read for this long ends the stream.
 WRITE_TIMEOUT = 60.0
 # The most bytes of one write: the events that wait are joined up to it.
-CHUNK_BYTES = 64 * 1024
+CHUNK_BYTES = 8 * 1024
+_CHUNK_RECORDS = 32
+_FILTER_TURN = 2500
+_DISPATCH_RECORDS = 10_000
 # The values of one filter, and the longest value.
 MAX_VALUES = 100
 MAX_VALUE_CHARS = 200
@@ -478,6 +481,9 @@ class RadioStreams:
         self.limits = limits or StreamLimits()
         self._agents: dict[str, _Agent] = {}
         self._areas: dict[str, str | None] = {}
+        self._batches: deque[tuple[int, Iterator[None]]] = deque()
+        self._pending = 0
+        self._dispatch: asyncio.Handle | None = None
         self._unsubscribe: list[Callable[[], None]] = []
         self._subscribed: RadioFeed | None = None
         self._checks: set[asyncio.Task[None]] = set()
@@ -622,6 +628,14 @@ class RadioStreams:
                 undo()
         self._unsubscribe = []
         self._subscribed = None
+        self._clear_batches()
+
+    def _clear_batches(self) -> None:
+        self._batches.clear()
+        self._pending = 0
+        if self._dispatch is not None:
+            self._dispatch.cancel()
+            self._dispatch = None
 
     def _streams(self, kind: Kind) -> list[_Stream]:
         return [
@@ -635,25 +649,55 @@ class RadioStreams:
         streams = self._streams("records")
         if not streams or not batch.records:
             return
-        for _seq, scanner, _record in batch.records:
-            self._areas[scanner.source] = scanner.area_id
-        views = [_Queued(int(v["seq"]), v) for v in batch.views()]
-        groups: dict[RecordFilter, list[_Queued]] = {}
+        count = len(batch.records)
+        if self._pending + count > _DISPATCH_RECORDS:
+            # The store keeps the records. Readers can resume by sequence.
+            self._clear_batches()
+            for stream in streams:
+                stream.stop("upstream_error", "radio streams cannot keep up")
+            return
         first = int(batch.records[0][0])
         for stream in streams:
             if stream.first_live is None:
                 stream.first_live = first
+        self._pending += count
+        self._batches.append((count, self._distribute(batch, streams)))
+        if self._dispatch is None:
+            self._advance()
+
+    def _advance(self) -> None:
+        """Finish a batch before the next. Give other callbacks a turn."""
+        self._dispatch = None
+        count, batch = self._batches[0]
+        try:
+            next(batch)
+        except StopIteration:
+            self._batches.popleft()
+            self._pending -= count
+        if self._batches:
+            self._dispatch = asyncio.get_running_loop().call_soon(self._advance)
+
+    def _distribute(self, batch: Any, streams: list[_Stream]) -> Iterator[None]:
+        for _seq, scanner, _record in batch.records:
+            self._areas[scanner.source] = scanner.area_id
+        views = [_Queued(int(v["seq"]), v) for v in batch.views()]
+        work = 0
+        for stream in streams:
+            if work and work + len(views) > _FILTER_TURN:
+                yield
+                work = 0
+            if stream.closed:
+                continue
             assert stream.records is not None  # noqa: S101 - a record stream
-            passed = groups.get(stream.records)
-            if passed is None:
-                passed = groups[stream.records] = [
-                    item
-                    for item in views
-                    if stream.records.passes(
-                        item.view, self._areas.get(str(item.view.get("scanner")))
-                    )
-                ]
+            passed = [
+                item
+                for item in views
+                if stream.records.passes(
+                    item.view, self._areas.get(str(item.view.get("scanner")))
+                )
+            ]
             self._offer(stream, passed)
+            work += len(views)
 
     def _on_events(self, events: Sequence[Any]) -> None:
         streams = self._streams("events")
@@ -981,7 +1025,9 @@ class RadioStreams:
         if stream.dropped:
             parts.append(frame("dropped", {"count": stream.dropped}))
             stream.dropped = 0
-        while stream.queue and size < CHUNK_BYTES:
+        for _ in range(_CHUNK_RECORDS):
+            if not stream.queue or size >= CHUNK_BYTES:
+                break
             item = self._take(stream)
             if stream.kind == "records":
                 if item.seq <= stream.done_seq:
@@ -1006,6 +1052,7 @@ class RadioStreams:
                 continue
             stream.wake.clear()
             if stream.queue or stream.dropped or stream.closed:
+                await asyncio.sleep(0)
                 continue
             try:
                 async with asyncio.timeout(self.limits.heartbeat):
