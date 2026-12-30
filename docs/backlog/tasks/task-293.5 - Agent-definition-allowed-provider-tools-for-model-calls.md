@@ -1,9 +1,11 @@
 ---
 id: TASK-293.5
 title: 'Agent definition: allowed provider tools for model calls'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:50'
+updated_date: '2026-12-30 18:15'
 labels:
   - review
   - idea
@@ -33,3 +35,9 @@ Source: code review of 2026-12-30, feature S5. The operator has not selected thi
 - [ ] #3 A media URL or a remote MCP server passes only when its host is on the egress list.
 - [ ] #4 `GET /self` shows the list, and the cost of a counted tool use is recorded.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "relay"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

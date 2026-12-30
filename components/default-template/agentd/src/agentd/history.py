@@ -33,8 +33,8 @@ log = logging.getLogger(__name__)
 MAX_ENDED = 500
 # The ready answers that the agent keeps.
 MAX_READY = 20
-# What the operator reads when the provider refused the saved history, from the
-# smallest loss to the largest one.
+# What the operator reads when the provider refused the saved history or the file
+# does not parse, from the smallest loss to the largest one.
 NO_REASONING = (
     "The model provider refused my saved chat history. I removed my earlier"
     " reasoning from it. The messages are still there."
@@ -44,8 +44,8 @@ ONLY_NEWEST = (
     " messages, with no reasoning, so I lost the older ones."
 )
 NO_HISTORY = (
-    "The model provider refused my saved chat history. I started a new one, so I"
-    " lost the context of the earlier chat."
+    "I could not use my saved chat history. I started a new one, so I lost the"
+    " context of the earlier chat."
 )
 LOSSES = (NO_REASONING, ONLY_NEWEST, NO_HISTORY)
 
@@ -59,6 +59,8 @@ def _replacing(path: Path, data: bytes) -> Iterator[None]:
     tmp = path.with_name(f"{path.name}.tmp")
     try:
         tmp.write_bytes(data)
+        with tmp.open("rb") as file:
+            os.fsync(file.fileno())
         yield
         os.replace(tmp, path)  # noqa: PTH105 - atomic rename
     except OSError:
@@ -99,12 +101,17 @@ class History:
     def __init__(self, folder: Path) -> None:
         self._path = folder / "threads" / "chat.json"
         self._note = folder / "threads" / "chat.lost"
+        # A loss that is not in the file ``_note`` yet, or an empty text.
+        self._unwritten = ""
 
     @property
     def lost(self) -> str:
         """What the operator must still read about a lost history, or an
         empty text. It is in a file, so it also arrives after a turn that
-        fails and after a restart."""
+        fails and after a restart. When the file cannot be written, the
+        process still knows it."""
+        if self._unwritten:
+            return self._unwritten
         try:
             return self._note.read_text()
         except OSError:
@@ -112,6 +119,7 @@ class History:
 
     def told(self) -> None:
         """The operator has the text of ``lost``."""
+        self._unwritten = ""
         with contextlib.suppress(OSError):
             self._note.unlink(missing_ok=True)
 
@@ -123,20 +131,40 @@ class History:
         except ValidationError:
             # A file that does not parse must not stop each later turn.
             log.exception("the chat history does not parse; the agent starts a new one")
-            self._keep()
+            self._unwritten = NO_HISTORY
+            try:
+                self._keep()
+            except OSError as err:
+                log.warning("cannot keep the chat history that is not valid: %s", err)
+            self._write_loss()
             return []
+
+    def _write_loss(self) -> None:
+        """Write the loss that only the memory has. A failure: the next save
+        tries again."""
+        if not self._unwritten:
+            return
+        try:
+            _write(self._note, self._unwritten.encode())
+        except OSError as err:
+            log.warning("cannot note the lost chat history: %s", err)
+        else:
+            self._unwritten = ""
 
     def save(self, messages: Sequence[ModelMessage], lost: str = "") -> None:
         """Save ``messages`` with no pinned prompt: only the prompt of the
         current turn must survive the compaction. The files that the model saw
-        go too. With ``lost``, the messages
-        replace a history that the provider refused. The old file stays as
-        ``chat.bad``. A full disk changes nothing. After a stop at any step,
-        the old or the new history is there, and no loss is without its note."""
+        and the instructions go too: each run sends its own instructions.
+
+        With ``lost``, the messages replace a history that the provider refused.
+        The old file stays as ``chat.bad``. A full disk changes nothing. After a
+        stop at any step, the old or the new history is there, and no loss is
+        without its note."""
         if messages and _only_reasoning(messages[-1]):
             messages = messages[:-1]
-        plain = [without_files(_unpinned(m)) for m in messages]
+        plain = [without_files(_plain(m)) for m in messages]
         with _replacing(self._path, ModelMessagesTypeAdapter.dump_json(plain)):
+            self._write_loss()
             if lost:
                 self._keep()
                 # The operator did not read the old note yet: the larger loss
@@ -159,8 +187,8 @@ class History:
         tmp.replace(bad)
 
 
-def _unpinned(message: ModelMessage) -> ModelMessage:
-    """``message`` with no pin (``Turns`` pins a prompt as one
+def _plain(message: ModelMessage) -> ModelMessage:
+    """``message`` with no instructions and no pin (``Turns`` pins a prompt as one
     ``TextContent``). The prompt stays a list: an OpenAI request writes a list
     and a plain text in two forms, and a provider reads its prompt cache only
     for the same form."""
@@ -175,7 +203,7 @@ def _unpinned(message: ModelMessage) -> ModelMessage:
         else part
         for part in message.parts
     ]
-    return replace(message, parts=parts)
+    return replace(message, parts=parts, instructions=None)
 
 
 def _only_reasoning(message: ModelMessage) -> bool:

@@ -24,7 +24,7 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
 | 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `not_editable`, `entity_disabled`, `room_full`, `peer_off` |
-| 10 | A part behind the channel failed: HA, a provider or a peer. | `maintenance`, `ha_unavailable`, `delivery_unknown`, `not_ready`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
+| 10 | A part behind the channel failed: HA, a provider or a peer. | `agent_off`, `maintenance`, `ha_unavailable`, `delivery_unknown`, `not_ready`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
 | 11 | The other agent answered with an HTTP error. | `peer_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
 
@@ -102,6 +102,7 @@ Route: `GET /inbox`
 | `--inbox NAME` | The inbox: 1 to 64 characters of a-z, 0-9, _ and -. The default is default. |
 | `--wait SECONDS` | Wait for an item, 0 to 60. The default is 0. |
 | `--limit N` | The most items, 1 to 100. The default is 20. |
+| `--kind KIND` | Take only items of this kind, for example invocation. |
 | `--lease SECONDS` | The time that the items are yours, 30 to 3600. The default is 600. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is --wait and 30 s more. |
@@ -485,7 +486,7 @@ Body fields with another name: `reply-to` sets `in_reply_to`.
 
 Errors: `bad_request`, `not_found`, `too_large`, `rate_limited`.
 
-The program sends the new text once a second. SIGINT and SIGTERM make the draft final with the text so far, with no pin and no notice, and give exit 0.
+The program sends the new text once a second. SIGINT and SIGTERM make the draft final with the text so far, with no pin and no notice, and give exit 0. At most 64000 characters go into the message. If stdin is longer, the program reads it to the end, makes the message final with its options, and exits with 4.
 
 ```sh
 make 2>&1 | hagent-cli message stream
@@ -1774,7 +1775,7 @@ Route: `POST /llm/openai/v1/decisions`
 
 Body fields with another name: `question` sets `questions`.
 
-Errors: `bad_request`, `model_not_allowed`, `budget_spent`, `rate_limited`, `too_large`, `upstream_error`.
+Errors: `bad_request`, `model_not_allowed`, `request_not_allowed`, `budget_spent`, `rate_limited`, `too_large`, `upstream_error`.
 
 Three types of question exist. predicate gives the probability of yes. choice has choices: [{value, description}] and gives one of them. score has levels: [{label, description}] from low to high and gives a number, 0 for the first level. Each one has type, name and instructions. For images or JSON values, send the whole payload with --body. Its form is the Decisions API of OpenAI. Decision models of OpenRouter do not work here.
 

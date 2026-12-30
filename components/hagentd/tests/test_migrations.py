@@ -2,8 +2,9 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from hagent_app import __main__ as entry
 from hagent_app.storage import Database, MigrationError, connect, database, migrate
-from hagent_app.storage.migrate import default_source, discover
+from hagent_app.storage.migrate import NewerDatabaseError, default_source, discover
 from helpers.migrations import DROP_PIPELINE, before
 
 
@@ -287,3 +288,65 @@ def test_1150_keeps_rules_versions_and_stats_and_allows_shadow(
     assert "answered" in columns
     columns = {r[1] for r in conn.execute("PRAGMA table_info(rule_backtest_cases)")}
     assert "seen" in columns
+
+
+def _newer(path: Path) -> None:
+    """The database after a newer version of the app ran on it."""
+    conn = connect(path)
+    migrate(conn)
+    conn.execute(
+        "INSERT INTO schema_migrations (version, name, applied_at)"
+        " VALUES (20990101000000, 'from_the_future', '2099-01-01')"
+    )
+    conn.close()
+
+
+async def test_a_database_of_a_newer_version_does_not_open(tmp_path: Path) -> None:
+    """TASK-292.19: the error names the migration and the way back, and the
+    database stays as it was."""
+    path = tmp_path / "db.sqlite"
+    _newer(path)
+    conn = connect(path)
+    # A migration that did not run yet does not run before the refusal.
+    conn.execute("DELETE FROM schema_migrations WHERE version = 1520")
+    before = list(conn.iterdump())
+    conn.close()
+    with pytest.raises(NewerDatabaseError) as err:
+        await Database.open(path)
+    text = str(err.value)
+    assert "20990101000000_from_the_future" in text
+    assert "newer version" in text
+    assert "copy of the data folder" in text
+    conn = connect(path)
+    assert list(conn.iterdump()) == before
+    conn.close()
+
+
+def test_a_lower_version_of_a_parallel_branch_still_applies(tmp_path: Path) -> None:
+    source = tmp_path / "migrations"
+    source.mkdir()
+    _write(source, "0001_a.sql", "CREATE TABLE a (x INTEGER) STRICT;")
+    _write(source, "20260201000000_c.sql", "CREATE TABLE c (x INTEGER) STRICT;")
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, source)
+    _write(source, "20260101000000_b.sql", "CREATE TABLE b (x INTEGER) STRICT;")
+    assert migrate(conn, source) == [20260101000000]
+    assert {"a", "b", "c"} <= _tables(conn)
+
+
+def test_the_app_ends_with_the_error_of_a_newer_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log has one line for a person, and no traceback."""
+    path = tmp_path / "db.sqlite"
+    _newer(path)
+
+    async def run() -> None:
+        await Database.open(path)
+
+    monkeypatch.setattr(entry, "_main", run)
+    monkeypatch.setattr(entry, "set_umask", lambda: None)
+    assert entry.main() == 3
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "20990101000000_from_the_future" in record.getMessage()
+    assert record.exc_info is None

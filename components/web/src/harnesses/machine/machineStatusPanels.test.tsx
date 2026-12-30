@@ -422,6 +422,19 @@ describe("/status (TASK-210.25)", () => {
     expect(await panel.findByText(/fault busy/)).toBeVisible();
   });
 
+  it("shows the error of the failed step (TASK-292.22)", async () => {
+    const { now } = app();
+    now.state = ok({
+      ...STATE,
+      failed: "limits",
+      failed_error: "the pool is busy",
+    });
+    const { panel } = await open("status", "Status");
+    expect(await panel.findByRole("alert")).toHaveTextContent(
+      "The machine did not get its new limits. Error: the pool is busy",
+    );
+  });
+
   it("says one thing about a machine that runs after its stop", async () => {
     const { now } = app();
     now.state = ok({ ...STATE, held: true, failed: "stop" });

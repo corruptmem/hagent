@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import time
 from pathlib import Path
@@ -227,7 +228,7 @@ class Old:
     def upgrade(self) -> None:
         """Run this migration only, not the ones after it."""
         only = self.early.with_name("only")
-        only.mkdir(exist_ok=True)
+        shutil.copytree(self.early, only, dirs_exist_ok=True)
         (only / NAME).write_text((default_source() / NAME).read_text())
         assert migrate(self.conn, only) == [VERSION]
 
@@ -633,10 +634,10 @@ def test_a_failed_migration_leaves_the_old_database(old: Old, tmp_path: Path) ->
     old.agent("P", sid("1"))
     before = old.dump()
     broken = tmp_path / "broken"
-    broken.mkdir()
+    shutil.copytree(old.early, broken)
     sql = (default_source() / NAME).read_text()
     (broken / NAME).write_text(sql + "\nSELECT * FROM no_such_table;\n")
-    with pytest.raises(MigrationError):
+    with pytest.raises(MigrationError, match="no_such_table"):
         migrate(old.conn, broken)
     assert old.dump() == before
 

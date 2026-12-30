@@ -131,7 +131,9 @@ INFO_PATH = "/api/integration"
 # loads every agent again when it reconnects.
 SEND_QUEUE_SIZE = 1024
 
-type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal]]]
+# The spend of an agent today, the rest of its budget, and the start of the budget
+# day of both.
+type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal, datetime]]]
 # The spent daily budgets of an agent as JSON objects (TASK-131).
 type BudgetSource = Callable[[str], Awaitable[list[dict[str, Any]]]]
 # The open pins of an agent (TASK-158): ``{"open", "titles"}``.
@@ -817,9 +819,10 @@ class LinkComponent:
                 self._last[agent.id] = last
         cost: Decimal | None = None
         remaining: Decimal | None = None
+        day_start: datetime | None = None
         if self._cost is not None:
             try:
-                cost, remaining = await self._cost(agent.id)
+                cost, remaining, day_start = await self._cost(agent.id)
             except Exception:
                 _LOG.debug("no cost data for agent %s", agent.id, exc_info=True)
         budgets = await self._budgets_of(agent)
@@ -850,6 +853,7 @@ class LinkComponent:
             status=status,
             running=running,
             cost_today_usd=None if cost is None else float(cost),
+            cost_day_start=day_start,
             last_result=last,
             outputs=outputs,
             inputs=await self._link_inputs(agent),

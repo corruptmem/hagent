@@ -1,9 +1,11 @@
 ---
 id: TASK-292.39
 title: 'Install guide and design documents: correct what the code does not do'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:49'
+updated_date: '2026-12-30 17:58'
 labels:
   - review
   - docs
@@ -33,3 +35,9 @@ Source: code review of 2026-12-30, findings F74, F84, F85, F86, F87, F88. The pr
 - [ ] #7 The table 'The export leaves out' of the install guide has rows for the access of connected programs and for `machine-proposals/`.
 - [ ] #8 `providers/breakpoints.py` holds no code that nothing reaches.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "perf"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

@@ -68,6 +68,10 @@ class AgentReader:
         you remove what belongs to an agent."""
         return await self._db.run(lambda c: store.stored_agent(c, agent_id)) is not None
 
+    async def enabled(self, agent_id: str) -> bool:
+        """The agent is live and on. It reads no definition."""
+        return await self._db.run(lambda c: store.enabled(c, agent_id))
+
     @staticmethod
     def find(conn: sqlite3.Connection, agent_id: str) -> Agent | None:
         """``get`` in the transaction of the caller. Use it when a write
@@ -237,11 +241,13 @@ class AgentService:
         parent_agent_id: str | None = None,
         person: Person | None = None,
         also: Callable[[sqlite3.Connection, str], None] | None = None,
+        adopt: str | None = None,
     ) -> Agent:
         """Create an agent.
 
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
-        ``also`` writes the rows of the caller in the same transaction
+        ``also`` writes the rows of the caller in the same transaction, and
+        ``adopt`` is the ID of the agent of a found machine
         (``store.create_agent``).
         """
         self.check(definition)
@@ -252,6 +258,7 @@ class AgentService:
                 parent_agent_id=parent_agent_id,
                 person=person,
                 also=also,
+                adopt=adopt,
             )
         )
         self._publish("created", agent)

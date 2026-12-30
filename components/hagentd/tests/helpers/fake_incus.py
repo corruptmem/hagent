@@ -65,6 +65,13 @@ class FakeIncus:
     full_disk_starts: int = 0
     # An error of a stop that still stops the machine (a full btrfs disk).
     stop_error: str | None = None
+    # The number of stops and deletes that fail and change nothing.
+    failing_stops: int = 0
+    failing_deletes: int = 0
+    # The read of one instance fails with a server error.
+    instance_error: bool = False
+    # Each read of this instance waits for the event.
+    slow_reads: dict[str, asyncio.Event] = field(default_factory=dict)
     # Seconds that each create takes before the instance exists (an image
     # unpack).
     create_delay: float = 0.0
@@ -136,6 +143,8 @@ class FakeIncus:
     terminal_input: list[bytes] = field(default_factory=list)
     # The shell takes no notice of the hang-up signal: only a kill ends it.
     hangup_ignored: bool = False
+    # The shell takes no input, as a program that stopped.
+    terminal_stuck: asyncio.Event | None = None
     # The images by fingerprint: the properties, the aliases and the parts of
     # the import (TASK-264.2). ``TEST_IMAGE`` is an image that a person made.
     images: dict[str, dict[str, Any]] = field(
@@ -399,6 +408,10 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
         return fake.instances.get(request.match_info["name"])
 
     async def get_instance(request: web.Request) -> web.Response:
+        if fake.instance_error:
+            return _error(500, "the fake refused the read")
+        if gate := fake.slow_reads.get(request.match_info["name"]):
+            await gate.wait()
         found = find(request)
         if found is None:
             return _error(404, "Instance not found")
@@ -520,6 +533,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             return _error(404, "Instance not found")
         if found["status"] == "Running":
             return op(ok=False, err="The instance is running")
+        if fake.failing_deletes > 0:
+            fake.failing_deletes -= 1
+            return op(ok=False, err="the fake refused the delete")
         del fake.instances[request.match_info["name"]]
         fake.snaps.pop(request.match_info["name"], None)
         return op(ok=True)
@@ -574,6 +590,9 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
                 return op(ok=False, err="The instance is already stopped")
             if fake.stop_gate is not None:
                 await fake.stop_gate.wait()
+            if fake.failing_stops > 0:
+                fake.failing_stops -= 1
+                return op(ok=False, err="the fake refused the stop")
             found["status"] = "Stopped"
             if fake.events:
                 await fake.lifecycle(
@@ -649,6 +668,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
                     await ws.send_bytes(chunk)
                 async for message in ws:
                     fake.terminal_input.append(message.data)
+                    if fake.terminal_stuck is not None:
+                        await fake.terminal_stuck.wait()
                     if message.data == b"exit\r":
                         operation["status"] = "Success"
                         break

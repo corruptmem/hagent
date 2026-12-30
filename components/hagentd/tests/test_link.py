@@ -18,7 +18,7 @@ import logging
 import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -56,6 +56,8 @@ from helpers.wait import WAIT_SECONDS, wait_until
 from yarl import URL
 
 FIXTURE = Path(__file__).resolve().parents[3] / "docs" / "link-messages.json"
+# The start of the budget day of each cost.
+DAY_START = datetime(2026, 12, 5, tzinfo=timezone(timedelta(hours=1)))
 
 
 # ------------------------------------------------------------------ fakes
@@ -143,8 +145,8 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         router = turns_router(turns)
         costs: dict[str, tuple[Decimal, Decimal]] = {}
 
-        async def cost(agent_id: str) -> tuple[Decimal, Decimal]:
-            return costs.get(agent_id, (Decimal(0), Decimal(1)))
+        async def cost(agent_id: str) -> tuple[Decimal, Decimal, datetime]:
+            return *costs.get(agent_id, (Decimal(0), Decimal(1))), DAY_START
 
         guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
         http.add_middleware(guard.middleware)
@@ -669,6 +671,7 @@ async def test_status_running_budget_and_last_result(env: Env) -> None:
         msg = await receive_type(ws, "agent")
     assert msg["agent"]["status"] == "budget_spent"
     assert msg["agent"]["cost_today_usd"] == 0.5
+    assert msg["agent"]["cost_day_start"] == "2026-12-05T00:00:00+01:00"
     assert msg["agent"]["last_result"]["result"] == "r1"
     assert msg["agent"]["last_result"]["status"] == "ok"
     # A new connection loads the last result from the database.
@@ -915,14 +918,14 @@ async def test_a_second_connection_does_not_hide_a_new_status(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_22(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_the_revision(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 23)
+    assert (hello["protocol"], hello["revision"]) == (1, 24)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (

@@ -614,6 +614,7 @@ of its own error shape that best fits it.
 | `person_not_found` | A message names a person who is not in the list of the people (section 5.7.2). | 404 | n/a | n/a | n/a | n/a |
 | `not_supported` | The path or command is outside the subset. | 404 | `invalid_request_error`, `not_supported` | `not_found_error` | 404 | `unknown_command` |
 | `scope_denied` | The scope check refused the call. | 403 | `permission_error`, `scope_denied` | `permission_error` | 403 | `unauthorized` |
+| `agent_off` | The operator turned the agent off or deleted it, and its machine still stops (section 5). | 403 | `permission_error`, `agent_off` | `permission_error` | 403 | n/a |
 | `model_not_allowed` | The model is unknown or `allowed_models` does not allow it. | 403 | `permission_error`, `model_not_allowed` | `permission_error` | n/a | n/a |
 | `budget_spent` | A budget refused the reservation. | 402 | `insufficient_quota`, `budget_spent` | `billing_error` | n/a | n/a |
 | `rate_limited` | A runaway limit refused the call. | 429 | `rate_limit_error`, `rate_limited` | `rate_limit_error` | 429 | `home_assistant_error` |
@@ -639,7 +640,7 @@ of its own error shape that best fits it.
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request, an output with a new unit (sections 5.3, 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
 | `inbox_full` | An inbox has too many waiting items (sections 5.7.6, 6). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
-| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). | 403 | n/a | n/a | n/a | n/a |
+| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). Or a model call has a field, a tool or media that the channel does not pass (section 5.1). | 403 | `permission_error` | `invalid_request_error` | n/a | n/a |
 
 Rules:
 
@@ -718,6 +719,16 @@ SDKs retry such a status. This also covers faults that can pass, such as
 `ha_unavailable` (503). That is intended: the SDKs retry at once in a
 short loop, and the agent code decides when to try again.
 
+**An agent that is off (TASK-292.12).** The machine needs time to stop: up to 30 s, or
+longer when the stop fails. The channel does not wait for this. When the operator turns
+the agent off or deletes it:
+
+- Each new request gets the code `agent_off`. HA and the provider get nothing. The app
+  reads the switch in the database for each request.
+- The app ends the open requests of the agent at once: the HA WebSockets, the radio
+  streams, the model calls and the long polls.
+- `/otel/...` still takes the traces. They only record what the agent did.
+
 ### 5.1 Model APIs: `/llm/openai/v1/...` and `/llm/anthropic/v1/...`
 
 **Subset.** Pydantic AI 2.80.0, `openai` 3.66.0 and `anthropic` 2.18.0
@@ -742,7 +753,11 @@ and other tools read it to check a key.
 - The channel accepts a key in `Authorization: Bearer` or in
   `x-api-key`, and ignores it. It removes both headers and adds the
   upstream key of the surface.
-- It passes `anthropic-version` and `anthropic-beta` through.
+- It passes `anthropic-version` through. Of `anthropic-beta`, it passes only the
+  values of the list `ANTHROPIC_BETAS` in `providers/relay.py`. It drops each other
+  value.
+- It passes only the fields, the tools and the media of closed lists. See "Closed
+  lists" below.
 - `model` must name a model that the meter knows and that the setting
   `allowed_models` allows (TASK-157). The harness settings of the machine
   harness can narrow the list (ADR note of 2026-12-09 on per-harness
@@ -771,8 +786,9 @@ and other tools read it to check a key.
   refuses a higher, unknown or unbounded effort with HTTP 403
   `model_not_allowed`.
 - **The check is closed.** On a capped model, the relay refuses each
-  top-level field that `json_effort.py` does not list, and the text names the
-  field. It also refuses an effort inside the conversation
+  top-level field that `json_effort.py` does not know, and the text names the
+  field. Its lists are the closed lists below, without the fields that can hide an
+  effort. It also refuses an effort inside the conversation
   (`configuration_update`, or `output_config` in a message), the effort of a
   hosted tool, the reasoning mode `pro`, and a conversation that the provider
   holds (`previous_response_id`, `conversation`, `thread`). For OpenRouter it
@@ -831,9 +847,8 @@ The rules of this section apply, with these differences:
 
 - The meter reserves the expected cost before the upstream call, as
   design section 17 says: the prompt with a cold cache, and the full
-  output limit. A request without `max_tokens` (OpenAI) reserves the
-  output limit of the model from the price table. The channel does not
-  add a field to the request.
+  output limit. A request without an output limit gets the limit that the
+  app reserves (see "Output limit" below).
 - **Prompt cache (TASK-210.37).** The channel sends the cache marks of a
   request to the provider. A write into the prompt cache can
   cost more than uncached input: for Anthropic 1.25 times for 5 minutes, and 2
@@ -914,24 +929,33 @@ The rules of this section apply, with these differences:
   - An inline PDF keeps the request text rate of 1 token per 3 base64
     characters. The relay has no quick, reliable way to estimate how
     much text the provider extracts. A small compressed PDF can expand
-    to much more text. For media by URL or file ID, the estimate counts
-    the reference in the request. Reported usage corrects the estimate
-    after the call.
+    to much more text. Reported usage corrects the estimate after the call.
   - A known context window caps the total input estimate. The estimate
     works without a known context window.
-- The output reservation uses the request limit
-  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`).
-  The price table has no output limit for each model. So a request
-  without a limit reserves the setting `chat_max_output_tokens`, and the
-  meter records the real cost after the call.
-- The reservation counts one choice. A chat request with `n` above 1
-  makes more output. The tools of the responses API that have a fee of
-  their own (`web_search`, `code_interpreter`) are not in the token
-  price. After an OpenRouter call, the meter records the real cost
-  (`usage.cost`). After a direct OpenAI call, the recorded cost does not
-  hold these parts.
+- **Output limit (TASK-292.44).** The output reservation uses the request limit
+  (`max_tokens`, `max_completion_tokens` or `max_output_tokens`). A value that is
+  not a whole number above 0 is refused. Only for Anthropic, `max_tokens: 0` passes: the
+  call fills the prompt cache and makes no output, so the app reserves the input. When a request has no limit, the relay puts
+  the limit that it reserves into the request. The provider then cannot make more
+  output than the reservation has. The limit also counts the thinking of the model.
+  - The relay tries 32,000, 16,000 and 8,000 tokens and then the setting
+    `chat_max_output_tokens` (default 4,096). It takes the first one that fits the
+    budgets. A step above the last one must fit two times, so that one call leaves
+    room for other calls. A larger setting is the lowest limit.
+  - No limit is above the maximum of the model. The daily OpenRouter list has this
+    maximum (`top_provider.max_completion_tokens`), and `output_limits.py` has it for
+    the older OpenAI models. The steps above the setting also stay in the rest of
+    the context window.
+  - The limit is above the token budget for the thinking in the request
+    (`reasoning.max_tokens` or `thinking.budget_tokens`). When this budget is not below
+    the maximum of the model, the relay refuses the call (`bad_request`), and the text
+    names both numbers.
+  - A decision call gets no limit, because its output costs nothing.
+- The output reservation counts each answer that a chat request asks for (`n`).
 - A direct OpenAI chat stream sends its usage only when the request sets
-  `stream_options.include_usage`. The channel does not add the field. A
+  `stream_options.include_usage`. The relay always sets it (TASK-292.44). When the
+  program did not ask for it, the relay removes the usage chunk from the stream: the
+  chunk with `usage` and an empty list `choices`. A
   stream without usage costs an estimate (design section 18). The relay
   counts the UTF-8 bytes of the streamed output (the text, the thinking
   text and the tool call arguments of each delta, also of each choice).
@@ -965,6 +989,70 @@ The rules of this section apply, with these differences:
   of the channel itself (a refusal, the 502 of the key case, a reply that
   is not JSON) carry `x-should-retry: false`.
 - The meter records each call with the purpose `machine`.
+- **A call that breaks (TASK-292.2).** The connection to the provider can fail before
+  the machine has a part of the answer. The machine then gets `upstream_error` (502)
+  with `x-should-retry: false`, because a retry of the SDK would pay again. When the
+  request had left the app, the provider can have done the work. So the call costs
+  the estimate, which is the input of the reservation. A program that closes its
+  connection before the answer starts causes the same cost. A connect error costs
+  nothing, because no request left the app.
+- **Time limits (TASK-292.2).** The read timeout of a stream is
+  `chat_read_timeout_seconds` (default 120 s). It limits each gap between two parts.
+  An unstreamed call sends nothing until its end, so its read timeout is the request
+  limit of 900 s.
+
+**Closed lists (TASK-292.1).** The provider reads each field of a request, and it
+adds new fields at any time. So the relay passes only what `json_fields.py` lists.
+It refuses each other request with HTTP 403 `request_not_allowed`, and the provider
+gets no request. The text names the field, for example `tools[0]`. The SDK of the
+agent puts this text into its error. The default agent shows it in the span of the
+model call and as the cause of the item that waits.
+
+A **provider tool** is a tool that the provider runs, for example a web search. The
+provider can then connect to a host that the request names. The egress list of the
+machine does not see this connection.
+
+| Part of a request | What passes | What the relay refuses |
+|---|---|---|
+| Top-level fields | The list of the surface | Each other field, also with the value `null` |
+| Tools | `function`, `custom`, and the tools that the program runs: `apply_patch`, `local_shell`, `shell` with the environment `local`, `computer`, and the bash, text editor, memory, computer and browser tools of Anthropic. Also `tool_search` with `execution: "client"`, and the tool search of Anthropic (see below). | Each other type, for example `web_search`, `web_fetch`, `code_interpreter`, `code_execution`, `image_generation`, `file_search`, `tool_search` that the provider runs, `mcp`, `mcp_toolset` and `openrouter:*` |
+| Other ways to a provider tool | Nothing | `web_search_options`, `plugins`, `container`, `mcp_servers`, and a model that searches in each call (`:online`, `perplexity/*`, and the search and research models of OpenAI) |
+| Media | Data in the request: a data URL or base64 | A URL, and a file ID |
+| Content | The part types and the item types of the list | Each other type, for example `item_reference` and `compaction_trigger` |
+| Data that the provider holds | Nothing: the account of the app is the same for each agent | `previous_response_id`, `conversation`, `prompt`, `thread` |
+| Price | `service_tier` as `auto` or `default` (Anthropic: `auto` or `standard_only`), `speed` as `standard`, `inference_geo` as `global` | Each other value, for example `priority`, `flex`, `fast` and `us`. The price table does not have these prices. |
+| Audio | Audio input on OpenRouter, which reports the cost | Audio output, and audio input on OpenAI: the price table has no audio price |
+| Work that the usage does not count, or that comes later | `context_management` of Anthropic that removes old tool results or old thinking | `background`, a compaction by the provider, `fallbacks`, the reasoning mode `pro` |
+
+- A field of the list with a value that asks for nothing passes, for example
+  `background: false`, `mcp_servers: []` or `previous_response_id: null`.
+- The arguments of a tool call, a JSON schema and the past work of a provider tool in
+  the history are data. The relay checks only the files in such a record, for example
+  the document in a `web_fetch_tool_result`: the provider reads the file again, so the
+  media rules apply. The URL of the record itself only says where the answer came from.
+- **The tier of OpenAI.** In a chat or a Responses call to OpenAI, the relay always
+  sends `service_tier: default`, the standard price. Without the field, or with `auto`,
+  OpenAI takes the tier of the project of the operator. That tier can have a higher
+  price, and the price table does not have it.
+- **Tool search.** This tool finds the tools that the model needs, so that a request
+  can have many tools. The relay passes the one of Anthropic (`tool_search_tool_*`),
+  although Anthropic runs it. The documents of Anthropic say that it searches only the
+  tools of the request, in memory. They also say that it is not metered, and that a tool
+  that it loads counts as input tokens. So it uses no host and its price is known. The
+  documents of OpenAI do not give the cost of a search that OpenAI runs. OpenRouter runs
+  more than one model turn for it. So there, only a search that the program runs passes.
+- **A model that searches the web in each call** is not in the model list of the agent.
+  When it is the saved model of the agent, `/self` keeps it and says why it is blocked.
+- A cache breakpoint of OpenAI must have the lifetime `30m`. The reservation reads
+  only the lifetime of the request.
+- The lists come from the request types of the SDKs, the references of the providers,
+  and the requests that real programs send: the default agent, Codex CLI, Claude Code
+  and pi. `tests/fixtures/relay_requests.json` has the shapes of these requests. An
+  SDK update with a new field fails a test, and the field then needs a decision.
+- **Coding programs in a machine.** Codex sends the tool `web_search` by default for
+  some models. Set `web_search = "disabled"` in its `config.toml`. Do not use its
+  fast mode: it sends `service_tier: priority`. In Claude Code, forbid the tool
+  `WebSearch`, and do not use the fast mode.
 
 ### 5.2 HA APIs: `/ha/api/...` and `/ha/api/websocket`
 
@@ -1496,6 +1584,9 @@ budget day from the meter (TASK-210.4).
   is 0 or less, or it refused a call of this agent in the last 30 minutes that
   needs more than the rest. A refused call of another agent does not count. So
   no agent can stop the others with a large call that costs nothing.
+- `limits` gives the limits in the Incus config of the machine (TASK-292.22). A
+  value is `null` when Incus has no limit that the app can read. While Incus does
+  not answer, each value is `null`: the app does not know the limits then.
 - `allowed_models` gives each permitted model key once. The previous
   choice of an existing machine comes first if permitted. Next comes
   `openai/gpt-5-mini` if permitted, then literal entries in setting order,
@@ -1731,7 +1822,7 @@ Fields of `POST /messages`:
 | `title` | text | 1 to 120 characters, one line after the app joins the lines. Needed with `pin`, `choices` or `notify`. |
 | `pin` | boolean | Default false. True pins the message. |
 | `choices` | list or `null` | See section 5.7.1. A question is always pinned. |
-| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. |
+| `expires_at` | time or `null` | Only with `choices`. 1 minute to 30 days after now. The call itself takes time, so the app takes a time from 50 seconds after its own clock. |
 | `inbox` | name or `null` | Only with `choices`. The inbox that gets the answer or the expiry (section 5.7.6). The default is `default`. |
 | `notify` | `null`, `normal` or `critical` | Section 5.7.5. |
 | `to` | list of person IDs or `null` | 1 to 50 IDs of `GET /people`, each once. Only with `notify`, `pin` or `choices`: with none of them no notice goes out. |
@@ -2011,7 +2102,7 @@ Kinds:
 | Kind | Cause | `data` | Made by |
 |---|---|---|---|
 | `message` | `operator` | `text` (1 to 8000 characters), `options` and `options_version` (section 5.7.7), `attachments` (section 5.7.8), `in_reply_to` (`null` or `{"id", "title", "quote"}`: the message that the operator answers, with a quote of at most 2000 characters), `user_id` and `user_name` (below, "The person"), and `answers_question` (the ID of the question, only when the message closed one) | an operator message in the chat (section 18) |
-| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message | a message of a connected program (`design.md` section 6.1) |
+| `message` | `outside` | `text`, which starts with a line of the app about the sender, and `outside` (`access_id`, `program`, `user_id` and `user_name`: the program and the person who connected it). `user_id` and `user_name` of the item are `null`, because no person wrote the message. The default agent shows the text to its model as data, with the name of the program | a message of a connected program (`design.md` section 6.1) |
 | `answer` | `operator` | `message_id`, `choice` (`{"id", "label"}`), `text` or `null`, `user_id` and `user_name` | an answer to a question |
 | `question_expired` | `question` | `message_id`, `title` | the expiry of a question |
 | `invocation` | `invocation` | `source` (the router source), `text`, `data`, `result_schema` or `null` | an invocation that waits for a result (section 7.1) |
@@ -2065,7 +2156,7 @@ Routes:
 
 | Request | Body | Response |
 |---|---|---|
-| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
+| `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>&kind=<kind>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
 | `POST /inbox/items` | `{"name": "tank-low", "inbox"?, "text"?, "data"?, "key"?, "merge"?}` | `201` with `{"id", "inbox", "created": true, "merged": false}`; `200` for a repeated key or a merge |
 | `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
 | `POST /inbox/<id>/lease` | `{"seconds": 600}` | `200` with `<item>`: the lease starts again |
@@ -2102,6 +2193,9 @@ inboxes of the agent. One ack can hold items of more than one inbox.
 - `queued` counts the items of this inbox that wait after this read.
   `dropped` counts the items of this inbox that the limits dropped in the last
   24 hours. A refused add is no drop.
+- If `kind` is set, the read waits for and leases only items of that kind.
+  The counts still cover the whole inbox. The default agent uses
+  `kind=invocation` for a few more items when it holds its limit of items.
 
 `POST /inbox/items` adds one event to an inbox of the agent:
 
@@ -2442,7 +2536,7 @@ read.
 **`instructions` (TASK-210.34).** This field has no meaning for a machine
 agent. For the other harnesses it holds the fallback instructions. A
 machine agent gets its job from `operator_instructions` (the brief), and
-its way of work from `/etc/hagent-agent/instructions.md` in the machine.
+its way of work from `/srv/agent/src/agentd/instructions.md` in the machine.
 The definition needs a value, so the field stays in it with its default.
 The definition view and the creation screen do not show it. No route of
 the channel gives it. A change of it wakes nobody (section 11.1).
@@ -3820,9 +3914,24 @@ does not report the unpacked image size). `GET /self` shows
 `machine.limits` can set a lower memory, CPU or disk limit for one machine.
 The settings are the ceilings: a save above a setting fails, and the outer
 shell also clamps each value to the setting when it applies it. So a later
-lower setting applies at once. The outer shell patches the Incus config and
-the root disk at the next converge, with no restart. Section 19 has the
-rules.
+lower setting applies at the next start of the app. The outer shell patches the
+Incus config and the root disk at the next converge, with no restart of the
+machine. Section 19 has the rules.
+
+The config key `user.hagent.limits` holds the limits that the app wrote last
+(TASK-292.22). The app writes the limits when this key is not the wanted value,
+in one patch with the key. So a patch that failed runs again. A limit that a
+person changed with Incus stays until the limits of the agent or the settings
+change. A machine from an app without this key gets the limits once, at the first
+start after the update. This can raise a limit that a person lowered with Incus,
+because the app cannot tell it from an old one.
+
+The app writes the root disk only when its size is another one. It then keeps the
+settings `limits.read`, `limits.write`, `limits.max`, `size.state` and
+`boot.priority` of the disk. It names each other setting that it removes in the log.
+
+`GET /self` reads the limits from the Incus config, so it shows what the
+machine has. A limit that Incus does not have is `null`.
 
 **A full disk (TASK-210.38).** Incus writes its own files, for example
 `backup.yaml`, into the volume of the machine at each start and each
@@ -4049,6 +4158,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_steps` | Action and time | One | Clear after the action or at restart. Delete | `machine/states.py` |
 | `Machine disk` | One root volume | 10 GiB plus image allowance | Delete the machine and its snapshots | `machine/config.py`, `machine/limits.py`, `machine/lifecycle.py` |
 | `machine_versions` | Snapshot reference and label of 200 characters | 60 agent saves per day, machine disk cap | Version policy. Keep removed references for two days. Delete | `machine/versions.py` |
+| `machine_reverts` | Two version names, the time and the installation ID | One, only for an agent that exists | Remove at the end of the revert, also after a fault that ends it. A revert that the app did not finish keeps it until the next start or repair. Delete | `machine/versions.py`, `agents/store.py` |
 | `machine_backup` | 100 exclusion patterns | One list | Replace on change. Delete | `machine/export.py`, `machine/versions.py` |
 | `machine_repos` | Path 4,096 bytes | 16 registrations, 2 GiB per mirror and 8 GiB with quarantines per agent | Unregister releases sync and push state. Delete | `agents/definition.py`, `machine/repos.py`, `machine/mirror.py` |
 | `machine_origins` | Port | One from the configured range | Delete | `machine/origins.py` |
@@ -4908,6 +5018,8 @@ The operator sees the records in the /report panel (`GET
     shell restores the broken version, starts the machine again and
     gives the error. So the machine is never on the target version with
     an error to the operator.
+  - The app stops in the middle: the next start finishes the revert
+    (section 14, "The start of the app").
   - The `/mnt/broken` device fails: the revert goes on without it. The
     answer and the wake item have `broken_mounted: false`.
   - A version can lack the disk devices below `/hagent` after a failed
@@ -5124,18 +5236,102 @@ Implementation (TASK-210.3):
   other harnesses and the app go on.
 - After the check passes, the app converges each machine in a
   background task: each machine agent and each machine of the install.
-  A machine without an agent goes. A machine of an agent that is off
-  stops. A machine of an agent whose definition does not load stops and
-  stays (TASK-292.20). A machine of an agent that is on starts (machines
-  have `boot.autostart=false`), and an agent made while the harness was
+  The machine of an agent that a person deleted goes. A machine that no agent
+  ever had stops and stays (see "Unknown machines"). A machine of an agent that is off
+  stops. A machine of an agent whose definition does not load stops and stays
+  (TASK-292.20). A machine of an agent that is on starts (machines have
+  `boot.autostart=false`), and an agent made while the harness was
   unavailable gets its machine.
 - Each change of one agent runs under one lock of that agent. The step
   reads the agent again under the lock, so the end state follows the
   last change. A delete during a slow create leaves no machine.
+- A step that fails runs again with no restart of the app (see "The repair").
 - The check runs at each app start, on the event loop. The Settings
   action "Check again" (`POST api/harnesses/machine/check`, TASK-210.10)
   runs it again in a thread. Only a start binds the runtime: a check that
   passes after a start without the runtime gives `restart_needed`.
+
+### The repair (TASK-292.22)
+
+Each 60 s the app compares the agents with the instances in Incus. This check is
+the **repair**. It does these steps:
+
+| What it finds | What it does |
+|---|---|
+| The agent is off, and its machine runs | Stop the machine. |
+| A person deleted the agent, and its machine exists | Delete the machine. |
+| The last converge of the agent failed | Converge again. |
+| A stop failed | Stop the machine again. |
+| Incus did not take the limits | Set the limits again. |
+
+- The repair starts a machine only after a start of the app that failed. It starts
+  no machine in the maintenance mode, and it plans no start for the end of the mode.
+- A machine that crashed stays off. So does a machine that the operator stopped.
+- After each failure of one step of an agent, the next try of this step waits
+  longer: 1, 2, 4, 8 and then 15 minutes. Another step has its own time: a new stop
+  does not wait because an old start or a change of the limits failed.
+- At most 4 repair tasks run. The next look does not wait for them, so one slow
+  machine does not hold the others. The stops and the deletes go first, and the
+  other steps take at most 2 of the tasks.
+- The repair skips an agent while another step of its machine runs.
+- The status of the agent names the failed step and its error until the step
+  works. A deleted agent has no status, so System health shows its machine.
+
+### The start of the app (TASK-292.34)
+
+- **The channels come first.** The app opens the channel of each machine that runs,
+  for all agents at the same time. So one slow machine does not hold the channels of
+  the others. A machine that does not run gets its channel at its start.
+- **The converge** then runs for at most 4 agents at the same time.
+- **A revert that the app did not finish.** The table `machine_reverts` has a row
+  while a revert runs: from the save of the broken version to the wake item. When the
+  app finds a row, it stops the machine, restores the version again, sets the values
+  of the outer shell and puts the wake item into the inbox. It deletes the row in the
+  same transaction, so the agent gets one item. The item goes in also when the inbox
+  is full. Only after this can the machine start. When the transaction fails, the
+  row stays and the machine stays off until the repair tries again.
+- The second restore loses no work, because the app first looks at the time of the
+  last start in Incus. When the machine started since the revert began, the app
+  keeps the disk as it is, deletes the row and writes an error to the log. This is
+  also the case when a restored database has the row of an old revert.
+- The app finishes such a revert also for an agent that is off and in the maintenance
+  mode. It does not start the machine then.
+- When a version of the revert is gone, the app does the same.
+- A fault of Incus leaves the row. The repair tries again.
+- The row holds the installation ID of the app that began the revert. Another
+  install, for example one with a restored database and a new ID, does not go on
+  with it and does not change the machine. After a person adopted the machine, the
+  app deletes the row and keeps the disk.
+
+### Unknown machines (TASK-292.8)
+
+Incus keeps the machines, and the database keeps the agents. After the restore
+of an older export, or with an empty database, Incus can have machines that no
+agent of the database has. Such a machine is an **unknown machine**. Its files
+and versions can be the only copy of the work of an agent.
+
+- Each machine has the config key `user.hagent.installation_id`: the
+  **installation ID** of the hagent that made it or that adopted it. An
+  installation ID is the random ID of one install, and an export keeps it.
+- A machine from an older hagent has no such key. When the database has its
+  agent, the app writes the key at the next start, and the machine goes on.
+- The app never deletes an unknown machine by itself. Only a delete of the
+  agent, which the database records, deletes a machine.
+- At its start, the app stops each unknown machine that has no ID or its own ID.
+  Its disk and its versions stay. The retention of the versions leaves it alone.
+- The app never changes a machine with the ID of another install: it does not
+  start, stop or delete it, also not when the database has an agent with the same
+  ID. It also leaves the files below `/hagent/run` of this machine as they are, and
+  it writes none before Incus tells the ID. The maintenance mode of this install
+  does not count it.
+- An empty database has a new installation ID. The machines of the old database
+  then count as machines of another install, so the app names them and leaves
+  them as they are.
+- The log names each unknown machine at the start. The System health page shows
+  them. There a person deletes a machine or adopts it.
+- **Adopt** makes an agent with the ID of the machine. The agent is off and has no
+  HA access, no web access and no skill. When the database has the agent already,
+  adopt only writes the key.
 
 ## 15. Changes to the ADR
 
@@ -5934,9 +6130,10 @@ option for each one:
   16 KiB. The worker is a **sub-interpreter**: a second Python interpreter in the
   same process, with its own interpreter lock. The rules:
   - **Steps.** The step `read` counts and parses the body. It returns only small
-    values: the model, the output limit, `stream`, the count of the values and
-    the names of the OpenRouter fallback fields. The app then checks the key, the
-    model and the fallback fields, as before. The step `write` applies the
+    values: the model, the output limit, `n`, the thinking budget, `stream`, whether
+    the program asks for the usage, the count of the values, the names of the
+    OpenRouter fallback fields and the refused parts. The app then checks the key,
+    the model and these parts. The step `write` applies the
     changes of the app and writes the bytes. The step `answer` reads the usage from
     the answer to a decision call (section 5.1). `json_body.py` has the code of the
     steps, and a small body uses the same code in the app.
@@ -7214,6 +7411,9 @@ device that makes a program act as if a person types at a real terminal.
 - **The end of a shell.** When the panel closes, the app sends `SIGHUP` to
   the shell. After 2 seconds it sends `SIGKILL`. So no shell stays after its
   panel. When the shell ends, the panel tells so and offers a new shell.
+- **An input that waits (TASK-292.34).** A program that reads no input fills the
+  buffers. When one input waits 10 s for the machine, the app ends the terminal with
+  the error `timeout`, and its place is free.
 - **Limits.** 2 open terminals for each agent and 8 for all agents. An input
   message has at most 64 KiB, so the panel sends a long paste in parts of
   32 KiB. The machine must run: the route does not start
