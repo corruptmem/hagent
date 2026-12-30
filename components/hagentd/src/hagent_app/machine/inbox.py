@@ -142,6 +142,7 @@ REMOVABLE = frozenset(
 # invocation has its fallback result, and the times of a planned stop are over.
 NOT_RESENDABLE = {
     "invocation": "the caller has its fallback result already",
+    ROOM_NEWS: "the next news of the room brings the same messages",
     SHUTDOWN: "the plan of the stop is old",
 }
 # The value of ``data.ended_by`` of a removed item.
@@ -261,6 +262,14 @@ class Item:
         return self.keep_reason is None
 
     @property
+    def has_own_limit(self) -> bool:
+        """True for an event and a change of an input: they do not count for the
+        limit of the other waiting items (``waiting_count``)."""
+        return self.kind == EVENT or (
+            self.kind == "trigger" and self.cause == INPUT_SOURCE
+        )
+
+    @property
     def no_resend(self) -> tuple[str, str] | None:
         """Why the operator cannot send the item again: an error code and a
         text, or ``None``."""
@@ -291,14 +300,15 @@ class Item:
             "data": self.data,
         }
 
-    def for_operator(self) -> dict[str, Any]:
-        """The item object of the management API."""
+    def for_operator(self, *, agent_on: bool = True) -> dict[str, Any]:
+        """The item object of the management API. An agent that is off gets no item
+        again."""
         return {
             **self.to_json(),
             "ended_at": self.ended_at,
             "removable": self.removable,
             "removed": self.removed,
-            "resendable": self.no_resend is None,
+            "resendable": agent_on and self.no_resend is None,
             "resent_from": self.resent_from and item_id(self.resent_from),
             "resent_as": self.resent_as and item_id(self.resent_as),
         }
@@ -461,6 +471,25 @@ def waiting_count(
         (agent_id, inbox),
     ).fetchone()
     return int(row[0])
+
+
+def _full(inbox: str) -> str:
+    return f"the inbox {inbox} holds {MAX_WAITING_ITEMS} waiting items, the limit"
+
+
+def _events_full(
+    conn: sqlite3.Connection, agent_id: str, inbox: str
+) -> tuple[str, str] | None:
+    """The limit that refuses one more event, and its text."""
+    if waiting_count(conn, agent_id, inbox) >= MAX_WAITING_ITEMS:
+        return "inbox_full", _full(inbox)
+    if waiting_events(conn, agent_id) >= MAX_WAITING_EVENTS:
+        msg = (
+            f"the inboxes of the agent hold {MAX_WAITING_EVENTS} waiting events"
+            " together, the limit"
+        )
+        return "events_full", msg
+    return None
 
 
 def waiting_inputs(conn: sqlite3.Connection, agent_id: str) -> int:
@@ -766,8 +795,7 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
                 (agent_id, kind, stamp, inbox),
             )
             return Put(None)
-        msg = f"the inbox holds {MAX_WAITING_ITEMS} waiting items, the limit"
-        raise InboxError("inbox_full", msg)
+        raise InboxError("inbox_full", _full(inbox))
     if kind == "trigger":
         body = _counted(body, stamp)
     item = _insert(
@@ -1233,14 +1261,16 @@ class Inbox:
         if found.merged or found.created:
             action = "merged" if found.merged else "added"
             self._changed(agent_id, action, (event.inbox,))
-        if self._grown.get(agent_id, TRIM_STEP) >= TRIM_STEP:
-            await self._trim(agent_id)
+        await self._trim(agent_id)
         return found
 
     async def _trim(self, agent_id: str) -> None:
-        """Keep the bound of the stored ended events. Each event comes from an
-        add, so a check at the adds is enough. The program that adds waits for
-        it, and other work of the database runs between two batches."""
+        """Keep the bound of the stored ended events, after ``TRIM_STEP`` bytes.
+        Each event comes from an add or a resend, so a check there is enough. The
+        caller waits for it, and other work of the database runs between two
+        batches."""
+        if self._grown.get(agent_id, TRIM_STEP) < TRIM_STEP:
+            return
         self._grown[agent_id] = 0
         doomed = await self._db.run(lambda c: excess_events(c, agent_id))
         for start in range(0, len(doomed), TRIM_BATCH):
@@ -1267,32 +1297,19 @@ class Inbox:
             ).fetchone()
             if row is not None:
                 return Receipt(item_id(int(row[0])), inbox, created=False)
-        clock = time.monotonic()
-        adds = self._adds.setdefault(agent_id, deque())
-        while adds and adds[0] <= clock - ADD_WINDOW_SECONDS:
-            adds.popleft()
-        if len(adds) >= MAX_ADDS:
-            msg = f"more than {MAX_ADDS} adds in {ADD_WINDOW_SECONDS:.0f} s"
-            return "rate_limited", msg
+        fast = self._too_fast(agent_id)
+        if fast is not None:
+            return fast
         if event.merge:
             merged = _merge(
                 conn, agent_id, inbox, EVENT, event.name, event.body, iso(now)
             )
             if merged is not None:
-                adds.append(clock)
-                self._grow(agent_id, event)
+                self._count_add(agent_id, event.body)
                 return Receipt(merged.id, inbox, created=False, merged=True)
-        if waiting_count(conn, agent_id, inbox) >= MAX_WAITING_ITEMS:
-            msg = (
-                f"the inbox {inbox} holds {MAX_WAITING_ITEMS} waiting items, the limit"
-            )
-            return "inbox_full", msg
-        if waiting_events(conn, agent_id) >= MAX_WAITING_EVENTS:
-            msg = (
-                f"the inboxes of the agent hold {MAX_WAITING_EVENTS} waiting events"
-                " together, the limit"
-            )
-            return "events_full", msg
+        full = _events_full(conn, agent_id, inbox)
+        if full is not None:
+            return full
         item = _insert(
             conn,
             {
@@ -1307,15 +1324,26 @@ class Inbox:
             _counted(event.body, iso(now)),
             now,
         )
-        adds.append(clock)
-        self._grow(agent_id, event)
+        self._count_add(agent_id, event.body)
         return Receipt(item.id, inbox)
 
-    def _grow(self, agent_id: str, event: Event) -> None:
-        """Count the bytes of an add for the next ``_trim``. A merge can put
-        large data into a small item, so it counts as a new one."""
+    def _too_fast(self, agent_id: str) -> tuple[str, str] | None:
+        """The limit of the events in ``ADD_WINDOW_SECONDS``, and its text."""
+        adds = self._adds.setdefault(agent_id, deque())
+        while adds and adds[0] <= time.monotonic() - ADD_WINDOW_SECONDS:
+            adds.popleft()
+        if len(adds) < MAX_ADDS:
+            return None
+        return "rate_limited", (
+            f"more than {MAX_ADDS} adds in {ADD_WINDOW_SECONDS:.0f} s"
+        )
+
+    def _count_add(self, agent_id: str, body: Mapping[str, Any]) -> None:
+        """Count an event for ``_too_fast``, and its bytes for the next ``_trim``.
+        A merge can put large data into a small item, so it counts as a new one."""
+        self._adds.setdefault(agent_id, deque()).append(time.monotonic())
         if agent_id in self._grown:
-            size = len(json_text.dumps(event.body, ensure_ascii=False).encode())
+            size = len(json_text.dumps(body, ensure_ascii=False).encode())
             self._grown[agent_id] += size + ROW_BYTES
 
     def _check_polls(self, agent_id: str, inbox: str) -> None:
@@ -1715,13 +1743,15 @@ class Inbox:
     async def resend(self, agent_id: str, ident: str) -> Item:
         """Send a failed item again (TASK-293.7): add a copy with the same data to
         the same inbox. The failed item stays as the record, and each of the two
-        names the other. The files of a message go with the copy.
+        names the other. The files stay with the message that the agent got
+        (``Files.prune``).
 
         The copy has no invocation, because the one of the failed item ended. It
         has no merge key, so its data stays the same. Raise ``InboxError``:
         ``not_found``, ``not_resendable`` for a kind that cannot go again,
-        ``conflict`` for an item that did not fail or that went again already,
-        ``inbox_full``, or the refusal of a room."""
+        ``conflict`` for an item that did not fail or that went again already, the
+        limit of a new item of its kind (``_resend_limit``), or the refusal of a
+        room. The operator can then try again later."""
         now = self.now()
 
         def run(conn: sqlite3.Connection) -> Item:
@@ -1731,10 +1761,9 @@ class Inbox:
                     raise InboxError("not_found", f"no inbox item {ident!r}")
                 if old.no_resend is not None:
                     raise InboxError(*old.no_resend)
-                if old.kind == EVENT and waiting_events(conn, agent_id) >= (
-                    MAX_WAITING_EVENTS
-                ):
-                    raise InboxError("inbox_full", "too many events wait")
+                refusal = self._resend_limit(conn, old)
+                if refusal is not None:
+                    raise InboxError(*refusal)
                 new = insert_item(
                     conn,
                     agent_id,
@@ -1744,29 +1773,51 @@ class Inbox:
                     old.data,
                     now=now,
                     inbox=old.inbox,
+                    # ``_resend_limit`` has the limits of an event and an input.
+                    over_limit=old.has_own_limit,
                 ).item
                 if new is None:
                     # The error also undoes the count of the dropped item.
-                    raise InboxError("inbox_full", "too many items wait")
+                    raise InboxError("inbox_full", _full(old.inbox))
                 conn.executemany(
                     "UPDATE machine_inbox SET resent_from = COALESCE(?, resent_from),"
                     " resent_as = COALESCE(?, resent_as) WHERE id = ?",
                     [(old.row_id, None, new.row_id), (None, new.row_id, old.row_id)],
                 )
-                conn.execute(
-                    "UPDATE machine_files SET message_id = ? WHERE agent_id = ?"
-                    " AND message_id = ?",
-                    (new.id, agent_id, old.id),
-                )
                 after = _get(conn, agent_id, new.row_id)
                 assert after is not None  # noqa: S101 - written above
+                if old.kind == EVENT:
+                    self._count_add(agent_id, old.data)
                 return after
 
         item = await self._db.run(run)
         _LOG.info("the operator sent item %s of agent %s again", ident, agent_id)
         self._room_item(item)
         self._changed(agent_id, "added", (item.inbox,))
+        if item.kind == EVENT:
+            await self._trim(agent_id)
         return item
+
+    def _resend_limit(
+        self, conn: sqlite3.Connection, old: Item
+    ) -> tuple[str, str] | None:
+        """The limit that refuses one more event or change of an input: a code and
+        a text. ``insert_item`` has the limit of each other kind."""
+        if old.kind == EVENT:
+            found = self._too_fast(old.agent_id) or _events_full(
+                conn, old.agent_id, old.inbox
+            )
+            if found is None:
+                return None
+            code, text = found
+            return "rate_limited" if code == "rate_limited" else "inbox_full", text
+        if old.has_own_limit and waiting_inputs(conn, old.agent_id) >= (
+            MAX_WAITING_INPUTS
+        ):
+            return "inbox_full", (
+                f"{MAX_WAITING_INPUTS} changes of inputs wait for the agent, the limit"
+            )
+        return None
 
     async def get(self, agent_id: str, ident: str) -> Item | None:
         return await self._db.run(lambda c: get_item(c, agent_id, ident))

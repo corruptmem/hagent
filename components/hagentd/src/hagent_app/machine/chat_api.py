@@ -119,6 +119,8 @@ def chat_entries(
     agent_id: str,
     before: tuple[str, str] | None,
     limit: int,
+    *,
+    agent_on: bool = True,
 ) -> dict[str, Any]:
     """One page of the chat entries, newest first (section 18.2)."""
     rows = message_rows.chat_rows(
@@ -164,7 +166,7 @@ def chat_entries(
             row["failed"] = row.get("item_state") == "failed"
             item = item_of(row["id"])
             row["removed"] = item is not None and item.removed
-            row["resendable"] = item is not None and item.no_resend is None
+            row["resendable"] = agent_on and item is not None and item.no_resend is None
             entries.append({"type": "message", "cursor": cursor, **row})
             continue
         item = item_of(row.get("started_by"))
@@ -300,7 +302,7 @@ class MachineChatApi:
             at, _, ident = cursor.partition("~")
             before = (at, ident)
         page = await self._chat.db().run(
-            lambda c: chat_entries(c, agent_id, before, limit)
+            lambda c: chat_entries(c, agent_id, before, limit, agent_on=agent.enabled)
         )
         cards = [e for e in page["entries"] if e["type"] == "request"]
         if cards and self._decisions is not None:
@@ -520,7 +522,8 @@ class MachineChatApi:
     async def inbox(self, request: web.Request) -> web.Response:
         """GET: one page of the inbox items of the agent, newest first, and the
         waiting items of each inbox."""
-        agent_id = await self._agent(request)
+        agent = await self._machine_agent(request)
+        agent_id = agent.id
         self._parts()
         state = request.query.get("state")
         if state is not None and state not in ITEM_STATES:
@@ -546,7 +549,7 @@ class MachineChatApi:
         page = items[:limit]
         return self._json(
             {
-                "items": [i.for_operator() for i in page],
+                "items": [i.for_operator(agent_on=agent.enabled) for i in page],
                 "next_cursor": page[-1].id if len(items) > limit else None,
                 "inboxes": [{"inbox": name, "waiting": n} for name, n in counts],
                 "more_inboxes": more,

@@ -6599,12 +6599,19 @@ the message in the chat, and at the item in the /inbox panel.
   link the two items. The app sends each item again one time. When the new item fails
   too, the operator can send that one again.
 - **No invocation.** The invocation of the old item ended. The history shows its error,
-  and the new item has no invocation. The app starts the machine for the new item. The
+  and the new item has no invocation. The app asks for a start of the machine. While
+  a stop of the operator or the maintenance mode prevents it, the item waits. The
   reply of the agent comes into the chat as usual.
+- **Limits.** The new item passes the limits of a new item of its kind: the waiting
+  items of the inbox, the events of the agent, or the changes of its inputs. At a
+  limit, the app adds nothing and says which limit it is. The operator can try again
+  later.
 - **No merge.** A later fire of the trigger makes an item of its own.
-- **Files.** The files of a message go with the new item.
+- **Files.** The files stay with the old message, so the agent can still read them.
+  The new item lists them too. The app keeps a file while one of the two is there.
 - **Not possible.** An `invocation`: its caller has the fallback result. A `shutdown`:
-  its plan is old. An item of an agent that is off. A mention in a room must pass the
+  its plan is old. A `room_news`: the next news of the room brings the same messages.
+  An item of an agent that is off. A mention in a room must pass the
   checks of the room again.
 
 #### Pins

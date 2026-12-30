@@ -1560,7 +1560,8 @@ page before. An operator cancel of an invocation ends its queued item as
 - `ended_at` is the time of the end, else null.
 - `removable` is true when the operator can remove the item now.
 - `removed` is true when the operator removed the item.
-- `resendable` is true when the operator can send the failed item again now.
+- `resendable` is true when the operator can send the failed item again now. It is
+  false for an agent that is off.
   `resent_from` is the ID of the failed item that this item repeats, and `resent_as`
   is the ID of the item that repeats this one. Else they are null (TASK-293.7).
 
@@ -1601,12 +1602,14 @@ Errors: 404 `not_found`; 409 `not_removable` (the agent needs this item); 409
 
 The operator sends a `failed` item again (TASK-293.7). The request has no body. The
 app adds a new `queued` item with the same kind, cause and data to the same inbox and
-starts the machine. The answer is the new item, with `resent_from`. The old item stays
+asks for a start of the machine. The answer is the new item, with `resent_from`. The old item stays
 `failed`, and gets `resent_as`. `design-machine.md` section 18.9 gives the rules.
 
-Errors: 404 `not_found`; 409 `not_resendable` (an `invocation` or a `shutdown` item);
+Errors: 404 `not_found`; 409 `not_resendable` (an `invocation`, a `shutdown` or
+a `room_news` item);
 409 `conflict` (the item did not fail, or it went again already); 409 `agent_off`;
-409 `inbox_full`; 409 with the code of the room for a `room` item that the room does
+409 `inbox_full` or `rate_limited`, the limit of a new item of its kind; the message
+says which one, and the operator can try again later; 409 with the code of the room for a `room` item that the room does
 not permit now, for example `room_paused`.
 
 In the chat, an operator message has `resendable` too.
