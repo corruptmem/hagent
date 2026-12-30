@@ -19,6 +19,9 @@ definition-change version and the time of each agent save.
   nothing when the other versions fill it alone. The outer shell removes
   each version itself; Incus never expires one, and retention never
   removes the version at ``/mnt/broken``.
+- The snapshot of an export (``EXPORT_PREFIX``, TASK-293.20) is no version. No
+  list shows it, and retention does not count it. The export removes it, and the
+  hourly task removes the one of an export that somebody killed.
 - Disk use: the sum of the exclusive sizes (Incus ``size`` on btrfs).
   A new snapshot has almost no exclusive data: it grows when the machine
   changes its files. So the cap check runs before each save and in the
@@ -72,6 +75,10 @@ PREFIX: Mapping[Reason, str] = {
     "operator": "operator",
 }
 REASON: Mapping[str, Reason] = {v: k for k, v in PREFIX.items()}
+# The snapshot of an export. It has no reason and no record.
+EXPORT_PREFIX = "export"
+# An export reads one snapshot for 4 hours at most (``backup/machines.py``).
+EXPORT_HOURS = 6
 MAX_LABEL = 200
 # Records of removed versions stay this long for the save count.
 RECORD_DAYS = 2
@@ -159,9 +166,13 @@ class RevertResult:
 
 
 def snapshot_name(reason: Reason, now: datetime) -> str:
+    return _name(PREFIX[reason], now)
+
+
+def _name(prefix: str, now: datetime) -> str:
     stamp = now.astimezone(UTC).strftime("%Y%m%dt%H%M%Sz")
     tail = "".join(secrets.choice(_ALPHABET) for _ in range(6))
-    return f"{PREFIX[reason]}-{stamp}-{tail}"
+    return f"{prefix}-{stamp}-{tail}"
 
 
 def reason_of(snapshot: str) -> Reason | None:
@@ -170,6 +181,11 @@ def reason_of(snapshot: str) -> Reason | None:
     if not SNAPSHOT_NAME.match(snapshot):
         return None
     return REASON.get(snapshot.split("-", 1)[0])
+
+
+def _of_export(snapshot: str) -> bool:
+    prefix = snapshot.split("-", 1)[0]
+    return prefix == EXPORT_PREFIX and SNAPSHOT_NAME.match(snapshot) is not None
 
 
 def time_of(snapshot: str) -> datetime:
@@ -185,6 +201,27 @@ class _Snap:
     time: datetime
     bytes: int
     revert_error: str | None = None
+    # The order in the second of ``time``: the microsecond and the row.
+    order: tuple[int, int] = (0, 0)
+
+
+def _by_age(snap: _Snap) -> tuple[datetime, tuple[int, int], str]:
+    return snap.time, snap.order, snap.name
+
+
+def _order(
+    at: datetime, item: Mapping[str, Any], record: sqlite3.Row | None
+) -> tuple[int, int]:
+    """The place of a version in its second ``at``. The end of its name is random.
+    A version with no record has the time of Incus, some moments later."""
+    if record is not None:
+        return datetime.fromisoformat(record["created_at"]).microsecond, record["row"]
+    try:
+        late = datetime.fromisoformat(str(item.get("created_at"))) - at
+    except ValueError, TypeError:
+        return 0, 0
+    micros = late // timedelta(microseconds=1)
+    return min(max(micros, 0), 999_999), 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +230,8 @@ class Retention:
     and the disk use after their removal."""
 
     victims: list[str]
+    # Versions of the operator that go only after the new one is there.
+    later: list[str]
     used: int
     # The disk use that the cap cannot remove: definition-change, operator and
     # broken versions, the mounted version and the newest scheduled and agent
@@ -213,17 +252,18 @@ def retention_victims(
     version at ``/mnt/broken``: retention never removes it.
 
     The count rule keeps the newest scheduled, agent, definition-change and
-    operator versions, and removes the oldest ones first. It never removes the
-    newest operator version: a save that needs its place can still fail. The
-    age rule removes old definition-change and broken versions.
+    operator versions, and removes the oldest ones first. A save of the operator
+    can fail, so the version that it replaces is in ``later``. The age rule
+    removes old definition-change and broken versions.
 
     The cap removes the oldest scheduled versions first, then the oldest
     agent versions. It never removes the newest scheduled version or the
     newest agent version. When the versions that the cap cannot remove
     fill the cap alone, the cap removes nothing (review B1)."""
-    ordered = sorted(snaps, key=lambda s: (s.time, s.name))
+    ordered = sorted(snaps, key=_by_age)
     days = timedelta(days=config.version_days)
     victims: list[str] = []
+    later: list[str] = []
     keep = {
         "schedule": config.versions_scheduled,
         "agent": config.versions_agent,
@@ -238,10 +278,9 @@ def retention_victims(
     for reason, count in keep.items():
         if reason == adding:
             count -= 1  # noqa: PLW2901 - room for the new version
-        if reason == "operator":
-            count = max(1, count)  # noqa: PLW2901 - the newest one stays
         of_reason = [s for s in ordered if s.reason == reason]
-        victims.extend(
+        after = reason == adding == "operator"
+        (later if after else victims).extend(
             s.name
             for s in of_reason[: max(0, len(of_reason) - count)]
             if s.name != mounted
@@ -257,7 +296,7 @@ def retention_victims(
         and s.name != mounted
         and s.name not in counted
     )
-    left = [s for s in ordered if s.name not in victims]
+    left = [s for s in ordered if s.name not in {*victims, *later}]
     used = sum(s.bytes for s in left)
     candidates = [
         s
@@ -279,7 +318,7 @@ def retention_victims(
                 break
             victims.append(snap.name)
             used -= snap.bytes
-    return Retention(victims, used, kept)
+    return Retention(victims, later, used, kept)
 
 
 # --------------------------------------------------------------- store
@@ -291,7 +330,8 @@ def _now_text(now: datetime) -> str:
 
 def _records(conn: sqlite3.Connection, agent_id: str) -> dict[str, sqlite3.Row]:
     rows = conn.execute(
-        "SELECT snapshot, reason, label, definition_version, created_at"
+        "SELECT snapshot, reason, label, definition_version, created_at,"
+        " rowid AS row"
         " FROM machine_versions WHERE agent_id = ? AND deleted_at IS NULL",
         (agent_id,),
     ).fetchall()
@@ -413,23 +453,26 @@ class MachineVersions:
     # ------------------------------------------------------------ reads
 
     async def _snaps(self, agent_id: str) -> list[_Snap]:
+        """The versions, oldest first."""
+        records = await self._db.run(lambda c: _records(c, agent_id))
         found: list[_Snap] = []
         for item in await self._machines.snapshots(agent_id):
             name = str(item.get("name", ""))
             reason = reason_of(name)
             if reason is None:
                 continue
-            size = item.get("size")
+            size, at = item.get("size"), time_of(name)
             found.append(
                 _Snap(
                     name,
                     reason,
-                    time_of(name),
+                    at,
                     int(size) if isinstance(size, int) and size > 0 else 0,
                     "old_layout" if old_mount(item) else None,
+                    order=_order(at, item, records.get(name)),
                 )
             )
-        return sorted(found, key=lambda s: (s.time, s.name))
+        return sorted(found, key=_by_age)
 
     async def listing(self, agent_id: str) -> VersionList:
         """The versions of the machine, newest first."""
@@ -524,7 +567,12 @@ class MachineVersions:
         if len(label) > MAX_LABEL:
             msg = f"the label has more than {MAX_LABEL} characters"
             raise VersionError("bad_request", msg)
+        try:
+            label.encode()
+        except UnicodeEncodeError as err:
+            raise VersionError("bad_request", "the label is no valid text") from err
         now = self._clock()
+        later: list[str] = []
         if reason == "agent":
             day = now - timedelta(days=1)
             saves = await self._db.run(lambda c: _agent_saves(c, agent_id, day))
@@ -550,32 +598,44 @@ class MachineVersions:
                 )
                 raise VersionError("too_large", msg)
             await self._apply(agent_id, plan, now)
-        return await self._take(agent_id, reason, label, definition_version, now)
-
-    async def save_for_export(self, agent_id: str) -> Version:
-        """Save a version for an export (TASK-293.20), which removes it after some
-        minutes. So the save removes no other version, and the cap does not stop
-        it."""
-        async with self._lock(agent_id):
-            return await self._take(agent_id, "operator", "Export", None, self._clock())
-
-    async def _take(
-        self,
-        agent_id: str,
-        reason: Reason,
-        label: str,
-        definition_version: int | None,
-        now: datetime,
-    ) -> Version:
+            later = plan.later
         name = snapshot_name(reason, now)
         await self._machines.snapshot(agent_id, name)
         await self._db.run(
             lambda c: _insert(c, agent_id, name, reason, label, definition_version, now)
         )
         _LOG.info("machine version %s saved for agent %s", name, agent_id)
+        try:
+            if later:
+                await self._remove(agent_id, later, now)
+        except Exception:
+            # The new version is there. The hourly task removes the old one.
+            _LOG.exception("an old version of agent %s stays", agent_id)
         return Version(
             name, now.isoformat(), label, reason, 0, reason == "before_revert"
         )
+
+    async def save_export(self, agent_id: str) -> tuple[str, Path | None]:
+        """Take the snapshot of an export. The caller holds the lock of the agent.
+        Return its name and its root file system (``folder``)."""
+        name = _name(EXPORT_PREFIX, self._clock())
+        await self._machines.snapshot(agent_id, name)
+        root = Path(self._machines.paths(agent_id).snapshots_dir) / name / "rootfs"
+        return name, root if await asyncio.to_thread(root.is_dir) else None
+
+    async def delete_export(self, agent_id: str, name: str) -> None:
+        """Remove the snapshot of an export, and nothing else. The caller holds the
+        lock of the agent."""
+        if not _of_export(name):
+            raise VersionError("not_found", "no snapshot of an export")
+        await self._machines.delete_snapshot(agent_id, name)
+
+    async def _drop_old_exports(self, agent_id: str, now: datetime) -> None:
+        for item in await self._machines.snapshots(agent_id):
+            name = str(item.get("name", ""))
+            if _of_export(name) and now - time_of(name) > timedelta(hours=EXPORT_HOURS):
+                _LOG.warning("removing the snapshot %s of an export that ended", name)
+                await self.delete_export(agent_id, name)
 
     async def delete(self, agent_id: str, version: str) -> None:
         """Remove a version (the operator only)."""
@@ -729,6 +789,7 @@ class MachineVersions:
             if await self._machines.get(agent_id) is None:
                 return
             now = self._clock()
+            await self._drop_old_exports(agent_id, now)
             plan = await self._retention(agent_id, now)
             await self._apply(agent_id, plan, now)
             if plan.used > self._config.version_cap_bytes:

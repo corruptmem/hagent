@@ -6,11 +6,12 @@ of an agent and writes to Incus. So the export sends the command
 ``machine-export`` with a JSON object through the control socket
 (``hagent_app.backup.control``):
 
-- ``{"do": "list"}``: each machine agent, with ``machine``: ``ready``, ``none``
-  (no machine yet) or ``waiting`` (a restored machine that did not start yet).
-- ``{"do": "save", "agent": ID}``: save a new version. The answer has its ID and
-  the folder of its root file system.
-- ``{"do": "delete", "agent": ID, "version": ID}``: remove this version.
+- ``{"do": "check"}``: is the machine harness ready.
+- ``{"do": "save", "agent": ID}``: take a snapshot. The answer has its ID as
+  ``version`` and the folder of its root file system. ``version`` is ``null`` for an
+  agent with no machine yet. The app looks at the agent and at its machine now, under
+  the lock of the agent. The export got the ID some time before.
+- ``{"do": "delete", "agent": ID, "version": ID}``: remove this snapshot.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.lifecycle import Machines
     from hagent_app.machine.restores import MachineRestores
     from hagent_app.machine.versions import MachineVersions
+    from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
 
@@ -49,6 +50,9 @@ class ExportParts:
     machines: Machines
     versions: MachineVersions
     restores: MachineRestores
+    db: Database
+    # The lock of an agent.
+    lock: Callable[[str], asyncio.Lock]
 
 
 class ExportControl:
@@ -83,12 +87,16 @@ class ExportControl:
 
 async def _run(parts: ExportParts, body: dict[str, Any]) -> dict[str, Any]:
     match body["do"]:
-        case "list":
-            return {"agents": await _list(parts)}
+        case "check":
+            return {}
         case "save":
-            return await _save(parts, str(body["agent"]))
+            agent_id = str(body["agent"])
+            async with parts.lock(agent_id):
+                return await _save(parts, agent_id)
         case "delete":
-            await parts.versions.delete(str(body["agent"]), str(body["version"]))
+            agent_id, version = str(body["agent"]), str(body["version"])
+            async with parts.lock(agent_id):
+                await parts.versions.delete_export(agent_id, version)
             return {}
         case action:
             msg = f"an unknown action: {action}"
@@ -99,41 +107,41 @@ def _refusal(error: str) -> dict[str, Any]:
     return {"ok": False, "error": error}
 
 
-async def _list(parts: ExportParts) -> list[dict[str, str]]:
-    there = await parts.machines.listing()
-    found = []
-    for agent in await parts.reader.list_agents():
-        if not MACHINE.owns(agent.definition):
-            continue
-        if agent.id in there:
-            state = "ready"
-        else:
-            state = "waiting" if await parts.restores.waiting(agent.id) else "none"
-        found.append({"id": agent.id, "name": agent.definition.name, "machine": state})
-    return found
-
-
 async def _save(parts: ExportParts, agent_id: str) -> dict[str, Any]:
-    found = (await parts.machines.listing()).get(agent_id)
-    if found is None:
-        raise VersionError("not_found", "the agent has no machine")
+    agent = await parts.reader.get(agent_id)
+    if agent is None or not MACHINE.owns(agent.definition):
+        raise VersionError("not_found", "hagent does not have this agent any more")
+    # This also refuses a machine of another install.
+    if await parts.machines.get(agent_id) is None:
+        await _check_new(parts, agent_id)
+        return {"version": None}
+    found = (await parts.machines.listing()).get(agent_id) or {}
     if _shifted(found.get("config") or {}):
         msg = "the pool holds its files with the user IDs of the host"
         raise VersionError("shifted", msg)
-    version = await parts.versions.save_for_export(agent_id)
-    root: Path | None = None
-    try:
-        root = await parts.versions.folder(agent_id, version.id)
-    finally:
-        if root is None:
-            await parts.versions.delete(agent_id, version.id)
+    name, root = await parts.versions.save_export(agent_id)
     if root is None:
+        await parts.versions.delete_export(agent_id, name)
         msg = (
             "the app cannot read the snapshots of the pool; "
             "see deploy/machine/README.md"
         )
         raise VersionError("version_unavailable", msg)
-    return {"version": version.id, "root": str(root)}
+    return {"version": name, "root": str(root)}
+
+
+async def _check_new(parts: ExportParts, agent_id: str) -> None:
+    """The agent has no machine. Raise ``VersionError`` when it should have one."""
+    if await parts.restores.waiting(agent_id):
+        msg = "it waits for its first start after a restore; start it first"
+        raise VersionError("waiting", msg)
+    seen = await parts.db.run(
+        lambda c: c.execute(
+            "SELECT 1 FROM machine_state_marks WHERE agent_id = ?", (agent_id,)
+        ).fetchone()
+    )
+    if seen is not None:
+        raise VersionError("lost", "it had a machine, and Incus does not have it now")
 
 
 def _shifted(config: dict[str, Any]) -> bool:

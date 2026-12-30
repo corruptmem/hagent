@@ -17,6 +17,7 @@ import io
 import json
 import os
 import random
+import secrets
 import stat
 import subprocess
 import sys
@@ -995,6 +996,11 @@ async def test_the_operator_saves_a_version_with_a_label(env: Env) -> None:
     saved = await response.json()
     assert (saved["reason"], saved["label"]) == ("operator", "before X")
     assert reason_of(saved["id"]) == "operator"
+    # Text that is no UTF-8 changes nothing.
+    before = _snaps(env, agent.id)
+    response = await env.api.post(url, json={"label": "\ud800"})
+    assert response.status == 400
+    assert _snaps(env, agent.id) == before
     # The label is an option, and so is the body.
     bodies: list[dict[str, Any]] = [{"json": {}}, {}]
     for more in bodies:
@@ -1448,18 +1454,69 @@ async def test_retention_keeps_a_fixed_number_of_operator_versions(box: Box) -> 
     assert [n for n in box.snaps() if reason_of(n) == "operator"] == made[3:]
 
 
-async def test_a_save_for_an_export_removes_no_version(box: Box) -> None:
-    keep = box.config.versions_operator
+@pytest.fixture
+async def two(tmp_path: Path) -> AsyncIterator[Callable[[int], Awaitable[Box]]]:
+    """Make a box that keeps the given number of versions of the operator."""
+    db = await Database.open(tmp_path / "db.sqlite")
+    await db.run(_agent_row)
+    async with short_dir() as folder, fake_incus(folder) as fake:
+        made: list[Box] = []
+        (folder / "m").mkdir()
+
+        async def make(keep: int) -> Box:
+            made.append(await _box(fake, folder / "m", db, versions_operator=keep))
+            return made[-1]
+
+        yield make
+        for box in made:
+            await box.machines._incus.close()
+        await db.close()
+
+
+@pytest.mark.parametrize("tails", ["za", "az"])
+async def test_the_order_of_two_saves_in_one_second(
+    two: Callable[[int], Awaitable[Box]], monkeypatch: pytest.MonkeyPatch, tails: str
+) -> None:
+    """The random end of the name says nothing about the order. A save that fails
+    removes no version of the operator, also not the oldest one."""
+    box = await two(2)
+    tail = iter([*tails[0] * 6, *tails[1] * 6, *"m" * 12])
+    monkeypatch.setattr(secrets, "choice", lambda _: next(tail))
     made = []
-    for n in range(keep):
-        box.clock.now = START + timedelta(hours=n)
+    for n in range(2):
+        box.clock.now = START + timedelta(milliseconds=200 * n)
         made.append((await box.versions.save(AGENT, "operator", str(n))).id)
-    box.clock.now = START + timedelta(hours=keep)
-    version = await box.versions.save_for_export(AGENT)
-    assert (version.reason, version.label) == ("operator", "Export")
-    assert box.snaps() == [*made, version.id]
-    await box.versions.delete(AGENT, version.id)
-    assert box.snaps() == made
+    listed = (await box.versions.listing(AGENT)).versions
+    assert [v.label for v in listed] == ["1", "0"]
+    box.clock.now = START + timedelta(milliseconds=400)
+    box.fake.full_disk_snapshots = 9
+    with pytest.raises(Exception, match="quota"):
+        await box.versions.save(AGENT, "operator", "2")
+    assert set(box.snaps()) == set(made)
+    box.fake.full_disk_snapshots = 0
+    third = await box.versions.save(AGENT, "operator", "2")
+    assert set(box.snaps()) == {made[1], third.id}
+
+
+async def test_the_order_of_versions_with_no_record(box: Box) -> None:
+    """Incus knows the time of such a version."""
+    made = []
+    for n, tail in enumerate("zma"):
+        name = box.add_snap("operator", START + timedelta(milliseconds=200 * n))
+        made.append(name[:-6] + tail * 6)
+        box.fake.snaps[box.name][-1]["name"] = made[-1]
+    listed = (await box.versions.listing(AGENT)).versions
+    assert [v.id for v in reversed(listed)] == made
+
+
+async def test_a_count_of_one_keeps_one_operator_version(
+    two: Callable[[int], Awaitable[Box]],
+) -> None:
+    box = await two(1)
+    for n in range(3):
+        box.clock.now = START + timedelta(seconds=n)
+        saved = await box.versions.save(AGENT, "operator", str(n))
+        assert box.snaps() == [saved.id]
 
 
 def test_retention_never_removes_the_newest_operator_version() -> None:
@@ -1482,8 +1539,13 @@ def test_retention_never_removes_the_newest_operator_version() -> None:
             config=config,
             adding=adding,
         )
-        assert plan.victims == [old.name]
-        assert plan.kept == 40 * GIB
+        if adding == "operator":
+            # Both places are free only after the save.
+            assert plan.victims == []
+            assert plan.later == [old.name, new.name]
+        else:
+            assert plan.victims == [old.name]
+            assert plan.kept == 40 * GIB
 
 
 async def test_the_cap_never_removes_an_operator_version(box: Box) -> None:

@@ -17,7 +17,8 @@ import subprocess
 import tarfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -40,10 +41,10 @@ from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.export import ExportError, write_whole
 from hagent_app.machine.export_control import ExportControl
 from hagent_app.machine.export_process import whole_chunks
-from hagent_app.machine.images import metadata_tar
-from hagent_app.machine.incus import IncusClient
+from hagent_app.machine.images import Image, Images, metadata_tar
+from hagent_app.machine.incus import IMAGE_MARK, IncusClient
 from hagent_app.machine.lifecycle import MachineError, Machines, machine_name
-from hagent_app.machine.versions import reason_of
+from hagent_app.machine.versions import VersionError
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
@@ -395,9 +396,10 @@ async def test_an_export_brings_each_machine_to_a_new_host(  # noqa: PLR0915 - o
         fill(heating, {"srv/agent/notes": "the boiler", "etc/hosts": "own"})
         fill(lights, {"srv/agent/notes": "the lamps"})
         # A stopped machine is the same as one that runs. The machine ``Broken``
-        # has no files that the app can see. ``New`` has no machine yet.
+        # has no files that the app can see. ``New`` has no machine yet: hagent makes
+        # none in the maintenance mode.
         await old.machine._machines().stop(lights)
-        old.fake.create_gate = asyncio.Event()
+        old.machine.gate.close()
         new = await old.add("New", runs=False)
         versions = old.machine.versions
         assert versions is not None
@@ -405,7 +407,6 @@ async def test_an_export_brings_each_machine_to_a_new_host(  # noqa: PLR0915 - o
         status = await _cli(
             monkeypatch, old, old.data, "export", "--machines", "--output", str(file)
         )
-        old.fake.create_gate.set()
         assert status == MISSING_MACHINES
         # The versions of the export are gone, and no other one is.
         assert old.snaps(heating) == kept
@@ -414,11 +415,11 @@ async def test_an_export_brings_each_machine_to_a_new_host(  # noqa: PLR0915 - o
     assert [p.name for p in file.parent.iterdir()] == [file.name]
     index = _index(file)
     assert {m.agent for m in index.machines} == {heating, lights}
-    assert all(reason_of(m.version) == "operator" for m in index.machines)
+    assert all(m.version.startswith("export-") for m in index.machines)
     (failed,) = index.failed
     assert (failed.agent, failed.name) == (broken, "Broken")
     assert "snapshots of the pool" in failed.error
-    assert index.none == [new]
+    assert index.none == [machines.Agent(new, "New")]
     assert f"NOT in the export: the machine of Broken ({broken})" in caplog.text
 
     caplog.clear()
@@ -433,16 +434,20 @@ async def test_an_export_brings_each_machine_to_a_new_host(  # noqa: PLR0915 - o
     # The new host: each machine comes from its archive before its first start.
     started.base.clear()
     async with _install(fake_ha, data) as back:
-        for agent in (heating, lights, broken, new):
+        for agent in (heating, lights, new):
             await back.runs(agent)
         for agent, archived in raw.items():
             fingerprint, metadata = _fingerprint(archived)
             assert started.base[agent] == fingerprint
             assert started.images[fingerprint] == (metadata, archived)
-        # No archive: such an agent gets the published image, as before.
-        assert started.base[broken] == started.base[new] == TEST_IMAGE
+        # It had no machine, so it gets the published image.
+        assert started.base[new] == TEST_IMAGE
+        # The export names its machine and does not hold it: a person decides.
+        await wait_until(lambda: broken in back.machine._failed)
+        assert broken not in started.base
+        assert back.name(broken) not in back.fake.instances
         # The archives and the images hold private data.
-        assert list(waiting.iterdir()) == []
+        assert [p.name for p in waiting.iterdir()] == [f"{broken}.json"]
         assert set(back.fake.images) == {TEST_IMAGE}
     with tarfile.open(fileobj=io.BytesIO(raw[heating])) as tar:
         notes = tar.extractfile("srv/agent/notes")
@@ -514,6 +519,126 @@ async def test_a_machine_that_fails_never_starts_from_another_image(
         await component._make_run(agent)
         assert started.base == {agent: _fingerprint(raw)[0]}
         assert not file.exists()
+
+
+def _spoil(fault: str, file: Path) -> Callable[[], None]:
+    """Make the lookup of the archive ``file`` fail. The result repairs it."""
+    folder, away = file.parent, file.parent.parent / "away"
+    match fault:
+        case "no access":
+            folder.chmod(0)
+            return lambda: folder.chmod(0o700)
+        case "a file for the folder":
+            folder.rename(away)
+            folder.write_text("x")
+
+            def back() -> None:
+                folder.unlink()
+                away.rename(folder)
+
+            return back
+        case _:
+            file.rename(away)
+            if fault == "a folder":
+                file.mkdir()
+            elif fault == "a link":
+                file.symlink_to("nowhere")
+
+            def put() -> None:
+                if fault == "a folder":
+                    file.rmdir()
+                else:
+                    file.unlink(missing_ok=True)
+                away.rename(file)
+
+            return put
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read each folder")
+@pytest.mark.parametrize(
+    "fault", ["missing", "no access", "a folder", "a link", "a file for the folder"]
+)
+async def test_an_archive_that_the_app_cannot_find_stops_the_start(  # noqa: PLR0913, PLR0917 - fixtures
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: Exported,
+    started: Started,
+    fault: str,
+) -> None:
+    data, agent = tmp_path / "new", exported.agent
+    assert await _cli(monkeypatch, None, data, "restore", str(exported.file)) == 0
+    file = data / machines.RESTORE_DIR / f"{agent}.tar.gz"
+    raw = file.read_bytes()
+    repair = _spoil(fault, file)
+    try:
+        async with _install(fake_ha, data) as back:
+            with pytest.raises(MachineError, match="restore_failed"):
+                await back.machine._make_run(agent)
+            assert back.fake.instances == {}
+            repair()
+            await back.machine._make_run(agent)
+            assert started.base == {agent: _fingerprint(raw)[0]}
+    finally:
+        if fault == "no access" and file.parent.exists():
+            file.parent.chmod(0o700)
+
+
+@pytest.mark.usefixtures("real_images")
+async def test_a_machine_that_the_export_misses_waits_for_a_person(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start gives the reason of the export. After a person removes the file, the
+    agent takes its pinned image. An agent from before the image records has none."""
+    file, data = tmp_path / "export.tar.gz", tmp_path / "new"
+    with patch.object(Images, "of_agent", _published):
+        async with _install(fake_ha, tmp_path / "old") as old:
+            agent = await old.add("Heating")
+            arguments = ("export", "--machines", "--output", str(file))
+            status = await _cli(monkeypatch, old, old.data, *arguments)
+            assert status == MISSING_MACHINES
+    status = await _cli(monkeypatch, None, data, "restore", str(file))
+    assert status == MISSING_MACHINES
+    async with _install(fake_ha, data) as back:
+        with pytest.raises(MachineError, match="snapshots of the pool") as caught:
+            await back.machine._make_run(agent)
+        note = data / machines.RESTORE_DIR / f"{agent}.json"
+        assert str(note) in str(caught.value)
+        assert back.fake.instances == {}
+        await asyncio.to_thread(note.unlink)
+        with pytest.raises(MachineError, match="image_unknown"):
+            await back.machine._make_run(agent)
+        assert back.fake.instances == {}
+        with patch.object(Images, "of_agent", _published):
+            await back.machine._make_run(agent)
+
+
+async def _published(_self: Images, _agent_id: str) -> Image:
+    return Image(TEST_IMAGE, 1)
+
+
+async def test_an_image_from_an_earlier_restore_goes_too(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: Exported,
+    started: Started,
+) -> None:
+    data, agent = tmp_path / "new", exported.agent
+    assert await _cli(monkeypatch, None, data, "restore", str(exported.file)) == 0
+    waiting = data / machines.RESTORE_DIR
+    fingerprint, _ = _fingerprint((waiting / f"{agent}.tar.gz").read_bytes())
+    monkeypatch.setattr(MachineComponent, "converge", _no_converge)
+    async with _install(fake_ha, data) as back:
+        back.fake.images[fingerprint] = {"properties": {IMAGE_MARK: "true"}}
+        restores_ = back.machine.restores
+        assert restores_ is not None
+        assert await restores_._incus.own_image(fingerprint)
+        await back.machine._make_run(agent)
+        assert started.base == {agent: fingerprint}
+        assert started.images == {}
+        assert list(waiting.iterdir()) == []
+        assert set(back.fake.images) == {TEST_IMAGE}
 
 
 async def test_a_restore_goes_on_after_the_app_stopped_in_the_middle(
@@ -620,7 +745,8 @@ async def test_a_full_disk_fails_the_machines_and_not_the_export(
     # The rest of the export is valid.
     result = ex.restore(file, tmp_path / "new")
     assert result.manifest["agents"][0]["id"] == agent
-    assert not (tmp_path / "new" / machines.RESTORE_DIR).exists()
+    waiting = tmp_path / "new" / machines.RESTORE_DIR
+    assert [p.name for p in waiting.iterdir()] == [f"{agent}.json"]
 
 
 async def test_the_app_refuses_files_with_the_user_ids_of_the_host(
@@ -639,6 +765,116 @@ async def test_the_app_refuses_files_with_the_user_ids_of_the_host(
         assert old.snaps(agent) == []
 
 
+async def _save(install: Install, agent: str) -> str:
+    """The first step of the export of a machine."""
+    control = ExportControl(install.machine.export_parts)
+    answer = await control(json.dumps({"do": "save", "agent": agent}))
+    assert answer["ok"], answer
+    return str(answer["version"])
+
+
+async def test_the_snapshot_of_an_export_is_no_version(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retention does not count it, no list shows it, and a save of the agent and the
+    hourly task leave it alone while the export reads it."""
+    async with _install(fake_ha, tmp_path / "old") as old:
+        fill = _snapshots(old, monkeypatch)
+        agent = await old.add("Heating")
+        fill(agent, {"notes": "x"})
+        versions = old.machine.versions
+        assert versions is not None
+        before: list[str] = []
+        for keep in (1, 2):
+            versions._config = replace(versions._config, versions_operator=keep)
+            new = await versions.save_for_operator(agent, "Export")
+            own = [*before, new.id]
+            temporary = await _save(old, agent)
+            await versions.save(agent, "agent")
+            await versions.tick([agent])
+            assert temporary in old.snaps(agent)
+            listed = (await versions.listing(agent)).versions
+            assert [v.id for v in reversed(listed) if v.reason == "operator"] == own
+            assert temporary not in {v.id for v in listed}
+            with pytest.raises(VersionError):
+                await versions.delete(agent, temporary)
+            control = ExportControl(old.machine.export_parts)
+            order = {"do": "delete", "agent": agent, "version": own[0]}
+            assert not (await control(json.dumps(order)))["ok"]
+            order["version"] = temporary
+            assert (await control(json.dumps(order)))["ok"]
+            assert temporary not in old.snaps(agent)
+            assert set(own) <= set(old.snaps(agent))
+            before = own
+
+
+async def test_the_hourly_task_removes_the_snapshot_of_a_killed_export(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _install(fake_ha, tmp_path / "old") as old:
+        fill = _snapshots(old, monkeypatch)
+        agent = await old.add("Heating")
+        fill(agent, {"notes": "x"})
+        versions = old.machine.versions
+        assert versions is not None
+        own = (await versions.save_for_operator(agent, "mine")).id
+        left = await _save(old, agent)
+        now = datetime.now(UTC)
+        # One archive can take four hours.
+        monkeypatch.setattr(versions, "_clock", lambda: now + timedelta(hours=4))
+        await versions.tick([agent])
+        assert left in old.snaps(agent)
+        monkeypatch.setattr(versions, "_clock", lambda: now + timedelta(hours=7))
+        await versions.tick([agent])
+        assert left not in old.snaps(agent)
+        assert own in old.snaps(agent)
+
+
+async def test_an_export_accounts_for_each_agent_of_its_database(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The app goes on beside the export: it makes one agent before the copy of the
+    database, and it deletes one after the copy."""
+    file = tmp_path / "export.tar.gz"
+    pause, resume = ex._pause, ex._resume
+    loop = asyncio.get_running_loop()
+    caplog.set_level("INFO")
+    async with _install(fake_ha, tmp_path / "old") as old:
+        fill = _snapshots(old, monkeypatch)
+        here, gone = await old.add("Here"), await old.add("Gone")
+        fill(here, {"notes": "x"})
+        fill(gone, {"notes": "x"})
+        late: list[str] = []
+
+        async def first(path: Path) -> bool:
+            done = asyncio.run_coroutine_threadsafe(old.add("Late"), loop)
+            late.append(await asyncio.wrap_future(done))
+            fill(late[0], {"notes": "x"})
+            return await pause(path)
+
+        async def then(path: Path) -> None:
+            await resume(path)
+            work = old.agents.service().delete(gone)
+            await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(work, loop))
+            name = old.name(gone)
+            await wait_until(lambda: name not in old.fake.instances)
+
+        monkeypatch.setattr(ex, "_pause", first)
+        monkeypatch.setattr(ex, "_resume", then)
+        arguments = ("export", "--machines", "--output", str(file))
+        assert await _cli(monkeypatch, old, old.data, *arguments) == MISSING_MACHINES
+    index = _index(file)
+    assert {m.agent for m in index.machines} == {here, late[0]}
+    assert [(f.agent, f.name) for f in index.failed] == [(gone, "Gone")]
+    assert index.none == []
+    # The result names both.
+    assert f"in the export: the machine of Late ({late[0]})" in caplog.text
+    assert f"NOT in the export: the machine of Gone ({gone})" in caplog.text
+
+
 def _changed(source: Path, target: Path, change: Callable[[str, bytes], Any]) -> None:
     """Copy an export. ``change`` gives the new bytes of a member, or ``None``."""
     with tarfile.open(source) as old, tarfile.open(target, "w:gz") as new:
@@ -653,7 +889,12 @@ def _changed(source: Path, target: Path, change: Callable[[str, bytes], Any]) ->
 
 
 @pytest.mark.parametrize(
-    "fault", ["damaged", "lost", "no index", "bad index", "bad ID"]
+    "fault",
+    [
+        *("damaged", "lost", "no index", "bad index", "bad ID"),
+        *("unnamed", "twice", "two lists", "unknown agent", "other format"),
+        "unnamed archive",
+    ],
 )
 async def test_a_restore_refuses_a_damaged_export(
     tmp_path: Path, exported: Exported, fault: str
@@ -661,8 +902,25 @@ async def test_a_restore_refuses_a_damaged_export(
     def change(name: str, data: bytes) -> bytes | None:
         if name.startswith("machines/"):
             return {"damaged": data[:-1] + b"x", "lost": None}.get(fault, data)
+        if name == ex.MANIFEST and fault == "other format":
+            return json.dumps(json.loads(data) | {"format": 1}).encode()
         if name == machines.INDEX:
             agent = exported.agent.encode()
+            index = json.loads(data)
+            (one,) = index["machines"]
+            other = {"agent": "other", "name": "x", "error": "x"}
+            changed = {
+                "unnamed": {"machines": []},
+                "unnamed archive": {
+                    "machines": [],
+                    "failed": [other | {"agent": exported.agent}],
+                },
+                "twice": {"machines": [one, one]},
+                "two lists": {"none": [{"agent": exported.agent, "name": "x"}]},
+                "unknown agent": {"failed": [other]},
+            }
+            if fault in changed:
+                return json.dumps(index | changed[fault]).encode()
             return {
                 "no index": None,
                 "bad index": b"[]",

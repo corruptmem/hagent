@@ -4,14 +4,18 @@
 machine into ``RESTORE_DIR`` of the data folder:
 
 - ``<agent>.tar.gz``: the root file system (``export.py``).
-- ``<agent>.json``: its SHA-256 and the bytes of its files.
+- ``<agent>.json``: its SHA-256 and the bytes of its files. For a machine that is
+  not in the export, only the reason: ``{"missing": "..."}``.
 - ``<agent>.image``: the ID of its image in Incus. The app writes it before the
   import, so that a new start of the app finds the image again.
 
 Before the first start of the agent, the app makes an image of the file, makes
 the machine from the image, and removes both: they hold the private data of the
 machine. A fault stops the start, and the file stays. The app does not take the
-published image then, because the agent would lose its files with no word.
+published image then, because the agent would lose its files with no word. The same
+applies when one of the files is missing, when the app cannot look for them, and when
+the export does not hold the machine. A person then restores another export, or moves
+the files of the agent away to start with a new machine.
 
 The metadata of the image comes from the app (``metadata_tar``), without
 templates: a template would write ``/etc/hosts`` of the machine again.
@@ -23,8 +27,10 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -75,15 +81,26 @@ class MachineRestores:
         return self._folder / f"{agent_id}.{kind}"
 
     async def waiting(self, agent_id: str) -> bool:
-        """True when the machine of the agent waits for its first start."""
-        return await asyncio.to_thread(self._file(agent_id, "tar.gz").is_file)
+        """True when a restore left a file for the machine of the agent. Raise
+        ``OSError`` when the app cannot know."""
+        return await asyncio.to_thread(self._waits, agent_id)
+
+    def _waits(self, agent_id: str) -> bool:
+        folder = _status(self._folder)
+        if folder is None:
+            return False
+        if not stat.S_ISDIR(folder.st_mode):
+            msg = f"{self._folder} is not a folder"
+            raise NotADirectoryError(msg)
+        files = (self._file(agent_id, kind) for kind in ("json", "tar.gz"))
+        return any(_status(file) is not None for file in files)
 
     async def image(self, agent_id: str) -> Image | None:
         """The image for the new machine of the agent, or ``None`` when no file
         waits for it. Raise ``ImageError``."""
-        if not await self.waiting(agent_id):
-            return None
         try:
+            if not await self.waiting(agent_id):
+                return None
             return await self._image(agent_id)
         except (IncusError, aiohttp.ClientError, OSError, TimeoutError) as err:
             raise _failed(str(err) or type(err).__name__) from err
@@ -91,18 +108,25 @@ class MachineRestores:
     async def _image(self, agent_id: str) -> Image:
         path = self._file(agent_id, "tar.gz")
         facts = await asyncio.to_thread(_facts, self._file(agent_id, "json"))
+        found = await asyncio.to_thread(_status, path)
+        if found is None or not stat.S_ISREG(found.st_mode):
+            msg = f"{path} is {'missing' if found is None else 'not a file'}"
+            raise _failed(msg)
         metadata = metadata_tar(facts["sha256"], restored=True)
         sha256, fingerprint = await asyncio.to_thread(_hash, path, metadata)
         if sha256 != facts["sha256"]:
             msg = "the file is damaged. Copy the export and restore it again"
             raise _failed(msg)
         image = Image(fingerprint, facts["data"], RESTORE_SECONDS)
-        if await self._incus.own_image(fingerprint):
-            return image
-        await asyncio.to_thread(self._check_space, facts["data"])
+        there = await self._incus.own_image(fingerprint)
+        if not there:
+            await asyncio.to_thread(self._check_space, facts["data"])
+        # Also for an image of an earlier restore: ``finish`` then removes it.
         await asyncio.to_thread(
             self._file(agent_id, "image").write_text, fingerprint, "ascii"
         )
+        if there:
+            return image
         _LOG.info("importing the machine of agent %s from its export", agent_id)
         await self._incus.import_image(metadata, path, fingerprint, RESTORE_SECONDS)
         return image
@@ -136,9 +160,9 @@ class MachineRestores:
                     self._unused.add(agent_id)
                     _LOG.warning(
                         "agent %s had a machine before the restore. The app keeps it"
-                        " and does not use %s",
+                        " and does not use %s.*",
                         agent_id,
-                        self._file(agent_id, "tar.gz"),
+                        self._folder / agent_id,
                     )
                 return
         await self._clear(agent_id, fingerprint)
@@ -169,9 +193,24 @@ class MachineRestores:
         await asyncio.to_thread(remove, "image")
 
 
+def _status(path: Path) -> os.stat_result | None:
+    """``None`` only when nothing has this name. ``Path.is_file`` also says no when
+    the app has no access."""
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
 def _facts(path: Path) -> dict[str, Any]:
     try:
         found = json.loads(path.read_text("utf-8"))
+        if "missing" in found:
+            msg = (
+                f"the export does not hold it ({found['missing']}). Restore an export"
+                f" that holds it, or move {path} away to start with a new machine"
+            )
+            raise _failed(msg)
         facts = {"sha256": str(found["sha256"]), "data": int(found["data"])}
     except (FileNotFoundError, ValueError, KeyError, TypeError) as err:
         msg = "the file with its facts is missing or damaged. Restore the export again"

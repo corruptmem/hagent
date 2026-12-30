@@ -39,15 +39,18 @@ def _shown(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)
 
 
-def _missing(index: Index | None) -> int:
-    """Name each machine that is not in the export. Return the exit status."""
+def _machines(index: Index | None) -> int:
+    """Name each machine agent, and say if its machine is in the export. Return the
+    exit status."""
     if index is None:
+        _LOG.info("the export holds no machines; --machines adds them")
         return 0
-    _LOG.info(
-        "%d machines in the export; %d agents have no machine yet",
-        len(index.machines),
-        len(index.none),
-    )
+    for held in index.machines:
+        _LOG.info(
+            "in the export: the machine of %s (%s)", _shown(held.name), held.agent
+        )
+    for new in index.none:
+        _LOG.info("no machine yet: %s (%s)", _shown(new.name), new.agent)
     for failed in index.failed:
         _LOG.error(
             "NOT in the export: the machine of %s (%s): %s",
@@ -74,7 +77,7 @@ async def export_command(output: Path | None, machines: bool = False) -> int:
         result.files,
         result.size,
     )
-    return _missing(result.machines)
+    return _machines(result.machines)
 
 
 def restore_command(archive: Path, data_dir: Path | None, new_identity: bool) -> int:
@@ -98,7 +101,7 @@ def restore_command(archive: Path, data_dir: Path | None, new_identity: bool) ->
     )
     for name in result.skipped:
         _LOG.warning("left out %s", name)
-    return _missing(result.machines)
+    return _machines(result.machines)
 
 
 def _env() -> dict[str, str]:

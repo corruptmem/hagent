@@ -855,13 +855,21 @@ class MachineComponent:
     def export_parts(self) -> ExportParts | None:
         """For an export with the machines (``export_control.py``)."""
         if (
-            self._reader is None
+            self._db is None
+            or self._reader is None
             or self.machines is None
             or self.versions is None
             or self.restores is None
         ):
             return None
-        return ExportParts(self._reader, self.machines, self.versions, self.restores)
+        return ExportParts(
+            self._reader,
+            self.machines,
+            self.versions,
+            self.restores,
+            self._db,
+            self._agent_lock,
+        )
 
     async def _version_root(self, agent_id: str, version: str) -> Path | None:
         """The folder of a version for the file browser (TASK-293.18)."""

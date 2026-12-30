@@ -41,7 +41,8 @@ MANAGED_KEY = "user.hagent.managed"
 # The full fingerprint of an image: Incus also takes the start of one.
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 SNAPSHOT_NAME = re.compile(
-    r"^(agent|schedule|definition|broken|operator)-[0-9]{8}t[0-9]{6}z-[a-z0-9]{6}$"
+    r"^(agent|schedule|definition|broken|operator|export)"
+    r"-[0-9]{8}t[0-9]{6}z-[a-z0-9]{6}$"
 )
 AGENT_KEY = "user.hagent.agent_id"
 # A place in the journal of a machine (TASK-210.24).

@@ -199,10 +199,9 @@ async def export(
         msg = f"{output} exists"
         raise ExportError(msg)
     path = control or socket_path()
-    agents: list[dict[str, str]] = []
     if machines:
         try:
-            agents = await machine_part.list_agents(path)
+            await machine_part.check_app(path)
         except MachinesError as err:
             msg = f"the export cannot get the machines: {err}"
             raise ExportError(msg) from err
@@ -220,7 +219,7 @@ async def export(
         index = None
         if machines:
             index = await machine_part.add_machines(
-                path, agents, draft.work, draft.add_archive
+                path, draft.agents, draft.work, draft.add_archive
             )
         return await asyncio.to_thread(draft.finish, index)
     except OSError as err:
@@ -326,8 +325,11 @@ class _Draft:
             _check(main.exists(), f"no database in {data_dir}")
             _drop_keys(main)
             self._manifest = _manifest(main, [c.name for c in copies])
+            # The machines of the export are the ones of this copy.
+            self.agents: list[machine_part.Agent] = []
             if machines:
                 self._manifest["format"] = MACHINES_FORMAT
+                self.agents = machine_part.agents_of(main)
             fd = os.open(self._partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             self._file = os.fdopen(fd, "wb")
             self._gzip = _Gzip(self._file)
@@ -343,7 +345,7 @@ class _Draft:
             )
             for copy in copies:
                 copy.unlink()
-        except (SnapshotError, OSError, sqlite3.Error) as err:
+        except (SnapshotError, MachinesError, OSError, sqlite3.Error) as err:
             self.close()
             msg = f"the export failed: {err}"
             raise ExportError(msg) from err
@@ -546,11 +548,16 @@ def restore(
         with tarfile.open(archive, mode="r:gz") as tar:
             manifest = _read_manifest(tar)
             members = [m for m in tar.getmembers() if m.name != MANIFEST]
+            names = [m.name for m in members]
             index = None
             if manifest["format"] == MACHINES_FORMAT:
                 index = machine_part.read_index(tar)
-                own = (machine_part.INDEX, f"{machine_part.FOLDER}/")
-                members = [m for m in members if not m.name.startswith(own)]
+                members = [m for m in members if not machine_part.belongs(m.name)]
+            else:
+                _check(
+                    not any(map(machine_part.belongs, names)),
+                    "the export holds machines, and its manifest does not say so",
+                )
 
             def keep(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
                 return _member(member, dest, skipped)
@@ -559,9 +566,10 @@ def restore(
             tar.extractall(  # noqa: S202
                 staging, members=members, filter=keep, numeric_owner=True
             )
+            _check_database(staging / DATABASE_FILE, manifest)
             if index is not None:
+                machine_part.check_index(index, names, staging / DATABASE_FILE)
                 machine_part.restore_machines(tar, index, staging)
-        _check_database(staging / DATABASE_FILE, manifest)
         if new_identity:
             _drop_identity(staging)
         files = sum(1 for m in members if not m.isdir()) - len(skipped)
