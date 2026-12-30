@@ -782,6 +782,7 @@ export interface SettingValues {
   /** Harness: the daily budget of an agent with no budget of its own. */
   agent_daily_budget_usd: number | null;
   low_credit_threshold_usd: number | null;
+  spend_difference_usd: number | null;
   price_overrides: Record<string, PriceOverride> | null;
   genai_prices_auto_update: boolean | null;
   /** Send OpenRouter calls of anthropic/* models to Anthropic only (TASK-198). */

@@ -158,10 +158,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Egress hosts",
     help: "The hosts that the programs of the machine can reach, as host:port or *.domain:port. Empty: no host.",
   },
-  "machine.provider_tools": {
-    label: "Tools of the model provider",
-    help: "The work that the model provider can do in a model call of the machine: web_search, mcp (a remote MCP server) and media_url (images and files that the provider loads). The provider makes these connections, so the web proxy of the machine does not see them. A server or a file also needs its host in the egress hosts, with the port 443. Empty: none.",
-  },
   "machine.limits.memory_mib": {
     label: NEW_MACHINE_FIELD_LABELS["machine.limits.memory_mib"],
     help: "The memory of the machine. Empty: the value of the machine settings. A value above the settings fails. 128 to 1,048,576.",
@@ -374,6 +370,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   low_credit_threshold_usd: {
     label: "Low credit warning (USD)",
     help: "HA shows a repair issue when the credit balance of the OpenRouter account is below this amount. The app reads the balance every 15 minutes. The issue clears after a top-up. 0 turns the warning off.",
+  },
+  spend_difference_usd: {
+    label: "Spend difference warning (USD)",
+    help: "HA shows a repair issue when the OpenRouter account spent this amount more in one day than the app recorded. Other programs that use the same account count too. 0 turns the warning off.",
   },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
@@ -614,6 +614,11 @@ export const SETTINGS_SECTIONS = {
     title: "Credit warning",
     intro:
       "The app reads the credit balance of the OpenRouter account. A low balance gives a repair issue in HA.",
+  },
+  providerSpend: {
+    title: "Provider spend",
+    intro:
+      "The spend that the provider reports, next to the cost that the app recorded for all agents. Only OpenRouter reports its spend.",
   },
   models: {
     title: "Models",

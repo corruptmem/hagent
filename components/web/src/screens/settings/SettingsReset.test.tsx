@@ -13,6 +13,7 @@ const DEFAULTS: SettingValues = {
   agent_daily_budget_usd: 0.5,
   // Not 5: the help text of the harness budget shows "Default: 5.".
   low_credit_threshold_usd: 7,
+  spend_difference_usd: 1,
   price_overrides: {},
   genai_prices_auto_update: false,
   openrouter_anthropic_first_party: true,

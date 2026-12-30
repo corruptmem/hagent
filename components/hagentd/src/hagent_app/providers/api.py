@@ -19,6 +19,7 @@ from hagent_app.providers.catalogue import (
     CATALOGUE_SORTS,
     CatalogueSort,
 )
+from hagent_app.providers.spend import KEEP_DAYS
 from hagent_app.providers.usage import DEFAULT_WINDOW, UsageWindow
 
 if TYPE_CHECKING:
@@ -215,7 +216,10 @@ class UsageApi:
     agent this week").
 
     ``GET api/usage/today``: the budget of each agent today, for the agent
-    list (TASK-182, ``docs/api.md`` "Budgets of all agents today")."""
+    list (TASK-182, ``docs/api.md`` "Budgets of all agents today").
+
+    ``GET api/usage/providers``: the spend that each provider reports next to the
+    recorded spend (TASK-293.12, ``docs/api.md`` "Provider spend by day")."""
 
     def __init__(self, providers: ProvidersComponent) -> None:
         self._providers = providers
@@ -226,6 +230,7 @@ class UsageApi:
             web.get("/api/agents/{agent_id:[a-f0-9]{32}}/usage/today", self.today),
             web.get("/api/agents/{agent_id:[a-f0-9]{32}}/usage/week", self.week),
             web.get("/api/usage/today", self.all_today),
+            web.get("/api/usage/providers", self.providers),
         ]
 
     async def today(self, request: web.Request) -> web.Response:
@@ -243,6 +248,16 @@ class UsageApi:
         if data is None:
             raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
         return json_response(data)
+
+    async def providers(self, request: web.Request) -> web.Response:
+        """GET: the provider spend and the recorded spend of each day."""
+        text = request.query.get("days", "7")
+        days = int(text) if _LIMIT.fullmatch(text) else 0
+        if not 1 <= days <= KEEP_DAYS:
+            raise ApiError(400, "invalid_query", f"days must be 1 to {KEEP_DAYS}")
+        if self._providers.spend is None:
+            raise ApiError(503, "not_ready", "the app is starting")
+        return json_response(await self._providers.spend.report(days))
 
     async def all_today(self, _request: web.Request) -> web.Response:
         """GET: the budget of each agent and of the installation today, and

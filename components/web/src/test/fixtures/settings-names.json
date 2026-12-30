@@ -16,6 +16,7 @@
   "pin_notify",
   "price_overrides",
   "record_retention",
+  "spend_difference_usd",
   "stall_threshold_ms",
   "trace_limits"
 ]

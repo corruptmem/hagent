@@ -82,6 +82,7 @@ from hagent_app.link.protocol import (
     RADIO,
     RADIO_RECORDS,
     REVISION_HEADER,
+    SPEND,
     STATUS_BUDGET,
     STATUS_ERROR,
     STATUS_IDLE,
@@ -102,6 +103,7 @@ from hagent_app.link.protocol import (
     parse_input,
     parse_invoke,
     response,
+    spend_state,
 )
 from hagent_app.link.secret import load_or_create_secret, secret_matches
 from hagent_app.outputs.store import new_context_id
@@ -248,6 +250,8 @@ class LinkComponent:
         self.pins: PinSource | None = None
         # The OpenRouter credit balance (TASK-186): ``CreditWatcher.status``.
         self.credit: Callable[[], dict[str, Any] | None] | None = None
+        # The spend comparison (TASK-293.12): ``ProvidersComponent.spend_status``.
+        self.spend: Callable[[], dict[str, Any] | None] | None = None
         # The database size (TASK-219): ``DiagnosticsComponent.database_state``.
         self.database: Callable[[], dict[str, Any]] | None = None
         # The spent daily budgets of an agent (TASK-131).
@@ -733,6 +737,7 @@ class LinkComponent:
         # TASK-186: the credit balance. A low balance raises one repair
         # issue in an integration of revision 12 or later.
         hello[CREDIT] = self._credit_state()
+        hello[SPEND] = self._spend_state()
         # TASK-219: the database size. A large database raises one repair
         # issue in an integration of revision 13 or later.
         hello[DATABASE] = self._database_state()
@@ -1002,6 +1007,19 @@ class LinkComponent:
             except Exception:
                 _LOG.exception("cannot read the credit balance")
         return credit_state(status)
+
+    def _spend_state(self) -> dict[str, Any]:
+        status = None
+        if self.spend is not None:
+            try:
+                status = self.spend()
+            except Exception:
+                _LOG.exception("cannot read the provider spend")
+        return spend_state(status)
+
+    def spend_changed(self) -> None:
+        """Send the spend comparison: its state changed (TASK-293.12)."""
+        self._broadcast({"type": SPEND, SPEND: self._spend_state()})
 
     def _database_state(self) -> dict[str, Any]:
         if self.database is not None:

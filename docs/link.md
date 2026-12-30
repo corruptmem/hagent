@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 24.
+integration. It describes the link protocol, version 1, revision 25.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -102,6 +102,8 @@ After the upgrade, the app sends one `hello` message:
   (see "Credit balance").
 - `database` (revision 13) is the size of the app database (see "Database
   size").
+- `spend` (revision 25) compares the spend that OpenRouter reports with the
+  recorded spend (see "Spend comparison").
 - `installation_budgets` (revision 14) lists the spent budgets of the
   harnesses (see "Installation budgets").
   The app leaves the field out when it cannot read the budgets.
@@ -932,6 +934,27 @@ time `low` changes. The first good read after a start always sends a
 `credit` message. A failed read keeps the last good balance, so one
 failure does not change `low`.
 
+## Spend comparison
+
+Revision 25 (TASK-293.12). The **provider spend** is the amount that
+OpenRouter reports for its account in one budget day. The **recorded spend**
+is the cost of the OpenRouter calls that the app recorded for this day. The
+app compares them after each read of the credit balance. It uses the numbers
+of today and of yesterday.
+
+The `spend` object has these fields:
+
+| Field | Meaning |
+|---|---|
+| `differs` | True while the provider spend of a day is above the recorded spend by more than the setting `spend_difference_usd`. False when no day differs, when the setting is 0, and without an OpenRouter key. `null` when a key is set but the app has no good read since its start. |
+| `day` | The newest budget day that differs, or `null`. |
+| `provider_usd` | The provider spend of this day in USD, or `null`. |
+| `recorded_usd` | The recorded spend of this day in USD, or `null`. |
+| `threshold_usd` | The setting in USD, or `null` without an OpenRouter key. |
+
+The app sends the object in the `hello` and in a `spend` message each time
+`differs` or a number of the issue changes.
+
 ## Database size
 
 Revision 13 (TASK-219). The app keeps its data in one SQLite database file.
@@ -1137,6 +1160,7 @@ settings; the app does not send them to the integration. The option
 | `output_event` | Revision 21. An agent wrote an event output. | See "Event outputs". |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |
+| `spend` | Revision 25. The spend comparison changed. | `spend`: the spend object (see "Spend comparison"). |
 | `database` | Revision 13. The large state of the database size changed. | `database`: the database object (see "Database size"). |
 | `installation_budgets` | Revision 14. The list of spent installation budgets changed. | `installation_budgets`: the list (see "Installation budgets"). |
 | `radio` | Revision 18. The settings of the radio tap changed. | `radio`: the settings object (see "Radio tap"). |
@@ -1439,6 +1463,12 @@ Error codes of the link:
   example after a top-up) and the removal of the config entry remove it.
   `low` null and a `hello` without the field change no issue, so that an
   app restart does not remove the issue before the first read.
+- Spend comparison (revision 25, TASK-293.12). A `spend` object with
+  `differs` true (in the `hello` or a `spend` message) raises one HA repair
+  issue for the installation (`spend_difference`, severity warning). The issue
+  names the day, both numbers and the setting. A `spend` object with `differs`
+  false and the removal of the config entry remove it. `differs` null and a
+  `hello` without the field change no issue.
 - Database size (revision 13, TASK-219). A `database` object with `large`
   true (in the `hello` or a `database` message) raises one HA repair issue
   for the installation (`database_size`, severity warning). The issue
@@ -1567,3 +1597,4 @@ knows. A new protocol number therefore stops every older integration.
 | 22 | The input `light` (TASK-275). See "The light of revision 22". |
 | 23 | The field `unit` of the command `input` for a number and for the temperatures of a climate (TASK-279). |
 | 24 | The start of the budget day: the snapshot field `cost_day_start` (TASK-292.36). |
+| 25 | Spend comparison: the `hello` field and the message `spend`, and the repair issue `spend_difference` (TASK-293.12). |

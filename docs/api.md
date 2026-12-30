@@ -4315,7 +4315,8 @@ the key in the settings (TASK-231.8). It is `null` when `source` is not
 
 ### Settings scopes
 
-The general settings are `low_credit_threshold_usd`, `price_overrides`,
+The general settings are `low_credit_threshold_usd`,
+`spend_difference_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
 `cache_lifetime_overrides`, `pin_notify`,
@@ -4336,6 +4337,7 @@ The settings (the plain names):
 | `daily_budget_usd` | Harness setting. The daily budget of all agents of the harness together, in USD, 0 to 10000. The calls of no agent that the harness pays count too (TASK-231.6). When it is spent, the turns of these agents stop until the next day. Agents of another harness continue. The default is the option `installation_daily_budget_usd`. |
 | `agent_daily_budget_usd` | Harness setting. The default daily budget of an agent of the harness in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults?kind=<kind>`. |
 | `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. Only the operator changes it, so that an agent cannot turn off the warning. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
+| `spend_difference_usd` | TASK-293.12. HA shows the repair issue `spend_difference` when OpenRouter reports this amount in USD more for a day than the app recorded, 0 to 10000. 0 turns the check off. The default is 1. Only the operator changes it, so that an agent cannot turn off the check of its spend. See "Provider spend by day". |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `openrouter_anthropic_first_party` | `true` sends each OpenRouter call of an `anthropic/*` model to the first-party Anthropic API only (OpenRouter provider routing: order `["anthropic"]`, `allow_fallbacks` `false`). OpenRouter then uses no other upstream provider, such as Amazon Bedrock or Google Vertex. When the Anthropic API is not available, the call fails. `false` lets OpenRouter select the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. Other models and the OpenAI provider get no routing. The default is `true`. |
@@ -5405,6 +5407,42 @@ this one request.
   to the error class and the HTTP status. `low` is true while the balance
   is below `threshold_usd` (the setting `low_credit_threshold_usd`). HA
   then shows a repair issue.
+
+### Provider spend by day
+
+TASK-293.12. `GET api/usage/providers?days=` compares two numbers for each
+budget day of the last `days` days (1 to 366, default 7), for all agents
+together. The **provider spend** is the amount that the provider reports for
+its account. The **recorded spend** is the cost of the calls that the app
+recorded.
+
+```json
+{"since": "2026-12-01", "threshold_usd": 1.0,
+ "providers": [
+   {"provider": "openai", "compared": false,
+    "days": [{"day": "2026-12-07", "provider_usd": null,
+              "recorded_usd": 0.5, "since": null, "differs": false}]},
+   {"provider": "openrouter", "compared": true,
+    "days": [{"day": "2026-12-07", "provider_usd": 3.0,
+              "recorded_usd": 1.5, "since": null, "differs": true}]}]}
+```
+
+- `providers` has each provider with a spend in this time. `compared` is
+  true only for OpenRouter. OpenAI and Anthropic have no endpoint for the
+  spend: the UI shows "not compared".
+- `provider_usd` is the change of `total_usage` of the OpenRouter credits in
+  this day. The app reads it every 15 minutes and at the start of each budget
+  day. It is `null` for a day with no read.
+- `since` is `null` when the change starts at the start of the day. Else it is
+  the time of the read from which the change counts, for example the first
+  read, or the last read before the app was off at midnight. If this time is
+  on an earlier day, `recorded_usd` also has the calls that ended after it.
+- `differs` is true when `provider_usd` is above `recorded_usd` by more than
+  `threshold_usd` (the setting `spend_difference_usd`). For today or
+  yesterday, HA then shows a repair issue.
+- Another program that uses the same OpenRouter account is in `provider_usd`,
+  but not in `recorded_usd`.
+- A bad `days` gives HTTP 400.
 
 ### Cost
 
