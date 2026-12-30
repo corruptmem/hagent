@@ -12,7 +12,13 @@ import defaults from "../src/test/fixtures/defaults.json";
 import harnessFixture from "../src/test/fixtures/harnesses.json";
 import { AGENT_IMAGE, MACHINE_NEW, imageCheck } from "./seed/machineNew";
 import type { Agent } from "../src/api/types";
-import { AGENTS, AGENT_SUMMARIES, MACHINE, versionsOf } from "./seed/agents";
+import {
+  AGENTS,
+  AGENT_SUMMARIES,
+  MACHINE,
+  UNSUPPORTED,
+  versionsOf,
+} from "./seed/agents";
 import { pushState } from "./push";
 import { chatSummaries } from "./seed/chats";
 import { programList, proposalList } from "./seed/programs";
@@ -148,7 +154,15 @@ const GET: Route[] = [
   [/^api\/maintenance$/, () => ok(maintenanceOf(FAULT))],
   [/^api\/programs$/, () => ok(programList())],
   [/^api\/programs\/proposals$/, () => ok(proposalList())],
-  [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],
+  [
+    /^api\/agents$/,
+    () =>
+      ok(
+        EMPTY
+          ? { agents: [] }
+          : { agents: AGENT_SUMMARIES, unsupported: UNSUPPORTED },
+      ),
+  ],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
   [
     /^api\/agents\/(\w+)$/,

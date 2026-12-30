@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.common.inboxes import ANSWERS
 from hagent_app.common.outside import outside_name, outside_note
 from hagent_app.common.people import stored_fields
-from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun
+from hagent_app.harness.interface import AgentChange, BaseHarness, HarnessRun, Merged
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.machine.a2a import A2aError, Delivered, PeerMessage
@@ -388,16 +388,57 @@ class MachineHarness(BaseHarness):
             )
         return None
 
-    def resumes(self, request: InvocationRequest) -> bool:
-        """A chat message, a mention in a room and a message of a connected
-        program wait for their item across an app restart: the item is a
-        database row, so the run finds it again."""
-        return request.source in {"chat", "room", "outside"}
+    async def resumes(self, request: InvocationRequest, invocation_id: str) -> bool:
+        """An invocation waits for its item across an app restart: the item is a
+        database row, so the run finds it again, or adds it. Two sources need the
+        item: a peer message can have gone to a port of the machine, and the person
+        who changed an input got an error."""
+        if request.source not in {"peer", INPUT_SOURCE}:
+            return True
+        delivery = self._runtime.delivery()
+        return (
+            delivery is not None
+            and await delivery.inbox.of_invocation(invocation_id) is not None
+        )
+
+    def merge_key(self, agent: Agent, request: InvocationRequest) -> str | None:
+        """The inbox and the merge key of the item of a trigger."""
+        spec = item_spec(request, agent.definition.result.type)
+        if spec is None or spec.merge_key is None:
+            return None
+        return f"{request.inbox}/{spec.merge_key}"
+
+    async def merge(
+        self, agent: Agent, request: InvocationRequest, gone: Collection[str]
+    ) -> Merged | None:
+        """Merge a new fire of a trigger into its last item, if that one still
+        waits in the inbox."""
+        spec = item_spec(request, agent.definition.result.type)
+        delivery = self._runtime.delivery()
+        if delivery is None or spec is None or spec.merge_key is None:
+            return None
+        item = await delivery.inbox.merge(
+            agent.id, spec.kind, spec.data, spec.merge_key, request.inbox, gone
+        )
+        return None if item is None else Merged(item.invocation_id, "machine")
 
     def keeps_on_stop(self, run: HarnessRun) -> bool:
         """The invocation stays running when the app stops: its item stays in
         the inbox, and the next start resumes the wait (``resumes``)."""
-        return self.resumes(run.request)
+        del run
+        return True
+
+    def deadline(self, agent: Agent, request: InvocationRequest) -> datetime | None:
+        spec = item_spec(request, agent.definition.result.type)
+        delivery = self._runtime.delivery()
+        if delivery is None or spec is None or not spec.deadline:
+            return None
+        return self.now() + timedelta(seconds=delivery.invocation_seconds())
+
+    async def expire(self, agent_id: str, invocation_id: str) -> None:
+        delivery = self._runtime.delivery()
+        if delivery is not None:
+            await delivery.inbox.cancel(agent_id, invocation_id, leased=True)
 
     async def cancelled(self, run: HarnessRun) -> None:
         """The operator cancelled the invocation: a queued item ends, so the
@@ -408,7 +449,7 @@ class MachineHarness(BaseHarness):
             return
         await delivery.inbox.cancel(run.agent.id, run.invocation_id)
 
-    async def run(  # noqa: PLR0911, PLR0912, PLR0915 - one end for each item state
+    async def run(  # noqa: PLR0911, PLR0912 - one end for each item state
         self, run: HarnessRun
     ) -> InvocationResult:
         agent = run.agent
@@ -430,10 +471,12 @@ class MachineHarness(BaseHarness):
             if sent is not None:
                 return sent
         if item is None:
-            deadline = None
-            if spec.deadline:
-                seconds = delivery.invocation_seconds()
-                deadline = self.now() + timedelta(seconds=seconds)
+            if run.deadline is not None and run.deadline <= self.now():
+                return await run.fallback(
+                    "runtime_unavailable",
+                    error=f"{MACHINE_BUSY}: the deadline passed before the agent"
+                    " could get the call",
+                )
             try:
                 put = await delivery.inbox.put(
                     agent.id,
@@ -442,10 +485,12 @@ class MachineHarness(BaseHarness):
                     spec.cause_text,
                     spec.data,
                     invocation_id=run.invocation_id,
-                    deadline=deadline,
+                    deadline=run.deadline,
                     merge_key=spec.merge_key,
                     over_limit=spec.over_limit,
                     inbox=request.inbox,
+                    # The router merged each other trigger when it arrived.
+                    merge=request.source == INPUT_SOURCE,
                 )
             except InboxError as err:
                 if spec.kind == "invocation":

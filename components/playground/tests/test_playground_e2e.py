@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from threading import Event, Thread
-from typing import Any, cast
+from typing import IO, Any, cast
 
 import aiohttp
 import pytest
@@ -224,21 +224,34 @@ def shot(page: Page, name: str) -> None:
         page.screenshot(path=Path(folder) / f"{name}.png")
 
 
-def free_ports(count: int) -> int:
-    """The first of ``count`` free ports in a row."""
+@contextlib.contextmanager
+def reserved_ports(count: int) -> Iterator[int]:
+    """The first of ``count`` free ports in a row, for this test only.
+
+    The containers take the ports only after the build, and another test can look for
+    ports in the meantime. So a socket with the name of the first port stays open until
+    the end. It is an abstract socket of Linux: it has no file, all users see it, and
+    the kernel removes it with the process. The ports are below the ones that Linux
+    gives to connections."""
     for first in range(18400, 28400, count):
-        held = []
-        try:
-            for port in range(first, first + count):
-                held.append(probe := socket.socket())
-                probe.bind(("127.0.0.1", port))
-        except OSError:
-            continue
-        finally:
-            for probe in held:
-                probe.close()
-        return first
+        with socket.socket(socket.AF_UNIX) as held:
+            try:
+                held.bind(f"\0hagent-playground-ports-{first}")
+            except OSError:  # another test has them
+                continue
+            if all(_free(port) for port in range(first, first + count)):
+                yield first
+                return
     pytest.fail("no free ports")
+
+
+def _free(port: int) -> bool:
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
 
 
 def finish(playground: play.Playground) -> None:
@@ -271,12 +284,62 @@ def test_a_failure_of_the_logs_does_not_stop_the_clean_up(
     assert done == ["down"]
 
 
+def test_two_set_ups_at_the_same_time_get_other_ports() -> None:
+    """Each set-up is a process that has its ports and did not start its containers."""
+    program = (
+        "import sys; sys.path[:0] = sys.argv[1:]\n"
+        "from test_playground_e2e import reserved_ports\n"
+        "with reserved_ports(11) as first:\n"
+        "    print(first, flush=True); sys.stdin.read()\n"
+    )
+    command = [sys.executable, "-c", program, str(Path(__file__).parent)]
+
+    def set_up() -> subprocess.Popen[str]:
+        return subprocess.Popen(  # noqa: S603 - a fixed program
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
+
+    def ports(process: subprocess.Popen[str]) -> int:
+        return int(cast("IO[str]", process.stdout).readline())
+
+    running = [set_up() for _ in range(4)]
+    try:
+        found = [ports(process) for process in running]
+        assert len(set(found)) == len(found)
+        assert all((first - 18400) % 11 == 0 for first in found)
+        # A killed test keeps nothing. Another one can free lower ports by now.
+        gone = running.pop(found.index(min(found)))
+        gone.kill()
+        gone.communicate()
+        with reserved_ports(11) as again:
+            assert again <= min(found)
+    finally:
+        for process in running:
+            process.kill()
+            process.communicate()
+
+
+def test_ports_that_another_program_has_are_not_free() -> None:
+    with reserved_ports(11) as first:
+        pass
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", first + 5))
+        with reserved_ports(11) as found:
+            assert found != first
+
+
 def test_a_failed_test_does_not_show_the_token_of_home_assistant() -> None:
     assert "token-42" not in repr(World(cast("play.Playground", None), "token-42"))
 
 
 @pytest.fixture(scope="module")
-def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
+def first_port() -> Iterator[int]:
+    with reserved_ports(3 + play.PAGE_PORTS) as first:
+        yield first
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory: pytest.TempPathFactory, first_port: int) -> Iterator[World]:
     # A copy of the agent, because one test changes its source.
     source = play.configured().agent_dir
     copy = tmp_path_factory.mktemp("copy") / "agent"
@@ -288,13 +351,12 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     (program / "link.py").symlink_to("../../.env")
     # One test removes it.
     (program / "removed.py").write_text("REMOVED = False\n")
-    first = free_ports(3 + play.PAGE_PORTS)
     playground = play.Playground(
         project=f"hagent-playground-test-{os.getpid()}",
-        port=first,
-        ha_port=first + 1,
-        calls_port=first + 2,
-        page_port=first + 3,
+        port=first_port,
+        ha_port=first_port + 1,
+        calls_port=first_port + 2,
+        page_port=first_port + 3,
         host=HOST,
         scripted=True,
         agent_dir=copy,

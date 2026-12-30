@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
-import json
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from typing import Any, Protocol
 
 from aiohttp import web
@@ -22,9 +22,10 @@ from hagent_app.agents.models import (
     AgentVersion,
     FieldChange,
     ResetKeep,
+    VersionRecord,
 )
 from hagent_app.agents.service import AgentService
-from hagent_app.agents.store import parse_definition
+from hagent_app.agents.store import parse_written
 from hagent_app.common.people import Person, person_of
 from hagent_app.harness.descriptor import (
     DESCRIPTORS,
@@ -32,6 +33,7 @@ from hagent_app.harness.descriptor import (
     HarnessDescriptor,
 )
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.json_text import loads_strict
 
 _STATUS = {
     "agent_not_found": 404,
@@ -72,8 +74,9 @@ def _summary_json(agent: Agent) -> dict[str, Any]:
     return data
 
 
-def version_json(version: AgentVersion, *, definition: bool = True) -> dict[str, Any]:
-    """The JSON form of a definition version."""
+def version_json(version: VersionRecord) -> dict[str, Any]:
+    """The JSON form of a definition version, with its definition when
+    ``version`` has it."""
     data: dict[str, Any] = {
         "version": version.version,
         "change": version.change,
@@ -84,8 +87,9 @@ def version_json(version: AgentVersion, *, definition: bool = True) -> dict[str,
         "request_id": version.request_id,
         "user_id": version.user_id,
         "user_name": version.user_name,
+        "loads": version.loads,
     }
-    if definition:
+    if isinstance(version, AgentVersion):
         data["definition"] = version.definition.to_data()
     return data
 
@@ -104,7 +108,7 @@ def _definition(body: dict[str, Any], *, new: bool = False) -> AgentDefinition:
     raw = body.get("definition")
     if not isinstance(raw, dict):
         raise ApiError(400, "invalid_body", "the body needs a definition object")
-    return parse_definition(json.dumps(fill_new_agent(raw) if new else raw))
+    return parse_written(fill_new_agent(raw) if new else raw)
 
 
 def _optional_int(body: dict[str, Any], key: str) -> int | None:
@@ -175,6 +179,7 @@ class AgentsApi:
             web.get(f"/api/agents/{_ID}", h(self.get)),
             web.put(f"/api/agents/{_ID}", h(self.update)),
             web.delete(f"/api/agents/{_ID}", h(self.delete)),
+            web.get(f"/api/agents/{_ID}/export", h(self.export)),
             web.put(f"/api/agents/{_ID}/enabled", h(self.set_enabled)),
             web.post(f"/api/agents/{_ID}/copy", h(self.copy)),
             web.get(f"/api/agents/{_ID}/versions", h(self.versions)),
@@ -313,14 +318,14 @@ class AgentsApi:
         return json_response(agent_json(agent))
 
     async def index(self, _request: web.Request) -> web.Response:
-        """GET /api/agents. ``unsupported`` lists the stored agents of a kind
-        that no harness takes (TASK-255.3): the app does not load them."""
+        """GET /api/agents. ``unsupported`` lists the stored agents that the app
+        cannot run, so it does not load them (``UnsupportedAgent``)."""
         service = self._service()
         agents = await service.list_agents()
         return json_response(
             {
                 "agents": [_summary_json(a) for a in agents],
-                "unsupported": await service.unsupported_agents(),
+                "unsupported": [asdict(a) for a in await service.unsupported_agents()],
             }
         )
 
@@ -336,6 +341,21 @@ class AgentsApi:
         """GET /api/agents/{id}."""
         agent = await self._service().get(request.match_info["agent_id"])
         return json_response(agent_json(agent))
+
+    async def export(self, request: web.Request) -> web.Response:
+        """GET /api/agents/{id}/export: the agent with its definition as it is
+        stored, as a file. It works for each agent of the list, also for one
+        that the app cannot run (TASK-292.23)."""
+        agent = await self._service().stored(request.match_info["agent_id"])
+        data = asdict(agent)
+        text = data.pop("text")
+        del data["parent_agent_id"]
+        try:
+            data["definition"] = loads_strict(text)
+        except ValueError, RecursionError:
+            data["definition"] = text
+        name = f'attachment; filename="agent-{agent.id}.json"'
+        return json_response(data, headers={"Content-Disposition": name})
 
     async def update(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}."""
@@ -372,16 +392,16 @@ class AgentsApi:
         return json_response(agent_json(agent), status=201)
 
     async def delete(self, request: web.Request) -> web.Response:
-        """DELETE /api/agents/{id}."""
-        await self._service().delete(request.match_info["agent_id"])
+        """DELETE /api/agents/{id}?base_version=N."""
+        named = "base_version" in request.query
+        base = _int_query(request, "base_version") if named else None
+        await self._service().delete(request.match_info["agent_id"], base)
         return json_response({"deleted": True})
 
     async def versions(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}/versions."""
         versions = await self._service().versions(request.match_info["agent_id"])
-        return json_response(
-            {"versions": [version_json(v, definition=False) for v in versions]}
-        )
+        return json_response({"versions": [version_json(v) for v in versions]})
 
     async def version(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}/versions/{version}."""

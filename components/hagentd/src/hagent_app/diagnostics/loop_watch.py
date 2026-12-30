@@ -45,7 +45,8 @@ How the watch works:
   each thread to stderr. stderr goes to the app log too.
 
 The watch never raises into the loop and never stops the app: each step
-catches its errors and logs them.
+catches its errors and logs them. A loop that is blocked for minutes ends the
+app in another way: the health command of the image fails (``hagent_app.health``).
 """
 
 from __future__ import annotations

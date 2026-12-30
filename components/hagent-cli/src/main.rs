@@ -38,7 +38,16 @@ fn main() -> ExitCode {
     match start() {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
-            eprint!("{}", failure.text());
+            // Also for a line that does not parse. No flag takes this word as its value,
+            // so it always means what the parser reads.
+            let json = env::args_os()
+                .take_while(|w| w != "--")
+                .any(|w| w == "--json" || w.as_encoded_bytes().starts_with(b"--json="));
+            if json {
+                eprintln!("{}", failure.json());
+            } else {
+                eprint!("{}", failure.text());
+            }
             ExitCode::from(failure.exit)
         }
     }

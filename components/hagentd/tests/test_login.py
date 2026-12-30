@@ -222,6 +222,8 @@ OPEN = {
     "/api/login",
     "/api/login/callback",
     "/api/link/ws",
+    # The health command of the image: test_health.py.
+    "/api/health",
     *HOOK_ROUTES,
     # The programs outside hagent (TASK-274): test_outside.py.
     "/.well-known/{tail}",

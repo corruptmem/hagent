@@ -875,6 +875,8 @@ async def test_the_retention_deletes_spans_and_their_messages(env: Env) -> None:
         f"{3:016x}"
     ]
     assert await env.one(MESSAGES) == 1
+    counts = await env.one("SELECT deleted FROM retention_runs WHERE job='traces'")
+    assert json.loads(counts)["machine_spans"] == 2
     assert len(await env.turns()) == 1
     env.clock.shift = timedelta(days=20)
     await env.traces.prune(0)
@@ -936,6 +938,8 @@ async def test_a_size_limit_deletes_the_oldest_trace_first(
     ((_, trace, left),) = await held()
     assert trace == "4"
     assert 0 < left < 5
+    counts = await env.one("SELECT deleted FROM retention_runs WHERE job='traces'")
+    assert json.loads(counts)["machine_spans"] == 5 - left
 
 
 async def test_a_size_limit_keeps_the_turn_with_app_records(

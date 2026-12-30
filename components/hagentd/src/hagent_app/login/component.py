@@ -258,7 +258,8 @@ class LoginComponent:
     """A component with the login routes and the session middleware.
 
     Add ``middleware`` after the Origin guard. ``open_routes`` lists the
-    routes (``resource.canonical``) that check their caller themselves.
+    routes (``resource.canonical``) that check their caller themselves, or that
+    tell nothing.
     """
 
     name = "login"

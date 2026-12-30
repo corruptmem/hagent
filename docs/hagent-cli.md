@@ -28,6 +28,16 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 11 | The other agent answered with an HTTP error. | `peer_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
 
+An error goes to stderr as a text: `error: CODE: REASON`, then `next: WHAT TO DO`. With
+`--json`, it is one JSON object on one line:
+
+```json
+{"code":"rate_limited","message":"...","retry_after":60,"next":"..."}
+```
+
+`retry_after` is the number of seconds to wait, or `null`. Two codes can have the same exit
+status, so a program reads `code`.
+
 ## self
 
 Your facts: budget, models, limits, scope.
@@ -2677,6 +2687,7 @@ Route: `GET /radio/stream`
 | `--min-interval SECONDS` | The least time between two records of a scanner and device pair. |
 | `--after SEQ` | Resume after the record with this seq. |
 | `--since TIME` | Start with the stored records from this time. ISO 8601, or an age: 90s, 30m, 2h, 7d. |
+| `--reconnect` | Connect again after a cut connection. |
 | `--for SECONDS` | End after this time, with exit 0. |
 | `--limit N` | End after N items. |
 | `--json` | Print the exact answer of the channel. |
@@ -2684,7 +2695,7 @@ Route: `GET /radio/stream`
 
 Errors: `bad_request`, `scope_denied`, `rate_limited`, `radio_unavailable`.
 
-Each line is one event. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. The program does not connect again after a cut connection: exit 3.
+Each line is one event. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. A cut connection gives exit 3. With --reconnect, the program connects again after a pause of 1 to 30 s, or of the seconds that the app asks for. It goes on after the last record, so it loses no record that the app still has. --for, --limit and --min-interval go on over the cut. The program also tries again after rate_limited, radio_unavailable, unavailable and upstream_error. Each other refusal ends it, for example scope_denied, agent_off and maintenance. So does each failure of the first connection.
 
 ```sh
 hagent-cli radio stream-records --address AA:BB:CC:DD:EE:FF --for 60
@@ -2703,6 +2714,7 @@ Route: `GET /radio/events`
 | `--address ADDRESS` | A device address. Repeat the flag for more. |
 | `--first BOOL` | true: device_new only for a new address. false: only for a known one. |
 | `--reason REASON` | silent, cap or restart. Repeat the flag for more. |
+| `--reconnect` | Connect again after a cut connection. |
 | `--for SECONDS` | End after this time, with exit 0. |
 | `--limit N` | End after N items. |
 | `--json` | Print the exact answer of the channel. |
@@ -2710,7 +2722,7 @@ Route: `GET /radio/events`
 
 Errors: `bad_request`, `scope_denied`, `rate_limited`, `radio_unavailable`.
 
-Each line is one event. The first event is present: what is there now. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. The program does not connect again after a cut connection: exit 3.
+Each line is one event. The first event is present: what is there now. SIGINT, SIGTERM, --for and --limit end the stream with exit 0. A cut connection gives exit 3. With --reconnect, the program connects again after a pause of 1 to 30 s, or of the seconds that the app asks for. The app does not store the events, so the ones of the pause are lost. Then present comes again: compare it with what you knew. The program also tries again after rate_limited, radio_unavailable, unavailable and upstream_error. Each other refusal ends it, for example scope_denied, agent_off and maintenance. So does each failure of the first connection.
 
 ```sh
 hagent-cli radio stream-events --kind identity_seen --kind identity_gone --for 600

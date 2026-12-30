@@ -11,6 +11,7 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from hagent_app.radio import RadioBatch, RadioConfig, Scanner
 from hagent_app.radio import reader as queries
 from hagent_app.radio.schema import connect
 from hagent_app.radio.store import Budget, RadioEvent, RadioStore, StoredBatch, Writer
+from helpers.wait import polls, wait_until
 
 T0 = 1_797_000_000.0  # 2026-12-11, a whole minute
 HALL = Scanner("AA:BB:CC:00:00:01", "Hall proxy", "dev-hall", "hall", True)
@@ -566,6 +568,47 @@ def test_crash_recovers_the_pending_aggregates(tmp_path: Path) -> None:
 # --------------------------------------------------------- the store component
 
 
+class Clock:
+    """The wall clock of the store. Only the test moves it, so the speed of the
+    machine changes no result."""
+
+    def __init__(self) -> None:
+        self.now = T0
+        # The time of each sweep that the writer thread finished.
+        self.sweeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    async def move(self, now: float) -> None:
+        """Set the time. Return after a whole round of the writer at this time,
+        with its events delivered."""
+        self.now = now
+        # One round can still run with the time before. The next one uses the new
+        # time, and it queues its events before the sweep of the third one.
+        done = len(self.sweeps) + 3
+        await wait_until(lambda: len(self.sweeps) >= done)
+        await asyncio.sleep(0)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    found = Clock()
+    sweep = Writer.sweep
+
+    def counted(self: Writer, now: float, **kwargs: Any) -> list[RadioEvent]:
+        events = sweep(self, now, **kwargs)
+        found.sweeps.append(now)
+        return events
+
+    monkeypatch.setattr(Writer, "sweep", counted)
+    monkeypatch.setattr(
+        "hagent_app.radio.store.time",
+        SimpleNamespace(**{**vars(time), "time": found.time}),
+    )
+    return found
+
+
 async def test_store_component_writes_and_fans_out(tmp_path: Path) -> None:
     store = RadioStore(RadioConfig(flush_seconds=0.05), tmp_path / "radio.sqlite")
     await store.open()
@@ -580,10 +623,7 @@ async def test_store_component_writes_and_fans_out(tmp_path: Path) -> None:
     store.subscribe(broken)
     now = time.time()
     store.add(batch((HALL, rec("02:00:00:00:00:01", now))))
-    for _ in range(100):
-        await asyncio.sleep(0.02)
-        if batches:
-            break
+    await wait_until(lambda: bool(batches and events))
     assert [r[0] for r in batches[0].records] == [1]
     assert [e.kind for e in events] == ["device_new"]
     unsubscribe()
@@ -615,8 +655,6 @@ async def test_store_component_writes_and_fans_out(tmp_path: Path) -> None:
 async def test_a_broken_file_does_not_stop_the_start(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from types import SimpleNamespace  # noqa: PLC0415
-
     path = tmp_path / "radio" / "radio.sqlite"
     path.parent.mkdir()
     conn = sqlite3.connect(path)
@@ -939,10 +977,10 @@ async def test_store_present_link_gaps_and_startup_events(tmp_path: Path) -> Non
     store.link_state(False)
     now = time.time()
     store.add(batch((HALL, rec("02:00:00:00:00:01", now))))
-    for _ in range(100):
-        await asyncio.sleep(0.02)
+    for _ in polls():
         if (await store.present())["devices"]:
             break
+        await asyncio.sleep(0.02)
     present = await store.present()
     assert [d["address"] for d in present["devices"]] == ["02:00:00:00:00:01"]
     assert present["identities"] == []
@@ -958,11 +996,11 @@ async def test_store_present_link_gaps_and_startup_events(tmp_path: Path) -> Non
         )
     )
     reasons: list[str] = []
-    for _ in range(100):
-        await asyncio.sleep(0.02)
+    for _ in polls():
         reasons = [g["reason"] for g in await store.gaps()]
         if "dropped" in reasons and "link_down" in reasons:
             break
+        await asyncio.sleep(0.02)
     assert reasons == ["stopped", "link_down", "dropped"]
     gaps = await store.gaps()
     assert gaps[1]["to"] is not None
@@ -977,60 +1015,54 @@ async def test_store_present_link_gaps_and_startup_events(tmp_path: Path) -> Non
         await store.present()
 
 
-async def test_link_down_holds_the_gone_sweep(tmp_path: Path) -> None:
+async def test_link_down_holds_the_gone_sweep(tmp_path: Path, clock: Clock) -> None:
     """TASK-254.3 M-1: while the link is down, a present device does not
     go. When the link comes back, it gets one ``gone_after_seconds`` from
     that time, then the sweep reports it gone (reason ``silent``)."""
-    config = RadioConfig(flush_seconds=0.02, gone_after_seconds=0.4)
+    config = RadioConfig(flush_seconds=0.02, gone_after_seconds=300)
     store = RadioStore(config, tmp_path / "radio.sqlite")
     await store.open()
     events: list[RadioEvent] = []
     store.subscribe_events(events.extend)
-    store.add(batch((HALL, rec("02:00:00:00:00:01", time.time()))))
-    for _ in range(100):
-        await asyncio.sleep(0.02)
-        if events:
-            break
+    store.add(batch((HALL, rec("02:00:00:00:00:01", T0))))
+    await clock.move(T0)
     assert [e.kind for e in events] == ["device_new"]
     store.link_state(False)
     # Three times the gone time with the link down: no event.
-    await asyncio.sleep(1.2)
+    up = T0 + 900
+    await clock.move(up)
     assert [e.kind for e in events] == ["device_new"]
-    up = time.time()
     store.link_state(True)
-    await asyncio.sleep(0.2)
-    # Inside the grace from the link-up time: still present.
+    await clock.move(up)
+    # The last moment of the grace from the link-up time: still present.
+    await clock.move(up + 300)
     assert [e.kind for e in events] == ["device_new"]
     assert (await store.present())["devices"]
-    for _ in range(100):
-        await asyncio.sleep(0.02)
-        if len(events) > 1:
-            break
-    assert [(e.kind, e.reason) for e in events] == [
-        ("device_new", None),
-        ("device_gone", "silent"),
+    await clock.move(up + 300.5)
+    assert [(e.kind, e.reason, e.at) for e in events] == [
+        ("device_new", None, T0),
+        ("device_gone", "silent", up + 300.5),
     ]
-    assert events[1].at >= up + 0.4
+    assert (await store.present())["devices"] == []
     await store.stop()
 
 
-async def test_open_holds_the_gone_sweep_until_the_link(tmp_path: Path) -> None:
+async def test_open_holds_the_gone_sweep_until_the_link(
+    tmp_path: Path, clock: Clock
+) -> None:
     """TASK-254.3 M-3: after an app restart, ``seed`` keeps the present
     devices. The sweep waits until the link comes back, so a slow reconnect
     gives no gone event. At link-up each device gets one
     ``gone_after_seconds``."""
     path = tmp_path / "radio.sqlite"
-    config = RadioConfig(flush_seconds=0.02, gone_after_seconds=1.0)
+    config = RadioConfig(flush_seconds=0.02, gone_after_seconds=300)
     store = RadioStore(config, path)
     await store.open()
     events: list[RadioEvent] = []
     store.subscribe_events(events.extend)
     # The first records end the hold of the open.
-    store.add(batch((HALL, rec("02:00:00:00:00:01", time.time()))))
-    for _ in range(100):
-        await asyncio.sleep(0.02)
-        if events:
-            break
+    store.add(batch((HALL, rec("02:00:00:00:00:01", T0))))
+    await clock.move(T0)
     assert [e.kind for e in events] == ["device_new"]
     await store.stop()
 
@@ -1040,17 +1072,18 @@ async def test_open_holds_the_gone_sweep_until_the_link(tmp_path: Path) -> None:
     await restarted.open()
     assert (await restarted.present())["devices"]
     # Past the gone time of the last record, with no link: no event.
-    await asyncio.sleep(1.5)
+    up = T0 + 900
+    await clock.move(up)
     assert later == []
     assert (await restarted.present())["devices"]
-    up = time.time()
     restarted.link_state(True)
-    for _ in range(150):
-        await asyncio.sleep(0.02)
-        if later:
-            break
-    assert [(e.kind, e.reason) for e in later] == [("device_gone", "silent")]
-    assert later[0].at >= up + 1.0
+    await clock.move(up)
+    await clock.move(up + 300)
+    assert later == []
+    await clock.move(up + 300.5)
+    assert [(e.kind, e.reason, e.at) for e in later] == [
+        ("device_gone", "silent", up + 300.5)
+    ]
     await restarted.stop()
 
 

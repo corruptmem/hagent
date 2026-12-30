@@ -369,9 +369,11 @@ async def test_each_press_is_an_item_of_its_own(env: Env) -> None:
     assert [i["data"]["data"]["user_name"] for i in items] == ["Ann", "Bob"]
 
 
-async def test_mode_restart_keeps_each_press(env: Env) -> None:
+async def test_nothing_replaces_a_press(env: Env) -> None:
     """A press and a later trigger must not cancel a press that waits."""
-    agent = await env.machine_agent(concurrency={"mode": "restart"})
+    agent = await env.machine_agent(
+        concurrency={"max_unanswered": 1, "when_full": "replace_oldest"}
+    )
     await _put(env, agent.id, "cold", BUTTON)
     await _change(env, agent.id, "cold", None)
     await _change(env, agent.id, "cold", None)
@@ -417,10 +419,10 @@ async def test_a_refused_change_keeps_the_value_and_makes_no_item(
 async def test_the_changes_of_inputs_have_a_limit_of_their_own(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """They do not count against ``concurrency.queue_size``, and they do not take
+    """They do not count against ``concurrency.max_unanswered``, and they do not take
     the room of another source."""
     monkeypatch.setattr(inbox_rows, "MAX_WAITING_INPUTS", 4)
-    agent = await env.machine_agent(concurrency={"queue_size": 1})
+    agent = await env.machine_agent(concurrency={"max_unanswered": 1})
     await _put(env, agent.id, "cold", {**BUTTON, "inbox": "people"})
     await _put(env, agent.id, "away", AWAY)
     for _ in range(3):
@@ -484,7 +486,7 @@ async def test_the_rate_bound_counts_the_changes_from_ha_apart(env: Env) -> None
     inputs.submit, inputs.room = env.inputs.submit, env.inputs.room
     env.inputs = inputs
     agent = await env.machine_agent(
-        guardrails={"max_output_changes": 3}, concurrency={"queue_size": 50}
+        guardrails={"max_output_changes": 3}, concurrency={"max_unanswered": 50}
     )
     await inputs.put(agent.id, parse_spec({**TARGET, "key": "target"}))
     for value in (6, 7, 8):

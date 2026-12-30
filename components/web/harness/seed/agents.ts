@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentDefinition,
   AgentSummary,
+  UnsupportedAgent,
   VersionSummary,
 } from "../../src/api/types";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
@@ -238,6 +239,28 @@ export const AGENT_SUMMARIES: AgentSummary[] = seeds.map((s) => ({
   ...s.summary,
   kind: s.definition.kind,
 }));
+
+/** Two agents that the app cannot run (TASK-292.23). */
+export const UNSUPPORTED: UnsupportedAgent[] = [
+  {
+    id: hexId(0xb0ff, 1),
+    name: "Old heating",
+    kind: "pipeline",
+    version: 4,
+    reason: "kind",
+    problem: "this release has no harness for the kind 'pipeline'",
+    restore_version: null,
+  },
+  {
+    id: hexId(0xb0ff, 2),
+    name: "Garden",
+    kind: "machine",
+    version: 7,
+    reason: "definition",
+    problem: "budget.daily_usd: Input should be greater than or equal to 0",
+    restore_version: 6,
+  },
+];
 
 export const AGENTS: Record<string, Agent> = Object.fromEntries(
   seeds.map((s) => [s.summary.id, { ...s.summary, definition: s.definition }]),

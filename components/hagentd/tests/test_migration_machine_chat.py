@@ -77,7 +77,14 @@ async def test_the_migration_adds_only_a_flag_column(tmp_path: Path) -> None:
     assert VERSION in migrate(conn, default_source())
 
     rows = conn.execute("SELECT * FROM invocations").fetchall()
-    assert list(rows[0].keys()) == [*columns, "machine_path"]
+    # Later migrations add the others (``test_migration_invocation_arrival.py``).
+    assert list(rows[0].keys()) == [
+        *columns,
+        "machine_path",
+        "arrival",
+        "caller_waits",
+        "deadline",
+    ]
     assert [tuple(r)[: len(columns)] for r in rows] == before
     assert [r["machine_path"] for r in rows] == [0]
     after_schema = str(_table(conn, "sql"))
