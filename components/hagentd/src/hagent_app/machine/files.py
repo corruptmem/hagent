@@ -44,6 +44,7 @@ from typing import Any
 from hagent_app.machine.inbox import iso, item_for_agent
 from hagent_app.machine.messages import file_json
 from hagent_app.storage.database import Database, transaction
+from hagent_app.storage.retention import record_run
 
 _LOG = logging.getLogger(__name__)
 
@@ -321,7 +322,11 @@ class Files:
         for agent_id, ident in gone:
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(os.unlink, self._path(agent_id, ident))
-        return len(gone) + await self._sweep()
+        orphans = await self._sweep()
+        await record_run(
+            self._db, "files", {"machine_files": len(gone), "orphan_files": orphans}
+        )
+        return len(gone) + orphans
 
     async def _sweep(self) -> int:
         """Delete the content with no row: the rows of a deleted agent went,

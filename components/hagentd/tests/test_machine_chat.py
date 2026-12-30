@@ -1619,6 +1619,12 @@ async def test_a_deleted_agent_keeps_its_files_until_its_rows_go(env: Env) -> No
 
     await env.h.db.run(lambda c: prune_machine_batch(c, agent.id, limit=100))
     assert await files.prune() == 1
+    row = await env.h.db.run(
+        lambda c: c.execute(
+            "SELECT deleted FROM retention_runs WHERE job='files'"
+        ).fetchone()
+    )
+    assert json.loads(row[0]) == {"machine_files": 0, "orphan_files": 1}
     assert _contents(files) == set()
 
 

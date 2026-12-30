@@ -1,3 +1,4 @@
+import { StorageReport } from "../StorageReport";
 import { useQuery } from "@tanstack/react-query";
 import { Suspense } from "react";
 import { diagnosticsQuery } from "../../api/queries";
@@ -180,6 +181,7 @@ function Database({
       ) : pending ? (
         <Loading />
       ) : null}
+      <StorageReport />
     </HealthCard>
   );
 }

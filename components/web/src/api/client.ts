@@ -5,6 +5,7 @@ import type {
   DiagnosticsPatch,
   DiagnosticsStatus,
   MemoryReport,
+  StorageReport,
   Agent,
   AgentDefaults,
   HarnessDescriptor,
@@ -145,6 +146,8 @@ export const api = {
   getDiagnostics: () => request<DiagnosticsStatus>("GET", "api/diagnostics"),
   patchDiagnostics: (body: DiagnosticsPatch) =>
     request<DiagnosticsStatus>("PATCH", "api/diagnostics", body),
+  getStorageReport: () =>
+    request<StorageReport>("GET", "api/diagnostics/storage"),
   getMemoryReport: (top = 10) =>
     request<MemoryReport>("GET", `api/diagnostics/memory?top=${String(top)}`),
   listAgents: () => request<AgentList>("GET", "api/agents"),
