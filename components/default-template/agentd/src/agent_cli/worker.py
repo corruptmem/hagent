@@ -49,6 +49,7 @@ import itertools
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -103,6 +104,7 @@ OPERATOR = "operator"
 CLIENT = "client"
 # The items with a refused call, or with a paid run, that the agent remembers.
 MAX_REFUSED = 100
+MAX_OVER = 100
 PAID_RESTARTS = 2
 WAITS_FOR_BUDGET = (
     "Some of my work waits for budget. A daily budget stopped it"
@@ -126,10 +128,6 @@ def _trigger_of(item: Item) -> tuple[str, str, str] | None:
         if trigger.get(key) is not None:
             return item.cause, key, repr(trigger[key])
     return None
-
-
-def _count(item: Item) -> int:
-    return int(item.data.get("count") or 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,7 +211,9 @@ class Worker:
         self._quiet = threading.Event()
         self._quiet.set()
         # The planned stops that are over: cancelled, or the agents run again.
-        self._over: set[str] = set()
+        self._over: deque[str] = deque(maxlen=MAX_OVER)
+        # The prompts that did not start.
+        self._waiting: set[str] = set()
         # The next items: the rank, the number of the arrival, and the item.
         self._chat: asyncio.PriorityQueue[tuple[int, int, Item]] = (
             asyncio.PriorityQueue()
@@ -238,13 +238,10 @@ class Worker:
         """Queue a prompt of the command line or of stdin."""
         self._prompts += 1
         self._open_prompts += 1
+        ident = f"prompt-{self._prompts}"
+        self._waiting.add(ident)
         self._queue(
-            Item.prompt(
-                text,
-                self._channel,
-                ident=f"prompt-{self._prompts}",
-                traceparent=traceparent,
-            )
+            Item.prompt(text, self._channel, ident=ident, traceparent=traceparent)
         )
 
     async def room_for_prompt(self) -> None:
@@ -262,7 +259,10 @@ class Worker:
             self.done.set()
 
     def stop_running(self) -> None:
-        """Stop the turn of the chat that runs, for the program at stdin."""
+        """Stop the turn of the chat that runs, for the program at stdin, and the
+        prompts before this stop that did not start. Each one gets its end event."""
+        for ident in self._waiting:
+            self._turns.stops[ident] = CLIENT
         if self._running is not None:
             self._stop(*self._running, CLIENT)
 
@@ -394,7 +394,7 @@ class Worker:
             return
         self._held[item.id] = item
         if item.kind == "shutdown" and item.data.get("event") != "planned":
-            self._over.add(str(item.data.get("shutdown_id")))
+            self._over.append(str(item.data.get("shutdown_id")))
         if item.id in self._ended or item.kind == "invocation":
             group.create_task(self._handle(item))
         else:
@@ -447,7 +447,7 @@ class Worker:
         # The app merges only queued triggers. Without a merge here, each tick
         # of a schedule would be one turn at the start of the next budget day.
         for old in older:
-            data: dict[str, Any] = {**item.data, "count": _count(old) + _count(item)}
+            data: dict[str, Any] = {**item.data, "count": old.count + item.count}
             if "from" in old.data:
                 data["from"] = old.data["from"]
             item = replace(item, data=data, attempt=max(old.attempt, item.attempt))
@@ -544,6 +544,7 @@ class Worker:
             self.done.set()
 
     async def _handle_prompt(self, item: Item) -> None:
+        self._waiting.discard(item.id)
         try:
             with trace_context(item):
                 await self._attempt(item, self._turns.chat(item, reply=True))
@@ -558,8 +559,10 @@ class Worker:
     async def _attempt(self, item: Item, work: Coroutine[Any, Any, None]) -> str | None:
         """Run the turn of ``item``. Return who stopped it."""
         if item.kind != PROMPT and await self._stopped_by_operator(item):
-            # The operator stopped it while it waited here for its turn.
+            # The operator stopped it while it waited here for its turn. An earlier
+            # attempt can have an answer.
             work.close()
+            await self._turns.stopped(item, OPERATOR)
             self._turns.stops.pop(item.id, None)
             self._turns.failure = "the operator stopped the turn"
             return OPERATOR
@@ -674,7 +677,12 @@ class Worker:
 
     async def _work(self, item: Item) -> None:
         if item.kind == "invocation":
-            await self._attempt(item, self._turns.invocation(item))
+            who = await self._attempt(item, self._turns.invocation(item))
+            await self._turns.settle(item, ended=True)
+            if who is not None:
+                # The result ends an invocation. After a stop there is none, and this
+                # confirms the end of the turn.
+                await self._ack(item.ack)
             return
         over = (
             item.kind == "shutdown"

@@ -50,6 +50,8 @@ NO_HISTORY = (
     "I could not use my saved chat history. I started a new one, so I lost the"
     " context of the earlier chat."
 )
+# In the history in place of a text that nobody got.
+NOT_SENT = "[This text was not sent.]"
 LOSSES = (NO_REASONING, ONLY_NEWEST, NO_HISTORY)
 
 
@@ -296,6 +298,35 @@ def after_failure(messages: Sequence[ModelMessage], text: str) -> list[ModelMess
         return kept
     answer = "\n\n".join(t for t in (*said, text) if t)
     return [*kept, ModelResponse(parts=[TextPart(answer)])]
+
+
+def after_stop(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:
+    """The history after somebody stopped the last turn of ``messages``, with ``text``
+    as its end. The texts of the model in this turn were the answer, and nobody got it.
+    So they go, and the tool calls stay."""
+    starts = [
+        i
+        for i, m in enumerate(messages)
+        if isinstance(m, ModelRequest)
+        and any(isinstance(p, UserPromptPart) for p in m.parts)
+    ]
+    first = starts[-1] if starts else 0
+    kept: list[ModelMessage] = list(messages[:first])
+    for message in messages[first:]:
+        if isinstance(message, ModelResponse):
+            parts: list[Any] = [p for p in message.parts if not isinstance(p, TextPart)]
+            if len(parts) < len(message.parts) and not any(
+                isinstance(p, ToolCallPart) for p in parts
+            ):
+                # A provider can refuse reasoning that nothing follows, and a response
+                # with nothing in it.
+                parts = [TextPart(NOT_SENT)]
+            kept.append(replace(message, parts=parts))
+        else:
+            kept.append(message)
+    if kept and isinstance(last := kept[-1], ModelResponse) and last.text == NOT_SENT:
+        kept.pop()
+    return after_failure(kept, text)
 
 
 class EndedItems:

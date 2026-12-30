@@ -41,7 +41,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from agent_cli import store
 from agent_cli.channel import Channel, ChannelError, Item
-from agent_cli.delivery import Delivery
+from agent_cli.delivery import NOWHERE, Delivery
 from agent_cli.spending import Used
 from agent_cli.store import TurnFolder
 
@@ -56,10 +56,13 @@ class Listener:
     def event(self, event: Event) -> None:
         """Take one event."""
 
-    async def drain(self, seconds: float | None = None) -> None:
-        """Wait until the reader has the events."""
+    async def drain(self, seconds: float) -> None:
+        """Wait until the reader has the events, for ``seconds`` at most."""
 
 
+# The least time that the reader of stdout has for what waits. After it, the reader
+# counts as gone. A turn that used all its time can still tell so.
+READER_SECONDS = 10.0
 # A larger result of a tool also becomes a file.
 MAX_RESULT = 8000
 # A longer text of a prompt becomes a file. The parts of it that the model gets.
@@ -86,12 +89,26 @@ class Record:
     # Where the result goes, and the result when there is one.
     destination: str | None = None
     sent: Delivery | None = None
+    # The end of the time of the turn (``time.monotonic``).
+    deadline: float | None = None
     # The turn did nothing, so its folder goes.
     empty: bool = False
     # The calls with no result yet: the ID and the name of the tool.
     open: dict[str, str] = field(default_factory=dict)
     # The calls that can end a turn (``end_silently``). A good one has no result.
     last_calls: set[str] = field(default_factory=set)
+
+    @property
+    def patience(self) -> float:
+        """How long the turn waits for the reader of stdout. When its answer goes
+        there, the reader has all the time of the turn."""
+        if self.destination != "stdout" or self.deadline is None:
+            return READER_SECONDS
+        return max(self.deadline - time.monotonic(), READER_SECONDS)
+
+    async def drain(self) -> None:
+        """Wait until the reader has the events."""
+        await self.listener.drain(self.patience)
 
     def add(self, kind: str, /, **data: Any) -> None:
         event = {"type": kind, "turn": self.folder.name, "at": _now(), **data}
@@ -111,11 +128,6 @@ class Record:
         self.add(
             "turn_finished", answer=answer, destination=destination, **self.used.data()
         )
-
-    def nothing(self) -> None:
-        """There was nothing to do."""
-        self.empty = True
-        self.finished("", None)
 
     def failed(self, reason: str, *, delivered: bool) -> None:
         """The turn ended with no result, or its destination does not have it."""
@@ -193,15 +205,16 @@ def _now() -> str:
 def end_event(result: Delivery) -> dict[str, Any]:
     """The last event of the turn that made ``result``."""
     failed = result.reason is not None
+    nowhere = result.place in {None, NOWHERE}
     return {
         "type": "turn_failed" if failed else "turn_finished",
         "turn": result.turn,
         "at": _now(),
         **({"reason": result.reason} if failed else {}),
         "answer": result.text,
-        "destination": result.place,
+        "destination": None if nowhere else result.place,
         "delivery": result.id,
-        "delivered": result.place is not None,
+        "delivered": not nowhere,
         **result.usage,
     }
 
@@ -241,7 +254,7 @@ class Recorder[T](AbstractCapability[T]):
                     name=part.tool_name,
                     arguments=_arguments(part),
                 )
-        await self.record.listener.drain()
+        await self.record.drain()
         return response
 
     async def before_model_request(
@@ -280,7 +293,7 @@ class Recorder[T](AbstractCapability[T]):
             self.record.result(call, ok=False, text=str(err) or type(err).__name__)
             raise
         kept = await asyncio.to_thread(self._keep, call, result)
-        await self.record.listener.drain()
+        await self.record.drain()
         return kept
 
     def _keep(self, call: ToolCallPart, result: Any) -> Any:

@@ -307,6 +307,10 @@ class FakeChannel:
                 if body["seconds"] == self.ends:
                     self._expiring.add(ident)
                 return _json(item)
+            case "POST", ["inbox", ident, "result"] if (
+                self.items[ident]["state"] == "expired"
+            ):
+                return _error(409, "expired")
             case "POST", ["inbox", ident, "result"]:
                 self.results[ident] = body["result"]
                 self.items[ident]["state"] = "acked"

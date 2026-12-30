@@ -145,6 +145,20 @@ class Answer:
             return False
         return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
 
+    @property
+    def begun(self) -> bool:
+        """True when the chat shows the start of the answer."""
+        return self._draft is not None
+
+    async def arrived(self) -> bool:
+        """True when the chat has the final answer. One look, for a turn that ends."""
+        try:
+            found = await asyncio.to_thread(self._channel.reply_to, self._item)
+        except ChannelError as err:
+            log.info("cannot look for an answer: %s", log_cause(err))
+            return False
+        return found is not None
+
     async def finish(self, result: Delivery) -> None:
         """Post the text of ``result`` as the final answer, one time."""
         draft = self._draft
@@ -192,6 +206,9 @@ class RoomAnswer(Answer):
 
     async def _grow(self) -> None:
         """A room has no drafts."""
+
+    async def arrived(self) -> bool:
+        return False
 
     async def posted(self) -> bool:
         """A message of a room does not name the item that it answers. So only

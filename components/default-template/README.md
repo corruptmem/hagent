@@ -155,11 +155,18 @@ agent-cli --json --continue job              # JSON lines on stdin and stdout.
   the text for a trigger or an event goes nowhere, and the agent writes to the chat with
   its tools. This is as before.
 - **The end of an item.** The agent acks an item only after its answer is at its place.
-  A **delivery** is one result on its way. The agent writes it to a file before it sends
-  it: the text, the place, the turn, the state and the reason. After a crash, the next
-  reader sends the same delivery to the same place and calls no model. The delivery has
-  one ID in all tries. A message to the operator and an item of an inbox have this ID as
-  their key, so they come one time.
+  A **delivery** is the record of the end of a turn. Each finished turn of an item writes
+  it before anything goes out: the text, the place, the turn, the state and the reason. A
+  turn with no text for anybody writes one too. After a crash, the next reader sends the
+  same delivery to the same place. It calls no model and uses no tool again. The delivery
+  has one ID in all tries. A message to the operator and an item of an inbox have this ID
+  as their key, so they come one time.
+- **A merged item.** An item can come back to the inbox after a crash, and the app can
+  merge new triggers or messages into it. Then the agent sends the old result, and a new
+  turn does the new work.
+- **A stop.** After a stop of the operator or of the client, no answer goes out, also not
+  at a later start. The history has a note in place of the text of the model, and it
+  keeps the tool calls. The agent confirms the stop to the app.
 - **stdout has no such check.** After a crash at the wrong moment, a text on stdout can
   come two times. With `--json`, the last event of a turn has the ID in `delivery`. Use
   it to find a repeated result.
@@ -167,15 +174,22 @@ agent-cli --json --continue job              # JSON lines on stdin and stdout.
   its repairs. An invocation also obeys the deadline of its caller. An item that comes
   back after a failure starts a new turn. `--max-cost` holds for the whole session, also
   after a restart. No model call starts past it, so the cost can pass it only by the
-  calls that already run. A model with no known price gets no call when there is a cost
-  limit.
+  calls that already run. A call that runs counts with the most that it can cost. When
+  another call then has no room, it waits for the end of the first one. A model with no
+  known price gets no call when there is a cost limit. This also applies when the app
+  gives `null` as the price.
 - **The cost.** The charge that OpenRouter reports counts first. Else the tokens count
-  with the highest price of the model. With a cost limit, a call with no known end counts
-  with the most that it can cost. When the process dies in a call, the session starts no
-  new call until you give a higher `--max-cost`.
-- **A slow or closed reader.** A program that does not read stdout blocks only the turn
-  that waits for it. The time limit of the turn still ends it. When stdout closes, the
-  process ends at once, and its items go back to the inbox.
+  with the highest price of the model. A charge of 0 for a model with a price also counts
+  the tokens. With a cost limit, a call with no known end, or with no number for its
+  input, counts with the most that it can cost. When the process dies in a call, the
+  session starts no new call until you give a higher `--max-cost`. Without a limit,
+  `cost_usd` has the best guess. The session notes how much more such calls can cost, and
+  the first `--max-cost` adds it.
+- **A slow or closed reader.** A turn whose answer goes to stdout waits for its reader
+  until the time limit of the turn. Each other turn waits 10 s at most. Then the reader
+  counts as gone, and the turn goes on. When the reader is gone and `--default-reply` is
+  `stdout`, the process ends at once, and its items go back to the inbox. The lines of
+  stdin, for example a stop, do not wait for the reader of stdout.
 - **Input.** One line of stdin, and the prompt of `--prompt -`, have at most 1 MiB. The
   program reads no further while 20 prompts wait.
 - **The journal.** It has the item, the class of an error, its status and its code. It
@@ -204,7 +218,8 @@ ends a turn with no answer has none. `delivered` is false when the result is not
 `destination`.
 
 Each line of stdin is `{"type": "prompt", "text": "..."}` or `{"type": "stop"}`. A stop
-ends only the turn that runs.
+ends the turn that runs, and each prompt before the stop that did not start. Each of them
+gets its own `turn_failed`. The session goes on with the next line.
 
 ### The files of the agent
 
@@ -222,13 +237,15 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 | `deliveries/` | The results on their way, and the whole text of a long answer to an inbox. |
 
 - One input has at most 25 MiB, one result 10 MiB, and the results of one turn 200 MiB.
-  All turns have at most 1 GiB. Past it, the oldest results go first, and then the
-  oldest turns with their inputs. The newest turn of `main` and the turns that run stay.
+  All files have at most 1 GiB. Past it, the oldest results go first, with the texts of
+  the long answers that arrived, and then the oldest turns with their inputs. The newest
+  turn of `main`, the turns that run and each answer that did not arrive stay.
 - A fork shares the files with its origin (hard links). The delete of the origin does not
   change the fork.
 - Only a turn that ended by itself can be the start of a fork. A turn that a crash or a
   stop cut stays with its steps, and `end.json` names its state.
-- A session with no use for 30 days goes. `main` never goes by itself. A file of
+- A session or an inbox with no use for 30 days goes. `main` and the inbox `default`
+  never go by themselves. A file of
   `deliveries/` goes after 30 days too.
 - An older agent kept its history in `threads/chat.json`. The first start of this
   version moves it into the session `main`. A move that a stop cuts goes on at the next

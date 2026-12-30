@@ -13,6 +13,7 @@ from pydantic_ai.models import Model
 
 from agent_cli.args import STDOUT, Options
 from agent_cli.channel import Channel
+from agent_cli.record import READER_SECONDS
 from agent_cli.settings import Settings
 from agent_cli.spending import set_limit
 from agent_cli.store import InboxFiles, Session, Store, StoreError
@@ -25,6 +26,8 @@ log = logging.getLogger(__name__)
 WORKED, FAILED, REFUSED = 0, 1, 2
 # At the end: the time of the reader of stdout for the last events.
 CLOSE_SECONDS = 5.0
+# The lines for stdout that can wait while a wrong line of stdin adds one more.
+MAX_UNREAD = 100
 
 Lines = AsyncIterator[str | InputError]
 
@@ -169,7 +172,9 @@ async def _feed(
             except InputError as err:
                 if front.json_lines:
                     front.event({"type": "error", "reason": str(err)})
-                    await front.drain()
+                    # The next line can be a stop, so do not wait for each of them.
+                    if front.unread > MAX_UNREAD:
+                        await front.drain(READER_SECONDS)
                 else:
                     front.note(str(err))
                 continue
