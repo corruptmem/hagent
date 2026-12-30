@@ -20,6 +20,7 @@ from hagent_app.machine.check import machine_config
 from hagent_app.machine.inbox import insert_item
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import machine_name
+from hagent_app.machine.states import StateRecords
 from hagent_app.maintenance.control import MaintenanceControl
 from hagent_app.maintenance.service import (
     FAULT_LOOK,
@@ -36,12 +37,26 @@ from test_maintenance_host import Host
 from test_maintenance_host import host as host  # noqa: PLC0414 - the fixture
 
 
+@pytest.fixture(autouse=True)
+def _only_the_test_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold the pass of the app that looks at the machines after an event and each
+    30 s. On a busy computer it finds a change of ``_set`` before the step that the test
+    is about. A test that needs a look asks for it (``_look``). The fixture comes
+    before ``env``, so it also holds for each restart of the app."""
+
+    async def held(_: StateRecords) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(StateRecords, "run", held)
+
+
 def _name(mode: Mode, agent: Agent) -> str:
     return machine_name(machine_config(mode.env.ctx.config), agent.id)
 
 
 def _set(mode: Mode, agent: Agent, status: str) -> None:
-    """Change the machine on the host. The app has no event and no look yet."""
+    """Change the machine on the host. The app has no event and no look
+    (``_only_the_test_looks``)."""
     mode.env.fake.instances[_name(mode, agent)]["status"] = status
 
 
