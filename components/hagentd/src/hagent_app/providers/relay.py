@@ -9,7 +9,8 @@ channel drops the parsed body. The relay:
    setting ``allowed_models`` names it) and finds the provider;
 2. checks the model with ``ProvidersComponent.check_allowed``: the model
    must be known, and the list of allowed models of the harness of the
-   agent must allow it;
+   agent must allow it. Then it refuses a field, a tool of the provider or
+   media that is not in the closed lists of ``json_fields``;
 3. reserves the expected cost with ``Meter.call``. The agent pays from its
    own budget and from the budget of its harness. No operator turn skips a
    budget (``current_operator`` is ``None``). The reservation counts a cold
@@ -82,6 +83,7 @@ import httpx2
 from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
 from hagent_app.json_effort import refusal
+from hagent_app.json_fields import text as finding_text
 from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
 from hagent_app.maintenance.gate import MaintenanceError
 from hagent_app.providers.allowed_models import (
@@ -148,8 +150,45 @@ PASS_HEADERS = (
 # The reply header that stops the retry of a stock SDK. The relay adds it
 # to each error of its own; a provider error passes with its own headers.
 NO_RETRY = {"x-should-retry": "false"}
-# The request headers of the agent that reach the Anthropic API.
-ANTHROPIC_PASS = ("anthropic-version", "anthropic-beta")
+# The values of the header ``anthropic-beta`` that reach the Anthropic API. The
+# relay drops each other value. Not here: the values that belong to a refused field
+# or tool, for example ``mcp-client-*``, ``files-api-*``, ``fast-mode-*`` and
+# ``compact-*``, and ``context-1m-*``: a prompt above 200,000 tokens had a higher
+# price on the models that need this value, and the price table does not have it.
+ANTHROPIC_BETAS = frozenset(
+    {
+        "advanced-tool-use-2025-11-20",
+        "cache-diagnosis-2026-04-07",
+        "claude-code-20250219",
+        "computer-use-2024-10-22",
+        "computer-use-2025-01-24",
+        "computer-use-2025-11-24",
+        "context-management-2025-06-27",
+        "dev-full-thinking-2025-05-14",
+        "effort-2025-11-24",
+        "extended-cache-ttl-2025-04-11",
+        "fine-grained-tool-streaming-2025-05-14",
+        "inline-tools-2026-09-15",
+        "interleaved-thinking-2025-05-14",
+        "mid-conversation-output-config-2026-07-01",
+        "mid-conversation-system-clear-at-2026-08-21",
+        "mid-conversation-tool-changes-2026-07-01",
+        "model-context-window-exceeded-2025-08-26",
+        "output-128k-2025-02-19",
+        "pdfs-2024-09-25",
+        "per-turn-control-2026-07-01",
+        "prompt-caching-2024-07-31",
+        "structured-outputs-2025-11-13",
+        "structured-outputs-2025-12-15",
+        "task-budgets-2026-03-13",
+        "thinking-binding-controls-2026-08-01",
+        "thinking-display-updates-2026-08-18",
+        "thinking-token-count-2026-05-13",
+        "token-efficient-tools-2025-02-19",
+        "tool-examples-2025-10-29",
+        "tool-search-tool-2025-10-19",
+    }
+)
 CHARS_PER_TOKEN = 3
 # The part of a request that the HTTP client gets at a time.
 PART_BYTES = 256 * 1024
@@ -248,6 +287,9 @@ _SHAPES: Mapping[str, tuple[str, str]] = {
     "not_supported": ("invalid_request_error", "not_found_error"),
     "scope_denied": ("permission_error", "permission_error"),
     "model_not_allowed": ("permission_error", "permission_error"),
+    # An Anthropic error has no code: this type says that the request is the cause,
+    # and not the model.
+    "request_not_allowed": ("permission_error", "invalid_request_error"),
     "budget_spent": ("insufficient_quota", "billing_error"),
     "rate_limited": ("rate_limit_error", "rate_limit_error"),
     "too_large": ("invalid_request_error", "request_too_large"),
@@ -822,6 +864,8 @@ class ModelRelay:
                 f" {', '.join(fields.fallbacks)}: name one allowed model"
             )
             raise RelayRefusal("model_not_allowed", msg)
+        if fields.findings:
+            raise RelayRefusal("request_not_allowed", finding_text(fields.findings[0]))
         spec = CallSpec(
             agent_id,
             target.provider,
@@ -982,10 +1026,11 @@ class ModelRelay:
         if family == "anthropic_messages":
             headers["x-api-key"] = key
             headers["anthropic-version"] = ANTHROPIC_VERSION
-            for name in ANTHROPIC_PASS:
-                value = incoming.get(name)
-                if value:
-                    headers[name] = value
+            if version := incoming.get("anthropic-version"):
+                headers["anthropic-version"] = version
+            betas = [b.strip() for b in incoming.get("anthropic-beta", "").split(",")]
+            if passed := [b for b in betas if b in ANTHROPIC_BETAS]:
+                headers["anthropic-beta"] = ",".join(passed)
         else:
             headers["authorization"] = f"Bearer {key}"
         return headers

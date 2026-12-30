@@ -188,6 +188,11 @@ def prompt(content: Any) -> bytes:
     return json.dumps({"model": "openai/gpt-4o-mini", "messages": [message]}).encode()
 
 
+def many_values(values: str) -> bytes:
+    """A model call with ``values`` in a field that can hold any JSON."""
+    return prompt("Hi").removesuffix(b"}") + f', "metadata": {values}}}'.encode()
+
+
 # ---------------------------------------------------------- each path (AC 1, 3)
 
 HAGENT_PATHS = (
@@ -722,7 +727,7 @@ async def test_a_body_that_grows_counts_before_the_dump(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``1e15`` has 4 bytes in the body and 18 bytes for the provider."""
-    raw = prompt("").replace(b'""', b"[" + b"1e15," * 100_000 + b"1]")
+    raw = many_values("[" + "1e15," * 100_000 + "1]")
     env.models.limit = 4 * MIB
     env.go.clear()
     first = asyncio.create_task(env.call("POST", CHAT, raw))
@@ -785,7 +790,7 @@ async def test_a_fault_of_the_worker_fails_only_its_own_call(
 
 
 async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
-    raw = prompt([[]] * 50_000)
+    raw = many_values(json.dumps([[]] * 50_000))
     tracemalloc.start()
     try:
         parsed = json.loads(raw)

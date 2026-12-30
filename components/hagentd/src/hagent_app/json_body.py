@@ -25,6 +25,7 @@ from typing import Any, Literal, NamedTuple, Protocol
 
 from hagent_app import json_text
 from hagent_app.json_effort import Effort, effort
+from hagent_app.json_fields import Finding, findings
 from hagent_app.json_media import Family, Media, media
 
 # The lifetimes of a cache mark (``cache_control``).
@@ -63,6 +64,8 @@ class Fields(NamedTuple):
     # The cache lifetime that an OpenAI field names, or ``None``.
     cache_lifetime: str | None
     effort: Effort
+    # What the relay refuses (``json_fields``).
+    findings: tuple[Finding, ...]
 
 
 class Content(NamedTuple):
@@ -164,8 +167,9 @@ def _openai_lifetime(body: Mapping[str, Any]) -> str | None:
     return None
 
 
-def parse(raw: json_text.Raw) -> tuple[dict[str, Any], Fields]:
-    """The value and the fields of a body. Raise ``BodyRefusedError``."""
+def parse(raw: json_text.Raw, family: Family) -> tuple[dict[str, Any], Fields]:
+    """The value and the fields of a body of ``family``. Raise
+    ``BodyRefusedError``."""
     try:
         body, count = json_text.loads_counted(raw)
     except json_text.JsonLimitError as err:
@@ -191,6 +195,7 @@ def parse(raw: json_text.Raw) -> tuple[dict[str, Any], Fields]:
         cache_mark=cache_mark(body),
         cache_lifetime=_openai_lifetime(body),
         effort=effort(body),
+        findings=findings(family, body),
     )
 
 
@@ -214,8 +219,8 @@ def max_size(size: int, count: int, changes: Changes) -> int:
 class InlineBody:
     """A small body. Its steps run in the app."""
 
-    def __init__(self, raw: json_text.Raw) -> None:
-        self._body, self.fields = parse(raw)
+    def __init__(self, raw: json_text.Raw, family: Family) -> None:
+        self._body, self.fields = parse(raw, family)
 
     async def write(self, changes: Changes, *, keep: bool = False) -> Content:
         change(self._body, changes)
@@ -237,10 +242,10 @@ class InlineBody:
 _bodies: list[dict[str, Any]] = []
 
 
-def _read(raw: memoryview) -> tuple[Any, ...]:
+def _read(raw: memoryview, family: Family) -> tuple[Any, ...]:
     _bodies.clear()
     try:
-        body, fields = parse(raw)
+        body, fields = parse(raw, family)
     except BodyRefusedError as err:
         return REFUSED, str(err)
     except BaseException as err:
@@ -249,9 +254,9 @@ def _read(raw: memoryview) -> tuple[Any, ...]:
     return OK, *fields
 
 
-def read(raw: memoryview) -> tuple[Any, ...]:
+def read(raw: memoryview, family: Family) -> tuple[Any, ...]:
     """``parse`` of ``raw``. The values are those of ``Fields``."""
-    found = _read(raw)
+    found = _read(raw, family)
     # The frames of ``_read`` are gone, so nothing else uses the view.
     raw.release()
     return found

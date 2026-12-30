@@ -1117,7 +1117,9 @@ async def test_an_operator_turn_does_not_skip_the_budget(
             prepared = await relay.prepare(
                 "openai_chat",
                 AGENT,
-                InlineBody(b'{"model": "openai/gpt-4o-mini", "messages": []}'),
+                InlineBody(
+                    b'{"model": "openai/gpt-4o-mini", "messages": []}', "openai_chat"
+                ),
                 {},
             )
             await relay.send(prepared, _NullWriter())

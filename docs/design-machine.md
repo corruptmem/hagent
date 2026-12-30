@@ -639,7 +639,7 @@ of its own error shape that best fits it.
 | `conflict` | The target is not in a state that permits the call: a final message, an answered question, an acked item, a decided request, an output with a new unit (sections 5.3, 5.7, 5.10). | 409 | n/a | n/a | n/a | n/a |
 | `inbox_full` | An inbox has too many waiting items (sections 5.7.6, 6). | 409 | n/a | n/a | n/a | n/a |
 | `expired` | The target expired: a question past `expires_at`, an invocation past its deadline (sections 5.7, 7.1). | 409 | n/a | n/a | n/a | n/a |
-| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). | 403 | n/a | n/a | n/a | n/a |
+| `request_not_allowed` | The kind or the content of a harness request is not allowed, for example the level `admin` (section 5.10). Or a model call has a field, a tool or media that the channel does not pass (section 5.1). | 403 | `permission_error` | `invalid_request_error` | n/a | n/a |
 
 Rules:
 
@@ -742,7 +742,11 @@ and other tools read it to check a key.
 - The channel accepts a key in `Authorization: Bearer` or in
   `x-api-key`, and ignores it. It removes both headers and adds the
   upstream key of the surface.
-- It passes `anthropic-version` and `anthropic-beta` through.
+- It passes `anthropic-version` through. Of `anthropic-beta`, it passes only the
+  values of the list `ANTHROPIC_BETAS` in `providers/relay.py`. It drops each other
+  value.
+- It passes only the fields, the tools and the media of closed lists. See "Closed
+  lists" below.
 - `model` must name a model that the meter knows and that the setting
   `allowed_models` allows (TASK-157). The harness settings of the machine
   harness can narrow the list (ADR note of 2026-12-09 on per-harness
@@ -771,8 +775,9 @@ and other tools read it to check a key.
   refuses a higher, unknown or unbounded effort with HTTP 403
   `model_not_allowed`.
 - **The check is closed.** On a capped model, the relay refuses each
-  top-level field that `json_effort.py` does not list, and the text names the
-  field. It also refuses an effort inside the conversation
+  top-level field that `json_effort.py` does not know, and the text names the
+  field. Its lists are the closed lists below, without the fields that can hide an
+  effort. It also refuses an effort inside the conversation
   (`configuration_update`, or `output_config` in a message), the effort of a
   hosted tool, the reasoning mode `pro`, and a conversation that the provider
   holds (`previous_response_id`, `conversation`, `thread`). For OpenRouter it
@@ -914,9 +919,7 @@ The rules of this section apply, with these differences:
   - An inline PDF keeps the request text rate of 1 token per 3 base64
     characters. The relay has no quick, reliable way to estimate how
     much text the provider extracts. A small compressed PDF can expand
-    to much more text. For media by URL or file ID, the estimate counts
-    the reference in the request. Reported usage corrects the estimate
-    after the call.
+    to much more text. Reported usage corrects the estimate after the call.
   - A known context window caps the total input estimate. The estimate
     works without a known context window.
 - The output reservation uses the request limit
@@ -925,11 +928,8 @@ The rules of this section apply, with these differences:
   without a limit reserves the setting `chat_max_output_tokens`, and the
   meter records the real cost after the call.
 - The reservation counts one choice. A chat request with `n` above 1
-  makes more output. The tools of the responses API that have a fee of
-  their own (`web_search`, `code_interpreter`) are not in the token
-  price. After an OpenRouter call, the meter records the real cost
-  (`usage.cost`). After a direct OpenAI call, the recorded cost does not
-  hold these parts.
+  makes more output. After an OpenRouter call, the meter records the real cost
+  (`usage.cost`).
 - A direct OpenAI chat stream sends its usage only when the request sets
   `stream_options.include_usage`. The channel does not add the field. A
   stream without usage costs an estimate (design section 18). The relay
@@ -965,6 +965,44 @@ The rules of this section apply, with these differences:
   of the channel itself (a refusal, the 502 of the key case, a reply that
   is not JSON) carry `x-should-retry: false`.
 - The meter records each call with the purpose `machine`.
+
+**Closed lists (TASK-292.1).** The provider reads each field of a request, and it
+adds new fields at any time. So the relay passes only what `json_fields.py` lists.
+It refuses each other request with HTTP 403 `request_not_allowed`, and the provider
+gets no request. The text names the field, for example `tools[0]`. The SDK of the
+agent puts this text into its error. The default agent shows it in the span of the
+model call and as the cause of the item that waits.
+
+A **provider tool** is a tool that the provider runs, for example a web search. The
+provider can then connect to a host that the request names. The egress list of the
+machine does not see this connection.
+
+| Part of a request | What passes | What the relay refuses |
+|---|---|---|
+| Top-level fields | The list of the surface | Each other field, also with the value `null` |
+| Tools | `function`, `custom`, and the tools that the program runs: `apply_patch`, `local_shell`, `shell` with the environment `local`, `computer`, and the bash, text editor, memory, computer and browser tools of Anthropic. Also the tool search: it selects from the tools of the request, and it has no fee. | Each other type, for example `web_search`, `web_fetch`, `code_interpreter`, `code_execution`, `image_generation`, `file_search`, `mcp`, `mcp_toolset` and `openrouter:*` |
+| Other ways to a provider tool | Nothing | `web_search_options`, `plugins`, `container`, `mcp_servers`, and a model that searches in each call (`:online`, `perplexity/*`, and the search and research models of OpenAI) |
+| Media | Data in the request: a data URL or base64 | A URL, and a file ID |
+| Content | The part types and the item types of the list | Each other type, for example `item_reference` and `compaction_trigger` |
+| Data that the provider holds | Nothing: the account of the app is the same for each agent | `previous_response_id`, `conversation`, `prompt`, `thread` |
+| Price | `service_tier` as `auto`, `default` or `standard_only`, `speed` as `standard`, `inference_geo` as `global` | Each other value, for example `priority`, `flex`, `fast` and `us`. The price table does not have these prices. |
+| Audio | Audio input on OpenRouter, which reports the cost | Audio output, and audio input on OpenAI: the price table has no audio price |
+| Work that the usage does not count, or that comes later | `context_management` of Anthropic that removes old tool results or old thinking | `background`, a compaction by the provider, `fallbacks`, the reasoning mode `pro` |
+
+- A field of the list with a value that asks for nothing passes, for example
+  `background: false`, `mcp_servers: []` or `previous_response_id: null`.
+- The arguments of a tool call, a JSON schema and the past work of a provider tool in
+  the history are data. The relay does not check them.
+- A cache breakpoint of OpenAI must have the lifetime `30m`. The reservation reads
+  only the lifetime of the request.
+- The lists come from the request types of the SDKs, the references of the providers,
+  and the requests that real programs send: the default agent, Codex CLI, Claude Code
+  and pi. `tests/fixtures/relay_requests.json` has the shapes of these requests. An
+  SDK update with a new field fails a test, and the field then needs a decision.
+- **Coding programs in a machine.** Codex sends the tool `web_search` by default for
+  some models. Set `web_search = "disabled"` in its `config.toml`. Do not use its
+  fast mode: it sends `service_tier: priority`. In Claude Code, forbid the tool
+  `WebSearch`, and do not use the fast mode.
 
 ### 5.2 HA APIs: `/ha/api/...` and `/ha/api/websocket`
 
