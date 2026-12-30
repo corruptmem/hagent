@@ -1,9 +1,11 @@
 ---
 id: TASK-292.28
 title: 'Version export: a time limit, a byte limit and a stop when the browser leaves'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:48'
+updated_date: '2026-12-30 16:21'
 labels:
   - review
   - security
@@ -29,3 +31,9 @@ Source: code review of 2026-12-30, finding F32. The private review report holds 
 - [ ] #3 An export above the byte limit or the time limit ends with an error.
 - [ ] #4 The export never stops the event loop for more than 50 ms.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "files"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->
