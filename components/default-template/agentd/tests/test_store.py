@@ -17,7 +17,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
 from agent_cli import store as stores
-from agent_cli.delivery import Deliveries
+from agent_cli.delivery import DELIVERED, READY, Deliveries, Delivery
 from agent_cli.history import NO_HISTORY, EndedItems, History
 from agent_cli.store import (
     Fork,
@@ -626,3 +626,78 @@ def test_running_turns_alone_never_pass_the_limit(
     assert turn.keep_output("c", b"x" * 7000) is None
     assert turn.keep_text("d", "x" * 7000) is None
     assert "no room" in caplog.text
+
+
+def test_the_texts_of_arrived_replies_make_room(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They were in the way of each new file for 30 days. The turns stay."""
+    session = store.new("work")
+    turn = _turn(session, "one", b"x" * 500)
+    results = session.deliveries
+    paths = []
+    for number, state in enumerate(["gone", DELIVERED, READY, DELIVERED]):
+        ident = f"inbox-{number}"
+        paths.append(Path(results.keep_text(ident, "x" * 5000)))
+        _age(paths[-1], 10 - number)
+        if state != "gone":
+            results.save(Delivery(ident, "inbox:out", "x", item=ident, state=state))
+    assert turn.path is not None
+    _age(turn.path / "input.json", 5)
+    monkeypatch.setattr(stores, "MAX_STORE", 14_000)
+    store.tidy()
+    assert [p.exists() for p in paths] == [False, False, True, True]
+    assert _files(session, "outputs") == ["0001"]
+    assert session.begin({}).keep_output("out.txt", b"y" * 100) is not None
+    # A new long reply makes its own room, and one that did not arrive stays.
+    new = Path(results.keep_text("inbox-9", "x" * 5000))
+    assert new.exists()
+    assert [p.exists() for p in paths] == [False, False, True, False]
+    monkeypatch.setattr(stores, "MAX_STORE", 1)
+    store.tidy()
+    assert paths[2].exists()
+    assert results.keep_text("inbox-10", "x") == ""
+
+
+def test_an_unused_inbox_goes_but_never_the_default_one(store: Store) -> None:
+    for name in ("default", "old", "used", "open"):
+        store.inbox(name).close()
+    held = store.inbox("open")
+    for name in ("default", "old", "open"):
+        for path in (*(store.inboxes / name).glob("*"), store.inboxes / name):
+            _age(path, 31)
+    store.tidy()
+    assert {p.name for p in store.inboxes.iterdir()} == {"default", "used", "open"}
+    held.close()
+
+
+def test_the_folder_of_a_month_goes_with_its_last_turn(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = store.new("work")
+    _turn(session, "one", b"x" * 7000)
+    monkeypatch.setattr(stores, "MAX_STORE", 1)
+    store.tidy()
+    assert list((session.folder / "turns").iterdir()) == []
+    assert session.begin({}).path is not None
+
+
+def test_the_end_of_a_turn_does_not_measure_the_store_each_time(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looks = 0
+    shrink = Store._shrink
+
+    def counted(self: Store, more: int = 0) -> int:
+        nonlocal looks
+        looks += 1
+        return shrink(self, more)
+
+    monkeypatch.setattr(Store, "_shrink", counted)
+    session = store.new("work")
+    for number in range(5):
+        session.end(session.begin({"text": f"{number}"}), "finished", None)
+    assert looks == 1
+    monkeypatch.setattr(stores, "SIZE_SECONDS", 0.0)
+    session.end(session.begin({}), "finished", None)
+    assert looks == 2

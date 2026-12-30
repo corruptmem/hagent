@@ -46,7 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Self
 
-from agent_cli.delivery import DELIVERED, Deliveries, Delivery
+from agent_cli.delivery import DELIVERED, NOWHERE, Deliveries, Delivery
 from agent_cli.history import (
     EndedItems,
     History,
@@ -429,7 +429,9 @@ class Session:
         self.facts: dict[str, Any] = found if isinstance(found, dict) else {}
         self.history = History(folder)
         # All sessions share it: another session can get the item of a result.
-        self.deliveries = Deliveries(folder.parent.parent / "deliveries")
+        self.deliveries = Deliveries(
+            folder.parent.parent / "deliveries", store.room if store else None
+        )
         # The number of the newest turn. It also counts the deleted turns.
         turns = turn_folders(folder)
         last = int(turns[-1].name.partition("-")[0]) if turns else 0
@@ -655,7 +657,7 @@ class Store:
         for result in Deliveries(self._root / "deliveries").all():
             if not result.item:
                 continue
-            if result.state == DELIVERED:
+            if result.state == DELIVERED or result.place == NOWHERE:
                 arrived.append(result.item)
             elif (result.place or "operator").partition(":")[0] in OLD_PLACES:
                 ready[result.item] = result.text
@@ -729,14 +731,30 @@ class Store:
         try:
             self._delete_unused()
             Deliveries(self._root / "deliveries").tidy(UNUSED_SECONDS)
-            self._shrink()
+            self.room(0)
         except OSError as err:
             log.warning("the clean-up of the sessions stopped: %s", log_cause(err))
+
+    def _unused_inboxes(self) -> None:
+        """Delete what the agent knows about the items of an unused inbox. The app does
+        not give an item again after this time."""
+        for folder in self.inboxes.glob("*"):
+            if folder.name == DEFAULT_INBOX or not folder.is_dir():
+                continue
+            with contextlib.suppress(FileNotFoundError, StoreError):
+                times = [p.stat().st_mtime for p in (folder, *folder.glob("*"))]
+                if time.time() - max(times) < UNUSED_SECONDS:
+                    continue
+                lock = Lock.take(folder, folder.name)
+                shutil.rmtree(folder, ignore_errors=True)
+                lock.free()
+                log.info("deleted the unused inbox %s", folder.name)
 
     def _folders(self) -> Iterator[Path]:
         yield from sorted(p for p in self.sessions.glob("*") if p.is_dir())
 
     def _delete_unused(self) -> None:
+        self._unused_inboxes()
         now = time.time()
         for folder in self._folders():
             hidden = folder.name.startswith(".")
@@ -771,12 +789,16 @@ class Store:
 
     def _shrink(self, more: int = 0) -> int:
         """Delete the oldest files of the turns until the store has room for ``more``
-        bytes: first the results and the saved histories of all sessions, then whole
-        turns with their inputs. The running turns stay, and the newest turn of
-        ``main``. Return the size after it."""
+        bytes: first the results and the saved histories of all sessions, with the
+        texts of the long replies that arrived, then whole turns with their inputs. The
+        running turns stay, and the newest turn of ``main``, and each reply that did not
+        arrive. Return the size after it."""
         links = _Links()
         links.add(self._root / "deliveries")
         old: list[tuple[float, Path]] = []
+        for text in Deliveries(self._root / "deliveries").old_texts():
+            with contextlib.suppress(FileNotFoundError):
+                old.append((text.stat().st_mtime, text))
         for folder in self._folders():
             turns = turn_folders(folder)
             for turn in turns:
@@ -791,13 +813,18 @@ class Store:
             return links.size
         old.sort()
         steps: tuple[Callable[[Path], list[Path]], ...] = (
-            lambda turn: [turn / "outputs", turn / SNAPSHOT],
+            lambda turn: (
+                [turn / "outputs", turn / SNAPSHOT] if turn.is_dir() else [turn]
+            ),
             lambda turn: [turn],
         )
         for step in steps:
             for _, turn in old:
                 for path in step(turn):
                     links.delete(path)
+                with contextlib.suppress(OSError):
+                    # The folder of a month with no more turns.
+                    turn.parent.rmdir()
                 if links.size + more <= MAX_STORE:
                     log.info("deleted old files of the turns, up to %s", turn.name)
                     return links.size

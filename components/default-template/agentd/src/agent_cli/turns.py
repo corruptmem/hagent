@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import sys
-import time
 from collections.abc import (
     AsyncIterable,
     AsyncIterator,
@@ -22,7 +21,7 @@ from datetime import UTC, datetime
 from functools import partial
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeIs
 
 from pydantic_ai import Agent, RunContext, StructuredDict, capture_run_messages
 from pydantic_ai.exceptions import ModelHTTPError, UserError
@@ -30,6 +29,7 @@ from pydantic_ai.messages import (
     AgentStreamEvent,
     ModelMessage,
     ModelRequest,
+    ModelResponse,
     UserPromptPart,
 )
 from pydantic_ai.models import Model
@@ -42,7 +42,7 @@ from pydantic_ai_harness.compaction import (
 )
 
 from agent_cli import metadata
-from agent_cli.answer import Answer, must_arrive
+from agent_cli.answer import Answer
 from agent_cli.args import Reply
 from agent_cli.channel import (
     ROOM_KINDS,
@@ -52,12 +52,13 @@ from agent_cli.channel import (
     Item,
 )
 from agent_cli.check import must_read
-from agent_cli.delivery import DELIVERED, READY, Delivery
+from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
 from agent_cli.files import attach_file
 from agent_cli.history import (
     Briefs,
     RoomReads,
     after_failure,
+    after_stop,
     smaller,
 )
 from agent_cli.journal import log_cause
@@ -75,10 +76,17 @@ from agent_cli.models import (
     run_settings,
 )
 from agent_cli.prompts import prompt
-from agent_cli.record import Record, Recorder, bring_files, end_event
+from agent_cli.record import (
+    Record,
+    Recorder,
+    bring_files,
+    end_event,
+)
 from agent_cli.replies import (
     MAX_ITEM_TEXT,
     PROMPT,
+    CallerAnswer,
+    NoAnswer,
     answer_at,
     default_applies,
     person_waits,
@@ -111,9 +119,6 @@ log = logging.getLogger(__name__)
 MAX_CAUSE = 500
 # The tries for a result that the schema of the caller refuses.
 RESULT_TRIES = 3
-# The least time that the reader of stdout has for an answer. A turn that used all its
-# time can still tell so.
-READER_SECONDS = 10.0
 # The statuses that the content of a call can cause: the saved history, the
 # prompt or a tool output.
 CONTENT_REFUSED = frozenset({400, 413, 422})
@@ -125,6 +130,11 @@ NO_PROMPT = (
 NO_OUTPUTS = (
     "The provider refused a later call of this turn, so this history does not"
     " have my tool calls and their results. I can have used tools before that."
+)
+# The prompt of a turn that the history does not have, because the process died.
+LEARNED = (
+    "[The {kind} {id}. The process stopped at the end of its turn {turn}, so this"
+    " history has only my answer. The folder of the turn has its steps.]"
 )
 # ``metadata.skills`` of a session that gets none.
 NO_SKILLS: tuple[list[Any], dict[str, Any], str] = ([], {}, "")
@@ -197,6 +207,19 @@ class ChatRun:
     past: list[ModelMessage]
     lost: str = ""
     error: Exception | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Ending:
+    """How a finished turn ends. ``speaks``: somebody gets a text. ``failure`` is the
+    last part of the text of a failed turn, and ``reason`` its cause. ``messages`` is
+    the new history; ``None`` keeps the saved one. ``lost`` is as in ``ChatRun``."""
+
+    speaks: bool
+    failure: str = ""
+    reason: str | None = None
+    messages: list[ModelMessage] | None = None
+    lost: str = ""
 
 
 def _output(data: Mapping[str, Any]) -> tuple[Any, bool]:
@@ -422,7 +445,15 @@ class Turns:
     def _metered(self, basis: Basis, used: Used, key: str, model: Model) -> Model:
         price = price_of(basis.facts, key, self._settings.cache)
         most = self._settings.max_requests
-        return MeteredModel(model, key, price, self._spending, used, max_requests=most)
+        return MeteredModel(
+            model,
+            key,
+            price,
+            self._spending,
+            used,
+            max_requests=most,
+            hour=self._settings.cache == "1h",
+        )
 
     async def chat(self, item: Item, *, reply: bool) -> None:
         """A turn of the chat. With ``reply``, the operator waits: the whole
@@ -438,23 +469,26 @@ class Turns:
         place = place_of(item, self._default)
         if place == "stdout":
             self._need_reader()
-        async with self._recorded(item, place) as record:
-            answer = answer_at(place, item, self._channel, self._front, again=False)
-            turn = Turn(self._channel, item, record, answer, reply=reply)
+        answer = answer_at(place, item, self._channel, self._front, again=False)
+        async with self._recorded(item, place, answer, reply=reply) as turn:
+            if item.id in self.stops:
+                # The client stopped it before its start.
+                raise asyncio.CancelledError
+            record = turn.record
             turn.steps = self._main
-            turn.deadline = time.monotonic() + self._settings.turn_seconds
+            turn.ends_in(self._settings.turn_seconds)
             try:
                 basis = await self._basis()
                 if item.kind in ROOM_KINDS and not await self._wakes(turn, basis):
-                    record.nothing()
+                    record.empty = True
                     return
                 await self._chat(turn, answer, basis)
             except Exception as err:
                 # An item comes back. Nothing brings a prompt back.
                 if item.kind != PROMPT or record.sent is not None:
                     raise
-                text = _failure(err)
-                await self._finish(answer, turn, text, reason=cause_of(err))
+                ending = Ending(True, failure=_failure(err), reason=cause_of(err))
+                await self._finish(answer, turn, ending)
 
     async def _wakes(self, turn: Turn, basis: Basis) -> bool:
         """Look at the room. False when it needs no turn."""
@@ -478,19 +512,37 @@ class Turns:
         log.error("no result of %s: %s", item.id, log_cause(err))
 
     @asynccontextmanager
-    async def _recorded(self, item: Item, place: str | None) -> AsyncIterator[Record]:
-        """The folder of a turn, from its start to its end."""
+    async def _recorded(
+        self,
+        item: Item,
+        place: str | None,
+        answer: Answer | None = None,
+        *,
+        reply: bool = False,
+    ) -> AsyncIterator[Turn]:
+        """A turn with its folder, from its start to its end. Each good end of the block
+        has a record of the result (``delivery``). An end that sent nothing gets it
+        here."""
         # A parked item can have the data of a merged one.
         data = {**item.raw, "attempt": item.attempt, "data": item.data}
         folder = await asyncio.to_thread(self._session.begin, data)
         record = Record(folder, self._front, destination=place)
         path = str(folder.path / "input.json") if folder.path else None
         record.add("turn_started", item=item.id, kind=item.kind, input=path)
+        turn = Turn(self._channel, item, record, answer, reply=reply)
         try:
-            yield record
+            yield turn
+            if record.sent is None:
+                nobody = answer or NoAnswer(self._channel, item.id)
+                await self._finish(nobody, turn, Ending(speaks=False))
         except BaseException as err:
+            who = self.stops.get(item.id)
+            if who and isinstance(err, asyncio.CancelledError):
+                await self.stopped(item, who, turn)
+            if not record.ended and record.sent and record.sent.state == DELIVERED:
+                # The stop came too late.
+                record.ends(record.sent)
             if not record.ended:
-                who = self.stops.get(item.id)
                 reason = f"the {who} stopped the turn" if who else "the agent stopped"
                 stopped = isinstance(err, asyncio.CancelledError)
                 record.failed(reason if stopped else cause_of(err), delivered=False)
@@ -507,11 +559,12 @@ class Turns:
 
     async def _chat(self, turn: Turn, answer: Answer, basis: Basis) -> None:
         """The part of ``chat`` that calls the model."""
-        reply, view, record = turn.reply, turn.view, turn.record
+        reply, view = turn.reply, turn.view
         room = turn.item.kind in ROOM_KINDS
         history = await asyncio.to_thread(self._history.load)
+        turn.past = history
         question = await self._question(turn.item)
-        item = await bring_files(turn.item, self._channel, record.folder)
+        item = await bring_files(turn.item, self._channel, turn.record.folder)
         before = self._briefs.last
         text = prompt(
             item,
@@ -521,41 +574,25 @@ class Turns:
             view=view,
             place=answer.place if default_applies(item, self._default) else None,
         )
+        turn.text = text
         if self._main and (item.kind == "wake" or before is None):
             # Another turn can use a new brief before its wake, but it does not
             # check the change. So the wake must still show it.
             await asyncio.to_thread(self._briefs.show, item.id, basis.brief)
-        try:
-            run = await self._tries(basis, turn, text, history)
-        except asyncio.CancelledError:
-            if who := self.stops.get(item.id):
-                # The next turn must know what this one did.
-                kept = turn.seen if turn.called else [*history, _asked(text)]
-                ending = f"The {who} stopped this turn."
-                if record.folder.path is not None:
-                    ending += f" Its steps are in {record.folder.path}/turn.jsonl."
-                await self._save(record, after_failure(list(kept), ending), "")
-            raise
+        run = await self._tries(basis, turn, text, history)
         if run.error is not None:
             await self._failed(answer, turn, run, text, history)
             return
         self.chats += 1
-        said = run.said
-        note = await self._save(record, run.messages, run.lost)
-        # These two lines are for the operator. After a turn of a room, the next
-        # answer in the chat tells about a lost history.
-        lost = "" if room else self._history.lost
-        note = "" if room else note
+        speaks = True
         if not reply:
-            if said is None and not lost:
-                record.finished("", None)
-                return
-            answer.take(said or "")
+            answer.take(run.said or "")
+            speaks = run.said is not None
         elif room and not answer.text:
             # A reaction can be the whole answer, and a room needs no filler.
-            record.finished("", answer.place)
-            return
-        await self._finish(answer, turn, answer.whole(note, lost))
+            speaks = False
+        ending = Ending(speaks, messages=run.messages, lost=run.lost)
+        await self._finish(answer, turn, ending)
 
     async def _tries(
         self, basis: Basis, turn: Turn, text: str, history: list[ModelMessage]
@@ -622,14 +659,14 @@ class Turns:
         elif refused:
             kept = [*run.past, _asked(text)]
             ending = f"{failure} {NO_OUTPUTS}"
-        note = await self._save(turn.record, after_failure(kept, ending), lost)
+        messages = after_failure(kept, ending)
         if not turn.reply or isinstance(err, ChannelError):
+            # The item comes again, and the next attempt knows what this one did.
+            await self._save(turn.record, messages, lost)
             raise err
         log.warning("the turn of %s failed: %s", turn.item.id, log_cause(err))
-        extra = () if turn.item.kind == "room" else (note, self._history.lost)
-        await self._finish(
-            answer, turn, answer.whole(failure, *extra), reason=cause_of(err)
-        )
+        done = Ending(True, failure, cause_of(err), messages, lost)
+        await self._finish(answer, turn, done)
 
     async def settle(self, item: Item, *, ended: bool) -> None:
         """Call it when ``item`` ended: its turn checked the brief, and its
@@ -649,20 +686,102 @@ class Turns:
             place = place_of(item, self._default)
             return await self._at(place, item).posted()
         self.failure = found.reason
-        if found.state == DELIVERED:
-            log.info("the result of %s is at its place already", item.id)
-            return True
+        if found.state != DELIVERED:
+            await self._send_again(found, item)
+        if found.count and item.count > found.count:
+            # The item came back to the inbox, and the app merged new work into it.
+            await asyncio.to_thread(self._reads.settle, item.id)
+            await asyncio.to_thread(self._deliveries.remove, item.id)
+            self.failure = None
+            return False
+        log.info("the result of %s is at its place", item.id)
+        return True
+
+    async def _send_again(self, found: Delivery, item: Item) -> None:
+        """Bring the result of an earlier attempt to its place."""
         if found.place is None:
             found.place = place_of(item, self._default)
+        await self._learn(found, item.kind)
         answer = self._at(found.place, item)
-        if not await answer.posted():
-            await self._deliver(answer, found, item)
-        else:
-            await self._arrived(found)
-        return True
+        try:
+            if not await answer.posted():
+                await self._deliver(answer, found, item)
+            else:
+                await self._arrived(found)
+        except asyncio.CancelledError:
+            if who := self.stops.get(item.id):
+                await self.stopped(item, who)
+            raise
+
+    async def _learn(self, found: Delivery, kind: str) -> None:
+        """Put the turn of ``found`` into the history, when the process died between
+        the record and the history."""
+        if found.state != MADE:
+            return
+        if found.session == self._session.name and found.place != CALLER:
+            history = await asyncio.to_thread(self._history.load)
+            about = _asked(LEARNED.format(kind=kind, id=found.id, turn=found.turn))
+            text = found.text or "I sent no text."
+            await self._write_history(after_failure([*history, about], text), "")
+        found.state = READY
+        await asyncio.to_thread(self._deliveries.save, found)
 
     def _at(self, place: str | None, item: Item) -> Answer:
         return answer_at(place, item, self._channel, self._front, again=True)
+
+    async def stopped(self, item: Item, who: str, turn: Turn | None = None) -> None:
+        """Somebody stopped the work on ``item``, at any moment before its answer was at
+        its place. The history gets a note in place of the answer that nobody got, and
+        no retry sends this answer. ``turn`` is the one that runs; without it, only an
+        earlier attempt can have an answer."""
+        if turn is None:
+            sent = await asyncio.to_thread(self._deliveries.get, item.id)
+        else:
+            sent = turn.record.sent
+        if sent is not None and sent.state == DELIVERED:
+            await self._arrived(sent)
+            return
+        answer = turn.answer if turn is not None else None
+        if sent is not None and answer is not None and await answer.arrived():
+            # The stop came while the answer was on its way.
+            await self._arrived(sent)
+            return
+        kept = await self._until_stop(turn, sent)
+        if kept is not None:
+            text = f"The {who} stopped this turn. No answer was sent."
+            if answer is not None and answer.begun:
+                text += " The chat shows the start of it."
+            if turn is not None and turn.record.folder.path is not None:
+                text += f" Its steps are in {turn.record.folder.path}/turn.jsonl."
+            problem = await self._write_history(after_stop(kept, text), "")
+            if turn is not None and not problem:
+                turn.record.context = self._history.path
+        if item.kind == PROMPT:
+            if sent is not None:
+                await asyncio.to_thread(self._deliveries.remove, sent.id)
+            return
+        gone = Delivery(item.id, NOWHERE, "", item=item.id, state=DELIVERED)
+        gone.session = self._session.name
+        gone.turn = turn.record.folder.name if turn is not None else ""
+        await asyncio.to_thread(self._deliveries.save, gone)
+
+    async def _until_stop(
+        self, turn: Turn | None, sent: Delivery | None
+    ) -> Sequence[ModelMessage] | None:
+        """The messages of the session up to the end of a stopped turn. ``None``: the
+        history knows nothing of it."""
+        if turn is not None:
+            if turn.item.kind == "invocation" or not turn.text:
+                return None
+            if turn.kept is not None:
+                return turn.kept
+            return turn.seen if turn.called else [*turn.past, _asked(turn.text)]
+        if sent is None or sent.session != self._session.name or sent.place == CALLER:
+            return None
+        history = await asyncio.to_thread(self._history.load)
+        said = history[-1].text if history and _is_response(history[-1]) else None
+        # Another turn can have come after the one that made the answer.
+        return history if said and said.strip() in sent.text else None
 
     async def send_waiting(self) -> None:
         """Send the results of the prompts of an earlier process. The program that
@@ -671,6 +790,7 @@ class Turns:
             lambda: list(self._deliveries.of_prompts(self._session.name))
         )
         for result in found:
+            await self._learn(result, PROMPT)
             if result.state == READY and result.place not in {None, "stdout"}:
                 item = Item.prompt("", self._channel)
                 try:
@@ -680,34 +800,53 @@ class Turns:
                     return
             await asyncio.to_thread(self._deliveries.remove, result.id)
 
-    async def _finish(
-        self, answer: Answer, turn: Turn, text: str, *, reason: str | None = None
-    ) -> None:
-        """Send the answer and end the turn. The record of the result comes first, so
-        each retry sends the same. With a ``reason``, the turn failed."""
+    async def _finish(self, answer: Answer, turn: Turn, ending: Ending) -> None:
+        """The one end of a turn. First comes the record, so no retry does the work
+        again. Then come the history and the answer, when there is one."""
         item, record = turn.item, turn.record
-        if item.kind != PROMPT and self.halted is not None and await self.halted(item):
-            raise asyncio.CancelledError
         prompt_id = f"{self._session.name}:{record.folder.name}"
+        speaks = ending.speaks
         result = record.sent = Delivery(
             prompt_id if item.kind == PROMPT else item.id,
-            answer.place,
-            text,
+            (answer.place if speaks else None) or NOWHERE,
+            answer.whole(ending.failure) if speaks else "",
             item="" if item.kind == PROMPT else item.id,
             session=self._session.name,
             turn=record.folder.name,
-            reason=reason,
+            state=MADE if ending.messages is not None else READY,
+            reason=ending.reason,
             usage=record.used.data(),
+            count=item.count,
         )
-        if answer.place is None:
-            record.ends(result)
+        await self._keep(result)
+        if ending.messages is not None:
+            turn.kept = ending.messages
+            note = await self._save(record, ending.messages, ending.lost)
+            # These two lines are for the operator. After a turn of a room, the next
+            # answer in the chat tells about a lost history.
+            room = item.kind in ROOM_KINDS
+            lost = "" if room else self._history.lost
+            speaks = speaks or bool(lost)
+            if speaks:
+                result.place = answer.place or NOWHERE
+                note = "" if room else note
+                result.text = answer.whole(ending.failure, note, lost)
+            result.state = READY
+        if result.place == NOWHERE:
+            await self._arrived(result)
+            if speaks:
+                record.ends(result)
+            else:
+                record.finished("", answer.place if turn.reply else None)
             return
-        if answer.place.startswith("inbox:") and len(text) > MAX_ITEM_TEXT:
-            result.file = await asyncio.to_thread(
-                self._deliveries.keep_text, result.id, text
-            )
-        await asyncio.to_thread(self._deliveries.save, result)
+        await self._keep(result)
         await self._deliver(answer, result, item, turn)
+
+    async def _keep(self, result: Delivery) -> None:
+        """Write the record. Nothing brings a prompt back, so without a place it needs
+        none."""
+        if result.item or result.place != NOWHERE:
+            await asyncio.to_thread(self._deliveries.save, result)
 
     async def _deliver(
         self,
@@ -716,21 +855,35 @@ class Turns:
         item: Item,
         turn: Turn | None = None,
     ) -> None:
-        """Bring ``result`` to its place. ``turn`` made it, when it still runs."""
-        seconds = float(self._settings.turn_seconds)
-        if turn is not None and turn.deadline is not None:
-            seconds = max(turn.deadline - time.monotonic(), READER_SECONDS)
+        """Bring ``result`` to its place. ``turn`` made it, when it still runs. The
+        app refuses the answer to a stopped message or invocation. It cannot do so for
+        another place, so the last look at the item is here."""
+        if item.kind != PROMPT and self.halted is not None and await self.halted(item):
+            raise asyncio.CancelledError
+        if str(result.place).startswith("inbox:") and len(result.text) > MAX_ITEM_TEXT:
+            result.file = await asyncio.to_thread(
+                self._deliveries.keep_text, result.id, result.text
+            )
+        limit = float(self._settings.turn_seconds)
+        seconds = limit if turn is None else turn.record.patience
         try:
             await answer.finish(result)
             if result.place == "stdout":
                 await self._front.drain(seconds)
                 self._need_reader()
         except ChannelError as err:
-            if err.code != "stopped":
+            stopped = err.code == "stopped"
+            if err.code == "expired" and self.halted is not None:
+                # For an invocation. Its deadline can be over too.
+                stopped = await self.halted(item)
+            if not stopped:
                 raise
             # The stop of the operator came first.
             self.stops[item.id] = "operator"
             raise asyncio.CancelledError from err
+        if result.place != "stdout":
+            # A stop comes too late from here on.
+            result.state = DELIVERED
         lost = self._history.lost
         if lost and lost in result.text:
             self._history.told()
@@ -750,8 +903,8 @@ class Turns:
             raise BrokenPipeError(msg)
 
     async def _arrived(self, result: Delivery) -> None:
-        """Note that the place has the result. Nothing brings a prompt back, so its
-        record goes. The one of an item stays until ``settle``."""
+        """Note that the place has the result, or that there is none. Nothing brings a
+        prompt back, so its record goes. The one of an item stays until ``settle``."""
         if not result.item:
             await asyncio.to_thread(self._deliveries.remove, result.id)
             return
@@ -761,8 +914,16 @@ class Turns:
     async def _save(
         self, record: Record, messages: list[ModelMessage], lost: str
     ) -> str:
-        """Save the history. A failure, for example a full disk, never stops
-        the turn: its work is done. Return a line for the operator."""
+        """Save the history after a turn. Return a line for the operator when it is not
+        on the disk."""
+        cause = await self._write_history(messages, lost)
+        if not cause:
+            record.context = self._history.path
+        return cause
+
+    async def _write_history(self, messages: list[ModelMessage], lost: str) -> str:
+        """A failure, for example a full disk, never stops the turn: its work is
+        done."""
         try:
             await asyncio.to_thread(self._history.save, messages, lost)
         except OSError as err:
@@ -772,7 +933,6 @@ class Turns:
                 f"I could not save the chat history: {cause}."
                 " My next turn does not know this one."
             )
-        record.context = self._history.path
         return ""
 
     async def _question(self, item: Item) -> Mapping[str, Any] | None:
@@ -878,20 +1038,28 @@ class Turns:
         seconds = _seconds_left(item.deadline)
         if seconds <= 0:
             return
-        async with self._recorded(item, "caller") as record:
-            await self._invocation(item, record)
+        try:
+            if await self._again(item):
+                return
+        except ChannelError as err:
+            if err.code != "bad_request":
+                raise
+            # The process died before it could repair this result.
+            await asyncio.to_thread(self._deliveries.remove, item.id)
+        async with self._recorded(item, CALLER) as turn:
+            await self._invocation(turn)
 
-    async def _invocation(self, item: Item, record: Record) -> None:
+    async def _invocation(self, turn: Turn) -> None:
+        item, record = turn.item, turn.record
+        answer = CallerAnswer(self._channel, item)
         output, as_json = _output(item.data)
+        plain = item.data.get("result_schema") is None
         text = prompt(await bring_files(item, self._channel, record.folder))
         if as_json:
             schema = json.dumps(item.data["result_schema"], ensure_ascii=False)
             text += f"\n\nAnswer only with a JSON value for this JSON schema:\n{schema}"
-        turn = Turn(self._channel, item, record)
-        turn.deadline = time.monotonic() + min(
-            _seconds_left(item.deadline),
-            self._settings.invocation_seconds or math.inf,
-        )
+        own = self._settings.invocation_seconds or math.inf
+        turn.ends_in(min(_seconds_left(item.deadline), own))
         history: list[ModelMessage] = []
         for left in reversed(range(RESULT_TRIES)):
             value, history = await self._run(
@@ -903,16 +1071,18 @@ class Turns:
             )
             try:
                 result = _json(value) if as_json else value
-                await must_arrive(lambda r=result: item.result(r))  # type: ignore[misc]
+                answer.take(value if plain else json.dumps(result, ensure_ascii=False))
+                await self._finish(answer, turn, Ending(speaks=True))
             except (ValueError, ChannelError) as err:
                 if isinstance(err, ChannelError) and err.code != "bad_request":
                     raise
+                # Another result comes, or none.
+                await asyncio.to_thread(self._deliveries.remove, item.id)
+                record.sent = None
                 if not left:
                     raise
                 text = f"The caller refused the result: {err}. Send a correct one."
             else:
-                whole = result if isinstance(result, str) else json.dumps(result)
-                record.finished(whole, "caller")
                 return
 
 
@@ -925,6 +1095,10 @@ def _content_refused(err: Exception) -> bool:
     if isinstance(err, BlockedError):
         return err.status in CONTENT_REFUSED
     return isinstance(err, ModelHTTPError) and err.status_code in CONTENT_REFUSED
+
+
+def _is_response(message: ModelMessage) -> TypeIs[ModelResponse]:
+    return isinstance(message, ModelResponse)
 
 
 def _asked(text: str) -> ModelRequest:

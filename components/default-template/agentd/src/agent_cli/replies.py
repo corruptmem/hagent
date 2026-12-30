@@ -11,13 +11,14 @@ it, so a retry never goes to the place of another reader.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
 from agent_cli.answer import CUT, MAX_TEXT, Answer, RoomAnswer, must_arrive
 from agent_cli.args import Reply
 from agent_cli.channel import PROMPT, ROOM_KINDS, Channel, ChannelError, Item
-from agent_cli.delivery import Delivery
+from agent_cli.delivery import CALLER, NOWHERE, Delivery
 from agent_cli.terminal import Front
 
 # The kinds that the operator waits for. After a decision on a request, they
@@ -59,8 +60,32 @@ class NoAnswer(Answer):
     async def posted(self) -> bool:
         return False
 
+    async def arrived(self) -> bool:
+        return False
+
     async def finish(self, result: Delivery) -> None:
         """Nothing to do."""
+
+
+class CallerAnswer(NoAnswer):
+    """The result of an invocation. It ends the item."""
+
+    place = CALLER
+
+    def __init__(self, channel: Channel, item: Item) -> None:
+        super().__init__(channel, item.id)
+        self._end = item.result
+        # The record has the value as JSON, but a plain text as it is.
+        self._plain = item.data.get("result_schema") is None
+
+    def whole(self, *extra: str) -> str:
+        """The value as the model gave it. A program reads it, so it gets no more."""
+        del extra
+        return "".join(self._parts)
+
+    async def finish(self, result: Delivery) -> None:
+        value = result.text if self._plain else json.loads(result.text)
+        await must_arrive(lambda: self._end(value))
 
 
 class StdoutAnswer(NoAnswer):
@@ -129,6 +154,8 @@ class InboxAnswer(NoAnswer):
 
 def place_of(item: Item, default: Reply | None) -> str | None:
     """The place of the answer to ``item``. ``None``: it goes nowhere."""
+    if item.kind == "invocation":
+        return CALLER
     if item.kind in ROOM_KINDS:
         return f"room:{item.room}"
     if default is not None and default_applies(item, default):
@@ -139,12 +166,14 @@ def place_of(item: Item, default: Reply | None) -> str | None:
     return "operator"
 
 
-def answer_at(
+def answer_at(  # noqa: PLR0911 - one return for each place
     place: str | None, item: Item, channel: Channel, front: Front, *, again: bool
 ) -> Answer:
     """The way to ``place``. ``again``: the answer can be there already."""
-    if place is None:
+    if place is None or place == NOWHERE:
         return NoAnswer(channel, item.id)
+    if place == CALLER:
+        return CallerAnswer(channel, item)
     if place == "stdout":
         return StdoutAnswer(front, channel, item.id)
     kind, _, name = place.partition(":")

@@ -1,8 +1,10 @@
 """The results that are on their way.
 
-A turn writes its result here before the result goes out. The **record** has all that a
-retry needs: the text, the place, the turn that made it and how that turn ended. So a
-retry of any reader sends the same result to the same place, with no new model call.
+Each finished turn of an inbox item writes a **record** here before anything goes out,
+also when nothing goes out (the place ``none``). The record has all that a retry needs:
+the text, the place, the turn that made it and how that turn ended. So a retry of any
+reader sends the same result to the same place, with no new model call and no second use
+of a tool.
 
 The ID of a record is the one of the inbox item, or the session and the turn of a
 prompt. It is also the key of the post (``Channel.post``) and of the item
@@ -22,7 +24,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -31,7 +33,12 @@ from agent_cli.history import read_json, write_file
 
 log = logging.getLogger(__name__)
 
-# The states of a record: the place does not have the result yet, or it has it.
+# The places of a turn with no text for anybody, and of the result of an invocation.
+NOWHERE = "none"
+CALLER = "caller"
+# The states of a record: the history of the session does not have the turn yet, the
+# place does not have the result yet, or it has it.
+MADE = "made"
 READY = "ready"
 DELIVERED = "delivered"
 _PLAIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
@@ -39,9 +46,12 @@ _PLAIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 @dataclass(slots=True)
 class Delivery:
-    """One result. ``place`` is as the option ``--default-reply`` names it, or a room
-    (``room:ID``). ``None``: a record of an older program, and then the item decides.
-    ``item`` is empty for a prompt. ``file`` has the whole text of a long reply."""
+    """One result. ``place`` is as the option ``--default-reply`` names it, a room
+    (``room:ID``) or ``caller``. ``None``: a record of an older program, and then the
+    item decides.
+    ``item`` is empty for a prompt. ``file`` has the whole text of a long reply.
+    ``count`` tells how many triggers, events or messages the app had merged into the
+    item: with more of them, the item has new work."""
 
     id: str
     place: str | None
@@ -53,18 +63,21 @@ class Delivery:
     reason: str | None = None
     usage: dict[str, Any] = field(default_factory=dict)
     file: str = ""
+    count: int = 0
 
     @property
     def key(self) -> str:
         """The key of the message or of the inbox item."""
-        return f"reply:{self.id}"
+        return f"reply:{self.id}" + (f":{self.count}" if self.count > 1 else "")
 
 
 class Deliveries:
-    """The records in ``folder``, one file for each."""
+    """The records in ``folder``, one file for each. ``room`` tells if the store has
+    room for some bytes more, and makes it."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, room: Callable[[int], bool] | None = None) -> None:
         self._folder = folder
+        self._room = room
         # The records that a full disk refused. This process still knows them.
         self._memory: dict[str, Delivery] = {}
 
@@ -101,9 +114,12 @@ class Deliveries:
 
     def keep_text(self, ident: str, text: str) -> str:
         """Save the whole text of a long reply. Return its path, or an empty text."""
-        path = self._path(ident, "txt")
+        path, data = self._path(ident, "txt"), text.encode(errors="replace")
+        if self._room is not None and not self._room(len(data)):
+            log.warning("no room for the text of a long reply")
+            return ""
         try:
-            write_file(path, text.encode(errors="replace"))
+            write_file(path, data)
         except OSError as err:
             log.warning("cannot keep the text of a long reply: %s", err.strerror)
             return ""
@@ -124,6 +140,14 @@ class Deliveries:
             found = _read(path)
             if found is not None and not found.item and found.session == session:
                 yield found
+
+    def old_texts(self) -> Iterator[Path]:
+        """The texts of the replies that arrived. The store can delete them."""
+        for path in self._folder.glob("*.txt"):
+            record = path.with_suffix(".json")
+            found = _read(record) if record.exists() else None
+            if not record.exists() or (found and found.state == DELIVERED):
+                yield path
 
     def tidy(self, seconds: float) -> None:
         """Delete the files that are older than ``seconds``. A record of this age

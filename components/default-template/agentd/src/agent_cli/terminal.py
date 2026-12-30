@@ -5,7 +5,8 @@ the steps and the answers that go to another place. With ``--json``, stdout has 
 event (``record``), and nothing else.
 
 A thread writes, so a reader that takes nothing never stops the agent. The turn waits
-for its reader (``drain``), and its limits still apply.
+for its reader (``drain``), but never without a limit. After it, the reader counts as
+gone, and only the work that needs stdout ends.
 """
 
 from __future__ import annotations
@@ -97,7 +98,12 @@ class Front(Listener):
                 except (OSError, ValueError) as err:
                     self._lose(type(err).__name__)
 
-    async def drain(self, seconds: float | None = None) -> None:
+    @property
+    def unread(self) -> int:
+        """The lines that the reader did not take yet."""
+        return self._queue.qsize()
+
+    async def drain(self, seconds: float) -> None:
         """Wait until the reader has everything. After ``seconds``, the reader counts
         as gone."""
         if self.gone or self._writer is None:

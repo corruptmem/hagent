@@ -72,8 +72,10 @@ class Turn:
     that worked. ``view`` is the room of a room item. ``reminded`` is true after the
     one reminder for a turn that wants to end with nothing. ``held`` is true after
     the one post that waited for newer messages. ``steps`` is true when the chat shows
-    the steps. ``seen`` has the messages of the run so far. ``deadline`` is the end of
-    the turn (``time.monotonic``), with all its checks and repairs."""
+    the steps. ``past`` is the history before the turn, ``text`` the prompt, ``seen``
+    the messages of the run so far, and ``kept`` the history of a turn that ended.
+    ``deadline`` is the end of the turn (``time.monotonic``), with all its checks and
+    repairs."""
 
     channel: Channel
     item: Item
@@ -86,7 +88,14 @@ class Turn:
     held: bool = False
     steps: bool = True
     seen: Sequence[ModelMessage] = ()
+    past: Sequence[ModelMessage] = ()
+    text: str = ""
+    kept: Sequence[ModelMessage] | None = None
     deadline: float | None = None
+
+    def ends_in(self, seconds: float) -> None:
+        """Set the time limit. The reader of stdout has the same one."""
+        self.deadline = self.record.deadline = time.monotonic() + seconds
 
     async def late(self, command: str) -> str | None:
         """The notice for a ``command`` that posts in the room of this turn, when

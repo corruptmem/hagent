@@ -138,6 +138,11 @@ class Item:
             and sender.get("kind") == "person"
         )
 
+    @property
+    def count(self) -> int:
+        """How many triggers, events or messages the app merged into the item."""
+        return int(self.data.get("count") or 1)
+
     def ack(self) -> None:
         """End the item. Raise ``ChannelError`` when the channel refuses."""
         self.channel.ack(self.id)

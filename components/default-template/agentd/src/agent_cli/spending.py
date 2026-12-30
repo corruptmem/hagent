@@ -2,14 +2,15 @@
 
 The meter stands around the model, so it sees each call: the ones of a turn, of an
 invocation and of the quick check of a room. The price comes from hagent (``price`` in a
-row of ``allowed_models``, ``GET /self``). An older app gives none, and then the price
-list of Pydantic AI counts.
+row of ``allowed_models``, ``GET /self``). An older app does not know this field, and
+then the price list of Pydantic AI counts. An app that gives ``null`` knows no price.
 
 The tokens are the ones that the provider reports. So is the cost, when the provider
 gives one (OpenRouter). The budget of hagent stays the exact one.
 
-With a cost limit, a call that has no sure cost counts with the most that it can cost.
-So the sum can be too high, but not too low.
+With a cost limit, a call that has no sure cost counts with the most that it can cost,
+also while it runs. So the sum can be too high, but not too low. Without a limit, the
+sum has the best guess, and the session notes the difference for a later limit.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from http import HTTPStatus
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 import httpx2
@@ -50,6 +51,10 @@ LEAST_BYTES = 2
 MOST_OUTPUT = 32_000
 
 
+# The app says that it knows no price.
+UNKNOWN: Literal["unknown"] = "unknown"
+
+
 class CostLimitError(Exception):
     """The session must not start a model call."""
 
@@ -75,14 +80,16 @@ class Price:
 
 def price_of(
     facts: Mapping[str, Any], key: str, cache: CacheLifetime = "off"
-) -> Price | None:
-    """The price of the model ``key`` in ``GET /self``."""
-    rows = facts.get("allowed_models")
-    for row in rows if isinstance(rows, list) else ():
-        if isinstance(row, Mapping) and row.get("key") == key:
-            found = row.get("price")
+) -> Price | Literal["unknown"] | None:
+    """The price of the model ``key`` in ``GET /self``. ``None``: an older app, which
+    does not know the field."""
+    listed = facts.get("allowed_models")
+    rows = [r for r in listed if isinstance(r, Mapping)] if listed else []
+    for row in rows:
+        if row.get("key") == key and "price" in row:
+            found = row["price"]
             if not isinstance(found, Mapping):
-                return None
+                return UNKNOWN
             try:
                 price = Price(
                     **{
@@ -91,12 +98,12 @@ def price_of(
                     }
                 )
             except (KeyError, TypeError, ValueError):
-                return None
+                return UNKNOWN
             if cache == "1h" and "anthropic/" in key:
                 write = max(price.cache_write, HOUR_WRITE * price.input)
                 return replace(price, cache_write=write)
             return price
-    return None
+    return UNKNOWN if any("price" in row for row in rows) else None
 
 
 @dataclass(slots=True)
@@ -126,12 +133,18 @@ class Used:
 class Spending:
     """The sums of a session, in its ``session.json``.
 
-    With a cost limit, the file also has the calls that run (``pending``) with the most
-    that each one can cost. Such a note comes before the call. When a process dies in a
-    call, nobody knows its cost, and only a higher limit lets the session go on."""
+    The file also has the calls that run (``pending``) with the most that each one can
+    cost. Such a note comes before the call. When a process dies in a call, nobody knows
+    its cost, and with a limit, only a higher one lets the session go on. Without a
+    limit, ``unsure_usd`` has the cost that such calls can have above the sum."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
+        # The calls of this process that run, with the most that each one can cost.
+        self._running: dict[str, float] = {}
+        self._ended = asyncio.Event()
+        if self.limit is None:
+            _accept(session, "unsure_usd")
         self._unknown = len(_pending(session))
 
     @property
@@ -143,7 +156,7 @@ class Spending:
         found = self._session.facts.get("max_cost_usd")
         return None if found is None else _number(found)
 
-    def check(self, key: str, *, priced: bool) -> None:
+    def _check(self, key: str, *, priced: bool) -> None:
         """Raise ``CostLimitError`` when no new call may start."""
         limit = self.limit
         if limit is None:
@@ -165,25 +178,41 @@ class Spending:
             msg = f"the cost limit of this session ({limit:g} USD) is reached"
             raise CostLimitError(msg)
 
-    async def start(self, bound: float) -> str:
-        """Note a call that can cost ``bound``. Raise ``CostLimitError`` when the note
-        is not on the disk: a crash would then hide the cost."""
+    async def start(self, key: str, bound: float, *, priced: bool) -> str:
+        """Check the limit and note a call that can cost ``bound``, in one step. Another
+        call that runs counts with its bound. When the limit is only a question of its
+        cost, wait for its end. Raise ``CostLimitError`` when the call must not run, or
+        when the note is not on the disk: a crash would then hide the cost."""
+        while True:
+            self._check(key, priced=priced)
+            limit = self.limit
+            if limit is None or self.cost_usd + sum(self._running.values()) < limit:
+                break
+            self._ended.clear()
+            await self._ended.wait()
         ident = uuid4().hex[:12]
+        self._running[ident] = bound
         facts = self._session.facts
         facts["pending"] = {**_pending(self._session), ident: bound}
-        if not await asyncio.to_thread(self._session.save):
+        try:
+            saved = await asyncio.to_thread(self._session.save)
+        except asyncio.CancelledError:
+            self._forget(ident)
+            raise
+        if not saved and limit is not None:
             self._forget(ident)
             msg = "the agent cannot write the cost of a call, so the limit cannot hold"
             raise CostLimitError(msg)
         return ident
 
-    async def end(self, ident: str | None) -> None:
+    async def end(self, ident: str) -> None:
         # Before the next call: a restart must not forget what the session cost.
-        if ident is not None:
-            self._forget(ident)
+        self._forget(ident)
         await asyncio.to_thread(self._session.save)
 
     def _forget(self, ident: str) -> None:
+        self._running.pop(ident, None)
+        self._ended.set()
         running = _pending(self._session)
         self._session.facts["pending"] = {
             k: v for k, v in running.items() if k != ident
@@ -198,15 +227,29 @@ class Spending:
             facts[name] = int(_number(facts.get(name))) + tokens
         facts["cost_usd"] = self.cost_usd + (cost or 0)
 
+    def unsure(self, usd: float) -> None:
+        """A call can have cost so much more than its sum has."""
+        facts = self._session.facts
+        facts["unsure_usd"] = _number(facts.get("unsure_usd")) + max(usd, 0)
+
+
+def _accept(session: Session, name: str) -> None:
+    """Add the calls that a dead process left to the sum ``name``."""
+    facts = session.facts
+    if unknown := _pending(session):
+        facts[name] = _number(facts.get(name)) + sum(unknown.values())
+        facts["pending"] = {}
+
 
 def set_limit(session: Session, limit: float) -> None:
     """Save the cost limit of a session. A higher one accepts the calls with an unknown
-    cost: they count with the most that they can cost."""
-    facts, unknown = session.facts, _pending(session)
+    cost: they count with the most that they can cost. So does the first one."""
+    facts = session.facts
     old = facts.get("max_cost_usd")
-    if unknown and (old is None or limit > _number(old)):
-        facts["cost_usd"] = _number(facts.get("cost_usd")) + sum(unknown.values())
-        facts["pending"] = {}
+    if old is None or limit > _number(old):
+        _accept(session, "cost_usd")
+    if unsure := _number(facts.pop("unsure_usd", None)):
+        facts["cost_usd"] = _number(facts.get("cost_usd")) + unsure
     facts["max_cost_usd"] = limit
     if not session.save():
         msg = "cannot save the cost limit"
@@ -238,11 +281,12 @@ class MeteredModel(WrapperModel):
         self,
         wrapped: Model,
         key: str,
-        price: Price | None,
+        price: Price | Literal["unknown"] | None,
         spending: Spending,
         used: Used,
         *,
         max_requests: int,
+        hour: bool = False,
     ) -> None:
         super().__init__(wrapped)
         self._key = key
@@ -250,10 +294,25 @@ class MeteredModel(WrapperModel):
         self._spending = spending
         self._used = used
         self._max_requests = max_requests
+        self._hour = hour
 
     def _cost(self, usage: RequestUsage) -> float | None:
+        if self._price == UNKNOWN:
+            return None
         if self._price is not None:
             return self._price.cost(usage)
+        written = usage.cache_write_tokens
+        if self._hour and written and "anthropic/" in self._key:
+            # The list has the price of the short entries of the prompt cache.
+            plain = self._listed(replace(usage, cache_write_tokens=0))
+            extra = self._listed(RequestUsage(input_tokens=written))
+            if plain is None or extra is None:
+                return None
+            return plain + (HOUR_WRITE - 1) * extra
+        return self._listed(usage)
+
+    def _listed(self, usage: RequestUsage) -> float | None:
+        """The cost in the price list of Pydantic AI."""
         provider, _, model = self._key.partition("/")
         named = ModelResponse(
             parts=[], usage=usage, model_name=model, provider_name=provider
@@ -278,6 +337,10 @@ class MeteredModel(WrapperModel):
         written = replace(usage, cache_write_tokens=tokens)
         return max(self._cost(usage) or 0, self._cost(written) or 0)
 
+    @property
+    def _priced(self) -> bool:
+        return self._cost(RequestUsage(input_tokens=1)) is not None
+
     @asynccontextmanager
     async def _counted(
         self,
@@ -286,19 +349,15 @@ class MeteredModel(WrapperModel):
         parameters: ModelRequestParameters,
     ) -> AsyncGenerator[_Call]:
         """Stand around one call."""
-        priced = self._cost(RequestUsage(input_tokens=1)) is not None
-        self._spending.check(self._key, priced=priced)
         if self._used.requests >= self._max_requests:
             msg = (
                 "The next request would exceed the request_limit of"
                 f" {self._max_requests}"
             )
             raise UsageLimitExceeded(msg)
+        most = self._most(messages, settings, parameters)
+        ident = await self._spending.start(self._key, most, priced=self._priced)
         self._used.requests += 1
-        most, ident = None, None
-        if self._spending.limit is not None:
-            most = self._most(messages, settings, parameters)
-            ident = await self._spending.start(most)
         call, free = _Call(), False
         try:
             yield call
@@ -311,29 +370,34 @@ class MeteredModel(WrapperModel):
                 self._count(messages, call, most)
             await self._spending.end(ident)
 
-    def _count(
-        self, messages: list[ModelMessage], call: _Call, most: float | None
-    ) -> None:
-        """Add the call to the sums. ``most`` counts when a limit applies and the call
-        has no sure cost."""
+    def _count(self, messages: list[ModelMessage], call: _Call, most: float) -> None:
+        """Add the call to the sums. ``most`` is the most that it can cost. With a
+        limit, it counts for a call that has no sure cost."""
         response, usage = call.response, RequestUsage()
-        cost: float | None = None
+        cost: float | None = 0.0
+        sure = False
         if response is not None:
             usage = response.usage
-            known = bool(usage.input_tokens or usage.output_tokens)
+            # A call always has an input. Without its number, the call ended early or
+            # the provider does not tell. It still counts what it did.
+            known = usage.input_tokens > 0
             if not known:
-                # The call ended early. The provider still counts what it did.
+                said = _size([response]) // CHARACTERS
                 usage = RequestUsage(
                     input_tokens=_size(messages) // CHARACTERS,
-                    output_tokens=_size([response]) // CHARACTERS,
+                    output_tokens=max(usage.output_tokens, said),
                 )
-            cost = _charge(response)
-            if cost is None and (most is None or (call.whole and known)):
-                cost = self._cost(usage)
-        elif most is None:
-            return
-        if cost is None:
-            cost = most
+            charge = _charge(response)
+            if charge == 0 and self._priced:
+                # For example a call with an own key at the relay. The tokens count,
+                # and with the price 0 they cost nothing.
+                charge = None
+            sure = charge is not None or (call.whole and known)
+            cost = self._cost(usage) if charge is None else charge
+        if not sure and self._spending.limit is not None:
+            cost = max(most, cost or 0)
+        elif not sure:
+            self._spending.unsure(most - (cost or 0))
         self._spending.add(usage, cost)
         self._used.add(usage, cost)
 

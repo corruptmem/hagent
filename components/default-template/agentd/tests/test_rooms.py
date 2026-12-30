@@ -771,9 +771,19 @@ def test_a_hold_ends_after_a_time(
 async def test_a_second_try_after_no_post_runs_again(
     settings: Settings,  # noqa: F811
 ) -> None:
+    """The process died in the turn. After the end of the turn, nothing runs again
+    (``test_ends``)."""
     fake = _fake()
     item = fake.mention(BOILER, "Is it cold?")
-    await _stopped(settings, fake, lambda *_: SILENT)
+
+    def dies(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if len(messages) == 1:
+            return SILENT
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await _stopped(settings, fake, dies)
+    fake.items[item]["state"] = "queued"
     model = await _do(settings, fake, lambda *_: SILENT, item)
     assert len(model.seen) == 2
     assert RoomReads(main_folder(settings)).read("room-1") == 1
