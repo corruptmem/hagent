@@ -47,7 +47,7 @@ from hagent_app.machine.definition_wake import (
     compared_version,
 )
 from hagent_app.machine.incus import IncusError
-from hagent_app.machine.states import caused
+from hagent_app.machine.states import caused, iso
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -161,6 +161,7 @@ class PendingRevert:
     version: str
     broken: str
     mount_broken: bool
+    started_at: str
 
 
 def snapshot_name(reason: Reason, now: datetime) -> str:
@@ -324,7 +325,7 @@ def _insert(  # noqa: PLR0913, PLR0917 - one row
 
 
 def _begin_revert(
-    conn: sqlite3.Connection, agent_id: str, revert: PendingRevert, now: datetime
+    conn: sqlite3.Connection, agent_id: str, revert: PendingRevert
 ) -> None:
     with transaction(conn):
         conn.execute(
@@ -335,7 +336,7 @@ def _begin_revert(
                 revert.version,
                 revert.broken,
                 int(revert.mount_broken),
-                _now_text(now),
+                revert.started_at,
             ),
         )
 
@@ -347,10 +348,11 @@ def _end_revert(conn: sqlite3.Connection, agent_id: str) -> None:
 
 def _pending_revert(conn: sqlite3.Connection, agent_id: str) -> PendingRevert | None:
     row = conn.execute(
-        "SELECT version, broken, mount_broken FROM machine_reverts WHERE agent_id = ?",
+        "SELECT version, broken, mount_broken, started_at FROM machine_reverts"
+        " WHERE agent_id = ?",
         (agent_id,),
     ).fetchone()
-    return None if row is None else PendingRevert(row[0], row[1], bool(row[2]))
+    return None if row is None else PendingRevert(row[0], row[1], bool(row[2]), row[3])
 
 
 def pending_reverts(conn: sqlite3.Connection) -> set[str]:
@@ -610,9 +612,8 @@ class MachineVersions:
             broken = await self.save_locked(
                 agent_id, "before_revert", f"before the revert to {version}"
             )
-            revert = PendingRevert(version, broken.id, mount_broken)
-            now = self._clock()
-            await self._db.run(lambda c: _begin_revert(c, agent_id, revert, now))
+            revert = PendingRevert(version, broken.id, mount_broken, iso(self._clock()))
+            await self._db.run(lambda c: _begin_revert(c, agent_id, revert))
             try:
                 with caused("app", "The app restores a version"):
                     await self._machines.stop(agent_id)
@@ -650,30 +651,34 @@ class MachineVersions:
     async def finish_revert(self, agent_id: str) -> bool:
         """Finish a revert that a stop of the app cut. The caller holds the lock of
         the agent. False: there is none. It does the restore again, because the app
-        does not know how far Incus came. The machine did not start since then, so
-        this loses no work. It starts nothing. A fault leaves the row, so the next
-        converge tries again."""
+        does not know how far Incus came. A machine that started since then keeps
+        its disk: the agent can have new work on it. That is also the case of an
+        old row in a restored database. This starts nothing. A fault leaves the
+        row, so the next converge tries again."""
         revert = await self._db.run(lambda c: _pending_revert(c, agent_id))
         if revert is None:
             return False
         try:
             snaps = {s.name for s in await self._snaps(agent_id)}
+            last_start = await self._machines.last_start(agent_id)
         except IncusError as err:
             if not err.not_found:
                 raise
             await self._forget_revert(agent_id)
             return False
-        found = {revert.version, revert.broken} <= snaps
-        if found:
+        goes_on = {revert.version, revert.broken} <= snaps and (
+            last_start is None or last_start < revert.started_at
+        )
+        if goes_on:
             # The restored config can hold the ID of an earlier install. The two
             # versions show that this is the machine of the revert.
             await self._machines.claim(agent_id, adopt=True)
         with caused("app", "The app restores a version"):
             await self._machines.stop(agent_id)
-        if not found:
-            # A person deleted a version in Incus. The disk stays as it is.
+        if not goes_on:
             _LOG.error(
-                "the revert of agent %s to %s cannot end: a version is gone",
+                "the revert of agent %s to %s does not go on: a version is gone, or"
+                " the machine started since then. Its disk stays as it is",
                 agent_id,
                 revert.version,
             )

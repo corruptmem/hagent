@@ -79,7 +79,7 @@ from hagent_app.machine.images import Image, ImageError
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.limits import Limits, effective, in_incus
 from hagent_app.machine.pool import DiskUse, Pool
-from hagent_app.machine.states import Change, StateRecords, caused
+from hagent_app.machine.states import Change, StateRecords, caused, start_time
 from hagent_app.maintenance.gate import RunGate
 
 _LOG = logging.getLogger(__name__)
@@ -429,6 +429,11 @@ class Machines:
         if status == "stopped":
             return "stopped"
         return "error"
+
+    async def last_start(self, agent_id: str) -> str | None:
+        """The time of the last start in Incus (``states.start_time``)."""
+        data = await self._incus.instance(self.paths(agent_id).machine)
+        return start_time(data.get("last_used_at"))
 
     async def disk_use(self, agent_id: str) -> DiskUse | None:
         """The live disk use of the machine, or ``None`` when the kernel

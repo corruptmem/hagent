@@ -196,6 +196,23 @@ async def test_the_revert_ends_with_the_id_of_an_earlier_install(
     assert (instance["restored"], instance["config"][key]) == (version, own)
 
 
+async def test_a_machine_that_started_since_then_keeps_its_disk(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restored database can hold the row of a revert that ended long ago. The
+    work of the agent after it must stay."""
+    agent_id = await _agent(env)
+    await _cut(env, agent_id, "restore", monkeypatch)
+    machines = env.machine._machines()
+    await machines.start(agent_id)
+    await env.restart_machine()
+    await wait_until(env.machine._tasks[0].done)
+    instance = _instance(env, agent_id)
+    assert "restored" not in instance
+    assert instance["status"] == "Running"
+    assert (await _marks(env), await _wakes(env, agent_id)) == (0, 0)
+
+
 async def test_a_version_that_is_gone_ends_the_revert(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

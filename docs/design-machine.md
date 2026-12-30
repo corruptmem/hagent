@@ -5050,12 +5050,14 @@ the **repair**. It does these steps:
   while a revert runs: from the save of the broken version to the wake item. When the
   app finds a row, it stops the machine, restores the version again, sets the values
   of the outer shell and puts the wake item into the inbox. Then it deletes the row.
-  Only after this can the machine start. The machine did not start since the revert
-  began, so the second restore loses no work.
+  Only after this can the machine start.
+- The second restore loses no work, because the app first looks at the time of the
+  last start in Incus. When the machine started since the revert began, the app
+  keeps the disk as it is, deletes the row and writes an error to the log. This is
+  also the case when a restored database has the row of an old revert.
 - The app finishes such a revert also for an agent that is off and in the maintenance
   mode. It does not start the machine then.
-- When a version of the revert is gone, the app keeps the disk as it is, deletes the
-  row and writes an error to the log.
+- When a version of the revert is gone, the app does the same.
 - A fault of Incus leaves the row. The repair tries again.
 
 ### Unknown machines (TASK-292.8)
