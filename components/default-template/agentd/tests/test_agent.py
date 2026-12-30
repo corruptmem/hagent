@@ -276,6 +276,18 @@ def _gone(pid_file: Path) -> bool:
     return False
 
 
+def _ends(pid_file: Path, limit: float = 20) -> bool:
+    """True when somebody killed the process of ``pid_file`` before this call.
+
+    After a SIGKILL, the number of a process stays until its new parent collects it. So
+    this waits. The wait blocks the event loop: the agent cannot use it for a kill that
+    it forgot, and a process that nobody killed gives False."""
+    end = time.monotonic() + limit
+    while not (gone := _gone(pid_file)) and time.monotonic() < end:
+        time.sleep(0.005)
+    return gone
+
+
 async def _do(
     settings: Settings, fake: FakeChannel, script: Script, *items: str
 ) -> FakeModel:
@@ -2264,7 +2276,7 @@ class Family:
         return bool(_text(self.parent) and _text(self.child))
 
     def gone(self) -> bool:
-        return _gone(self.parent) and _gone(self.child)
+        return _ends(self.parent) and _ends(self.child)
 
 
 @pytest.fixture
@@ -2274,6 +2286,30 @@ def family(tmp_path: Path) -> Iterator[Family]:
     # A failed test must not leave the command behind for an hour.
     if found.runs() and not _gone(found.child):
         os.killpg(os.getpgid(int(found.child.read_text())), signal.SIGKILL)
+
+
+async def test_only_a_killed_process_counts_as_ended(
+    family: Family, tmp_path: Path
+) -> None:
+    """The check of the tests below. A kill that comes during the check is too late."""
+    log = (tmp_path / "log").open("wb")
+    # The starter ends at once, so the command has a new parent, as in a turn.
+    command = ["/bin/sh", "-c", 'sh -c "$1" &', "sh", family.command]
+    with log:
+        start = subprocess.Popen(  # noqa: S603, ASYNC220
+            command, start_new_session=True, stdout=log
+        )
+    start.wait()
+    await _until(family.runs)
+
+    async def late() -> None:
+        os.killpg(start.pid, signal.SIGKILL)
+
+    kill = asyncio.create_task(late())
+    assert not _ends(family.parent, 0.2)
+    assert not _ends(family.child, 0.2)
+    await kill
+    assert family.gone()
 
 
 @pytest.fixture
@@ -2468,7 +2504,7 @@ async def test_a_command_that_the_model_let_go_on_outlives_the_deadline(
         await _until(lambda: family.runs() and bool(_text(waited)))
         _pass(deadlines[-1])
         await _until(lambda: not holds(item))
-        assert _gone(waited)
+        assert _ends(waited)
     assert not _gone(family.parent)
     assert not _gone(family.child)
 
