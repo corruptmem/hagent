@@ -359,6 +359,7 @@ update. End it then.
 
 Read `CHANGELOG.md` before an update. The app migrates its
 database at the start: it changes the tables to the form that the new version needs.
+This can take minutes. The health check does not end the app in this time (section 8).
 
 **Back to the version before.** The old image needs the copy of the data folder from step 1.
 When you start the old image on the database of the new version, the app ends at once with
@@ -404,6 +405,31 @@ data folder.
 | The log since the last boot | `sudo journalctl -u hagent -b` |
 
 The app stops in 20 s after SIGTERM. The unit gives the container 40 s.
+
+### The health check
+
+Each minute, Podman asks the app for an answer. The check fails when the app holds its
+port and does not answer in 30 s. After 5 failures in a row, Podman kills the container
+and systemd starts it again (`HealthOnFailure=kill` and `Restart=always` in the unit).
+So an app that is blocked for good comes back after 5 to 8 minutes. The machines run on.
+A start, a stop and a migration are no failure.
+
+The state and the last checks:
+
+```sh
+sudo podman inspect hagent --format '{{json .State.Health}}'
+```
+
+After such a restart, the log has the reason. Look for `loop stall`: this record has the
+stack of the blocked code.
+
+```sh
+sudo journalctl -u hagent | grep -A 40 "loop stall"
+```
+
+An install from before TASK-293.2 needs the new unit (step 4 of section 7). Without it,
+Podman shows the failure and does not end the container. Use an image from before
+TASK-293.2 only with its own unit: its check also fails during a long start.
 
 ## 9. Keep the token safe
 

@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import WSMsgType, web
 from aiohttp.typedefs import Handler, Middleware
 
+from hagent_app.health import HEALTH_PATH
 from hagent_app.http.errors import ApiError, error_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 
@@ -99,7 +100,12 @@ class HttpServer:
         self.pulse_history: Callable[[], dict[str, Any]] | None = None
         self._pulse_task: asyncio.Task[None] | None = None
         self._unsubscribe = self.events.subscribe(self._fan_out)
-        self.add_routes([web.get(EVENTS_PATH, self._events_ws)])
+        self.add_routes(
+            [
+                web.get(EVENTS_PATH, self._events_ws),
+                web.get(HEALTH_PATH, self._health),
+            ]
+        )
 
     # ------------------------------------------------------------ hooks
 
@@ -155,6 +161,12 @@ class HttpServer:
             if isinstance(address, tuple):
                 return int(address[1])
         return None
+
+    @staticmethod
+    async def _health(_request: web.Request) -> web.Response:
+        """``GET api/health``: the event loop runs (``hagent_app.health``). It
+        needs no login, so it tells nothing else."""
+        return web.json_response({"ok": True}, headers={"Cache-Control": "no-store"})
 
     # ----------------------------------------------------------- events
 
