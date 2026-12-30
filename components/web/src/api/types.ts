@@ -628,6 +628,25 @@ export interface CgroupCpu {
   throttled_usec: number | null;
 }
 
+/** GET api/diagnostics/storage. */
+export interface StorageReport {
+  now: string;
+  partial: boolean;
+  tables: {
+    name: string;
+    used_bytes: number | null;
+    by_agent: boolean;
+    agents: { agent_id: string; name: string | null; bytes: number }[] | null;
+  }[];
+  retention: Record<
+    string,
+    {
+      finished_at: string;
+      deleted: Record<string, number>;
+    } | null
+  >;
+}
+
 /** GET api/diagnostics/memory. */
 export interface MemoryReport {
   now: string;

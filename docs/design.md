@@ -2032,6 +2032,10 @@ the agent is deleted.
 The app reports the database size in the diagnostics. Above the setting
 `database_warning_mb` (default 4,096 MiB of used pages), HA shows a repair
 issue through the link (`docs/link.md`, "Database size").
+From System health or Troubleshooting, the operator can request the size of
+each table, its largest agents and the last results of the cleanup jobs.
+A worker reads a separate snapshot for up to ten seconds. The periodic
+size check does no scan. See "Read the storage report" in `docs/api.md`.
 
 TASK-255 removed sections 13.1 to 13.4 and 13.6: context compaction, caching
 of agent turns, retrieval, the knowledge stores and large tool results. The

@@ -83,6 +83,7 @@ from hagent_app.common.pace import (
 )
 from hagent_app.storage import message_limits
 from hagent_app.storage.database import transaction
+from hagent_app.storage.retention import record_run
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -560,6 +561,7 @@ class AgentRetentionComponent:
         """Run one prune now."""
         assert self._db is not None  # noqa: S101 - after start
         report = await prune(self._db, self._clock())
+        await record_run(self._db, "agent_retention", report.deleted)
         if report.total:
             _LOG.info(
                 "agent retention: deleted %s in %d batches (longest %.1f ms)",

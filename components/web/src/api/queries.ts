@@ -12,6 +12,7 @@ export const keys = {
   agents: ["agents"] as const,
   agent: (id: string) => ["agents", id] as const,
   diagnostics: ["diagnostics"] as const,
+  storageReport: ["diagnostics-storage"] as const,
   memoryReport: ["diagnostics-memory"] as const,
   versions: (id: string) => ["agents", id, "versions"] as const,
   defaults: ["defaults"] as const,
@@ -59,6 +60,14 @@ export const diagnosticsQuery = () =>
     queryKey: keys.diagnostics,
     queryFn: api.getDiagnostics,
     refetchInterval: 10_000,
+  });
+
+export const storageReportQuery = () =>
+  queryOptions({
+    queryKey: keys.storageReport,
+    queryFn: api.getStorageReport,
+    enabled: false,
+    retry: false,
   });
 
 /** The memory report. It reads /proc, so it loads only on request. */

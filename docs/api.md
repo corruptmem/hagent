@@ -5398,7 +5398,7 @@ by local day of HA, with today included:
 ## Diagnostics
 
 The diagnostics routes help the operator to find a stall of the app or the
-cause of memory growth (TASK-180). They are for the operator only: no agent
+cause of memory or database growth. They are for the operator only. No agent
 tool reaches them. Terms:
 
 - **Event loop**: the asyncio loop of the app process. It runs every
@@ -5751,6 +5751,38 @@ gives 400 `invalid_body`.
 tracemalloc costs memory (about 30 to 60 bytes for each live Python
 object) and CPU time (each allocation is slower). Turn it on for the time
 of an analysis only.
+
+### Read the storage report
+
+`GET api/diagnostics/storage` reads the main app database on request.
+A worker opens a read-only SQLite snapshot. Concurrent requests share
+one scan. The response has these fields.
+
+- `now` gives the snapshot time in UTC.
+- `tables` gives one entry per table, including the SQLite schema. Each
+  entry has a `name` and `used_bytes`. This size includes all pages of the
+  table and its indexes. It excludes free pages and the write-ahead log.
+  The largest tables come first when the size scan completes.
+- `by_agent` is true for a table with an `agent_id` column. Its `agents`
+  array gives up to five agents in order of decreasing `bytes`, then by
+  `agent_id`. Each entry also gives the agent `name` or null if unknown.
+  Rows with a null agent ID do not count. Agents can share a page. Thus
+  `bytes` measures the column values, including the ID. SQLite counts the
+  bytes of text and binary values and the text form of numbers. Null
+  values count as zero. This measure excludes indexes and page overhead.
+  For a table without an agent column, `agents` is null.
+- `partial` is true if the scan reached its ten-second limit. Unfinished
+  sizes and lists are null. An empty list means that no agent has data.
+  If the worker cannot read the database or return a result within one
+  more second, the route gives 503 `unavailable`.
+- `retention` gives the last completed run of each scheduled cleanup.
+  The keys are `agent_retention`, `record_retention`, `files`, `traces`,
+  `scheduler`, `proposals` and `versions`. Each value is null until the
+  first run after the update. Then it holds `finished_at` in UTC and
+  `deleted`, a map of counts by table or kind of item. The counts cover
+  direct deletions, including orphan files and snapshots. A missing count
+  means zero. Each new run replaces the previous result, even if it
+  deleted nothing. The results survive a restart.
 
 ## Change events
 

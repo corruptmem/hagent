@@ -312,6 +312,12 @@ async def test_schedules_and_subscriptions_persist_across_a_restart(
         assert next_runs[cron].endswith("04:00:00+00:00")
 
     async with scheduler_env(home, tmp_path) as env:
+        row = await env.ctx.db.run(
+            lambda c: c.execute(
+                "SELECT deleted FROM retention_runs WHERE job='scheduler'"
+            ).fetchone()
+        )
+        assert json.loads(row[0]) == {"scheduler_runs": 0, "scheduler_events": 0}
         after = await env.call(agent, "self.list", {"kind": "trigger"})
         times = {
             i["item_id"]: i["next_run_at"] for i in after.data if i["type"] == "time"

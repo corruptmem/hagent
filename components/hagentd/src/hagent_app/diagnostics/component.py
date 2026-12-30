@@ -27,6 +27,8 @@ import asyncio
 import contextlib
 import logging
 import os
+import sqlite3
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.common.heap import heap_report
+from hagent_app.diagnostics import storage
 from hagent_app.diagnostics.allocations import (
     MAX_FRAMES,
     MAX_TOP,
@@ -109,6 +112,7 @@ class DiagnosticsComponent:
         self.trace = AllocationTrace()
         self._proc = proc_root
         self._cgroup = cgroup_root
+        self._scan: asyncio.Task[dict[str, Any]] | None = None
         self._ctx: AppContext | None = None
 
     def routes(self) -> list[web.RouteDef]:
@@ -116,6 +120,7 @@ class DiagnosticsComponent:
         return [
             web.get(_BASE, self._get),
             web.patch(_BASE, self._patch),
+            web.get(_BASE + "/storage", self._storage),
             web.get(_BASE + "/memory", self._memory),
         ]
 
@@ -255,6 +260,27 @@ class DiagnosticsComponent:
         except Exception:
             _LOG.exception("cannot read the database size")
         return json_response(self.status())
+
+    async def _storage(self, _request: web.Request) -> web.Response:
+        if self._ctx is None:
+            raise ApiError(503, "unavailable", "The database is not ready.")
+        if self._scan is None or self._scan.done():
+            deadline = time.monotonic() + storage.SCAN_SECONDS
+            self._scan = asyncio.create_task(
+                asyncio.to_thread(
+                    storage.scan, self._ctx.config.database_path, deadline
+                )
+            )
+        try:
+            # Let SQLite interrupt the scan and return partial results. Bound
+            # the HTTP wait separately in case a file read stalls.
+            async with asyncio.timeout(storage.SCAN_SECONDS + 1):
+                return json_response(await asyncio.shield(self._scan))
+        except (TimeoutError, sqlite3.Error) as exc:
+            _LOG.warning("cannot measure storage: %s", exc)
+            raise ApiError(
+                503, "unavailable", "Cannot read storage now. Try again later."
+            ) from exc
 
     async def _memory(self, request: web.Request) -> web.Response:
         raw = request.query.get("top", str(DEFAULT_TOP))

@@ -143,6 +143,9 @@ describe("System health", () => {
       expect(database.textContent).toContain("6.8 MB");
     });
     expect(database.textContent).toContain("Under the 4.0 GiB warning.");
+    expect(
+      within(database).getByRole("button", { name: "Show storage report" }),
+    ).toBeTruthy();
 
     const stalls = screen.getByRole("region", { name: "Stalls" });
     expect(stalls.textContent).toContain("Pauses longer than 500 ms");
