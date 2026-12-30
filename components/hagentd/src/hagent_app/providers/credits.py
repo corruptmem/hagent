@@ -13,6 +13,9 @@ reads it soon after a provider call fails with an HTTP 402 (``kick``), but
 not more often than once in ``KICK_GAP`` seconds. It waits before the
 first read, so that a short app start (and a test) sends no request.
 
+It also reads soon after each local midnight, because ``on_read`` gives each good read
+to the spend comparison (``spend.py``), and a budget day starts at midnight.
+
 The balance is low when it is below the setting
 ``low_credit_threshold_usd``. The value 0 turns the warning off. Before
 the first good read, the balance is unknown, and an unknown balance is
@@ -35,14 +38,14 @@ import contextlib
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
 import httpx2
 
 from hagent_app.providers.config import KeySource
-from hagent_app.providers.meter import Clock, local_now
+from hagent_app.providers.meter import Clock, local_now, next_budget_day
 
 _LOG = logging.getLogger(__name__)
 
@@ -122,6 +125,8 @@ class CreditWatcher:
         # The error class (and HTTP status) of the last failed read.
         self.error: str | None = None
         self.on_change: Callable[[], None] | None = None
+        # Gets ``total_usage`` and the key of each good read (``spend.SpendLedger``).
+        self.on_read: Callable[[float, str], Awaitable[None]] | None = None
         # The low state that ``on_change`` last reported: None while the
         # balance is unknown.
         self._low: bool | None = None
@@ -212,6 +217,12 @@ class CreditWatcher:
         """Read the balance soon: a provider call failed with HTTP 402."""
         self._kicked.set()
 
+    def wait_seconds(self) -> float:
+        """The time to the next read: the interval, or the next budget day."""
+        now = self._clock()
+        rest = (next_budget_day(now) - now).total_seconds()
+        return min(self._interval, max(rest, 0) + 1)
+
     async def _loop(self) -> None:
         await asyncio.sleep(self._first_delay)
         while True:
@@ -220,7 +231,7 @@ class CreditWatcher:
             self._kicked.clear()
             await self.check_safely()
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._kicked.wait(), self._interval)
+                await asyncio.wait_for(self._kicked.wait(), self.wait_seconds())
             if self._kicked.is_set() and self._last_read is not None:
                 # A storm of 402s reads the balance once in ``kick_gap``.
                 rest = self._last_read + self._kick_gap - time.monotonic()
@@ -267,6 +278,11 @@ class CreditWatcher:
                     self.threshold_usd,
                 )
             self.recheck()
+            if self.on_read is not None:
+                try:
+                    await self.on_read(used, key.reveal())
+                except Exception:
+                    _LOG.exception("cannot store the provider spend")
 
 
 def _error_text(err: Exception) -> str:

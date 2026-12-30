@@ -1017,6 +1017,14 @@ Without it, a later upgrade ignores a model that the operator picked in the olde
 release. The effort caps are gone. A model that a program chose in its machine
 stays there, and no definition shows it.
 
+Migration `20261230182127_provider_call_searches` (TASK-293.5) has a revert file.
+The release before it has no definition field `machine.provider_tools`, and refuses a
+definition with it. The revert file
+`src/hagent_app/storage/revert/20261230182127_provider_call_searches.sql` removes
+the field from each definition version, the column `provider_calls.web_searches` and the
+row of the migration. The provider tools of each agent and the counts of the web
+searches are lost. Run it with `sqlite3 -bail` and the steps above.
+
 To go back over more than one migration, run the revert files from the newest
 to the oldest. Run each with `sqlite3 -bail` and the steps above. A copy of
 the data folder from before the update is the only way back with all rows.

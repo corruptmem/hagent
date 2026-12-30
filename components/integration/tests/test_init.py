@@ -521,9 +521,9 @@ async def test_invoke_refuses_an_inbox_for_an_older_app(
 async def test_invoke_names_the_result_key(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
-    """TASK-293.4. An app before revision 25 would ignore the key, so the action
+    """TASK-293.4. An app before revision 26 would ignore the key, so the action
     refuses it."""
-    fake_app.revision = 25
+    fake_app.revision = 26
     device = await _ready(hass, fake_app)
     data = {"device_id": device.id, "result_key": "heating plan"}
     await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
@@ -540,7 +540,7 @@ async def test_invoke_names_the_result_key(
 async def test_invoke_refuses_a_result_key_for_an_older_app(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
-    fake_app.revision = 24
+    fake_app.revision = 25
     device = await _ready(hass, fake_app)
     data = {"device_id": device.id, "result_key": "plan"}
     with pytest.raises(ServiceValidationError, match="newer hagent app"):

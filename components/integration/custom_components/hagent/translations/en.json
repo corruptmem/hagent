@@ -127,6 +127,10 @@
       "title": "The OpenRouter credit balance of hagent is low",
       "description": "The OpenRouter account of hagent has {balance} USD of credit. The warning threshold is {threshold} USD. When the credit is spent, OpenRouter refuses the model calls of each agent. Add credit to the OpenRouter account. The issue clears when hagent reads a balance at or above the threshold. hagent reads the balance every 15 minutes. You can change the threshold in the hagent settings (low_credit_threshold_usd). The value 0 turns the warning off."
     },
+    "spend_difference": {
+      "title": "OpenRouter reports a higher spend than hagent recorded",
+      "description": "On {day}, the OpenRouter account of hagent spent {provider} USD. hagent recorded {recorded} USD for its OpenRouter calls in the same time. The warning limit is a difference of {threshold} USD. Other programs that use the same OpenRouter account can cause the difference. Compare the activity page of OpenRouter with the cost report of the agents. If only hagent uses the account, an agent can spend more than hagent counts. The issue clears when the difference of today and of yesterday is at or below the limit. You can change the limit in the hagent settings (spend_difference_usd). The value 0 turns the check off."
+    },
     "repo_too_large": {
       "title": "The repository of hagent agent {agent} is large",
       "description": "The git directory of the code agent {agent} holds {size} MiB. The warning limit is {limit} MiB. A large repository makes backups larger and git commands slower. Remove large files from the history of the agent, or raise the limit in the hagent settings (repo_git_warning_mb). This is a notification only. The issue clears when the size falls to the limit or below. hagent measures the size every hour."

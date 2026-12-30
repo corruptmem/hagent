@@ -85,6 +85,13 @@ MAX_PROBLEM_CHARS: Final = 500
 CREDIT_REVISION: Final = 12
 CREDIT: Final = "credit"
 ISSUE_LOW_CREDIT: Final = "low_credit"
+# The link revision that added the spend comparison (TASK-293.12): the ``hello``
+# field and the message ``spend``. ``differs`` raises one repair issue (the
+# translation key and the issue ID prefix ``spend_difference``). An app before it
+# sends no field: the issue then does not change.
+SPEND_REVISION: Final = 25
+SPEND: Final = "spend"
+ISSUE_SPEND_DIFFERENCE: Final = "spend_difference"
 # The link revision that added the database size (TASK-219): the ``hello``
 # field and the message ``database``. ``large`` raises one repair issue (the
 # translation key and the issue ID prefix ``database_size``). An app before
@@ -109,11 +116,11 @@ INBOX_REVISION: Final = 19
 COST_DAY_START: Final = "cost_day_start"
 # The link revision that added the field ``result_key`` of the command ``invoke``
 # (TASK-293.4). An app before it ignores the field, so the action refuses it.
-RESULT_KEY_REVISION: Final = 25
+RESULT_KEY_REVISION: Final = 26
 MAX_RESULT_KEY: Final = 200
 # The revision of this integration: the upgrade request of the link names it, so
 # that the app sends only what this integration can handle.
-PROTOCOL_REVISION: Final = 25
+PROTOCOL_REVISION: Final = 26
 REVISION_HEADER: Final = "X-Hagent-Integration-Revision"
 # The option of the config entry that allows the radio tap. True (the
 # default) lets the app start it. False keeps it off, also when the app asks.

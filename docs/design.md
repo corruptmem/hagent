@@ -863,7 +863,7 @@ The General category has these pages:
 
 - Appearance: the theme of this browser, Light, Dark or System. The
   browser keeps it.
-- Providers: the API keys and the low credit warning.
+- Providers: the API keys, the low credit warning and the provider spend by day.
 - Pricing: the provider prices and the operator label of each model
   (setting `model_labels`, TASK-223). A label is a tier (light, standard
   or heavy) and a note.
@@ -1578,7 +1578,7 @@ The action targets the agent device, or any entity of that device.
 | `timeout` | Maximum wait in seconds. The default is 30. |
 | `on_timeout` | `cancel`: stop the invocation, write nothing, and return an error. `continue`: finish in the background. The default is `cancel` for agents that name control entities (`tools.ha.control.entities`), and `continue` for other agents. |
 | `inbox` | The inbox of the machine agent that gets the invocation (design-machine section 5.7.6). The default is `default`. The action refuses the field when the app has a link revision before 19. |
-| `result_key` | The name of the question, 1 to 200 characters. The on-failure result `last_result` then gives only a result with the same key (section 9.7). The action refuses the field when the app has a link revision before 25. |
+| `result_key` | The name of the question, 1 to 200 characters. The on-failure result `last_result` then gives only a result with the same key (section 9.7). The action refuses the field when the app has a link revision before 26. |
 
 When `wait` is true, the action returns response data:
 
@@ -2558,6 +2558,9 @@ The price table starts from `genai-prices`, the price library that Pydantic
 AI uses. A daily refresh from the OpenRouter models endpoint updates it. A
 person can override a price in the management UI. The runtime compares
 calculated costs with `usage.cost` and records a difference.
+The app names the standard tier of OpenAI (`service_tier: default`) in each chat
+request and in each compaction (TASK-292.2). Without it, OpenAI takes the tier of the
+project of the operator, and the price table does not have the price of that tier.
 
 Model catalogue (TASK-156). The **model catalogue** lists the chat models
 that the app knows for each provider, with their facts: name, context
@@ -2740,6 +2743,7 @@ keys to HA and never writes them to logs.
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter to this wait. It reads `retry_after` only for an in-flight 402 (next row). In an agent run, one `chat_request_timeout_seconds` deadline covers all attempts and waits. This row applies to the model tools of section 8. The channel does not retry a request of a machine. |
 | OpenRouter refuses a chat model call with HTTP 402 for the cost of the other open requests (`in_flight_budget_exhausted`, TASK-186). | A second `RetryOnModelErrors` retries only this error. It waits for the `Retry-After` of the error plus a random part of up to half of it, else for a backoff from 5 s with jitter. The random part spreads the retries of agents that got the error at the same moment. It has its own limits: `retry_in_flight_attempts` (default 8) and `retry_in_flight_max_delay` (default 120 s). In an agent run, the `chat_request_timeout_seconds` deadline limits the total wait. `RetryingModel` follows the same rule, with the same jitter, but it has no deadline: the attempt limit and the longest wait limit it. The two capabilities count the attempts of one step together. For example, after 3 in-flight 402s, a 503 is not retried, because the transient retry allows 3 attempts in all. The attempts do not multiply. Every other HTTP 402 fails at once. The turn error and the log name the reason of the 402. |
 | The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an OpenRouter HTTP 402. OpenAI and Anthropic have no balance endpoint, so they give no warning (TASK-195). Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
+| OpenRouter reports a higher spend than the app recorded (TASK-293.12). | Each read of the credit balance also gives `total_usage`, the spend of the account. The app stores its change for each budget day (table `provider_spend`) and compares it with the cost of the OpenRouter calls that it recorded in the same time. Above the setting `spend_difference_usd` (default 1 USD) for today or yesterday, HA shows the repair issue `spend_difference` with both numbers through the link. The report of an agent and the provider settings show both numbers for each day. OpenAI and Anthropic have no endpoint for the spend, so the app does not compare them. |
 | The database is large (TASK-219). | The app reads the size of the database every 15 minutes. Above the setting `database_warning_mb` (default 4,096 MiB of used pages), HA shows the repair issue `database_size` through the link. A prune of old rows, or a higher threshold, clears it. The file keeps its size after a prune; SQLite uses the free pages again. |
 | A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
 | A service call fails. | The tool returns the error to the model. |
@@ -2778,9 +2782,12 @@ keys to HA and never writes them to logs.
   machine reaches the app only through its channel, and other hosts only
   through the egress proxy (`design-machine.md` sections 3 and 10).
 - A model call of a machine must not open a second way to other hosts. So the model
-  relay passes only the fields, the tools and the media of closed lists. It refuses a
-  tool that the provider runs, a remote MCP server, media by URL, and each field that
-  it does not know (`design-machine.md` section 5.1).
+  relay passes only the fields, the tools and the media of closed lists. It always
+  refuses a field that it does not know. By default it also refuses a tool that the
+  provider runs, a remote MCP server and media by URL. The operator can permit three
+  kinds for one agent: `web_search`, `mcp` and `media_url`. For `mcp` and `media_url`,
+  the host must also be on the egress list of the agent. The provider makes these
+  connections, so the egress proxy does not see them (`design-machine.md` section 5.1).
 
 ### 19.1 Code sandbox
 

@@ -44,7 +44,8 @@ from aiohttp import web
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
 from hagent_app.agents import store as agent_store
-from hagent_app.common.egress_hosts import IPNetwork
+from hagent_app.agents.definition import MachineFields
+from hagent_app.common.egress_hosts import IPNetwork, parse_entry
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.people import Person
 from hagent_app.config import Config
@@ -156,6 +157,7 @@ from hagent_app.maintenance.gate import CODE, TEXT, MaintenanceError, RunGate
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL
 from hagent_app.providers.prices import to_pusd
+from hagent_app.providers.provider_tools import ProviderAccess
 from hagent_app.router.models import MAX_WAITING_INPUTS
 from hagent_app.tools.basis import Definitions, Grounds
 
@@ -2190,16 +2192,26 @@ class MachineComponent:
                 return None
             self._relay.on_budget_refused = self._budget_refused
             self._relay.effort_cap = self._effort_cap
+            self._relay.provider_access = self._provider_access
             self._relay.on_effort_checked = self._effort_checked
         return self._relay
 
-    async def _effort_cap(self, agent_id: str, key: str) -> str | None:
-        """Read the current limit for the agent of the socket on every call."""
+    async def _machine_fields(self, agent_id: str) -> MachineFields:
+        """The current definition of the agent of the socket, for each model call."""
         agent = None if self._reader is None else await self._reader.get(agent_id)
         if agent is None or not MACHINE.owns(agent.definition):
             msg = "the machine agent is not available"
             raise RuntimeError(msg)
-        return agent.definition.machine.effort_caps.get(key)
+        return agent.definition.machine
+
+    async def _effort_cap(self, agent_id: str, key: str) -> str | None:
+        return (await self._machine_fields(agent_id)).effort_caps.get(key)
+
+    async def _provider_access(self, agent_id: str) -> ProviderAccess:
+        fields = await self._machine_fields(agent_id)
+        return ProviderAccess(
+            frozenset(fields.provider_tools), tuple(map(parse_entry, fields.egress))
+        )
 
     def _effort_checked(self, agent_id: str, key: str, cause: str | None) -> None:
         """The relay compared a call of the agent with the effort cap of ``key``."""
@@ -2502,6 +2514,7 @@ class MachineComponent:
             },
             "ha": await self._ha_facts(agent_id, definition.tools.ha.access_level),
             "egress": {"allow": list(definition.machine.egress)},
+            "provider_tools": list(definition.machine.provider_tools),
             "ports": [],
             "peers": {
                 "send_to": list(definition.peers.send_to),
