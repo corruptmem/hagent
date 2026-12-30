@@ -737,7 +737,9 @@ async def test_directory_link_resolution_stops_at_time_limit(
     monkeypatch.setattr(
         env.files, "_limits", replace(LIMITS, list_link_seconds=0.1, seconds=10.0)
     )
-    status, body = await env.view(b"/srv/agent")
+    with jump_clock(monkeypatch) as waited:
+        status, body = await env.view(b"/srv/agent")
+        assert waited() < 1  # the time of the links, and not of the view
     assert status == 200
     assert held.is_set()
     by_name = {e["name"]: e for e in body["entries"]}
@@ -768,7 +770,8 @@ async def test_slow_listing_plus_slow_link_returns_listing(
     monkeypatch.setattr(
         env.files, "_limits", replace(LIMITS, seconds=1.0, list_link_seconds=0.8)
     )
-    status, body = await env.view(b"/srv/agent")
+    with jump_clock(monkeypatch):
+        status, body = await env.view(b"/srv/agent")
     assert status == 200
     by_name = {e["name"]: e for e in body["entries"]}
     assert "target_type" not in by_name["slow"]

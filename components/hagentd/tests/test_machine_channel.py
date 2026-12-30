@@ -18,6 +18,7 @@ import pytest
 from hagent_app.machine import channel
 from hagent_app.machine.channel import ChannelServer
 from helpers.fake_incus import short_dir
+from helpers.wait import WAIT_SECONDS
 from multidict import CIMultiDictProxy
 
 
@@ -196,7 +197,7 @@ async def test_each_channel_has_its_own_connection_limit(
     sockets = [await asyncio.open_unix_connection(first) for _ in range(2 * limit)]
     try:
         assert (await _call(env.socket("a2"), "GET", "/self"))[0] == 200
-        async with asyncio.timeout(2):
+        async with asyncio.timeout(WAIT_SECONDS):
             for reader, _ in sockets[limit:]:
                 assert await reader.read() == b""
         assert all(not reader.at_eof() for reader, _ in sockets[:limit])
@@ -211,12 +212,13 @@ async def test_channel_idle_timeout_starts_before_the_first_request(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await env.server.close("a1")
-    assert 0 < channel.KEEPALIVE_SECONDS <= 75
+    # The limit of the wait below is far below the normal time of the app.
+    assert 2 * WAIT_SECONDS < channel.KEEPALIVE_SECONDS <= 75
     monkeypatch.setattr(channel, "KEEPALIVE_SECONDS", 0.1)
     await env.server.open("a1", env.socket("a1"), None)
     reader, writer = await asyncio.open_unix_connection(env.socket("a1"))
     try:
-        async with asyncio.timeout(2):
+        async with asyncio.timeout(WAIT_SECONDS):
             assert await reader.read() == b""
     finally:
         writer.close()

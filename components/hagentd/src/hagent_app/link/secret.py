@@ -3,7 +3,7 @@
 The app creates the secret on the first start and keeps it in the data
 directory. Only the owner can read the file (mode 0600). The integration
 receives the secret through the config flow: the operator copies it from
-``GET api/integration``.
+``GET api/integration``. ``POST api/integration/secret`` makes a new one.
 """
 
 from __future__ import annotations
@@ -28,12 +28,26 @@ def load_or_create_secret(data_dir: Path) -> str:
         value = ""
     if len(value) >= MIN_SECRET_CHARS:
         return value
+    return create_secret(data_dir)
+
+
+def create_secret(data_dir: Path) -> str:
+    """Write a new link secret and return it. The file holds the old or the new
+    secret at each moment, never a part of one. Raise ``OSError``."""
+    path = data_dir / SECRET_FILE
     value = secrets.token_urlsafe(SECRET_BYTES)
-    # O_EXCL is not used: a short or empty file is replaced.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(value)
-    path.chmod(0o600)
+    part = data_dir / f"{SECRET_FILE}.part"
+    try:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(fd, 0o600)
+            handle.write(value)
+            handle.flush()
+            os.fsync(fd)
+        part.replace(path)
+    except OSError:
+        part.unlink(missing_ok=True)
+        raise
     return value
 
 

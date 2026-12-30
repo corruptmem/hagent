@@ -8,6 +8,9 @@
  * removes nothing. While the question is open, a new item waits below the
  * list, so no row moves under the finger.
  *
+ * The operator can send a failed item again (TASK-293.7). The new item waits in the
+ * list, and the failed one stays below it.
+ *
  * An agent can have more than one inbox (TASK-266.3). Then each row names its
  * inbox, and a line above the list counts the waiting items of each one.
  */
@@ -31,6 +34,7 @@ import { PROGRAM_TEXT } from "../../../help";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
 import { ago, chatTime } from "../../../screens/inspect/format";
 import { ProgramName } from "../ProgramName";
+import { SendAgain } from "../SendAgain";
 import { useRowFocus } from "../rowFocus";
 import type { PanelProps } from "./registry";
 
@@ -148,7 +152,9 @@ function endOf(item: MachineInboxItem): string {
     : item.state === "acked"
       ? "read"
       : item.state === "failed"
-        ? "not taken"
+        ? item.resent_as
+          ? "not taken, sent again"
+          : "not taken"
         : item.data.ended_by === "cancel"
           ? "cancelled"
           : "expired";
@@ -246,7 +252,7 @@ export default function InboxPanel({ agentId }: PanelProps) {
                 <span className="meta">
                   {`· ${ago(item.created_at)}${
                     item.state === "leased" ? " · the agent has it" : ""
-                  }`}
+                  }${item.resent_from ? " · sent again" : ""}`}
                 </span>
                 {counts ? (
                   <span className="meta">{`in ${inboxOf(item)}`}</span>
@@ -322,6 +328,13 @@ export default function InboxPanel({ agentId }: PanelProps) {
                 </span>
                 <RoomLink item={item} />
                 <p className="machine-rows-muted">{textOf(item)}</p>
+                {item.resendable ? (
+                  <SendAgain
+                    agentId={agentId}
+                    itemId={item.id}
+                    text={textOf(item)}
+                  />
+                ) : null}
               </li>
             ))}
           </ul>

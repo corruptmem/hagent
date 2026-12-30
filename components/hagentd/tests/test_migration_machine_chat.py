@@ -84,6 +84,8 @@ async def test_the_migration_adds_only_a_flag_column(tmp_path: Path) -> None:
         "arrival",
         "caller_waits",
         "deadline",
+        "result_key",
+        "result_schema",
     ]
     assert [tuple(r)[: len(columns)] for r in rows] == before
     assert [r["machine_path"] for r in rows] == [0]

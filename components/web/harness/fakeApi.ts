@@ -335,6 +335,7 @@ const GET: Route[] = [
   [/^api\/harnesses$/, () => ok(harnessList())],
   [/^api\/machine\/pool$/, () => ok(machinePool(FAULT === "pool"))],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
+  [/^api\/integration\/state$/, () => ok({ connections: 1 })],
   [/^api\/diagnostics\/memory$/, () => ok(MEMORY_REPORT)],
   [/^api\/inspect\/invocations$/, (_m, q) => ok(invocationPage(q))],
   [/^api\/inspect\/invocations\/summary$/, (_m, q) => ok(invocationSummary(q))],
@@ -366,6 +367,9 @@ export function answer(
     AGENTS[MACHINE] = { ...agent, definition, version: agent.version + 1 };
     return ok(AGENTS[MACHINE]);
   }
+  // A new link secret (TASK-293.15).
+  if (method === "POST" && path === "api/integration/secret")
+    return ok({ secret: "Synthetic".repeat(5).slice(0, 43), connections: 0 });
   // The value of a new token (TASK-274).
   if (method === "POST" && path === "api/programs/tokens")
     return ok({ token: `hagent_pat_${"Synthetic".repeat(5)}` });

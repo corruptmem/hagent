@@ -61,7 +61,8 @@ def test_the_migration_adds_the_order_and_keeps_the_rows(tmp_path: Path) -> None
 
     found = conn.execute("SELECT * FROM invocations").fetchall()
     assert [tuple(r)[: len(rows[0])] for r in found] == rows
-    assert _indexes(conn) == indexes
+    # A later migration adds an index.
+    assert set(indexes) <= set(_indexes(conn))
     arrivals = {r["id"]: r["arrival"] for r in found}
     assert arrivals["done"] == 0
     # The next migration: the app does not know if a caller of these calls waited.

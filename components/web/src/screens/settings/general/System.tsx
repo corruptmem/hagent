@@ -4,12 +4,14 @@ import { has } from "../model";
 import { PlainNumber, SettingCard } from "../parts";
 import { Diagnostics } from "../Diagnostics";
 import { RadioStore } from "../RadioStore";
+import { Integration } from "./Integration";
 
-/** General > System: the database, the radio store and
- * Troubleshooting. */
+/** General > System: the integration, the database, the radio store
+ * and Troubleshooting. */
 export function System({ data }: { data: ScopedSettings }) {
   return (
     <>
+      <Integration />
       {has(data, "database_warning_mb") ? (
         <SettingCard
           title={SECTION.database.title}

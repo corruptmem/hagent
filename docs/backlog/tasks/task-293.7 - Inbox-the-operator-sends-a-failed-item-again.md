@@ -1,9 +1,10 @@
 ---
 id: TASK-293.7
 title: 'Inbox: the operator sends a failed item again'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-30 04:51'
+updated_date: '2026-12-30 20:39'
 labels:
   - review
   - idea
@@ -28,7 +29,13 @@ Source: code review of 2026-12-30, feature S7. The operator has not selected thi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A route and a control make a new queued item with the same data, in the same inbox.
-- [ ] #2 The old item stays `failed`, and the new item names it.
-- [ ] #3 An `invocation` item cannot be sent again, because its caller has its fallback result.
+- [x] #1 A route and a control make a new queued item with the same data, in the same inbox.
+- [x] #2 The old item stays `failed`, and the new item names it.
+- [x] #3 An `invocation` item cannot be sent again, because its caller has its fallback result.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The operator can send a failed inbox item again. The app adds a copy with the same data to the same inbox, and the two items name each other. A resend passes the limits of a new item of its kind. An invocation, room news and a planned stop cannot go again, and the API says why. Reviewed by a model of another company. The playground test did not run on the last fixes. On main in 9194de0c.
+<!-- SECTION:FINAL_SUMMARY:END -->

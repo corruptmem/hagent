@@ -45,6 +45,7 @@ from hagent_app.machine.allowlist import (
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import admission
+from helpers.jump_clock import jump_clock
 from helpers.other_kind import other_kind
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -812,7 +813,8 @@ async def test_a_webhook_call_ends_after_its_total_time(
     agent = await env.machine_agent()
     seen = await _hook(env, agent, upstream)
     await _opt_in(main, agent, seen)
-    response = await main.post(f"/hooks/{agent.id}/hook/in?slow=1", data=b"{}")
+    with jump_clock(monkeypatch):
+        response = await main.post(f"/hooks/{agent.id}/hook/in?slow=1", data=b"{}")
     assert response.status == 502
     (row,) = await _records(env, 1)
     assert row["code"] == "port_down"
