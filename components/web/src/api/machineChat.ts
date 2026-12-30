@@ -410,6 +410,10 @@ export interface AutomationChange {
   direct: boolean;
   /** True while the app does not know if HA did the write or the undo. */
   writing: boolean;
+  /** The ID of this write or undo while it waits for HA, else null. */
+  operation: string | null;
+  /** True while it is an undo. */
+  undoing: boolean;
 }
 
 /** A new or changed automation (TASK-290). It changes no definition, so the
@@ -676,12 +680,13 @@ export const machineChatApi = {
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/undo`,
       { decided_at: decidedAt, ...target },
     ),
-  /** End the wait for the answer of HA about an automation. */
-  release: (agentId: string, requestId: string) =>
+  /** End the wait for the answer of HA about an automation. `operation` is the
+   * one that the card shows. The app refuses another one. */
+  release: (agentId: string, requestId: string, operation: string) =>
     request<HarnessRequest>(
       "POST",
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/release`,
-      {},
+      { operation },
     ),
 };
 

@@ -452,9 +452,15 @@ class MachineChatApi:
         """POST: end the wait for the answer of HA about an automation."""
         agent = await self._machine_agent(request)
         decisions = self._decider()
-        await self._decision_body(request, set())
+        body = await self._decision_body(request, {"operation"})
+        operation = body.get("operation")
+        if not isinstance(operation, str) or not operation:
+            msg = "operation is required: the operation that the operator saw"
+            raise ApiError(400, "bad_request", msg)
         try:
-            found = await decisions.release(agent.id, request.match_info["request_id"])
+            found = await decisions.release(
+                agent.id, request.match_info["request_id"], operation
+            )
         except RequestError as err:
             raise _error(err) from None
         return self._json((await decisions.for_ui(agent, [found]))[0])

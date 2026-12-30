@@ -66,6 +66,8 @@ const CHANGE: AutomationChangeRequest = {
     digest: digest(2),
     direct: false,
     writing: false,
+    operation: null,
+    undoing: false,
   },
 };
 
@@ -93,6 +95,8 @@ const DIRECT: AutomationChangeRequest = {
     digest: digest(3),
     direct: true,
     writing: false,
+    operation: null,
+    undoing: false,
   },
   decision: {
     by: "app",
@@ -108,7 +112,12 @@ const DIRECT: AutomationChangeRequest = {
 const WAITING: AutomationChangeRequest = {
   ...CHANGE,
   ...common(4, 5),
-  change: { ...CHANGE.change, right_off: true, writing: true },
+  change: {
+    ...CHANGE.change,
+    right_off: true,
+    writing: true,
+    operation: "op-1",
+  },
 };
 
 const NO_NAMES = { devices: [], areas: [], floors: [], labels: [] };

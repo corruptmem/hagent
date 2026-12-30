@@ -15,6 +15,7 @@ rules:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import sqlite3
@@ -22,6 +23,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import pytest
 from aiohttp import web
 from hagent_app.agents import Agent
@@ -31,6 +33,7 @@ from hagent_app.ha.config_api import MAX_REFUSAL, HAConfigApi
 from hagent_app.ha.config_items import digest
 from hagent_app.machine import automations as automations_module
 from hagent_app.machine import requests as requests_module
+from hagent_app.machine.grants import RequestError
 from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_machine_requests import KITCHEN, REASON, Env, env
@@ -305,6 +308,8 @@ async def test_a_person_sees_the_change_and_approves_it(
         "digest": digest(NEW),
         "direct": False,
         "writing": False,
+        "operation": None,
+        "undoing": False,
     }
     # The app checked the content with HA. Nothing is written.
     assert len(home.h.ha.commands_of("validate_config")) == 1
@@ -678,8 +683,20 @@ async def _settle(env: Env) -> int:
     return await automations_module.Automations(old.parts).settle()
 
 
-async def _release(env: Env, agent: Agent, ident: str) -> tuple[int, Any]:
-    return await env.manage(agent, "POST", f"/requests/{ident}/release", {})
+async def _card(env: Env, agent: Agent, ident: str) -> Any:
+    _, listed = await env.manage(agent, "GET", "/requests?state=all")
+    return next(r for r in listed["requests"] if r["id"] == ident)
+
+
+async def _release(
+    env: Env, agent: Agent, ident: str, operation: str | None = None
+) -> tuple[int, Any]:
+    """``operation`` is by default the one that the card shows now."""
+    if operation is None:
+        card = await _card(env, agent, ident)
+        operation = card["change"]["operation"] or "none"
+    path = f"/requests/{ident}/release"
+    return await env.manage(agent, "POST", path, {"operation": operation})
 
 
 @pytest.mark.parametrize("rights", [PROPOSE, DIRECT])
@@ -806,6 +823,94 @@ async def test_a_person_ends_the_wait(home: Env) -> None:
     assert (status, found["state"]) == (200, "withdrawn")
     lost.heal()
     assert (await _edit(home, direct))[0] == 201
+
+
+async def test_a_stale_direct_change_has_no_operation(
+    home: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody else makes the same edit, and the app stops at the read under
+    the lock. This change wrote nothing, so nothing of it is recorded."""
+    agent = await _agent(home, DIRECT)
+    automations = home.machine.automations
+    assert automations is not None
+    writer, read = automations.writer, automations.writer.read
+
+    async def stop(ident: str) -> Any:
+        if not writer.lock.locked():
+            return await read(ident)
+        await home.h.ha.add_automation(NIGHT, "night1", NEW)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(writer, "read", stop)
+    with contextlib.suppress(aiohttp.ClientError):
+        await _edit(home, agent)
+    assert await _settle(home) == 0
+    assert await home.db("SELECT * FROM machine_requests") == []
+
+
+async def test_the_wait_counts_from_the_start_of_the_write(home: Env) -> None:
+    """A minute in the queue does not count."""
+    agent = await _agent(home, DIRECT)
+    automations = home.machine.automations
+    assert automations is not None
+    async with automations.writer.lock:
+        task = asyncio.create_task(_edit(home, agent))
+        await wait_until(lambda: bool(home.h.ha.commands_of("validate_config")))
+        await asyncio.sleep(0.05)
+        home.clock.shift = timedelta(seconds=65)
+        Lost(home)
+    assert (await task)[0] == 503
+    (row,) = await home.db("SELECT id FROM machine_requests")
+    ident = f"req-{row['id']}"
+    assert (await _release(home, agent, ident))[0] == 409
+    home.clock.shift = timedelta(seconds=130)
+    assert (await _release(home, agent, ident))[0] == 200
+
+
+async def test_an_old_card_does_not_release_another_operation(home: Env) -> None:
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    lost = Lost(home)
+    assert (await _approve(home, agent, asked))[0] == 503
+    old = (await _card(home, agent, asked["id"]))["change"]
+    assert old["undoing"] is False
+    lost.heal()
+    await lost.late(NEW)
+    assert await _settle(home) == 1
+    done = await _card(home, agent, asked["id"])
+    assert done["change"]["operation"] is None
+    Lost(home)
+    assert (await _undo(home, agent, done))[0] == 503
+    now = (await _card(home, agent, asked["id"]))["change"]
+    assert now["undoing"] is True
+    home.clock.shift = timedelta(seconds=65)
+    status, found = await _release(home, agent, asked["id"], old["operation"])
+    assert (status, found["error"]["code"]) == (409, "conflict")
+    path = f"/requests/{asked['id']}/release"
+    assert (await home.manage(agent, "POST", path, {}))[0] == 400
+    assert (await _card(home, agent, asked["id"]))["change"] == now
+    assert (await _release(home, agent, asked["id"], now["operation"]))[0] == 200
+
+
+async def test_a_late_result_closes_only_its_own_operation(home: Env) -> None:
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    automations = home.machine.automations
+    assert automations is not None
+    Lost(home)
+    assert (await _approve(home, agent, asked))[0] == 503
+    (old,) = await home.db("SELECT * FROM machine_requests")
+    home.clock.shift = timedelta(seconds=65)
+    assert (await _release(home, agent, asked["id"]))[0] == 200
+    home.h.ha.config_answer = None
+    Lost(home)
+    assert (await _approve(home, agent, asked))[0] == 503
+    (new,) = await home.db("SELECT * FROM machine_requests")
+    with pytest.raises(RequestError, match="does not wait for this answer"):
+        await automations.done(old, requests_module.access_of(old), item=True)
+    assert [dict(r) for r in await home.db("SELECT * FROM machine_requests")] == [
+        dict(new)
+    ]
 
 
 async def test_the_end_of_the_wait_records_what_ha_shows(home: Env) -> None:

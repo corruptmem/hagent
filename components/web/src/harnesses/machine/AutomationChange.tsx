@@ -125,13 +125,25 @@ export function AutomationName({
 }: {
   request: AutomationChangeRequest;
 }) {
-  const { name, entity_id: entity, target } = request.change;
+  const { action, automation_id: id, name, target } = request.change;
+  // The entity of a new automation can come after the card.
+  const entity = request.change.entity_id ?? target;
   const label = name && entity ? `${name} (${entity})` : name || entity;
+  // An undo, or the approval of an edit, goes to an automation of now.
+  const needed =
+    request.state === "approved" ||
+    (request.state === "open" && action === "edit");
   return (
     <>
       <p>Automation: {label ?? "no name"}</p>
       {entity && target && target !== entity ? (
         <p>In Home Assistant, it is now {target}.</p>
+      ) : null}
+      {needed && !target ? (
+        <p>
+          It has no entity in Home Assistant now. Its ID in the configuration is{" "}
+          {id}.
+        </p>
       ) : null}
     </>
   );
@@ -141,7 +153,12 @@ export function AutomationName({
 export function Waiting({ agentId, request }: Props) {
   const client = useQueryClient();
   const release = useMutation({
-    mutationFn: () => machineChatApi.release(agentId, request.id),
+    mutationFn: () =>
+      machineChatApi.release(
+        agentId,
+        request.id,
+        request.change.operation ?? "",
+      ),
     onSettled: async () => {
       await client.invalidateQueries({
         queryKey: machineChatKeys.agent(agentId),
@@ -153,7 +170,8 @@ export function Waiting({ agentId, request }: Props) {
     <>
       <div className="agent-card-main">
         <p role="status">
-          hagent waits for the answer of Home Assistant. It looks at the
+          hagent waits for the answer of Home Assistant about{" "}
+          {request.change.undoing ? "the undo" : "the change"}. It looks at the
           automation again and again, and records the result when it sees it.
           Until then, it starts no other change of this automation.
         </p>

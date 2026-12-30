@@ -116,10 +116,12 @@ class RequestDecisions:
             agent, ident, person=person, note=note, seen=digest
         )
 
-    async def release(self, agent_id: str, ident: str) -> dict[str, Any]:
+    async def release(
+        self, agent_id: str, ident: str, operation: str
+    ) -> dict[str, Any]:
         """End the wait for the answer of HA about an automation. Raise
         ``RequestError``."""
-        return await self._automations().release(agent_id, ident)
+        return await self._automations().release(agent_id, ident, operation)
 
     @staticmethod
     def _granted(row: sqlite3.Row, subset: Any) -> tuple[Any, Any]:

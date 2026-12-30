@@ -3490,7 +3490,8 @@ notice, the expiry and the limits of each request. Its field `change` is:
 ```json
 {"action": "edit", "automation_id": "<ID in HA>",
  "entity_id": "automation.night_light", "name": "Night light",
- "base": "<digest>", "digest": "<digest>", "direct": false, "writing": false}
+ "base": "<digest>", "digest": "<digest>", "direct": false, "writing": false,
+ "operation": null, "undoing": false}
 ```
 
 The object holds no content, because the agent can lose the right to view. The
@@ -3528,7 +3529,8 @@ milliseconds between this read and the write.
   row before it writes to HA.
 - A **pending operation** is a write or an undo that the app started and whose
   result it does not know. The app stores it in the row before it calls HA, with
-  its direction. An index of the database permits one for each automation ID.
+  its direction and an ID of its own. An index of the database permits one for each
+  automation ID. The app starts it after it compared the content, directly before the write.
 - When HA does not answer, the app reads the automation again. When HA does not
   have the result, the call fails with `ha_unavailable`, and `writing` is true.
   The old content is no proof, because HA can still be at work.
@@ -3536,8 +3538,9 @@ milliseconds between this read and the write.
   or undo of this automation (`conflict`). Nobody can decide or withdraw the request, and
   it does not expire. This is also so after a restart.
 - The app looks again and again. When HA shows the result, the app records it
-  one time.
-- A person can end the wait on the card after 60 s. The app then looks one last time.
+  one time. A late result closes only its own operation.
+- A person can end the wait on the card 60 s after the start of the write. The card names
+  the operation, so an old card cannot end another one. The app then looks one last time.
   When HA does not show the result, a proposal is open again, an approval stays, and a change with no
   question ends as `withdrawn`. HA can still do the operation later. A deleted
   agent or a deleted card also ends the wait.

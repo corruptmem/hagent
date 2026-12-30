@@ -75,6 +75,11 @@ class Change:
         return self.base is None
 
     @property
+    def operation(self) -> str | None:
+        """The ID of the pending operation."""
+        return None if self.started is None else self.started["id"]
+
+    @property
     def undoing(self) -> bool:
         """True if the pending operation is an undo."""
         return self.started is not None and bool(self.started.get("undo"))
@@ -106,6 +111,8 @@ class Change:
             "digest": digest(self.new),
             "direct": self.direct,
             "writing": self.started is not None,
+            "operation": self.operation,
+            "undoing": self.undoing,
         }
 
     def same(self, other: Change) -> bool:

@@ -29,6 +29,7 @@ from hagent_app.machine.automations import (
     ChangedError,
     UnsureError,
     check_free,
+    end_operation,
     may_send,
     started_by,
 )
@@ -202,7 +203,7 @@ class AutomationDecisions:
                 raise
             except RequestError:
                 if begun.started is not None:
-                    await requests.db.run(lambda c: set_access(c, row, change))
+                    await requests.db.run(lambda c: _stop(c, row, begun))
                 raise
         return row, begun
 
@@ -237,8 +238,11 @@ class AutomationDecisions:
                 raise RequestError("conflict", msg) from None
             return await self._a.undone(row, change)
 
-    async def release(self, agent_id: str, ident: str) -> dict[str, Any]:
-        """End the wait of a pending operation, because a person says so. If
+    async def release(
+        self, agent_id: str, ident: str, operation: str
+    ) -> dict[str, Any]:
+        """End the wait of a pending operation, because a person says so.
+        ``operation`` is the ID of the one that the card showed. If
         HA shows the result, record it. Else the change is as before the
         operation: a proposal is open, and an approval stays. A change with no
         question ends as not made. HA can still do the operation later, and
@@ -249,6 +253,9 @@ class AutomationDecisions:
             change = _change(row)
             if change.started is None:
                 msg = f"the request {ident} does not wait for Home Assistant"
+                raise RequestError("conflict", msg)
+            if change.operation != operation:
+                msg = f"the request {ident} waits for another answer; reload the chat"
                 raise RequestError("conflict", msg)
             begun = datetime.fromisoformat(change.started["at"])
             if requests.now() - begun < RELEASE_AFTER:
@@ -264,8 +271,7 @@ class AutomationDecisions:
             if change.direct and not change.undoing:
                 await self._a.give_up(row)
             else:
-                plain = change.with_started(None)
-                await requests.db.run(lambda c: set_access(c, row, plain))
+                await requests.db.run(lambda c: _stop(c, row, change))
                 self._a.parts.messages.card_changed(agent_id, "request_posted")
             _LOG.warning("a person ended the wait for an automation write (%s)", ident)
             return await requests.db.run(
@@ -279,6 +285,12 @@ class Undo:
 
     decided: Callable[[sqlite3.Connection], sqlite3.Row]
     seen: str | None
+
+
+def _stop(conn: sqlite3.Connection, row: sqlite3.Row, change: Change) -> None:
+    """End the operation with no result: the request is as before it."""
+    with transaction(conn):
+        end_operation(conn, row, change)
 
 
 def _change(row: sqlite3.Row) -> Change:

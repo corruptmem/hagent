@@ -1556,11 +1556,12 @@ permission:
   IDs) and `propose: true`.
 - `automation_change`: a new or changed automation (TASK-290). The field `change` is
   `{"action", "automation_id", "entity_id", "name", "base", "digest", "direct",
-  "writing"}`. `action` is `add` or `edit`. `base` and `digest` name the content
+  "writing", "operation", "undoing"}`. `action` is `add` or `edit`. `base` and `digest` name the content
   before and after. `direct` is true for a change with no question. `writing` is true
   while the app does not know if HA did the write or the undo: nobody can then
   decide or undo the request. `name` shows each hidden character as its number.
-  `target` is the entity that has the ID in HA now, or `null`. `right_off` is true when
+  `operation` is the ID of the write or the undo that waits, else `null`. `undoing` is
+  true for an undo. `target` is the entity that has the ID in HA now, or `null`. `right_off` is true when
   the agent could not send this change now: an approval still works. `grant` is `null`.
 
 `GET api/agents/{id}/machine/requests?state=<open or all>`
@@ -1751,11 +1752,12 @@ change. Returns the request (200). Errors: 400 `bad_request`; 404
 
 `POST api/agents/{id}/machine/requests/{request_id}/release`
 
-Only for `automation_change` with `writing: true`. The body is `{}`. A person ends the
-wait for HA. When HA shows the result, the app records it. Else the request goes back
+Only for `automation_change` with `writing: true`. The body is `{"operation": "<ID>"}`
+with the `operation` that the card showed. A person ends the wait for HA. When HA shows the result, the app records it. Else the request goes back
 to its state before the write or the undo. A change with no question ends as
 `withdrawn`. HA can still make the change later. Returns the request. Errors: 404
-`not_found`; 409 `conflict` (nothing waits, or the wait is shorter than 60 s).
+`not_found`; 409 `conflict` (nothing waits, another operation
+waits, or the write started less than 60 s ago).
 
 `POST api/agents/{id}/machine/requests/{request_id}/undo`
 

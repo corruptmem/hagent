@@ -73,6 +73,8 @@ function change(
       digest: DIGEST,
       direct: false,
       writing: false,
+      operation: null,
+      undoing: false,
       ...facts,
     },
     ...changes,
@@ -248,7 +250,11 @@ describe("a new or changed automation (TASK-290)", () => {
     async (state) => {
       const calls = app(
         change(
-          { writing: true },
+          {
+            writing: true,
+            operation: "op-1",
+            undoing: state === "approved",
+          },
           { state, decision: state === "open" ? null : DECISION },
         ),
       );
@@ -256,8 +262,13 @@ describe("a new or changed automation (TASK-290)", () => {
       expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
       await userEvent.click(view.getByRole("button", { name: "End the wait" }));
       await waitFor(() => {
-        expect(posts(calls)[0]?.path).toBe(`${BASE}/requests/${ID}/release`);
+        expect(posts(calls)[0]).toMatchObject({
+          path: `${BASE}/requests/${ID}/release`,
+          body: { operation: "op-1" },
+        });
       });
+      const what = state === "open" ? "the change" : "the undo";
+      expect(view.getByRole("status")).toHaveTextContent(`about ${what}.`);
     },
   );
 
@@ -320,6 +331,27 @@ describe("a new or changed automation (TASK-290)", () => {
     expect(names).toHaveTextContent(
       /Blueprint: motion.yaml.*later change of the blueprint also changes/,
     );
+  });
+
+  it.each([
+    ["automation.night_late", /Night light \(automation.night_late\)/],
+    [null, /no entity in Home Assistant now.*configuration is night1/],
+  ])("shows the target %s that the undo sends", async (target, text) => {
+    const calls = app(
+      change(
+        { action: "add", base: null, entity_id: null, target },
+        { state: "approved", decision: DECISION },
+      ),
+    );
+    const view = await card();
+    expect(view.getByText(text)).toBeVisible();
+    await userEvent.click(view.getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(posts(calls)[0]?.body).toEqual({
+        decided_at: DECISION.at,
+        entity_id: target,
+      });
+    });
   });
 
   it("undoes the entity that the card shows, after a new name in HA", async () => {

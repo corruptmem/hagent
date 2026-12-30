@@ -465,20 +465,21 @@ class Automations:
         traceparent: str | None,
     ) -> tuple[dict[str, Any], bool]:
         requests, messages = self.parts.requests, self.parts.messages
-        now = requests.now()
-        change = change.with_started(started_by(None, APP_UNPIN, None, now))
+        row: sqlite3.Row | None = None
 
         def begin(conn: sqlite3.Connection) -> sqlite3.Row:
             with transaction(conn):
+                now = requests.now()
                 self._still(conn, agent.id, change)
                 check_free(conn, change.automation_id)
                 _direct_limit(conn, agent.id, now)
+                started = started_by(None, APP_UNPIN, None, now)
                 row, _ = insert_request(
                     conn,
                     messages,
                     agent.id,
                     CHANGE_KIND,
-                    change,
+                    change.with_started(started),
                     reason=reason,
                     inbox=inbox,
                     text=CHANGE_KIND.direct_text,
@@ -487,26 +488,33 @@ class Automations:
                 )
                 return row
 
+        async def start() -> None:
+            """The base is right now, so the row and its operation begin."""
+            nonlocal row
+            row = await requests.db.run(begin)
+
         async def permitted() -> None:
             await self._permitted(agent, edit=not change.adds, direct=True)
 
         async with self.writer.lock:
-            row = await requests.db.run(begin)
             try:
                 await self.writer.move(
                     change.automation_id,
                     change.base,
                     change.new,
                     seen=change.entity_id,
+                    start=start,
                     permitted=permitted,
                 )
             except UnsureError:
                 messages.card_changed(agent.id, "request_posted")
                 raise
             except RequestError:
-                await self.give_up(row)
+                if row is not None:
+                    await self.give_up(row)
                 raise
-            found = await self.done(row, change, item=False)
+            assert row is not None  # noqa: S101 - move ran start
+            found = await self.done(row, access_of(row), item=False)
         return found, True
 
     async def _permitted(self, agent: Agent, *, edit: bool, direct: bool) -> None:
@@ -528,7 +536,7 @@ class Automations:
 
         def run(conn: sqlite3.Connection) -> None:
             with transaction(conn):
-                set_access(conn, row, access_of(row).with_started(None))
+                end_operation(conn, row, access_of(row))
                 close(conn, row, "withdrawn", APP_UNPIN, stamp, None)
 
         await requests.db.run(run)
@@ -544,14 +552,12 @@ class Automations:
         if entity_id is None:
             entity_id = await self.writer.entity_of(change.automation_id)
         started = change.started or {}
-        final = change.with_started(None).with_entity(entity_id)
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             with transaction(conn):
-                set_access(conn, row, final)
                 return end(
                     conn,
-                    find(conn, agent_id, request_id(row["id"])),
+                    end_operation(conn, row, change, entity_id),
                     "approved",
                     by=started.get("by", APP_UNPIN),
                     person=_person(started),
@@ -582,10 +588,9 @@ class Automations:
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
             now = requests.now()
             with transaction(conn):
-                set_access(conn, row, change.with_started(None))
                 found = undo_row(
                     conn,
-                    find(conn, agent_id, ident),
+                    end_operation(conn, row, change),
                     by=started.get("by", OPERATOR),
                     person=_person(started),
                     now=now,
@@ -673,9 +678,29 @@ def started_by(
     *,
     undo: bool = False,
 ) -> dict[str, Any]:
-    """``Change.started``: the pending operation, and who decided it."""
+    """``Change.started``: the pending operation with an ID of its own, and who
+    decided it."""
     who = person_fields(person)
-    return {"undo": undo, "at": iso(now), "by": by, "note": note, **who}
+    ident = uuid.uuid4().hex
+    return {"id": ident, "undo": undo, "at": iso(now), "by": by, "note": note, **who}
+
+
+def end_operation(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    change: Change,
+    entity_id: str | None = None,
+) -> sqlite3.Row:
+    """End the pending operation of ``change``, in the transaction of the
+    caller. Return the row of now. Raise ``conflict`` when the row has another
+    operation: a late result closes only its own one."""
+    agent_id, ident = row["agent_id"], request_id(row["id"])
+    current: Change = access_of(find(conn, agent_id, ident))
+    if change.operation is None or current.operation != change.operation:
+        msg = f"the request {ident} does not wait for this answer any more"
+        raise RequestError("conflict", msg)
+    set_access(conn, row, change.with_started(None).with_entity(entity_id))
+    return find(conn, agent_id, ident)
 
 
 def _person(started: Mapping[str, Any]) -> Person | None:
