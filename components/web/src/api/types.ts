@@ -96,6 +96,18 @@ export interface ModelUsage {
   } | null;
 }
 
+/** GET api/models/list-price: the price that a price override replaces. */
+export interface ListPrice {
+  model: string;
+  source: string | null;
+  prices: {
+    input: number | null;
+    output: number | null;
+    cache_read: number | null;
+    cache_write: number | null;
+  } | null;
+}
+
 /** GET api/models/catalogue: the model catalogue. */
 export interface ModelCatalogue {
   sources: {

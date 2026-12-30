@@ -8725,6 +8725,12 @@ i.theme-window-card {
   font-size: var(--hg-font-size-s);
 }
 
+/* The price that an override replaces (TASK-292.18). */
+.price-replaced {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .price-table th:first-child {
   width: 26%;
 }
@@ -9701,6 +9707,18 @@ button.ghost.room-tag {
   display: block;
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
+}
+
+/* The open requests older than the loaded chat (TASK-292.41). */
+.machine-older-requests {
+  /* The chat below must not squeeze it: it takes its own height, at most
+   * half of the thread, and scrolls in it. */
+  flex: none;
+  max-height: 50%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border-bottom: var(--hg-card-border);
 }
 
 /* ----------------------- Agents that hagent cannot run (TASK-292.23) */

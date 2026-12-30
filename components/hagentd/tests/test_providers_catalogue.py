@@ -541,3 +541,36 @@ async def test_catalogue_says_whether_the_provider_has_a_key(
         assert by_provider["anthropic"] == {False}
     finally:
         await env.close()
+
+
+async def test_list_price_is_the_price_without_the_override(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env(
+        price_overrides={"openai:gpt-6.2-sol": {"input": 3, "output": 9}}
+    )
+    api = CatalogueApi(env.component)
+
+    async def get(query: str) -> dict[str, Any]:
+        response = await api.list_price(
+            make_mocked_request("GET", f"/api/models/list-price{query}")
+        )
+        data: dict[str, Any] = json.loads(response.text or "{}")
+        return data
+
+    found = await get("?model=openai:gpt-6.2-sol")
+    listed = PriceTable().cost("openai", "gpt-6.2-sol", TokenUsage()).rates
+    assert listed is not None
+    assert listed.input != Decimal(3)
+    assert found["model"] == "openai:gpt-6.2-sol"
+    assert found["source"] == "genai-prices:openai"
+    assert found["prices"]["input"] == float(listed.input)
+    assert found["prices"]["output"] == float(listed.output)
+
+    unknown = await get("?model=openai:no-such-model")
+    assert (unknown["prices"], unknown["source"]) == (None, None)
+
+    for query in ("", "?model=gpt-6.2-sol", "?model=openai:", "?model=:m"):
+        with pytest.raises(ApiError) as err:
+            await get(query)
+        assert err.value.code == "invalid_query"

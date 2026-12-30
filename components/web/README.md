@@ -51,7 +51,13 @@ To test the build with the app, run `npm run build`. The app serves
 - Build with `base: "./"` (see `vite.config.ts`), so that each asset URL in
   `index.html` is relative.
 - Load data with TanStack Query. The change-event WebSocket
-  (`src/events.ts`) invalidates the queries.
+  (`src/events.ts`) reloads the queries. Each topic goes through
+  `src/reloader.ts`, which reloads a query at most once each second and never
+  cancels a load. A topic must not call `invalidateQueries`: a test fails.
+  After the first ready message each query loads once more (TASK-292.41),
+  except a query with `meta.ownReload`: the invocation log and its summary.
+  Its screen reloads such a query. A change during its first load reloads it
+  once after that load.
 - The query defaults are in `src/queryDefaults.ts` (TASK-185). A query
   stays fresh for 10 seconds, so a screen that opens again sends no
   request. The cache keeps the data of a closed screen for 30 minutes, so
@@ -86,7 +92,7 @@ To test the build with the app, run `npm run build`. The app serves
 - **Harnesses** (TASK-208.3, design section 6.3). `GET api/harnesses`
   gives the descriptor of each harness. A shared component asks the
   descriptor (`src/harnesses/descriptors.ts`): a feature (`hasFeature`) or a
-  definition field (`takesField`, `showsField`). It never compares the
+  definition field (`showsField`). It never compares the
   kind of an agent with a kind name. Only the components in the folder of
   one harness (`src/harnesses/<kind>/`) know their kind.
   `src/kindChecks.test.ts` fails on a kind check outside these folders.
@@ -145,8 +151,8 @@ To test the build with the app, run `npm run build`. The app serves
   setting (`settings-names.json`) has no help text, or when a settings
   control does not name its help text in `aria-describedby`. A Python test
   keeps both fixtures equal to the app. A new field or setting therefore
-  needs an entry in `src/help.ts`. Use `fieldProps` for a `Field`, and
-  `HelpText` with `helpId` for a plain control.
+  needs an entry in `src/help.ts`. Show it with `HelpText`, and give the
+  control `aria-describedby={helpId(path)}`.
 - An explanation (`Explain`) and a toggletip (`Toggletip`) are a button
   named "About <name>" and a status region. The text opens below the
   button with a fixed position, so a scroll container does not cut it.
@@ -422,16 +428,8 @@ shrink then.
   when they open. The side panel of a slash-command view slides in from
   the right, and the full-screen modal of a view fades in. They mount on
   open, so a keyframe is enough.
-- An open step bar, the calls of an open step group and the content of an
-  open `details` element fade in. The close is immediate.
-- A **fresh row** is a chat row that arrives at the end of the list after
-  the first load. Only a fresh row fades in (`useFreshKeys` in
-  `src/components/ui/`). The first load, an older page, a refetch, more
-  than three rows at once and a row that replaces a pending row do not
-  animate. The row loses its class at the end of its animation, so a
-  virtual row that mounts again after a scroll does not animate again.
-  A list from the cache becomes ready only after its background refetch
-  (`freshReady`), so the rows that the refetch adds do not animate.
+- The content of an open `details` element fades in. The close is
+  immediate.
 - When the path changes, the page under the top bar fades in
   (`src/theme/motion.ts`). A change of the search only does not fade.
   While a screen chunk loads (`PagePending`), the fade waits for the
@@ -638,6 +636,18 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   (`ProgramName`), and never says "You". Its text shows as plain text. The inbox
   panel shows the same names, and leaves out the line that the app writes before
   the text for the agent.
+- A press that was meant for something else must not decide (TASK-292.16).
+  `SettledButton` takes a press only when the button stayed at its place for
+  500 ms. Use it for an action that the operator must mean: Approve, Undo,
+  Revert and Delete of a version. The chat does not follow a new entry while
+  the pointer or a finger is on a card with `data-hold` (`useHeldCard`). The
+  tests set the time to 0 (`src/test/setup.ts`).
+- The send of the chat empties the box at its start. A failure puts the text
+  back, above text typed since. Each message has an ID (`sendId.ts`), and a
+  send again of the same message keeps it. The browser keeps the draft
+  (`chatDraft.ts`) and the composer options (`chatOptions.ts`) for each agent.
+- An open request with no loaded entry shows above the messages
+  (`OlderRequests.tsx`).
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
 - The screen has no tab strip (TASK-231.10). `/versions` shows the versions with Revert, Export and Delete. `/report` shows

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -68,7 +69,7 @@ from hagent_app.providers.prices import from_pusd
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.router import coalesce, store
 from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
-from hagent_app.router.errors import RouterNotRunningError
+from hagent_app.router.errors import AlreadySentError, RouterNotRunningError
 from hagent_app.router.models import (
     AGENT_NOT_FOUND,
     AGENT_OFF,
@@ -93,6 +94,7 @@ from hagent_app.router.models import (
     InvocationRequest,
     InvocationResult,
 )
+from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -179,6 +181,22 @@ type ResultListener = Callable[[InvocationResult], None]
 
 
 type ActivityListener = Callable[[str, int], None]
+#: The write that goes with a new invocation (``submit``).
+Claim = Callable[[sqlite3.Connection, str], bool]
+
+
+def _claimed(
+    conn: sqlite3.Connection,
+    invocation_id: str,
+    claim: Claim,
+    insert: Callable[[sqlite3.Connection], None],
+) -> bool:
+    """Write the row of a new invocation, with its claim in one transaction."""
+    with transaction(conn):
+        if not claim(conn, invocation_id):
+            return False
+        insert(conn)
+    return True
 
 
 @dataclass(eq=False, slots=True)
@@ -223,6 +241,8 @@ class _Job:
     resumed: bool = False
     # A caller waits for the result, so a stop of the app ends the job.
     waits: bool = False
+    # The write that goes with the row of a new invocation (``submit``).
+    claim: Claim | None = None
     # The end of the time that the agent has, from the time of the arrival.
     deadline: datetime | None = None
     # Set when the harness holds the invocation (``InvocationHandle.taken``).
@@ -542,6 +562,7 @@ class RouterComponent:
         parent_guard: InvocationGuard | None = None,
         invocation_id: str | None = None,
         waits: bool = False,
+        claim: Claim | None = None,
     ) -> InvocationHandle:
         """Accept one invocation and return its handle at once.
 
@@ -556,12 +577,18 @@ class RouterComponent:
         ``invocation_id`` is an ID that the caller stored before the call
         (TASK-268.2), so that it can find the invocation after a crash. It must
         be new.
+
+        ``claim`` runs with the new invocation ID in the transaction that writes
+        the invocation (TASK-292.41). When it returns ``False``, the router
+        writes nothing and raises ``AlreadySentError``. A refused invocation
+        does not call it.
         """
         return await self._submit(
             request,
             parent_guard=parent_guard,
             invocation_id=invocation_id,
             waits=waits,
+            claim=claim,
         )
 
     async def detach(self, invocation_id: str) -> None:
@@ -602,6 +629,17 @@ class RouterComponent:
                     return job
         return None
 
+    async def _write_new(
+        self, job: _Job, insert: Callable[[sqlite3.Connection], None]
+    ) -> None:
+        """Write the new invocation. A claim that fails leaves nothing."""
+        claim = job.claim
+        if claim is None:
+            await self._db().run(insert)
+        elif not await self._db().run(lambda c: _claimed(c, job.id, claim, insert)):
+            msg = "another invocation has this message"
+            raise AlreadySentError(msg)
+
     async def _submit(
         self,
         request: InvocationRequest,
@@ -609,6 +647,7 @@ class RouterComponent:
         parent_guard: InvocationGuard | None = None,
         invocation_id: str | None = None,
         waits: bool = False,
+        claim: Claim | None = None,
     ) -> InvocationHandle:
         if self._ctx is None:
             msg = "the router is not running"
@@ -619,6 +658,7 @@ class RouterComponent:
             asyncio.get_running_loop().create_future(),
             parent_guard=parent_guard,
             waits=waits,
+            claim=claim,
         )
         lane = self._lanes.setdefault(request.queue_key, _Lane(request.queue_key))
         lane.arriving += 1
@@ -698,9 +738,10 @@ class RouterComponent:
                 return None
         harness = self.harnesses.find(agent)
         job.deadline = None if harness is None else harness.deadline(agent, request)
-        await self._db().run(
-            lambda c: store.insert(
-                c,
+
+        def insert(conn: sqlite3.Connection) -> None:
+            store.insert(
+                conn,
                 job.id,
                 request,
                 status="queued",
@@ -708,7 +749,8 @@ class RouterComponent:
                 waits=job.waits,
                 deadline=job.deadline,
             )
-        )
+
+        await self._write_new(job, insert)
         # A cancel can end the target during the insert: look again.
         head = lane.merge_target(job)
         if head is not None:

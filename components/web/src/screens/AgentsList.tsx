@@ -91,6 +91,14 @@ function childrenOf(agents: AgentSummary[]): Children {
   return found;
 }
 
+/** The count of the sub-agents below an agent, at each depth. */
+function countBelow(id: string, tree: Children): number {
+  return (tree.get(id) ?? []).reduce(
+    (sum, child) => sum + 1 + countBelow(child.id, tree),
+    0,
+  );
+}
+
 /** The sub-agents below an agent, as a nested list of links. */
 function SubAgentTree({
   agent,
@@ -273,6 +281,9 @@ export function AgentsList() {
   const children = useMemo(() => childrenOf(agents.data ?? []), [agents.data]);
   // The cost of each agent today (task-56). The list works without it.
   const cost = useQuery(costQuery(1, ""));
+  // Without the data of the newest load, the list does not say "$0" or an
+  // old amount.
+  const costKnown = cost.isSuccess;
   const today = useMemo(
     () =>
       new Map(
@@ -385,6 +396,16 @@ export function AgentsList() {
           header: "Cost today",
           cell: (info) => {
             const row = today.get(info.row.original.id);
+            if (!costKnown) {
+              return (
+                <span
+                  className="muted"
+                  aria-label={AGENTS_TEXT.costNoData(info.row.original.name)}
+                >
+                  {BUDGET_TEXT.noData}
+                </span>
+              );
+            }
             return (
               <span className="num">
                 {row ? formatUsd(row.cost_usd) : "$0"}
@@ -451,7 +472,7 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy, children, today, budgets, pinned, unread],
+    [toggle, copy, children, today, costKnown, budgets, pinned, unread],
   );
 
   const table = useTable({
@@ -534,7 +555,9 @@ export function AgentsList() {
         </button>
         <NewAgentButton />
       </PageHeader>
-      <ErrorMessage error={agents.error ?? actionError ?? roomsList.error} />
+      <ErrorMessage
+        error={agents.error ?? actionError ?? roomsList.error ?? cost.error}
+      />
       {phone && agents.data?.length ? null : <PinnedList />}
       {newRoom ? (
         <NewRoomDialog
@@ -574,6 +597,7 @@ export function AgentsList() {
               <button
                 type="button"
                 className="danger"
+                disabled={remove.isPending}
                 onClick={() => {
                   remove.mutate(deleting);
                 }}
@@ -587,6 +611,9 @@ export function AgentsList() {
             Delete <strong>{deleting.name}</strong>? Its versions stay in the
             history.
           </p>
+          {countBelow(deleting.id, children) > 0 ? (
+            <p>{AGENTS_TEXT.subAgentsGo(countBelow(deleting.id, children))}</p>
+          ) : null}
         </Dialog>
       ) : null}
       {agents.isPending ? (

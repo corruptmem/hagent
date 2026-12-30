@@ -47,9 +47,16 @@ export function createReloader(client: QueryClient) {
     changed(queryKey: QueryKey) {
       // A query that nobody shows reloads when it shows again.
       void client.invalidateQueries({ queryKey, refetchType: "none" });
-      for (const query of client
-        .getQueryCache()
-        .findAll({ queryKey, type: "active" })) {
+      for (const query of client.getQueryCache().findAll({
+        queryKey,
+        type: "active",
+        // Such a query has its own time to reload (`queries.ts`). Its screen
+        // cannot see a change during the first load, for example the first
+        // "ready". So such a change reloads it one time after that load.
+        predicate: (q) =>
+          q.meta?.ownReload !== true ||
+          (q.state.data === undefined && q.state.fetchStatus === "fetching"),
+      })) {
         const state = busy.get(query.queryHash);
         if (state) state.again = true;
         else start(query);

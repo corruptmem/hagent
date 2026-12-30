@@ -37,9 +37,10 @@ const ITEM_ENDS = new Set(["acked", "ended", "failed", "removed"]);
 /**
  * Keep the query cache current with the change-event WebSocket.
  *
- * An event says only what changed, so the hook invalidates the matching
- * queries. After a reconnect it invalidates every query, because the app
- * does not repeat missed events (docs/api.md, "Change events").
+ * An event says only what changed, so the hook reloads the matching queries.
+ * Each topic goes through the reloader, which limits the reloads of a query.
+ * After a reconnect the hook invalidates every query, because the app does not
+ * repeat missed events (docs/api.md, "Change events").
  */
 export function useChangeEvents(): void {
   const client = useQueryClient();
@@ -90,59 +91,59 @@ export function useChangeEvents(): void {
           if (again) {
             void client.invalidateQueries();
             void checkVersion();
+          } else {
+            // The app can change between the first reads and this listener,
+            // with no event (TASK-292.41). So each query reads once more,
+            // after the load that runs.
+            reloader.changed([]);
           }
         } else if (event.topic === "agents") {
-          void client.invalidateQueries({ queryKey: keys.agents });
+          reloader.changed(keys.agents);
           // An agent that is off takes no item again (TASK-293.7).
           if (event.id) reloader.changed(machineChatKeys.agent(event.id));
           // A new agent needs its budget bar in the agent list (TASK-182).
-          void client.invalidateQueries({ queryKey: budgetsKey });
+          reloader.changed(budgetsKey);
           // The name and the state of a member, and the end of a deleted one.
           reloader.changed(roomKeys.rooms);
           // The agents that start at the end of the maintenance mode (TASK-288).
           const mode = client.getQueryData<Maintenance>(maintenanceKey);
-          if (mode?.current)
-            void client.invalidateQueries({ queryKey: maintenanceKey });
+          if (mode?.current) reloader.changed(maintenanceKey);
         } else if (event.topic === "skills") {
-          void client.invalidateQueries({ queryKey: keys.skills });
+          reloader.changed(keys.skills);
         } else if (event.topic === "github") {
           // The GitHub connection changed (TASK-66.11.1).
-          void client.invalidateQueries({ queryKey: githubKey });
+          reloader.changed(githubKey);
         } else if (event.topic === "maintenance") {
           // A planned shutdown or the maintenance mode changed (TASK-288).
-          void client.invalidateQueries({ queryKey: maintenanceKey });
+          reloader.changed(maintenanceKey);
         } else if (event.topic === "programs") {
           // A program connected, or its access changed (TASK-274).
-          void client.invalidateQueries({ queryKey: programsKey });
+          reloader.changed(programsKey);
         } else if (event.topic === "settings") {
-          void client.invalidateQueries({ queryKey: keys.settings });
+          reloader.changed(keys.settings);
           // The default budget of an agent follow
           // the settings.
-          void client.invalidateQueries({ queryKey: keys.defaults });
-          void client.invalidateQueries({ queryKey: keys.agents });
+          reloader.changed(keys.defaults);
+          reloader.changed(keys.agents);
         } else if (event.topic === "invocations") {
           // New and finished invocations change the lists, the traces and
           // the cost.
-          void client.invalidateQueries({ queryKey: keys.inspect });
+          reloader.changed(keys.inspect);
           // A mention in a room can end with its invocation (TASK-268.3).
           if (event.action === "finished") reloader.changed(roomKeys.mentions);
           const agent = event.data?.agent_id;
           if (event.action === "finished" && typeof agent === "string") {
             // A confirmation of an output publishes no
             // outputs event, but changes the Outputs tab (TASK-111).
-            void client.invalidateQueries({
-              queryKey: keys.agentOutputs(agent),
-            });
+            reloader.changed(keys.agentOutputs(agent));
           }
         } else if (event.topic === "outputs" || event.topic === "inputs") {
           // A managed output or input of the agent changed (task-64, TASK-271).
-          void client.invalidateQueries({
-            queryKey: keys.agentOutputs(event.id),
-          });
+          reloader.changed(keys.agentOutputs(event.id));
         } else if (event.topic === "pins") {
           // An agent pinned or unpinned a chat message, or the operator
           // replied to a pin (TASK-158).
-          void client.invalidateQueries({ queryKey: pinKeys.all });
+          reloader.changed(pinKeys.all);
         } else if (event.topic === "machine_chat") {
           // A machine agent posted or changed a message, or its inbox
           // changed (TASK-210.16).
@@ -165,7 +166,7 @@ export function useChangeEvents(): void {
           // A person read a chat, maybe on another device (TASK-267.3).
           reloader.changed(chatsKey);
         } else if (event.topic === "tools") {
-          void client.invalidateQueries({ queryKey: keys.inspect });
+          reloader.changed(keys.inspect);
         }
       };
       socket.onclose = () => {

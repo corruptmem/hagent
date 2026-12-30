@@ -364,6 +364,12 @@ class PriceTable:
         ) / MILLION
         return replace(priced, usd=priced.usd + delta, rates=rates)
 
+    def list_price(self, price_provider: str, model: str) -> PricedCost:
+        """The price of the model without its override: the one that an
+        override replaces. The rates are those of the lowest tier. Raise
+        ``PriceUnknownError``."""
+        return self._listed_cost(price_provider, model, TokenUsage())
+
     def _layer_cost(
         self, price_provider: str, model: str, usage: TokenUsage
     ) -> PricedCost:
@@ -371,6 +377,11 @@ class PriceTable:
         if override is not None:
             rates = override.rates_for(usage)
             return PricedCost(rates.cost(usage), "override", rates=rates)
+        return self._listed_cost(price_provider, model, usage)
+
+    def _listed_cost(
+        self, price_provider: str, model: str, usage: TokenUsage
+    ) -> PricedCost:
         if price_provider == "openrouter" and model in self._openrouter:
             price = self._openrouter[model]
             if price.dynamic:

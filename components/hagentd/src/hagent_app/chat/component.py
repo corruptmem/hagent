@@ -15,6 +15,7 @@ agent.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from aiohttp import web
@@ -26,12 +27,13 @@ from hagent_app.common.inboxes import ANSWERS
 from hagent_app.common.people import Person, person_fields
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
-from hagent_app.router.errors import RouterNotRunningError
+from hagent_app.router.errors import AlreadySentError, RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, PERSON_KEY, InvocationRequest
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.router import RouterComponent
+    from hagent_app.router.component import Claim
     from hagent_app.storage import Database
 
 # Router error codes of a refused chat message -> HTTP status.
@@ -74,6 +76,19 @@ class MachineChatHooks(Protocol):
     ) -> str | None:
         """The ID of the inbox item of the invocation, once the harness put
         it, or ``None`` when the invocation ended first."""
+        ...
+
+    async def sent_message(
+        self, agent_id: str, client_id: str
+    ) -> dict[str, Any] | None:
+        """The answer of the send that made a message with this client ID, or
+        ``None``. An ID whose delivery ended with no item is free again."""
+        ...
+
+    def claim_send(
+        self, agent_id: str, client_id: str, options: dict[str, Any]
+    ) -> Claim:
+        """The claim of the client ID, for ``RouterComponent.submit``."""
         ...
 
 
@@ -192,6 +207,11 @@ class ChatComponent:
         await self._raise_refusal(handle)
         return {"invocation_id": str(handle.invocation_id)}
 
+    def _hooks(self) -> MachineChatHooks:
+        if self.machine is None:
+            raise ApiError(503, "not_ready", "the machine harness does not run")
+        return self.machine
+
     async def _send_machine(
         self,
         agent: Agent,
@@ -200,13 +220,36 @@ class ChatComponent:
         reply_to: dict[str, Any] | None,
         fields: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
-        """One message to a machine agent: an inbox item (section 7.1)."""
-        if self.machine is None:
-            raise ApiError(503, "not_ready", "the machine harness does not run")
+        """One message to a machine agent: an inbox item (section 7.1). A send
+        with the client ID of a message of the agent makes no second one
+        (``machine/chat_sends.py``)."""
+        machine = self._hooks()
         fields = fields or {}
+        put = partial(self._put_machine, agent, text, person, reply_to, fields)
+        client_id = fields.get("client_id")
+        if client_id is None:
+            return await put()
+        while True:
+            sent = await machine.sent_message(agent.id, client_id)
+            if sent is not None:
+                return sent
+            try:
+                return await put()
+            except AlreadySentError:
+                continue  # A send at the same time took the ID.
+
+    async def _put_machine(
+        self,
+        agent: Agent,
+        text: str,
+        person: Person | None,
+        reply_to: dict[str, Any] | None,
+        fields: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        machine = self._hooks()
         caller: dict[str, Any] = {"chat": True, PERSON_KEY: person_fields(person)}
         caller.update(
-            await self.machine.chat_caller(
+            await machine.chat_caller(
                 agent.id,
                 reply_to=reply_to,
                 in_reply_to=fields.get("in_reply_to"),
@@ -214,6 +257,8 @@ class ChatComponent:
                 attachments=fields.get("attachments"),
             )
         )
+        if fields.get("client_id") is not None:
+            caller["client_id"] = fields["client_id"]
         if reply_to is not None:
             caller[queries.REPLY_TO] = reply_to
         if fields.get("answer") is not None:
@@ -225,11 +270,18 @@ class ChatComponent:
             conversation_id=queries.CHAT_CONVERSATION,
             caller=caller,
             operator=True,
-            inbox=await self.machine.answer_inbox(agent.id, _answered(caller)),
+            inbox=await machine.answer_inbox(agent.id, _answered(caller)),
         )
-        handle = await self._submit(lambda: self._router.submit(request))
+        claim = (
+            None
+            if fields.get("client_id") is None
+            else machine.claim_send(
+                agent.id, fields["client_id"], caller.get("options", {})
+            )
+        )
+        handle = await self._submit(lambda: self._router.submit(request, claim=claim))
         ident = str(handle.invocation_id)
-        item = await self.machine.chat_item(ident, handle.done)
+        item = await machine.chat_item(ident, handle.done)
         await self._raise_refusal(handle)
         return {
             "invocation_id": ident,

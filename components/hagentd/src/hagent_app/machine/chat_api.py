@@ -41,7 +41,6 @@ from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.machine import chat_reads, grants
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import messages as message_rows
-from hagent_app.machine import options as option_rows
 from hagent_app.machine import requests as request_rows
 from hagent_app.machine.files import FileError
 from hagent_app.machine.grants import RequestError
@@ -132,7 +131,6 @@ def chat_entries(
     )
     more = len(rows) > limit
     rows = rows[:limit]
-    declaration = option_rows.read(conn, agent_id)
     items: dict[str, inbox_rows.Item | None] = {}
 
     def item_of(ident: Any) -> inbox_rows.Item | None:
@@ -159,11 +157,12 @@ def chat_entries(
     for row in rows:
         cursor = row.pop("cursor")
         if row["role"] in {"operator", "program"}:
-            if row["kind"] == "message":
-                row["chips"] = declaration.chips(row.get("options") or {})
             row["failed"] = row.get("item_state") == "failed"
             item = item_of(row["id"])
             row["removed"] = item is not None and item.removed
+            if row["kind"] == "message":
+                # The labels of the send time (TASK-292.13).
+                row["chips"] = [] if item is None else item.data.get("chips") or []
             row["resendable"] = agent_on and item is not None and item.no_resend is None
             entries.append({"type": "message", "cursor": cursor, **row})
             continue
