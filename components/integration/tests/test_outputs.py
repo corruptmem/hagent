@@ -275,7 +275,7 @@ async def test_a_snapshot_without_outputs_keeps_the_last_values(
     """Review M1: an app of revision 2 leaves ``outputs`` out when it cannot
     read them. The entities stay, with their last values."""
     fake_app.agents = [agent(outputs=[output(), HOME])]
-    await setup_entry(hass, fake_app)
+    entry = await setup_entry(hass, fake_app)
     await wait_for(hass, lambda: value(hass, "binary_sensor", "home") == STATE_ON)
     failed = agent(status="running")
     del failed["outputs"]
@@ -283,13 +283,19 @@ async def test_a_snapshot_without_outputs_keeps_the_last_values(
     await hass.async_block_till_done()
     assert value(hass, "sensor", "room") == "Hall"
     assert value(hass, "binary_sensor", "home") == STATE_ON
-    # Also after a reconnect whose hello has no outputs.
+    # After a reconnect whose hello has no outputs, the values can be old. The
+    # entities stay, and are not available until the app sends the outputs.
     fake_app.agents = [failed]
     await fake_app.drop()
     await wait_for(hass, lambda: fake_app.connects >= 2)
+    await wait_for(hass, lambda: not entry.runtime_data.current(AGENT, "outputs"))
+    await hass.async_block_till_done()
+    assert value(hass, "sensor", "room") == STATE_UNAVAILABLE
+    assert value(hass, "binary_sensor", "home") == STATE_UNAVAILABLE
+    assert output_entity(hass, "sensor", "room") is not None
+    await fake_app.push({"type": "agent", "agent": agent(outputs=[output(), HOME])})
     await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
     assert value(hass, "binary_sensor", "home") == STATE_ON
-    assert output_entity(hass, "sensor", "room") is not None
 
 
 async def test_withheld_outputs_show_unavailable_and_a_status_attribute(

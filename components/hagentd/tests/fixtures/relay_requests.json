@@ -1,0 +1,1402 @@
+[
+ {
+  "client": "default agent",
+  "path": "/llm/anthropic/v1/messages",
+  "body": {
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "thinking": "x",
+       "signature": "x",
+       "type": "thinking"
+      },
+      {
+       "id": "x",
+       "type": "tool_use",
+       "name": "x",
+       "input": {
+        "command": "x"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "x",
+       "type": "tool_result",
+       "content": [
+        {
+         "text": "x",
+         "type": "text"
+        }
+       ],
+       "is_error": false
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "thinking": "x",
+       "signature": "x",
+       "type": "thinking"
+      },
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "role": "system",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "id": "x",
+       "type": "tool_use",
+       "name": "x",
+       "input": {
+        "command": "x"
+       }
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    }
+   ],
+   "model": "claude-opus-5-5",
+   "cache_control": {
+    "type": "ephemeral",
+    "ttl": "1h"
+   },
+   "stream": true,
+   "system": [
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "text",
+     "text": "x",
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "1h"
+     }
+    }
+   ],
+   "tool_choice": {
+    "type": "auto"
+   },
+   "tools": [
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     },
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "1h"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/anthropic/v1/messages",
+  "body": {
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    }
+   ],
+   "model": "claude-opus-5-5",
+   "cache_control": {
+    "type": "ephemeral",
+    "ttl": "5m"
+   },
+   "output_config": {
+    "effort": "low"
+   },
+   "stream": false,
+   "system": [
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "text",
+     "text": "x",
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "5m"
+     }
+    }
+   ],
+   "thinking": {
+    "type": "adaptive",
+    "display": "summarized"
+   },
+   "tool_choice": {
+    "type": "auto"
+   },
+   "tools": [
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     },
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "5m"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/anthropic/v1/messages",
+  "body": {
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "thinking": "x",
+       "signature": "x",
+       "type": "thinking"
+      },
+      {
+       "id": "x",
+       "type": "tool_use",
+       "name": "x",
+       "input": {
+        "command": "x"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "x",
+       "type": "tool_result",
+       "content": [
+        {
+         "text": "x",
+         "type": "text"
+        }
+       ],
+       "is_error": false
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "thinking": "x",
+       "signature": "x",
+       "type": "thinking"
+      },
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "x",
+       "type": "tool_result",
+       "content": [
+        {
+         "text": "x",
+         "type": "text"
+        }
+       ],
+       "is_error": false
+      },
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "x",
+       "type": "tool_result",
+       "content": [
+        {
+         "text": "x",
+         "type": "text"
+        }
+       ],
+       "is_error": true
+      }
+     ]
+    }
+   ],
+   "model": "claude-opus-5-5",
+   "cache_control": {
+    "type": "ephemeral",
+    "ttl": "1h"
+   },
+   "stream": false,
+   "system": [
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "text",
+     "text": "x",
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "1h"
+     }
+    }
+   ],
+   "tool_choice": {
+    "type": "auto"
+   },
+   "tools": [
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     },
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "1h"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/anthropic/v1/messages",
+  "body": {
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    }
+   ],
+   "model": "claude-haiku-4-5",
+   "cache_control": {
+    "type": "ephemeral",
+    "ttl": "5m"
+   },
+   "output_config": {
+    "format": {
+     "type": "json_schema",
+     "schema": {
+      "type": "object"
+     }
+    }
+   },
+   "stream": false,
+   "system": [
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "text",
+     "text": "x",
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "5m"
+     }
+    }
+   ],
+   "thinking": {
+    "type": "enabled",
+    "budget_tokens": 2048
+   },
+   "tool_choice": {
+    "type": "auto"
+   },
+   "tools": [
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     },
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "5m"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/anthropic/v1/messages",
+  "body": {
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    }
+   ],
+   "model": "claude-opus-5-5",
+   "cache_control": {
+    "type": "ephemeral",
+    "ttl": "5m"
+   },
+   "output_config": {
+    "format": {
+     "type": "json_schema",
+     "schema": {
+      "type": "object"
+     }
+    },
+    "effort": "low"
+   },
+   "stream": false,
+   "system": [
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "text",
+     "text": "x",
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "5m"
+     }
+    }
+   ],
+   "thinking": {
+    "type": "adaptive",
+    "display": "summarized"
+   },
+   "tool_choice": {
+    "type": "auto"
+   },
+   "tools": [
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     },
+     "cache_control": {
+      "type": "ephemeral",
+      "ttl": "5m"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/openai/v1/chat/completions",
+  "body": {
+   "model": "openrouter/deepseek/deepseek-v4",
+   "stream": true,
+   "messages": [
+    {
+     "role": "system",
+     "content": "x"
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "reasoning": "x",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "x",
+       "type": "function",
+       "function": {
+        "name": "x",
+        "arguments": "{}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "x",
+     "content": "x"
+    },
+    {
+     "role": "assistant",
+     "reasoning": "x",
+     "content": "x"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "x",
+       "type": "function",
+       "function": {
+        "name": "x",
+        "arguments": "{}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": "x"
+    }
+   ],
+   "stream_options": {
+    "include_usage": true
+   },
+   "tool_choice": "auto",
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "x",
+      "description": "x",
+      "parameters": {
+       "type": "object"
+      },
+      "strict": true
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "x",
+      "description": "x",
+      "parameters": {
+       "type": "object"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/openai/v1/chat/completions",
+  "body": {
+   "model": "openrouter/openai/gpt-5-mini",
+   "stream": false,
+   "messages": [
+    {
+     "role": "system",
+     "content": "x"
+    },
+    {
+     "role": "user",
+     "content": "x"
+    }
+   ],
+   "tool_choice": "auto",
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "x",
+      "description": "x",
+      "parameters": {
+       "type": "object"
+      },
+      "strict": true
+     }
+    }
+   ],
+   "reasoning": {
+    "effort": "low",
+    "enabled": true
+   }
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/openai/v1/chat/completions",
+  "body": {
+   "model": "openrouter/deepseek/deepseek-v4",
+   "stream": true,
+   "messages": [
+    {
+     "role": "system",
+     "content": "x"
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": "x",
+     "tool_calls": [
+      {
+       "id": "x",
+       "type": "function",
+       "function": {
+        "name": "x",
+        "arguments": "{}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "x",
+     "content": "x"
+    },
+    {
+     "role": "assistant",
+     "content": "x"
+    }
+   ],
+   "stream_options": {
+    "include_usage": true
+   },
+   "tool_choice": "auto",
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "x",
+      "description": "x",
+      "parameters": {
+       "type": "object"
+      },
+      "strict": true
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "x",
+      "description": "x",
+      "parameters": {
+       "type": "object"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/openai/v1/responses",
+  "body": {
+   "model": "gpt-5.6-luna",
+   "stream": true,
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "input": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "x",
+       "type": "input_text"
+      }
+     ]
+    },
+    {
+     "name": "x",
+     "arguments": "{}",
+     "call_id": "x",
+     "type": "function_call"
+    },
+    {
+     "type": "function_call_output",
+     "call_id": "x",
+     "output": "x"
+    },
+    {
+     "role": "assistant",
+     "content": "x"
+    },
+    {
+     "summary": [],
+     "encrypted_content": "x",
+     "type": "reasoning",
+     "id": "x"
+    },
+    {
+     "name": "x",
+     "arguments": "{}",
+     "call_id": "x",
+     "type": "function_call",
+     "id": "x"
+    },
+    {
+     "role": "assistant",
+     "id": "x",
+     "content": [
+      {
+       "text": "x",
+       "type": "output_text",
+       "annotations": []
+      }
+     ],
+     "type": "message",
+     "status": "completed"
+    }
+   ],
+   "instructions": "x",
+   "prompt_cache_options": {
+    "comparison_response_id": "x"
+   },
+   "reasoning": {
+    "context": "all_turns"
+   },
+   "store": false,
+   "tool_choice": "auto",
+   "tools": [
+    {
+     "name": "x",
+     "parameters": {
+      "type": "object"
+     },
+     "type": "function",
+     "description": "x",
+     "strict": true
+    },
+    {
+     "name": "x",
+     "parameters": {
+      "type": "object"
+     },
+     "type": "function",
+     "description": "x",
+     "strict": false
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/openai/v1/responses",
+  "body": {
+   "model": "gpt-5-mini",
+   "stream": false,
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "input": [
+    {
+     "role": "user",
+     "content": "x"
+    }
+   ],
+   "instructions": "x",
+   "reasoning": {
+    "effort": "low"
+   },
+   "store": false,
+   "tool_choice": "auto",
+   "tools": [
+    {
+     "name": "x",
+     "parameters": {
+      "type": "object"
+     },
+     "type": "function",
+     "description": null,
+     "strict": true
+    }
+   ]
+  }
+ },
+ {
+  "client": "default agent",
+  "path": "/llm/openai/v1/responses",
+  "body": {
+   "model": "gpt-5.6-luna",
+   "stream": false,
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "input": [
+    {
+     "role": "user",
+     "content": "x"
+    }
+   ],
+   "instructions": "x",
+   "reasoning": {
+    "effort": "low",
+    "context": "all_turns"
+   },
+   "store": false,
+   "tool_choice": "auto",
+   "tools": [
+    {
+     "name": "x",
+     "parameters": {
+      "type": "object"
+     },
+     "type": "function",
+     "description": null,
+     "strict": true
+    }
+   ]
+  }
+ },
+ {
+  "client": "Codex CLI 0.180.0",
+  "path": "/llm/openai/v1/responses",
+  "body": {
+   "model": "gpt-6.2-sol",
+   "stream": true,
+   "input": [
+    {
+     "type": "additional_tools",
+     "id": "x",
+     "role": "developer",
+     "tools": [
+      {
+       "type": "namespace",
+       "name": "x",
+       "description": "x",
+       "tools": [
+        {
+         "type": "custom",
+         "name": "x",
+         "description": "x",
+         "format": {
+          "type": "grammar",
+          "syntax": "lark",
+          "definition": "x"
+         }
+        },
+        {
+         "type": "function",
+         "name": "x",
+         "description": "x",
+         "strict": false,
+         "parameters": {
+          "type": "object"
+         }
+        }
+       ]
+      },
+      {
+       "type": "namespace",
+       "name": "x",
+       "description": "x",
+       "tools": [
+        {
+         "type": "function",
+         "name": "x",
+         "description": "x",
+         "strict": false,
+         "parameters": {
+          "type": "object"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "x",
+     "role": "developer",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "x"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "x",
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "x"
+      }
+     ]
+    }
+   ],
+   "tool_choice": "auto",
+   "parallel_tool_calls": false,
+   "reasoning": {
+    "effort": "low",
+    "context": "all_turns"
+   },
+   "store": false,
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "prompt_cache_key": "x",
+   "text": {
+    "verbosity": "low"
+   },
+   "client_metadata": {
+    "session_id": "x"
+   }
+  }
+ },
+ {
+  "client": "Codex CLI 0.180.0",
+  "path": "/llm/openai/v1/responses",
+  "body": {
+   "model": "gpt-5.5",
+   "stream": true,
+   "input": [
+    {
+     "type": "message",
+     "id": "x",
+     "role": "developer",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "x"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "x",
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "x"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "name": "x",
+     "description": "x",
+     "strict": false,
+     "parameters": {
+      "type": "object"
+     }
+    },
+    {
+     "type": "custom",
+     "name": "x",
+     "description": "x",
+     "format": {
+      "type": "grammar",
+      "syntax": "lark",
+      "definition": "x"
+     }
+    },
+    {
+     "type": "tool_search",
+     "execution": "client",
+     "description": "x",
+     "parameters": {
+      "type": "object"
+     }
+    }
+   ],
+   "tool_choice": "auto",
+   "parallel_tool_calls": true,
+   "reasoning": {
+    "effort": "medium"
+   },
+   "store": false,
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "prompt_cache_key": "x",
+   "text": {
+    "verbosity": "low"
+   },
+   "client_metadata": {
+    "session_id": "x"
+   }
+  }
+ },
+ {
+  "client": "Codex CLI 0.180.0",
+  "path": "/llm/openai/v1/responses",
+  "body": {
+   "model": "gpt-5.2",
+   "stream": true,
+   "input": [
+    {
+     "type": "message",
+     "id": "x",
+     "role": "developer",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "x"
+      }
+     ]
+    },
+    {
+     "type": "message",
+     "id": "x",
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "x"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "name": "x",
+     "description": "x",
+     "strict": false,
+     "parameters": {
+      "type": "object"
+     }
+    },
+    {
+     "type": "namespace",
+     "name": "x",
+     "description": "x",
+     "tools": [
+      {
+       "type": "function",
+       "name": "x",
+       "description": "x",
+       "strict": false,
+       "parameters": {
+        "type": "object"
+       }
+      }
+     ]
+    }
+   ],
+   "tool_choice": "auto",
+   "parallel_tool_calls": true,
+   "reasoning": {
+    "summary": "auto"
+   },
+   "store": false,
+   "include": [
+    "reasoning.encrypted_content"
+   ],
+   "prompt_cache_key": "x",
+   "client_metadata": {
+    "session_id": "x"
+   }
+  }
+ },
+ {
+  "client": "Claude Code 2.1.358",
+  "path": "/llm/anthropic/v1/messages",
+  "body": {
+   "model": "claude-opus-5-6",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "x"
+      }
+     ]
+    },
+    {
+     "role": "system",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ],
+     "output_config": {
+      "effort": "medium"
+     }
+    }
+   ],
+   "system": [
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "text",
+     "text": "x",
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    }
+   ],
+   "tools": [
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     },
+     "defer_loading": true
+    }
+   ],
+   "metadata": {
+    "user_id": "x"
+   },
+   "max_tokens": 128000,
+   "thinking": {
+    "type": "adaptive",
+    "display": "omitted"
+   },
+   "context_management": {
+    "edits": [
+     {
+      "type": "clear_thinking_20251015",
+      "keep": "all"
+     }
+    ]
+   },
+   "output_config": {
+    "effort": "medium"
+   },
+   "stream": true
+  },
+  "betas": "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,inline-tools-2026-09-15,advisor-tool-2026-03-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24,fallback-credit-2026-06-01"
+ },
+ {
+  "client": "Claude Code 2.1.358",
+  "path": "/llm/anthropic/v1/messages",
+  "body": {
+   "model": "claude-opus-5-6",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "x"
+      },
+      {
+       "type": "text",
+       "text": "x",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ]
+    },
+    {
+     "role": "system",
+     "content": "x"
+    }
+   ],
+   "system": [
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "text",
+     "text": "x",
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    }
+   ],
+   "tools": [
+    {
+     "name": "x",
+     "description": "x",
+     "input_schema": {
+      "type": "object"
+     }
+    }
+   ],
+   "metadata": {
+    "user_id": "x"
+   },
+   "max_tokens": 128000,
+   "thinking": {
+    "type": "adaptive"
+   },
+   "output_config": {
+    "effort": "medium"
+   },
+   "stream": true
+  },
+  "betas": "claude-code-20250219,interleaved-thinking-2025-05-14,effort-2025-11-24"
+ },
+ {
+  "client": "pi 1.12.0",
+  "path": "/llm/openai/v1/responses",
+  "body": {
+   "model": "gpt-5.5",
+   "input": [
+    {
+     "role": "developer",
+     "content": "x"
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "x"
+      }
+     ]
+    }
+   ],
+   "stream": true,
+   "prompt_cache_key": "x",
+   "store": false,
+   "max_output_tokens": 32000,
+   "tools": [
+    {
+     "type": "function",
+     "name": "x",
+     "description": "x",
+     "parameters": {
+      "type": "object"
+     }
+    }
+   ],
+   "reasoning": {
+    "effort": "medium",
+    "summary": "auto"
+   },
+   "include": [
+    "reasoning.encrypted_content"
+   ]
+  }
+ },
+ {
+  "client": "pi 1.12.0",
+  "path": "/llm/openai/v1/chat/completions",
+  "body": {
+   "model": "openrouter/deepseek/deepseek-v4",
+   "messages": [
+    {
+     "role": "system",
+     "content": "x"
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "x"
+      }
+     ]
+    }
+   ],
+   "stream": true,
+   "stream_options": {
+    "include_usage": true
+   },
+   "store": false,
+   "max_completion_tokens": 32000,
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "x",
+      "description": "x",
+      "parameters": {
+       "type": "object"
+      }
+     }
+    }
+   ],
+   "reasoning_effort": "x"
+  }
+ },
+ {
+  "client": "pi 1.12.0",
+  "path": "/llm/anthropic/v1/messages",
+  "body": {
+   "model": "claude-opus-5-5",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ]
+    }
+   ],
+   "max_tokens": 32000,
+   "stream": true,
+   "system": [
+    {
+     "type": "text",
+     "text": "x",
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    }
+   ],
+   "tools": [
+    {
+     "name": "x",
+     "description": "x",
+     "eager_input_streaming": true,
+     "input_schema": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "x",
+     "description": "x",
+     "eager_input_streaming": true,
+     "input_schema": {
+      "type": "object"
+     },
+     "cache_control": {
+      "type": "ephemeral"
+     }
+    }
+   ],
+   "thinking": {
+    "type": "enabled",
+    "budget_tokens": 8192,
+    "display": "summarized"
+   }
+  },
+  "betas": "interleaved-thinking-2025-05-14"
+ }
+]

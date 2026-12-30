@@ -623,6 +623,7 @@ allowed. --json prints the whole answer of the route, as self get --json does.",
                 "Wait for an item, 0 to 60. The default is 0.",
             ),
             arg("limit", "N", To::Query("limit"), Ty::Int, "The most items, 1 to 100. The default is 20."),
+            arg("kind", "KIND", To::Query("kind"), Ty::Word, "Take only items of this kind, for example invocation."),
             arg(
                 "lease",
                 "SECONDS",
@@ -933,7 +934,9 @@ the item says who did.",
         errors: MESSAGE_ERRORS,
         example: "make 2>&1 | hagent-cli message stream",
         notes: "The program sends the new text once a second. SIGINT and SIGTERM make the draft \
-final with the text so far, with no pin and no notice, and give exit 0.",
+final with the text so far, with no pin and no notice, and give exit 0. At most 64000 characters \
+go into the message. If stdin is longer, the program reads it to the end, makes the message \
+final with its options, and exits with 4.",
         check: "hagent-cli message list shows the draft.",
         run: Run::Draft,
         ..DEFAULT
@@ -1850,7 +1853,7 @@ probabilities, and it pays from your budget.",
             arg("model", "MODEL", To::Body("model"), Ty::Word, "A key of model list with decisions true, for example openai/gpt-6-luna.").req(),
             arg("question", "JSON", To::Body("questions"), Ty::Value, "One question. Repeat the flag for more, at most 400.").many().req(),
         ],
-        errors: &["bad_request", "model_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
+        errors: &["bad_request", "model_not_allowed", "request_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
         example: "hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna \
 --question '{\"type\": \"predicate\", \"name\": \"water\", \"instructions\": \"Must the garden get water today?\"}'",
         notes: "Three types of question exist. predicate gives the probability of yes. choice has \
@@ -2661,7 +2664,8 @@ pub const CODES: &[Code] = &[
         "request_not_allowed",
         6,
         "No request can ask for this.",
-        "ask for exact entities and services, or tell the operator what you need",
+        "in a model call, remove the field that the text names. Else ask for exact entities and \
+services, or tell the operator what you need",
     ),
     code(
         "budget_spent",
@@ -2701,6 +2705,12 @@ pub const CODES: &[Code] = &[
         "tell the operator what to change in the file",
     ),
     code(
+        "agent_off",
+        10,
+        "The operator turned this agent off.",
+        "stop: hagent stops this machine now",
+    ),
+    code(
         "maintenance",
         10,
         "The operator stopped all agents for some time.",
@@ -2716,7 +2726,7 @@ pub const CODES: &[Code] = &[
     code(
         "not_ready",
         10,
-        "HA does not have the entity yet, so the event did not fire.",
+        "The app or the target of the call is not ready yet. The call did nothing.",
         LATER,
     ),
     code(

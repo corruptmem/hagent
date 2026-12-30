@@ -172,6 +172,9 @@ async def test_a_body_with_no_model_is_a_bad_request(make_env: MakeEnv) -> None:
     assert env.upstream.seen == []
 
 
+_EFFORT_DATA = {"type": "input_json", "data": {"effort": "max"}}
+
+
 @pytest.mark.parametrize(
     ("fields", "status"),
     [
@@ -179,7 +182,7 @@ async def test_a_body_with_no_model_is_a_bad_request(make_env: MakeEnv) -> None:
         ({}, 200),
         ({"prompt_cache_key": "k", "safety_identifier": "s"}, 200),
         # The word in the data of the agent is no control.
-        ({"input": [{"role": "user", "content": [{"data": {"effort": "max"}}]}]}, 200),
+        ({"input": [{"role": "user", "content": [_EFFORT_DATA]}]}, 200),
         # A field that hagent does not know can change the effort.
         ({"reasoning": {"effort": "high"}}, 403),
         ({"reasoning": {"effort": "minimal"}}, 403),

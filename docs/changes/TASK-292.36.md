@@ -1,0 +1,4 @@
+- Fix: the long-term statistics of the sensor "Cost today" now grow by the spend of each day. The app sends the start of the budget day, and the sensor gives it to HA as `last_reset` (link revision 24). The first `last_reset` comes on the day after the update, so the sum counts no day two times (TASK-292.36).
+- Fix: the Assist entity of an agent also goes when Assist was turned off while HA did not have the integration loaded (TASK-292.36).
+- Fix: when the link drops soon after each connect, the integration waits longer each time, up to 60 seconds. It starts again at 1 second only after a connection of 60 seconds (TASK-292.36).
+- Fix: `hagent.invoke` accepts dates and times in `data` and sends them as ISO 8601 texts. For a value that JSON cannot hold, and for two keys that are the same in JSON, it gives a clear error (TASK-292.36).

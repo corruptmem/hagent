@@ -2103,6 +2103,9 @@ of its config entry. So the entry, its entities and their history go on;
 the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
 new ones at the first start, and the operator adds the integration again.
+The agent IDs stay, and the unique ID of each entity holds the agent ID. So in
+one HA only one of the two entries has the entities of an agent. The integration
+never changes an entity of another entry (TASK-292.21).
 
 **Planned stop.** The operator can plan a stop of all agents before an update. The
 agents get time to prepare. Then no agent runs until the operator ends the maintenance
@@ -2696,6 +2699,10 @@ keys to HA and never writes them to logs.
 - The code of an agent runs in its machine, not in the app container. The
   machine reaches the app only through its channel, and other hosts only
   through the egress proxy (`design-machine.md` sections 3 and 10).
+- A model call of a machine must not open a second way to other hosts. So the model
+  relay passes only the fields, the tools and the media of closed lists. It refuses a
+  tool that the provider runs, a remote MCP server, media by URL, and each field that
+  it does not know (`design-machine.md` section 5.1).
 
 ### 19.1 Code sandbox
 

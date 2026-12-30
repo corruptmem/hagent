@@ -12,6 +12,10 @@ is lower than a version that already ran. The runner therefore applies every
 version that is not in ``schema_migrations``, in numeric order. It does not
 apply only the versions above the highest applied version.
 
+A version in ``schema_migrations`` with no file comes from a newer version of
+the app. This code does not know that schema, so the runner then changes
+nothing and raises ``NewerDatabaseError`` (TASK-292.19).
+
 The runner applies each file and its ``schema_migrations`` row in one
 transaction. A failed file leaves no tables and no row. A migration file must
 not contain ``BEGIN``, ``COMMIT`` or ``ROLLBACK``.
@@ -42,6 +46,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 class MigrationError(RuntimeError):
     """A migration file is not valid, or it failed."""
+
+
+class NewerDatabaseError(MigrationError):
+    """A newer version of the app changed this database. The message is for a
+    person."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +116,9 @@ def applied_versions(conn: sqlite3.Connection) -> set[int]:
 def migrate(conn: sqlite3.Connection, source: Traversable | None = None) -> list[int]:
     """Apply every migration that has not run. Return the applied versions.
 
+    Raise ``NewerDatabaseError`` before the first change when the database has
+    a migration that this version does not have.
+
     ``conn`` must use ``autocommit=True``, so that the runner controls each
     transaction.
     """
@@ -115,6 +127,7 @@ def migrate(conn: sqlite3.Connection, source: Traversable | None = None) -> list
         raise MigrationError(msg)
     migrations = discover(source if source is not None else default_source())
     done = applied_versions(conn)
+    _refuse_newer(conn, done - {m.version for m in migrations})
     applied: list[int] = []
     for migration in migrations:
         if migration.version in done:
@@ -122,6 +135,27 @@ def migrate(conn: sqlite3.Connection, source: Traversable | None = None) -> list
         _apply(conn, migration)
         applied.append(migration.version)
     return applied
+
+
+def _refuse_newer(conn: sqlite3.Connection, unknown: set[int]) -> None:
+    if not unknown:
+        return
+    names = [
+        f"{version:04d}_{name}"
+        for version, name in conn.execute(
+            "SELECT version, name FROM schema_migrations ORDER BY version"
+        )
+        if version in unknown
+    ]
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""  # noqa: PLR2004
+    msg = (
+        "a newer version of hagent changed this database, so this version does"
+        f" not open it. Unknown migrations: {', '.join(names[-3:])}{more}. Start"
+        " the newer version of hagent again. To stay on this version, stop the"
+        " app and put back the copy of the data folder from before the update"
+        " (install guide, section 7)"
+    )
+    raise NewerDatabaseError(msg)
 
 
 def _apply(conn: sqlite3.Connection, migration: Migration) -> None:
