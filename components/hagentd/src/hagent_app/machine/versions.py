@@ -330,20 +330,25 @@ def _insert(  # noqa: PLR0913, PLR0917 - one row
 
 def _begin_revert(
     conn: sqlite3.Connection, agent_id: str, revert: PendingRevert
-) -> None:
+) -> bool:
+    """Write the row. False: a person deleted the agent meanwhile. Its delete
+    removes the row, so none may come after it."""
     with transaction(conn):
-        conn.execute(
+        cursor = conn.execute(
             "INSERT OR REPLACE INTO machine_reverts (agent_id, version, broken,"
-            " mount_broken, started_at, installation_id) VALUES (?, ?, ?, ?, ?, ?)",
+            " mount_broken, started_at, installation_id)"
+            " SELECT id, ?, ?, ?, ?, ? FROM agents"
+            " WHERE id = ? AND deleted_at IS NULL",
             (
-                agent_id,
                 revert.version,
                 revert.broken,
                 int(revert.mount_broken),
                 revert.started_at,
                 revert.installation_id,
+                agent_id,
             ),
         )
+        return cursor.rowcount == 1
 
 
 def _end_revert(
@@ -645,7 +650,8 @@ class MachineVersions:
                 iso(self._clock()),
                 self._config.installation_id,
             )
-            await self._db.run(lambda c: _begin_revert(c, agent_id, revert))
+            if not await self._db.run(lambda c: _begin_revert(c, agent_id, revert)):
+                raise VersionError("not_found", "a person deleted the agent")
             try:
                 with caused("app", "The app restores a version"):
                     await self._machines.stop(agent_id)

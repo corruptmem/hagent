@@ -4155,6 +4155,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_steps` | Action and time | One | Clear after the action or at restart. Delete | `machine/states.py` |
 | `Machine disk` | One root volume | 10 GiB plus image allowance | Delete the machine and its snapshots | `machine/config.py`, `machine/limits.py`, `machine/lifecycle.py` |
 | `machine_versions` | Snapshot reference and label of 200 characters | 60 agent saves per day, machine disk cap | Version policy. Keep removed references for two days. Delete | `machine/versions.py` |
+| `machine_reverts` | Two version names, the time and the installation ID | One, only for an agent that exists | Remove at the end of the revert, also after a fault that ends it. A revert that the app did not finish keeps it until the next start or repair. Delete | `machine/versions.py`, `agents/store.py` |
 | `machine_backup` | 100 exclusion patterns | One list | Replace on change. Delete | `machine/export.py`, `machine/versions.py` |
 | `machine_repos` | Path 4,096 bytes | 16 registrations, 2 GiB per mirror and 8 GiB with quarantines per agent | Unregister releases sync and push state. Delete | `agents/definition.py`, `machine/repos.py`, `machine/mirror.py` |
 | `machine_origins` | Port | One from the configured range | Delete | `machine/origins.py` |

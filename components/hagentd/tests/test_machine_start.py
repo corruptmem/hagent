@@ -14,6 +14,7 @@ import pytest
 from hagent_app.machine.inbox import MAX_WAITING_ITEMS, insert_item
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import Machines, machine_name
+from hagent_app.machine.versions import VersionError
 from hagent_app.storage.database import transaction
 from helpers.fake_incus import FakeIncus
 from helpers.wait import wait_until
@@ -348,6 +349,28 @@ async def test_the_delete_of_an_agent_forgets_its_revert(
     await env.h.agents.delete(agent_id)
     assert await _marks(env) == 0
     await wait_until(lambda: _status(env, agent_id) is None)
+
+
+async def test_a_delete_during_the_save_ends_the_revert(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No row comes back for an agent that a person deleted."""
+    agent_id = await _agent(env)
+    versions = env.machine.versions
+    assert versions is not None
+    target = await versions.save(agent_id, "agent", "good")
+    save = versions.save_locked
+
+    async def deleted(*args: Any, **kwargs: Any) -> Any:
+        found = await save(*args, **kwargs)
+        await env.h.agents.delete(agent_id)
+        return found
+
+    monkeypatch.setattr(versions, "save_locked", deleted)
+    _fake(env).failing_deletes = 1
+    with pytest.raises(VersionError, match="deleted the agent"):
+        await versions.revert(agent_id, target.id, mount_broken=False)
+    assert (await _marks(env), await _wakes(env, agent_id)) == (0, 0)
 
 
 @pytest.mark.parametrize("step", ["restore", "reset_after_restore"])
