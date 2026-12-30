@@ -121,6 +121,16 @@ class ServiceResult:
         return value if isinstance(value, str) else None
 
 
+@dataclass(slots=True, eq=False)
+class _Feed:
+    """One HA subscription shared by all listeners of this event type."""
+
+    event_type: str | None
+    listeners: list[Subscription] = field(default_factory=list)
+    joining: asyncio.Lock = field(default_factory=asyncio.Lock)
+    ha_id: int | None = None
+
+
 class Subscription:
     """A registered event subscription. It survives reconnects."""
 
@@ -137,7 +147,11 @@ class Subscription:
         self.event_type = event_type
         self.on_refused = on_refused
         self.on_lost = on_lost
-        self.ha_id: int | None = None
+
+    @property
+    def ha_id(self) -> int | None:
+        feed = self._client._subs.get(self.event_type)
+        return feed.ha_id if feed and self in feed.listeners else None
 
     async def unsubscribe(self) -> None:
         """Remove the subscription, also from HA if connected."""
@@ -171,8 +185,8 @@ class HAClient:
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._next_id = 1
         self._pending: dict[int, _Pending] = {}
-        self._subs: list[Subscription] = []
-        self._by_ha_id: dict[int, Subscription] = {}
+        self._subs: dict[str | None, _Feed] = {}
+        self._by_ha_id: dict[int, _Feed] = {}
         self._connect_listeners: list[Listener] = []
         self._disconnect_listeners: list[Listener] = []
         self._connected = asyncio.Event()
@@ -333,30 +347,45 @@ class HAClient:
         event of the time until the next connect. The same rules apply.
         """
         sub = Subscription(self, handler, event_type, on_refused, on_lost)
-        self._subs.append(sub)
-        if self._ws is not None and not self._ws.closed:
-            try:
-                await self._send_subscribe(sub)
-            except HAConnectionError as err:
-                _LOG.info("subscribe deferred to the next connect: %s", err)
-            except BaseException:
-                # Refused, no answer in time, or a cancel.
-                self._subs.remove(sub)
-                raise
-        return sub
+        # Wait only for a first subscribe of this type. A refusal or a
+        # cancellation removes the feed, so the next listener must retry.
+        while True:
+            feed = self._subs.setdefault(event_type, _Feed(event_type))
+            async with feed.joining:
+                if self._subs.get(event_type) is not feed:
+                    continue
+                feed.listeners.append(sub)
+                if (
+                    len(feed.listeners) == 1
+                    and self._ws is not None
+                    and not self._ws.closed
+                ):
+                    try:
+                        await self._send_subscribe(feed)
+                    except HAConnectionError as err:
+                        _LOG.info("subscribe deferred to the next connect: %s", err)
+                    except BaseException:
+                        del self._subs[event_type]
+                        raise
+                return sub
 
     async def unsubscribe(self, sub: Subscription) -> None:
-        """Remove a subscription."""
-        if sub in self._subs:
-            self._subs.remove(sub)
-        ha_id, sub.ha_id = sub.ha_id, None
+        """Only the last listener removes the subscription from HA."""
+        feed = self._subs.get(sub.event_type)
+        if feed is None or sub not in feed.listeners:
+            return
+        feed.listeners.remove(sub)
+        if feed.listeners:
+            return
+        del self._subs[sub.event_type]
+        ha_id, feed.ha_id = feed.ha_id, None
         if ha_id is None:
             return
         self._by_ha_id.pop(ha_id, None)
         with contextlib.suppress(HAError, TimeoutError):
             await self.command({"type": "unsubscribe_events", "subscription": ha_id})
 
-    async def _send_subscribe(self, sub: Subscription) -> None:
+    async def _send_subscribe(self, sub: _Feed) -> None:
         message: dict[str, Any] = {"type": "subscribe_events"}
         if sub.event_type is not None:
             message["event_type"] = sub.event_type
@@ -437,9 +466,10 @@ class HAClient:
             self.link += 1
             setup.cancel()
             self._fail_pending()
-            for sub in list(self._subs):
-                sub.ha_id = None
-                self._lost(sub)
+            for feed in list(self._subs.values()):
+                feed.ha_id = None
+                for sub in feed.listeners:
+                    self._lost(sub)
             self._by_ha_id.clear()
             with contextlib.suppress(asyncio.CancelledError):
                 await setup
@@ -451,14 +481,17 @@ class HAClient:
 
     async def _on_connect(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         try:
-            for sub in list(self._subs):
+            for sub in list(self._subs.values()):
                 # A subscribe_events call during setup subscribes on its own.
-                if sub.ha_id is not None or sub not in self._subs:
+                if sub.ha_id is not None or self._subs.get(sub.event_type) is not sub:
                     continue
                 try:
                     await self._send_subscribe(sub)
                 except (HACommandError, HATooLargeError) as err:
-                    self._refused(sub, err)
+                    if self._subs.get(sub.event_type) is sub:
+                        del self._subs[sub.event_type]
+                        for listener in sub.listeners:
+                            self._refused(listener, err)
             self.connect_count += 1
             self._connected.set()
             _LOG.info("connected to HA %s", self.ha_version)
@@ -467,11 +500,9 @@ class HAClient:
             _LOG.exception("setup after connect failed; reconnecting")
             await ws.close()
 
-    def _refused(self, sub: Subscription, err: HAError) -> None:
-        """Drop a subscription that HA refused, and tell its owner."""
-        if sub not in self._subs:
-            return  # The owner removed it during the subscribe.
-        self._subs.remove(sub)
+    @staticmethod
+    def _refused(sub: Subscription, err: HAError) -> None:
+        """Tell one listener that HA refused the subscription."""
         _LOG.warning(
             "HA refused the subscription to %.100r: %.300s", sub.event_type, err
         )
@@ -566,10 +597,11 @@ class HAClient:
             sub = self._by_ha_id.get(msg_id) if isinstance(msg_id, int) else None
             if sub is None:
                 return
-            try:
-                sub.handler(message.get("event", {}))
-            except Exception:
-                _LOG.exception("event handler failed")
+            for listener in sub.listeners:
+                try:
+                    listener.handler(message.get("event", {}))
+                except Exception:
+                    _LOG.exception("event handler failed")
             return
         if kind != "result" or not isinstance(msg_id, int):
             return

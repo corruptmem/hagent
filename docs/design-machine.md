@@ -1134,6 +1134,10 @@ Out of the subset, with `not_supported` (REST) or `unknown_command`
   seconds".
 - A read of one entity in doubt returns 503 `ha_unavailable` with "try again
   in a few seconds", not `not_found`. A list leaves the entity out.
+- The app shares one HA subscription for each event type. Each channel
+  connection has its own event queue and access checks. Each subscription
+  ID must be free on that connection. The channel returns `invalid_format`
+  if the ID is in use.
 - A machine whose reader is too slow loses its subscriptions when more
   than 2000 events wait on one connection. The channel ends each
   subscription of the connection with a result message with `success:
@@ -3931,7 +3935,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Model calls running at the same time | 16 | channel server | `rate_limited` |
 | HA calls | 600 in 60 s | channel server | `rate_limited` |
 | HA WebSocket connections | 16 | channel server | `rate_limited` |
-| HA WebSocket subscriptions | 200 for each connection | channel server | `rate_limited` |
+| HA WebSocket subscriptions | 200 for all connections of one agent together | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
 | Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |

@@ -456,6 +456,43 @@ async def test_websocket_reads_and_service_calls_keep_the_scope(env: Env) -> Non
     assert env.h.ha.commands_of("render_template") == []
 
 
+@pytest.mark.parametrize("kind", ["subscribe_events", "subscribe_entities"])
+async def test_subscription_ids_stay_unique_until_release(env: Env, kind: str) -> None:
+    def listeners() -> int:
+        return sum(len(feed.listeners) for feed in env.h.client._subs.values())
+
+    before = listeners()
+    async with _stream(env, "subscribe_events") as ws:
+        env.h.reset()
+        await ws.send_json({"id": 1, "type": kind})
+        assert not (await _result(ws, 1))["success"]
+        assert not env.h.ha.commands_of("subscribe_events")
+        await ws.send_json({"id": 2, "type": "unsubscribe_events", "subscription": 1})
+        assert (await _result(ws, 2))["success"]
+        await ws.send_json({"id": 1, "type": kind})
+        assert (await _result(ws, 1))["success"]
+    await wait_until(lambda: listeners() == before)
+
+
+async def test_websockets_share_subscriptions_and_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ha_routes, "MAX_SUBSCRIPTIONS", 2)
+    async with (
+        _stream(env, "subscribe_entities") as first,
+        _stream(env, "subscribe_events") as second,
+    ):
+        await _change(first)
+        await env.h.ha.set_state("light.kitchen", "on")
+        assert await _change(first) == await _change(second) == {"light.kitchen": "on"}
+        await second.send_json({"id": 2, "type": "subscribe_events"})
+        assert not (await _result(second, 2))["success"]
+        # The state cache already has this subscription.
+        assert not env.h.ha.commands_of("subscribe_events")
+    async with _stream(env, "subscribe_events"):
+        pass
+
+
 async def test_each_event_is_filtered_also_after_a_scope_change(env: Env) -> None:
     connector = aiohttp.UnixConnector(path=str(env.sock))
     async with (
@@ -467,7 +504,7 @@ async def test_each_event_is_filtered_also_after_a_scope_change(env: Env) -> Non
             {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
         )
         assert (await _result(ws, 1))["success"] is True
-        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("subscribe_events")
         await env.h.ha.set_state("light.lounge", "on")
         await env.h.ha.set_state("light.kitchen", "on")
         event = await ws.receive_json()
@@ -497,7 +534,7 @@ async def test_subscribe_entities_sends_the_scope_in_compressed_form(env: Env) -
         first = await ws.receive_json()
         assert sorted(first["event"]["a"]) == KITCHEN_IDS
         assert "s" in first["event"]["a"]["light.kitchen"]
-        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("subscribe_events")
         await env.h.ha.set_state("light.lounge", "on")
         await env.h.ha.set_state("switch.kettle", "on")
         change = await asyncio.wait_for(ws.receive_json(), WAIT_SECONDS)
@@ -525,7 +562,7 @@ async def _stream(
             command["event_type"] = "state_changed"
         await ws.send_json(command)
         assert (await _result(ws, 1))["success"] is True
-        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("subscribe_events")
         yield ws
 
 
@@ -1018,7 +1055,8 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
     write = ha_routes._Session._write
 
     async def slow(session: Any, item: Any, *, removed: bool) -> None:
-        await release.wait()
+        if item.stream.msg_id == 1:
+            await release.wait()
         await write(session, item, removed=removed)
 
     monkeypatch.setattr(ha_routes._Session, "_write", slow)
@@ -1026,21 +1064,28 @@ async def test_a_slow_reader_loses_its_subscriptions_once(
     async with (
         aiohttp.ClientSession(connector=connector) as session,
         session.ws_connect(f"{URL}/ha/api/websocket") as ws,
+        session.ws_connect(f"{URL}/ha/api/websocket") as fast,
     ):
         await _auth(ws)
+        await _auth(fast)
+        await fast.send_json(
+            {"id": 3, "type": "subscribe_events", "event_type": "state_changed"}
+        )
+        assert (await _result(fast, 3))["success"]
         await ws.send_json(
             {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
         )
         assert (await _result(ws, 1))["success"] is True
-        await wait_until(lambda: len(env.h.ha.commands_of("subscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("subscribe_events")
         for state in ("on", "off", "on", "off", "on", "off"):
             await env.h.ha.set_state("light.kitchen", state)
+            assert await _change(fast) == {"light.kitchen": state}
         await wait_until(lambda: "too slow" in caplog.text)
         release.set()
         ended = await asyncio.wait_for(_result(ws, 1), WAIT_SECONDS)
         assert ended["success"] is False
         assert ended["error"]["code"] == "home_assistant_error"
-        await wait_until(lambda: len(env.h.ha.commands_of("unsubscribe_events")) >= 1)
+        assert not env.h.ha.commands_of("unsubscribe_events")
         # The subscription is gone: a new event does not reach the machine.
         await env.h.ha.set_state("light.kitchen", "on")
         await ws.send_json({"id": 2, "type": "ping"})
