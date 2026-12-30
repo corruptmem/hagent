@@ -52,6 +52,7 @@ from pydantic_ai_harness.shell._toolset import _job_id
 from agent_cli.answer import Answer
 from agent_cli.channel import Channel, ChannelError, Item
 from agent_cli.prompts import room_late, room_post, room_react
+from agent_cli.record import Record
 from agent_cli.rooms import TALK_MESSAGES, RoomView
 from agent_cli.trace import traceparent
 
@@ -72,6 +73,7 @@ class Turn:
 
     channel: Channel
     item: Item
+    record: Record
     answer: Answer | None = None
     reply: bool = False
     called: bool = False

@@ -66,7 +66,9 @@ class BlockedError(Exception):
     (``call_refused``), with the HTTP status ``status``. The operator can
     repair that outside ``state``, for example with a new key. ``budget`` is
     true when the app refused the call for a spent budget of hagent, and
-    ``paid`` when an earlier call of the run worked."""
+    ``paid`` when an earlier call of the run worked. ``worked`` is the number of the
+    good runs at the refusal: a run that ends well before the item waits is later.
+    ``Turns`` sets it."""
 
     def __init__(  # noqa: PLR0913 - the facts of one refusal
         self,
@@ -77,8 +79,10 @@ class BlockedError(Exception):
         budget: bool = False,
         paid: bool = False,
         status: int | None = None,
+        worked: int | None = None,
     ) -> None:
         super().__init__(cause)
+        self.worked = worked
         self.state = state
         self.refused = refused
         self.budget = budget

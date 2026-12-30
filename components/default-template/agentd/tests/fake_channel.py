@@ -38,7 +38,8 @@ class FakeChannel:
     of a page of ``GET /messages`` and of a room. ``rooms`` has the messages of each
     room; an app with no rooms has none. ``members`` are the members of each room,
     and ``hears`` is what the agent program said. A lease of ``ends`` seconds ends
-    when the worker drops the item. It comes back or fails after 5 attempts."""
+    when the worker drops the item. It comes back or fails after 5 attempts. ``files``
+    has the attached files."""
 
     facts: dict[str, Any] = field(
         default_factory=lambda: {
@@ -61,6 +62,7 @@ class FakeChannel:
     hears: list[bool] = field(default_factory=list)
     page: int = 200
     ends: int = 0
+    files: dict[str, bytes] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -277,6 +279,8 @@ class FakeChannel:
                 self.results[ident] = body["result"]
                 self.items[ident]["state"] = "acked"
                 return _json(self.items[ident])
+            case "GET", ["inbox", _, "files", ident] if ident in self.files:
+                return httpx2.Response(200, content=self.files[ident])
             case "POST", ["requests"]:
                 return _json({"id": "req-1", "state": "open", **body}, 201)
         return _error(404, "not_supported")

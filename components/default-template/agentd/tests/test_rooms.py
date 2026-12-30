@@ -809,3 +809,22 @@ async def test_the_history_holds_a_turn_of_news(settings: Settings) -> None:  # 
     await _do(settings, fake, _script("yes", lambda *_: SILENT), fake.news(1, 1))
     saved = await asyncio.to_thread(History(main_folder(settings)).load)
     assert "It is cold." in _last(saved)
+
+
+@pytest.mark.usefixtures("_rounds")
+async def test_a_refused_check_waits_after_a_good_turn(
+    settings: Settings,  # noqa: F811
+) -> None:
+    """The good turn came before the refusal, so it does not end the wait."""
+    fake = _fake()
+    model = FakeModel(_script(ModelHTTPError(401, "m", None), lambda *_: "Hello."))
+    message = fake.put("message", {"text": "Hi"})
+    async with _running(settings, fake, model):
+        await _until(lambda: fake.state(message) == "acked")
+        fake.write("room-1", ANN, "Is it cold?")
+        news = fake.news(1, 1)
+        await _until(lambda: len(model.seen) == 2)
+        # Many rounds of the loop that looks for the end of a wait.
+        await asyncio.sleep(0.5)
+        assert len(model.seen) == 2
+        assert fake.state(news) == "leased"

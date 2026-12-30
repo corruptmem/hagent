@@ -331,8 +331,11 @@ def turn_folders(session: Path) -> list[Path]:
 class Session:
     """An open session. ``facts`` is the content of ``session.json``."""
 
-    def __init__(self, folder: Path, lock: Lock | None = None) -> None:
+    def __init__(
+        self, folder: Path, lock: Lock | None = None, store: Store | None = None
+    ) -> None:
         self.folder = folder
+        self._store = store
         self.name = folder.name
         self.ephemeral = folder.name.startswith(".")
         self._lock = lock
@@ -356,6 +359,13 @@ class Session:
         """Write the facts. Its time is the last use of the session."""
         self.facts["used_at"] = _now()
         try_write(self._path, self.facts)
+
+    def end(self, turn: TurnFolder, context: Path | None) -> None:
+        """Close the folder of a turn, and hold the limits of the store."""
+        turn.close(context)
+        self.save()
+        if self._store is not None:
+            self._store.tidy()
 
     def close(self) -> None:
         """Free the session. One that keeps nothing goes."""
@@ -458,7 +468,7 @@ class Store:
                 msg = f"cannot make the session: {err.strerror or err}"
                 raise StoreError(msg) from err
             raise
-        return Session(folder, lock)
+        return Session(folder, lock, self)
 
     def existing(self, name: str) -> Session:
         """A session that is there."""
@@ -474,7 +484,7 @@ class Store:
         for mark in folder.glob("turns/*/*/open"):
             with contextlib.suppress(OSError):
                 mark.unlink()
-        return Session(folder, lock)
+        return Session(folder, lock, self)
 
     def session(self, name: str) -> Session:
         """The session ``name``. Make it when it is not there."""

@@ -371,18 +371,25 @@ def _message(item: Item) -> list[str]:
     if options := data.get("options"):
         parts.append("Message options: " + json.dumps(options, ensure_ascii=False))
     if files := data.get("attachments"):
-        keys = ("id", "name", "size", "content_type")
+        keys = ("name", "size", "content_type")
         refs = [
-            {
-                **{k: f.get(k) for k in keys},
-                "path": f"/inbox/{item.id}/files/{f.get('id')}",
-            }
+            {k: f.get(k) for k in keys}
+            | (
+                {"file": f["file"]}
+                if f.get("file")
+                else {"path": f"/inbox/{item.id}/files/{f.get('id')}"}
+            )
             for f in files
         ]
-        parts.append(
-            "Attached files. Get the content with GET <path> on the channel:\n"
-            + frame("attachments", refs)
-        )
+        text = "Attached files."
+        if any("file" in r for r in refs):
+            text += " `file` is the path in this machine."
+        if any("path" in r for r in refs):
+            text += (
+                " A file with a `path` did not arrive in the machine. Get it with"
+                " GET <path> on the channel."
+            )
+        parts.append(f"{text}\n{frame('attachments', refs)}")
     return [*parts, str(data.get("text") or "")]
 
 

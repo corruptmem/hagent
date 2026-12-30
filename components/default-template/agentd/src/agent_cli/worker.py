@@ -444,7 +444,7 @@ class Worker:
         if not err.refused:
             return Block(err.state, budget=err.budget)
         retry_at = time.monotonic() + REFUSED_SECONDS
-        return Block(err.state, worked=self._turns.worked, retry_at=retry_at)
+        return Block(err.state, worked=err.worked or 0, retry_at=retry_at)
 
     def _own_fault(self, item: Item) -> bool:
         """True when another turn of the chat worked after the first refused

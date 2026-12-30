@@ -11,9 +11,11 @@ The client is synchronous and safe for threads. Async code runs a call with
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import IO, Any
 
 import httpx2
 
@@ -130,6 +132,20 @@ def _send_trace(request: httpx2.Request) -> None:
         request.headers["traceparent"] = value
 
 
+def _save(response: httpx2.Response, file: IO[bytes], limit: int, end: float) -> None:
+    if not response.is_success:
+        status = response.status_code
+        raise ChannelError(f"http_{status}", "no file", status)
+    size = 0
+    for part in response.iter_bytes():
+        size += len(part)
+        if size > limit:
+            raise ChannelError("too_large", f"more than {limit} bytes")
+        if time.monotonic() > end:
+            raise ChannelUnavailableError("timeout", "the file took too long")
+        file.write(part)
+
+
 def default_socket() -> str:
     """The channel socket: ``HAGENT_SOCKET``, else ``SOCKET``."""
     return os.environ.get("HAGENT_SOCKET") or SOCKET
@@ -184,6 +200,24 @@ class Channel:
             str(error.get("message") or response.text[:500]),
             status,
         )
+
+    def download(self, path: str, target: Path, *, limit: int, end: float) -> None:
+        """Save the file of the route ``path`` as the new private file ``target``.
+        Stop above ``limit`` bytes and at the time ``end`` (``time.monotonic``). No
+        part of the file stays after a failure."""
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            with (
+                os.fdopen(os.open(target, flags, 0o600), "wb") as file,
+                self.http.stream("GET", path) as response,
+            ):
+                _save(response, file, limit, end)
+        except BaseException as err:
+            target.unlink(missing_ok=True)
+            if isinstance(err, httpx2.TransportError):
+                msg = f"GET {path}: {err or type(err).__name__}"
+                raise ChannelUnavailableError("unavailable", msg) from err
+            raise
 
     def facts(self) -> dict[str, Any]:
         """``GET /self``."""
