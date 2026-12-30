@@ -923,7 +923,8 @@ The rules of this section apply, with these differences:
     works without a known context window.
 - **Output limit (TASK-292.44).** The output reservation uses the request limit
   (`max_tokens`, `max_completion_tokens` or `max_output_tokens`). A value that is
-  not a whole number above 0 is refused. When a request has no limit, the relay puts
+  not a whole number above 0 is refused. Only for Anthropic, `max_tokens: 0` passes: the
+  call fills the prompt cache and makes no output, so the app reserves the input. When a request has no limit, the relay puts
   the limit that it reserves into the request. The provider then cannot make more
   output than the reservation has. The limit also counts the thinking of the model.
   - The relay tries 32,000, 16,000 and 8,000 tokens and then the setting
@@ -935,7 +936,9 @@ The rules of this section apply, with these differences:
     the older OpenAI models. The steps above the setting also stay in the rest of
     the context window.
   - The limit is above the token budget for the thinking in the request
-    (`reasoning.max_tokens` or `thinking.budget_tokens`).
+    (`reasoning.max_tokens` or `thinking.budget_tokens`). When this budget is not below
+    the maximum of the model, the relay refuses the call (`bad_request`), and the text
+    names both numbers.
   - A decision call gets no limit, because its output costs nothing.
 - The output reservation counts each answer that a chat request asks for (`n`).
 - A direct OpenAI chat stream sends its usage only when the request sets
@@ -979,8 +982,9 @@ The rules of this section apply, with these differences:
   the machine has a part of the answer. The machine then gets `upstream_error` (502)
   with `x-should-retry: false`, because a retry of the SDK would pay again. When the
   request had left the app, the provider can have done the work. So the call costs
-  the estimate, which is the input of the reservation. A connect error costs nothing,
-  because no request left the app.
+  the estimate, which is the input of the reservation. A program that closes its
+  connection before the answer starts causes the same cost. A connect error costs
+  nothing, because no request left the app.
 - **Time limits (TASK-292.2).** The read timeout of a stream is
   `chat_read_timeout_seconds` (default 120 s). It limits each gap between two parts.
   An unstreamed call sends nothing until its end, so its read timeout is the request
@@ -1000,19 +1004,34 @@ machine does not see this connection.
 | Part of a request | What passes | What the relay refuses |
 |---|---|---|
 | Top-level fields | The list of the surface | Each other field, also with the value `null` |
-| Tools | `function`, `custom`, and the tools that the program runs: `apply_patch`, `local_shell`, `shell` with the environment `local`, `computer`, and the bash, text editor, memory, computer and browser tools of Anthropic. Also the tool search: it selects from the tools of the request, and it has no fee. | Each other type, for example `web_search`, `web_fetch`, `code_interpreter`, `code_execution`, `image_generation`, `file_search`, `mcp`, `mcp_toolset` and `openrouter:*` |
+| Tools | `function`, `custom`, and the tools that the program runs: `apply_patch`, `local_shell`, `shell` with the environment `local`, `computer`, and the bash, text editor, memory, computer and browser tools of Anthropic. Also `tool_search` with `execution: "client"`, and the tool search of Anthropic (see below). | Each other type, for example `web_search`, `web_fetch`, `code_interpreter`, `code_execution`, `image_generation`, `file_search`, `tool_search` that the provider runs, `mcp`, `mcp_toolset` and `openrouter:*` |
 | Other ways to a provider tool | Nothing | `web_search_options`, `plugins`, `container`, `mcp_servers`, and a model that searches in each call (`:online`, `perplexity/*`, and the search and research models of OpenAI) |
 | Media | Data in the request: a data URL or base64 | A URL, and a file ID |
 | Content | The part types and the item types of the list | Each other type, for example `item_reference` and `compaction_trigger` |
 | Data that the provider holds | Nothing: the account of the app is the same for each agent | `previous_response_id`, `conversation`, `prompt`, `thread` |
-| Price | `service_tier` as `auto`, `default` or `standard_only`, `speed` as `standard`, `inference_geo` as `global` | Each other value, for example `priority`, `flex`, `fast` and `us`. The price table does not have these prices. |
+| Price | `service_tier` as `auto` or `default` (Anthropic: `auto` or `standard_only`), `speed` as `standard`, `inference_geo` as `global` | Each other value, for example `priority`, `flex`, `fast` and `us`. The price table does not have these prices. |
 | Audio | Audio input on OpenRouter, which reports the cost | Audio output, and audio input on OpenAI: the price table has no audio price |
 | Work that the usage does not count, or that comes later | `context_management` of Anthropic that removes old tool results or old thinking | `background`, a compaction by the provider, `fallbacks`, the reasoning mode `pro` |
 
 - A field of the list with a value that asks for nothing passes, for example
   `background: false`, `mcp_servers: []` or `previous_response_id: null`.
 - The arguments of a tool call, a JSON schema and the past work of a provider tool in
-  the history are data. The relay does not check them.
+  the history are data. The relay checks only the files in such a record, for example
+  the document in a `web_fetch_tool_result`: the provider reads the file again, so the
+  media rules apply. The URL of the record itself only says where the answer came from.
+- **The tier of OpenAI.** In a chat or a Responses call to OpenAI, the relay always
+  sends `service_tier: default`, the standard price. Without the field, or with `auto`,
+  OpenAI takes the tier of the project of the operator. That tier can have a higher
+  price, and the price table does not have it.
+- **Tool search.** This tool finds the tools that the model needs, so that a request
+  can have many tools. The relay passes the one of Anthropic (`tool_search_tool_*`),
+  although Anthropic runs it. The documents of Anthropic say that it searches only the
+  tools of the request, in memory. They also say that it is not metered, and that a tool
+  that it loads counts as input tokens. So it uses no host and its price is known. The
+  documents of OpenAI do not give the cost of a search that OpenAI runs. OpenRouter runs
+  more than one model turn for it. So there, only a search that the program runs passes.
+- **A model that searches the web in each call** is not in the model list of the agent.
+  When it is the saved model of the agent, `/self` keeps it and says why it is blocked.
 - A cache breakpoint of OpenAI must have the lifetime `30m`. The reservation reads
   only the lifetime of the request.
 - The lists come from the request types of the SDKs, the references of the providers,

@@ -1,2 +1,3 @@
 - Machine agents: a model call with no output limit now goes to the provider with the limit that the app reserves. The app takes 32,000, 16,000 or 8,000 tokens or the setting `chat_max_output_tokens`: the highest one that the budgets and the model permit (TASK-292.44).
+- Machine agents: a call to Anthropic with `max_tokens: 0` fills the prompt cache. A call whose thinking budget leaves no room for an answer gets an error that names the budget and the maximum of the model (TASK-292.44).
 - Costs: the reservation of a chat call of a machine counts each answer that the call asks for (`n`). A chat stream of OpenAI always reports its usage, so its cost is no longer an estimate. A program that did not ask for the usage does not get it (TASK-292.44).

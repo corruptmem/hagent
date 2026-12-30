@@ -84,6 +84,7 @@ import httpx2
 from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
 from hagent_app.json_effort import refusal
+from hagent_app.json_fields import SEARCHES_TEXT, searches_web
 from hagent_app.json_fields import text as finding_text
 from hagent_app.json_media import Family as Family  # noqa: PLC0414 - re-export
 from hagent_app.maintenance.gate import MaintenanceError
@@ -812,11 +813,13 @@ class ModelRelay:
 
     def models(self, kind: str) -> list[str]:
         """The model keys of the catalogue that the harness ``kind`` allows,
-        for providers with a key."""
+        for providers with a key. No model that the relay always refuses."""
         allowed = self._allowed(kind)
         keys: list[str] = []
         for entry in self._catalogue.entries():
-            if self._key(entry.provider) is None:
+            if self._key(entry.provider) is None or searches_web(
+                f"{entry.provider}/{entry.model}"
+            ):
                 continue
             if model_allowed(allowed, entry.provider, entry.model):
                 keys.append(f"{entry.provider}/{entry.model}")
@@ -861,7 +864,7 @@ class ModelRelay:
             self._checks.check_allowed(provider, model, agent_id)
         except (ModelUnknownError, ModelNotAllowedError) as err:
             return str(err)
-        return None
+        return SEARCHES_TEXT if searches_web(key) else None
 
     def _decision_models(self) -> list[str]:
         """The models that the path of the decisions serves."""
@@ -1000,7 +1003,7 @@ class ModelRelay:
             shorter = ["5m", None] if fields.cache_mark == "1h" else [None]
         # The field for the output limit that the app sets, or ``None``.
         added = None
-        if not decision and changes.family is not None and fields.output_limit == 0:
+        if not decision and changes.family is not None and fields.output_limit is None:
             added = _LIMIT_FIELDS[target.provider, changes.family]
             changes = _with_limit(changes, added, self._limits(target, fields, 0)[0])
         # The provider does not charge the output of a decision.
@@ -1008,7 +1011,7 @@ class ModelRelay:
         while True:
             content = await body.write(changes, keep=bool(shorter or added))
             asked = self._input_tokens(target, content)
-            limits = [fields.output_limit]
+            limits = [fields.output_limit or 0]
             if added is not None:
                 limits = self._limits(target, fields, asked)
             limit, fits = limits[-1], True
@@ -1035,9 +1038,17 @@ class ModelRelay:
         """The output limits to try for a call that has none. ``asked`` is the count
         of its input tokens."""
         window = self._catalogue.context_window(target.provider, target.model)
+        most = most_output(self._catalogue, target.provider, target.model)
+        if most is not None and fields.thinking >= most:
+            msg = (
+                f"the thinking budget of {fields.thinking} tokens leaves no room for an"
+                f" answer: {target.provider}/{target.model} makes at most {most} output"
+                " tokens, and the thinking counts. Lower the thinking budget"
+            )
+            raise RelayRefusal("bad_request", msg)
         return output_limits(
             self._config().chat_max_output_tokens,
-            most=most_output(self._catalogue, target.provider, target.model),
+            most=most,
             room=window - asked if window else None,
             thinking=fields.thinking,
         )
@@ -1166,6 +1177,9 @@ class ModelRelay:
             ).items():
                 # The session is the app's; an upstream route of the agent wins.
                 (force if name == "session_id" else default)[name] = value
+        if target.provider == "openai" and family != "openai_decisions":
+            # Else the tier of the project counts, and it can have another price.
+            force["service_tier"] = "default"
         # OpenAI sends the usage of a chat stream only on request. OpenRouter
         # always sends it.
         usage = (
@@ -1242,12 +1256,16 @@ class ModelRelay:
             }
             if response.status_code >= _HTTP_ERROR:
                 await self._error(family, response, out_headers, writer)
+            # Until the usage is known: the provider does the work, also when the
+            # program is away before the answer starts.
+            call.usage_unknown()
             if prepared.stream and "text/event-stream" in response.headers.get(
                 "content-type", ""
             ):
-                await writer.start_stream(response.status_code, out_headers)
                 hidden = _UsageFilter() if prepared.hide_usage else None
-                await self._stream(family, response, seen, writer, call, hidden)
+                await self._stream(
+                    family, response, out_headers, seen, writer, call, hidden
+                )
                 self._complete(call, seen)
                 if seen.error is not None:
                     text = redact(json_text.dumps(dict(seen.error)), self._keys)
@@ -1257,8 +1275,6 @@ class ModelRelay:
             else:
                 call.stream = {"streamed": False}
                 if family == "openai_decisions":
-                    # Until the usage is known: the provider did the work.
-                    call.usage_unknown()
                     data, usage = await writer.read(response.aiter_bytes())
                     seen.read(family, {"usage": usage})
                     self._complete(call, seen)
@@ -1268,7 +1284,6 @@ class ModelRelay:
                 try:
                     body = json.loads(raw)
                 except ValueError:
-                    call.usage_unknown()
                     await writer.json(
                         502,
                         family_error(
@@ -1318,6 +1333,7 @@ class ModelRelay:
         self,
         family: Family,
         response: httpx2.Response,
+        headers: dict[str, str],
         seen: _Seen,
         writer: ChannelWriter,
         call: MeteredCall,
@@ -1325,6 +1341,7 @@ class ModelRelay:
     ) -> None:
         parser = _SSE()
         try:
+            await writer.start_stream(response.status_code, headers)
             async for data in response.aiter_bytes():
                 for event in parser.feed(data):
                     seen.event(family, event)

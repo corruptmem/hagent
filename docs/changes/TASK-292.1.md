@@ -2,3 +2,5 @@
 - Machine agents: the model relay refuses the request values that have another price or that delay the work: `background`, the service tiers `priority` and `flex`, `speed: fast`, `inference_geo: us`, audio with no known price, a compaction by the provider, and the reasoning mode `pro` (TASK-292.1).
 - Machine agents: the model relay passes only the values of `anthropic-beta` that are in a fixed list, and drops each other value (TASK-292.1).
 - Machine agents: a coding program in a machine can need a setting. For Codex, set `web_search = "disabled"`. For Claude Code, forbid the tool `WebSearch` (TASK-292.1).
+- Costs: each chat and Responses call of a machine to OpenAI uses the standard tier (`service_tier: default`), also when the project at OpenAI has another tier (TASK-292.1).
+- Machine agents: the model list has no model that searches the web in each call. When such a model is the saved model of an agent, the agent and the UI show why it is blocked (TASK-292.1).

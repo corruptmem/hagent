@@ -936,6 +936,37 @@ async def test_a_blocked_first_choice_is_a_problem_next_to_a_callable_model(
     assert (await _problems(env, agent.id))["problems"] == []
 
 
+async def test_a_saved_model_that_searches_the_web_says_why_it_is_blocked(
+    calls: Calls,
+) -> None:
+    """The list of the agent and a call give the same answer."""
+    env, upstream, providers = calls
+    key = "openrouter/perplexity/sonar"
+    price = {"prompt": "0.000001", "completion": "0.000001"}
+    providers.meter.prices.set_openrouter({"perplexity/sonar": price}, "v")
+    providers.catalogue.set_openrouter({"perplexity/sonar": ListFacts(128_000)})
+    agent = await env.machine_agent()
+    await _save_choice(env, agent.id, key)
+    _, facts = await env.call(agent.id, "GET", "/self")
+    row = next(r for r in facts["allowed_models"] if r["key"] == key)
+    assert (row["callable"], row["problem_code"]) == (False, "model_not_callable")
+    assert "searches the web" in row["problem"]
+    assert facts["chat_model"]["key"] == key
+    assert facts["chat_model"]["problem"] == row["problem"]
+    (problem,) = (await _problems(env, agent.id))["problems"]
+    assert row["problem"] in problem["message"]
+    relay = env.machine._model_relay()
+    assert relay is not None
+    assert key not in relay.models("machine")
+    path = "/llm/openai/v1/chat/completions"
+    status, reply = await env.call(
+        agent.id, "POST", path, {"model": key, "messages": []}
+    )
+    assert status == 403
+    assert reply["error"]["message"] == row["problem"]
+    assert upstream.seen == []
+
+
 async def test_a_refusal_by_the_effort_cap_is_a_problem(calls: Calls) -> None:
     """Review M1: the meter has no record of such a call."""
     env, upstream, _ = calls

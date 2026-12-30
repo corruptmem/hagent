@@ -1154,6 +1154,7 @@ def _image_body(family: Family, data: str) -> dict[str, Any]:
     )
     return {
         "model": "gpt-4o-mini",
+        "service_tier": "default",
         "max_tokens" if family == "openai_chat" else "max_output_tokens": 16,
         "messages" if family == "openai_chat" else "input": [
             {"role": "user", "content": [part]}
@@ -1388,6 +1389,8 @@ async def test_a_pdf_keeps_the_legacy_reservation(
     key = "input" if family == "openai_responses" else "messages"
     limit = "max_output_tokens" if family == "openai_responses" else "max_tokens"
     body = {"model": model, limit: 16, key: [{"role": "user", "content": [part]}]}
+    if family != "anthropic_messages":
+        body["service_tier"] = "default"
     status, raw, _ = await env.call("POST", path, body)
     assert status == 200, raw
     assert env.upstream.body() == body

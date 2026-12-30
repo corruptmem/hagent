@@ -152,6 +152,60 @@ async def test_the_reservation_counts_each_choice(make_env: MakeEnv, name: str) 
     assert await _output_reserved(env, path, model, sent) == 2 * limit
 
 
+@pytest.mark.parametrize("most", [8192, 6000])
+async def test_a_thinking_budget_with_no_room_for_an_answer_is_refused(
+    make_env: MakeEnv, most: int
+) -> None:
+    env = await make_env(agent_daily_budget_usd=50.0)
+    model = "anthropic/claude-sonnet-4.5"
+    env.providers.component.catalogue.set_openrouter(
+        {model: ListFacts(max_output=most)}
+    )
+    env.upstream.reply = lambda _r: _json(200, _chat_reply())
+    body = _body(CHAT, f"openrouter/{model}", reasoning={"max_tokens": 8192})
+    status, raw, _ = await env.call("POST", CHAT, body)
+    assert status == 400, raw
+    text = json.loads(raw)["error"]["message"]
+    assert "8192" in text
+    assert str(most) in text
+    assert env.upstream.seen == []
+
+
+async def test_a_call_that_only_fills_the_cache_keeps_its_zero(
+    make_env: MakeEnv,
+) -> None:
+    """Anthropic writes the cache and makes no output."""
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=50.0)
+    model = "claude-opus-5-5"
+    mark = {"type": "ephemeral"}
+    system = [{"type": "text", "text": "x" * 9000, "cache_control": mark}]
+    sent = await _send(env, MESSAGES, model, max_tokens=0, system=system)
+    assert sent["max_tokens"] == 0
+    assert sent["system"] == system
+    zero = (await env.rows())[-1]["reserved_pusd"]
+    await _send(env, MESSAGES, model, max_tokens=1000, system=system)
+    some = (await env.rows())[-1]["reserved_pusd"]
+    prices = env.providers.component.meter.prices
+    output = prices.cost("anthropic", model, TokenUsage(output_tokens=1000)).usd
+    # The input of the two requests differs by some characters.
+    assert some - zero == pytest.approx(float(output) * 1e12, rel=0.01)
+
+
+@pytest.mark.parametrize("tier", [{}, {"service_tier": None}, {"service_tier": "auto"}])
+@pytest.mark.parametrize("name", SURFACES)
+async def test_openai_gets_the_standard_tier(
+    make_env: MakeEnv, name: str, tier: dict[str, Any]
+) -> None:
+    """With no tier in the request, OpenAI takes the one of the project."""
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=50.0)
+    path, model, _ = SURFACES[name]
+    sent = await _send(env, path, model, **tier)
+    if name.startswith("openai-"):
+        assert sent["service_tier"] == "default"
+    else:
+        assert {k: v for k, v in sent.items() if k == "service_tier"} == tier
+
+
 def test_the_steps_of_the_limit() -> None:
     def steps(least: int = 4096, **parts: Any) -> list[int]:
         given: dict[str, Any] = {"most": None, "room": None, "thinking": 0, **parts}

@@ -234,8 +234,9 @@ def _clears(value: Any) -> bool:
 # The harmless values of a field. The price table has only the standard price of a
 # model, so another tier, speed or region has no known price here.
 _ONLY: Mapping[str, Callable[[Any], bool]] = {
-    # Another price.
-    "service_tier": _one_of("auto", "default", "standard_only"),
+    # Another price. For OpenAI, the relay replaces ``auto``: it means the tier that
+    # the project of the operator has.
+    "service_tier": _one_of("auto", "default"),
     "speed": _one_of("standard"),
     "inference_geo": _one_of("global"),
     # The reservation reads these. A value of another type is not in it.
@@ -262,6 +263,13 @@ _ONLY: Mapping[str, Callable[[Any], bool]] = {
     "fallbacks": _none,
 }
 
+# The values for Anthropic that differ. ``max_tokens`` 0 only fills the prompt cache.
+_ONLY_ANTHROPIC: Mapping[str, Callable[[Any], bool]] = {
+    **_ONLY,
+    "service_tier": _one_of("auto", "standard_only"),
+    "max_tokens": lambda value: _count(value) or (type(value) is int and value == 0),
+}
+
 # The tools that the program runs.
 _CHAT_TOOLS = frozenset({"function", "custom"})
 _RESPONSES_TOOLS = _CHAT_TOOLS | {
@@ -269,13 +277,13 @@ _RESPONSES_TOOLS = _CHAT_TOOLS | {
     "computer",
     "computer_use_preview",
     "local_shell",
-    # Selects from the tools of the request. It has no fee and uses no host.
-    "tool_search",
 }
 _ANTHROPIC_TOOLS = re.compile(
     r"custom|(?:bash|text_editor|computer|memory)_\d{8}"
     r"|(?:browser|computer)_toolset_\d{8}"
-    # Selects from the tools of the request. It has no fee and uses no host.
+    # Anthropic runs this search. Its documents say that it reads only the tools of the
+    # request, in memory, and that it is not metered: a tool that it loads counts as
+    # input tokens. So it uses no host and has a known price.
     r"|tool_search_tool_(?:bm25|regex)(?:_\d{8})?"
 )
 # The other values of ``tool_choice.type``.
@@ -335,6 +343,12 @@ _HISTORY = frozenset(
     | {"tool_search_tool_result", "code_execution_tool_result"}
     | {"bash_code_execution_tool_result", "text_editor_code_execution_tool_result"}
 )
+# The types of a file that a past answer of a tool can hold. The provider reads it as
+# new content.
+_FILES = frozenset(
+    {"document", "image", "file", "image_url", "video_url"}
+    | {"input_image", "input_file", "computer_screenshot"}
+)
 # The fields of a message, an item or a part that hold data of the agent or of an
 # answer of the model.
 _DATA = frozenset(
@@ -360,6 +374,21 @@ def form_of(family: Family, model: str | None) -> str:
     return f"{'openrouter' if routed else 'openai'}/{family}"
 
 
+def searches_web(model: str) -> bool:
+    """True for a model that searches the web in each call. ``model`` can have a
+    provider in front."""
+    name = model.lower().removeprefix("openrouter/")
+    vendor, _, last = name.rpartition("/")
+    searches = vendor in {"", "openai"} and _SEARCHES.search(last) is not None
+    return searches or ":online" in name or vendor == "perplexity"
+
+
+SEARCHES_TEXT = (
+    "the model provider searches the web in each call of this model, and hagent does"
+    " not permit it. Use another model"
+)
+
+
 def _short(value: Any) -> str:
     """A text for a refusal: short, and with no character that breaks a log."""
     if isinstance(value, dict | list):
@@ -373,6 +402,17 @@ def _host(url: Any) -> str:
     return found[1].lower() if found else ""
 
 
+def _runs_in_program(kind: str, tool: Mapping[str, Any]) -> bool:
+    """True for a tool of the Responses API that a field gives to the program. Without
+    the field, the provider runs it."""
+    if kind == "shell":
+        place = tool.get("environment")
+        return isinstance(place, dict) and place.get("type") == "local"
+    # The documents of OpenAI do not say what its own tool search costs. OpenRouter
+    # runs more than one model turn for it.
+    return kind == "tool_search" and tool.get("execution") == "client"
+
+
 class _Check:
     """The findings of one body."""
 
@@ -382,12 +422,13 @@ class _Check:
 
     def run(self, body: Mapping[str, Any]) -> Iterator[Finding]:
         known = FIELDS[self._form]
+        only = _ONLY_ANTHROPIC if self._family == "anthropic_messages" else _ONLY
         for name, value in body.items():
             if name not in known:
                 yield "field", _short(name), ""
             elif name == "mcp_servers":
                 yield from self._servers(value)
-            elif name in _ONLY and not _ONLY[name](value):
+            elif name in only and not only[name](value):
                 yield "field", name, _short(value)
         yield from self._model(body.get("model"))
         yield from self._mode(body.get("reasoning"))
@@ -408,13 +449,7 @@ class _Check:
 
     @staticmethod
     def _model(model: Any) -> Iterator[Finding]:
-        """Some models search the web in each call."""
-        if not isinstance(model, str):
-            return
-        name = model.lower().removeprefix("openrouter/")
-        vendor, _, last = name.rpartition("/")
-        searches = vendor in {"", "openai"} and _SEARCHES.search(last)
-        if searches or ":online" in name or vendor == "perplexity":
+        if isinstance(model, str) and searches_web(model):
             yield "tool", "model", "web_search"
 
     @staticmethod
@@ -454,12 +489,7 @@ class _Check:
             yield "mcp", where, _host(tool.get("server_url"))
         elif kind == "namespace":
             yield from self._tools(f"{where}.tools", tool.get("tools"))
-        elif kind == "shell":
-            # With no environment, the provider runs the commands.
-            place = tool.get("environment")
-            if not isinstance(place, dict) or place.get("type") != "local":
-                yield "tool", where, kind
-        elif kind not in _RESPONSES_TOOLS:
+        elif kind not in _RESPONSES_TOOLS and not _runs_in_program(kind, tool):
             yield "tool", where, _short(kind)
 
     @staticmethod
@@ -487,6 +517,7 @@ class _Check:
             if where == "input":
                 kind = item.get("type", "message")
                 if isinstance(kind, str) and kind in _HISTORY:
+                    yield from self._record(here, item)
                     continue
                 if not isinstance(kind, str) or kind not in _ITEMS:
                     yield "field", f"{here}.type", _short(kind)
@@ -504,8 +535,26 @@ class _Check:
                 yield "field", here, _short(part)
             elif kind in _PARTS[self._family]:
                 yield from self._object(here, part)
-            elif kind not in _HISTORY:
+            elif kind in _HISTORY:
+                yield from self._record(here, part)
+            else:
                 yield "field", f"{here}.type", _short(kind)
+
+    def _record(self, where: str, value: Any) -> Iterator[Finding]:
+        """A record of past work. Only a file in it has rules: a URL of the record
+        itself says where the answer came from."""
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                yield from self._record(f"{where}[{index}]", item)
+        elif isinstance(value, dict):
+            kind = value.get("type")
+            if isinstance(kind, str) and kind in _FILES:
+                yield from self._object(where, value)
+                return
+            for name, inner in value.items():
+                # ``input`` is the input of a tool call.
+                if name not in _DATA and name != "input":
+                    yield from self._record(f"{where}.{_short(name)}", inner)
 
     def _object(  # noqa: PLR0912 - one branch for each kind of field
         self, where: str, value: Mapping[str, Any]
@@ -615,6 +664,8 @@ def text(finding: Finding) -> str:
     """The refusal for the agent."""
     kind, where, value = finding
     match kind:
+        case "tool" if where == "model":
+            return SEARCHES_TEXT
         case "tool":
             return (
                 f"the field {where!r} asks for the tool {value!r}. The model provider"

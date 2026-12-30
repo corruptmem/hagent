@@ -6,9 +6,10 @@ settings."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -124,6 +125,53 @@ async def test_a_call_that_never_left_the_app_costs_nothing(
     [row] = await env.rows()
     assert (row["status"], row["cost_source"]) == ("error", "none")
     assert row["cost_pusd"] == 0
+
+
+def _sse_answer(events: list[Any]) -> httpx2.Response:
+    text = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+    headers = {"content-type": "text/event-stream"}
+    return httpx2.Response(200, content=text.encode(), headers=headers)
+
+
+@pytest.mark.parametrize("name", ["chat", "responses", "messages"])
+@pytest.mark.parametrize("answer", ["stream", "error", "break"])
+async def test_a_program_that_leaves_before_the_answer_starts(
+    make_env: MakeEnv, name: str, answer: str
+) -> None:
+    """The provider has the request, so the call costs what a broken call costs. A
+    refusal of the provider still costs nothing."""
+    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
+    sent, go = asyncio.Event(), asyncio.Event()
+
+    async def reply(_request: httpx2.Request) -> httpx2.Response:
+        sent.set()
+        await go.wait()
+        if answer == "break":
+            message = "reset"
+            raise httpx2.ReadError(message)
+        if answer == "error":
+            return _json(429, {"error": {"message": "slow down"}})
+        return _sse_answer([{"type": "x"}])
+
+    env.upstream.reply = cast("Any", reply)  # the transport awaits it
+    path, body = CALLS[name]
+    call = asyncio.create_task(env.call("POST", path, {**body, "stream": True}))
+    await sent.wait()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await asyncio.sleep(0.05)  # the server sees the end of the connection
+    go.set()
+    async with asyncio.timeout(10):
+        while not (rows := await env.rows()):  # noqa: ASYNC110 - a table has no event
+            await asyncio.sleep(0.01)
+    [row] = rows
+    if answer == "error":
+        assert (row["cost_source"], row["cost_pusd"]) == ("refused", 0)
+    else:
+        assert row["cost_source"] == "estimated"
+        assert row["cost_pusd"] > 0
+    assert await env.providers.reservations() == 0
 
 
 async def test_a_broken_error_answer_keeps_its_status(make_env: MakeEnv) -> None:

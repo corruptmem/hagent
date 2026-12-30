@@ -57,8 +57,8 @@ class Fields(NamedTuple):
     # ``None`` when the body has no usable model name.
     model: str | None
     stream: bool
-    # The highest output limit of the body, or 0.
-    output_limit: int
+    # The highest output limit of the body, or ``None``.
+    output_limit: int | None
     # The count of the answers (``n``).
     choices: int
     # The token budget for the thinking, or 0.
@@ -214,7 +214,10 @@ def parse(raw: json_text.Raw, family: Family) -> tuple[dict[str, Any], Fields]:
         values=count,
         model=model,
         stream=bool(body.get("stream")),
-        output_limit=max(0, *(whole(body.get(name)) for name in _LIMITS)),
+        output_limit=max(
+            (whole(value) for name in _LIMITS if (value := body.get(name)) is not None),
+            default=None,
+        ),
         choices=max(1, whole(body.get("n"))),
         thinking=_thinking(body),
         wants_usage=_inner(body, "stream_options", "include_usage") is True,

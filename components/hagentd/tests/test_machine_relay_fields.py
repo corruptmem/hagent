@@ -317,6 +317,20 @@ _FUNCTION = {"type": "function", "name": "t", "parameters": {"type": "object"}}
             "web_search_20260318",
         ),
         (OPENAI_DECISIONS, {"tools": [{"type": "web_search"}]}, "tools", ""),
+        # Without ``execution``, OpenAI runs the search.
+        (OPENAI_RESPONSES, {"tools": [{"type": "tool_search"}]}, "tools[0]", ""),
+        (
+            OPENAI_RESPONSES,
+            {"tools": [{"type": "tool_search", "execution": "server"}]},
+            "tools[0]",
+            "tool_search",
+        ),
+        (
+            ROUTED_RESPONSES,
+            {"tools": [{"type": "tool_search"}]},
+            "tools[0]",
+            "tool_search",
+        ),
     ],
 )
 async def test_a_tool_of_the_provider_is_refused(
@@ -533,6 +547,10 @@ async def test_media_by_url_is_refused(
             "input[0].content[0].prompt_cache_breakpoint.ttl",
         ),
         (ANTHROPIC, {"service_tier": "priority"}, "service_tier"),
+        (OPENAI_CHAT, {"service_tier": "scale"}, "service_tier"),
+        (OPENAI_CHAT, {"service_tier": "fast"}, "service_tier"),
+        (OPENAI_RESPONSES, {"service_tier": "ultrafast"}, "service_tier"),
+        (OPENAI_RESPONSES, {"service_tier": "standard_only"}, "service_tier"),
         (ANTHROPIC, {"speed": "fast"}, "speed"),
         (ANTHROPIC, {"inference_geo": "us"}, "inference_geo"),
         (
@@ -599,7 +617,7 @@ _LINK = {"image_url": _URL, "type": "web_search", "file_id": "f", "url": _URL}
             {
                 "background": False,
                 "previous_response_id": None,
-                "service_tier": "auto",
+                "service_tier": "default",
                 "tools": [],
                 "tool_choice": "auto",
             },
@@ -741,7 +759,9 @@ _LINK = {"image_url": _URL, "type": "web_search", "file_id": "f", "url": _URL}
                 "tools": [
                     {"type": "bash_20250124", "name": "bash"},
                     {"type": "text_editor_20250728", "name": "edit"},
+                    # Only the tools of the request, at the price of the input.
                     {"type": "tool_search_tool_regex_20251119", "name": "s"},
+                    {"type": "tool_search_tool_bm25_20251119", "name": "t"},
                 ]
             },
         ),
@@ -757,6 +777,67 @@ async def test_the_work_of_the_program_passes(
     assert status == 200, raw
     sent = env.upstream.body()
     assert {name: sent[name] for name in extra} == extra
+
+
+def _fetched(source: dict[str, Any]) -> dict[str, Any]:
+    """The past answer of the tool ``web_fetch`` with a document."""
+    return {
+        "type": "web_fetch_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": {
+            "type": "web_fetch_result",
+            "url": _URL,
+            "content": {"type": "document", "source": source, "title": "T"},
+        },
+    }
+
+
+_IMAGE = {"type": "image", "source": {"type": "url", "url": _URL}}
+
+
+@pytest.mark.parametrize(
+    ("source", "field"),
+    [
+        ({"type": "url", "url": _URL}, "source.url"),
+        ({"type": "file", "file_id": "file_1"}, "source.type"),
+        ({"type": "content", "content": [_IMAGE]}, "source.content[0].source.url"),
+        ({"type": "text", "media_type": "text/plain", "data": f"See {_URL}"}, None),
+        ({"type": "base64", "media_type": "application/pdf", "data": "JVBE"}, None),
+    ],
+    ids=["url", "file", "nested", "text", "base64"],
+)
+async def test_a_document_in_a_past_answer_follows_the_media_rules(
+    make_env: MakeEnv, source: dict[str, Any], field: str | None
+) -> None:
+    """The URL of the past answer itself is only a record."""
+    extra = {"messages": [{"role": "assistant", "content": [_fetched(source)]}]}
+    if field is None:
+        env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=50.0)
+        env.upstream.reply = lambda _r: _json(200, _chat_reply())
+        path, _, body = SURFACES[ANTHROPIC]
+        status, raw, _ = await env.call("POST", path, {**body, **extra})
+        assert status == 200, raw
+        assert env.upstream.body()["messages"] == extra["messages"]
+        return
+    where = f"messages[0].content[0].content.content.{field}"
+    await _refused(make_env, ANTHROPIC, extra, where)
+
+
+@pytest.mark.parametrize(
+    ("url", "passes"), [(_URL, False), ("data:image/png;base64,iVBO", True)]
+)
+def test_an_image_in_a_past_answer_follows_the_media_rules(
+    url: str, *, passes: bool
+) -> None:
+    item = {
+        "type": "code_interpreter_call",
+        "id": "ci_1",
+        "container_id": "cntr_1",
+        "outputs": [{"type": "image", "url": url}, {"type": "logs", "logs": _URL}],
+    }
+    found = findings("openai_responses", {"model": "openai/gpt-5.2", "input": [item]})
+    wanted = ("url", "input[0].outputs[0].url", "media.example")
+    assert found == (() if passes else (wanted,))
 
 
 def test_the_findings_have_a_limit() -> None:
