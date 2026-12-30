@@ -36,7 +36,7 @@ from collections.abc import (
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import aiohttp
 from aiohttp import web
@@ -81,6 +81,7 @@ from hagent_app.machine.inbox import (
     Inbox,
     InboxError,
     Load,
+    insert_item,
     leased,
     limit_hits,
     loads,
@@ -195,6 +196,9 @@ METADATA_SECONDS = 60.0
 REPAIR_SECONDS = 60.0
 REPAIR_MAX_SECONDS = 900.0
 REPAIR_MACHINES = 4
+type Repair = Literal["stop", "delete", "start", "limits"]
+# The steps that end the work of a machine. They go before the others.
+_ENDS: frozenset[Repair] = frozenset({"stop", "delete"})
 # The machines that the start of the app converges at one time.
 CONVERGE_MACHINES = 4
 _monotonic = time.monotonic
@@ -281,7 +285,12 @@ class MachineComponent:
         # change. ``repair`` runs it again.
         self._unsettled: dict[str, bool] = {}
         # The failed repairs of an agent, and the time of the next one.
-        self._repairs: dict[str, tuple[int, float]] = {}
+        self._repairs: dict[tuple[str, Repair], tuple[int, float]] = {}
+        # The steps that wait for a repair task, the ones that run, and the tasks.
+        self._due: dict[str, Repair] = {}
+        self._repairing: dict[str, Repair] = {}
+        self._repairers: set[asyncio.Task[None]] = set()
+        self._resting: asyncio.Task[None] | None = None
         # The last time that the app saw a spent budget of an agent. Such an
         # agent can stop its reads on purpose (TASK-210.33).
         # The agents whose last known budget was spent, with the start of the
@@ -559,6 +568,7 @@ class MachineComponent:
             self._agent_lock,
             agent_on=self._may_start,
             wake=self._wake_reverted,
+            woken=self.inbox.added,
             start=self._run_machine,
         )
         self.radio_streams = (
@@ -710,7 +720,12 @@ class MachineComponent:
 
     async def _stop(self) -> None:
         self._harnesses.unbind(MACHINE.kind)
-        tasks = [*self._tasks, *self._steps.values(), *self._after]
+        tasks = [
+            *self._tasks,
+            *self._steps.values(),
+            *self._after,
+            *self._repairers,
+        ]
         for task in tasks:
             task.cancel()
         # Only the children can ignore cancellation. The app can time out
@@ -1487,6 +1502,7 @@ class MachineComponent:
             if agent is None or not agent.enabled or not self.gate.closed:
                 self._unsettled.pop(agent_id, None)
                 self._failed.pop(agent_id, None)
+                self._keep_delay(agent_id, None)
         # Also at the app start: a change just before a stop has no wake yet.
         if agent is not None and MACHINE.owns(agent.definition):
             await self._wake_changed(agent_id, agent.version)
@@ -1533,6 +1549,10 @@ class MachineComponent:
         """Keep a failed converge for ``repair`` and for the status."""
         self._unsettled[agent_id] = updated or self._unsettled.get(agent_id, False)
         if agent is None:
+            self._keep_delay(agent_id, "delete")
+        else:
+            self._keep_delay(agent_id, "start" if agent.enabled else "stop")
+        if agent is None:
             # A deleted agent has no page: System health shows its machine.
             if self.unknown is not None:
                 self.unknown.faults[agent_id] = error_text(err)
@@ -1541,6 +1561,14 @@ class MachineComponent:
             step: Action = "start" if agent.enabled else "stop"
             self._failed[agent_id] = Failure.of(step, err)
         self._moved(agent_id)
+
+    def _keep_delay(self, agent_id: str, step: Repair | None) -> None:
+        """The agent wants ``step`` now. The delay of another step of its machine
+        ends: a new stop does not wait for the failures of an old start. The
+        limits have their own delay."""
+        for key in [k for k in self._repairs if k[0] == agent_id]:
+            if key[1] not in {step, "limits"}:
+                del self._repairs[key]
 
     async def _repair_watch(self) -> None:
         while True:
@@ -1551,52 +1579,79 @@ class MachineComponent:
                 _LOG.exception("the repair of the machines failed")
 
     async def repair(self) -> None:
-        """Compare the agents with the machines in Incus, and run each step that
-        failed again (TASK-292.22). It runs each ``REPAIR_SECONDS``. After each
-        failure of one agent, the next repair of this agent waits longer.
+        """Compare the agents with the machines in Incus, and give each step that
+        failed to the repair tasks (TASK-292.22). It runs each ``REPAIR_SECONDS``
+        and does not wait for the tasks: one slow machine must not hold the next
+        look. After each failure of one step, the next try of it waits longer.
 
-        It stops the machine of an agent that is off, deletes the machine of a
-        deleted agent, and sets the limits. It starts a machine only when a
+        The tasks stop the machine of an agent that is off, delete the machine of
+        a deleted agent, and set the limits. They start a machine only when a
         start of the app failed, and never in the maintenance mode. A machine
-        that crashed stays off. It skips an agent whose lock is held."""
+        that crashed stays off. They skip an agent whose lock is held."""
         if self.machines is None or self._reader is None or self._db is None:
             return
-        await self._rest_unknown()
+        if self._resting is None or self._resting.done():
+            task = asyncio.create_task(self._rest_unknown(), name="machine-unknown")
+            self._resting = task
+            self._after.add(task)
+            task.add_done_callback(self._after.discard)
         found = [
             m for m in await self.machines.everything() if m.named and not m.foreign
         ]
-        rows = await self._db.run(agent_rows)
-        reverts = await self._db.run(pending_reverts)
+        gone = {a for a, row in (await self._db.run(agent_rows)).items() if row.deleted}
         off = {a.id for a in await self._reader.list_agents() if not a.enabled}
-        due = {
-            *self._unsettled,
-            *reverts,
+        again = {*self._unsettled, *await self._db.run(pending_reverts)}
+        stops = {
             *(a for a, failure in self._failed.items() if failure.step == "stop"),
             *(m.agent_id for m in found if m.running and m.agent_id in off),
-            *(
-                m.agent_id
-                for m in found
-                if (row := rows.get(m.agent_id)) is not None and row.deleted
-            ),
+            *(again & off),
         }
-        limits = set(self._limit_faults) - due
-        for agent_id in set(self._repairs) - due - limits:
-            del self._repairs[agent_id]
-        room = asyncio.Semaphore(REPAIR_MACHINES)
+        # A later line wins. The stops and the deletes come first in the queue.
+        due: dict[str, Repair] = {
+            **dict.fromkeys(self._limit_faults, "limits"),
+            **dict.fromkeys(again, "start"),
+            **dict.fromkeys(stops, "stop"),
+            **dict.fromkeys({*(m.agent_id for m in found), *again} & gone, "delete"),
+        }
+        self._due = dict(sorted(due.items(), key=lambda item: item[1] not in _ENDS))
+        for agent_id, step in list(self._repairs):
+            limits = step == "limits" and agent_id in self._limit_faults
+            if due.get(agent_id) != step and not limits:
+                del self._repairs[agent_id, step]
+        for _ in range(min(len(due), REPAIR_MACHINES - len(self._repairers))):
+            task = asyncio.create_task(self._repair_next(), name="machine-repair-one")
+            self._repairers.add(task)
+            task.add_done_callback(self._repairers.discard)
 
-        async def one(agent_id: str) -> None:
-            async with room:
-                await self._repair_agent(agent_id, limits_only=agent_id in limits)
+    async def _repair_next(self) -> None:
+        """One of the ``REPAIR_MACHINES`` tasks: it works until no step waits."""
+        while (job := self._next_due()) is not None:
+            agent_id, step = job
+            self._repairing[agent_id] = step
+            try:
+                await self._repair_agent(agent_id, step)
+            finally:
+                del self._repairing[agent_id]
 
-        await asyncio.gather(*(one(a) for a in sorted(due | limits)))
+    def _next_due(self) -> tuple[str, Repair] | None:
+        """The next step. The starts and the limits take at most half of the tasks,
+        so a stop or a delete does not wait for them."""
+        others = sum(step not in _ENDS for step in self._repairing.values())
+        for agent_id, step in self._due.items():
+            if agent_id not in self._repairing and (
+                step in _ENDS or others < REPAIR_MACHINES // 2
+            ):
+                del self._due[agent_id]
+                return agent_id, step
+        return None
 
-    async def _repair_agent(self, agent_id: str, *, limits_only: bool) -> None:
-        failures, after = self._repairs.get(agent_id, (0, 0.0))
+    async def _repair_agent(self, agent_id: str, step: Repair) -> None:
+        after = self._repairs.get((agent_id, step), (0, 0.0))[1]
         lock = self._agent_lock(agent_id)
         if lock.locked() or _monotonic() < after:
             return
         try:
-            if limits_only:
+            if step == "limits":
                 async with lock:
                     await self._apply_limits(agent_id)
             else:
@@ -1611,12 +1666,17 @@ class MachineComponent:
                 agent_id,
                 error_text(err),
             )
+            self._repair_later(agent_id, step)
         else:
-            if agent_id not in self._limit_faults:
-                self._repairs.pop(agent_id, None)
-                return
+            if step == "limits" and agent_id in self._limit_faults:
+                self._repair_later(agent_id, step)
+            else:
+                self._repairs.pop((agent_id, step), None)
+
+    def _repair_later(self, agent_id: str, step: Repair) -> None:
+        failures = self._repairs.get((agent_id, step), (0, 0.0))[0]
         wait = min(REPAIR_SECONDS * 2**failures, REPAIR_MAX_SECONDS)
-        self._repairs[agent_id] = (failures + 1, _monotonic() + wait)
+        self._repairs[agent_id, step] = (failures + 1, _monotonic() + wait)
 
     # ---------------------------------------------------------- helpers
 
@@ -1722,18 +1782,25 @@ class MachineComponent:
         except OriginError:
             _LOG.exception("no sandbox origin for agent %s", agent_id)
 
-    async def _wake_reverted(self, agent_id: str, event: dict[str, Any]) -> None:
-        """The ``wake`` item with the ``reverted`` event (section 11). The
-        inbox keeps it until the agent acks it, so no retry is needed."""
+    def _wake_reverted(
+        self, conn: sqlite3.Connection, agent_id: str, event: dict[str, Any]
+    ) -> None:
+        """The ``wake`` item with the ``reverted`` event (section 11), in the
+        transaction of the end of the revert. The inbox keeps it until the agent
+        acks it. It goes in also at the limit: the agent must know."""
         if self.inbox is None:
-            return
-        label = event.get("version") or "an earlier version"
-        try:
-            await self.inbox.put(
-                agent_id, "wake", "revert", f"Reverted to version {label}", event
-            )
-        except InboxError as err:
-            _LOG.warning("no reverted wake item for agent %s: %s", agent_id, err)
+            msg = "the machine harness is not running"
+            raise RuntimeError(msg)
+        insert_item(
+            conn,
+            agent_id,
+            "wake",
+            "revert",
+            f"Reverted to version {event['version']}",
+            event,
+            now=self.inbox.now(),
+            over_limit=True,
+        )
 
     async def _wake_changed(self, agent_id: str, version: int) -> None:
         """The ``wake`` item with the ``definition_changed`` event (section
@@ -1840,15 +1907,20 @@ class MachineComponent:
     async def _refresh_metadata(self, agent_id: str) -> None:
         """Make the files of ``/hagent/run`` match the agent (section 3.6). The
         caller holds the lock of the agent. An error keeps the old files,
-        and the next check tries again: the machine runs in any case."""
+        and the next check tries again: the machine runs in any case. The files
+        are on the host, so Incus does not protect the ones of another install:
+        look at the machine first."""
         if self._metadata is None or self._reader is None:
             return
         try:
             agent = await self._reader.get(agent_id)
             if agent is None or not MACHINE.owns(agent.definition):
                 return
+            await self._machines().check_own(agent_id)
             folder = self._machines().prepare_metadata(agent_id)
             await self._metadata.refresh(agent, folder)
+        except MachineError as err:
+            _LOG.debug("no metadata files for agent %s: %s", agent_id, err)
         except Exception:
             _LOG.exception("cannot write the metadata files of agent %s", agent_id)
 

@@ -40,13 +40,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from hagent_app.machine.allowlist import SNAPSHOT_NAME, old_mount
+from hagent_app.machine.allowlist import INSTALLATION_KEY, SNAPSHOT_NAME, old_mount
 from hagent_app.machine.definition_wake import (
     BUDGET,
     changed_fields,
     compared_version,
 )
 from hagent_app.machine.incus import IncusError
+from hagent_app.machine.lifecycle import MachineError, foreign_text
 from hagent_app.machine.states import caused, iso
 from hagent_app.storage.database import transaction
 
@@ -162,6 +163,7 @@ class PendingRevert:
     broken: str
     mount_broken: bool
     started_at: str
+    installation_id: str
 
 
 def snapshot_name(reason: Reason, now: datetime) -> str:
@@ -191,6 +193,8 @@ class _Snap:
     time: datetime
     bytes: int
     revert_error: str | None = None
+    # The ID in the config of the version.
+    installation_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,34 +334,50 @@ def _begin_revert(
     with transaction(conn):
         conn.execute(
             "INSERT OR REPLACE INTO machine_reverts (agent_id, version, broken,"
-            " mount_broken, started_at) VALUES (?, ?, ?, ?, ?)",
+            " mount_broken, started_at, installation_id) VALUES (?, ?, ?, ?, ?, ?)",
             (
                 agent_id,
                 revert.version,
                 revert.broken,
                 int(revert.mount_broken),
                 revert.started_at,
+                revert.installation_id,
             ),
         )
 
 
-def _end_revert(conn: sqlite3.Connection, agent_id: str) -> None:
+def _end_revert(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    wake: Callable[[sqlite3.Connection], None] | None = None,
+) -> None:
+    """Delete the row. ``wake`` puts the wake item into the inbox, in the same
+    transaction: so one revert gives one item."""
     with transaction(conn):
+        if wake is not None:
+            wake(conn)
         conn.execute("DELETE FROM machine_reverts WHERE agent_id = ?", (agent_id,))
 
 
 def _pending_revert(conn: sqlite3.Connection, agent_id: str) -> PendingRevert | None:
     row = conn.execute(
-        "SELECT version, broken, mount_broken, started_at FROM machine_reverts"
-        " WHERE agent_id = ?",
+        "SELECT version, broken, mount_broken, started_at, installation_id"
+        " FROM machine_reverts WHERE agent_id = ?",
         (agent_id,),
     ).fetchone()
-    return None if row is None else PendingRevert(row[0], row[1], bool(row[2]), row[3])
+    return (
+        None
+        if row is None
+        else PendingRevert(row[0], row[1], bool(row[2]), row[3], row[4])
+    )
 
 
-def pending_reverts(conn: sqlite3.Connection) -> set[str]:
-    """The agents with a revert that did not end."""
-    return {row[0] for row in conn.execute("SELECT agent_id FROM machine_reverts")}
+def pending_reverts(conn: sqlite3.Connection) -> dict[str, str]:
+    """The agents with a revert that did not end, and the install that began it."""
+    return {
+        row[0]: row[1]
+        for row in conn.execute("SELECT agent_id, installation_id FROM machine_reverts")
+    }
 
 
 def _mark_deleted(
@@ -410,8 +430,11 @@ def _put_exclude(
 
 # Is the agent on: a revert starts the machine only then.
 type AgentOn = Callable[[str], Awaitable[bool]]
-# Send the wake run with the ``reverted`` event.
-type Wake = Callable[[str, dict[str, Any]], Awaitable[None]]
+# Put the wake item with the ``reverted`` event into the inbox, in the transaction of
+# the caller.
+type Wake = Callable[[sqlite3.Connection, str, dict[str, Any]], None]
+# Tell the readers of the inbox after the commit.
+type Woken = Callable[[str], None]
 # Make the machine run. The component gives its own way to start a machine, so a
 # revert and each other start do the same work. The caller holds the lock of the
 # agent.
@@ -434,6 +457,7 @@ class MachineVersions:
         *,
         agent_on: AgentOn,
         wake: Wake | None = None,
+        woken: Woken = lambda _agent_id: None,
         start: Start | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -443,6 +467,7 @@ class MachineVersions:
         self._lock = lock
         self._agent_on = agent_on
         self._wake = wake
+        self._woken = woken
         self._start_machine = start or machines.start
         self._clock = clock
 
@@ -463,6 +488,7 @@ class MachineVersions:
                     time_of(name),
                     int(size) if isinstance(size, int) and size > 0 else 0,
                     "old_layout" if old_mount(item) else None,
+                    str((item.get("config") or {}).get(INSTALLATION_KEY) or ""),
                 )
             )
         return sorted(found, key=lambda s: (s.time, s.name))
@@ -612,7 +638,13 @@ class MachineVersions:
             broken = await self.save_locked(
                 agent_id, "before_revert", f"before the revert to {version}"
             )
-            revert = PendingRevert(version, broken.id, mount_broken, iso(self._clock()))
+            revert = PendingRevert(
+                version,
+                broken.id,
+                mount_broken,
+                iso(self._clock()),
+                self._config.installation_id,
+            )
             await self._db.run(lambda c: _begin_revert(c, agent_id, revert))
             try:
                 with caused("app", "The app restores a version"):
@@ -654,31 +686,45 @@ class MachineVersions:
         does not know how far Incus came. A machine that started since then keeps
         its disk: the agent can have new work on it. That is also the case of an
         old row in a restored database. This starts nothing. A fault leaves the
-        row, so the next converge tries again."""
+        row, so the next converge tries again.
+
+        Only the install that began the revert goes on. Raise ``MachineError``
+        for a machine of another install, and change nothing. After a person
+        adopted the machine, the row of the other install ends."""
         revert = await self._db.run(lambda c: _pending_revert(c, agent_id))
         if revert is None:
             return False
         try:
-            snaps = {s.name for s in await self._snaps(agent_id)}
-            last_start = await self._machines.last_start(agent_id)
+            snaps = {s.name: s for s in await self._snaps(agent_id)}
+            owner, last_start = await self._machines.owner(agent_id)
         except IncusError as err:
             if not err.not_found:
                 raise
             await self._forget_revert(agent_id)
             return False
-        goes_on = {revert.version, revert.broken} <= snaps and (
-            last_start is None or last_start < revert.started_at
+        own = self._config.installation_id
+        ours = revert.installation_id == own
+        target = snaps.get(revert.version)
+        # The restore brings back the config of the version. A version from before
+        # an adoption, or from before TASK-292.8, has another ID or none.
+        restored = "" if target is None else target.installation_id
+        if owner != own and not (ours and owner in {"", restored}):
+            raise MachineError(foreign_text(self._machines.paths(agent_id).machine))
+        goes_on = (
+            ours
+            and target is not None
+            and revert.broken in snaps
+            and (last_start is None or last_start < revert.started_at)
         )
         if goes_on:
-            # The restored config can hold the ID of an earlier install. The two
-            # versions show that this is the machine of the revert.
             await self._machines.claim(agent_id, adopt=True)
         with caused("app", "The app restores a version"):
             await self._machines.stop(agent_id)
         if not goes_on:
             _LOG.error(
-                "the revert of agent %s to %s does not go on: a version is gone, or"
-                " the machine started since then. Its disk stays as it is",
+                "the revert of agent %s to %s does not go on: a version is gone, the"
+                " machine started since then, or another installation began the"
+                " revert. Its disk stays as it is",
                 agent_id,
                 revert.version,
             )
@@ -699,8 +745,10 @@ class MachineVersions:
     async def _end(self, agent_id: str, revert: PendingRevert) -> bool:
         """The steps of a revert between the disk and the start: ``/mnt/broken``,
         the wake item, the end of the row. Return whether ``/mnt/broken`` is
-        there. The row ends before the start: after it, the agent works on the
-        disk, and nothing may restore it again."""
+        there. The item and the end of the row are one transaction. A fault there
+        leaves the row, and the machine does not start. The row ends before the
+        start: after it, the agent works on the disk, and nothing may restore it
+        again."""
         mounted = False
         if revert.mount_broken:
             try:
@@ -715,8 +763,14 @@ class MachineVersions:
                     revert.broken,
                 )
         result = RevertResult(revert.version, revert.broken, mounted, started=False)
-        await self._send_wake(agent_id, result.event())
-        await self._forget_revert(agent_id)
+        event, put = result.event(), self._wake
+
+        def wake(conn: sqlite3.Connection) -> None:
+            if put is not None:
+                put(conn, agent_id, event)
+
+        await self._db.run(lambda c: _end_revert(c, agent_id, wake))
+        self._woken(agent_id)
         return mounted
 
     async def _forget_revert(self, agent_id: str) -> None:
@@ -850,11 +904,3 @@ class MachineVersions:
             await self._machines.delete_snapshot(agent_id, name)
             _LOG.info("machine version %s of agent %s removed", name, agent_id)
         await self._db.run(lambda c: _mark_deleted(c, agent_id, names, now))
-
-    async def _send_wake(self, agent_id: str, event: dict[str, Any]) -> None:
-        if self._wake is None:
-            return
-        try:
-            await self._wake(agent_id, event)
-        except Exception:
-            _LOG.exception("the reverted wake item of agent %s failed", agent_id)

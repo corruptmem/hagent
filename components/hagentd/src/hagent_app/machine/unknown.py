@@ -38,6 +38,7 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError
+from hagent_app.machine.versions import pending_reverts
 
 if TYPE_CHECKING:
     from hagent_app.agents.service import AgentService
@@ -122,12 +123,18 @@ class UnknownMachines:
         row before its machine."""
         found = await self._machines.everything()
         rows = await self._db.run(agent_rows)
-        return [u for m in found if (u := self._classify(m, rows)) is not None]
+        reverts = await self._db.run(pending_reverts)
+        return [u for m in found if (u := self._classify(m, rows, reverts)) is not None]
 
-    def _classify(self, m: Found, rows: dict[str, AgentRow]) -> Unknown | None:
+    def _classify(
+        self, m: Found, rows: dict[str, AgentRow], reverts: dict[str, str]
+    ) -> Unknown | None:
         row = rows.get(m.agent_id)
+        own = self._machines.config.installation_id
+        # A machine with no ID in the middle of the revert of another install.
+        cut = not m.installation_id and reverts.get(m.agent_id, own) != own
         reason: Reason
-        if m.foreign:
+        if m.foreign or cut:
             reason = "other_installation"
         elif row is None:
             reason = "no_agent"

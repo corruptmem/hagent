@@ -4,17 +4,32 @@ and one slow machine does not hold the channels of the other agents."""
 from __future__ import annotations
 
 import asyncio
+import copy
+import sqlite3
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from hagent_app.machine.inbox import MAX_WAITING_ITEMS, insert_item
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import Machines, machine_name
+from hagent_app.storage.database import transaction
 from helpers.fake_incus import FakeIncus
 from helpers.wait import wait_until
 from test_machine_harness import Env, _self, _status
 from test_machine_harness import env as env  # noqa: PLC0414 - the fixture
+from test_machine_repair import _repair
 
-STEPS = ["stop", "restore", "reset_after_restore", "mount_broken", "wake", "start"]
+STEPS = [
+    "stop",
+    "restore",
+    "reset_after_restore",
+    "mount_broken",
+    "wake",
+    "woken",
+    "start",
+]
 
 
 def _fake(env: Env) -> FakeIncus:
@@ -68,9 +83,15 @@ async def _cut(
     async def end(*_args: Any, **_kwargs: Any) -> None:
         raise asyncio.CancelledError
 
+    def ended(_agent_id: str) -> None:
+        raise asyncio.CancelledError
+
     with monkeypatch.context() as patch:
         if step == "wake":
-            patch.setattr(versions, "_send_wake", end)
+            patch.setattr(versions, "_end", end)
+        elif step == "woken":
+            # The wake and the end of the row are in the database.
+            patch.setattr(versions, "_woken", ended)
         elif step == "start":
             patch.setattr(versions, "_start_machine", end)
         else:
@@ -162,7 +183,7 @@ async def test_a_fault_of_incus_leaves_the_revert_to_the_repair(
         with pytest.raises(IncusError):
             await env.machine.converge(agent_id, at_start=True)
         assert (await _marks(env), _status(env, agent_id)) == (1, "Stopped")
-    await env.machine.repair()
+    await _repair(env)
     await _reaches(env, agent_id, "Running")
     assert _instance(env, agent_id)["restored"] == version
     assert await _marks(env) == 0
@@ -174,7 +195,7 @@ async def test_a_repair_finds_a_revert_that_ended_early(
     """The request of the operator ended, and the app goes on."""
     agent_id = await _agent(env)
     version = await _cut(env, agent_id, "reset_after_restore", monkeypatch)
-    await env.machine.repair()
+    await _repair(env)
     assert _instance(env, agent_id)["restored"] == version
     assert (await _marks(env), _status(env, agent_id)) == (0, "Running")
 
@@ -190,10 +211,103 @@ async def test_the_revert_ends_with_the_id_of_an_earlier_install(
     config = _instance(env, agent_id)["config"]
     own = config[key]
     config[key] = "another"
+    _snapshot(env, agent_id, version)["config"][key] = "another"
     await env.restart_machine()
     await _reaches(env, agent_id, "Running")
     instance = _instance(env, agent_id)
     assert (instance["restored"], instance["config"][key]) == (version, own)
+
+
+def _snapshot(env: Env, agent_id: str, version: str) -> dict[str, Any]:
+    name = machine_name(env.machine._machines().config, agent_id)
+    return next(s for s in _fake(env).snaps[name] if s["name"] == version)
+
+
+@pytest.mark.parametrize("case", ["new_identity", "no_id", "another_owner"])
+async def test_the_revert_of_a_machine_of_another_install_does_not_go_on(
+    env: Env, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database came back with a new installation ID, or another install has the
+    machine now. The app changes nothing until a person adopts the machine."""
+    agent_id = await _agent(env)
+    await _cut(env, agent_id, "restore", monkeypatch)
+    config = _instance(env, agent_id)["config"]
+    key = "user.hagent.installation_id"
+    if case == "another_owner":
+        config[key] = "another"
+    else:
+        env.ctx = replace(env.ctx, installation_id="new")
+        if case == "no_id":
+            config.pop(key)
+    before = copy.deepcopy(_fake(env).instances)
+    _fake(env).requests.clear()
+    await env.restart_machine()
+    await wait_until(env.machine._tasks[0].done)
+    await _repair(env)
+    await env.machine.step(agent_id, "start")
+    await wait_until(lambda: not env.machine._steps)
+    assert _fake(env).writes() == []
+    assert _fake(env).instances == before
+    unknown = env.machine.unknown
+    assert unknown is not None
+    (found,) = await unknown.listing()
+    assert (found.reason, found.adoptable) == ("other_installation", True)
+
+    async def make(_agent_id: str) -> None:
+        raise AssertionError
+
+    await unknown.adopt(found.found.name, make)
+    await env.machine.converge(agent_id)
+    assert _status(env, agent_id) == "Running"
+    assert await _marks(env) == 0
+    if case != "another_owner":
+        # The revert was the one of another install: the disk stays.
+        assert "restored" not in _instance(env, agent_id)
+
+
+async def _fill_inbox(env: Env, agent_id: str) -> None:
+    def run(conn: Any) -> None:
+        with transaction(conn):
+            for _ in range(MAX_WAITING_ITEMS):
+                insert_item(
+                    conn, agent_id, "trigger", "x", "x", {}, now=datetime.now(UTC)
+                )
+
+    await env.h.db.run(run)
+
+
+async def test_a_full_inbox_takes_the_wake_of_a_revert(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id = await _agent(env)
+    await _cut(env, agent_id, "restore", monkeypatch)
+    await _fill_inbox(env, agent_id)
+    await env.restart_machine()
+    await _reaches(env, agent_id, "Running")
+    assert (await _marks(env), await _wakes(env, agent_id)) == (0, 1)
+
+
+async def test_a_failed_wake_keeps_the_revert(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wake and the end of the revert are one transaction."""
+    agent_id = await _agent(env)
+    await _cut(env, agent_id, "restore", monkeypatch)
+    versions = env.machine.versions
+    assert versions is not None
+
+    def refuse(*_args: Any) -> None:
+        raise sqlite3.OperationalError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(versions, "_wake", refuse)
+        with pytest.raises(sqlite3.OperationalError):
+            await env.machine.converge(agent_id, at_start=True)
+    assert (await _marks(env), await _wakes(env, agent_id)) == (1, 0)
+    assert _status(env, agent_id) == "Stopped"
+    await _repair(env)
+    assert (await _marks(env), await _wakes(env, agent_id)) == (0, 1)
+    assert _status(env, agent_id) == "Running"
 
 
 async def test_a_machine_that_started_since_then_keeps_its_disk(

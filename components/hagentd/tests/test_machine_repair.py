@@ -42,6 +42,12 @@ async def _agent(env: Env, **changes: Any) -> str:
     return agent.id
 
 
+async def _repair(env: Env) -> None:
+    """One repair with its work. The loop of the app does not wait for the work."""
+    await env.machine.repair()
+    await asyncio.gather(*env.machine._repairers)
+
+
 async def _quiet(env: Env) -> None:
     await wait_until(lambda: not env.router._changes)
 
@@ -95,7 +101,7 @@ async def test_a_failed_stop_shows_and_runs_again(env: Env) -> None:
     failed, error = await _state(env, agent_id)
     assert failed == "stop"
     assert "the fake refused the stop" in error
-    await env.machine.repair()
+    await _repair(env)
     assert _status(env, agent_id) == "Stopped"
     assert await _state(env, agent_id) == (None, None)
 
@@ -107,7 +113,7 @@ async def test_the_repair_stops_the_machine_of_an_agent_that_is_off(env: Env) ->
     await wait_until(lambda: _status(env, agent_id) == "Stopped")
     await _quiet(env)
     _fake(env).instances[f"hagent-{agent_id}"]["status"] = "Running"
-    await env.machine.repair()
+    await _repair(env)
     assert _status(env, agent_id) == "Stopped"
 
 
@@ -117,7 +123,7 @@ async def test_a_failed_stop_of_the_operator_runs_again(env: Env) -> None:
     await env.machine.step(agent_id, "stop")
     await wait_until(lambda: agent_id not in env.machine._steps)
     assert (await _state(env, agent_id))[0] == "stop"
-    await env.machine.repair()
+    await _repair(env)
     assert _status(env, agent_id) == "Stopped"
     assert await env.machine.held(agent_id)
 
@@ -135,7 +141,7 @@ async def test_a_failed_delete_shows_and_runs_again(env: Env) -> None:
     assert (found["name"], found["reason"]) == (f"hagent-{agent_id}", "delete_failed")
     assert "the fake refused the delete" in found["error"]
     assert found["adoptable"] is False
-    await env.machine.repair()
+    await _repair(env)
     assert _status(env, agent_id) is None
     assert _status(env, kept) == "Running"
     async with _client(env) as client:
@@ -154,7 +160,7 @@ async def test_a_failed_start_runs_again(env: Env) -> None:
     assert failed == "start"
     assert error
     _fake(env).failing_starts = 0
-    await env.machine.repair()
+    await _repair(env)
     assert _status(env, agent_id) == "Running"
     assert await _state(env, agent_id) == (None, None)
 
@@ -176,7 +182,7 @@ async def test_a_repair_starts_no_machine_in_the_maintenance_mode(env: Env) -> N
     env.machine.wanted = wanted
     env.machine.gate.close()
     try:
-        await env.machine.repair()
+        await _repair(env)
         assert _status(env, agent_id) == "Stopped"
         # It also does not plan a start for the end of the mode.
         assert wishes == []
@@ -188,7 +194,7 @@ async def test_a_crashed_machine_stays_off(env: Env) -> None:
     """The repair repeats only a step of the app that failed."""
     agent_id = await _agent(env)
     _fake(env).instances[f"hagent-{agent_id}"]["status"] = "Stopped"
-    await env.machine.repair()
+    await _repair(env)
     assert _status(env, agent_id) == "Stopped"
 
 
@@ -205,7 +211,7 @@ async def test_the_repair_waits_longer_after_each_failure(
     for second in range(0, 7200, 60):
         now = 1000.0 + second
         before = _fake(env).failing_stops
-        await env.machine.repair()
+        await _repair(env)
         if _fake(env).failing_stops != before:
             tried.append(second)
     gaps = [b - a for a, b in itertools.pairwise(tried)]
@@ -222,11 +228,119 @@ async def test_the_repair_does_not_wait_for_a_busy_machine(env: Env) -> None:
         await _quiet(env)
         _fake(env).instances[f"hagent-{agent_id}"]["status"] = "Running"
     async with env.machine._agent_lock(busy):
-        await asyncio.wait_for(env.machine.repair(), 5)
+        await asyncio.wait_for(_repair(env), 5)
     assert (_status(env, busy), _status(env, other)) == ("Running", "Stopped")
 
 
+@pytest.mark.parametrize("change", ["off", "deleted"])
+async def test_an_old_failure_does_not_delay_a_new_stop_or_delete(
+    env: Env, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    agent_id = await _agent(env)
+    now = 1000.0
+    monkeypatch.setattr(component_module, "_monotonic", lambda: now)
+    _fake(env).refused_config = {"limits.memory"}
+    await _set_memory(env, agent_id, 512)
+    for second in (0, 60, 180, 420):
+        now = 1000.0 + second
+        await _repair(env)
+    assert env.machine._repairs[agent_id, "limits"] == (4, now + 480)
+    _fake(env).refused_config = set()
+    if change == "off":
+        _fake(env).failing_stops = 2
+        await env.h.agents.set_enabled(agent_id, False)
+    else:
+        _fake(env).failing_deletes = 1
+        await env.h.agents.delete(agent_id)
+    await _quiet(env)
+    assert _status(env, agent_id) == ("Running" if change == "off" else "Stopped")
+    now += 60
+    await _repair(env)
+    assert _status(env, agent_id) == ("Stopped" if change == "off" else None)
+
+
+async def test_an_old_stop_does_not_delay_a_new_one(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent was on between the two stops."""
+    agent_id = await _agent(env)
+    now = 1000.0
+    monkeypatch.setattr(component_module, "_monotonic", lambda: now)
+    _fake(env).failing_stops = 1000
+    await env.h.agents.set_enabled(agent_id, False)
+    await _quiet(env)
+    for second in (0, 60, 180, 420):
+        now = 1000.0 + second
+        await _repair(env)
+    await env.h.agents.set_enabled(agent_id, True)
+    await _quiet(env)
+    _fake(env).failing_stops = 2
+    await env.h.agents.set_enabled(agent_id, False)
+    await _quiet(env)
+    await _repair(env)
+    assert _status(env, agent_id) == "Stopped"
+
+
+async def test_slow_repairs_do_not_hold_a_stop(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More slow starts than the app repairs at one time."""
+    slow = [await _agent(env) for _ in range(component_module.REPAIR_MACHINES + 1)]
+    other = await _agent(env)
+    for agent_id in slow:
+        await env.h.agents.set_enabled(agent_id, False)
+        await _reaches(env, agent_id, "Stopped")
+    await _quiet(env)
+    _fake(env).failing_starts = 1000
+    for agent_id in slow:
+        await env.h.agents.set_enabled(agent_id, True)
+    await _quiet(env)
+    _fake(env).failing_starts = 0
+    gate = asyncio.Event()
+    _fake(env).slow_reads = {f"hagent-{a}": gate for a in slow}
+    monkeypatch.setattr(component_module, "REPAIR_SECONDS", 0.05)
+    watch = asyncio.create_task(env.machine._repair_watch())
+    try:
+        await wait_until(lambda: len(env.machine._repairing) > 0)
+        _fake(env).failing_stops = 2
+        await env.h.agents.set_enabled(other, False)
+        await _reaches(env, other, "Stopped")
+        assert len(env.machine._repairers) <= component_module.REPAIR_MACHINES
+        gate.set()
+        for agent_id in slow:
+            await _reaches(env, agent_id, "Running")
+    finally:
+        gate.set()
+        watch.cancel()
+
+
+async def test_the_stop_of_the_app_ends_a_repair(env: Env) -> None:
+    agent_id = await _agent(env)
+    await env.h.agents.set_enabled(agent_id, False)
+    await _reaches(env, agent_id, "Stopped")
+    await _quiet(env)
+    _fake(env).instances[f"hagent-{agent_id}"]["status"] = "Running"
+    gate = _fake(env).slow_reads[f"hagent-{agent_id}"] = asyncio.Event()
+    try:
+        await env.machine.repair()
+        (task,) = env.machine._repairers
+        await wait_until(lambda: agent_id in env.machine._repairing)
+        await asyncio.wait_for(env.machine.stop(), 5)
+        assert task.done()
+    finally:
+        gate.set()
+
+
 # ---------------------------------------------------------------- limits
+
+
+async def _set_memory(env: Env, agent_id: str, mib: int) -> None:
+    data = (await env.h.agents.get(agent_id)).definition.to_data()
+    data["machine"]["limits"]["memory_mib"] = mib
+    await env.h.agents.update(
+        agent_id, AgentDefinition.from_json(json.dumps(data)), base_version=None
+    )
+    await _quiet(env)
 
 
 def _limits(env: Env, agent_id: str) -> tuple[str, str, str]:
@@ -281,7 +395,7 @@ async def test_failed_limits_show_and_apply_again(env: Env) -> None:
     sock = env.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
     assert (await _self(sock))["limits"]["memory_mib"] == 1024
     _fake(env).refused_config = set()
-    await env.machine.repair()
+    await _repair(env)
     assert _limits(env, agent_id)[0] == "512MiB"
     assert await _state(env, agent_id) == (None, None)
     assert (await _self(sock))["limits"]["memory_mib"] == 512
@@ -325,10 +439,79 @@ async def test_self_shows_the_limits_of_incus(env: Env) -> None:
     assert data["config"]["limits.memory"] == "2GiB"
 
 
-async def test_self_answers_without_incus(env: Env) -> None:
+async def test_self_shows_no_old_limit_without_incus(env: Env) -> None:
+    """The app cannot read the limits, so it does not know them."""
     agent_id = await _agent(env)
     sock = env.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
     assert (await _self(sock))["limits"]["memory_mib"] == 1024
+    await _set_memory(env, agent_id, 512)
+    assert _limits(env, agent_id)[0] == "512MiB"
     _fake(env).instance_error = True
-    # The last values that Incus gave.
-    assert (await _self(sock))["limits"]["memory_mib"] == 1024
+    limits = (await _self(sock))["limits"]
+    assert {limits[k] for k in ("memory_mib", "cpu_percent", "processes")} == {None}
+    assert limits["disk_gib"] is None
+    _fake(env).instance_error = False
+    assert (await _self(sock))["limits"]["memory_mib"] == 512
+
+
+async def test_a_lower_process_limit_alone_applies(env: Env) -> None:
+    on, off = await _agent(env), await _agent(env)
+    await env.h.agents.set_enabled(off, False)
+    await _reaches(env, off, "Stopped")
+    _lower_setting(env, processes=1000)
+    await env.restart_machine()
+    await _reconciled(env)
+    for agent_id in (on, off):
+        config = _fake(env).instances[f"hagent-{agent_id}"]["config"]
+        assert config["limits.processes"] == "1000"
+
+
+def _before_the_update(env: Env, agent_id: str) -> dict[str, Any]:
+    """The machine as an app from before TASK-292 left it."""
+    found: dict[str, Any] = _fake(env).instances[f"hagent-{agent_id}"]
+    for key in ("user.hagent.limits", "user.hagent.installation_id"):
+        found["config"].pop(key)
+    return found
+
+
+async def test_the_update_keeps_the_other_settings_of_the_root_disk(env: Env) -> None:
+    agent_id = await _agent(env)
+    data = _before_the_update(env, agent_id)
+    data["devices"]["root"]["limits.read"] = "1MiB"
+    root = dict(data["devices"]["root"])
+    await env.restart_machine()
+    await _reconciled(env)
+    assert data["devices"]["root"] == root
+    assert data["config"]["user.hagent.limits"]
+
+
+async def test_a_new_disk_size_keeps_the_other_settings(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent_id = await _agent(env)
+    data = _before_the_update(env, agent_id)
+    data["devices"]["root"].update({"limits.read": "1MiB", "readonly": "false"})
+    size = int(data["devices"]["root"]["size"].removesuffix("B"))
+    _lower_setting(env, disk_gib=5)
+    await env.restart_machine()
+    await _reconciled(env)
+    root = data["devices"]["root"]
+    assert root["size"] == f"{size - 5 * 1024**3}B"
+    assert root["limits.read"] == "1MiB"
+    # The app cannot keep this one, and says so.
+    assert "readonly" not in root
+    assert "readonly" in caplog.text
+
+
+async def test_the_update_writes_the_memory_limit_of_the_definition(env: Env) -> None:
+    """Also when a person lowered it with Incus: the app cannot know this."""
+    agent_id = await _agent(env)
+    data = _before_the_update(env, agent_id)
+    data["config"]["limits.memory"] = "256MiB"
+    await env.restart_machine()
+    await _reconciled(env)
+    assert data["config"]["limits.memory"] == "1024MiB"
+    data["config"]["limits.memory"] = "256MiB"
+    await env.restart_machine()
+    await _reconciled(env)
+    assert data["config"]["limits.memory"] == "256MiB"

@@ -57,6 +57,7 @@ from hagent_app.machine.allowlist import (
     RETIRED_DEVICES,
     RETIRED_PORT_MODES,
     ROOT_DEVICE,
+    ROOT_SETTING,
     RUN_DEVICE,
     ForbiddenConfigError,
     MachinePaths,
@@ -77,7 +78,7 @@ from hagent_app.machine.client_dir import write_env
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.images import Image, ImageError
 from hagent_app.machine.incus import IncusClient, IncusError
-from hagent_app.machine.limits import Limits, effective, in_incus
+from hagent_app.machine.limits import Limits, effective, in_incus, size_bytes
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.states import Change, StateRecords, caused, start_time
 from hagent_app.maintenance.gate import RunGate
@@ -244,6 +245,28 @@ def _port_device(paths: MachinePaths, key: str, port: int) -> dict[str, str]:
     }
 
 
+def _resized(
+    paths: MachinePaths, now: Mapping[str, Any], root: Mapping[str, str]
+) -> dict[str, str]:
+    """The root disk ``now`` with the size of ``root``. A patch replaces the whole
+    device, so the settings of a person must be in it."""
+    kept = {k: str(v) for k, v in now.items() if ROOT_SETTING.fullmatch(k)}
+    if lost := sorted(now.keys() - kept.keys() - root.keys()):
+        _LOG.warning(
+            "the new disk size of %s removes these settings of its root disk: %s",
+            paths.machine,
+            ", ".join(lost),
+        )
+    return {**kept, **root}
+
+
+def foreign_text(machine: str) -> str:
+    return (
+        f"the machine {machine} belongs to another installation of hagent. System"
+        " health shows it: a person can adopt it there"
+    )
+
+
 def foreign(config: MachineConfig, keys: Mapping[str, Any]) -> bool:
     """The machine with the config ``keys`` belongs to another install. A machine
     with no ID is from before TASK-292.8, so nobody knows its install."""
@@ -262,6 +285,10 @@ class Found:
     foreign: bool
     named: bool
     item: Mapping[str, Any]
+
+    @property
+    def installation_id(self) -> str:
+        return str((self.item.get("config") or {}).get(INSTALLATION_KEY) or "")
 
 
 async def all_machines(incus: IncusClient, config: MachineConfig) -> list[Found]:
@@ -310,7 +337,6 @@ class Machines:
         self._create_lock = asyncio.Lock()
         # The machines with the disk reserve in use, by agent ID.
         self.reserve_used: set[str] = set()
-        self._limits_read: dict[str, dict[str, float | None]] = {}
         # The machines whose last start failed for a full disk, by agent ID.
         self.start_disk_full: set[str] = set()
         # The maintenance mode closes it: then no machine starts (TASK-288).
@@ -403,13 +429,9 @@ class Machines:
     def _refuse_foreign(self, paths: MachinePaths, config: Mapping[str, Any]) -> None:
         """The app never changes a machine of another install (TASK-292.8)."""
         if foreign(self._config, config):
-            msg = (
-                f"the machine {paths.machine} belongs to another installation of"
-                " hagent. System health shows it: a person can adopt it there"
-            )
-            raise MachineError(msg)
+            raise MachineError(foreign_text(paths.machine))
 
-    async def _check_own(self, agent_id: str) -> None:
+    async def check_own(self, agent_id: str) -> None:
         """``_refuse_foreign`` for a write that did not read the machine yet. A
         missing machine passes."""
         await self._find(agent_id)
@@ -430,10 +452,12 @@ class Machines:
             return "stopped"
         return "error"
 
-    async def last_start(self, agent_id: str) -> str | None:
-        """The time of the last start in Incus (``states.start_time``)."""
+    async def owner(self, agent_id: str) -> tuple[str, str | None]:
+        """The installation ID of the machine, or an empty text, and the time of its
+        last start in Incus (``states.start_time``)."""
         data = await self._incus.instance(self.paths(agent_id).machine)
-        return start_time(data.get("last_used_at"))
+        found = (data.get("config") or {}).get(INSTALLATION_KEY) or ""
+        return str(found), start_time(data.get("last_used_at"))
 
     async def disk_use(self, agent_id: str) -> DiskUse | None:
         """The live disk use of the machine, or ``None`` when the kernel
@@ -830,7 +854,7 @@ class Machines:
         paths = self.paths(agent_id)
         self._egress_checked.discard(paths.machine)
         async with self._lock(paths.machine):
-            await self._check_own(agent_id)
+            await self.check_own(agent_id)
             with self.stopping(agent_id):
                 await self._stop_locked(paths, force=force)
                 self._layout_warned.discard(paths.machine)
@@ -895,7 +919,7 @@ class Machines:
         return {
             "limits.memory": f"{limits.memory_mib}MiB",
             "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
-            "limits.processes": str(config.processes),
+            "limits.processes": str(limits.processes),
             "security.idmap.isolated": "true",
             "security.idmap.base": str(base),
             "raw.lxc": paths.raw_lxc(),
@@ -1073,7 +1097,7 @@ class Machines:
         disk grew."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
-            await self._check_own(agent_id)
+            await self.check_own(agent_id)
             try:
                 await self._incus.snapshot_create(paths.machine, snapshot, paths)
             except IncusError as err:
@@ -1094,7 +1118,7 @@ class Machines:
         this snapshot: a device with a missing source stops the next start."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
-            await self._check_own(agent_id)
+            await self.check_own(agent_id)
             if await self._mounted(paths) == snapshot:
                 await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
             try:
@@ -1175,7 +1199,7 @@ class Machines:
         """Take ``/mnt/broken`` away. False when it was not there."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
-            await self._check_own(agent_id)
+            await self.check_own(agent_id)
             return await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
 
     async def mounted(self, agent_id: str) -> str | None:
@@ -1204,21 +1228,18 @@ class Machines:
         return {"type": "disk", "path": "/", "pool": paths.pool, "size": f"{size}B"}
 
     async def _grow(self, paths: MachinePaths, agent_id: str) -> None:
+        data = await self._incus.instance(paths.machine)
+        now = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
+        root = self._root(paths, reserve=True, agent_id=agent_id)
         await self._incus.patch(
-            paths.machine,
-            {
-                "devices": {
-                    ROOT_DEVICE: self._root(paths, reserve=True, agent_id=agent_id)
-                }
-            },
-            paths,
+            paths.machine, {"devices": {ROOT_DEVICE: _resized(paths, now, root)}}, paths
         )
 
     async def apply_limits(self, agent_id: str) -> bool:
-        """Set the memory, the CPU time and the root disk of the machine to the
-        limits of the agent (TASK-210.30). Incus applies them to a machine that
-        runs. The reserve of a full disk stays. Return true when the machine
-        changed.
+        """Set the memory, the CPU time, the processes and the root disk of the
+        machine to the limits of the agent (TASK-210.30). Incus applies them to a
+        machine that runs. The reserve of a full disk stays. Return true when the
+        machine changed.
 
         The machine keeps the limits that the app wrote last
         (``user.hagent.limits``). While they are the wanted ones, the app writes
@@ -1234,6 +1255,7 @@ class Machines:
             want = {
                 "limits.memory": f"{limits.memory_mib}MiB",
                 "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
+                "limits.processes": str(limits.processes),
                 LIMITS_KEY: limits.mark(),
             }
             body: dict[str, Any] = {
@@ -1241,30 +1263,29 @@ class Machines:
             }
             reserve = agent_id in self.reserve_used
             root = self._root(paths, reserve=reserve, agent_id=agent_id)
-            if ((data.get("devices") or {}).get(ROOT_DEVICE) or {}) != root:
-                body["devices"] = {ROOT_DEVICE: root}
+            now = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
+            if size_bytes(now.get("size")) != size_bytes(root["size"]):
+                body["devices"] = {ROOT_DEVICE: _resized(paths, now, root)}
             await self._incus.patch(paths.machine, body, paths)
         _LOG.info("machine %s has new limits: %s", paths.machine, limits)
         return True
 
     async def limits_now(self, agent_id: str) -> dict[str, float | None]:
         """The limits in the Incus config of the machine, for ``GET /self``
-        (TASK-292.22). While Incus does not answer, the last values that it
-        gave."""
+        (TASK-292.22). While Incus does not answer, the app does not know them:
+        each one is ``None``."""
         paths = self.paths(agent_id)
         try:
             data = await self._incus.instance(paths.machine)
         except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
             _LOG.warning("cannot read the limits of %s: %s", paths.machine, err)
-            return self._limits_read.get(agent_id) or in_incus({}, 0)
+            return in_incus({}, 0)
         size = self._config.root_size_bytes(
             reserve=agent_id in self.reserve_used,
             disk_gib=1,
             image_mib=self.image_mib_of(agent_id),
         )
-        found = in_incus(data, size - 2**30)
-        self._limits_read[agent_id] = found
-        return found
+        return in_incus(data, size - 2**30)
 
     async def _free_idmap_base(self) -> int:
         """The lowest free pinned idmap base. Each isolated instance of the

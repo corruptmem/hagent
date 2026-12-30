@@ -4,6 +4,7 @@ names it. It never deletes one by itself: a person deletes or adopts it."""
 from __future__ import annotations
 
 import copy
+import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from typing import Any, cast
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http.server import _error_middleware
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.lifecycle import MachineError
@@ -177,6 +179,48 @@ async def test_a_known_agent_never_changes_a_machine_of_another_installation(
     await wait_until(lambda: not env.router._changes)
     assert fake.writes() == []
     assert fake.instances == before
+
+
+async def test_the_files_of_a_machine_of_another_installation_stay(env: Env) -> None:
+    """The two installs can use the same folder of the machines."""
+    (agent_id,) = await _machines(env, 1)
+    folder = Path(env.machine._machines().paths(agent_id).meta_dir)
+    assert (folder / "brief.md").exists()
+
+    def files() -> dict[str, bytes]:
+        return {
+            str(p.relative_to(folder)): p.read_bytes()
+            for p in folder.rglob("*")
+            if p.is_file()
+        }
+
+    before = files()
+    await _restart(env, own=OTHER)
+    agent = await env.h.agents.get(agent_id)
+    data = agent.definition.to_data()
+    data["operator_instructions"] = "Other instructions"
+    await env.h.agents.update(
+        agent_id, AgentDefinition.from_json(json.dumps(data)), base_version=None
+    )
+    await wait_until(lambda: not env.router._changes)
+    await env.machine.check_metadata()
+    with pytest.raises(MachineError, match="another installation"):
+        await env.machine.ensure(agent_id)
+    assert files() == before
+    # An app that cannot ask Incus also writes nothing.
+    await _restart(env)
+    old = files()
+    data["operator_instructions"] = "Third instructions"
+    _fake(env).instance_error = True
+    await env.h.agents.update(
+        agent_id, AgentDefinition.from_json(json.dumps(data)), base_version=None
+    )
+    await wait_until(lambda: not env.router._changes)
+    await env.machine.check_metadata()
+    assert files() == old
+    _fake(env).instance_error = False
+    await env.machine.check_metadata()
+    assert b"Third instructions" in files()["brief.md"]
 
 
 async def test_an_update_gives_the_known_machines_the_id_and_goes_on(

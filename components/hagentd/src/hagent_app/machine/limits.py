@@ -35,10 +35,14 @@ class Limits:
     memory_mib: int
     cpu_percent: int
     disk_gib: int
+    processes: int
 
     def mark(self) -> str:
         """The value of the config key ``user.hagent.limits``."""
-        return f"{self.memory_mib}MiB {self.cpu_percent}% {self.disk_gib}GiB"
+        return (
+            f"{self.memory_mib}MiB {self.cpu_percent}% {self.disk_gib}GiB"
+            f" {self.processes}"
+        )
 
 
 _SIZE = re.compile(r"^(\d+)\s*([kKMGT]?i?B?)$")
@@ -100,7 +104,7 @@ def effective(config: MachineConfig, limits: MachineLimits | None) -> Limits:
             cpu = min(max(round(limits.cpus * CPU_PERCENT), 1), cpu)
         if limits.disk_gib is not None:
             disk = min(limits.disk_gib, disk)
-    return Limits(memory, cpu, disk)
+    return Limits(memory, cpu, disk, config.processes)
 
 
 def _limit_issue(

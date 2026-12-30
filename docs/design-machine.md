@@ -1505,7 +1505,7 @@ budget day from the meter (TASK-210.4).
   no agent can stop the others with a large call that costs nothing.
 - `limits` gives the limits in the Incus config of the machine (TASK-292.22). A
   value is `null` when Incus has no limit that the app can read. While Incus does
-  not answer, the app gives the last values that it read.
+  not answer, each value is `null`: the app does not know the limits then.
 - `allowed_models` gives each permitted model key once. The previous
   choice of an existing machine comes first if permitted. Next comes
   `openai/gpt-5-mini` if permitted, then literal entries in setting order,
@@ -3833,7 +3833,15 @@ The config key `user.hagent.limits` holds the limits that the app wrote last
 (TASK-292.22). The app writes the limits when this key is not the wanted value,
 in one patch with the key. So a patch that failed runs again. A limit that a
 person changed with Incus stays until the limits of the agent or the settings
-change. `GET /self` reads the limits from the Incus config, so it shows what the
+change. A machine from an app without this key gets the limits once, at the first
+start after the update. This can raise a limit that a person lowered with Incus,
+because the app cannot tell it from an old one.
+
+The app writes the root disk only when its size is another one. It then keeps the
+settings `limits.read`, `limits.write`, `limits.max`, `size.state` and
+`boot.priority` of the disk. It names each other setting that it removes in the log.
+
+`GET /self` reads the limits from the Incus config, so it shows what the
 machine has. A limit that Incus does not have is `null`.
 
 **A full disk (TASK-210.38).** Incus writes its own files, for example
@@ -5034,8 +5042,12 @@ the **repair**. It does these steps:
 - The repair starts a machine only after a start of the app that failed. It starts
   no machine in the maintenance mode, and it plans no start for the end of the mode.
 - A machine that crashed stays off. So does a machine that the operator stopped.
-- After each failed repair of one agent, the next one waits longer: 1, 2, 4, 8 and
-  then 15 minutes.
+- After each failure of one step of an agent, the next try of this step waits
+  longer: 1, 2, 4, 8 and then 15 minutes. Another step has its own time: a new stop
+  does not wait because an old start or a change of the limits failed.
+- At most 4 repair tasks run. The next look does not wait for them, so one slow
+  machine does not hold the others. The stops and the deletes go first, and the
+  other steps take at most 2 of the tasks.
 - The repair skips an agent while another step of its machine runs.
 - The status of the agent names the failed step and its error until the step
   works. A deleted agent has no status, so System health shows its machine.
@@ -5049,8 +5061,10 @@ the **repair**. It does these steps:
 - **A revert that the app did not finish.** The table `machine_reverts` has a row
   while a revert runs: from the save of the broken version to the wake item. When the
   app finds a row, it stops the machine, restores the version again, sets the values
-  of the outer shell and puts the wake item into the inbox. Then it deletes the row.
-  Only after this can the machine start.
+  of the outer shell and puts the wake item into the inbox. It deletes the row in the
+  same transaction, so the agent gets one item. The item goes in also when the inbox
+  is full. Only after this can the machine start. When the transaction fails, the
+  row stays and the machine stays off until the repair tries again.
 - The second restore loses no work, because the app first looks at the time of the
   last start in Incus. When the machine started since the revert began, the app
   keeps the disk as it is, deletes the row and writes an error to the log. This is
@@ -5059,6 +5073,10 @@ the **repair**. It does these steps:
   mode. It does not start the machine then.
 - When a version of the revert is gone, the app does the same.
 - A fault of Incus leaves the row. The repair tries again.
+- The row holds the installation ID of the app that began the revert. Another
+  install, for example one with a restored database and a new ID, does not go on
+  with it and does not change the machine. After a person adopted the machine, the
+  app deletes the row and keeps the disk.
 
 ### Unknown machines (TASK-292.8)
 
@@ -5078,7 +5096,9 @@ and versions can be the only copy of the work of an agent.
   Its disk and its versions stay. The retention of the versions leaves it alone.
 - The app never changes a machine with the ID of another install: it does not
   start, stop or delete it, also not when the database has an agent with the same
-  ID. The maintenance mode of this install does not count it.
+  ID. It also leaves the files below `/hagent/run` of this machine as they are, and
+  it writes none before Incus tells the ID. The maintenance mode of this install
+  does not count it.
 - An empty database has a new installation ID. The machines of the old database
   then count as machines of another install, so the app names them and leaves
   them as they are.

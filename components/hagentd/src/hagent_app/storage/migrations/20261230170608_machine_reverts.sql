@@ -6,10 +6,12 @@
 --   version       the version that the machine goes back to.
 --   broken        the version with the state before the revert.
 --   mount_broken  1: the operator asked for /mnt/broken.
+--   installation_id  the install that began the revert. Only it goes on.
 CREATE TABLE machine_reverts (
     agent_id TEXT PRIMARY KEY REFERENCES agents (id),
     version TEXT NOT NULL,
     broken TEXT NOT NULL,
     mount_broken INTEGER NOT NULL,
+    installation_id TEXT NOT NULL,
     started_at TEXT NOT NULL
 ) STRICT;
