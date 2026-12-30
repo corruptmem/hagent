@@ -38,7 +38,7 @@ from hagent_app.settings.model import (
     parse_patch,
     setting_names,
 )
-from hagent_app.storage import Database
+from hagent_app.storage import Database, message_limits
 from hagent_app.tools import ToolContext, audit
 from hagent_app.tools.audit import AuditCall, AuditLog
 from helpers.agents import definition
@@ -491,3 +491,25 @@ async def test_expire_denials_including_last_id(db: Database) -> None:
     await db.run(fill)
     await prune(db, POLICY, NOW, pause=0)
     assert not await db.run(lambda c: keys(c, "tool_audit"))
+
+
+async def test_chat_upgrade_in_small_batches(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await make_agent(db, "A")
+    monkeypatch.setattr(message_limits, "CHAT_BYTES", 2048)
+    monkeypatch.setattr(message_limits, "BATCH", 2)
+
+    def legacy(c: sqlite3.Connection) -> list[str]:
+        posts = [add_post(c, agent, at(i)) for i in range(5)]
+        c.execute("DELETE FROM message_sizes")
+        c.execute(
+            "INSERT INTO message_backfill SELECT 'chat',MAX(rowid) FROM code_chat_posts"
+        )
+        return posts
+
+    posts = await db.run(legacy)
+    assert await db.run(message_limits.backfill) == 2
+    assert await db.run(lambda c: keys(c, "code_chat_posts")) == set(posts)
+    await prune(db, POLICY, NOW, pause=0)
+    assert await db.run(lambda c: keys(c, "code_chat_posts")) == set(posts[:2])

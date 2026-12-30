@@ -66,6 +66,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.harness.kinds import LEGACY_KIND
 from hagent_app.settings.model import DEFAULT_RECORD_RETENTION
+from hagent_app.storage import message_limits
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -118,9 +119,7 @@ _KINDS = (
         "code_chat_posts",
         "id",
         "created_at",
-        # A pin names its post as ``post-<ID>`` (``pins.store``).
-        "'post-' || id NOT IN"
-        " (SELECT message_id FROM code_pins WHERE agent_id = :agent)",
+        message_limits.CHAT_REMOVABLE,
     ),
     # The operator side of the chat of a machine agent (TASK-210.16): its
     # messages and answers are inbox items. A waiting item stays.
@@ -386,7 +385,11 @@ async def _prune_chat(  # noqa: PLR0913 - the parts of the run
     each kind (``_KINDS``)."""
     chat_before = _cutoff(now, policy.chat_days)
     floor = _cutoff(now, CAP_FLOOR_DAYS)
+    while await batch(message_limits.backfill):
+        pass
     for agent_id in await db.run(chat_agents):
+        while count := await batch(partial(message_limits.prune_chat, agent=agent_id)):
+            report.add("code_chat_posts", count)
         for rule in _KINDS:
             if agent_id in live:
                 age = chat_before

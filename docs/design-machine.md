@@ -3941,6 +3941,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Drafts | 20 at the same time | message service | `rate_limited` |
 | Named people | 50 on one message | message service | `bad_request` |
 | Radio queries and stream starts | 600 in 60 s per channel, as for HA reads | channel server | `rate_limited` |
+| Agent messages | 600 new texts in one hour including drafts, as for steps. Texts and steps share 256 MiB per agent, at least 1 KiB per post for metadata. This fits 1,000 maximum-size posts. | message service | `rate_limited` or remove oldest unpinned posts first |
 | Steps | 600 in one hour | message service | `rate_limited` |
 | Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
 | Inbox items waiting | 1000 queued or leased for each inbox; events count only against events; changes of inputs count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |

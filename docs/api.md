@@ -5085,6 +5085,10 @@ pinned message. The provider calls stay, so the cost totals stay. The cap
 never deletes an invocation that a provider call names, and no row that is
 newer than 8 days.
 
+The byte limit of 256 MiB for agent posts also applies to recent posts.
+Each post counts for at least 1 KiB. Open pins, requests, questions and
+drafts stay. The app counts existing posts in batches after an update.
+
 ### Audit log
 
 `GET api/inspect/audit?agent_id=&decision=&tool=&before=&limit=&view=`
