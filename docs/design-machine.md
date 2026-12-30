@@ -3488,7 +3488,8 @@ out:
 - an address in the title of an integration. Some integrations use the address of the
   thing as the title, for example Ping. The app puts `…` in the place of each IP or MAC
   address, URL and email address, before it keeps the title. So a search does not find
-  the address (`machine/public_title.py`). A name such as `cam.example.com` with no
+  the address (`machine/public_title.py`). It looks at the first 500 characters of a title
+  and keeps at most 200 of the result. A name such as `cam.example.com` with no
   `://` stays, and each title and device name that a person chose stays too;
 - diagnostics.
 

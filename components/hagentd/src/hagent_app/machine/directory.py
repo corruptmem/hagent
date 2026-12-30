@@ -55,6 +55,8 @@ _LOG = logging.getLogger(__name__)
 
 # The things that one step of a search looks at.
 PART = 250
+# The titles of integrations that one step looks at (``public_title``).
+TITLES = 5
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 # A page ends before this many bytes of JSON. The shell of an agent shows only 16 KB
@@ -97,9 +99,11 @@ class Integration:
     state: str
 
 
-def _integrations(raw: Any) -> dict[str, Integration]:
+async def _integrations(raw: Any) -> dict[str, Integration]:
     found = {}
-    for item in raw if isinstance(raw, list) else ():
+    for number, item in enumerate(raw if isinstance(raw, list) else ()):
+        if number % TITLES == 0:
+            await asyncio.sleep(0)
         if not isinstance(item, Mapping) or not isinstance(item.get("entry_id"), str):
             continue
         if item.get("source") == "ignore":
@@ -146,7 +150,7 @@ class Integrations:
             self._good = False
             self._next = self._clock() + ENTRIES_RETRY
             return
-        self._entries = _integrations(raw)
+        self._entries = await _integrations(raw)
         self._good = True
         self._next = self._clock() + ENTRIES_TTL
 

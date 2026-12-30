@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 from urllib.parse import quote
 
 import pytest
 from hagent_app.machine import directory
+from hagent_app.machine.public_title import MAX_RAW, MAX_SHOWN, masked, public_title
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.notes import note_version
 from helpers.home import DEV_BEDROOM, DEV_KITCHEN
@@ -286,7 +288,9 @@ async def test_a_disabled_device_stays_out(env: Env) -> None:
         ("host.192.0.2.17", "host.…"),
         ("2001:db8::17", "…"),
         ("Router fe80::1%eth0", "Router …"),
-        ("IP:fe80::17", "IP…"),
+        ("IP:fe80::17", "IP:…"),
+        ("fe80::17/64", "…"),
+        ("(::1)", "(…)"),
         ("2001:db8:0:0:0:0:0:17", "…"),
         ("::ffff:192.0.2.17", "…"),
         ("Camera [2001:db8::17]:8123", "Camera …"),
@@ -304,6 +308,8 @@ async def test_a_disabled_device_stays_out(env: Env) -> None:
         ("Version 2026.12.3", "Version 2026.12.3"),
         ("Home: lights @ night", "Home: lights @ night"),
         ("Dead beef cafe", "Dead beef cafe"),
+        ("Cafe::Door", "Cafe::Door"),
+        ("Lights :: hall", "Lights :: hall"),
     ],
 )
 async def test_a_title_has_no_address(env: Env, title: str, shown: str) -> None:
@@ -317,6 +323,57 @@ async def test_a_title_has_no_address(env: Env, title: str, shown: str) -> None:
             if word in title.casefold():
                 found = await _get(env, f"integrations?q={word}")
                 assert found["total"] == 0, word
+
+
+@pytest.mark.parametrize(
+    "address", ["private01@example.test", "192.0.2.17", "fe80::17"]
+)
+def test_a_cut_title_has_no_part_of_an_address(address: str) -> None:
+    """Second review, MUST 1: for each place of the address in a long title. The
+    last title gets short, so its end shows."""
+    for size in range(MAX_RAW + 5):
+        xs = "x" * size + " "
+        for filler in (xs, "ab " * (size // 3), "x://" + xs):
+            shown = public_title(filler + address + " end")
+            assert len(shown) <= MAX_SHOWN + 1
+            left = shown.replace("x", "").replace("ab", "")
+            assert set(left) <= set(" …end"), (size, shown)
+
+
+def test_a_long_title_with_no_space_is_hidden() -> None:
+    assert public_title("x" * (MAX_RAW + 1)) == "…"
+    assert public_title("x" * MAX_RAW) == "x" * MAX_SHOWN + "…"
+
+
+@pytest.mark.parametrize(
+    "part",
+    ["a", "1", "f", ":", "1.", "a.", "ab:", "ab-", "a:", "::", "@", "a@", "[", "+"],
+)
+def test_the_time_of_a_title_grows_with_its_length(part: str) -> None:
+    """Second review, MUST 2. 30,000 characters take some ms. When the time grows
+    with the square, they take half a minute. The app gives 500 characters at most."""
+    start = time.process_time()
+    masked(part * (30_000 // len(part)))
+    assert time.process_time() - start < 3
+
+
+async def test_the_event_loop_runs_while_the_app_reads_the_titles(env: Env) -> None:
+    entries = [
+        {"entry_id": f"e{n}", "domain": "x", "title": "ab" * 250, "state": "loaded"}
+        for n in range(1000)
+    ]
+    turns = 0
+
+    async def count() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    counter = asyncio.create_task(count())
+    found = await directory._integrations(entries)
+    counter.cancel()
+    assert (len(found), turns >= 1000 // directory.TITLES) == (1000, True)
 
 
 async def test_an_integration_has_no_secret(env: Env) -> None:
