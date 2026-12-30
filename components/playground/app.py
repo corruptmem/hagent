@@ -65,6 +65,10 @@ def options(
             "image_origins": ["http://incus.playground.invalid:8080"],
             "origin_port_first": first_port,
             "origin_port_last": last_port,
+            # The real limits of a machine (compose.yaml): its files and its programs
+            # have this memory together.
+            "memory_mib": 2048,
+            "disk_gib": 2,
         },
         "providers": providers,
     }

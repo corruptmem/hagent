@@ -86,6 +86,8 @@ export function rowText(
   agentName?: (id: string) => string,
 ): string | undefined {
   const value = getPath(d, path);
+  if (path === "guardrails.max_ha_changes" && value == null)
+    return "No additional limit";
   if (path === "budget.daily_usd" && value === null) return "Settings default";
   if (
     path === "guardrails.output_keys" &&
