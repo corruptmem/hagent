@@ -8,6 +8,7 @@ event (``record``), and nothing else.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import sys
@@ -65,6 +66,12 @@ class Front:
                 self._write(f"[to {place}]\n{event['answer']}")
         elif event["type"] == "turn_failed" and event.get("destination") != "stdout":
             self._write(f"[failed] {event.get('reason')}")
+
+    @staticmethod
+    def note(text: str) -> None:
+        """A line for the person. It goes to stderr, so stdout has only the answers."""
+        with contextlib.suppress(OSError, ValueError):
+            print(f"agent-cli: {text}", file=sys.stderr, flush=True)
 
     def answer(self, text: str) -> None:
         """An answer for stdout. With ``--json``, the end of the turn has it."""

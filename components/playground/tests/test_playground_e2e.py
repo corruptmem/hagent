@@ -1240,6 +1240,56 @@ def test_a_dead_agent_starts_again_when_a_child_holds_its_output(world: World) -
     assert "playground: the agent ended with -9" in {line["text"] for line in lines}
 
 
+def test_a_person_stops_a_turn_and_the_agent_goes_on(world: World, page: Page) -> None:
+    """TASK-293.1: the machine and the process of the agent go on."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    find = "pgrep -f '[s]leep 7531' || true"
+    born = "pgrep -o -f '[p]ython -m agentd'"
+    before = world.inside(slot, born)
+    send = {"text": "run: sleep 7531; echo never"}
+    world.app(f"agents/{agent}/chat/messages", "POST", send)
+    until(lambda: world.inside(slot, find).strip(), "command of the turn")
+    page.goto(f"{world.playground.url}/agents/{agent}/chat")
+    stop = page.get_by_role("button", name="Stop", exact=True)
+    stop.wait_for(timeout=30_000)
+    shot(page, "stop")
+    stop.click()
+    until(lambda: not world.inside(slot, find).strip(), "end of the command", 10)
+    page.get_by_text("Stopped before the end").last.wait_for(timeout=30_000)
+    ended = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=1")["items"][0]
+    assert ended["stopped"]
+    assert ended["data"]["ended_by"] == "operator"
+    # The next item starts, and no answer of the stopped one comes.
+    assert "next" in world.run(agent, "echo next")
+    assert not any("never" in text for text in world.texts(agent))
+    assert world.inside(slot, born) == before
+
+
+def test_the_agent_runs_a_session_of_its_own(world: World) -> None:
+    """TASK-295.2: a turn in another process, started in the shell of the agent."""
+    agent = world.agents[0]
+    # One line: the scripted model reads the command up to the end of the line.
+    one = "agent-cli --one --new e2e-job --prompt 'run: echo $((6*7))'; echo code $?"
+    out = world.run(agent, one)
+    assert "42" in out
+    assert "code 0" in out
+    more = "agent-cli --one --continue e2e-job --json --prompt hello | tail -n 1"
+    end = json.loads(world.run(agent, more))
+    assert end["type"] == "turn_finished"
+    assert end["destination"] == "stdout"
+    assert end["cost_usd"] is not None
+    assert "code 2" in world.run(
+        agent, "agent-cli --one --continue none --prompt x; echo code $?"
+    )
+    # The turns of both sessions stay, and only root can open them.
+    root = "/var/lib/agentd/sessions"
+    assert "e2e-job\nmain" in world.run(agent, f"ls {root}")
+    assert "700" in world.run(agent, f"stat -c %a {root}/main")
+    log = world.run(agent, f"cat {root}/e2e-job/turns/*/0001-*/turn.jsonl | tail -n 1")
+    assert json.loads(log)["type"] == "turn_finished"
+
+
 def _shutdown_items(world: World, agent: str) -> dict[str, Any]:
     """The data of the items about a planned stop that the agent took, by event."""
     page = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=50")

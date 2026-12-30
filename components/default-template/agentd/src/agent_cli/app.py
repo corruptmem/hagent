@@ -65,6 +65,9 @@ async def run(  # noqa: PLR0913 - the parts of the process
     for a session or an inbox that this process cannot use."""
     store = Store(settings.state)
     session = open_session(store, options)
+    named = options.new or options.resume or options.open
+    if not (named or options.json or session.ephemeral):
+        front.note(f"the session is {session.name}")
     try:
         if options.inbox is not None:
             inbox = store.inbox(options.inbox)
