@@ -1,0 +1,29 @@
+---
+id: TASK-289
+title: Agents see the name and the entity ID of everything in Home Assistant
+status: In Progress
+assignee:
+  - '@claude'
+created_date: '2026-12-30 02:29'
+labels:
+  - machine
+dependencies: []
+priority: high
+type: feature
+ordinal: 468000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+A person talks about things by the name that they see in Home Assistant, and can rename an entity and its entity ID. An agent sees the names of its read scope only, and it does not always know the entity ID that Home Assistant uses now for its own outputs and inputs. So the agent and the person do not speak about the same thing. The operator asked on 2026-12-30 that agents see the friendly name and the current entity ID of everything in Home Assistant.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 An agent can find each entity of Home Assistant by a part of its friendly name, its entity ID, its device or its area, also outside its read scope, and gets the current friendly name, entity ID, device, area and domain
+- [ ] #2 For an entity outside the read scope the answer has no state, no attributes and no history, and says that the agent cannot read it; a test proves this
+- [ ] #3 The lists of the own outputs and inputs of an agent show the entity ID and the friendly name that Home Assistant uses now, also after a person changed them
+- [ ] #4 A renamed entity shows its new name and entity ID with no restart, and an answer during an outage of Home Assistant says that it can be old
+- [ ] #5 hagent-cli has a command for the search, the output stays short with 5,000 entities, and the instructions of the default agent tell it to use the names that the person sees
+<!-- AC:END -->
