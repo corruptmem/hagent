@@ -1,0 +1,34 @@
+---
+id: TASK-293.9
+title: 'Versions panel: the operator saves a version with a label'
+status: To Do
+assignee: []
+created_date: '2026-12-30 04:51'
+labels:
+  - review
+  - idea
+dependencies: []
+parent_task_id: TASK-293
+priority: low
+type: feature
+ordinal: 526000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Who and when: each operator before a risky step that is no definition change: a change in the terminal panel, an update of packages, or a message that asks the agent for a large change.
+
+Today: `machine/version_api.py:60-67` has list, revert, delete, export and unmount, and no save. Only the agent, the daily task and a definition change save a version.
+
+Size: small.
+
+Source: code review of 2026-12-30, feature S9. The operator has not selected this idea yet.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 `POST api/agents/{id}/machine/versions` with an optional label saves a version with the reason `operator`, under the agent lock.
+- [ ] #2 The retention keeps a fixed number of them and never removes the newest one.
+- [ ] #3 The versions panel has the control and shows the new version with its label.
+<!-- AC:END -->

@@ -1,0 +1,35 @@
+---
+id: TASK-292.39
+title: 'Install guide and design documents: correct what the code does not do'
+status: To Do
+assignee: []
+created_date: '2026-12-30 04:49'
+labels:
+  - review
+  - docs
+dependencies: []
+parent_task_id: TASK-292
+priority: low
+type: docs
+ordinal: 511000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The backup step of an update loses the way back at the second update. Some documents describe old behaviour, and some code and help texts have no user.
+
+Source: code review of 2026-12-30, findings F74, F84, F85, F86, F87, F88. The private review report holds the places in the code and the proof.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The backup command of the update section gives a new folder at each update.
+- [ ] #2 The update section names where the notes of an unreleased `main` are.
+- [ ] #3 No key of `help.ts` and no rule of `motion.css` is unused, and the web README names no removed code.
+- [ ] #4 The event table of `docs/api.md` has a row for the topic `programs`.
+- [ ] #5 `docs/design-machine.md` gives the true default egress list, and `docs/design.md` describes the hold after a refused channel call.
+- [ ] #6 The UI shows the divider, or the documents and `chat_entries` hold no divider.
+- [ ] #7 The table 'The export leaves out' of the install guide has rows for the access of connected programs and for `machine-proposals/`.
+- [ ] #8 `providers/breakpoints.py` holds no code that nothing reaches.
+<!-- AC:END -->

@@ -1,0 +1,35 @@
+---
+id: TASK-292.1
+title: >-
+  Model relay: closed list of request fields, no provider tools and no media by
+  URL
+status: To Do
+assignee: []
+created_date: '2026-12-30 04:45'
+labels:
+  - review
+  - security
+dependencies: []
+parent_task_id: TASK-292
+priority: high
+type: bug
+ordinal: 473000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The model API of the channel passes request fields that it does not know. The relay must pass only fields that the app can check and price, so that a model call cannot go around the egress list or the budget.
+
+Source: code review of 2026-12-30, findings F1, F3, D1. The private review report holds the places in the code and the proof.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The relay refuses a top-level request field that is not in its list, and the answer names the field. A test holds the list for each surface.
+- [ ] #2 A request for a tool that the provider runs is refused, and the provider gets no request. One test for each surface.
+- [ ] #3 Media by URL and remote MCP servers are refused.
+- [ ] #4 A field that changes the price or delays the work is refused or priced. A test covers each one.
+- [ ] #5 The relay passes only the beta headers of a fixed list.
+- [ ] #6 `docs/design.md` section 19 and `docs/design-machine.md` section 5.1 state the rule.
+<!-- AC:END -->
