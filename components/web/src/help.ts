@@ -1402,9 +1402,12 @@ export const UNKNOWN_MACHINES = {
     `${count === 1 ? "One machine has" : `${String(count)} machines have`} no agent here. hagent never deletes such a machine by itself. Adopt it to use it again, or delete it.`,
   state: { running: "Running", stopped: "Stopped" },
   reason: (machine: {
-    reason: "no_agent" | "other_installation" | "other_name";
+    reason: "no_agent" | "other_installation" | "other_name" | "delete_failed";
     agent: string | null;
+    error: string | null;
   }) => {
+    if (machine.reason === "delete_failed")
+      return `You deleted the agent of this machine, but the delete of the machine failed. hagent tries again. Error: ${machine.error ?? "unknown"}.`;
     if (machine.reason === "other_installation")
       return machine.agent === null
         ? "Another installation of hagent made this machine. hagent does not change it."

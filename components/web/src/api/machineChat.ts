@@ -713,7 +713,7 @@ export const getMachinePool = () =>
 /** One machine that no agent has (TASK-292.8). */
 export interface UnknownMachine {
   name: string;
-  reason: "no_agent" | "other_installation" | "other_name";
+  reason: "no_agent" | "other_installation" | "other_name" | "delete_failed";
   /** The live agent with the ID of the machine, or null. */
   agent: string | null;
   state: "running" | "stopped";
@@ -721,6 +721,8 @@ export interface UnknownMachine {
   versions: number;
   deletable: boolean;
   adoptable: boolean;
+  /** The error of the delete, for `delete_failed`. */
+  error: string | null;
 }
 
 export const getUnknownMachines = () =>

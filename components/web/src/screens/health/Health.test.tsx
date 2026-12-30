@@ -113,6 +113,7 @@ describe("the machines without an agent (TASK-292.8)", () => {
     versions: 3,
     deletable: true,
     adoptable: true,
+    error: null,
   };
 
   function unknown(...machines: object[]) {
@@ -200,6 +201,18 @@ describe("the machines without an agent (TASK-292.8)", () => {
     expect(dialog).toHaveTextContent("Heating");
     expect(dialog).toHaveTextContent("the other installation does not run");
     expect(within(dialog).queryByLabelText("Name of the agent")).toBeNull();
+  });
+
+  it("shows the error of a delete that failed", async () => {
+    unknown({
+      ...found,
+      reason: "delete_failed",
+      adoptable: false,
+      error: "the pool is busy",
+    });
+    const region = await card();
+    expect(region).toHaveTextContent("hagent tries again");
+    expect(region).toHaveTextContent("Error: the pool is busy.");
   });
 
   it("shows no card when each machine has an agent", async () => {

@@ -50,11 +50,14 @@ const STATE: Record<MachineRunState, { text: string; tone: string }> = {
 const FAULT = { text: "Stopped after a fault", tone: "bad" };
 const BUSY = new Set<MachineRunState>(["starting", "stopping", "restarting"]);
 
-const FAILED: Record<MachineAction, string> = {
+const FAILED: Record<MachineAction | "limits", string> = {
   stop: "The machine did not stop. It still runs.",
   start: "The machine did not start.",
   restart: "The restart failed.",
+  limits: "The machine did not get its new limits.",
 };
+
+const FAILED_CAUSE = "Error: ";
 
 const ASK = {
   stop: {
@@ -158,7 +161,10 @@ function Machine({
       ) : null}
       {data.failed && !BUSY.has(data.state) ? (
         <p className="error-box" role="alert">
-          {FAILED[data.failed]} The log of the app has the cause.
+          {FAILED[data.failed]}{" "}
+          {data.failed_error
+            ? `${FAILED_CAUSE}${data.failed_error}`
+            : "The log of the app has the cause."}
         </p>
       ) : null}
       {!data.enabled ? (
