@@ -4648,14 +4648,15 @@ provider sends the reply in chunks as it makes them.
 
 | Key | Default | Content |
 |---|---|---|
-| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above the request limit is cut to that limit, and the app logs a warning at start. |
+| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above the request limit is cut to that limit, and the app logs a warning at start. The streamed model calls of a machine have the same limit. |
 
 The **request limit** is fixed at 900 s (TASK-82.1 removed the option
 `chat_request_timeout_seconds`). It is the longest time for one chat
 request. It includes all retries and the read of the whole reply. A request
 past this limit fails with `ModelRequestTimeout` and is not retried. A
 native compaction request (`/responses/compact`) does not stream: the
-request limit is its read timeout and its deadline. An old stored value of
+request limit is its read timeout and its deadline. It is also the read timeout of an
+unstreamed model call of a machine. An old stored value of
 the removed option still loads, so that an upgrade does not fail.
 
 A failed call with no usage costs an estimate when the provider can have

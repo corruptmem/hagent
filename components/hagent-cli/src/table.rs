@@ -1850,7 +1850,7 @@ probabilities, and it pays from your budget.",
             arg("model", "MODEL", To::Body("model"), Ty::Word, "A key of model list with decisions true, for example openai/gpt-6-luna.").req(),
             arg("question", "JSON", To::Body("questions"), Ty::Value, "One question. Repeat the flag for more, at most 400.").many().req(),
         ],
-        errors: &["bad_request", "model_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
+        errors: &["bad_request", "model_not_allowed", "request_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
         example: "hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna \
 --question '{\"type\": \"predicate\", \"name\": \"water\", \"instructions\": \"Must the garden get water today?\"}'",
         notes: "Three types of question exist. predicate gives the probability of yes. choice has \
@@ -2661,7 +2661,8 @@ pub const CODES: &[Code] = &[
         "request_not_allowed",
         6,
         "No request can ask for this.",
-        "ask for exact entities and services, or tell the operator what you need",
+        "in a model call, remove the field that the text names. Else ask for exact entities and \
+services, or tell the operator what you need",
     ),
     code(
         "budget_spent",

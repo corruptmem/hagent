@@ -82,7 +82,9 @@ class ProvidersConfig:
     - ``unknown_price_reserve_usd``: the amount to reserve for a call when no
       price is known. ``None`` refuses such calls.
     - ``chat_max_output_tokens``: the output token limit that the chat
-      reservation uses when the model settings set no ``max_tokens``.
+      reservation uses when the model settings set no ``max_tokens``. For a
+      call of a machine with no limit, it is the lowest limit that the relay
+      puts into the request (``output_limits.py``).
     - ``anthropic_max_output_tokens``: the ``max_tokens`` of each request
       of an ``anthropic`` chat model (TASK-195). The reservation of the
       meter uses the same value. Thinking tokens count against it, so the

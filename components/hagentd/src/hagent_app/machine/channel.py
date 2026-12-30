@@ -783,7 +783,7 @@ class ChannelServer:
         # One large parsed body of the app exists at a time. So the turn
         # limits it, and not the held bytes.
         async with request.app[MODEL_BODIES].turn(len(raw)):
-            body = await open_model_body(hold.worker, raw)
+            body = await open_model_body(hold.worker, raw, family)
             try:
                 # Before the dump: a number can grow, and ``raw`` goes now.
                 hold.resize(json_text.dump_size(len(raw), body.fields.values))

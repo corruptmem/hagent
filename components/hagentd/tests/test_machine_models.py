@@ -246,7 +246,9 @@ async def test_the_decision_model_is_also_a_normal_model(
         reply["usage"] = usage
     env.upstream.reply = lambda _r: _json(200, reply)
     for model, wanted in (("gpt-6-luna", 200), ("gpt-4o-mini", 403)):
-        body = {"model": f"openai/{model}", "input": "Hi", "messages": []}
+        body: dict[str, Any] = {"model": f"openai/{model}"}
+        name, content = ("input", "Hi") if path == "responses" else ("messages", [])
+        body[name] = content
         status, _, _ = await env.call("POST", f"/llm/openai/v1/{path}", body)
         assert status == wanted
     (sent,) = env.upstream.seen
@@ -444,8 +446,7 @@ async def test_a_stream_without_usage_costs_an_estimate(
     make_env: Callable[..., Awaitable[Env]],
 ) -> None:
     env = await make_env()
-    # The stock openai SDK sends no stream_options.include_usage; the
-    # channel adds no field, so the stream has no usage (B2).
+    # The channel asks for the usage, but this stream ends without it.
     chunks = [
         {"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]},
         {"choices": [{"index": 0, "delta": {"content": "x" * 300}}]},
@@ -479,7 +480,7 @@ async def test_a_stream_without_usage_costs_an_estimate(
     }
     status, _, _ = await env.call("POST", "/llm/openai/v1/chat/completions", body)
     assert status == 200
-    assert "stream_options" not in env.upstream.body()
+    assert env.upstream.body()["stream_options"] == {"include_usage": True}
     [row] = await env.rows()
     assert row["cost_source"] == "estimated"
     stats = json.loads(row["stream_stats"])
@@ -742,7 +743,7 @@ async def test_the_stock_anthropic_sdk_works_with_the_real_provider(
             model=ANTHROPIC_MODEL,
             max_tokens=64,
             messages=[{"role": "user", "content": "Name a colour."}],
-            extra_headers={"anthropic-beta": "b1"},
+            extra_headers={"anthropic-beta": "output-128k-2025-02-19"},
         ) as stream:
             streamed = await stream.get_final_message()
         assert streamed.content[0].text == "Blue. " * 40  # type: ignore[union-attr]
@@ -752,7 +753,8 @@ async def test_the_stock_anthropic_sdk_works_with_the_real_provider(
         assert str(sent.url) == f"{ANTHROPIC_BASE}/v1/messages"
         assert sent.headers["x-api-key"] == KEYS[2]
         assert "authorization" not in sent.headers
-    assert env.upstream.seen[1].headers["anthropic-beta"] == "b1"
+    beta = env.upstream.seen[1].headers["anthropic-beta"]
+    assert beta == "output-128k-2025-02-19"
     rows = await env.rows()
     assert [
         (
@@ -1117,7 +1119,9 @@ async def test_an_operator_turn_does_not_skip_the_budget(
             prepared = await relay.prepare(
                 "openai_chat",
                 AGENT,
-                InlineBody(b'{"model": "openai/gpt-4o-mini", "messages": []}'),
+                InlineBody(
+                    b'{"model": "openai/gpt-4o-mini", "messages": []}', "openai_chat"
+                ),
                 {},
             )
             await relay.send(prepared, _NullWriter())
@@ -1150,6 +1154,7 @@ def _image_body(family: Family, data: str) -> dict[str, Any]:
     )
     return {
         "model": "gpt-4o-mini",
+        "service_tier": "default",
         "max_tokens" if family == "openai_chat" else "max_output_tokens": 16,
         "messages" if family == "openai_chat" else "input": [
             {"role": "user", "content": [part]}
@@ -1384,6 +1389,8 @@ async def test_a_pdf_keeps_the_legacy_reservation(
     key = "input" if family == "openai_responses" else "messages"
     limit = "max_output_tokens" if family == "openai_responses" else "max_tokens"
     body = {"model": model, limit: 16, key: [{"role": "user", "content": [part]}]}
+    if family != "anthropic_messages":
+        body["service_tier"] = "default"
     status, raw, _ = await env.call("POST", path, body)
     assert status == 200, raw
     assert env.upstream.body() == body

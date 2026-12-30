@@ -192,6 +192,7 @@ async def test_refresh_stores_facts_and_keeps_first_seen(
             "newvendor/a",
             context_length=128_000,
             supported_parameters=["reasoning", "tools"],
+            top_provider={"max_completion_tokens": 9000},
         ),
         _model("newvendor/b", supported_parameters=["tools"]),
         _model("newvendor/pic", architecture={"output_modalities": ["image"]}),
@@ -210,6 +211,8 @@ async def test_refresh_stores_facts_and_keeps_first_seen(
         assert a.context_window == 128_000
         assert a.reasoning is True
         assert a.first_seen == now.isoformat()
+        assert catalogue.max_output("newvendor/a") == 9000
+        assert catalogue.max_output("newvendor/b") is None
         b = catalogue.get("openrouter", "newvendor/b")
         assert b is not None
         assert b.reasoning is False
@@ -255,14 +258,32 @@ async def test_stored_facts_load(providers_env: StartEnv) -> None:
     def run(conn: Any) -> None:
         conn.execute(
             "INSERT INTO openrouter_prices (model, kind, pricing, fetched_at,"
-            " context_length, reasoning, first_seen)"
-            " VALUES ('newvendor/a', 'chat', ?, 'v', 99000, 1, 'then')",
+            " context_length, reasoning, first_seen, max_output)"
+            " VALUES ('newvendor/a', 'chat', ?, 'v', 99000, 1, 'then', 9000)",
             (json.dumps(PRICED),),
         )
 
     await env.db.run(run)
     facts = await load_facts(env.db)
-    assert facts == {"newvendor/a": ListFacts(99000, True, "then")}
+    assert facts == {"newvendor/a": ListFacts(99000, True, "then", 9000)}
+
+
+async def test_a_list_of_an_older_release_is_stale(providers_env: StartEnv) -> None:
+    """It has no output limits, so the app does not wait for the next day."""
+    env = await providers_env()
+    now = datetime(2026, 12, 30, 1, 0, tzinfo=UTC)
+    prices = env.component.meter.prices
+    catalogue = ModelCatalogue(prices)
+    top = {"max_completion_tokens": 9000}
+    async with env.fake.client() as client:
+        refresher = ModelListRefresher(
+            env.db, prices, catalogue, OPENROUTER_BASE, client, clock=lambda: now
+        )
+        _reply_lists(env, _model("newvendor/a", top_provider=top))
+        assert await refresher.refresh_if_stale() is True
+        assert await refresher.refresh_if_stale() is False
+        catalogue.set_openrouter({"newvendor/a": ListFacts(128_000)})
+        assert await refresher.refresh_if_stale() is True
 
 
 # ------------------------------------------------------------------ routes
