@@ -73,11 +73,17 @@ export function isSettled(el: Element): boolean {
   return settle.now() - seen.since >= settle.ms;
 }
 
-/** The mark of a card that the chat must not move under a press. */
-const HOLD = "[data-hold]";
+/**
+ * The mark of a card that the chat must not move under a press. Its value is
+ * the ID of the request: the hold stays when the card mounts again in another
+ * place.
+ */
+const HOLD = "data-hold";
 
-function cardOf(target: EventTarget): Element | null {
-  return target instanceof Element ? target.closest(HOLD) : null;
+function cardOf(target: EventTarget): string | null {
+  return target instanceof Element
+    ? (target.closest(`[${HOLD}]`)?.getAttribute(HOLD) ?? null)
+    : null;
 }
 
 /**
@@ -85,8 +91,8 @@ function cardOf(target: EventTarget): Element | null {
  * the element that scrolls; `held` says if there is such a card now.
  */
 export function useHeldCard() {
-  const pointer = useRef<Element | null>(null);
-  const finger = useRef<Element | null>(null);
+  const pointer = useRef<string | null>(null);
+  const finger = useRef<string | null>(null);
   const handlers = useMemo(() => {
     const lift = (e: TouchEvent) => {
       if (e.touches.length === 0) finger.current = null;
@@ -109,9 +115,10 @@ export function useHeldCard() {
   }, []);
   const held = useCallback(
     () =>
-      [pointer.current, finger.current].some(
-        (card) => card?.isConnected && card.matches(HOLD),
-      ),
+      [...document.querySelectorAll(`[${HOLD}]`)].some((card) => {
+        const id = card.getAttribute(HOLD);
+        return id === pointer.current || id === finger.current;
+      }),
     [],
   );
   return { handlers, held };

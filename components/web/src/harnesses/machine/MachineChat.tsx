@@ -295,6 +295,8 @@ function Conversation({
     if (el) el.scrollTop = el.scrollHeight;
   };
   const { handlers: cardHandlers, held } = useHeldCard();
+  // The key of the row of each entry, for the life of this chat.
+  const [rowKeys] = useState(() => new Map<string, string>());
   // The text of the message on its way.
   const [sending, setSending] = useState<string | null>(null);
   useLayoutEffect(() => {
@@ -467,7 +469,7 @@ function Conversation({
               )}
             </div>
           ) : null}
-          {blocksOf(entries).map((block) => (
+          {blocksOf(entries, rowKeys).map((block) => (
             // A tap gives the row the focus, and the row shows its details.
             <div
               key={block.key}

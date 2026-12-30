@@ -19,7 +19,6 @@
  * the write of one automation (`AutomationChange.tsx`).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import { ApiError } from "../../api/client";
 import {
   machineChatApi,
@@ -52,6 +51,7 @@ import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
 import { Actor } from "./PersonName";
 import { SettledButton } from "./SettledButton";
+import { useKept } from "./kept";
 
 type Choice = "control" | "read" | "grant" | "none";
 
@@ -372,7 +372,7 @@ export function RequestCard({
       kind="request"
       // The app pins the card of each open request.
       pinned={open && !direct}
-      hold={open}
+      hold={open ? request.id : undefined}
       aside={
         open && !change?.change.writing ? expiresIn(request.expires_at) : null
       }
@@ -589,9 +589,12 @@ function OpenRequest({
   request: AccessRequest;
 }) {
   const client = useQueryClient();
-  const [note, setNote] = useState("");
-  const [choosing, setChoosing] = useState(false);
-  const [choices, setChoices] = useState<Record<string, Choice>>({});
+  const [note, setNote] = useKept(`${request.id}:note`, "");
+  const [choosing, setChoosing] = useKept(`${request.id}:choosing`, false);
+  const [choices, setChoices] = useKept<Record<string, Choice>>(
+    `${request.id}:choices`,
+    {},
+  );
   const access = accessOf(request);
   const subset = choosing ? subsetOf(access, choices) : null;
   const preview = useQuery({

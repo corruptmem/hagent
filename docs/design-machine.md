@@ -5719,6 +5719,10 @@ where a point says otherwise:
 - **A reload of the chat** (TASK-292.41). A customised request card keeps its
   changes and its Approve button while the app reads the grant again. A new
   grant restarts the 500 ms of the button.
+  A card also keeps what the operator typed or chose when a full page drops
+  older entries, or when the card leaves the loaded page. A turn keeps the
+  key of its row, the input is kept by the ID of the card, and the hold
+  follows the ID of the request.
 - **Step trace link.** Each step line has the link "Open the trace of
   this step". It shows on hover and on keyboard focus, and always on a
   touch screen. It opens the trace view at the turn of the step

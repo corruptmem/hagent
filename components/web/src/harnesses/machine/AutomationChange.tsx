@@ -9,7 +9,6 @@
  * content, or nothing.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import {
   machineChatApi,
   machineChatKeys,
@@ -20,6 +19,7 @@ import { pinKeys } from "../../api/pins";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Loading } from "../../components/ui";
 import { SettledButton } from "./SettledButton";
+import { useKept } from "./kept";
 
 interface Props {
   agentId: string;
@@ -97,11 +97,12 @@ function Content({ content }: { content: AutomationContent }) {
 
 /** The content of a decided change. The card loads it when a person opens it. */
 export function AutomationDetails(props: Props) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useKept(`${props.request.id}:open`, false);
   const content = useContent(props, open);
   return (
     <details
       className="agent-card-details"
+      open={open}
       onToggle={(e) => {
         setOpen(e.currentTarget.open);
       }}
@@ -200,7 +201,7 @@ export function Waiting({ agentId, request }: Props) {
 export function OpenChange({ agentId, request }: Props) {
   const client = useQueryClient();
   const { writing, digest, action, right_off: rightOff } = request.change;
-  const [note, setNote] = useState("");
+  const [note, setNote] = useKept(`${request.id}:change-note`, "");
   const content = useContent({ agentId, request }, true);
   // The operator approves only what the card shows.
   const seen = content.data?.diff.some((d) => d.mark === "+" || d.mark === "-");

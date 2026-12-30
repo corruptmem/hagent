@@ -93,7 +93,7 @@ const VERSION = {
 };
 
 function app(entries: MachineEntry[]) {
-  const chat = { entries };
+  const chat = { entries, requests: [] as HaScopeRequest[] };
   const agent = makeAgent();
   const api = fakeApi((call) => {
     const path = call.path.split("?")[0] ?? "";
@@ -110,6 +110,8 @@ function app(entries: MachineEntry[]) {
         status: 200,
         body: { agent_id: AGENT_ID, next_cursor: null, entries: chat.entries },
       };
+    if (call.method === "GET" && path === `${BASE}/requests`)
+      return { status: 200, body: { requests: chat.requests } };
     if (call.method === "GET" && path === `${BASE}/versions`)
       return {
         status: 200,
@@ -337,5 +339,115 @@ describe("the chat under a pointer on an open request card", () => {
     await userEvent.hover(card());
     await arrive("Another thing");
     expect(box.scrollTop).toBe(1800);
+  });
+});
+
+function step(n: number): MachineEntry {
+  return {
+    type: "step",
+    cursor: `s${n}`,
+    id: `step-${n}`,
+    text: `Step ${n}`,
+    at: "2026-12-10T10:00:00+00:00",
+    turn: TURN,
+  };
+}
+
+/** A new entry of the same turn pushes the oldest one off a full page. */
+describe("a card during a refresh of a full page", () => {
+  async function open(entries: MachineEntry[]) {
+    const api = app(entries);
+    layout.machine = 2000;
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText("Step 2");
+    const box = document.querySelector<HTMLElement>(".chat-scroll");
+    if (!box) throw new Error("no scroll box");
+    await waitFor(() => {
+      expect(box.scrollTop).toBe(1400);
+    });
+    const roll = async (next: MachineEntry[]) => {
+      layout.machine = 2400;
+      api.chat.entries = next;
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: machineChatKeys.agent(AGENT_ID),
+        }),
+      );
+      await screen.findByText("Another thing");
+    };
+    return { ...api, box, roll };
+  }
+
+  const card = () => screen.getByRole("region", { name: "Approval request" });
+  const note = () =>
+    within(card()).getByRole("textbox", { name: "Note to the agent" });
+
+  async function fill() {
+    await userEvent.click(
+      within(card()).getByRole("button", { name: "Customise" }),
+    );
+    await userEvent.selectOptions(
+      within(card()).getByRole("combobox"),
+      "Read only",
+    );
+    await userEvent.type(note(), "Only today");
+  }
+
+  it("keeps the card, its input and the hold", async () => {
+    const { box, roll } = await open([entry(request()), step(2), step(1)]);
+    await fill();
+    await userEvent.hover(note());
+    const held = card();
+    await roll([message(3, "Another thing"), entry(request()), step(2)]);
+    expect(card()).toBe(held);
+    expect(note()).toHaveValue("Only today");
+    expect(note()).toHaveFocus();
+    expect(within(card()).getByRole("combobox")).toHaveValue("read");
+    expect(box.scrollTop).toBe(1400);
+    expect(
+      screen.getByRole("button", { name: /latest|new message/ }),
+    ).toBeVisible();
+  });
+
+  it("keeps the input and the hold of a card that left the page", async () => {
+    const found = request();
+    const { box, chat, roll } = await open([entry(found), step(2), step(1)]);
+    chat.requests = [found];
+    await fill();
+    await userEvent.hover(note());
+    await roll([message(3, "Another thing"), step(2)]);
+    await screen.findByRole("region", { name: "Older requests" });
+    expect(note()).toHaveValue("Only today");
+    expect(note()).toHaveFocus();
+    expect(within(card()).getByRole("combobox")).toHaveValue("read");
+    expect(box.scrollTop).toBe(1400);
+  });
+
+  it("keeps the answer that the operator types to a question", async () => {
+    const question: MachineEntry = {
+      type: "message",
+      cursor: "q1",
+      id: `post-${"c".repeat(32)}`,
+      role: "agent",
+      kind: "question",
+      title: "Which room?",
+      text: "Which room?",
+      state: "final",
+      created_at: "2026-12-10T10:00:00+00:00",
+      expires_at: "2027-12-17T10:00:00+00:00",
+      choices: [],
+      question: { state: "open", answer: null },
+      pin: { id: "pin-1", open: true },
+      turn: TURN,
+    } as unknown as MachineEntry;
+    const { roll } = await open([question, step(2), step(1)]);
+    const box = () =>
+      within(screen.getByRole("region", { name: /Question/ })).getByRole(
+        "textbox",
+      );
+    await userEvent.type(box(), "The hall");
+    await roll([message(3, "Another thing"), question, step(2)]);
+    expect(box()).toHaveValue("The hall");
+    expect(box()).toHaveFocus();
   });
 });
