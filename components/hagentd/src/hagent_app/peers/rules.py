@@ -11,12 +11,56 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from hagent_app.agents.models import Agent
 
 
 # The kind of a machine agent (``harness.kinds.MACHINE``). The module imports
 # nothing of the app.
 MACHINE_KIND = "machine"
+
+
+class LinkRefusedError(Exception):
+    """The link does not hold now. ``code`` is stable. With ``no_link``, the
+    lists of the agents do not permit the link. The message then says something
+    about the receiver, and an ``/apis`` caller must not learn it."""
+
+    def __init__(self, code: str, message: str, *, no_link: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.no_link = no_link
+
+
+async def live_link(
+    read: Callable[[str], Awaitable[Agent | None]], sender_id: str, receiver_id: str
+) -> tuple[Agent, Agent]:
+    """The sender and the receiver as they are now, when the link holds. Raise
+    ``LinkRefusedError``. A2A and ``/apis`` call it at the start of a call, and
+    again after each wait: the body of the request, or the start of the machine
+    (TASK-292.32)."""
+    sender = await read(sender_id)
+    refusal = sender_refusal(sender)
+    if refusal is not None or sender is None:
+        raise LinkRefusedError(*(refusal or ("peer_not_found", "no sender")))
+    # Before the read of the receiver, so that the time tells nothing about an
+    # agent with no link.
+    if receiver_id not in sender.definition.peers.send_to:
+        msg = f"the agent {receiver_id!r} is not in peers.send_to of {sender.name!r}"
+        raise LinkRefusedError("peer_not_allowed", msg, no_link=True)
+    receiver = await read(receiver_id)
+    if receiver is None:
+        msg = f"the agent {receiver_id!r} no longer exists"
+        raise LinkRefusedError("peer_not_found", msg, no_link=True)
+    refusal = link_refusal(sender, receiver)
+    if refusal is not None:
+        no_link = (
+            receiver.parent_agent_id is not None
+            or list_refusal(sender, receiver) is not None
+        )
+        raise LinkRefusedError(*refusal, no_link=no_link)
+    return sender, receiver
 
 
 def sender_refusal(sender: Agent | None) -> tuple[str, str] | None:

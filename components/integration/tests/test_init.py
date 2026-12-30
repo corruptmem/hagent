@@ -533,6 +533,44 @@ def _invokes(app: FakeApp) -> int:
     return sum(1 for cmd in app.commands if cmd["type"] == "invoke")
 
 
+async def test_the_enabled_switch_refuses_a_non_admin_user(
+    hass: HomeAssistant, fake_app: FakeApp, hass_admin_user: User
+) -> None:
+    """TASK-292.33."""
+    await _ready(hass, fake_app)
+    user = await _non_admin(hass)
+
+    async def set_enabled(_cmd: dict[str, Any]) -> dict[str, Any]:
+        return {"type": "response", "success": True, "data": {"enabled": False}}
+
+    fake_app.handlers["set_enabled"] = set_enabled
+    data = {"entity_id": entity_id(hass, "switch", "enabled")}
+
+    def changes() -> int:
+        return sum(cmd["type"] == "set_enabled" for cmd in fake_app.commands)
+
+    # The second domain sends the action on with the same context.
+    for domain in ("switch", "homeassistant"):
+        for action in ("turn_off", "turn_on", "toggle"):
+            with pytest.raises(Unauthorized):
+                await hass.services.async_call(
+                    domain,
+                    action,
+                    data,
+                    blocking=True,
+                    context=Context(user_id=user.id),
+                )
+    assert changes() == 0
+    # Also right after the refused calls: an automation has no user.
+    for count, context in enumerate(
+        (Context(user_id=hass_admin_user.id), Context(), None), start=1
+    ):
+        await hass.services.async_call(
+            "switch", "turn_off", data, blocking=True, context=context
+        )
+        assert changes() == count
+
+
 async def test_invoke_refuses_a_non_admin_user(
     hass: HomeAssistant, fake_app: FakeApp, hass_admin_user: User
 ) -> None:

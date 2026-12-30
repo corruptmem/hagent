@@ -19,12 +19,11 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app import json_text
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.machine import traffic
 from hagent_app.machine.browse_api import HEADERS
-from hagent_app.machine.traffic_text import forms, scrub
+from hagent_app.redact import dumps_clean
 
 if TYPE_CHECKING:
     from hagent_app.agents import AgentReader
@@ -62,9 +61,7 @@ class TrafficApi:
         record can be older than the secret, and an invocation keeps the text
         as the sender wrote it."""
         secrets = list(self._secrets())
-        text = await asyncio.to_thread(
-            lambda: scrub(json_text.dumps(data), forms(secrets))
-        )
+        text = await asyncio.to_thread(dumps_clean, data, secrets)
         return json_response(text=text, headers=HEADERS)
 
     async def _agent(self, request: web.Request) -> tuple[str, Database]:

@@ -46,10 +46,10 @@ from hagent_app.machine.traffic_text import (
     MAX_STORED,
     Raw,
     Stored,
-    forms,
     plain_url_text,
     read,
 )
+from hagent_app.redact import forms
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:

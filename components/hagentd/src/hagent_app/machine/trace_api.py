@@ -15,7 +15,6 @@ text only.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import sqlite3
 import time
@@ -33,11 +32,11 @@ from hagent_app.common.traces import utc_text
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.machine import trace_view
+from hagent_app.redact import forms, scrub_json
 
 if TYPE_CHECKING:
     from hagent_app.chat.component import ChatComponent
 
-REDACTED = b"[redacted]"
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 MAX_QUERY = 200
@@ -112,19 +111,10 @@ class MachineTraceApi:
         """The answer of pieces of JSON text, with each secret replaced. No
         string of the JSON is in two pieces. A trace can hold many MiB, so a
         worker thread makes the body."""
-        secrets = {
-            json.dumps(s, ensure_ascii=ascii_only)[1:-1].encode("utf-8", "replace")
-            for s in self._secrets()
-            if s
-            for ascii_only in (True, False)
-        }
-
-        def clean(piece: bytes) -> bytes:
-            for secret in secrets:
-                piece = piece.replace(secret, REDACTED)
-            return piece
-
-        body = await asyncio.to_thread(lambda: b"".join(map(clean, pieces)))
+        secret_forms = forms(self._secrets())
+        body = await asyncio.to_thread(
+            lambda: b"".join(scrub_json(piece, secret_forms) for piece in pieces)
+        )
         return json_response(body=body)
 
     async def _json(self, data: Any) -> web.Response:

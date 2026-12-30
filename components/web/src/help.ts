@@ -586,8 +586,25 @@ export const PUSH = {
   },
 };
 
+/** The link to the integration in Home Assistant (TASK-293.15). */
+export const INTEGRATION = {
+  connected: "Connected",
+  notConnected: "Not connected",
+  newSecret: "New secret",
+  secret: "Link secret",
+  make: "Make a new secret",
+  confirm:
+    "The link to Home Assistant closes at once, and the entities of the agents are unavailable. Home Assistant asks for the new secret in the hagent entry. The link opens again when you enter it there. If Home Assistant does not ask, its hagent integration is older: add the integration again with the same address and the new secret.",
+  once: "Copy the secret now and enter it in Home Assistant. This page does not show it again.",
+} as const;
+
 /** The section titles and introductions of the settings screen. */
 export const SETTINGS_SECTIONS = {
+  integration: {
+    title: "Home Assistant integration",
+    intro:
+      "The hagent integration in Home Assistant connects to the app with the link secret. Make a new secret when another person or program could have read the old one.",
+  },
   github: {
     title: "GitHub",
     intro:
@@ -1140,6 +1157,8 @@ export const ROOMS_TEXT = {
   resume: "Resume",
   pausedLine: "This room is paused. No message wakes an agent.",
   missing: "The room does not exist.",
+  agent: "Agent",
+  agentTitle: "An agent wrote this message.",
   back: "All agents and rooms",
   start: "Write a message to start.",
   older: "Load older messages",

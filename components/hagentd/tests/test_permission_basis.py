@@ -28,6 +28,7 @@ from helpers.answers import taken
 from helpers.fake_ha import FakeHA
 from helpers.gate import LISTS, Gate, Pause
 from helpers.home import DEV_KITCHEN, DEV_THERMO
+from helpers.jump_clock import jump_clock
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, wait_until
 
@@ -434,17 +435,20 @@ async def test_a_load_that_waits_does_not_start_in_the_set_up(
     loads = h.registry.reload_count
     await wait_until(lambda: h.registry.reload_count > loads)
     monkeypatch.setattr(registry_module, "LOAD_PAUSE_SECONDS", 0.3)
-    await h.ha.registry_changed("entity", "light.hall")
-    await wait_until(lambda: h.registry.state == "changing")
-    task = h.registry._task
-    assert task is not None
-    with Pause(h.client, "_send_subscribe", before=True) as pause:
-        await h.ha.restart()
-        h.ha.up()
-        await _at(pause)
-        h.ha.commands.clear()
-        await wait_until(task.done)
-        assert h.ha.commands_of(LISTS[0]) == []
+    # The link is lost and back in the pause, also on a busy machine.
+    with jump_clock(monkeypatch):
+        await h.ha.registry_changed("entity", "light.hall")
+        await wait_until(lambda: h.registry.state == "changing")
+        task = h.registry._task
+        assert task is not None
+        with Pause(h.client, "_send_subscribe", before=True) as pause:
+            await h.ha.restart()
+            h.ha.up()
+            await _at(pause)
+            assert not task.done()
+            h.ha.commands.clear()
+            await wait_until(task.done)
+            assert h.ha.commands_of(LISTS[0]) == []
     await _settled(h)
 
 
@@ -550,15 +554,18 @@ async def test_a_burst_with_no_entry_keeps_the_pause(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(registry_module, "LOAD_PAUSE_SECONDS", 0.5)
-    await h.ha.registry_changed("entity", "light.hall")
-    loads = h.registry.reload_count
-    await wait_until(lambda: h.registry.reload_count > loads)
-    h.ha.commands.clear()
-    for _ in range(12):
-        await h.ha.registry_updated("area")
-        await wait_until(lambda: h.registry.stale)  # it refuses at once
-        await asyncio.sleep(0.035)
-    await _settled(h)
+    # Only a wait takes time on this clock, not the work of a busy machine.
+    with jump_clock(monkeypatch):
+        await h.ha.registry_changed("entity", "light.hall")
+        loads = h.registry.reload_count
+        await wait_until(lambda: h.registry.reload_count > loads)
+        h.ha.commands.clear()
+        for _ in range(12):
+            await h.ha.registry_updated("area")
+            # It refuses at once, and until the end of the pause.
+            await wait_until(lambda: h.registry.stale, limit=1)
+            await asyncio.sleep(0.035)
+        await _settled(h)
     # The events took 0.5 s, so at most two pauses began.
     assert len(h.ha.commands_of(LISTS[0])) <= 3
 

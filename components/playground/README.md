@@ -370,7 +370,7 @@ The app has no code for the playground. It uses these options, which each instal
 use: `ingress.allowed_addresses`, `ingress.ui_dir`, `ingress.ui_origins`, `link.host`,
 `providers.base_urls`, `machine.incus_socket`, `machine.root_dir`,
 `machine.image_origins`, `machine.memory_mib`, `machine.disk_gib` and the range of the
-page ports.
+page ports. The test of the login also uses `login.ha_url`.
 
 ## Security
 

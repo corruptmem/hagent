@@ -44,14 +44,21 @@ sets the UI stack. Design section 7 sets the data that the API manages.
     a `GET`. This stops DNS rebinding: a rebound host name is not a UI
     host.
   - An `Origin` header must have the same host and port as `Host`, else
-    403 `foreign_origin`. The sandbox origins of machine agents use other
-    ports, so the API refuses them (see "Views of a machine agent").
+    403 `foreign_origin`. When `ingress.ui_origins` names this host only with
+    `https`, the scheme must be `https` too (TASK-292.32). For another host both
+    schemes pass: the app does not know if a TLS proxy is in front of it.
+    The sandbox origins of machine agents use other ports, so the API refuses
+    them (see "Views of a machine agent").
   - A request that can change data (not `GET`, `HEAD` or `OPTIONS`) must
     have an `Origin` header or the header `X-Hagent-UI: 1`, else 403
     `origin_required`. The UI sends `X-Hagent-UI: 1` with each request.
     A script or `curl` call must send it too.
   - Before the app is ready, the check refuses each request with 503
     `not_ready`.
+- Each answer has `Content-Security-Policy: frame-ancestors 'self'`, also the
+  pages of the UI (TASK-292.15). So a page of another origin cannot show hagent in
+  a frame and lead a click of the operator on it. A route with a policy of its own
+  adds this rule to it. The login page permits no frame at all.
 - Request and response bodies are JSON objects, with the content type
   `application/json`.
 - IDs are 32 lower-case hexadecimal characters.
@@ -270,6 +277,8 @@ their handshake. It holds no state between requests.
 - `send_message` and `get_reply` give `{"message_id", "agent_id", "status", "replies"}`.
   `status` is `waiting`, `working`, `done` or `failed`.
 - A program can send 120 messages in an hour. A git push counts as one.
+- A program can make 300 tool calls in 60 s. Each program has its own count
+  (TASK-292.33). A call above a limit fails with `rate_limited`.
 - A file can have at most 512 KiB, and it must be UTF-8 text.
 - A tool that fails gives `isError: true` with the text `<code>: <message>`. The codes
   include `agent_not_found`, `no_permission`, `access_ended`, `agent_off`,
@@ -2808,6 +2817,7 @@ returns lines of the journal, the oldest first:
   request had `after`.
 - One answer has at most 500 lines and 1 MiB. A line has at most 4,000
   characters, and `cut` tells that it was longer.
+- `[redacted]` stands in place of each secret that the app knows.
 
 `GET api/agents/{id}/machine/terminal?cols=<2 to 1000>&rows=<2 to 500>` opens a
 WebSocket with a login shell as root in the running machine (TASK-258,
@@ -2948,8 +2958,14 @@ applies: the caller needs an address of `ingress.allowed_addresses`.
 - A request with `Sec-Fetch-Mode: navigate` gets 403: a browser navigation (a
   link or a new window) cannot call a webhook.
 - The port gets the path and the query, the method, the body and the headers,
-  without `Cookie`, the hop-by-hop headers, the `Forwarded` headers, each
-  `Hagent-*` or `X-Hagent-*` header and each header whose name has a `_`. `Host` is `127.0.0.1:<port>`.
+  without `Cookie`, `Expect`, the hop-by-hop headers, each `Hagent-*` or
+  `X-Hagent-*` header and each header whose name has a `_`. A header that only a proxy
+  may set does not pass either: who the client is, how it came or who signed in
+  (`X-Forwarded-*`, `Forwarded`, `Via`, each name that ends with `-IP`, and others).
+  Each other header passes. `Host` is `127.0.0.1:<port>`. `Accept-Encoding` is `identity`.
+- The app unpacks a body with the encoding `gzip`, `deflate` or `zstd`, and it removes
+  this encoding from `Content-Encoding`. A body with another encoding goes on as it came,
+  with its `Content-Encoding`.
 - The answer passes with its status and body. It keeps only these headers of
   the port: `Content-Type`, `Content-Encoding`, `Cache-Control`, `ETag`,
   `Last-Modified`, `Retry-After`, `Allow`, and `Location` when it is a path of
@@ -3572,7 +3588,7 @@ no image, or it has another image now). The headers of the response:
 |---|---|
 | `Content-Type` | `image/png`, `image/jpeg`, `image/webp` or `image/gif`. The app reads the type from the bytes. |
 | `X-Content-Type-Options` | `nosniff` |
-| `Content-Security-Policy` | `sandbox` |
+| `Content-Security-Policy` | `sandbox; frame-ancestors 'self'` |
 | `Content-Disposition` | `inline` |
 | `Cache-Control` | `private, no-cache` |
 
@@ -3766,6 +3782,8 @@ routes list the changes of one machine agent and put an old text back.
 - `limit` is 1 or more (default 20; a value above 100 counts as 100). `next_before` is
   the `before` of the next page, or `null`.
 - The list comes from the audit log and goes as far back as this log.
+- `[redacted]` stands in place of each secret that the app knows, also in an error. The
+  `version` is the one of the real text, and a restore writes the real text.
 
 `POST api/agents/{id}/notes/changes/{change}/restore` writes `before` of the change
 again. When `before` is empty, it deletes the note. `{change}` is the `id` of the change.
@@ -4048,7 +4066,7 @@ shorter than 3 characters. `q` with more than 500 characters fails with 422
 | `ref` | A branch, a tag or a commit. Needed for `git`. Optional for `github`: the default branch. |
 | `path` | Optional. The folder of the skill in the archive or the repository. Empty for `url` and `git`: the folder of the only `SKILL.md`. Empty for `github`: the top folder. |
 | `dry_run` | Optional. `true` fetches and checks the skill and saves nothing. |
-| `commit`, `sha256` | `source.pin` and `sha256` of the dry run. Needed for `github`, else 422 `preview_needed`. The import then saves this content only, or it fails with 409 `content_changed`. |
+| `commit`, `sha256` | `source.pin` and `sha256` of the dry run. `github` needs both, else 422 `preview_needed`. Another kind can have `sha256` alone. A `sha256` that is not 64 hex characters gives 400 `invalid_body`. With `sha256`, the import saves this content only, or it fails with 409 `content_changed`. |
 
 It returns 201 with `{"skill": skill, "changed": true, "skipped": [path,
 ...]}`. `skipped` lists the files that the import did not keep: links,
@@ -4916,6 +4934,27 @@ the integration in HA.
 - `protocol` and `revision`: the link protocol version and its revision
   (`docs/link.md`).
 - `connections`: the number of open link connections.
+
+`GET api/integration/state` returns only `{"connections": 1}`, without the secret.
+Settings > System shows it.
+
+### A new secret
+
+`POST api/integration/secret` makes a new link secret (TASK-293.15). It takes no
+body. The app writes the secret to its file, closes each link connection, also one
+that still starts, and refuses the old secret. It ends each socket in 5 seconds, also when the client does not
+answer. The response is the same object as of
+`GET api/integration`, with the new secret. The address guard, the Origin check
+and the login check this route like every other route.
+
+The integration then asks for the new secret in HA (`docs/link.md`, "Behaviour of
+the integration"). An older integration does not ask: the user adds the integration
+again with the same host and port and the new secret. Until a user enters it, HA has no link: the entities are
+unavailable and the actions fail.
+
+- 500 `secret_not_saved`: the app cannot write the file. The old secret stays, and
+  the connections stay open.
+- 503 `not_ready`: the app is not ready.
 
 ### Link options
 

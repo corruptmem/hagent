@@ -22,9 +22,9 @@ from collections.abc import Iterable, Iterator
 from compression import zstd
 from dataclasses import dataclass
 from typing import Any, Final, Self
-from urllib.parse import quote, quote_plus, unquote, unquote_plus
+from urllib.parse import unquote, unquote_plus
 
-from hagent_app.logredact import MIN_SECRET_LENGTH, REDACTED
+from hagent_app.redact import REDACTED, forms, scrub
 
 # The most bytes of an answer that the app keeps in memory for the record.
 CAPTURE: Final = 1024 * 1024
@@ -67,31 +67,6 @@ class Stored:
 
 
 # --------------------------------------------------------------- secrets
-
-
-def forms(secrets: Iterable[str]) -> list[str]:
-    """Each form of each secret in a text: as it is, in a JSON string with and
-    without ASCII escapes, and in a URL. The longest is first, so that no short
-    secret breaks a longer one."""
-    found = {
-        form
-        for s in secrets
-        if len(s) >= MIN_SECRET_LENGTH
-        for form in (
-            s,
-            json.dumps(s)[1:-1],
-            json.dumps(s, ensure_ascii=False)[1:-1],
-            quote(s, safe=""),
-            quote_plus(s),
-        )
-    }
-    return sorted(found, key=len, reverse=True)
-
-
-def scrub(text: str, secret_forms: Iterable[str]) -> str:
-    for form in secret_forms:
-        text = text.replace(form, REDACTED)
-    return text
 
 
 def plain_url_text(text: str, secret_forms: list[str]) -> str:

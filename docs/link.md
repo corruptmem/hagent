@@ -65,6 +65,8 @@ The app keeps the secret in the file `link_secret` in its data directory.
 Only the owner can read the file (mode 0600). The user reads the host, the
 port and the secret from `GET api/integration` in the management API (see
 `docs/api.md`) and enters them in the config flow of the integration.
+`POST api/integration/secret` makes a new secret and closes each open link
+connection. The app then takes no more command from these connections.
 TASK-255.6 removed the Supervisor discovery from the app and from the
 integration.
 
@@ -1375,6 +1377,23 @@ Error codes of the link:
   at first, then twice as long each time, at most 60 seconds. The back-off
   starts again at 1 second only after a connection that stayed open for 60
   seconds. A connection that drops sooner counts as a failure.
+- When the app refuses the secret (HTTP 401), the integration starts the
+  re-authentication flow of HA (TASK-293.15). HA shows a repair issue, and the
+  flow asks for the new secret. The integration still tries the old secret with
+  the back-off. When the app takes it again, the flow goes. The flow keeps the
+  config entry and its entities.
+- A `hello` needs an `installation_id`, a text that is not empty. Without it, the
+  integration closes the link and changes nothing: a protocol error.
+- The integration takes a `hello` only from the installation of its config
+  entry. When the `installation_id` is another one, it closes the link and changes
+  nothing in HA. It raises one HA repair issue (`another_app`, severity error),
+  and tries again with the back-off. The issue goes when the link opens or stays
+  down for another reason, and with the config entry. To use the other
+  installation, the user removes the entry and adds the integration again. The
+  flow for a new secret refuses another installation in the same way.
+- One function of the config flow writes an entry, for the new secret and for "Add
+  integration". It writes only when the entry is still the same as before the check
+  of the app. It also refuses a host and port that another entry has.
 - When the link drops, each command that waits for a response fails at
   once. The agent entities become unavailable. `hagent.invoke`, AI Task
   calls and Assist messages fail with an error until the link is open
@@ -1486,6 +1505,7 @@ Error codes of the link:
 | AI Task `GENERATE_DATA` | `invoke` with the source `ai_task`. `text` is the task instructions. `data.task_name` is the task name. A task structure becomes `result_schema`. The app checks the result against it with the safe validator. A `pattern` uses the ECMA-262 syntax with no look-around, no back-references and no `\Z`, and `$` matches only at the end of the text. A structure with a `vol.Match` pattern in Python syntax that uses one of these features fails with `invalid_schema`. |
 | AI Task `SUPPORT_ATTACHMENTS` | The integration reads the attachment files and sends them in `attachments`. |
 | AI Task `EVALUATE` | `invoke` with the source `ai_task_evaluate`. `data` holds `task_name`, `questions` and `state`. `result_schema` asks for one answer for each question. HA Core 2026.11 adds this feature. On an older HA Core, the entity does not offer it. |
+| Enabled switch of an agent | The entity checks the user of the action before it sends `set_enabled` (TASK-292.33). |
 | Conversation entity | `invoke` with the source `assist` and the HA conversation ID. |
 | Enabled switch | `set_enabled`. |
 | Managed input entities | `input`. |
@@ -1532,8 +1552,8 @@ The rule applies to these HA features:
 | Conversation entity | The entity checks the user of the message context. For a user who is not an admin, Assist shows an error. |
 
 A script inherits the context of the user who starts it. Thus a script
-that a non-admin user starts also fails when it calls an agent. A
-non-admin user cannot use Assist with a hagent agent.
+that a non-admin user starts also fails when it calls an agent, or when it turns
+an agent on or off. A non-admin user cannot use Assist with a hagent agent.
 
 In the prompt, the app shows `text` on its own line as the request. It
 marks the other caller data as data, not instructions (design section 19).

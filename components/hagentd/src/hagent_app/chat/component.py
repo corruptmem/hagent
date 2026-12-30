@@ -146,7 +146,7 @@ class ChatComponent:
         """The values that a response must never show (API keys, link secret)."""
         if self._secrets is None:
             return []
-        return [s for s in self._secrets() if len(s) >= 8]  # noqa: PLR2004
+        return list(self._secrets())
 
     async def agent(self, agent_id: str) -> Agent:
         """The live agent. Raise ``ApiError`` 404 if it does not exist."""

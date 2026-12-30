@@ -10,6 +10,7 @@ running library. Before the start, the ``skill`` tools return
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -222,10 +223,20 @@ def _text(body: Mapping[str, Any], key: str) -> str:
     return value
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
 def _expected(body: Mapping[str, Any]) -> Expected | None:
-    """The content of the preview that the operator accepted."""
+    """The content of the preview that the operator accepted. The hash alone
+    names it: only a source with commits has a ``commit``."""
     commit, sha256 = _opt_str(body, "commit"), _opt_str(body, "sha256")
-    return Expected(commit, sha256) if commit and sha256 else None
+    if sha256 is None:
+        return None
+    # An empty value is no "do not compare": the client lost what it saw.
+    if not _SHA256.fullmatch(sha256):
+        msg = "sha256 must be the 64 hex characters of the preview"
+        raise ApiError(400, "invalid_body", msg)
+    return Expected(commit or None, sha256)
 
 
 def _files(body: Mapping[str, Any]) -> dict[str, str] | None:

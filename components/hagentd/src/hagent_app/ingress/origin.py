@@ -18,8 +18,10 @@ The guard checks each request to ``/api/``:
 - The ``Host`` of the request must be a **UI host**: a loopback name on
   any port, or the host of an allowed UI origin. A rebound host name is
   not on the list. This applies to each method, also GET.
-- An ``Origin`` header must have the same host and port as ``Host``. A
-  sandbox origin has another port, so the guard refuses it.
+- An ``Origin`` header must name the origin of the UI at this ``Host``
+  (``from_ui``). A sandbox origin has another port, so the guard refuses it. When
+  the options name only an ``https`` origin for the host, a page on plain HTTP is
+  another origin too: anybody in the network path can write such a page.
 - A request that can change data (not GET, HEAD or OPTIONS) must have an
   ``Origin`` header or the header ``X-Hagent-UI: 1``. A page of another
   origin cannot set ``X-Hagent-UI`` without a CORS preflight, which the
@@ -36,7 +38,7 @@ with the link secret. The guard refuses every request until it starts.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
@@ -132,12 +134,45 @@ def ui_scheme(request: web.Request) -> str:
     return scheme
 
 
+# The origins of the UI at the ``Host`` of the request. ``check_request`` sets
+# them, because it knows the options.
+_UI_ORIGINS: Final = web.RequestKey("ui_origins", frozenset)
+
+
+def from_origins(request: web.Request, origins: Collection[str]) -> bool:
+    """True when no page of another origin sent the request. ``origins`` has the
+    origins that count as the own one. A browser adds ``Origin`` to each change and
+    to each WebSocket, and a page cannot change it. Each check of an ``Origin``
+    header calls this function (TASK-292.32)."""
+    origin = request.headers.get("Origin")
+    return origin is None or origin.lower() in origins
+
+
+def from_ui(request: web.Request) -> bool:
+    """``from_origins`` with the origins of the UI at the ``Host`` of the
+    request. Without the Origin guard, both schemes pass."""
+    origins = request.get(_UI_ORIGINS) or _origins(request.headers.get("Host", ""))
+    return from_origins(request, origins)
+
+
+def _origins(host: str, *, https: bool = False) -> frozenset[str]:
+    schemes = ("https",) if https else ("http", "https")
+    return frozenset(f"{scheme}://{host.lower()}" for scheme in schemes)
+
+
 @dataclass(frozen=True, slots=True)
 class UiHosts:
     """The hosts of the UI: ``host[:port]`` as a browser sends them in
-    ``Host``."""
+    ``Host``. ``https`` has the ones that ``ingress.ui_origins`` names only with
+    ``https``. The app does not know the scheme of the others: a TLS proxy can be
+    in front of them."""
 
     hosts: frozenset[str]
+    https: frozenset[str] = frozenset()
+
+    def origins(self, host: str) -> frozenset[str]:
+        """The origins of the UI at this ``Host``."""
+        return _origins(host, https=host.lower() in self.https)
 
     def allows(self, host: str) -> bool:
         host = host.lower()
@@ -152,7 +187,13 @@ def ui_hosts(ctx: AppContext) -> UiHosts:
     if link_host:
         name = f"[{link_host}]" if ":" in link_host else link_host
         hosts.update({f"{name}:{ctx.config.port}", name})
-    return UiHosts(frozenset(hosts))
+    plain = {
+        urlsplit(value.strip()).netloc.lower().removesuffix(":80")
+        for value in config.ui_origins
+        if value.strip().lower().startswith("http://")
+    }
+    https = frozenset(https_origins(config.ui_origins)) - plain
+    return UiHosts(frozenset(hosts), https)
 
 
 class OriginGuard:
@@ -161,12 +202,20 @@ class OriginGuard:
     Add the middleware after the Ingress guard:
     ``http.add_middleware(origin.middleware)``. ``exempt_paths`` lists
     exact raw paths that the guard does not check (the integration link).
+    A route of ``own_scheme_paths`` calls ``from_ui`` itself: the login answers a
+    browser on plain HTTP with the address of the UI.
     """
 
     name = "origin_guard"
 
-    def __init__(self, *, exempt_paths: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        *,
+        exempt_paths: Sequence[str] = (),
+        own_scheme_paths: Sequence[str] = (),
+    ) -> None:
         self._exempt = frozenset(exempt_paths)
+        self._own_scheme = frozenset(own_scheme_paths)
         self._hosts: UiHosts | None = None
         self._https: frozenset[str] = frozenset()
 
@@ -195,14 +244,17 @@ class OriginGuard:
         hosts = self._hosts
         if hosts is None:
             raise ApiError(503, "not_ready", "the app is starting or stopping")
-        check_request(request, hosts)
+        check_request(request, hosts, any_scheme=raw in self._own_scheme)
         if request.headers.get("Host", "").lower() in self._https:
             request[UI_SCHEME] = "https"
         return await handler(request)
 
 
-def check_request(request: web.Request, hosts: UiHosts) -> None:
-    """Raise ``ApiError`` 403 if the request is not from the UI."""
+def check_request(
+    request: web.Request, hosts: UiHosts, *, any_scheme: bool = False
+) -> None:
+    """Raise ``ApiError`` 403 if the request is not from the UI. With
+    ``any_scheme``, the handler checks the scheme of the origin."""
     host = request.headers.get("Host", "")
     if not hosts.allows(host):
         msg = (
@@ -210,14 +262,12 @@ def check_request(request: web.Request, hosts: UiHosts) -> None:
             "add its origin to ingress.ui_origins"
         )
         raise ApiError(403, "foreign_host", msg)
-    origin = request.headers.get("Origin")
-    if origin is not None:
-        parts = urlsplit(origin)
-        if parts.scheme not in {"http", "https"} or parts.netloc.lower() != (
-            host.lower()
-        ):
-            msg = "the request comes from another origin"
-            raise ApiError(403, "foreign_origin", msg)
-    elif request.method not in SAFE_METHODS and request.headers.get(UI_HEADER) != "1":
+    request[_UI_ORIGINS] = hosts.origins(host)
+    if not (from_origins(request, _origins(host)) if any_scheme else from_ui(request)):
+        msg = "the request comes from another origin"
+        raise ApiError(403, "foreign_origin", msg)
+    if "Origin" in request.headers:
+        return
+    if request.method not in SAFE_METHODS and request.headers.get(UI_HEADER) != "1":
         msg = f"a change needs an Origin header or {UI_HEADER}: 1"
         raise ApiError(403, "origin_required", msg)

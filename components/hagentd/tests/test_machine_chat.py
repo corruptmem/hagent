@@ -22,7 +22,6 @@ import contextlib
 import json
 import sqlite3
 import threading
-import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -75,6 +74,7 @@ from helpers.images import TEST_IMAGE
 from helpers.no_machines import NO_MACHINES
 from helpers.other_kind import other_kind
 from helpers.router import make_router
+from helpers.sqlite_steps import count_steps
 from helpers.tools import Harness, harness
 from helpers.wait import WAIT_SECONDS, polls, wait_until
 
@@ -2117,18 +2117,21 @@ async def test_chat_page_with_pin_history(env: Env) -> None:
             " SELECT CAST(i AS TEXT),?,?,'note','2025','2026' FROM n",
             (agent.id, post["id"]),
         )
-        start = time.thread_time()
-        page = messages.chat_rows(
+        page, steps = count_steps(
             c,
-            agent.id,
-            after=None,
-            before=None,
-            limit=20,
-            newest_first=True,
-            for_agent=False,
+            lambda: messages.chat_rows(
+                c,
+                agent.id,
+                after=None,
+                before=None,
+                limit=20,
+                newest_first=True,
+                for_agent=False,
+            ),
         )
-        assert time.thread_time() - start < 0.05
         assert len(page) == 20
+        # This page takes about 1,500. A walk over the pins takes over 100,000.
+        assert steps < 10_000, steps
         assert not page[0]["pin"]["open"]
 
     await env.h.db.run(run)
@@ -2166,7 +2169,7 @@ async def test_result_checks_share_the_database_with_other_agents(env: Env) -> N
     assert status == 200 and body["state"] == "leased"
 
 
-async def test_full_chat_page_time_and_cursor(env: Env) -> None:
+async def test_full_chat_page_cost_and_cursor(env: Env) -> None:
     agent = await env.machine_agent()
     stamp = datetime.now(UTC).isoformat()
 
@@ -2195,15 +2198,14 @@ async def test_full_chat_page_time_and_cursor(env: Env) -> None:
         )
 
     await env.h.db.run(fill)
-    samples = []
-    for _ in range(3):
-        with measure() as cpu:
-            page = await env.h.db.run(
-                lambda c: chat_entries(c, agent.id, (stamp, "post-" + f"{26:032x}"), 50)
-            )
-        samples.append(cpu.database)
+    before = (stamp, "post-" + f"{26:032x}")
+    page, steps = await env.h.db.run(
+        lambda c: count_steps(c, lambda: chat_entries(c, agent.id, before, 50))
+    )
     assert [r["role"] for r in page["entries"]] == ["agent"] * 25 + ["operator"] * 25
-    assert min(samples) < 0.010, samples
+    # This page takes about 4,000. Without one of its two indexes, it takes over
+    # 200,000.
+    assert steps < 20_000, steps
 
 
 async def test_trailing_draft_event(env: Env) -> None:

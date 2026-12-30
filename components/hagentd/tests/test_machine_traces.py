@@ -1930,11 +1930,12 @@ async def test_the_memory_of_a_trace_answer_follows_its_text(env: Env) -> None:
 
 
 async def test_a_trace_answer_holds_no_secret(env: Env) -> None:
-    secrets = ["plain-key", 'a"é']
+    # The app makes no change for a value that is too short to be a secret.
+    secrets = ["plain-key", 'a"é-long-key', "1", "a"]
     item = await env.item()
     await env.send(
-        span(1, trace=item.trace_id, name="has plain-key", text='x a"é y'),
-        span(2, gen_ai__input__messages=json.dumps([{"a": 'a"é'}])),
+        span(1, trace=item.trace_id, name="has plain-key", text='x a"é-long-key y'),
+        span(2, gen_ai__input__messages=json.dumps([{"a": 'a"é-long-key'}])),
     )
     chat = cast("Any", _Chat(env.providers.db))
     api = MachineTraceApi(chat, secrets=lambda: secrets)

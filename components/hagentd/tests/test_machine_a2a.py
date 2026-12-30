@@ -24,6 +24,7 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.machine import a2a, bodies, port_proxy
 from hagent_app.machine.traffic import Tap
 from hagent_app.peers.rules import sender_refusal
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from yarl import URL
@@ -126,6 +127,24 @@ async def _pair(env: Env, *, port: int | None) -> tuple[Agent, Agent]:
     return sender, receiver
 
 
+CUTS = {
+    "send_to": ("peer_not_allowed", 403),
+    "accept_from": ("peer_not_accepted", 403),
+    "receiver_off": ("peer_off", 409),
+}
+
+
+async def _cut(env: Env, sender: Agent, receiver: Agent, cut: str) -> tuple[str, int]:
+    """End the link. Return the code and the status of a call from now on."""
+    if cut == "send_to":
+        await _peers(env, sender, send_to=[])
+    elif cut == "accept_from":
+        await _peers(env, receiver, accept_from=[])
+    else:
+        await env.h.agents.set_enabled(receiver.id, False)
+    return CUTS[cut]
+
+
 def _send(
     text: str = "hello", metadata: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -169,15 +188,7 @@ async def test_a_refused_call_reaches_no_agent_and_costs_nothing(
     env: Env, a2a_port: Port, cut: str
 ) -> None:
     sender, receiver = await _pair(env, port=a2a_port.port)
-    if cut == "send_to":
-        await _peers(env, sender, send_to=[])
-        code, status = "peer_not_allowed", 403
-    elif cut == "accept_from":
-        await _peers(env, receiver, accept_from=[])
-        code, status = "peer_not_accepted", 403
-    else:
-        await env.h.agents.set_enabled(receiver.id, False)
-        code, status = "peer_off", 409
+    code, status = await _cut(env, sender, receiver, cut)
     invocations = await env.db("SELECT COUNT(*) FROM invocations")
     items = "SELECT COUNT(*) FROM machine_inbox WHERE agent_id = ? AND kind != 'wake'"
     for method, path, body in (
@@ -721,3 +732,58 @@ async def test_card_readers_share_only_their_own_fetch(
     assert all(isinstance(err, a2a.A2aError) for err in answers)
     assert concurrent == set(addresses)
     assert sorted(started) == addresses
+
+
+# ---------------------------------------- the link during a call (TASK-292.32)
+
+
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize(
+    ("operation", "with_port"), [("send", True), ("stream", True), ("send", False)]
+)
+async def test_a_link_that_ends_while_the_body_comes(
+    env: Env, a2a_port: Port, operation: str, cut: str, with_port: bool
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port if with_port else None)
+    data = json.dumps(_send()).encode()
+    reader, writer = await asyncio.open_unix_connection(str(env.sock(sender.id)))
+    try:
+        writer.write(
+            f"POST /a2a/{receiver.id}/message:{operation} HTTP/1.1\r\nHost: x\r\n"
+            "Content-Type: application/json\r\nConnection: close\r\n"
+            f"Content-Length: {len(data)}\r\n\r\n".encode()
+            + data[:-1]
+        )
+        await writer.drain()
+        channel = env.machine.channel
+        assert channel is not None
+        await wait_until(lambda: channel._total.held > 0)
+        code, _ = await _cut(env, sender, receiver, cut)
+        writer.write(data[-1:])
+        found = await asyncio.wait_for(reader.read(), WAIT_SECONDS)
+    finally:
+        writer.close()
+    assert code.encode() in found
+    assert a2a_port.requests == []
+    assert await env.db("SELECT id FROM invocations WHERE source = 'peer'") == []
+    assert await env.db("SELECT id FROM machine_port_calls") == []
+
+
+async def test_a_link_that_ends_while_the_machine_starts(
+    env: Env, a2a_port: Port, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    service = env.machine.a2a
+    assert service is not None
+
+    async def ready(*_: Any) -> None:
+        await _cut(env, sender, receiver, "accept_from")
+
+    monkeypatch.setattr(service, "_ready", ready)
+    status, body = await env.call(
+        sender.id, "POST", f"/a2a/{receiver.id}/message:send", _send()
+    )
+    assert (status, _code(body)) == (403, "peer_not_accepted")
+    assert a2a_port.requests == []
+    (row,) = await _calls(env)
+    assert row["code"] == "peer_not_accepted"

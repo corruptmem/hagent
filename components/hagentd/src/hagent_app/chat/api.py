@@ -6,18 +6,17 @@ other management route.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app import json_text
 from hagent_app.chat import queries
 from hagent_app.chat.model_choice import refuse_model_choice
 from hagent_app.common.people import person_of
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.redact import dumps_clean
 
 if TYPE_CHECKING:
     from hagent_app.chat.component import ChatComponent
@@ -28,7 +27,6 @@ MAX_TEXT = 8000
 _CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 30
-REDACTED = "[redacted]"
 _LIMIT = re.compile(r"[0-9]{1,3}")
 _CURSOR = re.compile(r"[0-9]{1,18}")
 
@@ -48,9 +46,7 @@ class ChatApi:
 
     def _json(self, data: Any, status: int = 200) -> web.Response:
         """A JSON response with each secret value replaced."""
-        text = json_text.dumps(data, ensure_ascii=False, default=str)
-        for secret in self._component.secrets():
-            text = text.replace(json.dumps(secret)[1:-1], REDACTED)
+        text = dumps_clean(data, self._component.secrets())
         return json_response(text=text, status=status)
 
     async def timeline(self, request: web.Request) -> web.Response:

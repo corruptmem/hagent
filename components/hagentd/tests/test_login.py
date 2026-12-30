@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import AsyncIterator
@@ -106,7 +107,9 @@ class Browser:
                 if morsel["max-age"] == "0":
                     self.cookies.pop(name, None)
                 else:
-                    self.cookies[name] = morsel.value
+                    # A browser keeps the field as it is, also its quotes.
+                    field = line.partition(";")[0].partition("=")[2]
+                    self.cookies[name] = field
         return response
 
     async def begin(self, next_path: str = "/agents/x") -> dict[str, str]:
@@ -474,11 +477,74 @@ async def test_an_old_attempt_ends(env: Env, monkeypatch: pytest.MonkeyPatch) ->
     assert env.ha.token_requests == []
 
 
-async def test_the_number_of_attempts_has_a_limit(env: Env) -> None:
+async def test_no_client_ends_the_attempt_of_another_one(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-292.33. Behind a proxy, all clients have the same address."""
+    monkeypatch.setattr("hagent_app.login.component.MAX_USED", 3)
+    person = env.browser()
+    query = await person.begin()
+    for _ in range(200):
+        await env.browser().begin()
+    for _ in range(5):
+        other = env.browser()
+        mine = await other.begin()
+        assert (await other.back("wrong", mine["state"])).status == 403
+    assert len(env.login._attempts._used) == 3
+    code = env.ha.new_code(query["client_id"], query["code_challenge"])
+    response = await person.back(code, query["state"])
+    assert response.status == 303
+    assert response.headers["Location"] == "/agents/x"
+
+
+async def test_a_changed_attempt_cookie_opens_nothing(env: Env) -> None:
     browser = env.browser()
-    for _ in range(105):
-        await browser.begin()
-    assert len(env.login._attempts) == 100
+    query = await browser.begin()
+    value = browser.cookies[ATTEMPT_COOKIE]
+    nonce, end, path = value.split(".")
+    for wrong in (
+        "",
+        "x",
+        "..",
+        f"{nonce}.{int(end) + 9999}.{path}",
+        f"{nonce}.{end}.{path[:-4]}",
+        f"{nonce}.{end}",
+        f"{nonce}x.{end}.{path}",
+    ):
+        browser.cookies = {ATTEMPT_COOKIE: wrong}
+        assert (await browser.back("c", query["state"])).status == 400, wrong
+    # The cookie does not hold the values that HA compares.
+    assert query["state"] not in value
+    assert env.ha.token_requests == []
+
+
+async def test_an_attempt_does_not_outlive_the_app(env: Env) -> None:
+    browser = env.browser()
+    query = await browser.begin()
+    env.login._attempts = type(env.login._attempts)()
+    assert (await browser.back("c", query["state"])).status == 400
+
+
+@pytest.mark.parametrize("path", ["/", "/a", "/ab", "/agents", "/agents/x?view=files"])
+async def test_the_login_opens_each_path(env: Env, path: str) -> None:
+    """The length of the path changes nothing in the cookie: no character of it
+    needs quotes."""
+    browser = env.browser()
+    query = await browser.begin(path)
+    assert re.fullmatch(r"[A-Za-z0-9_.-]+", browser.cookies[ATTEMPT_COOKIE])
+    code = env.ha.new_code(query["client_id"], query["code_challenge"])
+    response = await browser.back(code, query["state"])
+    assert (response.status, response.headers.get("Location")) == (303, path)
+
+
+async def test_the_longest_return_path_fits_in_the_cookie(env: Env) -> None:
+    path = "/" + "a" * 1999
+    response = await env.browser().sign_in(env.ha, path)
+    assert response.headers["Location"] == path
+    browser = env.browser()
+    await browser.begin(path)
+    # A browser drops a cookie with more than 4096 bytes.
+    assert len(ATTEMPT_COOKIE) + len(browser.cookies[ATTEMPT_COOKIE]) < 4000
 
 
 async def test_the_verifier_is_proof_for_ha(env: Env) -> None:
@@ -525,13 +591,13 @@ async def test_another_page_cannot_start_or_end_a_session(env: Env) -> None:
     browser = await env.signed_in()
     for path in (LOGIN_PATH, CALLBACK_PATH, "/api/logout"):
         await browser.send("GET", path, {**PAGE, "Sec-Fetch-Site": "cross-site"})
-    assert env.login._attempts == {}
+    assert ATTEMPT_COOKIE not in browser.cookies
     assert len(await env.rows()) == 1
     for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {}):
         for path in (LOGIN_PATH, "/api/logout"):
             response = await browser.send("POST", path, headers)
             assert response.status == 403, (path, headers)
-    assert env.login._attempts == {}
+    assert ATTEMPT_COOKIE not in browser.cookies
     assert len(await env.rows()) == 1
 
 
@@ -565,7 +631,7 @@ async def test_plain_http_shows_the_https_address(env: Env) -> None:
     response = await browser.send("POST", LOGIN_PATH, {"Origin": f"http://{HOST}"})
     assert response.status == 400
     assert f'href="{UI}/"' in await response.text()
-    assert env.login._attempts == {}
+    assert ATTEMPT_COOKIE not in browser.cookies
 
 
 @pytest.mark.parametrize(
