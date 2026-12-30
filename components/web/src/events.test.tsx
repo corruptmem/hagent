@@ -165,6 +165,19 @@ describe("change events", () => {
     },
   );
 
+  it("reads the inbox again when an agent goes off (TASK-293.7)", () => {
+    const client = new QueryClient();
+    const key = machineChatKeys.inbox("m1", "ended");
+    const other = machineChatKeys.inbox("m2", "ended");
+    client.setQueryData(key, {});
+    client.setQueryData(other, {});
+    const { emit, unmount } = hooked(client);
+    emit("agents", "updated", "m1");
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+    unmount();
+  });
+
   it("sends a pulse to the pulse store only (TASK-231.1)", () => {
     const client = new QueryClient();
     const invalidate = vi.spyOn(client, "invalidateQueries");

@@ -1,9 +1,10 @@
 ---
 id: TASK-293.4
 title: Invocations take a `result_key`; `last_result` answers for each key
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-30 04:50'
+updated_date: '2026-12-30 20:39'
 labels:
   - review
   - idea
@@ -28,7 +29,13 @@ Source: code review of 2026-12-30, feature S4. The operator has not selected thi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An `invoke` and an `ai_task` command can carry `result_key`; the app stores it with the invocation.
-- [ ] #2 `on_failure.mode = last_result` returns only an `ok` result with the same agent, source and key. With none, the result is the error `no_last_result`.
-- [ ] #3 An invocation with no key never gets the result of an invocation that has another `result_schema`.
+- [x] #1 An `invoke` and an `ai_task` command can carry `result_key`; the app stores it with the invocation.
+- [x] #2 `on_failure.mode = last_result` returns only an `ok` result with the same agent, source and key. With none, the result is the error `no_last_result`.
+- [x] #3 An invocation with no key never gets the result of an invocation that has another `result_schema`.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+An invoke and an ai_task command can carry result_key, and the app stores it with the invocation. The last result answers only for the same agent, source, conversation, key and result schema. With none, the error is no_last_result. Link revision 26. After the update, an AI Task gets no_last_result until its first success. Reviewed by a model of another company. On main in 9194de0c.
+<!-- SECTION:FINAL_SUMMARY:END -->
