@@ -271,7 +271,12 @@ function Conversation({
     queryKey: machineChatKeys.options(agentId),
     queryFn: () => machineChatApi.options(agentId),
   });
-  const [values, setValues] = useOptionValues(agentId, options.data ?? []);
+  const [values, setValues, stored] = useOptionValues(
+    agentId,
+    options.data ?? [],
+  );
+  // With no declaration the stored values would not go with the message.
+  const unread = stored && options.data === undefined;
   const newest = entries.at(-1);
   const newestKey = newest
     ? `${entryKey(newest)}:${newest.type === "message" ? newest.text.length : 0}`
@@ -404,8 +409,8 @@ function Conversation({
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
-    if (!text.trim() || busy || upload.isPending || disabled || agentLoading)
-      return;
+    const later = busy || upload.isPending || agentLoading || unread;
+    if (!text.trim() || disabled || later) return;
     // A send always goes to the bottom, and its message stays there.
     toEnd();
     const message = {
@@ -518,6 +523,21 @@ function Conversation({
       <p className="visually-hidden" role="status">
         {unseenText}
       </p>
+      {unread && options.isError ? (
+        <div className="machine-skills-failure">
+          <p>The message options of the agent did not load.</p>
+          <ErrorMessage error={options.error} />
+          <button
+            type="button"
+            className="small"
+            onClick={() => {
+              void options.refetch();
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      ) : null}
       <ChatComposer
         boxRef={boxRef}
         text={text}
@@ -529,7 +549,7 @@ function Conversation({
         }}
         commands={MACHINE_COMMANDS}
         disabled={disabled}
-        agentLoading={agentLoading}
+        agentLoading={agentLoading || unread}
         pending={busy || upload.isPending}
         error={send.error ?? upload.error}
         onSubmit={submit}

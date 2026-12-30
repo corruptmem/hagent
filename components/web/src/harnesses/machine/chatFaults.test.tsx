@@ -390,6 +390,60 @@ describe("the options of the composer", () => {
     });
     expect(posts(calls)[1]?.body).not.toHaveProperty("options");
   });
+
+  const list = (url: string, init?: RequestInit) =>
+    url.endsWith("/machine/options") && (init?.method ?? "GET") === "GET";
+
+  /** A browser that holds a value of an earlier visit. */
+  function chosen() {
+    window.localStorage.setItem(
+      `hagent.options.${AGENT_ID}`,
+      JSON.stringify({ depth: "deep" }),
+    );
+    return app({ options: OPTIONS });
+  }
+
+  const send = () => screen.getByRole("button", { name: "Send" });
+
+  it("holds a send until the agent has declared its options", async () => {
+    const { calls } = chosen();
+    const release = hold(list);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText("Write a message to start.");
+    await userEvent.type(box(), "go{Enter}");
+    expect(box()).toHaveValue("go");
+    expect(send()).toBeDisabled();
+    expect(posts(calls)).toHaveLength(0);
+    await release();
+    await screen.findByRole("button", { name: "Depth: Deep" });
+    await userEvent.type(box(), "{Enter}");
+    await waitFor(() => {
+      expect(posts(calls)).toHaveLength(1);
+    });
+    expect(posts(calls)[0]?.body).toMatchObject({ options: { depth: "deep" } });
+  });
+
+  it("offers to read the options again after a failure", async () => {
+    const { calls } = chosen();
+    const release = hold(list);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText("Write a message to start.");
+    await release(true);
+    const again = await screen.findByRole("button", { name: "Try again" });
+    await userEvent.type(box(), "go{Enter}");
+    expect(send()).toBeDisabled();
+    expect(posts(calls)).toHaveLength(0);
+    await userEvent.click(again);
+    await release();
+    await screen.findByRole("button", { name: "Depth: Deep" });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await userEvent.type(box(), "{Enter}");
+    await waitFor(() => {
+      expect(posts(calls)[0]?.body).toMatchObject({
+        options: { depth: "deep" },
+      });
+    });
+  });
 });
 
 describe("an open request older than the loaded chat", () => {

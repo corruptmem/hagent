@@ -31,11 +31,13 @@ function declared(option: MachineOption, value: unknown): boolean {
 /**
  * The values that the operator set, and the change of them. A value that the
  * agent does not declare now is left out: the app would refuse the message.
+ * The third value is true when the browser holds a value. A send must then
+ * wait for the declaration of the agent (TASK-292.41).
  */
 export function useOptionValues(
   agentId: string,
   options: MachineOption[],
-): [OptionValues, (values: OptionValues) => void] {
+): [OptionValues, (values: OptionValues) => void, boolean] {
   const [values, setValues] = useState(() => read(agentId));
   const valid = Object.fromEntries(
     options
@@ -52,5 +54,6 @@ export function useOptionValues(
         // A blocked or full storage: the values last for this page only.
       }
     },
+    Object.keys(values).length > 0,
   ];
 }
