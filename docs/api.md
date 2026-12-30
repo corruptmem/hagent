@@ -2421,7 +2421,8 @@ A version is a snapshot of the root file system of the machine of a
 machine agent (TASK-210.7, design-machine section 11). The agent saves
 versions through its channel (`POST /versions`). The app saves one each
 day while the machine runs, one before each definition change that changes
-more than the budget, and one before each revert (the broken version). Only the operator reverts or
+more than the budget, and one before each revert (the broken version). The
+operator saves versions with the route below. Only the operator reverts or
 removes a version. Each route gives 404 `not_found` for an agent of
 another harness, and 503 `harness_unavailable` while the machine harness
 does not run. A refused Incus request gives 502 `incus_error`.
@@ -2437,8 +2438,9 @@ does not run. A refused Incus request gives 502 `incus_error`.
  "disk_kept_bytes": 16384, "cap_full": false, "broken_mounted": null}
 ```
 
-Newest first. `reason` is `agent`, `schedule`, `definition_change` or
-`before_revert`. `bytes` is the exclusive size: the data that only this
+Newest first, in the order of the saves: the clock of the host can go back.
+`reason` is `agent`, `schedule`, `definition_change`,
+`before_revert` or `operator`. `bytes` is the exclusive size: the data that only this
 version holds. `broken` is true for the broken version of a revert.
 `mounted` and `broken_mounted` name the version at `/mnt/broken`.
 `revert_error` is `old_layout` if the snapshot has a device named
@@ -2446,13 +2448,25 @@ version holds. `broken` is true for the broken version of a revert.
 `/run/hagent`. For these versions the UI hides Revert and keeps Export
 and Delete. For all other versions `revert_error` is null.
 `disk_used_bytes` can stay above `disk_cap_bytes`: the cap never removes
-a definition-change version, a broken version, the version at
-`/mnt/broken`, or the newest scheduled and agent versions. A save then
+a definition-change version, an operator version, a broken version, the
+version at `/mnt/broken`, or the newest scheduled and agent versions. A save then
 fails with `too_large` and removes no version, until the operator
 deletes versions. `disk_kept_bytes` is the use that the cap cannot
 remove, and `cap_full` is true when it fills the cap: no agent or
 scheduled version fits then (TASK-237). Retention keeps at most `versions_definition` (default 50)
-definition-change versions, and removes the oldest first.
+definition-change versions and `versions_operator` (default 10) operator
+versions, and removes the oldest first.
+
+`POST api/agents/{id}/machine/versions`
+
+Saves a version with the reason `operator` (TASK-293.9). The body is
+`{"label": "before the update"}`. The label is an option, with at most 200
+characters. The machine can run or stop. The route waits for the lock of the
+agent, so a save never runs beside a start, a stop or a revert. 201 with the
+version, as in the list. 400 `bad_request`: a bad body. 404 `not_found`: the
+agent has no machine yet. 413 `too_large`: no room below the cap; the save
+removed no version. Past `versions_operator`, the save removes the oldest operator
+version after the new one is there. A save that fails removes no version.
 
 `POST api/agents/{id}/machine/versions/{version}/revert`
 
@@ -2492,7 +2506,8 @@ gives 502 `incus_error`.
 `DELETE api/agents/{id}/machine/versions/{version}`
 
 Removes a version. When the version is at `/mnt/broken`, the app takes
-`/mnt/broken` away first. 204, or 404 `not_found`.
+`/mnt/broken` away first. 204, or 404 `not_found`. 409 `in_use`: a revert that
+did not end or an export uses the version.
 
 `DELETE api/agents/{id}/machine/broken`
 
@@ -2597,6 +2612,11 @@ query uses 3 bytes for each byte of a character that is not ASCII. So a path
 of 800 such characters of 3 bytes is near the limit. The UI does not send a
 longer request. It tells the operator that the path is too long.
 
+Both routes take `version=<id>`, the ID of a version of the machine (see
+"Versions of a machine agent"). They then read the files of this version from its
+snapshot, with the same limits and answers. The machine can be off. The app
+resolves each link inside the version.
+
 `GET api/agents/{id}/machine/fs?path=<token>` returns a directory or a file.
 With no `path` it returns `/srv/agent`, or `/` when that directory does not
 exist. The app follows a symbolic link inside the machine. The answer then
@@ -2616,7 +2636,7 @@ has the path of the real place.
   named pipe or a socket). Directories and links to directories come first,
   then the order of the bytes of the names.
 - A link entry has `target_type` (`directory`, `file` or `special`) when the
-  app resolves its target inside the machine through SFTP. A broken link, a
+  app resolves its target inside the machine. A broken link, a
   link loop, a link to `/proc` or `/sys`, a refused target or a link past the
   listing limits omits `target_type`. The app resolves at most 100 links in
   one directory (in sorted order), within 2 seconds total. Each link follows
@@ -2658,15 +2678,16 @@ and `Cross-Origin-Resource-Policy: same-origin`. Their errors:
 | 400 | `bad_request` | The path is not absolute, has a part `..` or is too long. |
 | 403 | `no_access` | The machine refused the read. |
 | 403 | `kernel_files` | The path leads to `/proc` or `/sys`. The app does not know a kernel file system at another place. |
-| 404 | `not_found` | Nothing is at this path, or the path has more than 40 links. |
+| 404 | `not_found` | Nothing is at this path, the path has more than 40 links, or the machine has no version with this ID. |
 | 404 | `agent_not_found` | No machine agent has this ID. |
-| 409 | `machine_not_running` | `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
+| 409 | `machine_not_running` | Only without `version`. `details.state` is `missing`, `stopped`, `starting`, `stopping`, `restarting` or `error`. The app never starts the machine for a read. |
 | 409 | `not_a_file` | A download of a directory or a special file. |
 | 409 | `no_size` | A download of a file that has content and gives the size 0. |
 | 413 | `too_large` | A download above 256 MiB. |
 | 429 | `busy` | 3 views of this agent or 8 of all agents run now. Downloads have the same numbers of their own. |
 | 502 | `read_failed`, `incus_error` | The machine or Incus gave no usable answer. |
 | 503 | `harness_unavailable` | The machine harness does not run. |
+| 503 | `version_unavailable` | The app cannot see the snapshots of the pool. See `deploy/machine/README.md`. |
 | 504 | `timeout` | A view took more than 10 seconds, or one read of a download did. |
 
 ### State of a machine

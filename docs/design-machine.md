@@ -2556,7 +2556,7 @@ downloads.
 | `PUT /backup` | `{"exclude": [...]}` | `200` |
 
 `<version>` has `id`, `time`, `label`, `reason` (`agent`, `schedule`,
-`definition_change`, `before_revert`), `bytes` (the exclusive size) and
+`definition_change`, `before_revert`, `operator`), `bytes` (the exclusive size) and
 `broken` (true for the broken version of a revert).
 
 `disk_kept_bytes` is the disk use that the cap cannot remove (section 11.1,
@@ -4239,7 +4239,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_holds` | Time | One | Remove on release. Delete | `machine/states.py` |
 | `machine_steps` | Action and time | One | Clear after the action or at restart. Delete | `machine/states.py` |
 | `Machine disk` | One root volume | 10 GiB plus image allowance | Delete the machine and its snapshots | `machine/config.py`, `machine/limits.py`, `machine/lifecycle.py` |
-| `machine_versions` | Snapshot reference and label of 200 characters | 60 agent saves per day, machine disk cap | Version policy. Keep removed references for two days. Delete | `machine/versions.py` |
+| `machine_versions` | Snapshot reference and label of 200 characters | 60 agent saves per day, machine disk cap | Version policy. Keep removed references for two days, and a failed save until the next save. Delete | `machine/versions.py` |
+| `machine_provisioned` | The time of the first start of the machine | One | Keep while the agent exists: it shows that the agent had a machine. Delete | `machine/evidence.py`, `agents/store.py` |
 | `machine_reverts` | Two version names, the time and the installation ID | One, only for an agent that exists | Remove at the end of the revert, also after a fault that ends it. A revert that the app did not finish keeps it until the next start or repair. Delete | `machine/versions.py`, `agents/store.py` |
 | `machine_backup` | 100 exclusion patterns | One list | Replace on change. Delete | `machine/export.py`, `machine/versions.py` |
 | `machine_repos` | Path 4,096 bytes | 16 registrations, 2 GiB per mirror and 8 GiB with quarantines per agent | Unregister releases sync and push state. Delete | `agents/definition.py`, `machine/repos.py`, `machine/mirror.py` |
@@ -4961,14 +4962,15 @@ The operator sees the records in the /report panel (`GET
 
 - **Saves.** The outer shell saves a version (an Incus snapshot):
   - when the agent asks (`POST /versions`);
+  - when the operator asks (the versions panel, TASK-293.9);
   - before each change of the definition that the operator saves, but not for a
     change of the budget alone (section 11.1);
   - on a schedule, by default once a day (`snapshots.schedule`).
 - **Retention.** Defaults, as machine harness settings: keep 14
   scheduled versions, the 20 newest agent versions and each
   definition-change version for 30 days, but at most the 50 newest ones
-  (TASK-237). The version disk cap (section 6)
-  applies on top: past the cap, the oldest scheduled version goes first,
+  (TASK-237), and the 10 newest versions of the operator. The version disk
+  cap (section 6) applies on top: past the cap, the oldest scheduled version goes first,
   then the oldest agent version. A broken version stays until the
   operator deletes it, or for 30 days.
 - **Disk use.** The disk use of a version is its exclusive size: the
@@ -5006,10 +5008,23 @@ The operator sees the records in the /report panel (`GET
 
 - **Version names.** The name of a snapshot holds the reason, the UTC
   time and a random part, for example `agent-20261209t120000z-a1b2c3`.
-  The prefixes are `agent`, `schedule`, `definition` and `broken`. So
+  The prefixes are `agent`, `schedule`, `definition`, `operator` and `broken`. So
   retention works also without a record in the database. The table
   `machine_versions` holds the label and the time of each agent save.
   Retention ignores a snapshot with another name.
+- **Order.** The order of the versions is the order of their records (`seq`). The
+  clock of the host can go back, and the end of a name is random. A version with no
+  record comes from after an older copy of the database. It is newer than the records,
+  and Incus knows its time. The next upkeep gives it a record.
+- **A save has three steps.** The app writes the record, takes the snapshot, and then
+  confirms the record (`confirmed`). When the app or the host stops in the middle, the
+  version stays unconfirmed. The list shows it, and a person can use it.
+- **What can go.** One function decides it (`retention_victims`), for each reason and
+  for each caller. Only a confirmed version takes the place of an older one, and the
+  older one goes only after that. So a save that fails removes no version, whatever its
+  reason is. Nothing removes these versions, also not the operator (409 `in_use`):
+  - the target and the broken version of a revert that did not end;
+  - a version that an export reads.
 - **Schedule.** An app task saves the daily version, not
   `snapshots.schedule`. Reason: a save past the cap must first run
   retention and can fail with `too_large` (section 5.8). Incus cannot do
@@ -5034,8 +5049,9 @@ The operator sees the records in the /report panel (`GET
   rule. The cap never removes the only good version:
   - The cap never removes the newest scheduled version or the newest
     agent version.
-  - The cap never removes a definition-change version, a broken version
-    or the version at `/mnt/broken`.
+  - The cap never removes a definition-change version, a version of the
+    operator, a broken version or the version at `/mnt/broken`. The agent
+    fills the cap, so it cannot push out a version of the operator.
   - When the versions that the cap cannot remove fill the cap alone, the
     cap removes nothing. The count and age rules still apply.
   - **Count of definition-change versions (TASK-237).** The cap never
@@ -5063,12 +5079,9 @@ The operator sees the records in the /report panel (`GET
     version, a broken version or the newest scheduled or agent version
     lowers the kept use. So the line names definition-change and broken
     versions.
-  - **Removal before the snapshot.** A save applies the plan, then makes the
-    snapshot. When the snapshot fails, the removed versions stay removed and
-    no new version exists. This order was already true for agent and
-    scheduled saves. With the count, a definition-change save can now remove
-    the oldest definition-change version in the same way. The loss of one of
-    50 versions is a small cost, so the order stays.
+  - **Removal after the save.** The old versions go after the new one is confirmed.
+    So the machine can have one more version than the count for a moment. When the
+    removal fails, the save is still good, and the hourly task tries again.
   - A save first computes the plan. When the save does not fit, it fails
     with `too_large` and removes no version. The message gives the use
     that the cap cannot remove. The hourly task logs a warning while the
@@ -6680,7 +6693,8 @@ calls of this kind in one hour. The trace panel shows them so:
 #### Files
 
 The machine is hostile, and the app has the administrator socket of Incus. So
-one rule holds: no path of the machine ever becomes a path of the host.
+one rule holds: no path of the running machine ever becomes a path of the host.
+The files of a version have a rule of their own (see "Files of a version").
 
 - **Transport.** The app uses the SFTP call of the Incus API
   (`GET /1.0/instances/<name>/sftp`). SFTP is the file protocol of SSH. The
@@ -6690,8 +6704,8 @@ one rule holds: no path of the machine ever becomes a path of the host.
 - **Why not the file call of Incus.** The call `/files` gives no type for a
   device or a named pipe, and it opens them. It also has no limit for a
   directory.
-- **Why not the pool directory.** The export of a version reads the disk of
-  the host. A link in that tree could lead to the host.
+- **Why not the pool directory.** A link in that tree could lead to the host,
+  and the running machine can change the tree between a check and a read.
 - **Links.** The app follows each link itself, one part at a time, with at
   most 40 links. So the screen shows the real place, and the app knows the
   type of the target before it opens it.
@@ -6746,6 +6760,22 @@ The thread belongs to the files of this one machine.
 
 In the panel, nothing changes by itself. A change event reloads no file. The
 operator picks a file or uses "Read again".
+
+**Files of a version (TASK-293.18).** The operator can choose a version in the
+panel. The app then reads the snapshot from its read-only mount of the pool
+(`machine/snapshot_files.py`). So it works for a machine that is off. A stop of
+the machine does not end the read. The limits, the places and the rules for links,
+kernel files and special files are those of the running machine.
+
+- The app resolves each link itself, as text, inside the version. It never gives a
+  link to the kernel of the host.
+- The app opens a path one part at a time, from the folder of the snapshot, with
+  `O_NOFOLLOW`. A part that is a link ends the read. So no path leads out of the
+  snapshot.
+- The app gets the type of a file through an `O_PATH` handle. This handle does not
+  open the file. The app then opens only a regular file or a directory, through the
+  same handle. So a device or a named pipe never opens.
+- Each read opens and closes its own handles, so a stopped request leaves none.
 
 #### Brief
 
@@ -7826,6 +7856,102 @@ installed skill. The metadata writer puts each skill into
 - The networks of the host come from the network namespace of the app.
   When the app runs in a container with its own network, the app sees only the networks of the container.
   A global IPv6 network of the home is then not refused.
+
+### 19.10 A machine from an export (TASK-293.20)
+
+`python -m hagent_app.backup export --machines` adds the root file system of one new
+snapshot of each machine to the export (`backup/machines.py`). On a new host, the app
+makes the machine from it. `deploy/standalone/README.md` gives the steps for the
+operator.
+
+**The export.** It is a process of its own beside the app. Only the app has the lock of
+an agent and writes to Incus. So the export sends the command `machine-export` through
+the control socket (`machine/export_control.py`): `check`, `save` and `delete`. The
+export reads the files from the read-only mount of the pool.
+
+**One app, one database.** Two installs on one host can have the same agents. So the
+export names its database in each request: the device and the inode of the file, and
+the installation ID (`backup/identity.py`). The app refuses the name of another
+database. The export asks this before it copies anything, also without `--machines`.
+After the copy, it compares the file and the ID of the copy.
+
+The machine agents of the copied database are the work list. So the list of the machines
+and the database are from the same moment. For each agent, `save` looks at the agent and
+its machine again, under the lock of the agent. It refuses these agents:
+
+- An agent that a person deleted since the copy.
+- A machine that Incus lost, or that belongs to another installation.
+- A machine with a revert that did not end.
+- A machine that waits for its first start after a restore.
+
+The snapshot has the name `export-<time>-<6 characters>`. It is no version: no list shows
+it, and retention does not count it. The export removes it after the copy. The hourly
+task removes one that the app saw first more than 6 hours ago, because its export
+ended. The clock of the host has no part in this time, and it begins again at a start
+of the app. An archive counts only when its snapshot is still there at its end.
+
+**An agent with no machine yet.** The table `machine_provisioned` has a row for each
+agent that has or had a machine. The app writes it before the first start of the
+machine. The saved versions, the reverts and the records of the state show the same for
+an older database (`machine/evidence.py`). When an agent has one of these traces and
+Incus has no machine for it, its files are lost or are somewhere else. The export then
+names the machine as failed. The restore looks for the traces in the database again.
+
+**The archive** (`export.write_whole`) is a gzip tar in the PAX format for GNU tar. It
+differs from the export of a version in section 11:
+
+- It has no exclusions.
+- It keeps the extended attributes `user.*`, `security.capability` and the POSIX access
+  lists. Without them, a program with a file capability does not work. An attribute with
+  a name that is not UTF-8 has no place in an archive: the machine fails, and the reason
+  names the file.
+- It keeps the holes of a sparse file. A file with more than 4,096 parts gets its last
+  holes as data. Only the data counts for the limit of 256 GiB.
+- It has no socket and no device. One exception is the character device 0/0: an overlay
+  file system uses it as the mark of a deleted file.
+
+The export process follows no link and opens only regular files. It has a memory limit.
+
+`machines.json` is the last member of the export file. It has the SHA-256 and the sizes
+of each archive, each machine that failed with its reason, and each agent with no
+machine yet. Each machine agent of the database is in exactly one of these three lists.
+The export file gets only an archive that is complete.
+
+**The restore** compares the lists with the database and with the archives. It refuses
+the export when an agent is in no list or in two, or when an archive is missing or has no
+entry. It checks each SHA-256 and writes the archives to `machine-restore/` in the
+data folder. For a machine that failed, it writes `<agent ID>.json` with the reason.
+Before the app makes a machine (section 19.4), it looks for the archive of
+the agent there (`machine/restores.py`):
+
+1. It checks the free space of the pool and the SHA-256.
+2. It imports the archive as an image. The app writes the metadata. It has no template,
+   so the machine keeps its own `/etc/hosts` and `/etc/hostname`.
+3. It makes the machine from this image, with a new range of user IDs.
+4. It starts the machine.
+5. It removes the archive and the image, because they hold private data. Before the first
+   good start, the machine can still go away: Incus can take back a create that fails
+   late. The next try then uses the archive again.
+
+A fault in steps 1 to 4 stops the start, and the archive stays for the next try. The app
+never takes the published image in its place, because the agent would lose its files with
+no word. The same applies in these cases:
+
+- The export names the machine and does not hold it.
+- One of the files of the agent is missing, is too large, or is not a regular file. The
+  app follows no link and does not wait for a pipe.
+- The app cannot look into the folder.
+
+A person then repairs the files, restores another export, or moves the files of the agent
+away to start with a new machine. When the agent has a machine already, the app keeps it and logs a warning.
+
+**Known gaps.**
+
+- The versions of a machine and their labels do not move.
+- The app refuses a machine whose files have the user IDs of the host on the disk. Incus
+  writes such IDs only when the kernel has no ID-mapped mounts for the pool.
+- A shared copy of data (a reflink) becomes a full copy. So a restored machine can need
+  more space than the old one.
 
 ## 20. Removed: the code-agent runner (TASK-241.1)
 

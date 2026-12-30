@@ -28,10 +28,16 @@ of the patterns. A character class (``[!0]``) matches within one segment too.
 
 A folder that the walk cannot read ends the export with an error. So an
 archive with its end is complete, and the check of the size saw each file.
+
+A **whole** archive (``write_whole``, TASK-293.20) is the source of a new machine.
+It has no exclusions, and it keeps more: the extended attributes in ``ATTRIBUTES``,
+the holes of a sparse file (the PAX format 1.0 of GNU tar) and the root folder
+itself. GNU tar reads it.
 """
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import json
 import os
@@ -272,14 +278,172 @@ def write_export(
     return count
 
 
+# ----------------------------------------------------------- whole archive
+
+# The extended attributes that a machine needs: those of its programs, the access
+# lists and the file capabilities. The rest belongs to the host or its kernel.
+ATTRIBUTES = re.compile(
+    r"user\..+|security\.capability|system\.posix_acl_(access|default)", re.DOTALL
+)
+_NO_ATTRIBUTES = {errno.ENODATA, errno.ENOTSUP}
+# The unit of a hole. The tar format needs parts of whole blocks of 512 bytes.
+_PAGE = 4096
+# The parts of a sparse file. From the last one on, its holes are data.
+MAX_PARTS = 4096
+
+
+def _attributes(full: str, path: str) -> dict[str, str]:
+    """The extended attributes as records of a PAX header. Raise ``ExportError`` for a
+    name that such a header cannot hold: an archive never leaves one out with no
+    word."""
+    found: dict[str, str] = {}
+    for name in os.listxattr(full, follow_symlinks=False):
+        if not ATTRIBUTES.fullmatch(name):
+            continue
+        try:
+            name.encode()
+        except UnicodeEncodeError as err:
+            shown = os.fsencode(path).decode("utf-8", "replace")
+            msg = (
+                f"the file {shown!r} has an extended attribute with a name that is not"
+                " UTF-8, and no archive can hold it. Remove it, then export again"
+            )
+            raise ExportError("bad_attribute", msg) from err
+        try:
+            value = os.getxattr(full, name, follow_symlinks=False)
+        except OSError as err:
+            if err.errno in _NO_ATTRIBUTES:
+                continue
+            raise
+        # As GNU tar: ``=`` ends the name of a record.
+        key = name.replace("%", "%25").replace("=", "%3D")
+        found[f"SCHILY.xattr.{key}"] = value.decode("utf-8", "surrogateescape")
+    return found
+
+
+def _parts(file: int, size: int) -> list[tuple[int, int]]:
+    """The parts of an open file that hold data: offset and size."""
+    found: list[tuple[int, int]] = []
+    at = 0
+    while at < size:
+        try:
+            start = os.lseek(file, at, os.SEEK_DATA)
+        except OSError as err:
+            if err.errno != errno.ENXIO:
+                raise
+            break
+        end = size
+        if len(found) < MAX_PARTS - 1:
+            hole = os.lseek(file, start, os.SEEK_HOLE)
+            end = min(size, -(-hole // _PAGE) * _PAGE)
+        start -= start % _PAGE
+        found.append((start, end - start))
+        at = end
+    return found
+
+
+class _Sparse:
+    """The content of a sparse file in the archive: the map, then each part."""
+
+    def __init__(self, file: int, parts: list[tuple[int, int]], size: int) -> None:
+        # As GNU tar: a part of no size gives the end of the file.
+        shown = [*parts, (size, 0)]
+        text = f"{len(shown)}\n" + "".join(f"{o}\n{s}\n" for o, s in shown)
+        head = text.encode()
+        self._head = head + b"\0" * (-len(head) % tarfile.BLOCKSIZE)
+        self._file = file
+        self._parts = parts[::-1]
+        self.size = len(self._head) + sum(s for _, s in parts)
+
+    def read(self, count: int) -> bytes:
+        out = bytearray(self._head[:count])
+        self._head = self._head[count:]
+        while len(out) < count and self._parts:
+            offset, size = self._parts.pop()
+            data = os.pread(self._file, min(size, count - len(out)), offset)
+            if not data:
+                break
+            out += data
+            if len(data) < size:
+                self._parts.append((offset + len(data), size - len(data)))
+        return bytes(out)
+
+
+def _add_whole(tar: tarfile.TarFile, full: str, path: str, left: int) -> int:
+    """Add one entry with its attributes. Return the bytes of its data. Raise
+    ``ExportError`` when it has more than ``left``."""
+    info = cast("tarfile.TarInfo | None", tar.gettarinfo(full, arcname=path))
+    cast("Any", tar).members.clear()
+    # A machine cannot use a device of the host. The device 0/0 is the mark of a
+    # deleted file in an overlay file system.
+    if (
+        info is None
+        or info.isblk()
+        or (info.ischr() and (info.devmajor, info.devminor) != (0, 0))
+    ):
+        return 0
+    info.uname = info.gname = ""
+    if not info.islnk():
+        info.pax_headers = _attributes(full, path)
+    if not info.isreg():
+        tar.addfile(info)
+        return 0
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(full, flags), "rb") as file:
+        size = info.size
+        parts = _parts(file.fileno(), size)
+        data = sum(s for _, s in parts)
+        if data > left:
+            msg = "its files have more data than an export takes"
+            raise ExportError("too_large", msg)
+        if data == size:
+            # The search for the holes moved the position.
+            os.lseek(file.fileno(), 0, os.SEEK_SET)
+            tar.addfile(info, file)
+            return data
+        sparse = _Sparse(file.fileno(), parts, size)
+        info.pax_headers = {
+            **info.pax_headers,
+            "GNU.sparse.major": "1",
+            "GNU.sparse.minor": "0",
+            "GNU.sparse.name": path,
+            "GNU.sparse.realsize": str(size),
+        }
+        info.name, info.size = "GNUSparseFile.0/file", sparse.size
+        tar.addfile(info, cast("IO[bytes]", sparse))
+    return data
+
+
+def write_whole(root: Path, out: IO[bytes], max_bytes: int) -> int:
+    """Write the gzip tar of ``root`` for a new machine. Return the bytes of the
+    data in its files. Raise ``ExportError`` past ``max_bytes``: the archive then
+    has no end."""
+    data = 0
+    with tarfile.open(
+        fileobj=out,
+        mode="w|gz",
+        format=tarfile.PAX_FORMAT,
+        compresslevel=COMPRESS_LEVEL,
+        encoding="utf-8",
+        errors="surrogateescape",
+    ) as tar:
+        _add_whole(tar, str(root), ".", 0)
+        for full, path in _walk(root, Exclusions([])):
+            data += _add_whole(tar, full, path, max_bytes - data)
+    return data
+
+
 def main() -> int:
     resource.setrlimit(resource.RLIMIT_AS, (PROCESS_MEMORY_BYTES, PROCESS_MEMORY_BYTES))
     order = json.load(sys.stdin)
+    root, out = Path(sys.argv[1]), sys.stdout.buffer
     try:
-        write_export(
-            Path(sys.argv[1]), order["exclude"], sys.stdout.buffer, order["max_bytes"]
-        )
-        sys.stdout.buffer.flush()
+        if order.get("whole"):
+            data = write_whole(root, out, order["max_bytes"])
+            sys.stderr.write(json.dumps({"data": data}))
+        else:
+            write_export(root, order["exclude"], out, order["max_bytes"])
+        out.flush()
     except ExportError as err:
         error = {"code": err.code, "message": err.message}
     except MemoryError:
