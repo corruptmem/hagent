@@ -849,7 +849,9 @@ async def test_news_waits_for_an_agent_that_is_off(talk: Talk) -> None:
     # A step of the machine holds the lock, so the machine does not stop.
     async with talk.env.machine._agent_lock(b.id):
         await talk.env.h.agents.set_enabled(b.id, enabled=False)
-        assert await talk.news(b) == []
+        # The channel refuses the read, so no read takes the news (TASK-292.12).
+        status, body = await talk.env.call(b.id, "GET", "/inbox")
+        assert (status, body["error"]["code"]) == (403, "agent_off")
         (row,) = await talk.env.db(NEWS)
         assert (row["state"], row["attempt"]) == ("queued", 0)
         await talk.env.h.agents.set_enabled(b.id, enabled=True)
