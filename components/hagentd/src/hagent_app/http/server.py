@@ -61,8 +61,8 @@ EVENT_QUEUE_SIZE = 256
 # their handlers. The aiohttp default is 60 s, much longer than the stop
 # budget of the app (TASK-135).
 SHUTDOWN_SECONDS = 1.0
-_POLICY = "Content-Security-Policy"
-_FRAMES = "frame-ancestors 'self'"
+POLICY_HEADER = "Content-Security-Policy"
+FRAME_POLICY = "frame-ancestors 'self'"
 # The time between two pulse messages (TASK-231.1).
 PULSE_SECONDS = 1.0
 
@@ -86,11 +86,11 @@ async def _own_frames(request: web.Request, response: web.StreamResponse) -> Non
     """Permit a frame of the answer only in a page of the same origin. A handler
     can name its own rule. An answer outside ``/api/`` keeps its own policy: the
     webhook answers have ``sandbox``."""
-    policy = response.headers.get(_POLICY)
+    policy = response.headers.get(POLICY_HEADER)
     if policy is None:
-        response.headers[_POLICY] = _FRAMES
+        response.headers[POLICY_HEADER] = FRAME_POLICY
     elif "frame-ancestors" not in policy and request.path.startswith("/api/"):
-        response.headers[_POLICY] = f"{policy}; {_FRAMES}"
+        response.headers[POLICY_HEADER] = f"{policy}; {FRAME_POLICY}"
 
 
 class HttpServer:

@@ -11,10 +11,13 @@ Usage (from the repository root):
     uv run python scripts/view-isolation/serve.py 18500 18501 18502
 
 The arguments are the UI port and the two sandbox ports. The script prints
-``ready`` when it listens.
+``ready`` when it listens. ``tests/test_view_isolation_script.py`` of the app
+imports it and opens the listeners, so a change of ``SandboxOrigins`` cannot
+break it unseen. That test starts no browser.
 
 The stand-in UI:
 
+- sends the policy of the app for its own pages (``FRAME_POLICY``);
 - has a secret title and a secret in ``localStorage``;
 - counts each request to ``/api/secret`` (any method): a view must never
   reach it, by fetch, form post or navigation;
@@ -29,14 +32,15 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from contextlib import nullcontext
 from typing import Any
 
 from aiohttp import web
+from hagent_app.http.server import FRAME_POLICY, POLICY_HEADER
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.origins import PROXY_PATH, SandboxOrigins
 
-UI_PORT, SB_A, SB_B = (int(a) for a in sys.argv[1:4])
-UI = f"http://127.0.0.1:{UI_PORT}"
+HOST_ADDRESS = "127.0.0.1"
 
 # The hostile view. The synchronous probes run first and report. Then the
 # view tries the navigations; each one would end the view, so the UI checks
@@ -134,27 +138,44 @@ fetch("/view-urls").then((r) => r.json()).then((views) => {
 </script></body></html>"""
 
 
-def _view(name: str, sandbox: str) -> str:
+def _origin(port: int) -> str:
+    return f"http://{HOST_ADDRESS}:{port}"
+
+
+def _view(name: str, sandbox: str, ui: str) -> str:
     return (
-        VIEW.replace("UI_ORIGIN", UI)
+        VIEW.replace("UI_ORIGIN", ui)
         .replace("SB_ORIGIN", sandbox)
         .replace("NAME", name)
     )
 
 
-async def main() -> None:
+def sandbox_origins() -> SandboxOrigins:
+    """The real listeners, without the checks of the network and the login: only
+    the browser of this check can reach them."""
+    return SandboxOrigins(
+        None,  # type: ignore[arg-type] - no agent of a database
+        MachineConfig(origin_host=HOST_ADDRESS),
+        admit=lambda _request: None,
+        session=lambda _request: nullcontext(),
+    )
+
+
+def proxy_url(origins: SandboxOrigins, name: str, sandbox: str, ui: str) -> str:
+    return f"{sandbox}{PROXY_PATH}?t={origins.tokens.make(f'agent-{name}', ui)}"
+
+
+async def main(ui_port: int, port_a: int, port_b: int) -> None:
     hits: list[str] = []
-    sandboxes = {"a": f"http://127.0.0.1:{SB_A}", "b": f"http://127.0.0.1:{SB_B}"}
-    views = {name: _view(name, origin) for name, origin in sandboxes.items()}
+    ui = _origin(ui_port)
+    sandboxes = {"a": _origin(port_a), "b": _origin(port_b)}
+    views = {name: _view(name, origin, ui) for name, origin in sandboxes.items()}
     host = HOST.replace("HTML_VIEWS", json.dumps(views).replace("</", "<\\/"))
-    origins = SandboxOrigins(None, MachineConfig(origin_host="127.0.0.1"))  # type: ignore[arg-type]
-    await origins._listen("agent-a", SB_A)
-    await origins._listen("agent-b", SB_B)
+    origins = sandbox_origins()
+    await origins._listen("agent-a", port_a)
+    await origins._listen("agent-b", port_b)
     urls = {
-        name: {
-            "origin": origin,
-            "proxy_url": f"{origin}{PROXY_PATH}?t={origins.tokens.make(f'agent-{name}', UI)}",
-        }
+        name: {"origin": origin, "proxy_url": proxy_url(origins, name, origin, ui)}
         for name, origin in sandboxes.items()
     }
 
@@ -163,7 +184,11 @@ async def main() -> None:
         return web.Response(text="UI-API-SECRET")
 
     async def page(_: web.Request) -> web.Response:
-        return web.Response(text=host, content_type="text/html")
+        return web.Response(
+            text=host,
+            content_type="text/html",
+            headers={POLICY_HEADER: FRAME_POLICY},
+        )
 
     async def view_urls(_: web.Request) -> web.Response:
         return web.json_response(urls)
@@ -179,9 +204,10 @@ async def main() -> None:
     app.router.add_get("/hits", hit_list)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", UI_PORT).start()
+    await web.TCPSite(runner, HOST_ADDRESS, ui_port).start()
     print("ready", flush=True)
     await asyncio.Event().wait()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main(*(int(a) for a in sys.argv[1:4])))

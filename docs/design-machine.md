@@ -4583,8 +4583,9 @@ add to them:
   left in `running`.
 - **Browser check.** `scripts/view-isolation/` is a manual check in
   Chrome (`serve.py` and `check.mjs`; the head of each file gives the
-  steps). It puts a hostile view in the frames of two agents, on the real
-  sandbox origins. The view could not read the document, the location or
+  steps). A test of the app starts the listeners of `serve.py`, with no browser
+  (TASK-292.40). The check puts a hostile view in the frames of two agents, on
+  the real sandbox origins. The view could not read the document, the location or
   the storage of its parents, or its own storage or cookies. It could not
   fetch the API of the UI or the sandbox origin. A form post, a
   navigation of the view itself, a top navigation and `window.open` did
