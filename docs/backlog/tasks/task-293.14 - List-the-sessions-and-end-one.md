@@ -1,9 +1,10 @@
 ---
 id: TASK-293.14
 title: List the sessions and end one
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-30 04:51'
+updated_date: '2026-12-30 23:18'
 labels:
   - review
   - idea
@@ -28,7 +29,13 @@ Source: code review of 2026-12-30, feature S14. The operator has not selected th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `GET api/sessions` gives each session: person, device name, start, last use, "this browser". No cookie value and no hash.
-- [ ] #2 `DELETE api/sessions/{id}` ends one and closes its streams.
-- [ ] #3 Settings > Account shows the list.
+- [x] #1 `GET api/sessions` gives each session: person, device name, start, last use, "this browser". No cookie value and no hash.
+- [x] #2 `DELETE api/sessions/{id}` ends one and closes its streams.
+- [x] #3 Settings > Account shows the list.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Settings > Account lists the login sessions with person, device, start and last use, and ends one with its open streams. On main in 8e9d55b8.
+<!-- SECTION:FINAL_SUMMARY:END -->

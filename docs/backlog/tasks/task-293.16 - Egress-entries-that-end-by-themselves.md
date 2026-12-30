@@ -1,9 +1,10 @@
 ---
 id: TASK-293.16
 title: 'Egress: entries that end by themselves'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-30 04:51'
+updated_date: '2026-12-30 23:18'
 labels:
   - review
   - idea
@@ -28,7 +29,13 @@ Source: code review of 2026-12-30, feature S16. The operator has not selected th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An entry can have an end time. After it, the proxy refuses the host and closes its open connections.
-- [ ] #2 The approval of an `egress` request offers "1 hour", "1 day" and "always".
-- [ ] #3 An ended entry shows as ended, and the operator can renew or remove it.
+- [x] #1 An entry can have an end time. After it, the proxy refuses the host and closes its open connections.
+- [x] #2 The approval of an `egress` request offers "1 hour", "1 day" and "always".
+- [x] #3 An ended entry shows as ended, and the operator can renew or remove it.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+An allowed host can have an end time. The approval offers 1 hour, 1 day and always. The proxy compares the end with the clock, so it also holds after a restart, and it closes the open connections. The operator can renew or remove an ended host. A downgrade needs the revert file. On main in 8e9d55b8.
+<!-- SECTION:FINAL_SUMMARY:END -->
