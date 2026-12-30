@@ -12,13 +12,7 @@
  */
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  useEffect,
-  useId,
-  useState,
-  type ReactNode,
-  type SyntheticEvent,
-} from "react";
+import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import {
   effectivePermissionsQuery,
   haCatalogQuery,
@@ -36,6 +30,7 @@ import { Dialog, Icon, Loading } from "../../../components/ui";
 import { chatTime } from "../../../screens/inspect/format";
 import { changeDefinition } from "../changeDefinition";
 import { HOST_TIMES, withHost, withoutHost, type HostTime } from "../hostTime";
+import { useNow } from "../useNow";
 import {
   AccessError,
   addAll,
@@ -1320,21 +1315,6 @@ function ProviderTools({ agent, saving }: { agent: Agent; saving: Saving }) {
       </ul>
     </Section>
   );
-}
-
-/** The time now, new every 10 seconds while `on`. */
-function useNow(on: boolean) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!on) return;
-    const timer = setInterval(() => {
-      setNow(Date.now());
-    }, 10_000);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [on]);
-  return now;
 }
 
 /** The end of a host that ends by itself (TASK-293.16). */

@@ -25,6 +25,17 @@ function entryOf(text: string): string {
   return URL.canParse(address) ? new URL(address).hostname + port : text;
 }
 
+/** The hosts of the list that the machine can reach at `now`. */
+export function openHosts(
+  { egress = [], egress_ends = {} }: AgentDefinition["machine"],
+  now = Date.now(),
+): string[] {
+  return egress.filter((h) => {
+    const end = egress_ends[h];
+    return !end || Date.parse(end) > now;
+  });
+}
+
 /** The definition with the host `text` on the list, open for `time` from now. */
 export function withHost(
   definition: AgentDefinition,
