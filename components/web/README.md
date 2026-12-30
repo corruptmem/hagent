@@ -638,6 +638,12 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   (`ProgramName`), and never says "You". Its text shows as plain text. The inbox
   panel shows the same names, and leaves out the line that the app writes before
   the text for the agent.
+- A press that was meant for something else must not decide (TASK-292.16).
+  `SettledButton` takes a press only when the button stayed at its place for
+  500 ms. Use it for an action that the operator must mean: Approve, Undo,
+  Revert and Delete of a version. The chat does not follow a new entry while
+  the pointer or a finger is on a card with `data-hold` (`useHeldCard`). The
+  tests set the time to 0 (`src/test/setup.ts`).
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
 - The screen has no tab strip (TASK-231.10). `/versions` shows the versions with Revert, Export and Delete. `/report` shows

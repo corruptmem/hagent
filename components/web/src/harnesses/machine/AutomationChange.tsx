@@ -19,6 +19,7 @@ import {
 import { pinKeys } from "../../api/pins";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Loading } from "../../components/ui";
+import { SettledButton } from "./SettledButton";
 
 interface Props {
   agentId: string;
@@ -266,16 +267,15 @@ export function OpenChange({ agentId, request }: Props) {
           >
             Deny
           </button>
-          <button
-            type="button"
+          <SettledButton
             className="agent-card-primary"
             disabled={decide.isPending || shown === null}
-            onClick={() => {
+            onPress={() => {
               if (shown !== null) decide.mutate(shown);
             }}
           >
             {action === "add" ? "Approve and add" : "Approve and change"}
-          </button>
+          </SettledButton>
         </div>
       )}
     </>

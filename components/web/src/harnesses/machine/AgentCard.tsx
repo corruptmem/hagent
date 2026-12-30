@@ -35,6 +35,7 @@ export function AgentCard({
   kind,
   pinned,
   critical = false,
+  hold = false,
   aside,
   name,
   label: text,
@@ -45,6 +46,8 @@ export function AgentCard({
   pinned: boolean;
   /** A question can also be critical. */
   critical?: boolean;
+  /** The chat does not move while the pointer is on the card. */
+  hold?: boolean;
   /** The text at the right of the header line. */
   aside?: ReactNode;
   /** The accessible name, for a list of cards. The kind by default. */
@@ -64,6 +67,7 @@ export function AgentCard({
       className={`agent-card ${red ? "critical" : tone}`}
       aria-label={name ?? label}
       data-row={row}
+      data-hold={hold ? "" : undefined}
       tabIndex={row === undefined ? undefined : -1}
       // In the pins panel the operator looks at it already.
       role={red && pinned && !inPins ? "alert" : undefined}

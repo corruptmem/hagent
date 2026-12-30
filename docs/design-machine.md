@@ -5588,6 +5588,10 @@ where a point says otherwise:
   this step". It shows on hover and on keyboard focus, and always on a
   touch screen. It opens the trace view at the turn of the step
   (TASK-210.41).
+- **No press on a button that moved** (TASK-292.16). Approve, Undo, and Revert
+  and Delete of a version do nothing for 500 ms after the button appeared or
+  moved on the screen. While the mouse pointer or a finger is on an open request
+  card, the chat does not scroll to a new entry. The jump button shows.
 
 The trace view (TASK-210.18) shows the span tree of one trace. Each span
 shows its name, its type and its time. Model spans show the model, the

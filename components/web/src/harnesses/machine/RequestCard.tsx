@@ -51,6 +51,7 @@ import {
 import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
 import { Actor } from "./PersonName";
+import { SettledButton } from "./SettledButton";
 
 type Choice = "control" | "read" | "grant" | "none";
 
@@ -371,6 +372,7 @@ export function RequestCard({
       kind="request"
       // The app pins the card of each open request.
       pinned={open && !direct}
+      hold={open}
       aside={
         open && !change?.change.writing ? expiresIn(request.expires_at) : null
       }
@@ -471,16 +473,15 @@ function DecidedResult({
         {undoable(request) && !writing ? (
           <>
             {" · "}
-            <button
-              type="button"
+            <SettledButton
               className="agent-card-undo"
               disabled={undo.isPending}
-              onClick={() => {
+              onPress={() => {
                 undo.mutate();
               }}
             >
               Undo
-            </button>
+            </SettledButton>
           </>
         ) : null}
         {request.decision?.note ? (
@@ -725,11 +726,10 @@ function OpenRequest({
         >
           Deny
         </button>
-        <button
-          type="button"
+        <SettledButton
           className="agent-card-primary"
           disabled={decide.isPending || !grant}
-          onClick={() => {
+          onPress={() => {
             if (grant) decide.mutate(grant);
           }}
         >
@@ -738,7 +738,7 @@ function OpenRequest({
             : isSwitch(request.kind)
               ? "Approve"
               : "Approve all"}
-        </button>
+        </SettledButton>
       </div>
     </>
   );

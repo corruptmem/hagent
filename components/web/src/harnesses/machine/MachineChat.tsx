@@ -49,6 +49,7 @@ import { MachineProblems } from "./MachineProblems";
 import { PanelFrame } from "./PanelFrame";
 import { activityOf, blocksOf, entryKey, useMachinePages } from "./entries";
 import { MachineNavContext, type MachineNav } from "./nav";
+import { useHeldCard } from "./settled";
 import { useMarkRead } from "./useMarkRead";
 import { MACHINE_COMMANDS, PANEL_TITLES, panelOf } from "./panels/registry";
 
@@ -252,39 +253,55 @@ function Conversation({
   const activity = activityOf(entries);
 
   // The view follows a new entry or more draft text only while it is at
-  // the bottom. The ref holds the value for the effect, the state for the
+  // the bottom, and not while the pointer or a finger is on an open request
+  // card: a press must land where the operator aimed it. The ref holds the value for the effect, the state for the
   // jump button.
   const [atEnd, setAtEnd] = useState(true);
   const atEndRef = useRef(true);
+  // The newest entry that the view showed at its bottom.
+  const lastKey = newest ? entryKey(newest) : "";
+  const [seenKey, setSeenKey] = useState("");
   const toEnd = () => {
     atEndRef.current = true;
     setAtEnd(true);
+    setSeenKey(lastKey);
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
+  const { handlers: cardHandlers, held } = useHeldCard();
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && atEndRef.current) el.scrollTop = el.scrollHeight;
+    if (!el || !atEndRef.current) return;
+    if (held() && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      atEndRef.current = false;
+      setAtEnd(false);
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
+    setSeenKey(lastKey);
     // The on-screen keyboard changes the height.
-  }, [newestKey, activity, height]);
+  }, [newestKey, lastKey, activity, height, held]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const end = el.scrollHeight - el.scrollTop - el.clientHeight <= END_SLACK;
     atEndRef.current = end;
     setAtEnd(end);
+    if (end) setSeenKey(lastKey);
   };
 
   // The messages below the newest entry that the operator saw at the
   // bottom. Older pages arrive above it, so they do not count.
-  const lastKey = newest ? entryKey(newest) : "";
-  const [seenKey, setSeenKey] = useState(lastKey);
-  if (atEnd && seenKey !== lastKey) setSeenKey(lastKey);
   const unseen = atEnd ? 0 : unseenMessages(entries, seenKey);
   const unseenText =
     unseen === 1 ? "1 new message" : unseen > 1 ? `${unseen} new messages` : "";
 
-  useMarkRead(agentId, pages.data?.pages[0]?.read_to, atEnd && !covered);
+  // A message is read when the view showed it.
+  useMarkRead(
+    agentId,
+    pages.data?.pages[0]?.read_to,
+    atEnd && !covered && seenKey === lastKey,
+  );
 
   const missing = useShowMessage(scrollRef, pages, target, onTarget);
 
@@ -358,7 +375,12 @@ function Conversation({
       {pages.data && entries.length === 0 ? (
         <EmptyState>Write a message to start.</EmptyState>
       ) : null}
-      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+      <div
+        className="chat-scroll"
+        ref={scrollRef}
+        onScroll={onScroll}
+        {...cardHandlers}
+      >
         <div
           className="machine-chat-list"
           role="list"
