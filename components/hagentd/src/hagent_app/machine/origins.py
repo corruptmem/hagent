@@ -332,7 +332,9 @@ class SandboxOrigins:
     async def _listen(self, agent_id: str, port: int) -> None:
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self._handler(agent_id))
-        runner = web.AppRunner(app, access_log=None)
+        # A closed tab ends its request at once. A quiet stream would else keep its
+        # place in the gate until ``READ_SECONDS`` (TASK-292.31).
+        runner = web.AppRunner(app, access_log=None, handler_cancellation=True)
         await runner.setup()
         site = web.TCPSite(runner, self._config.origin_host, port)
         try:
