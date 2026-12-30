@@ -169,8 +169,9 @@ class World:
 
     def run(self, agent: str, command: str) -> str:
         """The output of a command that the agent runs."""
-        found = re.search(r"```\n(.*)\n```", self.say(agent, f"run: {command}"), re.S)
-        assert found
+        said = self.say(agent, f"run: {command}")
+        found = re.search(r"```\n(.*)\n```", said, re.S)
+        assert found, said
         return found[1]
 
     def new_agent(self, name: str) -> str:
