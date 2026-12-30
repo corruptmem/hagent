@@ -103,6 +103,127 @@ describe("the machine pool (TASK-210.32)", () => {
   });
 });
 
+describe("the machines without an agent (TASK-292.8)", () => {
+  const found = {
+    name: "hagent-a1",
+    reason: "no_agent",
+    agent: null,
+    state: "stopped",
+    created_at: null,
+    versions: 3,
+    deletable: true,
+    adoptable: true,
+    error: null,
+  };
+
+  function unknown(...machines: object[]) {
+    const list = [...machines];
+    const { calls } = fakeApi((call) => {
+      if (!call.path.startsWith("/api/machine/unknown")) return undefined;
+      if (call.method === "GET") return ok({ available: true, machines: list });
+      list.length = 0;
+      return ok({ deleted: true, agent_id: "a1", name: "Found" });
+    });
+    renderApp("/health");
+    return calls;
+  }
+
+  const card = () =>
+    screen.findByRole("region", { name: "Machines without an agent" });
+
+  it("deletes a machine only after a confirmation", async () => {
+    const calls = unknown(found);
+    const region = await card();
+    expect(region).toHaveTextContent("hagent-a1");
+    expect(region).toHaveTextContent("Stopped");
+    expect(region).toHaveTextContent("It has 3 saved versions.");
+    const user = userEvent.setup();
+    await user.click(
+      within(region).getByRole("button", { name: "Delete hagent-a1" }),
+    );
+    const writes = () =>
+      calls.filter(
+        (c) => c.method !== "GET" && c.path.startsWith("/api/machine/unknown"),
+      );
+    expect(writes()).toEqual([]);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("You cannot undo it");
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Machines without an agent" }),
+      ).toBeNull();
+    });
+    expect(writes()).toMatchObject([
+      { method: "DELETE", path: "/api/machine/unknown/hagent-a1" },
+    ]);
+  });
+
+  it("adopts a machine with a name for its new agent", async () => {
+    const calls = unknown(found);
+    const user = userEvent.setup();
+    await user.click(
+      within(await card()).getByRole("button", { name: "Adopt hagent-a1" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    const adopt = within(dialog).getByRole("button", { name: "Adopt" });
+    expect(adopt).toBeDisabled();
+    await user.type(
+      within(dialog).getByLabelText("Name of the agent"),
+      "Found",
+    );
+    await user.click(adopt);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(calls.find((c) => c.method === "POST")).toMatchObject({
+      path: "/api/machine/unknown/hagent-a1/adopt",
+      body: { name: "Found" },
+    });
+  });
+
+  it("warns about a machine of another installation", async () => {
+    unknown({
+      ...found,
+      reason: "other_installation",
+      agent: "Heating",
+      deletable: false,
+    });
+    const region = await card();
+    expect(region).toHaveTextContent("Another installation of hagent");
+    expect(
+      within(region).queryByRole("button", { name: "Delete hagent-a1" }),
+    ).toBeNull();
+    await userEvent
+      .setup()
+      .click(within(region).getByRole("button", { name: "Adopt hagent-a1" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Heating");
+    expect(dialog).toHaveTextContent("the other installation does not run");
+    expect(within(dialog).queryByLabelText("Name of the agent")).toBeNull();
+  });
+
+  it("shows the error of a delete that failed", async () => {
+    unknown({
+      ...found,
+      reason: "delete_failed",
+      adoptable: false,
+      error: "the pool is busy",
+    });
+    const region = await card();
+    expect(region).toHaveTextContent("hagent tries again");
+    expect(region).toHaveTextContent("Error: the pool is busy.");
+  });
+
+  it("shows no card when each machine has an agent", async () => {
+    unknown();
+    await screen.findByRole("region", { name: "Database" });
+    expect(
+      screen.queryByRole("region", { name: "Machines without an agent" }),
+    ).toBeNull();
+  });
+});
+
 describe("System health", () => {
   it("shows the live pulse, the database and the stalls", async () => {
     api();

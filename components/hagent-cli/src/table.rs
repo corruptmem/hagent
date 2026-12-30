@@ -2702,6 +2702,12 @@ services, or tell the operator what you need",
         "tell the operator what to change in the file",
     ),
     code(
+        "agent_off",
+        10,
+        "The operator turned this agent off.",
+        "stop: hagent stops this machine now",
+    ),
+    code(
         "maintenance",
         10,
         "The operator stopped all agents for some time.",

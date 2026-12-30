@@ -697,7 +697,8 @@ async def test_a_failed_start_of_the_app_reaches_the_sensor(
     seen: list[Any] = []
 
     def publish(agent_id: str, action: str) -> None:
-        seen.append((agent_id, action, env.machine._failed.get(agent_id)))
+        failure = env.machine._failed.get(agent_id)
+        seen.append((agent_id, action, failure and failure.step))
 
     env.machine._publish = publish  # type: ignore[method-assign]
     with pytest.raises(IncusError):
