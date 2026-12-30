@@ -1271,15 +1271,13 @@ class OutputsComponent:
         size = changed.DEFAULT_PAGE if limit is None else min(limit, changed.MAX_PAGE)
         try:
             agent_id = await self._agent(request)
-            body = await self._db().run(
-                lambda c: changed.changed(
-                    c,
-                    agent_id,
-                    now=datetime.now(UTC),
-                    days=days or changed.DEFAULT_DAYS,
-                    limit=size,
-                    offset=offset or 0,
-                )
+            body = await changed.changed(
+                self._db(),
+                agent_id,
+                now=datetime.now(UTC),
+                days=days or changed.DEFAULT_DAYS,
+                limit=size,
+                offset=offset or 0,
             )
         except StoreError as err:
             raise ApiError(503, err.code, err.message) from err

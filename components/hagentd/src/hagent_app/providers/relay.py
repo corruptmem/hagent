@@ -267,7 +267,7 @@ class ChannelWriter(Protocol):
 
     async def read(self, parts: AsyncIterable[bytes]) -> tuple[bytearray, Any]:
         """Read a whole answer that can be large, inside the limits of the
-        channel. Return its bytes and its field ``usage``."""
+        channel. Return its bytes and the fields used by the meter."""
 
     async def raw(
         self, status: int, data: bytearray, headers: Mapping[str, str]
@@ -1274,28 +1274,10 @@ class ModelRelay:
                     )
             else:
                 call.stream = {"streamed": False}
-                if family == "openai_decisions":
-                    data, usage = await writer.read(response.aiter_bytes())
-                    seen.read(family, {"usage": usage})
-                    self._complete(call, seen)
-                    await writer.raw(response.status_code, data, out_headers)
-                    return
-                raw = await response.aread()
-                try:
-                    body = json.loads(raw)
-                except ValueError:
-                    await writer.json(
-                        502,
-                        family_error(
-                            family, "upstream_error", "the provider reply is not JSON"
-                        ),
-                        NO_RETRY,
-                    )
-                    return
-                seen.read(family, body)
-                # Record the usage first: a send error must not lose it.
+                data, fields = await writer.read(response.aiter_bytes())
+                seen.read(family, fields)
                 self._complete(call, seen)
-                await writer.json(response.status_code, body, out_headers)
+                await writer.raw(response.status_code, data, out_headers)
         finally:
             await response.aclose()
 
@@ -1309,7 +1291,10 @@ class ModelRelay:
         status = response.status_code
         raw = b""
         with contextlib.suppress(httpx2.HTTPError):  # the status is enough
-            raw = (await response.aread())[:MAX_ERROR_BYTES]
+            async for part in response.aiter_bytes():
+                raw += part[: MAX_ERROR_BYTES - len(raw)]
+                if len(raw) == MAX_ERROR_BYTES:
+                    break
         text = redact(raw.decode("utf-8", "replace"), self._keys)
         if status in _AUTH_STATUSES:
             # The body can hold a part of the key (for example "sk-...abcd").

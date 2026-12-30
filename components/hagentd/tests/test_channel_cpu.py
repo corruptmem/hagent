@@ -172,15 +172,6 @@ def test_channel_cpu_coverage() -> None:
     assert set(TEXTS) == ROUTES
 
 
-# Initial failures. Each leaves this set as the corresponding fix lands.
-OVER_BUDGET = {
-    "POST /inbox/<id>/result",
-    "POST /otel/v1/traces",
-    "POST /otel/v1/metrics",
-    "POST /otel/v1/logs",
-}
-
-
 def _check(samples: list[Cpu]) -> None:
     assert min(s.loop for s in samples) < 0.050, samples
     assert min(s.database for s in samples) < 0.100, samples
@@ -294,9 +285,6 @@ async def test_channel_cpu(
                             if path.endswith("/result"):
                                 assert response.status == 400 and b"bad_request" in raw
                 samples.append(cpu)
-        if route in OVER_BUDGET:
-            assert any(s.loop >= 0.050 or s.database >= 0.100 for s in samples)
-            pytest.xfail("TASK-292.30")
         _check(samples)
 
 

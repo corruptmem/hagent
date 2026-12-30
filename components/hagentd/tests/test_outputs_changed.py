@@ -31,6 +31,7 @@ from hagent_app.http import HttpServer
 from hagent_app.inspection.api import HA_ACTION_TOOLS
 from hagent_app.outputs import changed, history
 from hagent_app.tools.audit import AuditCall, AuditLog
+from helpers.cpu import measure
 from helpers.outputs_env import Env
 from helpers.outputs_env import outputs_env as _start
 from yarl import URL
@@ -767,3 +768,41 @@ async def test_change_summary_keeps_target_count(
     assert page["items"][0]["last_target_count"] == len(ids)
     assert page["skipped"] + page["total"] == len(ids)
     assert (await _history(api, agent, ids[0]))["items"][0]["truncated"]
+
+
+async def test_record_page_uses_one_budget(env: Env, api: TestClient[Any, Any]) -> None:
+    agent = await env.agent()
+    stamp = datetime.now(UTC).isoformat()
+
+    def load(conn: sqlite3.Connection) -> None:
+        state, _, attrs = _value(1)
+        conn.executemany(
+            "INSERT INTO managed_outputs(id,agent_id,key,spec,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?)",
+            [
+                (
+                    str(n),
+                    agent.id,
+                    f"key{n}",
+                    json.dumps(dict(RECORD, key=f"key{n}")),
+                    stamp,
+                    stamp,
+                )
+                for n in range(100)
+            ],
+        )
+        conn.execute(
+            """WITH RECURSIVE series(n) AS
+        (VALUES(1) UNION ALL SELECT n+1 FROM series WHERE n<2000)
+        INSERT INTO output_writes(agent_id,key,written_at,value,shadow,
+        changed,attributes)
+        SELECT agent_id,key,?,?,0,1,? FROM managed_outputs CROSS JOIN series
+        WHERE agent_id=?""",
+            (stamp, json.dumps(state), json.dumps(attrs), agent.id),
+        )
+
+    await env.h.db.run(load)
+    with measure() as cpu:
+        body = await _list(api, agent)
+    assert body["truncated"] and body["items"][0]["count"] == changed.MAX_SCAN
+    assert cpu.database < 0.100

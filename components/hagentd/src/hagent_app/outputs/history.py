@@ -198,3 +198,15 @@ def delete(conn: sqlite3.Connection, agent_id: str, key: str) -> None:
 def delete_agent(conn: sqlite3.Connection, agent_id: str) -> None:
     """Delete the history of each output of the agent."""
     conn.execute("DELETE FROM output_writes WHERE agent_id = ?", (agent_id,))
+
+
+def agent_page(
+    conn: sqlite3.Connection, agent_id: str, before: int, limit: int
+) -> list[Write]:
+    """The next writes across output keys, ordered by the shared write ID."""
+    rows = conn.execute(
+        f"SELECT {_COLUMNS} FROM output_writes"  # noqa: S608
+        " WHERE agent_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+        (agent_id, before, limit),
+    )
+    return [_row(row) for row in rows]

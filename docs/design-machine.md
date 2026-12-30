@@ -825,7 +825,8 @@ The rules of this section apply, with these differences:
 - **Cost.** OpenAI does not charge the output of a decision. So the reservation has
   only the input. The input and the prompt cache have the normal rates of the model.
   The record of the call has the `call_type` `decision`.
-- **The answer.** The app sends the bytes of the answer as they came. One answer has at
+- **The answer.** For all model calls without a stream, the app sends the bytes
+  of the answer as they came. One answer has at
   most 16 MiB. The app reads the usage from it: in the JSON worker (section 18.6) when
   the answer has more than 16 KiB. A larger answer, or one with no place in the held
   bytes, gets `too_large`. An answer that is not JSON gets `upstream_error`. The
@@ -1672,6 +1673,8 @@ Rules:
   a machine. So the channel does not count depth for A2A calls that a
   machine sends. The hourly limit for each pair and the budget of each
   receiver bound a loop.
+- **Cards.** The app can reuse a card for five seconds for the same
+  sender, receiver and port. It checks the link on each read.
 - **Receiver kinds.** A machine agent receives A2A on its `a2a` port
   (section 8). An agent of another kind receives a `SendMessage` as a
   peer message (design section 7.7): the text parts, at most 4000
@@ -4008,7 +4011,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Open channel connections | 300 per agent. An idle connection closes after 60 s, also before the first request. | channel server | The server closes additional connections at once. |
 | Open channel requests | 256 | channel server | `rate_limited` |
 | Channel request body | 32 MiB on `/llm/...` and `/otel/...`, 4 MiB on each other JSON path and for one HA WebSocket message | channel server | `too_large`; the WebSocket closes |
-| Answer to one decision call | 16 MiB | channel server | `too_large`. The call has a cost. |
+| Model answer without a stream | 16 MiB | channel server | `too_large`. The call has a cost. |
 | Values of one JSON body | 1,000,000 on `/llm/...`, 100,000 on each other JSON path; 100 levels; 400 characters for one number | channel server | `bad_request` |
 | Wait for the next part of a request body | 30 s | channel server | `bad_request` |
 | Held bodies of one agent (section 18.6) | Half of the limit for all agents, for all its requests and WebSockets together. Also half for the model calls, and a quarter for all other requests. With 512 MiB: 256, 256 and 128 MiB. One request alone always fits. | channel server, MCP client of the app | `rate_limited` |
@@ -6012,7 +6015,7 @@ option for each one:
     OpenRouter fallback fields and the refused parts. The app then checks the key,
     the model and these parts. The step `write` applies the
     changes of the app and writes the bytes. The step `answer` reads the usage from
-    the answer to a decision call (section 5.1). `json_body.py` has the code of the
+    a model answer without a stream (section 5.1). `json_body.py` has the code of the
     steps, and a small body uses the same code in the app.
   - **Buffers.** The app owns the body and the output. The worker gets a
     `memoryview` of each one. A `memoryview` gives access to the memory of

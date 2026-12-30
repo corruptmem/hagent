@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -642,3 +643,44 @@ async def test_a_large_a2a_body_parses_off_the_event_loop(
     assert dump_thread != loop_thread, (
         "the forwarded body serialized on the loop thread"
     )
+
+
+async def test_card_reads_share_the_encoded_bytes(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sender, receiver = await _pair(env, port=None)
+    service = env.machine.a2a
+    assert service is not None
+    calls = 0
+    data = (
+        json.dumps(dict(CARD, skills=[{"name": "x"}] * 58000))
+        .encode()
+        .ljust(a2a.MAX_CARD)
+    )
+    assert len(data) == a2a.MAX_CARD
+
+    async def fetch(*args: Any, **kwargs: Any) -> tuple[int, dict[str, str], bytes]:
+        nonlocal calls
+        calls += 1
+        return 200, {}, data
+
+    monkeypatch.setattr(a2a.port_proxy, "fetch", fetch)
+    start = time.thread_time()
+    for _ in range(100):
+        response = await service._card(receiver, "sock", 8000, sender, a2a.Tap())
+        assert response.status == 200
+    assert time.thread_time() - start < 0.050
+    assert calls == 1
+
+
+async def test_card_parse_error_status(
+    env: Env, a2a_port: Port, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+
+    async def fetch(*args: Any, **kwargs: Any) -> tuple[int, dict[str, str], bytes]:
+        return 200, {}, b"[" * 100000 + b"]" * 100000
+
+    monkeypatch.setattr(a2a.port_proxy, "fetch", fetch)
+    status, _ = await env.call(sender.id, "GET", f"/a2a/{receiver.id}/{a2a.CARD_PATH}")
+    assert status == 502

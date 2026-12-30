@@ -78,7 +78,7 @@ PAGE = 1000
 # A write to a reader that does not read for this long ends the stream.
 WRITE_TIMEOUT = 60.0
 # The most bytes of one write: the events that wait are joined up to it.
-CHUNK_BYTES = 256 * 1024
+CHUNK_BYTES = 64 * 1024
 # The values of one filter, and the longest value.
 MAX_VALUES = 100
 MAX_VALUE_CHARS = 200
@@ -363,6 +363,22 @@ def error_frame(code: str, message: str) -> bytes:
 # ----------------------------------------------------------------- stream
 
 
+@dataclass(slots=True)
+class _Queued:
+    seq: int
+    view: dict[str, Any]
+    encoded: bytes | None = None
+
+    def data(self) -> bytes:
+        if self.encoded is None:
+            self.encoded = (
+                frame("record", self.view, self.seq)
+                if self.seq
+                else frame("radio", self.view)
+            )
+        return self.encoded
+
+
 @dataclass(eq=False)
 class _Stream:
     """One open stream. The loop changes it; no lock."""
@@ -372,7 +388,7 @@ class _Stream:
     records: RecordFilter | None = None
     events: EventFilter | None = None
     # (seq or 0, item) of each record or event that waits.
-    queue: deque[tuple[int, dict[str, Any]]] = field(default_factory=deque)
+    queue: deque[_Queued] = field(default_factory=deque)
     # Dropped since the last ``dropped`` event (live mode).
     dropped: int = 0
     # Before ``live``: the highest seq that the buffer dropped. The resume
@@ -621,17 +637,22 @@ class RadioStreams:
             return
         for _seq, scanner, _record in batch.records:
             self._areas[scanner.source] = scanner.area_id
-        views = batch.views()
+        views = [_Queued(int(v["seq"]), v) for v in batch.views()]
+        groups: dict[RecordFilter, list[_Queued]] = {}
         first = int(batch.records[0][0])
         for stream in streams:
             if stream.first_live is None:
                 stream.first_live = first
             assert stream.records is not None  # noqa: S101 - a record stream
-            passed = [
-                (int(v["seq"]), v)
-                for v in views
-                if stream.records.passes(v, self._areas.get(str(v.get("scanner"))))
-            ]
+            passed = groups.get(stream.records)
+            if passed is None:
+                passed = groups[stream.records] = [
+                    item
+                    for item in views
+                    if stream.records.passes(
+                        item.view, self._areas.get(str(item.view.get("scanner")))
+                    )
+                ]
             self._offer(stream, passed)
 
     def _on_events(self, events: Sequence[Any]) -> None:
@@ -641,13 +662,23 @@ class RadioStreams:
         dicts = [e.as_dict() if hasattr(e, "as_dict") else dict(e) for e in events]
         for stream in streams:
             assert stream.events is not None  # noqa: S101 - an event stream
-            self._offer(stream, [(0, d) for d in dicts if stream.events.passes(d)])
+            self._offer(
+                stream, [_Queued(0, d) for d in dicts if stream.events.passes(d)]
+            )
 
-    def _offer(self, stream: _Stream, items: list[tuple[int, dict[str, Any]]]) -> None:
+    def _offer(self, stream: _Stream, items: list[_Queued]) -> None:
         if not items:
             return
         entry = self._agents[stream.agent_id]
         limits = self.limits
+        if (
+            len(stream.queue) + len(items) <= limits.stream_buffer
+            and entry.held + len(items) <= limits.agent_buffer
+        ):
+            stream.queue.extend(items)
+            entry.held += len(items)
+            stream.wake.set()
+            return
         for item in items:
             stream.queue.append(item)
             entry.held += 1
@@ -664,7 +695,7 @@ class RadioStreams:
     def _drop_oldest(entry: _Agent, stream: _Stream) -> None:
         if not stream.queue:
             return
-        seq, _ = stream.queue.popleft()
+        seq = stream.queue.popleft().seq
         entry.held -= 1
         if stream.live:
             stream.dropped += 1
@@ -672,7 +703,7 @@ class RadioStreams:
         else:
             stream.lost_upto = max(stream.lost_upto, seq)
 
-    def _take(self, stream: _Stream) -> tuple[int, dict[str, Any]]:
+    def _take(self, stream: _Stream) -> _Queued:
         item = stream.queue.popleft()
         self._agents[stream.agent_id].held -= 1
         return item
@@ -951,16 +982,14 @@ class RadioStreams:
             parts.append(frame("dropped", {"count": stream.dropped}))
             stream.dropped = 0
         while stream.queue and size < CHUNK_BYTES:
-            seq, item = self._take(stream)
-            if stream.kind == "events":
-                data = frame("radio", item)
-            else:
-                if seq <= stream.done_seq:
+            item = self._take(stream)
+            if stream.kind == "records":
+                if item.seq <= stream.done_seq:
                     continue
-                stream.done_seq = seq
-                if not stream.min_interval_passes(item):
+                stream.done_seq = item.seq
+                if not stream.min_interval_passes(item.view):
                     continue
-                data = frame("record", item, seq)
+            data = item.data()
             parts.append(data)
             size += len(data)
         return b"".join(parts)
@@ -973,6 +1002,7 @@ class RadioStreams:
             chunk = self._next_chunk(stream)
             if chunk:
                 await self._write(stream, response, chunk)
+                await asyncio.sleep(0)
                 continue
             stream.wake.clear()
             if stream.queue or stream.dropped or stream.closed:

@@ -3528,8 +3528,8 @@ targets of the calls of the agent in the last `days` days, newest first:
 - `days` is 1 to 90 (default 7). `limit` is 1 to 500 (default 100; a
   larger value counts as 500). `offset` is 0 or more. `next_offset` is the
   `offset` of the next page, or `null`.
-- The app reads at most 20000 change rows and 20000 record writes of each
-  record output in the window, newest first. Past that bound,
+- The app reads at most 20000 change rows and 20000 record writes across
+  all record outputs in the window, newest first. Past that bound,
   `truncated` is `true`.
 - `last_at` of a record write is the attribute `at` of the value when it
   is an ISO time that is not after the write time, in UTC. Else it is the
@@ -3914,7 +3914,8 @@ A dry run returns 200 with `{"dry_run": true, "name", "description",
 - `model_invocable`: false when the skill sets `disable-model-invocation`. No
   agent gets it by itself. An install works.
 - `warnings`: `[{"file", "threats"}]`, the files with text that looks like
-  an attack on an agent.
+  an attack on an agent. The scan has one second of CPU time for all files.
+  A warning of `timeout` or `scan_failed` means that the scan did not finish.
 - `changed`: false when an update has the content of the current version.
 
 A skill from GitHub gets `source.kind` `git`. The app sends its requests to

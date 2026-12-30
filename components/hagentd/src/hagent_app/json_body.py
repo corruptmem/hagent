@@ -332,12 +332,20 @@ def write(  # noqa: PLR0913, PLR0917 - plain values for a sub-interpreter
 
 
 def answer(raw: memoryview) -> tuple[Any, ...]:
-    """The field ``usage`` of the answer ``raw`` as JSON text (``"null"`` when it is
-    no object). It does not use the parsed body of a request."""
+    """Extract only the fields of a non-streaming answer that the meter reads."""
     try:
         value, _count = json_text.loads_counted(raw)
-        usage = value.get("usage") if isinstance(value, dict) else None
-        found = json_text.dumps(usage if isinstance(usage, dict) else None)
+        fields = {}
+        if isinstance(value, dict):
+            usage = value.get("usage")
+            if isinstance(usage, dict):
+                fields["usage"] = usage
+            provider = value.get("provider")
+            if isinstance(provider, str):
+                fields["provider"] = provider
+        found = json_text.dumps(fields)
+        if len(found) > 64 * 1024:
+            return REFUSED, "the metering fields are too large"
     except json_text.JsonLimitError as err:
         return REFUSED, str(err)
     except ValueError:

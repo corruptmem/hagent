@@ -185,7 +185,7 @@ def _last(data: memoryview, number: int, fields: _Fields) -> memoryview:
     return found
 
 
-def _spans_pb(body: bytes, limit: int, on_span: OnSpan) -> int:
+def _spans_pb(body: json_text.Raw, limit: int, on_span: OnSpan) -> int:
     fields = _Fields(MAX_FIELDS)
     count = 0
     # ResourceSpans = 1; its resource = 1 and scope_spans = 2; the scope = 1
@@ -342,8 +342,8 @@ def _spans_json(body: Any, limit: int, on_span: OnSpan) -> int:
     return count
 
 
-def _load(body: bytes) -> dict[str, Any]:
-    found = json_text.loads_bounded(body)
+def _load(body: json_text.Raw) -> dict[str, Any]:
+    found = json_text.loads_counted(body)[0]
     if not isinstance(found, dict):
         msg = "the body is not an object"
         raise MalformedError(msg)
@@ -353,7 +353,9 @@ def _load(body: bytes) -> dict[str, Any]:
 # ------------------------------------------------------------ the requests
 
 
-def read_spans(body: bytes, encoding: Encoding, limit: int, on_span: OnSpan) -> int:
+def read_spans(
+    body: json_text.Raw, encoding: Encoding, limit: int, on_span: OnSpan
+) -> int:
     """Give each span of an ``ExportTraceServiceRequest`` to ``on_span``, at
     most ``limit``. Return the count of all spans of the request. Raise
     ``MalformedError`` for a body that does not parse."""
@@ -383,7 +385,7 @@ def _count_pb(
     )
 
 
-def count_items(body: bytes, encoding: Encoding, signal: Signal) -> int:
+def count_items(body: json_text.Raw, encoding: Encoding, signal: Signal) -> int:
     """The data points of a metrics request, or the records of a logs
     request: the channel rejects each one."""
     try:

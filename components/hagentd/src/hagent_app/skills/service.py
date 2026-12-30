@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
+import subprocess
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
-
-from pydantic_ai_harness.artifact_scanning import ArtifactScanner
 
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills import store
@@ -173,6 +174,7 @@ class SkillLibrary:
         self._db = db
         self._events = events
         self._http = http or HttpFetcher()
+        self._scan_slots = asyncio.Semaphore(2)
         self._git = git or GitFetcher()
         self._github = github or GitHubClient()
         # The names of the shared skills, for the checks of a definition and
@@ -377,7 +379,9 @@ class SkillLibrary:
                 return await self._fetch_github(url, ref, path, commit)
             if kind == "url":
                 download = await self._http.get(url)
-                imported = skill_from_download(download.data, folder=path)
+                imported = await asyncio.to_thread(
+                    skill_from_download, download.data, folder=path
+                )
                 pin = _sha256(download.data)
                 source = SkillSource("url", url, None, path or None, pin)
             elif kind == "git":
@@ -385,7 +389,9 @@ class SkillLibrary:
                     msg = "a Git import needs a ref: a branch, a tag or a commit"
                     raise SkillError("invalid_ref", msg)
                 tree = await self._git.fetch(url, ref, path)
-                imported = _from_files(tree.files, skipped=tree.skipped)
+                imported = await asyncio.to_thread(
+                    _from_files, tree.files, skipped=tree.skipped
+                )
                 source = SkillSource("git", url, ref, path or None, tree.commit)
             else:
                 msg = "the import kind must be github, url or git"
@@ -412,7 +418,9 @@ class SkillLibrary:
         except TimeoutError as err:
             msg = f"GitHub did not give the skill in {seconds:.0f} seconds"
             raise FetchError(msg, "timeout") from err
-        imported = _from_files(loaded.files, skipped=loaded.skipped)
+        imported = await asyncio.to_thread(
+            _from_files, loaded.files, skipped=loaded.skipped
+        )
         problem, _ = await load_problem(imported.doc)
         if problem is not None:
             raise SkillError("invalid_skill", f"an agent cannot load it: {problem}")
@@ -433,6 +441,8 @@ class SkillLibrary:
         doc = imported.doc
         sha256 = doc.sha256()
         _, invocable = await load_problem(doc)
+        async with self._scan_slots:
+            warnings = await asyncio.to_thread(_warnings, doc)
         return {
             "dry_run": True,
             "name": doc.name,
@@ -449,7 +459,7 @@ class SkillLibrary:
             "commit_link": source.kind == "git"
             and names_commit(source.ref or "", source.pin or ""),
             "model_invocable": invocable,
-            "warnings": _warnings(doc),
+            "warnings": warnings,
             "changed": skill is None or skill.sha256 != sha256,
         }
 
@@ -692,15 +702,28 @@ def _notice(err: FetchError) -> dict[str, Any]:
     return {"code": err.code, "message": err.message, "retry_at": retry}
 
 
-_SCANNER = ArtifactScanner()
-
-
 def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:
-    """The files with text that looks like an attack on an agent, for the
-    operator. No finding does not mean that the skill is safe."""
+    """Limit the whole scan, including all files of the skill."""
     texts = {SKILL_FILE: doc.text, **doc.files}
-    found = ((path, _SCANNER.scan(text).threats) for path, text in texts.items())
-    return [{"file": path, "threats": list(t)} for path, t in found if t]
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "hagent_app.skills.scan"],
+            input=json.dumps(texts).encode(),
+            stdout=subprocess.PIPE,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return [{"file": SKILL_FILE, "threats": ["timeout"]}]
+    if result.returncode:
+        return [
+            {
+                "file": SKILL_FILE,
+                "threats": ["timeout" if result.returncode < 0 else "scan_failed"],
+            }
+        ]
+    found: list[dict[str, Any]] = json.loads(result.stdout)
+    return found
 
 
 def _relation(skill: Skill, agent_id: str) -> str:

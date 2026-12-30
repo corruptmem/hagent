@@ -62,6 +62,7 @@ from urllib.parse import quote
 
 from aiohttp import web
 
+from hagent_app import json_text
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import json_response
 from hagent_app.machine import bodies, port_proxy
@@ -391,6 +392,9 @@ class A2a:
     def __init__(self, parts: A2aParts) -> None:
         self._parts = parts
         self._lock = parts.lock
+        # Bounded stripes share a concurrent read, including its parse.
+        self._card_locks = [asyncio.Lock() for _ in range(8)]
+        self._cards: dict[int, tuple[tuple[str, str, str, int], float, bytes]] = {}
         # The last peer message of each sender and receiver pair in
         # ``deliver``: each message waits for the one before it, so that the
         # messages of one sender reach the port in their order.
@@ -844,6 +848,24 @@ class A2a:
     async def _card(
         self, receiver: Agent, socket: str, port: int, sender: Agent, tap: Tap
     ) -> web.Response:
+        # The port can vary its card by sender. The caller has already
+        # checked the live link and port, including on a cache hit.
+        key = (sender.id, receiver.id, socket, port)
+        slot = hash(key) % len(self._card_locks)
+        async with self._card_locks[slot]:
+            cached = self._cards.get(slot)
+            if cached and cached[0] == key and cached[1] > time.monotonic():
+                data = cached[2]
+                _tapped(tap, 200, {"Content-Type": MEDIA_TYPE}, data)
+            else:
+                data = await self._read_card(receiver, socket, port, sender, tap)
+                if len(data) <= 2 * MAX_CARD:
+                    self._cards[slot] = key, time.monotonic() + 5, data
+        return web.Response(body=data, content_type=MEDIA_TYPE)
+
+    async def _read_card(
+        self, receiver: Agent, socket: str, port: int, sender: Agent, tap: Tap
+    ) -> bytes:
         try:
             status, headers, data = await port_proxy.fetch(
                 socket,
@@ -859,11 +881,15 @@ class A2a:
         if status != 200:  # noqa: PLR2004
             msg = f"the a2a port answered the card with HTTP {status}"
             raise A2aError("upstream_error", msg)
-        try:
-            card = json.loads(data)
-        except ValueError as err:
-            raise A2aError("upstream_error", "the agent card is not JSON") from err
-        return _json(rewrite_card(card, receiver.id))
+
+        def encoded() -> bytes:
+            try:
+                card = json.loads(data)
+                return json_text.dumps(rewrite_card(card, receiver.id)).encode()
+            except (ValueError, RecursionError) as err:
+                raise A2aError("upstream_error", "the agent card is not JSON") from err
+
+        return await asyncio.to_thread(encoded)
 
 
 def _operation(method: str, tail: str) -> str | None:
