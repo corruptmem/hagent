@@ -185,3 +185,39 @@ async def test_two_opens_at_once_give_one_site(
     assert opened == ["a3"]
     status, _, _ = await _call(sock, "GET", "/self")
     assert status == 200
+
+
+async def test_each_channel_has_its_own_connection_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit = 8
+    monkeypatch.setattr(channel, "MAX_CONNECTIONS", limit)
+    first = env.socket("a1")
+    sockets = [await asyncio.open_unix_connection(first) for _ in range(2 * limit)]
+    try:
+        assert (await _call(env.socket("a2"), "GET", "/self"))[0] == 200
+        async with asyncio.timeout(2):
+            for reader, _ in sockets[limit:]:
+                assert await reader.read() == b""
+        assert all(not reader.at_eof() for reader, _ in sockets[:limit])
+    finally:
+        for _, writer in sockets:
+            writer.close()
+            await writer.wait_closed()
+    assert (await _call(first, "GET", "/self"))[0] == 200
+
+
+async def test_channel_idle_timeout_starts_before_the_first_request(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await env.server.close("a1")
+    assert 0 < channel.KEEPALIVE_SECONDS <= 75
+    monkeypatch.setattr(channel, "KEEPALIVE_SECONDS", 0.1)
+    await env.server.open("a1", env.socket("a1"), None)
+    reader, writer = await asyncio.open_unix_connection(env.socket("a1"))
+    try:
+        async with asyncio.timeout(2):
+            assert await reader.read() == b""
+    finally:
+        writer.close()
+        await writer.wait_closed()

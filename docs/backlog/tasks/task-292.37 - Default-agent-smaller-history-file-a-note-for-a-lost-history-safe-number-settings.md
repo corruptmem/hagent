@@ -3,9 +3,11 @@ id: TASK-292.37
 title: >-
   Default agent: smaller history file, a note for a lost history, safe number
   settings
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-30 04:49'
+updated_date: '2026-12-30 16:21'
 labels:
   - review
   - default-template
@@ -31,3 +33,9 @@ Source: code review of 2026-12-30, finding F71. The private review report holds 
 - [ ] #3 A wrong number in `settings.env` falls back to the default with a log line.
 - [ ] #4 The design names the real instructions file.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "cli"). 4. Review by a model of another company, full check, land.
+<!-- SECTION:PLAN:END -->

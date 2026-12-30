@@ -59,7 +59,7 @@ take back another part. Else it is refused.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import ValidationError
@@ -73,6 +73,7 @@ from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.machine.grants import CHANGING_TEXT, Access, RequestError
 from hagent_app.tools.registry import RegistrySnapshot, RegistryUnavailableError
 from hagent_app.tools.scope import (
+    NOTHING,
     AgentScope,
     agent_scope,
     read_service_permitted,
@@ -215,7 +216,9 @@ def _scope(
     definition: AgentDefinition, snapshot: RegistrySnapshot | None
 ) -> AgentScope:
     try:
-        return agent_scope(definition, snapshot)
+        scope = agent_scope(definition, snapshot)
+        # As in check_read, inputs count only with HA read tools enabled.
+        return scope if scope.can_read else replace(scope, read=NOTHING)
     except RegistryUnavailableError:
         raise RequestError("ha_unavailable", _NO_REGISTRY) from None
 
@@ -438,7 +441,8 @@ def _build(
             ha["read"][key] = [*ha["read"][key], name]
     if any_ is not None:
         ha["services"]["any"] = any_
-    _without_empty_scope(data)
+    if current.tools.ha.enabled:
+        _without_empty_scope(data)
     try:
         return AgentDefinition.model_validate(data, strict=False, by_alias=True)
     except ValidationError as err:
@@ -461,9 +465,11 @@ def _without_empty_scope(data: dict[str, Any]) -> None:
     ha = data["tools"]["ha"]
     if ha["admin"] or any(ha[k][t] for k in ("read", "control") for t in _TARGET_KEYS):
         return
-    if data["inputs"]["entities"]:
-        ha["read"]["entities"] = data["inputs"]["entities"]
-        data["inputs"]["entities"] = []
+    inputs = data["inputs"]
+    if inputs["entities"] or inputs["devices"]:
+        for key in ("entities", "devices"):
+            ha["read"][key] = inputs[key]
+            inputs[key] = []
     else:
         ha["services"] = {"any": False, "allow": []}
 
