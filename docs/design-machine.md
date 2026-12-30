@@ -1113,9 +1113,12 @@ show the list. A change of it wakes the agent.
   the call. So the cost of one call can pass its reservation by these tokens.
 - **The record of a call** has the count of the searches (`web_searches`), and its cost
   has their fee. Anthropic and OpenRouter give the count. For OpenAI the relay counts the
-  search items of the answer. An item that opens a page or looks in a page has no
+  search items of the answer. For a large answer without a stream, the JSON worker
+  counts the items and returns only their count with the usage and provider. An
+  item that opens a page or looks in a page has no
   documented fee. When the usage is not known, the searches that the stream showed
-  count. With no stream, each search that the call could make counts. When OpenRouter
+  count. With no stream, each search that the call could make counts. This also
+  applies when the answer exceeds 16 MiB. When OpenRouter
   gives no cost for a call with searches, the call costs its reservation.
 - **What stays closed for each agent**, because the app does not know its price or
   cannot count its use: each other provider tool, `web_search_preview` (it has two

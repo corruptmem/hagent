@@ -27,6 +27,7 @@ from hagent_app import json_text
 from hagent_app.json_effort import Effort, effort
 from hagent_app.json_fields import Finding, findings, limit_searches, searches
 from hagent_app.json_media import Family, Media, media
+from hagent_app.json_searches import SearchCalls
 
 # The lifetimes of a cache mark (``cache_control``).
 type CacheMark = Literal["5m", "1h"]
@@ -347,6 +348,11 @@ def answer(raw: memoryview) -> tuple[Any, ...]:
         value, _count = json_text.loads_counted(raw)
         fields: dict[str, Any] = {}
         if isinstance(value, dict):
+            # Keep the output items and their IDs in this interpreter.
+            calls = SearchCalls()
+            calls.read(value)
+            if calls:
+                fields["web_searches"] = len(calls)
             usage = value.get("usage")
             if isinstance(usage, dict):
                 fields["usage"] = usage
