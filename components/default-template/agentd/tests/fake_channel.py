@@ -167,7 +167,9 @@ class FakeChannel:
             if refused is not None:
                 return _error(*refused)
             if path == "/inbox":
-                found = self._read(int(request.url.params["limit"]))
+                found = self._read(
+                    int(request.url.params["limit"]), request.url.params.get("kind")
+                )
             elif (request.method, path) == ("GET", "/messages"):
                 return self._chat(request.url.params.get("after"))
             elif path == "/rooms/hearing" and self.members:
@@ -231,8 +233,12 @@ class FakeChannel:
         page = {"messages": found, "before": before, "after": last if more else None}
         return _json(page)
 
-    def _read(self, limit: int) -> list[dict[str, Any]]:
-        found = [i for i in self.items.values() if i["state"] == "queued"]
+    def _read(self, limit: int, kind: str | None) -> list[dict[str, Any]]:
+        found = [
+            i
+            for i in self.items.values()
+            if i["state"] == "queued" and (kind is None or i["kind"] == kind)
+        ]
         # The app gives an item about a planned stop first.
         found = sorted(found, key=lambda i: i["kind"] != "shutdown")[:limit]
         for item in found:

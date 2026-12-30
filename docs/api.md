@@ -480,6 +480,7 @@ every default value.
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. No harness reads it since TASK-255.3. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls in one invocation. null sets no limit for one invocation: the daily budget still applies. |
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs and managed inputs of the agent, counted together (see "Managed outputs" and "Managed inputs"). 0 refuses each new one. |
+| `guardrails.max_ha_changes` | integer or null | null | 0 to 600. TASK-293.11. The most HA service changes and admin changes of one agent in a rolling 60 s window. Omit the field or set it to null to disable this extra limit. The app omits it on save when disabled. Zero refuses every such change. See "HA scope". |
 | `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, through the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. The changes of the managed inputs in HA, and the input values that the agent sets, have the same bound with counts of their own (TASK-271). 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one repository has one bound for all of them. |
 | `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
 | `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor`, `button`, `select`, `number`, `text`, `switch`, `date`, `time`, `datetime`, `climate`, `fan`, `light`, `todo`, `event`, `image` and `device_tracker`. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`. |
@@ -728,9 +729,34 @@ TASK-248. `tools.ha` gives the HA access of the agent per target:
 - `admin: true` gives each entity and service. It has no narrower form
   (design section 8).
 
+Set `guardrails.max_ha_changes` well above the normal rate to stop a
+runaway agent. The Outputs panel shows the field beside the limit for output
+values. It asks before it raises or removes the limit.
+The app counts each service call that can change HA, including calls by an
+admin and calls to run automations. It also counts `ha.admin_change`.
+Reads, dry runs and scope refusals do not count. A direct service that HA
+declares as data only is a read. If the service data is missing or stale,
+the app counts the call. The app reserves a slot after the scope check
+and before it sends the change. A failed HA call still counts.
+The agent shares one window across transports and definition
+versions. The app keeps the counts in memory. A restart clears them.
+Past the limit, HA gets no call. REST returns 429 and `rate_limited`.
+The HA WebSocket uses `home_assistant_error` (design-machine section 4).
+The channel limit of 600 HA calls in 60 s still applies.
+
 The rules of the fields:
 
-- A scope with `all` set to true must have empty lists.
+- With `all: true`, leave the lists of targets empty. Each scope can also
+  have an `except` object (TASK-293.3). It takes `entities`, `devices`,
+  `labels` and `domains` with the same list limits. Omitted lists are empty.
+  For example, `{"all": true, "except": {"domains": ["lock"]}}` omits locks.
+- A read exception blocks read and control, including access from inputs.
+  A control exception removes control and the read access that comes with
+  it. An independent read target or input can still give read access.
+  Exceptions apply to direct and indirect targets, group members, service
+  data and approved requests. A device or label exception includes hidden,
+  disabled and diagnostic entities and entities for configuration. A label
+  can be on an entity, its device or its area.
 - With `admin`, `read`, `control` and `services` must be empty.
 - `services` needs a target in `read` or `control`.
 - `devices`, `areas`, `floors` and `labels` resolve with the HA target
@@ -1620,7 +1646,8 @@ decision D3). The System health page shows them.
 - `code` is `pool_unknown`, `quota_off`, `quota_inconsistent` (no disk limit
   holds), `override_off` (a machine with a full disk cannot always start) or
   `service` (the quota service of the host does not run, or could not repair
-  the pool).
+  the pool). A host that holds the disk limits with other means than btrfs quotas
+  can say so in its status file. Then a quota that the app cannot see is no fault.
 - `message` is text for a person. It names the effect and the next step.
 
 ##### Machines without an agent
@@ -2646,7 +2673,9 @@ good for 1.5 seconds.
   of a machine that stops, the state is `stopping`.
 - `cpu` is in CPUs: 0.5 is half of one CPU. It is a rate from two reads, so the
   first read gives `used: null`. `memory` and `disk` are in bytes. The use of the
-  disk counts the base system too. `limit` is
+  disk counts the base system too. It comes from the btrfs quota, or from the state
+  in Incus when the app cannot see the quota. The limit of the disk is also `null`
+  when Incus says that it is not known (a `total` of `null`). `limit` is
   `null` when the machine has no limit. `cpu`, `memory`, `disk` and `image` are
   `null` when the agent has no machine.
 - `processes` has the 50 processes with the most use, from at most 400. `count`
@@ -3143,18 +3172,26 @@ save. The panel edits these fields:
 
 The panel shows the real access of each entity, with the rules of the scope
 check: a domain, a device, an area, a floor, a label or `all` of a scope
-covers its entities, and control implies read. The panel reads the members
+covers its entities, and control implies read. If the definition has
+exceptions, the panel lists the rules and shows the resulting entities
+from `GET api/inspect/agents/{id}/permissions`. Edits to targets keep the
+exceptions. The panel reads the members
 of devices, areas, floors and labels from `GET api/ha/catalog`. When the
 definition names such a target, the HA edits stay off while the catalogue
-loads, fails or is stale. A change gives or takes access only for the row
-that the operator changed. The panel refuses each other change with a
-reason and saves nothing. The rules:
+loads, fails or is stale.
 
+- "Except…" on a domain, device, area, floor, label or "All entities"
+  edits the exceptions for the whole scope. Select an entity, domain,
+  device or label. Removing an exception can restore access through
+  several targets. The panel asks first. A blocked row stays visible so
+  the operator can remove it.
 - The Read or Control switch of a row moves its name from one scope to the
   other: Control puts it into `tools.ha.control` and takes it out of
   `tools.ha.read`. Read does the opposite. The switch works for entities,
-  domains, devices, areas, floors, labels and "All entities". There is no
-  level, so no other row changes.
+  domains, devices, areas, floors, labels and "All entities". When a
+  target other than a single entity moves from Control to Read, the same
+  save adds the Control exceptions to Read. The dialog warns that other
+  read targets and inputs can lose access to the matching entities.
 - Read of a row that keeps Control through another target changes nothing,
   so the panel refuses it. Such a row has no switch.
 - "All entities" sets `read.all` or `control.all`. The app refuses `all`
@@ -5248,12 +5285,14 @@ denied calls of the agent (`limit`, default 100):
  "denied": [<audit entry>]}
 ```
 
-- `entities` lists each entity that the scope permits now, also each
-  entity of a permitted domain.
+- `entities` lists the permitted entity IDs, including the known entities
+  of a permitted domain. With exceptions, the app returns the resulting
+  list and leaves `domains` empty, even for a fully permitted domain.
+  A scope with `all` and exceptions returns `all: false` here.
 - `level` is `admin`, `control` (a control target), `read` (only read
   targets) or `none`. It is a summary of `tools.ha` (TASK-248).
 - `services` is `tools.ha.services`.
-- `all` is true for `admin`. Then `entities` is empty.
+- `all` is true for unrestricted access, including `admin`. Then `entities` and `domains` are empty.
 - The read scope includes the control scope and the inputs.
 - `registry_stale` is true when the app uses the last known HA registries.
   When the scope needs registries that the app never loaded, `ha` has

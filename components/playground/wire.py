@@ -1,5 +1,6 @@
 """The connection of a machine container to the stand-in for Incus: the orders, the
-streams of the ports and of the terminal, and the log. ``runner.py`` uses it.
+streams of the ports, of the terminal and of the files, and the log. ``runner.py`` uses
+it.
 
 Only the standard library: it runs with the Python of the machine.
 """
@@ -19,9 +20,14 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
+from files import Files
+from use import Use
+
 CONTROL = "/playground/ctl/ctl.sock"
 UNIT = "agentd.service"
 JOURNAL_LINES = 20_000
+# The app reads this many bytes of a log and no more (``journal.LogLimits``).
+READ_BYTES = 1024 * 1024
 _LEVEL = re.compile(r"<([0-7])>")
 _PRIORITY = {"info": 6, "warning": 4, "err": 3}
 
@@ -32,6 +38,7 @@ class Host(Protocol):
     """What the orders change: ``runner.Machine``."""
 
     journal: Journal
+    use: Use
     # The process sessions of the open terminals.
     terminals: set[int]
 
@@ -50,25 +57,31 @@ class Journal:
         self._boot = os.urandom(16).hex()
         self._number = 0
         self._lines: deque[Json] = deque(maxlen=JOURNAL_LINES)
+        self._about: Json | None = None
 
-    def add(self, text: str, unit: str = UNIT) -> None:
+    def add(self, text: str, unit: str = UNIT) -> Json:
         print(text, flush=True)
         # systemd takes the level out of the start of a line.
         level = _LEVEL.match(text)
         self._number += 1
-        self._lines.append(
-            {
-                "__CURSOR": f"s={self._boot};i={self._number:x}",
-                "__REALTIME_TIMESTAMP": str(time.time_ns() // 1000),
-                "PRIORITY": level[1] if level else "6",
-                "_SYSTEMD_UNIT": unit,
-                "MESSAGE": text[level.end() :] if level else text,
-            }
-        )
+        line = {
+            "__CURSOR": f"s={self._boot};i={self._number:x}",
+            "__REALTIME_TIMESTAMP": str(time.time_ns() // 1000),
+            "PRIORITY": level[1] if level else "6",
+            "_SYSTEMD_UNIT": unit,
+            "MESSAGE": text[level.end() :] if level else text,
+        }
+        self._lines.append(line)
+        return line
 
-    def note(self, text: str) -> None:
+    def note(self, text: str) -> Json:
         """A line of the playground itself."""
-        self.add(f"playground: {text}", "init.scope")
+        return self.add(f"playground: {text}", "init.scope")
+
+    def explain(self, text: str) -> None:
+        """A note that says what this log does not have. Each first read of the whole
+        log has it, also when it is older than the lines of this read."""
+        self._about = self.note(text)
 
     def read(self, command: list[str]) -> tuple[bytes, int]:
         """The output and the exit status of ``command``."""
@@ -95,7 +108,7 @@ class Journal:
             if boot != f"s={self._boot}":
                 return b"", 1
             place = int(number, 16)
-            lines = [e for e in lines if int(e["__CURSOR"].split("=")[2], 16) > place]
+            lines = [e for e in lines if _place(e) > place]
         lines = [
             e
             for e in lines
@@ -103,8 +116,34 @@ class Journal:
             and int(e["__REALTIME_TIMESTAMP"]) >= since
             and (not units or e["_SYSTEMD_UNIT"] in units)
         ]
-        lines = lines[::-1][:count] if reverse else lines[:count]
-        return "".join(json.dumps(e) + "\n" for e in lines).encode(), 0
+        if reverse:
+            lines = lines[::-1]
+            if self._about is not None and not units and priority >= _PRIORITY["info"]:
+                lines = _with(lines, self._about, count)
+        return b"".join(map(_line, lines[:count])), 0
+
+
+def _place(line: Json) -> int:
+    return int(line["__CURSOR"].split("=")[2], 16)
+
+
+def _line(line: Json) -> bytes:
+    return json.dumps(line).encode() + b"\n"
+
+
+def _with(lines: list[Json], about: Json, count: int) -> list[Json]:
+    """The lines, the newest first, with ``about`` in the part that the app reads. It
+    keeps its place when it is in this part. Else it follows the last line that leaves
+    room for it, so the lines that it takes the place of are the oldest ones."""
+    newer = [e for e in lines if _place(e) > _place(about)]
+    older = [e for e in lines if _place(e) < _place(about)]
+    room, taken = READ_BYTES - len(_line(about)), 0
+    for line in newer[: count - 1]:
+        room -= len(_line(line))
+        if room < 0:
+            break
+        taken += 1
+    return [*newer[:taken], about, *newer[taken:], *older]
 
 
 async def pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -147,6 +186,8 @@ class Commands:
             "exec": self._exec,
             "signal": self._signal,
             "resize": self._resize,
+            "use": self._use,
+            "files": self._files,
         }
         try:
             answer = {"ok": True, **await kinds[order["op"]](order)}
@@ -178,6 +219,14 @@ class Commands:
         """Connect the stand-in to a port of the agent."""
         port = await asyncio.open_connection("127.0.0.1", int(order["port"]))
         await join(port, await self._stream(order))
+        return {}
+
+    async def _use(self, _order: Json) -> Json:
+        return self._machine.use.now()
+
+    async def _files(self, order: Json) -> Json:
+        """Give the stand-in the files of this machine, to read."""
+        await Files().serve(*await self._stream(order))
         return {}
 
     async def _exec(self, order: Json) -> Json:
