@@ -1776,7 +1776,8 @@ An earlier invocation asked the same when these facts are equal (TASK-293.4):
 - the agent and the source, and the conversation if there is one;
 - the **result key**: a name that the caller gives to its question
   (`result_key`). No key is equal only to no key. An AI Task uses its task name;
-- the result schema of the request. No schema is equal only to no schema.
+- the result schema of the request. The order of the keys of an object does not
+  matter. No schema is equal only to no schema.
 
 The app does not compare the text or the data. So a caller with more than one
 question for an agent gives each question its own key.

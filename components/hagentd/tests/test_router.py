@@ -616,6 +616,52 @@ async def test_the_last_result_answers_only_the_same_question(
         assert (result.status, result.error_code) == ("error", "no_last_result")
 
 
+@pytest.mark.parametrize("key", [None, "plan"])
+async def test_the_last_result_needs_the_same_source_in_a_conversation(
+    env: Env, key: str | None
+) -> None:
+    """The sources of one conversation have one label, but not one question."""
+    agent = await env.agent()
+
+    def ask(source: str) -> InvocationRequest:
+        return InvocationRequest(
+            agent.id,
+            source,
+            text="q",
+            conversation_id="c1",
+            result_key=key,
+            result_schema=ROOM,
+        )
+
+    assert (await env.router.invoke(ask("invoke"))).ok
+    env.turns.behaviour = failing("budget")
+    assert (await env.router.invoke(ask("ai_task"))).error_code == "no_last_result"
+    assert (await env.router.invoke(ask("invoke"))).status == "fallback"
+
+
+async def test_the_order_of_the_schema_keys_does_not_matter(env: Env) -> None:
+    agent = await env.agent()
+    one = {
+        "type": "object",
+        "properties": {"a": {"type": "string", "enum": ["x", "y"]}},
+    }
+    two = {
+        "properties": {"a": {"enum": ["x", "y"], "type": "string"}},
+        "type": "object",
+    }
+    # The order of a list has a meaning.
+    other = {
+        "type": "object",
+        "properties": {"a": {"type": "string", "enum": ["y", "x"]}},
+    }
+    assert (await env.router.invoke(req(agent, result_schema=one))).ok
+    env.turns.behaviour = failing("budget")
+    same = await env.router.invoke(req(agent, result_schema=two))
+    assert same.status == "fallback"
+    changed = await env.router.invoke(req(agent, result_schema=other))
+    assert changed.error_code == "no_last_result"
+
+
 @pytest.mark.parametrize("key", ["", "  ", "x" * 201])
 def test_a_bad_result_key_is_refused(key: str) -> None:
     with pytest.raises(ValueError, match="result_key"):

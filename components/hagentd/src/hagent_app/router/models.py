@@ -241,9 +241,9 @@ class InvocationRequest:
             key = f"{key}/inbox:{self.inbox}"
         return key
 
-    @property
-    def schema_text(self) -> str | None:
-        """The JSON text of the result schema, as SQLite writes it."""
+    def schema_text(self, *, sort_keys: bool = True) -> str | None:
+        """The JSON text of the result schema, as SQLite writes it. The order of
+        the keys of an object has no meaning, so they are in one order."""
         if self.result_schema is None:
             return None
         return json_text.dumps(
@@ -251,6 +251,7 @@ class InvocationRequest:
             ensure_ascii=False,
             default=str,
             separators=(",", ":"),
+            sort_keys=sort_keys,
         )
 
     def to_json(self) -> str:
