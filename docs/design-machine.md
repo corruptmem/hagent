@@ -1443,10 +1443,10 @@ the rate and the room of the inbox before it takes a change. It then waits until
 the item is in the inbox. When the item does not get there, the old value comes
 back and HA shows an error to the person. This wait is at most 5 s. After it, the
 change waits in the queue of the router, which survives a restart of the app.
-The mode `restart` of `concurrency` cancels no such item.
+The rule `replace_oldest` of `concurrency` replaces no such item.
 
 The changes of inputs have a limit of their own: 200 changes wait for one agent, in all
-its inboxes together. They do not count against `concurrency.queue_size` or the limit
+its inboxes together. They do not count against `concurrency.max_unanswered` or the limit
 of 1000 items of an inbox. So a person can tick many items of a list before the agent
 reads, and other work does not take this room. At the limit, HA shows an error and
 keeps the old value. A change that merges into a waiting item needs no room.
@@ -2064,7 +2064,7 @@ always uses `default`. With no name, the item goes to `default`.
 - When the operator changes the inbox of a trigger, the next items go to the new
   inbox. An item that waits stays where it is.
 - **An inbox does not block another one.** The router has one queue for each
-  inbox of an agent (`agent/inbox:<name>`). The mode and the size of
+  inbox of an agent (`agent/inbox:<name>`). The limit and the rule of
   `concurrency` apply to each queue. So items that nobody reads in one inbox
   refuse, delay or cancel nothing in another one. The chat also has one queue for
   each inbox. Ten answers that a service does not read do not stop the messages
@@ -2273,7 +2273,9 @@ Delivery contract (each point is a test of TASK-210.16):
 
 So the agent gets each item at least once, and each acked item exactly
 once. "Delivery once" means this contract: the HTTP transport cannot give
-more.
+more. A trigger item has no deadline, so it can come back late and cost another
+turn: the agent checks the current state before it acts, and uses the item ID to do
+nothing twice.
 
 Merges and limits:
 
@@ -2541,7 +2543,7 @@ read.
 | `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
 | `budget.daily_usd` | The meter, for each model call of the channel. `GET /self` gives it in `budget.daily_usd`. |
-| `concurrency.*` | The router: the queue of the agent. |
+| `concurrency.*` | The router: the limit of the unanswered items of each inbox, and the rule for one more (design section 9.6). |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
@@ -4279,11 +4281,13 @@ Rules:
 - **Deadline.** An `invocation` item has the deadline of the machine
   harness setting `invocation_seconds` (default 60, 5 to 600; TASK-210.16
   adds it), counted
-  from the creation of the item. The time includes a start of the
+  from the time when the router takes the call. The time includes a start of the
   machine. At the deadline, the item becomes `expired`, a read no longer
   returns it, and the invocation ends with the fallback result of the
   definition (design section 9.7) and the code `machine_busy`. A result
-  after the deadline fails with `expired`.
+  after the deadline fails with `expired`. A restart of the app does
+  not change the deadline. The deadline ends the call, not the
+  turn that already read it: this turn can go on and can still act.
 - **Result.** `POST /inbox/<id>/result` takes one JSON value. A result
   type `text` needs a text. With a `result_schema`, the channel checks
   the value. The body has at most 4 MiB (`too_large`) and 100,000 values
@@ -5263,7 +5267,8 @@ Implementation (TASK-210.3):
   background task: each machine agent and each machine of the install.
   The machine of an agent that a person deleted goes. A machine that no agent
   ever had stops and stays (see "Unknown machines"). A machine of an agent that is off
-  stops. A machine of an agent that is on starts (machines have
+  stops. A machine of an agent whose definition does not load stops and stays
+  (TASK-292.20). A machine of an agent that is on starts (machines have
   `boot.autostart=false`), and an agent made while the harness was
   unavailable gets its machine.
 - Each change of one agent runs under one lock of that agent. The step
@@ -5762,11 +5767,18 @@ notes on the decision, the transaction, the limits, the refused parts and
 - **Ack without a result.** The app refuses an ack of an open
   `invocation` item with the code `bad_request` (section 5.7.6). The item
   stays open, so the agent can still post the result before the deadline.
-- **Stop of the app.** A stop of the app keeps a waiting chat invocation.
+- **Stop of the app.** A stop of the app keeps each waiting invocation.
   Its item stays in the inbox. The next start resumes the wait, and the
-  reply of the agent reaches the invocation. The same applies after a
-  crash. Each other invocation ends with its fallback result.
-- **Cancel by the operator.** A cancel of an invocation ends its `queued`
+  reply or the result of the agent reaches the invocation. The same applies
+  after a crash. The deadline of an `invocation` item goes on while the app is
+  stopped. Two exceptions (TASK-292.24):
+  - A call whose caller waits for the result ends at the stop with its fallback
+    result, or at the next start after a crash. Its item expires before the machine
+    can read again, also when the agent has it. A call with `wait: false`, or one
+    that went on after a timeout, does not end.
+  - A peer message or an input change with no item yet ends with its fallback
+    result. The message can have gone to a port of the machine.
+- **Cancel by the operator or a newer invocation.** A cancel of an invocation ends its `queued`
   item as `expired`, with `"ended_by": "cancel"` in `data`. The agent
   never gets the item. A `leased` item stays, because the agent has it
   already.

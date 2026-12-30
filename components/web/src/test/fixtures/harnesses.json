@@ -56,11 +56,8 @@
         "peers.max_depth",
         "peers.max_per_hour",
         "budget.daily_usd",
-        "concurrency.mode",
-        "concurrency.queue_size",
-        "concurrency.coalesce",
-        "concurrency.coalesce_sources",
-        "concurrency.coalesce_max_changes",
+        "concurrency.max_unanswered",
+        "concurrency.when_full",
         "on_failure.mode",
         "on_failure.value",
         "machine.notify_critical"
