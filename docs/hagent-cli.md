@@ -24,7 +24,7 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
 | 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `entity_disabled`, `room_full`, `peer_off` |
-| 10 | A part behind the channel failed: HA, a provider or a peer. | `ha_unavailable`, `delivery_unknown`, `not_ready`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
+| 10 | A part behind the channel failed: HA, a provider or a peer. | `maintenance`, `ha_unavailable`, `delivery_unknown`, `not_ready`, `radio_unavailable`, `upstream_error`, `machine_busy`, `unavailable`, `port_down`, `port_timeout`, `home_assistant_error` |
 | 11 | The other agent answered with an HTTP error. | `peer_error` |
 | 130, 143 | SIGINT, SIGTERM before an answer. A stream that a signal ends gives 0. | |
 
@@ -2112,6 +2112,48 @@ Only the operator can go back to a version or delete one.
 
 ```sh
 hagent-cli version save 'before the new pipeline'
+```
+
+## shutdown
+
+The planned stop of all agents, for example for an update.
+
+### hagent-cli shutdown get
+
+The planned stop of all agents, if one is planned.
+
+Route: `GET /shutdown`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+state is none, planned or stopping. stops_at is the time of the stop, and expected_seconds is the length that the operator expects. An inbox item shutdown tells you the same.
+
+```sh
+hagent-cli shutdown get
+```
+
+### hagent-cli shutdown ready
+
+Say that you are ready for the planned stop.
+
+Route: `POST /shutdown/ready`
+
+| Argument | Meaning |
+|---|---|
+| `NOTE` | What you prepared, at most 500 characters. The operator reads it. - reads stdin. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `conflict`.
+
+Do your preparation first, and end your turn after this command: the stop can come soon. The app does not wait longer than stops_at for an agent that is not ready. A second call replaces the note. conflict: no stop is planned.
+
+```sh
+hagent-cli shutdown ready 'The backup automation is on'
 ```
 
 ## backup
