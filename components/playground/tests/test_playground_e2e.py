@@ -41,6 +41,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import play  # the path above
 
 LIGHT = "light.kitchen_lights"
+# The page of the light in HA. From "/", HA goes on to the overview at the first visit,
+# and that can close the dialog of the light again.
+LIGHT_PAGE = f"home/overview?more-info-entity-id={LIGHT}"
 # Not a real key. It stands in the environment of the start, as a key of a person
 # does, and it must not reach any container of the scripted mode.
 CANARY = "sk-canary-of-the-playground-test"
@@ -359,7 +362,7 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
     assert wide <= PHONE["width"]
     shot(page, "chat")
     # Home Assistant lets the person in with no login.
-    page.goto(f"{world.playground.ha_url}/?more-info-entity-id={LIGHT}")
+    page.goto(f"{world.playground.ha_url}/{LIGHT_PAGE}")
     page.get_by_text("Kitchen Lights").first.wait_for(timeout=60_000)
     shot(page, "light")
 
@@ -470,6 +473,10 @@ def _allow_notes(world: World, page: Page, agent: str) -> None:
         lambda: world.app(f"agents/{agent}")["definition"]["tools"]["notes"],
         "right for notes",
     )
+    # The decision wakes the agent. The scripted model then runs its last command again,
+    # and the next command must not take the answer of this turn.
+    held = "already has the right to change notes"
+    until(lambda: held in world.texts(agent)[0], "turn after the approval")
     page.goto(f"{chat}?view=permissions")
     switch = page.get_by_role("switch", name="Change notes")
     switch.wait_for()
@@ -680,7 +687,7 @@ def test_another_computer_uses_https_and_the_name(world: World, page: Page) -> N
     page.get_by_text("own-page").wait_for()
     page.goto(f"{playground.address(playground.calls_port)}/#agent={agent}&chat=1")
     page.locator("#chat").get_by_text("turn off the kitchen light").first.wait_for()
-    page.goto(f"{playground.address(playground.ha_port)}/?more-info-entity-id={LIGHT}")
+    page.goto(f"{playground.address(playground.ha_port)}/{LIGHT_PAGE}")
     page.get_by_text("Kitchen Lights").first.wait_for(timeout=60_000)
     for port, path in (
         (playground.port, "/api/events"),
