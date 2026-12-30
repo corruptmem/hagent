@@ -288,6 +288,9 @@ fn read_words(cmd: &'static Command, words: &[String]) -> Result<Args> {
             continue;
         }
         match name {
+            "--json" if inline.is_some() => {
+                return Err(Failure::usage("--json takes no value"));
+            }
             "--json" => args.json = true,
             "--timeout" => {
                 let seconds = value()?.parse::<f64>().ok();

@@ -1,0 +1,3 @@
+- Agents: the agents list shows each agent that hagent cannot run, with the reason: an agent of a removed kind, or one whose definition does not load. The operator can export its stored definition, delete it, or restore the newest version that loads. After the delete, its name is free and its skills are no longer in use (TASK-292.23).
+- Management API: the new route `GET api/agents/{id}/export` returns an agent with its definition as it is stored (TASK-292.23).
+- Management API: `DELETE api/agents/{id}` takes the optional query parameter `base_version`. The app answers 409 `version_conflict` when the agent has another version. The UI sends it for an agent that hagent cannot run (TASK-292.23).

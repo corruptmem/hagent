@@ -1,5 +1,6 @@
 //! The commands: they send the requests and print the answers.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -11,7 +12,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use crate::args::{Args, not_a_terminal, read_stdin};
-use crate::error::{Failure, Result, lost, printable, printable_json};
+use crate::error::{Failure, Result, lost, printable, printable_json, seconds};
 use crate::http::{self, Body, Request, Response, Watch, broken};
 use crate::output;
 use crate::request::{Built, build};
@@ -429,17 +430,20 @@ fn peer_call(args: &Args) -> Result<()> {
         return Err(missing(args, response.refusal()));
     }
     if status >= 400 {
+        let retry = response.header("retry-after").and_then(seconds);
         print_raw(args, &method, &mut response.body)?;
-        return Err(Failure::new("peer_error", format!("HTTP {status}")));
+        return Err(Failure::new("peer_error", format!("HTTP {status}")).wait(retry));
     }
-    if (300..400).contains(&status) {
-        let place = response.header("location").unwrap_or("no location");
-        eprintln!("note: HTTP {status}: {}", printable(place));
-    }
+    let place = printable(response.header("location").unwrap_or("no location"));
     match args.text("output") {
         Some(path) => save(&mut response.body, path).map_err(|e| cut(args, &method, e)),
         None => print_raw(args, &method, &mut response.body),
+    }?;
+    // After the answer: a failure with --json is the only text on stderr.
+    if (300..400).contains(&status) {
+        eprintln!("note: HTTP {status}: {place}");
     }
+    Ok(())
 }
 
 /// `lost` for a cut answer, and not for a fault of a local file.
@@ -518,84 +522,291 @@ fn event_line(event: &Event, json: bool) -> String {
     format!("{}\t{}\n", printable(&event.name), printable_json(&data))
 }
 
+/// The pause before the first new connection. Each later one is two times as long.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LAST_PAUSE: Duration = Duration::from_secs(30);
+/// The refusals that can pass while the program waits. Each other one is final, for
+/// example the one of an agent that the operator turned off.
+const PASSING: [&str; 7] = [
+    "no_channel",
+    "no_answer",
+    "timeout",
+    "rate_limited",
+    "radio_unavailable",
+    "unavailable",
+    "upstream_error",
+];
+/// The seq before the first record of a live stream (design-machine section 5.13).
+const PLACE: &str = "hagent-radio-seq";
+/// The pairs that the minimum interval remembers, as in the app.
+const MAX_PAIRS: usize = 20_000;
+
+/// The minimum interval of a pair, over all connections. The app can apply it to one
+/// connection only.
+#[derive(Default)]
+struct Pairs {
+    /// The time of the last record of a pair, and the place of the pair in `order`.
+    last: HashMap<(String, String), (f64, u64)>,
+    order: BTreeMap<u64, (String, String)>,
+    next: u64,
+}
+
+impl Pairs {
+    /// The rule of the app: `min_interval_passes` in `radio_stream.py`.
+    fn passes(&mut self, record: &str, interval: f64) -> bool {
+        let json: Value = serde_json::from_str(record).unwrap_or(Value::Null);
+        let text = |key: &str| json[key].as_str().unwrap_or_default().to_owned();
+        let pair = (text("scanner"), text("address"));
+        let time = json["time"].as_f64().unwrap_or(0.0);
+        if let Some((last, place)) = self.last.get(&pair) {
+            if time - last < interval {
+                return false;
+            }
+            self.order.remove(place);
+        }
+        self.next += 1;
+        self.order.insert(self.next, pair.clone());
+        self.last.insert(pair, (time, self.next));
+        if self.last.len() > MAX_PAIRS
+            && let Some((_, oldest)) = self.order.pop_first()
+        {
+            self.last.remove(&oldest);
+        }
+        true
+    }
+}
+
+/// One stream of events, over one or more connections. The caller sees one long
+/// stream.
+struct Stream<'a> {
+    args: &'a Args,
+    built: Built,
+    /// `--reconnect`.
+    again: bool,
+    /// `--min-interval`, with `again`.
+    interval: Option<f64>,
+    pairs: Pairs,
+    /// The caller got `live`, or its stream started at the live point.
+    is_live: bool,
+    /// The name of the events that `--limit` counts.
+    counted: &'a str,
+    count: f64,
+    end: Option<Instant>,
+    /// True after the first connection gave a stream.
+    is_open: bool,
+    /// The ID of the last event. Before it, the place that the app names.
+    last: Option<String>,
+}
+
 fn events(args: &Args, counted: &str) -> Result<()> {
     let end = args.end()?;
-    let most = args.number("limit");
-    listen()?;
-    let built = build(args)?;
-    let body = built.body.as_ref().map(ToString::to_string);
-    let mut headers = vec![header("Accept", "text/event-stream")];
-    if body.is_some() {
-        headers.push(header("Content-Type", JSON));
-        headers.push(header("A2A-Version", "1.0"));
-    }
-    // A message with no answer yet is unknown, so its end is no success.
-    let before = end.filter(|_| built.method == "GET");
-    let request = Request {
-        method: built.method,
-        target: &built.target,
-        headers: &headers,
-        body: body.as_deref().map(str::as_bytes),
-        wait: wait(args),
-        watch: Watch::Stream,
-        end: before,
+    let (wake, woken) = mpsc::channel();
+    signals::listen(move || {
+        let _ = wake.send(());
+    })
+    .map_err(|e| Failure::local(e.to_string()))?;
+    let given = |name: &str| args.cmd.args.iter().any(|a| a.name == name) && args.is_on(name);
+    let again = given("reconnect");
+    let has_place = given("after") || given("since");
+    let mut stream = Stream {
+        args,
+        built: build(args)?,
+        again,
+        interval: (again && given("min-interval"))
+            .then(|| args.number("min-interval"))
+            .flatten()
+            .filter(|n| *n > 0.0),
+        pairs: Pairs::default(),
+        is_live: !has_place,
+        counted,
+        count: 0.0,
+        end,
+        is_open: false,
+        last: None,
     };
-    let mut response = match exchange(args, &request) {
-        Err(err) if before.is_some_and(|e| Instant::now() >= e) && err.code == "timeout" => {
+    // Only the record stream has a place. Without one, a new connection loses records.
+    let needs_place = args.cmd.args.iter().any(|a| a.name == "after") && !has_place;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        let start = Instant::now();
+        let Err(failure) = stream.follow() else {
+            return Ok(());
+        };
+        if stream.is_open && signals::signal().is_some() {
             return Ok(());
         }
-        found => found?,
-    };
-    let kind = response.header("content-type").unwrap_or_default();
-    if !kind.starts_with("text/event-stream") {
-        // A receiver can answer a stream call with one JSON document.
-        let whole = response.read()?;
-        return print(args, &whole);
-    }
-    if let Some(end) = end {
-        response.body.set_deadline(end, wait(args));
-    }
-    let mut reader = BufReader::new(response.body);
-    let mut count = 0.0;
-    let mut last = None;
-    let ended = loop {
-        let next = next_event(&mut reader);
-        if end.is_some_and(|e| Instant::now() >= e) {
+        let is_lost = needs_place && stream.last.is_none();
+        let can_pass = PASSING.contains(&failure.code.as_str());
+        if !again || !stream.is_open || is_lost || !can_pass {
+            return Err(failure);
+        }
+        if start.elapsed() >= LAST_PAUSE {
+            pause = FIRST_PAUSE;
+        }
+        let asked = failure.retry_after.as_ref().and_then(|n| {
+            let seconds = n.to_string().parse().ok()?;
+            Duration::try_from_secs_f64(seconds).ok()
+        });
+        let mut wait = asked.unwrap_or_default().max(pause);
+        if !args.json {
+            let reason = printable(&failure.reason);
+            eprintln!(
+                "note: {reason}. Connecting again in {} s",
+                wait.as_secs_f64()
+            );
+        }
+        if let Some(end) = end {
+            wait = wait.min(end.saturating_duration_since(Instant::now()));
+        }
+        let _ = woken.recv_timeout(wait);
+        if signals::signal().is_some() || end.is_some_and(|e| Instant::now() >= e) {
             return Ok(());
         }
-        match next {
-            Ok(Some(event)) => {
-                if let Some(failure) = stream_error(&event) {
-                    return Err(failure);
-                }
-                output::write(event_line(&event, args.json).as_bytes())?;
-                last = event.id.or(last);
-                if event.name == counted {
-                    count += 1.0;
-                }
-                if most.is_some_and(|m| count >= m) {
-                    return Ok(());
-                }
+        pause = (pause * 2).min(LAST_PAUSE);
+        if stream.interval.is_some() {
+            // From here on, `pairs` has the interval: the app does not know the records
+            // of the connection before.
+            stream.built.target = without(&stream.built.target, "min_interval");
+        }
+    }
+}
+
+impl Stream<'_> {
+    /// False for an event that one long stream would not have.
+    fn shows(&mut self, event: &Event) -> bool {
+        if !self.again {
+            return true;
+        }
+        if event.name == "live" {
+            return !std::mem::replace(&mut self.is_live, true);
+        }
+        match self.interval {
+            Some(interval) if event.name == self.counted => {
+                self.pairs.passes(&event.data, interval)
             }
-            Ok(None) => break None,
-            Err(err) => break Some(err),
+            _ => true,
         }
+    }
+
+    /// Print the events of one connection. `Ok` ends the program.
+    fn follow(&mut self) -> Result<()> {
+        let (args, end) = (self.args, self.end);
+        let body = self.built.body.as_ref().map(ToString::to_string);
+        let mut headers = vec![header("Accept", "text/event-stream")];
+        if body.is_some() {
+            headers.push(header("Content-Type", JSON));
+            headers.push(header("A2A-Version", "1.0"));
+        }
+        if let Some(last) = &self.last {
+            headers.push(header("Last-Event-ID", last));
+        }
+        // A message with no answer yet is unknown, so its end is no success.
+        let before = end.filter(|_| self.built.method == "GET");
+        let request = Request {
+            method: self.built.method,
+            target: &self.built.target,
+            headers: &headers,
+            body: body.as_deref().map(str::as_bytes),
+            wait: wait(args),
+            watch: Watch::Stream,
+            end: before,
+        };
+        let mut response = match exchange(args, &request) {
+            Err(err) if before.is_some_and(|e| Instant::now() >= e) && err.code == "timeout" => {
+                return Ok(());
+            }
+            found => found?,
+        };
+        let kind = response.header("content-type").unwrap_or_default();
+        if !kind.starts_with("text/event-stream") {
+            // A receiver can answer a stream call with one JSON document.
+            let whole = response.read()?;
+            return print(args, &whole);
+        }
+        self.is_open = true;
+        if self.last.is_none() {
+            self.last = response
+                .header(PLACE)
+                .filter(|v| is_place(v))
+                .map(str::to_owned);
+        }
+        if let Some(end) = end {
+            response.body.set_deadline(end, wait(args));
+        }
+        let most = args.number("limit");
+        let mut reader = BufReader::new(response.body);
+        let ended = loop {
+            let next = next_event(&mut reader);
+            if end.is_some_and(|e| Instant::now() >= e) {
+                return Ok(());
+            }
+            match next {
+                Ok(Some(event)) => {
+                    if let Some(failure) = stream_error(&event) {
+                        return Err(failure);
+                    }
+                    if self.shows(&event) {
+                        output::write(event_line(&event, args.json).as_bytes())?;
+                        if event.name == self.counted {
+                            self.count += 1.0;
+                        }
+                    }
+                    self.last = place_of(event).or(self.last.take());
+                    if most.is_some_and(|m| self.count >= m) {
+                        return Ok(());
+                    }
+                }
+                Ok(None) => break None,
+                Err(err) => break Some(err),
+            }
+        };
+        if signals::signal().is_some() {
+            return Ok(());
+        }
+        // An A2A stream ends with its task. A radio stream has no end.
+        if ended.is_none() && self.built.method == "POST" {
+            return Ok(());
+        }
+        let mut failure = ended.map_or_else(
+            || Failure::new("no_answer", "the channel ended the stream"),
+            |e| broken(&e),
+        );
+        if let Some(last) = &self.last {
+            failure.reason = format!("{}; the last seq is {last}", failure.reason);
+        }
+        Err(lost(args.cmd, self.built.method, failure))
+    }
+}
+
+/// The place of an event in its stream: its ID. `live` has no ID, but its seq says
+/// how far the channel read, also when no record passed the filters.
+fn place_of(event: Event) -> Option<String> {
+    let found = event.id.or_else(|| {
+        let json: Value = serde_json::from_str(&event.data).ok()?;
+        (event.name == "live").then(|| json["seq"].as_u64().map(|n| n.to_string()))?
+    });
+    found.filter(|id| is_place(id))
+}
+
+/// True for a text that can go into a header.
+fn is_place(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// `target` without the query key `key`.
+fn without(target: &str, key: &str) -> String {
+    let Some((path, query)) = target.split_once('?') else {
+        return target.to_owned();
     };
-    if signals::signal().is_some() {
-        return Ok(());
+    let rest: Vec<&str> = query
+        .split('&')
+        .filter(|part| part.split('=').next() != Some(key))
+        .collect();
+    if rest.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{}", rest.join("&"))
     }
-    // An A2A stream ends with its task. A radio stream has no end.
-    if ended.is_none() && built.method == "POST" {
-        return Ok(());
-    }
-    let mut failure = ended.map_or_else(
-        || Failure::new("no_answer", "the channel ended the stream"),
-        |e| broken(&e),
-    );
-    if let Some(last) = last {
-        failure.reason = format!("{}; the last seq is {last}", failure.reason);
-    }
-    Err(lost(args.cmd, built.method, failure))
 }
 
 fn stream_error(event: &Event) -> Option<Failure> {
@@ -880,6 +1091,35 @@ mod tests {
         assert_eq!(raw, b"\xE2\x82");
         let mut raw = b"\xFF\xFF".to_vec();
         assert_ne!(take_text(&mut raw), "");
+    }
+
+    #[test]
+    fn a_pair_passes_again_after_the_interval() {
+        let row = |scanner: usize, time: f64| {
+            format!(r#"{{"scanner":"{scanner}","address":"AA","time":{time}}}"#)
+        };
+        let mut pairs = Pairs::default();
+        let mut passes = |scanner, time| pairs.passes(&row(scanner, time), 60.0);
+        assert!(passes(0, 1000.5) && passes(1, 1000.5));
+        assert!(!passes(0, 1060.4) && !passes(0, 900.0));
+        assert!(passes(0, 1060.5) && !passes(0, 1061.0));
+        // The oldest pair goes first: now that is pair 1, not pair 0.
+        assert!((2..=MAX_PAIRS).all(|n| passes(n, 1061.0)));
+        assert!(!passes(0, 1061.0) && passes(1, 1001.0));
+        assert_eq!(pairs.last.len(), MAX_PAIRS);
+        assert_eq!(pairs.order.len(), MAX_PAIRS);
+    }
+
+    #[test]
+    fn a_query_without_one_key() {
+        for (target, want) in [
+            ("/s?a=1&min_interval=5&b=2", "/s?a=1&b=2"),
+            ("/s?min_interval=5", "/s"),
+            ("/s?x=min_interval", "/s?x=min_interval"),
+            ("/s", "/s"),
+        ] {
+            assert_eq!(without(target, "min_interval"), want);
+        }
     }
 
     #[test]

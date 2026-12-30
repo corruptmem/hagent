@@ -15,11 +15,13 @@ same surface services as before.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from hagent_app.agents import Agent
     from hagent_app.guardrails.runtime import InvocationGuard
     from hagent_app.harness.descriptor import HarnessDescriptor
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
         FallbackReason,
         InvocationRequest,
         InvocationResult,
+        Path,
     )
 
 
@@ -63,6 +66,12 @@ class HarnessRun(Protocol):
     @property
     def parent_guard(self) -> InvocationGuard | None: ...
 
+    @property
+    def deadline(self) -> datetime | None:
+        """``Harness.deadline`` at the time of the arrival. A restart of the app
+        does not change it."""
+        ...
+
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
         """End the invocation with ``status`` and the result fields."""
         ...
@@ -81,6 +90,15 @@ class HarnessRun(Protocol):
     def release(self) -> None:
         """Free the lane while the harness holds the invocation (TASK-151)."""
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class Merged:
+    """The work that an invocation merged into (``Harness.merge``)."""
+
+    # The invocation of the work, or ``None``.
+    invocation_id: str | None
+    path: Path
 
 
 class Harness(Protocol):
@@ -126,11 +144,21 @@ class Harness(Protocol):
         next app start resumes it (see ``resumes``)."""
         ...
 
+    def deadline(self, agent: Agent, request: InvocationRequest) -> datetime | None:
+        """The end of the time that ``agent`` has for ``request`` when it arrives
+        now, or ``None``."""
+        ...
+
+    async def expire(self, agent_id: str, invocation_id: str) -> None:
+        """The invocation ended with the app run: no agent must get its work any
+        more, also when an agent has it already."""
+        ...
+
     async def cancelled(self, run: HarnessRun) -> None:
         """The operator cancelled the running invocation: drop the work."""
         ...
 
-    def resumes(self, request: InvocationRequest) -> bool:
+    async def resumes(self, request: InvocationRequest, invocation_id: str) -> bool:
         """True if a running invocation of the last app run runs again on
         the start, instead of a fallback result."""
         ...
@@ -140,6 +168,19 @@ class Harness(Protocol):
         deleted. The router calls it after the change, outside any
         invocation. A delete reaches each bound harness, because the kind
         of a deleted agent is not known."""
+        ...
+
+    def merge_key(self, agent: Agent, request: InvocationRequest) -> str | None:
+        """The key of the work that ``request`` can join, or ``None``. Two
+        requests with the same key join."""
+        ...
+
+    async def merge(
+        self, agent: Agent, request: InvocationRequest, gone: Collection[str]
+    ) -> Merged | None:
+        """Merge ``request`` into the work with its key that waits for ``agent``.
+        ``None`` when no such work waits: nothing changed then. The work of the
+        invocations ``gone`` ends now, so it takes no merge."""
         ...
 
     def required_outputs(
@@ -167,15 +208,32 @@ class BaseHarness:
         del run
         return False
 
+    def deadline(self, agent: Agent, request: InvocationRequest) -> datetime | None:
+        del agent, request
+        return None
+
+    async def expire(self, agent_id: str, invocation_id: str) -> None:
+        del agent_id, invocation_id
+
     async def cancelled(self, run: HarnessRun) -> None:
         del run
 
-    def resumes(self, request: InvocationRequest) -> bool:
-        del request
+    async def resumes(self, request: InvocationRequest, invocation_id: str) -> bool:
+        del request, invocation_id
         return False
 
     async def changed(self, change: AgentChange) -> None:
         del change
+
+    def merge_key(self, agent: Agent, request: InvocationRequest) -> str | None:
+        del agent, request
+        return None
+
+    async def merge(
+        self, agent: Agent, request: InvocationRequest, gone: Collection[str]
+    ) -> Merged | None:
+        del agent, request, gone
+        return None
 
     def required_outputs(
         self, conn: sqlite3.Connection, agent: Agent

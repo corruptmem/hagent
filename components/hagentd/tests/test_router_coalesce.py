@@ -18,14 +18,12 @@ from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
-from hagent_app.agents.definition import Concurrency
 from hagent_app.inspection import queries as inspect_queries
 from hagent_app.router import InvocationRequest, InvocationResult
 from hagent_app.router import store as router_store
 from hagent_app.router.coalesce import COALESCED_KEY, MAX_SCHEDULES, merge, merge_key
 from helpers.turns_harness import turns_router
 from helpers.wait import wait_until
-from pydantic import ValidationError
 from test_router import Env, env, req, started
 
 __all__ = ["env"]
@@ -162,25 +160,6 @@ def test_merge_key_needs_the_source_and_its_item_id() -> None:
     assert merge_key(review) is None
 
 
-def test_the_definition_allows_only_event_and_schedule() -> None:
-    assert Concurrency().coalesce is True
-    assert Concurrency().coalesce_sources == ["event", "schedule"]
-    assert Concurrency().coalesce_max_changes == 100
-    assert Concurrency(coalesce_sources=[]).coalesce_sources == []
-    bad: list[dict[str, Any]] = [
-        {"coalesce_sources": ["invoke"]},
-        {"coalesce_sources": ["peer"]},
-        {"coalesce_sources": ["chat"]},
-        {"coalesce_sources": ["review"]},
-        {"coalesce_sources": ["event", "event"]},
-        {"coalesce_max_changes": 9},
-        {"coalesce_max_changes": 1001},
-    ]
-    for data in bad:
-        with pytest.raises(ValidationError):
-            Concurrency.model_validate(data)
-
-
 # ------------------------------------------------------------- the router
 
 
@@ -214,14 +193,14 @@ async def test_a_burst_keeps_its_inbox(env: Env) -> None:
 
 
 async def test_a_burst_merges_into_one_waiting_invocation(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "queued", "queue_size": 1})
+    agent = await env.agent(concurrency={"max_unanswered": 2})
     seen: list[InvocationResult] = []
     env.router.add_result_listener(seen.append)
     env.turns.gated = True
     first = await env.router.submit(ev(agent, "light.a", "on"))
     await started(env.turns, 1)
-    # 20 events of one subscription while the first one runs: the queue
-    # holds 1, yet no event gets queue_full.
+    # 20 events of one subscription while the first one runs: one place is
+    # free, yet no event gets queue_full.
     handles = [
         await env.router.submit(ev(agent, f"light.{'ab'[n % 2]}", str(n)))
         for n in range(20)
@@ -284,7 +263,7 @@ async def test_a_burst_merges_into_one_waiting_invocation(env: Env) -> None:
 
 
 async def test_the_trace_lists_at_most_50_merged_ids(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "queued", "queue_size": 1})
+    agent = await env.agent(concurrency={"max_unanswered": 2})
     env.turns.gated = True
     busy = await env.router.submit(req(agent, "busy"))
     await started(env.turns, 1)
@@ -337,7 +316,7 @@ async def test_non_mergeable_sources_keep_their_order(env: Env) -> None:
 
 
 async def test_peer_messages_never_merge(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "queued", "queue_size": 5})
+    agent = await env.agent()
     env.turns.gated = True
     await env.router.submit(req(agent, "busy"))
     await started(env.turns, 1)
@@ -358,65 +337,33 @@ async def test_peer_messages_never_merge(env: Env) -> None:
     await env.router.stop()
 
 
-async def test_merging_can_be_turned_off_or_limited(env: Env) -> None:
-    off = await env.agent(
-        name="Off", concurrency={"mode": "queued", "queue_size": 1, "coalesce": False}
-    )
-    env.turns.gated = True
-    await env.router.submit(ev(off, "light.a", "0"))
-    await started(env.turns, 1)
-    await env.router.submit(ev(off, "light.a", "1"))
-    full = await (await env.router.submit(ev(off, "light.a", "2"))).result()
-    assert full.error_code == "queue_full"
-
-    only_events = await env.agent(
-        name="Events",
-        concurrency={"mode": "queued", "queue_size": 1, "coalesce_sources": ["event"]},
-    )
-    await env.router.submit(req(only_events, "busy"))
-    await started(env.turns, 2)
-    await env.router.submit(sched(only_events, "s1"))
-    full = await (await env.router.submit(sched(only_events, "s1"))).result()
-    assert full.error_code == "queue_full"
-    await env.router.stop()
-
-
-async def test_the_definition_sets_the_change_limit(env: Env) -> None:
-    agent = await env.agent(
-        concurrency={"mode": "queued", "queue_size": 1, "coalesce_max_changes": 10}
-    )
-    env.turns.gated = True
-    busy = await env.router.submit(req(agent, "busy"))
-    await started(env.turns, 1)
-    handles = [await env.router.submit(ev(agent, "light.a", str(n))) for n in range(30)]
-    env.turns.gated = False
-    env.turns.calls[0].release.set()
-    await busy.result()
-    await handles[0].result()
-    data = env.turns.calls[1].turn.data
-    assert len(data["changes"]) == 10
-    assert data["changes"][-1]["new_state"]["state"] == "29"
-    assert data[COALESCED_KEY] == {"count": 29, "omitted": 20}
-
-
-async def test_other_modes_never_merge(env: Env) -> None:
-    agent = await env.agent(concurrency={"mode": "single"})
+async def test_a_part_needs_no_place(env: Env) -> None:
+    agent = await env.agent(concurrency={"max_unanswered": 2})
     env.turns.gated = True
     await env.router.submit(ev(agent, "light.a", "0"))
     await started(env.turns, 1)
-    busy = await (await env.router.submit(ev(agent, "light.a", "1"))).result()
-    assert busy.error_code == "busy"
+    head = await env.router.submit(ev(agent, "light.a", "1"))
+    part = await env.router.submit(ev(agent, "light.a", "2"))
+    full = await (await env.router.submit(sched(agent, "s1"))).result()
+    assert full.error_code == "queue_full"
+    env.turns.gated = False
+    env.turns.calls[0].release.set()
+    assert (await head.result()).status == "ok"
+    assert (await part.result()).status == "coalesced"
 
-    restart = await env.agent(name="Restart", concurrency={"mode": "restart"})
-    one = await env.router.submit(ev(restart, "light.a", "0"))
-    await started(env.turns, 2)
-    two = await env.router.submit(ev(restart, "light.a", "1"))
+
+async def test_a_newer_schedule_replaces_an_event(env: Env) -> None:
+    agent = await env.agent(
+        concurrency={"max_unanswered": 1, "when_full": "replace_oldest"}
+    )
+    env.turns.gated = True
+    one = await env.router.submit(ev(agent, "light.a", "0"))
+    await started(env.turns, 1)
+    two = await env.router.submit(sched(agent, "s1"))
     assert (await one.result()).status == "cancelled"
-    await started(env.turns, 3)
-    env.turns.calls[2].release.set()
+    await started(env.turns, 2)
+    env.turns.calls[1].release.set()
     assert (await two.result()).status == "ok"
-    assert COALESCED_KEY not in env.turns.calls[2].turn.data
-    await env.router.stop()
 
 
 async def test_a_stop_while_the_head_runs_keeps_its_parts(env: Env) -> None:
@@ -526,6 +473,7 @@ async def test_recovery_merges_the_waiting_rows(env: Env) -> None:
                 invocation_id=invocation_id,
                 request=ev(agent, "light.a", str(n)),
                 status="queued",
+                arrival=n + 1,
             )
         )
     seen: list[InvocationResult] = []

@@ -399,6 +399,13 @@ const FOR: Arg = arg(
     Ty::Num,
     "End after this time, with exit 0.",
 );
+const RECONNECT: Arg = arg(
+    "reconnect",
+    "",
+    To::Local,
+    Ty::Switch,
+    "Connect again after a cut connection.",
+);
 const COUNT: Arg = arg("limit", "N", To::Local, Ty::Int, "End after N items.");
 const MESSAGE_ID: Arg = pos("id", "ID", To::Path, Ty::Word, "The message: post-...");
 const INBOX: Arg = arg(
@@ -2491,12 +2498,18 @@ stop is over, or none is planned. Then read your inbox.",
             arg("min-interval", "SECONDS", To::Query("min_interval"), Ty::Num, "The least time between two records of a scanner and device pair."),
             arg("after", "SEQ", To::Query("after"), Ty::Int, "Resume after the record with this seq."),
             arg("since", "TIME", To::Query("since"), Ty::Past, "Start with the stored records from this time."),
+            RECONNECT,
             FOR,
             COUNT,
         ],
         errors: &["bad_request", "scope_denied", "rate_limited", "radio_unavailable"],
         example: "hagent-cli radio stream-records --address AA:BB:CC:DD:EE:FF --for 60",
-        notes: STREAM_NOTES,
+        notes: "Each line is one event. SIGINT, SIGTERM, --for and --limit end the stream with exit \
+0. A cut connection gives exit 3. With --reconnect, the program connects again after a pause of 1 to \
+30 s, or of the seconds that the app asks for. It goes on after the last record, so it loses no record \
+that the app still has. --for, --limit and --min-interval go on over the cut. The program also tries \
+again after rate_limited, radio_unavailable, unavailable and upstream_error. Each other refusal ends \
+it, for example scope_denied, agent_off and maintenance. So does each failure of the first connection.",
         check: "--after with the seq of the last record goes on with no gap.",
         run: Run::Events("record"),
         wait: 45,
@@ -2513,14 +2526,19 @@ stop is over, or none is planned. Then read your inbox.",
             ADDRESS,
             arg("first", "BOOL", To::Query("first"), Ty::Bool, "true: device_new only for a new address. false: only for a known one."),
             arg("reason", "REASON", To::Query("reason"), Ty::Word, "silent, cap or restart. Repeat the flag for more.").many(),
+            RECONNECT,
             FOR,
             COUNT,
         ],
         errors: &["bad_request", "scope_denied", "rate_limited", "radio_unavailable"],
         example: "hagent-cli radio stream-events --kind identity_seen --kind identity_gone --for 600",
         notes: "Each line is one event. The first event is present: what is there now. SIGINT, \
-SIGTERM, --for and --limit end the stream with exit 0. The program does not connect again after a \
-cut connection: exit 3.",
+SIGTERM, --for and --limit end the stream with exit 0. A cut connection gives exit 3. With \
+--reconnect, the program connects again after a pause of 1 to 30 s, or of the seconds that the app \
+asks for. The app does not store the events, so the ones of the pause are lost. Then present comes \
+again: compare it with what you knew. The program also tries again after rate_limited, \
+radio_unavailable, unavailable and upstream_error. Each other refusal ends it, for example \
+scope_denied, agent_off and maintenance. So does each failure of the first connection.",
         run: Run::Events("radio"),
         wait: 45,
         ..DEFAULT

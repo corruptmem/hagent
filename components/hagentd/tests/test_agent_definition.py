@@ -27,8 +27,8 @@ def test_defaults_match_the_design() -> None:
     assert d.assist.enabled is False
     # None: the default agent budget of the settings (task-20).
     assert d.budget.daily_usd is None
-    assert d.concurrency.mode == "queued"
-    assert d.concurrency.queue_size == 10
+    assert d.concurrency.max_unanswered == 10
+    assert d.concurrency.when_full == "refuse"
     assert d.on_failure.mode == "last_result"
     # TASK-160 removed the minimum wake-up: a time trigger replaces it.
     assert "wake_up" not in d.to_data()
@@ -319,6 +319,16 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     # Concurrency
     ("unknown mode", definition(concurrency__mode="burst"), "concurrency.mode"),
     ("zero queue", definition(concurrency__queue_size=0), "concurrency.queue_size"),
+    (
+        "zero limit",
+        definition(concurrency__max_unanswered=0),
+        "concurrency.max_unanswered",
+    ),
+    (
+        "unknown rule",
+        definition(concurrency__when_full="drop"),
+        "concurrency.when_full",
+    ),
     # On failure
     ("unknown on_failure", definition(on_failure__mode="retry"), "on_failure.mode"),
     ("fixed without value", definition(on_failure={"mode": "fixed"}), "on_failure"),

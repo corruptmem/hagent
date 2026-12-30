@@ -131,10 +131,14 @@ def default_components() -> list[Component]:
   a session with no further step. A route that checks its caller itself must be
   in `open_routes` in `app.py`, and in the list of `tests/test_login.py`.
 - The integration link connects from HA Core, not from that address.
-  `default_components()` gives its exact path, and only that path, to
-  `IngressGuard(exempt_paths=LinkComponent.exempt_paths)`. Subpaths of the
-  link path are not exempt. The link checks the shared secret itself. Do
-  not add other exempt paths.
+  The link checks the shared secret itself. So `default_components()` exempts
+  its exact path `/api/link/ws` from `IngressGuard`.
+- The health command of the image connects from 127.0.0.1, which is often not
+  an allowed address (`hagent_app/health.py`). So the exact path `/api/health`
+  is exempt too, and it is in `open_routes`: it needs no session. It
+  answers only `{"ok": true}`. `OriginGuard` still checks its `Host` header.
+- These two paths are the only ones that `IngressGuard` exempts. Their subpaths are
+  not exempt. Do not add other exempt paths.
 - `UiComponent` serves the UI on every path that does not start with
   `api/`. Its route pattern excludes `api/`, so it never hides a route
   that another component adds. Put new routes under `/api/<area>`.
@@ -412,26 +416,25 @@ result = await handle.result()  # or: result = await router.invoke(request)
 `cancelled`), `path`, `result`, `fallback_reason`, `error_code`, `error`,
 `agent_version`, `rule_id`, `rule_version`, `turn_id` and `cost_usd`.
 `result.to_data()` gives the response data of design section 9.2. The
-error codes are stable: `agent_not_found`, `agent_off`, `busy`,
+error codes are stable: `agent_not_found`, `agent_off`,
 `queue_full`, `cancelled`, `no_last_result`, `fallback_error` and
 `not_running`.
 
 ### Steps
 
 1. `submit` refuses an agent that does not exist or is turned off.
-2. `submit` applies the concurrency mode of the current definition:
-   - `queued`: the invocation waits in the lane. At most `queue_size`
-     invocations wait. One more gets `queue_full`.
-   - `single`: if one runs or waits, the invocation gets `busy`.
-   - `restart`: the router cancels the running and waiting invocations,
-     then starts the new one. They get `cancelled`.
-   - `parallel`: the invocation starts at once. At most `queue_size` run
-     at the same time. One more gets `queue_full`.
-   An Assist invocation uses the lane of its conversation in `queued`
-   mode, with `assist_queue_size`. Each agent has one chat lane
-   (`<agent>/chat:chat`) with the same mode and size. These lanes run
-   outside the concurrency mode of the agent, so they never wait for
-   background work. The chat messages of an agent run one at a time.
+2. `submit` applies the limit of the unanswered items of the current definition
+   (`docs/design.md` section 9.6): at most `concurrency.max_unanswered`
+   invocations of the lane wait, run or have an item with no end. For one more,
+   `concurrency.when_full` says what happens:
+   - `refuse`: it gets `queue_full`.
+   - `replace_oldest`: the router cancels the oldest one, which gets `cancelled`.
+   An invocation that merges into a waiting one needs no place.
+   An Assist invocation uses the lane of its conversation with the limit
+   `assist_queue_size` and the rule `refuse`. Each agent has one chat lane
+   (`<agent>/chat:chat`) with the same limit. These lanes run
+   outside the limit of the definition, so they never wait for
+   background work.
 3. When the invocation starts, the router reads the agent again. The
    invocation keeps this snapshot to the end. A change to the definition
    therefore takes effect only between invocations. A turned-off agent
@@ -1149,6 +1152,7 @@ necessary:
 | `HAGENT_HA_URL` | The HA WebSocket URL, for example `ws://192.0.2.5:8123/api/websocket`. | none: the app does not start |
 | `HAGENT_HA_TOKEN` | The access token. | none: the app does not start |
 | `HAGENT_PORT` | The HTTP port. | `8099` |
+| `HAGENT_PORT_FILE` | The file for the port that the app holds. The health command reads it. The image sets `/run/hagent.port`. | no file |
 | `HAGENT_LOG_LEVEL` | The log level. | `INFO` |
 | `HAGENT_OPENAI_API_KEY` | The OpenAI API key. | the `providers` option |
 | `HAGENT_OPENROUTER_API_KEY` | The OpenRouter API key. | the `providers` option |

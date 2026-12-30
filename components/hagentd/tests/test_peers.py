@@ -26,7 +26,6 @@ from hagent_app.chat import queries as chat_queries
 from hagent_app.machine.harness import item_spec
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
-from helpers.router import make_router
 from helpers.tools import Harness, harness
 
 PEER = {"tools__peer": True}
@@ -344,21 +343,6 @@ async def test_a_dry_run_sends_nothing(h: Harness, router: DbRouter) -> None:
     )
     assert result.ok
     assert router.submitted == []
-
-
-async def test_a_message_never_cancels_the_work_of_a_restart_agent(
-    h: Harness,
-) -> None:
-
-    # A machine agent keeps the concurrency of its definition.
-    agent = await h.agent(
-        name="R", kind="machine", concurrency={"mode": "restart", "queue_size": 3}
-    )
-    router = make_router()
-    peer = InvocationRequest(agent.id, "peer", text="x")
-    invoke = InvocationRequest(agent.id, "invoke", text="x")
-    assert router._mode(agent, peer) == ("queued", 3)
-    assert router._mode(agent, invoke) == ("restart", 3)
 
 
 # ------------------------------------------------------------ timeline

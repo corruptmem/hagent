@@ -826,6 +826,7 @@ async def test_the_ingress_guard_refuses_other_addresses() -> None:
         for method, path in (
             ("GET", "/api/diagnostics"),
             ("GET", "/api/diagnostics/memory"),
+            ("GET", "/api/diagnostics/storage"),
             ("PATCH", "/api/diagnostics"),
         ):
             response = await client.request(method, path, json={})

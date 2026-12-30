@@ -71,7 +71,7 @@ export function knownKind(
   const agent = client.getQueryData(agentQuery(agentId).queryKey);
   if (agent) return agent.definition.kind;
   const list = client.getQueryData(agentsQuery().queryKey);
-  if (list) return list.find((a) => a.id === agentId)?.kind;
+  if (list) return list.agents.find((a) => a.id === agentId)?.kind;
   return storedKinds()[agentId];
 }
 
