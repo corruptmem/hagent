@@ -147,7 +147,7 @@ from hagent_app.machine.traffic import Traffic
 from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.unknown import UnknownApi, UnknownMachines, agent_rows, deleted
 from hagent_app.machine.version_api import VersionApi
-from hagent_app.machine.versions import MachineVersions
+from hagent_app.machine.versions import MachineVersions, pending_reverts
 from hagent_app.machine.view_routes import ViewRoutes
 from hagent_app.maintenance.gate import CODE, TEXT, MaintenanceError, RunGate
 from hagent_app.pins import store as pin_store
@@ -195,6 +195,8 @@ METADATA_SECONDS = 60.0
 REPAIR_SECONDS = 60.0
 REPAIR_MAX_SECONDS = 900.0
 REPAIR_MACHINES = 4
+# The machines that the start of the app converges at one time.
+CONVERGE_MACHINES = 4
 _monotonic = time.monotonic
 # The prune of unused and orphaned attachments.
 FILE_PRUNE_SECONDS = 3600.0
@@ -1507,6 +1509,8 @@ class MachineComponent:
             return
         if not MACHINE.owns(agent.definition):
             return
+        if self.versions is not None:
+            await self.versions.finish_revert(agent_id)
         await self._machines().claim(agent_id)
         if self.repos is not None:
             self.repos.set_remotes(agent_id, agent.definition.machine.repos)
@@ -1562,9 +1566,11 @@ class MachineComponent:
             m for m in await self.machines.everything() if m.named and not m.foreign
         ]
         rows = await self._db.run(agent_rows)
+        reverts = await self._db.run(pending_reverts)
         off = {a.id for a in await self._reader.list_agents() if not a.enabled}
         due = {
             *self._unsettled,
+            *reverts,
             *(a for a, failure in self._failed.items() if failure.step == "stop"),
             *(m.agent_id for m in found if m.running and m.agent_id in off),
             *(
@@ -1944,6 +1950,8 @@ class MachineComponent:
 
     async def _make_run(self, agent_id: str) -> None:
         machines = self._machines()
+        if self.versions is not None:
+            await self.versions.finish_revert(agent_id)
         await self._refresh_metadata(agent_id)
         await machines.provision(agent_id)
         await self._mount_metadata(agent_id)
@@ -1988,20 +1996,50 @@ class MachineComponent:
         unbound gets its machine now; the machine of a deleted agent goes
         (review S2). A machine that no agent ever had stops and stays
         (TASK-292.8). It runs as a task: an image unpack must not hold the
-        app start."""
+        app start.
+
+        A machine that runs gets its channel first, and the agents do not wait
+        for each other (TASK-292.34). At most ``CONVERGE_MACHINES`` machines
+        start at the same time."""
         if self._reader is None:
             return
         agents = [
             a.id for a in await self._reader.list_agents() if MACHINE.owns(a.definition)
         ]
         resting = self.gate.closed
-        for agent_id in dict.fromkeys([*agents, *managed.values()]):
+        room = asyncio.Semaphore(CONVERGE_MACHINES)
+
+        async def one(agent_id: str) -> None:
             try:
-                await self.converge(agent_id, at_start=True, resting=resting)
+                await self._open_early(agent_id)
             except Exception:
-                _LOG.exception("cannot converge the machine of agent %s", agent_id)
+                _LOG.exception("cannot open the channel of agent %s yet", agent_id)
+            async with room:
+                try:
+                    await self.converge(agent_id, at_start=True, resting=resting)
+                except Exception:
+                    _LOG.exception("cannot converge the machine of agent %s", agent_id)
+
+        # A group: the stop of the app ends each of them.
+        async with asyncio.TaskGroup() as group:
+            for agent_id in dict.fromkeys([*agents, *managed.values()]):
+                group.create_task(one(agent_id))
         await self._rest_unknown()
         await self._clean_images()
+
+    async def _open_early(self, agent_id: str) -> None:
+        """Open the channel of a machine that runs, before the steps that can take
+        long. A machine that does not run gets it at its start: the inbox counts
+        the time that an agent does not read from the moment of the open."""
+        if self._db is None or self.gate.closed:
+            return
+        async with self._agent_lock(agent_id):
+            if (
+                await self._agent_on(agent_id)
+                and agent_id not in await self._db.run(pending_reverts)
+                and await self._machines().state(agent_id) == "running"
+            ):
+                await self._open_channel(agent_id)
 
     async def _rest_unknown(self) -> None:
         if self.unknown is None:

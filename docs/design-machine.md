@@ -1503,6 +1503,9 @@ budget day from the meter (TASK-210.4).
   is 0 or less, or it refused a call of this agent in the last 30 minutes that
   needs more than the rest. A refused call of another agent does not count. So
   no agent can stop the others with a large call that costs nothing.
+- `limits` gives the limits in the Incus config of the machine (TASK-292.22). A
+  value is `null` when Incus has no limit that the app can read. While Incus does
+  not answer, the app gives the last values that it read.
 - `allowed_models` gives each permitted model key once. The previous
   choice of an existing machine comes first if permitted. Next comes
   `openai/gpt-5-mini` if permitted, then literal entries in setting order,
@@ -4783,6 +4786,8 @@ The operator sees the records in the /report panel (`GET
     shell restores the broken version, starts the machine again and
     gives the error. So the machine is never on the target version with
     an error to the operator.
+  - The app stops in the middle: the next start finishes the revert
+    (section 14, "The start of the app").
   - The `/mnt/broken` device fails: the revert goes on without it. The
     answer and the wake item have `broken_mounted: false`.
   - A version can lack the disk devices below `/hagent` after a failed
@@ -5034,6 +5039,24 @@ the **repair**. It does these steps:
 - The repair skips an agent while another step of its machine runs.
 - The status of the agent names the failed step and its error until the step
   works. A deleted agent has no status, so System health shows its machine.
+
+### The start of the app (TASK-292.34)
+
+- **The channels come first.** The app opens the channel of each machine that runs,
+  for all agents at the same time. So one slow machine does not hold the channels of
+  the others. A machine that does not run gets its channel at its start.
+- **The converge** then runs for at most 4 agents at the same time.
+- **A revert that the app did not finish.** The table `machine_reverts` has a row
+  while a revert runs: from the save of the broken version to the wake item. When the
+  app finds a row, it stops the machine, restores the version again, sets the values
+  of the outer shell and puts the wake item into the inbox. Then it deletes the row.
+  Only after this can the machine start. The machine did not start since the revert
+  began, so the second restore loses no work.
+- The app finishes such a revert also for an agent that is off and in the maintenance
+  mode. It does not start the machine then.
+- When a version of the revert is gone, the app keeps the disk as it is, deletes the
+  row and writes an error to the log.
+- A fault of Incus leaves the row. The repair tries again.
 
 ### Unknown machines (TASK-292.8)
 
@@ -7137,6 +7160,9 @@ device that makes a program act as if a person types at a real terminal.
 - **The end of a shell.** When the panel closes, the app sends `SIGHUP` to
   the shell. After 2 seconds it sends `SIGKILL`. So no shell stays after its
   panel. When the shell ends, the panel tells so and offers a new shell.
+- **An input that waits (TASK-292.34).** A program that reads no input fills the
+  buffers. When one input waits 10 s for the machine, the app ends the terminal with
+  the error `timeout`, and its place is free.
 - **Limits.** 2 open terminals for each agent and 8 for all agents. An input
   message has at most 64 KiB, so the panel sends a long paste in parts of
   32 KiB. The machine must run: the route does not start

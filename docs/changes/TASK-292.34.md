@@ -1,0 +1,3 @@
+- App: when the app stops in the middle of a revert, its next start finishes the revert and tells the agent. The machine starts only after this (TASK-292.34).
+- App: at its start, the app opens the channels of all machines that run at the same time, and converges up to 4 machines together. One slow machine does not hold the other agents (TASK-292.34).
+- App: a terminal ends when its input waits 10 s for the machine, so it does not hold its place (TASK-292.34).
