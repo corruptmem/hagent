@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import replace
@@ -13,8 +14,16 @@ from fake_channel import FakeChannel
 from fake_provider import Provider
 from folders import main_folder, main_turns
 from pydantic_ai import ModelHTTPError, UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage, ModelResponse
-from pydantic_ai.models.function import AgentInfo
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage
 from test_agent import (
     FakeModel,
     Reply,
@@ -31,8 +40,17 @@ from test_record import _steps, _turns
 
 from agent_cli.channel import Item
 from agent_cli.settings import Settings
-from agent_cli.spending import set_limit
-from agent_cli.store import Store, StoreError
+from agent_cli.spending import (
+    UNKNOWN,
+    CostLimitError,
+    MeteredModel,
+    Price,
+    Spending,
+    Used,
+    price_of,
+    set_limit,
+)
+from agent_cli.store import Session, Store, StoreError
 
 __all__ = ["_fast", "settings"]
 
@@ -217,6 +235,155 @@ async def test_the_charge_of_the_relay_counts_before_the_price(
         item = fake.put("message", {"text": "Hi"})
         await main_turns(own, fake.channel(), make).chat(_read(fake, item), reply=True)
     assert _facts(own)["cost_usd"] == 0.25 * len(provider.seen)
+
+
+async def _call(
+    settings: Settings, reply: ModelResponse, price: Any, text: str = "Hi"
+) -> dict[str, Any]:
+    """One call of a model that gives ``reply``. Return the facts of the session."""
+    session = Session(main_folder(settings))
+    model = FunctionModel(lambda *_: reply)
+    key = "openrouter/vendor/model"
+    meter = MeteredModel(model, key, price, Spending(session), Used(), max_requests=5)
+    ask: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(text)])]
+    await meter.request(ask, None, ModelRequestParameters())
+    return _facts(settings)
+
+
+CHEAP = Price(**PRICE)
+
+
+async def test_two_calls_at_the_same_time_hold_the_limit(settings: Settings) -> None:
+    """The check and the note of the call are one step. The second call waits for the
+    cost of the first one."""
+    _limit(settings, 0.001)
+    spending = Spending(Session(main_folder(settings)))
+    running, most = 0, 0
+
+    async def answer(*_: object) -> ModelResponse:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        return ModelResponse(parts=[TextPart("Hello.")])
+
+    calls = [
+        MeteredModel(
+            FunctionModel(answer), KEY, CHEAP, spending, Used(), max_requests=5
+        ).request(
+            [ModelRequest(parts=[UserPromptPart("Hi")])], None, ModelRequestParameters()
+        )
+        for _ in range(3)
+    ]
+    done = await asyncio.gather(*calls, return_exceptions=True)
+    assert most == 1
+    assert [type(d) for d in done] == [ModelResponse, CostLimitError, CostLimitError]
+    assert _facts(settings)["pending"] == {}
+
+
+@pytest.mark.parametrize("key", ["anthropic/claude-sonnet-4-5", KEY])
+async def test_a_price_that_the_app_does_not_know_holds_no_limit(
+    settings: Settings, key: str
+) -> None:
+    """The price list of Pydantic AI knows these models. The app says ``null``."""
+    _limit(settings, 5)
+    fake = _priced(None, key)
+    small = replace(settings, model=key)
+    model = await _do(small, fake, _tool_first, fake.put("message", {"text": "Hi"}))
+    assert model.seen == []
+    assert f"no price is known for {key}" in fake.posted()[-1]["text"]
+
+
+def test_only_an_app_without_the_field_gives_no_price() -> None:
+    rows: list[dict[str, Any]] = [{"key": KEY}, {"key": "a/b"}]
+    facts = {"allowed_models": rows}
+    assert price_of(facts, KEY) is None
+    assert price_of({}, KEY) is None
+    rows[1]["price"] = None
+    assert price_of(facts, KEY) == price_of(facts, "a/b") == UNKNOWN
+    rows[0]["price"] = {"input": 1}
+    assert price_of(facts, KEY) == UNKNOWN
+
+
+def test_the_price_list_has_the_price_of_a_long_cache_entry(
+    settings: Settings,
+) -> None:
+    key = "anthropic/claude-sonnet-4-5"
+    spending = Spending(Session(main_folder(settings)))
+    costs = [
+        MeteredModel(
+            FunctionModel(lambda *_: ModelResponse(parts=[])),
+            key,
+            None,
+            spending,
+            Used(),
+            max_requests=1,
+            hour=hour,
+        )._cost(RequestUsage(input_tokens=1000, cache_write_tokens=1000))
+        for hour in (False, True)
+    ]
+    # 1.25 and 2 times the price of the input.
+    assert costs[0] is not None
+    assert costs[1] == pytest.approx(costs[0] * 2 / 1.25)
+
+
+async def test_a_reply_without_its_input_counts_with_the_most(
+    settings: Settings,
+) -> None:
+    text = "word " * 12_000
+    reply = ModelResponse(parts=[TextPart("Hi")], usage=RequestUsage(output_tokens=1))
+    guess = (await _call(settings, reply, CHEAP, text))["cost_usd"]
+    # 15,000 tokens of input, and not only the one token of the output.
+    assert guess == pytest.approx(15, rel=0.05)
+    _limit(settings, 500)
+    most = (await _call(settings, reply, CHEAP, text))["cost_usd"]
+    assert most > 2 * guess
+
+
+@pytest.mark.parametrize(("price", "usd"), [(1000.0, 50.5), (0.0, 0.0)])
+async def test_a_charge_of_nothing_counts_the_tokens(
+    settings: Settings, price: float, usd: float
+) -> None:
+    reply = ModelResponse(
+        parts=[TextPart("Hi")],
+        usage=RequestUsage(input_tokens=50_000, output_tokens=500),
+        provider_details={"cost": 0},
+    )
+    _limit(settings, 500)
+    facts = await _call(settings, reply, Price(price, price, price, price))
+    assert facts["cost_usd"] == pytest.approx(usd)
+
+
+async def test_a_first_limit_counts_the_stopped_calls_before_it(
+    settings: Settings,
+) -> None:
+    fake = _priced()
+
+    async def stops(*_: object) -> ModelResponse:
+        raise asyncio.CancelledError
+
+    session = Session(main_folder(settings))
+    meter = MeteredModel(
+        FunctionModel(stops), KEY, CHEAP, Spending(session), Used(), max_requests=5
+    )
+    ask: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("Hi")])]
+    with pytest.raises(asyncio.CancelledError):
+        await meter.request(ask, None, ModelRequestParameters())
+    facts = _facts(settings)
+    assert facts["cost_usd"] == 0
+    unsure = facts["unsure_usd"]
+    assert unsure > 30
+    # A process that died in a call left the same question.
+    session = Store(settings.state).session("main")
+    session.facts["pending"] = {"a": 7.0}
+    session.save()
+    assert Spending(session).cost_usd == 0
+    set_limit(session, unsure + 1)
+    session.close()
+    assert _facts(settings)["cost_usd"] == pytest.approx(unsure + 7)
+    model = await _do(settings, fake, _tool_first, fake.put("message", {"text": "Hi"}))
+    assert model.seen == []
 
 
 # ------------------------------------------------------- one limit for each turn
