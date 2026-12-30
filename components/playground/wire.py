@@ -86,6 +86,7 @@ class Journal:
     def read(self, command: list[str]) -> tuple[bytes, int]:
         """The output and the exit status of ``command``."""
         priority, count, after, reverse, units = 6, 500, None, False, set[str]()
+        # "+" and UNIT= ask for the lines of systemd. This machine has none.
         since = 0
         for part in command[1:]:
             name, _, value = part.partition("=")

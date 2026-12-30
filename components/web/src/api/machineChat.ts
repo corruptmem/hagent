@@ -532,8 +532,12 @@ export interface MachineProblem {
   since: string | null;
   /** The time at which the problem ends with no action. */
   until: string | null;
-  /** The inbox of `inbox_not_read` and `inbox_behind` (TASK-266.3). */
+  /** The inbox of `inbox_not_read`, `inbox_behind` (TASK-266.3) and
+   * `agent_not_started`. */
   inbox?: string | null;
+  /** The last lines of the log of the agent, for `agent_not_started`
+   * (TASK-293.19). */
+  log?: string[];
 }
 
 export interface MachineProblems {

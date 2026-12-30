@@ -4,7 +4,8 @@
  * (TASK-210.36): a spent budget, no callable model, or a call
  * that the provider refuses each time. A limit that refused inbox items of a
  * program in the machine (TASK-266.1), and an inbox of a program that nobody
- * reads or that builds up (TASK-266.3), show here too. The inbox items wait, and
+ * reads or that builds up (TASK-266.3), show here too, and so does a program that
+ * ends again and again (TASK-293.19). The inbox items wait, and
  * the agent posts nothing about it. So the chat, the status panel and the
  * machine screen show the cause.
  */
@@ -24,6 +25,7 @@ const REFRESH_MS = 30_000;
 const TITLES: Record<string, string> = {
   disk_full: "The disk of the machine is full",
   disk_start_failed: "The disk of the machine is full",
+  agent_not_started: "The agent does not start",
   inbox_not_read: "The agent does not read its messages",
   inbox_behind: "Items build up in an inbox of the agent",
   inbox_limit: "hagent refused inbox items of the agent",
@@ -49,6 +51,9 @@ const chatWorks = (p: MachineProblem) =>
 const NEXT_STEP =
   "Next step: look at /logs. If the program does not work, restart the machine in /status. If this does not help, revert the machine to an older version in /versions or update the program.";
 
+const START_STEP =
+  "Next step: repair the program in /terminal. The folder is /srv/agent. Or revert the machine to an older version in /versions. The full log is in /logs.";
+
 const NAMED_STEP =
   "Next step: compare the name with the triggers in /subscriptions, then look at /logs.";
 const BEHIND_STEP = "Next step: look at /inbox and /logs.";
@@ -57,6 +62,7 @@ const MODEL_STEP =
   "Next step: repair the cause, or give the default agent program another model. Open /terminal, set AGENTD_MODEL in /srv/agent/settings.env, then run: systemctl restart agentd";
 
 const STEPS: Record<string, string> = {
+  agent_not_started: START_STEP,
   inbox_behind: BEHIND_STEP,
   inbox_not_read: NEXT_STEP,
   model_not_callable: MODEL_STEP,
@@ -104,8 +110,13 @@ export function MachineProblems({ agentId }: { agentId: string }) {
           ) : (
             <p>{p.message}</p>
           )}
+          {p.log?.length ? (
+            <pre className="machine-problem-log" aria-label="Log of the agent">
+              {p.log.join("\n")}
+            </pre>
+          ) : null}
           {stepOf(p) ? <p>{stepOf(p)}</p> : null}
-          {p.code === "inbox_not_read" ? (
+          {p.code === "inbox_not_read" || p.code === "agent_not_started" ? (
             <p className="meta">
               {p.since
                 ? `Last read: ${formatDate(p.since)}`
