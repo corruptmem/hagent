@@ -26,10 +26,10 @@ sets the UI stack. Design section 7 sets the data that the API manages.
   `ingress.allowed_addresses` (see "Ingress options"). The default is an
   empty list, which admits nobody. The app refuses other addresses with 403
   `forbidden`. It uses the address of the TCP peer, not a header. Before the
-  app is ready, it refuses all requests with 503 `not_ready`. One path is
-  exempt: the integration link, `api/link/ws`. HA Core connects to it
-  directly, and the link checks a shared secret instead (see "Integration
-  link").
+  app is ready, it refuses all requests with 503 `not_ready`. Two paths are
+  exempt. HA Core connects directly to the integration link, `api/link/ws`, and the
+  link checks a shared secret instead (see "Integration link"). The health route,
+  `api/health`, tells nothing about the install (see "Health").
 - With the login on, each request needs the cookie of a session (see
   "Login"). Else the API answers 401 `login_required`. The login is off by
   default. The network in front of the app then admits the operator
@@ -112,7 +112,7 @@ gives one item for each part, with the `type` `exceeds_parent`. A change of
 With the login on, a person signs in with HA. The app then sets the cookie
 `__Host-Http-hagent_session`. `design.md` section 6.1 gives the rules.
 
-These paths need no session: `api/login`, `api/login/callback`, `api/link/ws`,
+These paths need no session: `api/login`, `api/login/callback`, `api/health`, `api/link/ws`,
 the webhooks (`hooks/...`) and the paths of connected programs (below). Each other path needs one, also a file of the UI
 and each path of a sandbox origin. With no session, the app sends a page load to
 `api/login`. It answers 401 `login_required` to each other request.
@@ -447,6 +447,19 @@ The response is `{"result": "<result>"}`:
 | `unreachable` | The push service gave no answer, or it has a fault. |
 
 Errors: 404 `device_not_found`; 409 `login_off`.
+
+## Health
+
+### GET api/health
+
+The event loop of the app answers this request, so an answer shows that the loop runs.
+The route needs no session and no allowed address. The response is always `{"ok": true}`.
+
+The health command of the image calls it (`python -m hagent_app.health 30`). The command
+fails only when the app holds its port and does not answer in 30 s. It finds the port in
+the file that the app writes when it listens (`HAGENT_PORT_FILE`). While the app starts
+or stops, it has no open port, and the command does not fail. `design.md` section 18
+gives the result of a failure.
 
 ## Agent definition
 

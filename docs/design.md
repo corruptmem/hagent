@@ -295,7 +295,8 @@ The app decides by address, by origin and by session:
   page in the browser of the operator.
 - The integration link and the machine channel do not use the address
   list. The link uses its secret. The channel uses the socket of the
-  machine.
+  machine. The health route `GET api/health` is open to each address, because it
+  tells nothing about the install.
 - With the login on, each request also needs a session (below).
 - Each person who can open the UI has the rights of the operator. The app
   records a UI change with the actor `person`, with no name.
@@ -317,8 +318,8 @@ login at each start.
 - Each route needs a session, also a new route. Four groups are exempt,
   because they check their caller themselves: the integration link, the
   webhooks of machine ports, the login routes and the routes of connected
-  programs (below). The machine channel is a
-  different listener and has no session.
+  programs (below). The health route needs no session either. The machine channel is
+  a different listener and has no session.
 - The sandbox origins of machine agents need the same session. A browser sends
   a cookie to each port of a host.
 - A browser accepts the cookie only over HTTPS and only from an HTTP answer.
@@ -2723,6 +2724,7 @@ keys to HA and never writes them to logs.
 | Failure | Behaviour |
 |---|---|
 | The app stops. | `hagent.invoke` and the AI Task entities fail with an error. The connectivity sensor turns off. The machines run on, without the channel. When the app starts again, it runs the queued invocations and resumes the items of the inbox (section 9.6). |
+| The event loop of the app is blocked for good (TASK-293.2). | The stall watch writes the stack of the loop to the log. The health command of the image gets no answer from `GET api/health` in 30 s. After 5 such checks in a row (5 to 8 minutes), Podman kills the container, and systemd starts it again. The next start goes on as after a stop of the app. A start, a stop and a migration count as no failure, because the app has no open port then. So a long migration never ends in a restart. |
 | HA Core restarts. | The app reconnects and restores its subscriptions. The machines run on. A call to HA fails with an error until the connection is back. |
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter to this wait. It reads `retry_after` only for an in-flight 402 (next row). In an agent run, one `chat_request_timeout_seconds` deadline covers all attempts and waits. This row applies to the model tools of section 8. The channel does not retry a request of a machine. |
 | OpenRouter refuses a chat model call with HTTP 402 for the cost of the other open requests (`in_flight_budget_exhausted`, TASK-186). | A second `RetryOnModelErrors` retries only this error. It waits for the `Retry-After` of the error plus a random part of up to half of it, else for a backoff from 5 s with jitter. The random part spreads the retries of agents that got the error at the same moment. It has its own limits: `retry_in_flight_attempts` (default 8) and `retry_in_flight_max_delay` (default 120 s). In an agent run, the `chat_request_timeout_seconds` deadline limits the total wait. `RetryingModel` follows the same rule, with the same jitter, but it has no deadline: the attempt limit and the longest wait limit it. The two capabilities count the attempts of one step together. For example, after 3 in-flight 402s, a 503 is not retried, because the transient retry allows 3 attempts in all. The attempts do not multiply. Every other HTTP 402 fails at once. The turn error and the log name the reason of the 402. |

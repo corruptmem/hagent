@@ -49,7 +49,7 @@ default port is 8099.
 - The app compares the secret in constant time.
 - The Ingress guard does not check the link path, because HA Core connects
   from its own address (design section 6.1). The exemption is for the exact
-  path only. The guard checks every other path, also `/api/link`,
+  path only. The guard checks every other path but `/api/health`, also `/api/link`,
   `/api/link/ws2` and each subpath such as `/api/link/ws/x`.
 - The guard compares the raw path, before percent-decoding, because the
   router also matches the raw path. A path with an encoded character, for
