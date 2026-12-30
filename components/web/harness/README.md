@@ -57,6 +57,10 @@ The skills of the machine agent change on the page until a reload
 The System health page shows the Machine disks card with no problem. Add
 `?fault=pool` for one problem of the machine pool (TASK-231.9).
 
+Add `?fault=planned`, `stopping`, `maintenance` or `maintenance-last` for a planned
+stop of all agents, for the maintenance mode and for the record of the last stop
+(TASK-288).
+
 Add `?fault=push-on`, `push-off`, `push-blocked`, `push-install` or
 `push-login-off` for the states of the card "This device" on Settings >
 Notifications (TASK-267.4). `push.ts` fakes the browser.

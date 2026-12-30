@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { keys } from "./api/queries";
 import { githubKey } from "./api/github";
 import { chatsKey } from "./api/chats";
+import { maintenanceKey } from "./api/maintenance";
 import { machineChatKeys } from "./api/machineChat";
 import { pinKeys } from "./api/pins";
 import { programsKey } from "./api/programs";
@@ -101,6 +102,9 @@ export function useChangeEvents(): void {
         } else if (event.topic === "github") {
           // The GitHub connection changed (TASK-66.11.1).
           void client.invalidateQueries({ queryKey: githubKey });
+        } else if (event.topic === "maintenance") {
+          // A planned shutdown or the maintenance mode changed (TASK-288).
+          void client.invalidateQueries({ queryKey: maintenanceKey });
         } else if (event.topic === "programs") {
           // A program connected, or its access changed (TASK-274).
           void client.invalidateQueries({ queryKey: programsKey });

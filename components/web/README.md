@@ -309,6 +309,12 @@ value of a token one time. `TokenDialog` keeps it only while the dialog is open,
 and only "Done" closes that step. The name of a program is text that nobody
 checked: show it with `nameText` in a `bdi` element.
 
+`Maintenance.tsx` (General > Maintenance, TASK-288) plans a stop of all agents and shows
+each agent with its note. `MaintenanceBar` in `ShellBars.tsx` shows a planned stop and the
+maintenance mode on each page, with the button to cancel or to end it. The countdown starts
+at `now` of the answer, because the clock of the device can be wrong. A note is text of an
+agent: show it with `nameText`.
+
 An API key shows in masked form with its source. Replace opens an empty
 input. Remove shows only for a key that the settings hold, and it asks for
 a confirmation.
@@ -549,7 +555,7 @@ Classes for the other patterns:
 | `rooms/<id>`                      | `Room`                    | A room: a conversation of agents and people (see "Rooms").                                                                                                                                                                           |
 | `skills`, `skills/<id>`           | `SkillsList`, `SkillView` | The skills.                                                                                                                                                                                                                          |
 | `health`                          | `Health`                  | The System health page (TASK-231.1): the responsiveness (live, each second), the memory of the host, the database, the card of each harness (`health` in `src/harnesses/registry.ts`, for example the machine disks) and the stalls. |
-| `settings/<scope>/<page>`         | `Settings`                | The settings: General (Appearance, Providers, GitHub, Connected programs, Pricing, Notifications, System) and the pages of each agent type. See "Settings pages".                                                                    |
+| `settings/<scope>/<page>`         | `Settings`                | The settings: General (Appearance, Providers, GitHub, Connected programs, Pricing, Notifications, System, Maintenance, Account) and the pages of each agent type. See "Settings pages".                                              |
 
 The routes of the removed tabs (TASK-161) redirect:
 
