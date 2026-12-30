@@ -86,6 +86,11 @@ def validation_details(err: ValidationError) -> list[dict[str, Any]]:
     ]
 
 
+# What a stored definition can raise when it does not load. The rules of a
+# later release can refuse a definition that an earlier one saved.
+_LOAD_ERRORS = (ValueError, TypeError, LookupError, AttributeError, RecursionError)
+
+
 def parse_definition(text: str | bytes) -> AgentDefinition:
     """Parse and validate a definition. Raise ``DefinitionInvalidError``."""
     try:
@@ -93,6 +98,10 @@ def parse_definition(text: str | bytes) -> AgentDefinition:
     except ValidationError as err:
         msg = "the agent definition is not valid"
         raise DefinitionInvalidError(msg, validation_details(err)) from err
+    except _LOAD_ERRORS as err:
+        # The conversion of an old field failed on its value.
+        msg = f"the agent definition is not valid: {type(err).__name__}: {err}"
+        raise DefinitionInvalidError(msg) from err
 
 
 def parse_written(raw: Mapping[str, Any]) -> AgentDefinition:
@@ -114,12 +123,8 @@ def parse_written(raw: Mapping[str, Any]) -> AgentDefinition:
 
 # ----------------------------------------------------------------- reads
 
-# What a stored definition can raise when it does not load. The rules of a
-# later release can refuse a definition that an earlier one saved.
-_LOAD_ERRORS = (ValueError, TypeError, LookupError, AttributeError, RecursionError)
 
-
-def _load(text: str) -> AgentDefinition | None:
+def load_definition(text: str) -> AgentDefinition | None:
     """The stored definition, or ``None`` when it does not load."""
     try:
         return AgentDefinition.from_json(text)
@@ -143,7 +148,7 @@ def _problem(text: str) -> str:
 def _agent(row: sqlite3.Row) -> Agent | None:
     """The agent of a row, or ``None`` when its definition does not load. One
     such agent must not stop the reads of the others."""
-    definition = _load(row["definition"])
+    definition = load_definition(row["definition"])
     if definition is None:
         return None
     return Agent(
@@ -236,7 +241,7 @@ def _last_good(conn: sqlite3.Connection, agent: StoredAgent) -> int | None:
         (agent.id, agent.version),
     )
     for row in rows:
-        definition = _load(row["definition"])
+        definition = load_definition(row["definition"])
         if definition is not None and definition.kind == agent.kind:
             return int(row["version"])
     return None
@@ -293,7 +298,7 @@ def find_version(
     row = conn.execute(
         _VERSION_SELECT + " WHERE agent_id = ? AND version = ?", (agent_id, version)
     ).fetchone()
-    definition = None if row is None else _load(row["definition"])
+    definition = None if row is None else load_definition(row["definition"])
     if definition is None:
         return None
     return AgentVersion(**_version_data(row), definition=definition)
@@ -329,7 +334,9 @@ def list_versions(conn: sqlite3.Connection, agent_id: str) -> list[VersionRecord
         _VERSION_SELECT + " WHERE agent_id = ? ORDER BY version DESC", (agent_id,)
     ).fetchall()
     return [
-        VersionRecord(**_version_data(r), loads=_load(r["definition"]) is not None)
+        VersionRecord(
+            **_version_data(r), loads=load_definition(r["definition"]) is not None
+        )
         for r in rows
     ]
 
@@ -648,7 +655,7 @@ def save_version(  # noqa: PLR0913
             definition,
         )
     # A current definition that does not load is equal to none.
-    before = _load(current.text)
+    before = load_definition(current.text)
     if before is not None and definition.to_json() == before.to_json():
         return False
     version, now = current.version + 1, _now()

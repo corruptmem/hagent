@@ -1,10 +1,11 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { UnsupportedAgent } from "../api/types";
 import { UNSUPPORTED_TEXT } from "../help";
 import { fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
+import { FakeWebSocket } from "../test/setup";
 
 const OLD: UnsupportedAgent = {
   id: "d".repeat(32),
@@ -32,7 +33,7 @@ function withUnsupported(rows: UnsupportedAgent[], agents = [makeAgent()]) {
     if (call.method === "GET" && call.path === "/api/agents") {
       return { status: 200, body: { agents, unsupported: left } };
     }
-    const id = call.path.split("/")[3] ?? "";
+    const id = call.path.split(/[/?]/)[3] ?? "";
     if (call.method === "DELETE" || call.path.endsWith("/restore")) {
       left = left.filter((a) => a.id !== id);
       return { status: 200, body: { deleted: true } };
@@ -84,7 +85,7 @@ describe("agents that hagent cannot run (TASK-292.23)", () => {
     });
     expect(api.calls).toContainEqual({
       method: "DELETE",
-      path: `/api/agents/${OLD.id}`,
+      path: `/api/agents/${OLD.id}?base_version=4`,
       body: undefined,
     });
     await row("Broken");
@@ -104,6 +105,66 @@ describe("agents that hagent cannot run (TASK-292.23)", () => {
       method: "POST",
       path: `/api/agents/${BROKEN.id}/versions/2/restore`,
       body: { base_version: 3 },
+    });
+  });
+
+  it("closes the question when another session restored the agent", async () => {
+    let rows = [OLD, BROKEN];
+    fakeApi((call) =>
+      call.method === "GET" && call.path === "/api/agents"
+        ? { status: 200, body: { agents: [makeAgent()], unsupported: rows } }
+        : undefined,
+    );
+    renderApp("/agents");
+    const broken = await row("Broken");
+    await userEvent.click(
+      broken.getByRole("button", { name: "Delete Broken" }),
+    );
+    screen.getByRole("dialog", { name: "Delete agent" });
+    rows = [OLD];
+    act(() => {
+      const socket = FakeWebSocket.instances[0];
+      socket?.emit({ topic: "events", action: "ready", id: "" });
+      socket?.emit({
+        topic: "agents",
+        action: "updated",
+        id: BROKEN.id,
+        data: {},
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await row("Old heating");
+  });
+
+  it("shows a refused delete and loads the list again", async () => {
+    let rows = [OLD, BROKEN];
+    fakeApi((call) => {
+      if (call.method === "GET" && call.path === "/api/agents") {
+        return { status: 200, body: { agents: [], unsupported: rows } };
+      }
+      if (call.method !== "DELETE") return undefined;
+      rows = [OLD, { ...BROKEN, version: 5 }];
+      const message = "the current version is 5, not the base version 3";
+      return {
+        status: 409,
+        body: { error: { code: "version_conflict", message } },
+      };
+    });
+    renderApp("/agents");
+    const broken = await row("Broken");
+    await userEvent.click(
+      broken.getByRole("button", { name: "Delete Broken" }),
+    );
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Delete agent",
+      }),
+    );
+    await screen.findByText(/the current version is 5/);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
 

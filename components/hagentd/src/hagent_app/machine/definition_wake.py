@@ -12,13 +12,12 @@ A version that an approved harness request made gives no wake: the
 
 from __future__ import annotations
 
-import contextlib
 import sqlite3
 from datetime import datetime
 from itertools import pairwise
 from typing import Any
 
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.store import load_definition
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.machine.inbox import insert_item
 from hagent_app.storage.database import transaction
@@ -102,8 +101,8 @@ def changed_fields(
     data = []
     for row in rows:
         # A version that does not load never ran (TASK-292.20).
-        with contextlib.suppress(ValueError):
-            definition = AgentDefinition.from_json(row["definition"])
+        definition = load_definition(row["definition"])
+        if definition is not None:
             fields = _fields(definition.model_dump(mode="json", by_alias=True))
             data.append((fields, row["request_id"]))
     found: set[str] = set()

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
-import json
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Any, Protocol
@@ -34,6 +33,7 @@ from hagent_app.harness.descriptor import (
     HarnessDescriptor,
 )
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.json_text import loads_strict
 
 _STATUS = {
     "agent_not_found": 404,
@@ -351,7 +351,7 @@ class AgentsApi:
         text = data.pop("text")
         del data["parent_agent_id"]
         try:
-            data["definition"] = json.loads(text)
+            data["definition"] = loads_strict(text)
         except ValueError, RecursionError:
             data["definition"] = text
         name = f'attachment; filename="agent-{agent.id}.json"'
@@ -392,8 +392,10 @@ class AgentsApi:
         return json_response(agent_json(agent), status=201)
 
     async def delete(self, request: web.Request) -> web.Response:
-        """DELETE /api/agents/{id}."""
-        await self._service().delete(request.match_info["agent_id"])
+        """DELETE /api/agents/{id}?base_version=N."""
+        named = "base_version" in request.query
+        base = _int_query(request, "base_version") if named else None
+        await self._service().delete(request.match_info["agent_id"], base)
         return json_response({"deleted": True})
 
     async def versions(self, request: web.Request) -> web.Response:

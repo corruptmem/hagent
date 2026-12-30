@@ -21,21 +21,26 @@ export function UnsupportedAgents() {
   const restore = useMutation({
     mutationFn: (a: UnsupportedAgent) =>
       api.restoreAgent(a.id, a.restore_version ?? 0, a.version),
-    onSuccess: refresh,
+    onSettled: refresh,
   });
   const remove = useMutation({
-    mutationFn: (a: UnsupportedAgent) => api.deleteAgent(a.id),
-    onSuccess: async () => {
-      setDeleting(null);
-      await refresh();
-    },
+    mutationFn: (a: UnsupportedAgent) => api.deleteAgent(a.id, a.version),
+    onSettled: refresh,
   });
+  // Another session can restore or delete the agent while the question is open.
+  // The question is about the row that the person saw.
+  if (
+    deleting &&
+    !agents.some((a) => a.id === deleting.id && a.version === deleting.version)
+  ) {
+    setDeleting(null);
+  }
   if (agents.length === 0) return null;
   return (
     <section className="agents-unsupported" aria-labelledby="unsupported-title">
       <h2 id="unsupported-title">{TEXT.title}</h2>
       <p className="muted">{TEXT.hint}</p>
-      <ErrorMessage error={restore.error} />
+      <ErrorMessage error={restore.error ?? (deleting ? null : remove.error)} />
       <ul aria-labelledby="unsupported-title">
         {agents.map((a) => (
           <li key={a.id}>

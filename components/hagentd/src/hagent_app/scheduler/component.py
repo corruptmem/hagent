@@ -887,6 +887,15 @@ class SchedulerComponent:
         waits = False
         try:
             if agent is None:
+                if await self._reader.exists(item.agent_id):
+                    # The app cannot run the agent now (TASK-292.20): as one that
+                    # is off.
+                    held = self._waiting.get(item.agent_id, {}).pop(item.id, None)
+                    if held is not None:
+                        due, count = min(due, held.due), count + held.count
+                    await self._skip_agent_off(
+                        item.agent_id, item.id, source, due, count
+                    )
                 return
             waiting = self._waiting.get(agent.id, {})
             held = waiting.get(item.id)
@@ -1101,7 +1110,8 @@ class SchedulerComponent:
         due: datetime,
         count: int,
     ) -> None:
-        """Record a run of a turned-off agent. The router gets nothing."""
+        """Record a run of an agent that is off or that the app cannot run. The
+        router gets nothing."""
         await self._db.run(
             lambda c: store.insert_run(
                 c,
@@ -1114,7 +1124,9 @@ class SchedulerComponent:
                 missed_count=count,
             )
         )
-        _LOG.info("skipped %s run of agent %s: the agent is off", source, agent_id)
+        _LOG.info(
+            "skipped %s run of agent %s: the agent does not run", source, agent_id
+        )
 
     async def _await_result(self, handle: Handle, run_id: int) -> None:
         result = await handle.result()

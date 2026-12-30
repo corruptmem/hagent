@@ -490,6 +490,8 @@ every default value.
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
 | `concurrency.max_unanswered` | integer | 10 | 1 to 100. TASK-292.24. The most invocations of one inbox that have no answer yet (design section 9.6). The chat has a limit of its own. The changes of managed inputs do not count: 200 of them can wait for each agent. |
 | `concurrency.when_full` | `refuse` or `replace_oldest` | `refuse` | TASK-292.24. What happens to one more invocation. `refuse`: it fails with `queue_full`. `replace_oldest`: the oldest one ends with the status `cancelled`. Nothing replaces a message of an agent, a room or a connected program: at most 100 of them wait. |
+| `concurrency.mode`, `concurrency.queue_size` | old fields | | TASK-292.24. The app still reads them and stores the new fields in their place (design section 9.6). Not together with a new field. |
+| `concurrency.coalesce`, `concurrency.coalesce_sources`, `concurrency.coalesce_max_changes` | old fields | | TASK-292.24. They have no effect. The app takes only the old defaults: `true`, `["event", "schedule"]` and `100`. Another value gives `definition_invalid`. |
 | `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the agent cannot give one (design section 9.7). The response path of this result is `fallback`. |
 | `on_failure.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
@@ -917,8 +919,9 @@ Returns the agent as a file (`Content-Disposition: attachment`):
 `{"id", "name", "kind", "enabled", "version", "created_at", "updated_at",
 "definition"}`. `definition` is the current definition as it is stored. The
 app does not check it, so the route also works for an agent that the app
-cannot run (`unsupported` in "List agents"). A stored text that is not JSON
-is a string. 404 `agent_not_found`: no such agent, or a deleted one.
+cannot run (`unsupported` in "List agents"). A stored text that is not JSON,
+or that has a number that JSON does not have (`NaN`, or one that is too large), is
+a string. 404 `agent_not_found`: no such agent, or a deleted one.
 
 ### Edit an agent
 
@@ -958,6 +961,11 @@ The delete also deletes the sub-agents below the agent, at every depth.
 Each deleted agent sends its own `deleted` change event. Returns
 `{"deleted": true}`. The app ignores the query parameter `private_store` of
 an earlier version.
+
+The optional query parameter `base_version` is the current version that the client
+knows. If the agent has another current version, the app deletes nothing and answers
+409 `version_conflict`, with `current_version` in `details`. A `base_version` that is
+not an integer gives 400.
 
 The app keeps the versions of a deleted agent, because history records
 refer to them. The name of a deleted agent is free again.

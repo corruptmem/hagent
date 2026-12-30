@@ -179,8 +179,15 @@ export const api = {
     request<Agent>("PUT", `${agentPath(id)}/enabled`, { enabled }),
   copyAgent: (id: string, name?: string) =>
     request<Agent>("POST", `${agentPath(id)}/copy`, name ? { name } : {}),
-  deleteAgent: (id: string) =>
-    request<{ deleted: boolean }>("DELETE", agentPath(id)),
+  /** With `baseVersion`, the app refuses the delete when the agent has another
+   * version now (`version_conflict`). */
+  deleteAgent: (id: string, baseVersion?: number) =>
+    request<{ deleted: boolean }>(
+      "DELETE",
+      baseVersion === undefined
+        ? agentPath(id)
+        : `${agentPath(id)}?base_version=${String(baseVersion)}`,
+    ),
   listVersions: (id: string) =>
     request<{ versions: VersionSummary[] }>(
       "GET",

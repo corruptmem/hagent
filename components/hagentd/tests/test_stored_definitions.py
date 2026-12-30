@@ -39,6 +39,9 @@ BROKEN = {
     "rule": '{"kind": "machine", "name": "Bad", "instructions": 7}',
     "shape": '{"kind": "machine", "name": "Bad", "concurrency": [], "tools": 1}',
     "text": '{"kind": "machine", "name": "Bad"',
+    # The conversion of the old HA fields fails on it.
+    "legacy": '{"kind": "machine", "name": "Bad", "tools": {"ha": {"level": "read",'
+    ' "scope": {"entities": 1}}}, "outputs": ["script.example"]}',
 }
 
 
@@ -108,6 +111,33 @@ async def test_a_save_that_does_not_load_again_is_rolled_back(
             lambda c: c.execute("SELECT COUNT(*) FROM agent_versions").fetchone()[0]
         )
         assert rows == 1
+    finally:
+        await db.close()
+
+
+@pytest.mark.parametrize("stored", ['{"kind": "machine"}', "no JSON"])
+async def test_a_save_checks_the_text_that_it_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    db = await Database.open(tmp_path / "hagent.db")
+    try:
+        agent_id = await db.run(lambda c: make(c, "Heating"))
+        bad = AgentDefinition.model_validate(definition(name="Other"))
+        real = AgentDefinition.to_json
+        monkeypatch.setattr(
+            AgentDefinition, "to_json", lambda d: stored if d is bad else real(d)
+        )
+        with pytest.raises(DefinitionInvalidError):
+            await db.run(lambda c: store.update_agent(c, agent_id, bad))
+        with pytest.raises(DefinitionInvalidError):
+            await db.run(lambda c: store.create_agent(c, bad))
+        rows = await db.run(
+            lambda c: c.execute(
+                "SELECT a.id, a.name, a.current_version, v.version FROM agents a"
+                " JOIN agent_versions v ON v.agent_id = a.id"
+            ).fetchall()
+        )
+        assert [tuple(r) for r in rows] == [(agent_id, "Heating", 1, 1)]
     finally:
         await db.close()
 
@@ -197,14 +227,45 @@ async def test_the_operator_deletes_the_bad_agent(
     await api.create(name="Bad")
 
 
+async def test_a_delete_names_the_version_that_the_person_saw(
+    api: Api,  # noqa: F811
+) -> None:
+    """Another session restored the agent meanwhile: the delete changes nothing."""
+    bad = await api.create(name="Bad")
+    await api.put(bad, instructions="Second.")
+    await api.ctx.db.run(lambda c: spoil(c, bad["id"], BROKEN["rule"]))
+    path = f"/api/agents/{bad['id']}"
+    assert (await api.call("POST", f"{path}/versions/1/restore"))[0] == 200
+    status, data = await api.call("DELETE", path, base_version="2")
+    assert (status, data["error"]["code"]) == (409, "version_conflict")
+    assert data["error"]["details"] == {"current_version": 3}
+    assert (await api.call("GET", path))[1]["version"] == 3
+    assert (await api.call("DELETE", path, base_version="x"))[0] == 400
+    assert (await api.call("DELETE", path, base_version="3"))[0] == 200
+
+
+@pytest.mark.parametrize("number", ["NaN", "1e999"])
+async def test_the_export_keeps_a_number_that_json_does_not_have(
+    api: Api,  # noqa: F811
+    number: str,
+) -> None:
+    agent = await api.create()
+    text = '{"kind": "machine", "name": "Heating", "budget": {"daily_usd": N}}'
+    text = text.replace("N}", f"{number}}}")
+    await api.ctx.db.run(lambda c: spoil(c, agent["id"], text))
+    status, data = await api.call("GET", f"/api/agents/{agent['id']}/export")
+    assert (status, data["definition"]) == (200, text)
+
+
+@pytest.mark.parametrize("bad", ["rule", "legacy"])
 async def test_an_old_version_that_does_not_load_stops_no_wake(
-    tmp_path: Path,
+    tmp_path: Path, bad: str
 ) -> None:
     """After a restore, the wake compares the versions that load."""
     db = await Database.open(tmp_path / "hagent.db")
     try:
         agent_id = await db.run(lambda c: make(c, "Bad", versions=2))
-        await db.run(lambda c: spoil(c, agent_id, BROKEN["rule"]))
+        await db.run(lambda c: spoil(c, agent_id, BROKEN[bad]))
         await db.run(lambda c: store.restore_version(c, agent_id, 1))
         changed = await db.run(
             lambda c: definition_wake.changed_fields(c, agent_id, 1, 3)

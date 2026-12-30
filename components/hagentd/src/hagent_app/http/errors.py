@@ -15,8 +15,6 @@ route uses ``json_response``, not ``web.json_response``: a test checks this.
 
 from __future__ import annotations
 
-import json
-import math
 from typing import Any
 
 from aiohttp import web
@@ -54,23 +52,6 @@ def json_response(*args: Any, **kwargs: Any) -> web.Response:
     return web.json_response(*args, dumps=json_text.dumps, **kwargs)
 
 
-class _NonFiniteError(ValueError):
-    pass
-
-
-def _no_constant(token: str) -> Any:
-    msg = f"{token} is not a JSON number"
-    raise _NonFiniteError(msg)
-
-
-def _finite(token: str) -> float:
-    number = float(token)
-    if not math.isfinite(number):
-        msg = f"the number {token[:40]} is too large"
-        raise _NonFiniteError(msg)
-    return number
-
-
 async def read_json(request: web.Request) -> Any:
     """The parsed JSON body. Raise ``ApiError`` 400 if it is not JSON.
 
@@ -79,8 +60,6 @@ async def read_json(request: web.Request) -> Any:
     infinity, for example ``1e999``.
     """
     try:
-        return json.loads(
-            await request.read(), parse_constant=_no_constant, parse_float=_finite
-        )
-    except (json.JSONDecodeError, UnicodeDecodeError, _NonFiniteError) as err:
+        return json_text.loads_strict(await request.read())
+    except ValueError as err:
         raise ApiError(400, "invalid_json", f"the body is not JSON: {err}") from err
