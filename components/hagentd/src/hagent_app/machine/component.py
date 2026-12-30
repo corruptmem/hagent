@@ -487,6 +487,7 @@ class MachineComponent:
         )
         self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
+        await self.inbox.end_lost_calls()
         self.messages = Messages(
             ctx.db,
             self.inbox,

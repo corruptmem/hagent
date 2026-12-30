@@ -390,9 +390,10 @@ class MachineHarness(BaseHarness):
 
     async def resumes(self, request: InvocationRequest, invocation_id: str) -> bool:
         """An invocation waits for its item across an app restart: the item is a
-        database row, so the run finds it again, or adds it. A peer message with no
-        item can have gone to a port of the machine, so it never runs again."""
-        if request.source != "peer":
+        database row, so the run finds it again, or adds it. Two sources need the
+        item: a peer message can have gone to a port of the machine, and the person
+        who changed an input got an error."""
+        if request.source not in {"peer", INPUT_SOURCE}:
             return True
         delivery = self._runtime.delivery()
         return (
@@ -427,6 +428,18 @@ class MachineHarness(BaseHarness):
         del run
         return True
 
+    def deadline(self, agent: Agent, request: InvocationRequest) -> datetime | None:
+        spec = item_spec(request, agent.definition.result.type)
+        delivery = self._runtime.delivery()
+        if delivery is None or spec is None or not spec.deadline:
+            return None
+        return self.now() + timedelta(seconds=delivery.invocation_seconds())
+
+    async def expire(self, agent_id: str, invocation_id: str) -> None:
+        delivery = self._runtime.delivery()
+        if delivery is not None:
+            await delivery.inbox.cancel(agent_id, invocation_id, leased=True)
+
     async def cancelled(self, run: HarnessRun) -> None:
         """The operator cancelled the invocation: a queued item ends, so the
         agent never does the work. A leased item stays: the agent has it
@@ -436,7 +449,7 @@ class MachineHarness(BaseHarness):
             return
         await delivery.inbox.cancel(run.agent.id, run.invocation_id)
 
-    async def run(  # noqa: PLR0911, PLR0912, PLR0915 - one end for each item state
+    async def run(  # noqa: PLR0911, PLR0912 - one end for each item state
         self, run: HarnessRun
     ) -> InvocationResult:
         agent = run.agent
@@ -458,10 +471,12 @@ class MachineHarness(BaseHarness):
             if sent is not None:
                 return sent
         if item is None:
-            deadline = None
-            if spec.deadline:
-                seconds = delivery.invocation_seconds()
-                deadline = self.now() + timedelta(seconds=seconds)
+            if run.deadline is not None and run.deadline <= self.now():
+                return await run.fallback(
+                    "runtime_unavailable",
+                    error=f"{MACHINE_BUSY}: the deadline passed before the agent"
+                    " could get the call",
+                )
             try:
                 put = await delivery.inbox.put(
                     agent.id,
@@ -470,7 +485,7 @@ class MachineHarness(BaseHarness):
                     spec.cause_text,
                     spec.data,
                     invocation_id=run.invocation_id,
-                    deadline=deadline,
+                    deadline=run.deadline,
                     merge_key=spec.merge_key,
                     over_limit=spec.over_limit,
                     inbox=request.inbox,

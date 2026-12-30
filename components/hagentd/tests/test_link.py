@@ -15,6 +15,7 @@ import asyncio
 import base64
 import json
 import logging
+import sqlite3
 import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
@@ -1749,3 +1750,44 @@ async def test_a_cancelled_part_sends_no_result(env: Env) -> None:
     assert [m["result"]["invocation_id"] for m in sent if m["type"] == "result"] == [
         "h"
     ]
+
+
+@pytest.mark.parametrize("wait", [True, False])
+async def test_the_router_knows_if_the_caller_waits(
+    env: Env, monkeypatch: pytest.MonkeyPatch, wait: bool
+) -> None:
+    """After a timeout with ``continue``, the caller has its answer and the work goes
+    on. A stop of the app then does not end it."""
+    agent = await env.agent()
+    env.turns.gated = True
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    seen: list[int] = []
+    detach = env.router.detach
+
+    async def waits() -> int:
+        def read(conn: sqlite3.Connection) -> int:
+            sql = "SELECT caller_waits FROM invocations"
+            return int(conn.execute(sql).fetchone()[0])
+
+        return await env.h.db.run(read)
+
+    async def spy(invocation_id: str) -> None:
+        seen.append(await waits())
+        await detach(invocation_id)
+
+    monkeypatch.setattr(env.router, "detach", spy)
+    with jump_clock(monkeypatch):
+        resp = await command(
+            ws,
+            1,
+            "invoke",
+            agent_id=agent.id,
+            wait=wait,
+            timeout=10,
+            on_timeout="continue",
+        )
+    assert resp["data"]["status"] == ("running" if wait else "queued")
+    assert seen == ([1] if wait else [])
+    assert await waits() == 0
+    env.turns.release.set()

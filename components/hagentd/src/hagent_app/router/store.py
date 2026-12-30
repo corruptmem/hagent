@@ -39,6 +39,9 @@ class PendingRow:
     dry_run: bool
     # The order number (``_Job.order``).
     arrival: int
+    # A caller waited for the result (``RouterComponent.submit``).
+    waits: bool
+    deadline: datetime | None
 
 
 def insert(  # noqa: PLR0913 - one value for each column
@@ -49,14 +52,16 @@ def insert(  # noqa: PLR0913 - one value for each column
     status: str,
     dry_run: bool = False,
     arrival: int = 0,
+    waits: bool = False,
+    deadline: datetime | None = None,
 ) -> None:
     """Write a new invocation row."""
     parent = request.caller.get("parent_invocation_id")
     conn.execute(
         "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
         " conversation_id, dry_run, request, created_at, status,"
-        " parent_invocation_id, arrival)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " parent_invocation_id, arrival, caller_waits, deadline)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             invocation_id,
             request.agent_id,
@@ -72,7 +77,16 @@ def insert(  # noqa: PLR0913 - one value for each column
             # (task-51.5).
             parent if request.source == "parent" and isinstance(parent, str) else None,
             arrival,
+            int(waits),
+            None if deadline is None else deadline.isoformat(),
         ),
+    )
+
+
+def detach(conn: sqlite3.Connection, invocation_id: str) -> None:
+    """No caller waits for the result any more."""
+    conn.execute(
+        "UPDATE invocations SET caller_waits = 0 WHERE id = ?", (invocation_id,)
     )
 
 
@@ -236,7 +250,8 @@ def pending(conn: sqlite3.Connection) -> list[PendingRow]:
     arrival. The turn
     rows of the removed code harness do not count (``harness/turns.py``)."""
     rows = conn.execute(
-        "SELECT id, request, status, agent_version, dry_run, arrival FROM invocations"
+        "SELECT id, request, status, agent_version, dry_run, arrival, caller_waits,"
+        " deadline FROM invocations"
         " WHERE status IN ('queued', 'running') AND source NOT LIKE ?"
         " ORDER BY status = 'queued', arrival, rowid",
         (TURN_SOURCE_LIKE,),
@@ -249,6 +264,8 @@ def pending(conn: sqlite3.Connection) -> list[PendingRow]:
             agent_version=row[3],
             dry_run=bool(row[4]),
             arrival=row[5],
+            waits=bool(row[6]),
+            deadline=None if row[7] is None else datetime.fromisoformat(row[7]),
         )
         for row in rows
     ]

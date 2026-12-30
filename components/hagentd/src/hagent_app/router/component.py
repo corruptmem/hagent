@@ -33,6 +33,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
@@ -220,6 +221,10 @@ class _Job:
     order: int = 0
     # The last app run handed the job to the harness, so its work can wait there.
     resumed: bool = False
+    # A caller waits for the result, so a stop of the app ends the job.
+    waits: bool = False
+    # The end of the time that the agent has, from the time of the arrival.
+    deadline: datetime | None = None
     # Set when the harness holds the invocation (``InvocationHandle.taken``).
     taken: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -248,6 +253,10 @@ class _JobRun:
     @property
     def parent_guard(self) -> InvocationGuard | None:
         return self.job.parent_guard_run
+
+    @property
+    def deadline(self) -> datetime | None:
+        return self.job.deadline
 
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
         router = self.router
@@ -523,7 +532,7 @@ class RouterComponent:
 
     async def invoke(self, request: InvocationRequest) -> InvocationResult:
         """Submit the invocation and wait for its result."""
-        handle = await self.submit(request)
+        handle = await self.submit(request, waits=True)
         return await handle.result()
 
     async def submit(
@@ -532,8 +541,13 @@ class RouterComponent:
         *,
         parent_guard: InvocationGuard | None = None,
         invocation_id: str | None = None,
+        waits: bool = False,
     ) -> InvocationHandle:
         """Accept one invocation and return its handle at once.
+
+        ``waits``: the caller waits for the result. A stop of the app then ends the
+        invocation, because nobody would get a later result. Call ``detach`` when
+        the caller stops waiting and the invocation goes on.
 
         ``parent_guard`` is the live guard of the parent invocation that
         sends an invocation to its sub-agent (task-51.5). The model calls of
@@ -544,8 +558,19 @@ class RouterComponent:
         be new.
         """
         return await self._submit(
-            request, parent_guard=parent_guard, invocation_id=invocation_id
+            request,
+            parent_guard=parent_guard,
+            invocation_id=invocation_id,
+            waits=waits,
         )
+
+    async def detach(self, invocation_id: str) -> None:
+        """The caller of the invocation waits no more, and the work goes on."""
+        for lane in self._lanes.values():
+            for job in (*lane.running, *lane.waiting):
+                if job.id == invocation_id:
+                    job.waits = False
+        await self._db().run(lambda c: store.detach(c, invocation_id))
 
     def _waiting_trigger_turn(self, request: InvocationRequest) -> _Job | None:
         """The waiting job of the same conversation trigger, or ``None``
@@ -583,6 +608,7 @@ class RouterComponent:
         *,
         parent_guard: InvocationGuard | None = None,
         invocation_id: str | None = None,
+        waits: bool = False,
     ) -> InvocationHandle:
         if self._ctx is None:
             msg = "the router is not running"
@@ -592,6 +618,7 @@ class RouterComponent:
             request,
             asyncio.get_running_loop().create_future(),
             parent_guard=parent_guard,
+            waits=waits,
         )
         lane = self._lanes.setdefault(request.queue_key, _Lane(request.queue_key))
         lane.arriving += 1
@@ -669,9 +696,17 @@ class RouterComponent:
             if refusal is not None:
                 await self._refuse(job, *refusal)
                 return None
+        harness = self.harnesses.find(agent)
+        job.deadline = None if harness is None else harness.deadline(agent, request)
         await self._db().run(
             lambda c: store.insert(
-                c, job.id, request, status="queued", arrival=job.order
+                c,
+                job.id,
+                request,
+                status="queued",
+                arrival=job.order,
+                waits=job.waits,
+                deadline=job.deadline,
             )
         )
         # A cancel can end the target during the insert: look again.
@@ -952,7 +987,8 @@ class RouterComponent:
             self._cancel_children(job.id)
             harness = self._harness_of(job)
             if job.cancel_reason == "app_stopped" and (
-                harness is None or harness.keeps_on_stop(_JobRun(self, job))
+                harness is None
+                or (not job.waits and harness.keeps_on_stop(_JobRun(self, job)))
             ):
                 # Without a harness, the job did not start yet, and its row is still
                 # queued. Else the harness keeps the invocation (a chat message
@@ -965,6 +1001,10 @@ class RouterComponent:
                     job.future.set_result(result)
                 return
             if job.cancel_reason == "app_stopped":
+                if job.waits and harness is not None:
+                    # The caller gets its result now, so the agent must not get
+                    # the work after it.
+                    await asyncio.shield(harness.expire(job.request.agent_id, job.id))
                 result = await asyncio.shield(self._fallback(job, "app_stopped"))
             else:
                 # The operator stops waiting: the harness drops the work
@@ -1173,9 +1213,14 @@ class RouterComponent:
             resume = (
                 row.status == "running"
                 and not old
+                and not row.waits
                 and await self._resumes(reader, row.request, row.id)
             )
-            if (row.status == "running" and not resume) or old:
+            if row.waits:
+                # The caller got an error, or it is gone after a crash.
+                for harness in self.harnesses.kinds().values():
+                    await harness.expire(row.request.agent_id, row.id)
+            if (row.status == "running" and not resume) or old or row.waits:
                 version = (
                     None
                     if row.agent_version is None
@@ -1208,6 +1253,7 @@ class RouterComponent:
                 asyncio.get_running_loop().create_future(),
                 order=row.arrival,
                 resumed=resume,
+                deadline=row.deadline,
             )
             lane = self._lanes.setdefault(
                 row.request.queue_key, _Lane(row.request.queue_key)
@@ -1236,10 +1282,11 @@ class RouterComponent:
         for head in lane.waiting:
             if coalesce.merge_key(head.request) != key:
                 continue
-            if job.order <= head.order:
-                # The head has its data already: it took the number of its newest
-                # part when it started or when a fire merged into its item.
+            if len(head.parts) < coalesce.merged_count(head.request):
+                # The stored data of the head has the data of this part already. The
+                # rows come in the order of arrival, so its parts are the first ones.
                 head.parts.append(job)
+                head.order = max(head.order, job.order)
                 return True
             if not head.resumed:
                 self._add_part(head, job)

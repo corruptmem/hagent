@@ -64,6 +64,10 @@ def test_the_migration_adds_the_order_and_keeps_the_rows(tmp_path: Path) -> None
     assert _indexes(conn) == indexes
     arrivals = {r["id"]: r["arrival"] for r in found}
     assert arrivals["done"] == 0
+    # The next migration: the app does not know if a caller of these calls waited.
+    waits = {r["id"]: (r["caller_waits"], r["deadline"]) for r in found}
+    assert waits["done"] == (0, None)
+    assert {waits[i] for i in ("first", "second", "runs")} == {(1, None)}
     assert 0 < arrivals["first"] < arrivals["second"] < arrivals["runs"]
     # The running ones first, and then the queued ones in their order.
     assert [r.id for r in router_store.pending(conn)] == ["runs", "first", "second"]

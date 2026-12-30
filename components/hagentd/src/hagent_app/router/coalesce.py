@@ -103,6 +103,12 @@ def merge(
     return replace(head, data=data)
 
 
+def merged_count(request: InvocationRequest) -> int:
+    """How many parts the data of ``request`` holds already."""
+    meta = request.data.get(COALESCED_KEY)
+    return int(meta.get("count") or 0) if isinstance(meta, Mapping) else 0
+
+
 def _shaped(request: InvocationRequest) -> dict[str, Any]:
     """A copy of the data of ``request`` in the merged shape."""
     data = dict(request.data)

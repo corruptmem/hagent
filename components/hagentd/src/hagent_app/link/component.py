@@ -544,7 +544,7 @@ class LinkComponent:
         request = command.request
         await self._refuse_sub_agent(request.agent_id)
         try:
-            handle = await self._router.submit(request)
+            handle = await self._router.submit(request, waits=command.wait)
         except RouterNotRunningError as err:
             raise LinkError(NOT_RUNNING, str(err)) from err
         invocation_id = handle.invocation_id
@@ -567,6 +567,7 @@ class LinkComponent:
                     " the app cancelled it"
                 )
                 raise LinkError(TIMEOUT, msg_text) from None
+            await self._router.detach(invocation_id)
             return {
                 "invocation_id": invocation_id,
                 "status": "running",

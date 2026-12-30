@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from hagent_app.agents import Agent
     from hagent_app.guardrails.runtime import InvocationGuard
     from hagent_app.harness.descriptor import HarnessDescriptor
@@ -63,6 +65,12 @@ class HarnessRun(Protocol):
 
     @property
     def parent_guard(self) -> InvocationGuard | None: ...
+
+    @property
+    def deadline(self) -> datetime | None:
+        """``Harness.deadline`` at the time of the arrival. A restart of the app
+        does not change it."""
+        ...
 
     async def finish(self, status: str, **fields: Any) -> InvocationResult:
         """End the invocation with ``status`` and the result fields."""
@@ -136,6 +144,16 @@ class Harness(Protocol):
         next app start resumes it (see ``resumes``)."""
         ...
 
+    def deadline(self, agent: Agent, request: InvocationRequest) -> datetime | None:
+        """The end of the time that ``agent`` has for ``request`` when it arrives
+        now, or ``None``."""
+        ...
+
+    async def expire(self, agent_id: str, invocation_id: str) -> None:
+        """The invocation ended with the app run: no agent must get its work any
+        more, also when an agent has it already."""
+        ...
+
     async def cancelled(self, run: HarnessRun) -> None:
         """The operator cancelled the running invocation: drop the work."""
         ...
@@ -189,6 +207,13 @@ class BaseHarness:
     def keeps_on_stop(self, run: HarnessRun) -> bool:
         del run
         return False
+
+    def deadline(self, agent: Agent, request: InvocationRequest) -> datetime | None:
+        del agent, request
+        return None
+
+    async def expire(self, agent_id: str, invocation_id: str) -> None:
+        del agent_id, invocation_id
 
     async def cancelled(self, run: HarnessRun) -> None:
         del run

@@ -527,7 +527,8 @@ A stop reaches the harness in two ways:
   the harness drops the work.
 - The app stops. The router asks `keeps_on_stop`. If the harness keeps
   the invocation, its row stays running. At the next start, the router
-  asks `resumes` and runs it again.
+  asks `resumes` and runs it again. When a caller waits for the result, the
+  router calls `expire` instead and ends the invocation.
 
 | ADR operation | Where it is |
 |---|---|
@@ -1656,8 +1657,9 @@ limit of the unanswered items of each inbox, and the rule for one more item:
 - The changes of managed inputs have a limit of their own with each rule
   (`design-machine.md` section 5.3.1).
 - The items stay in the inbox when the app stops. After the start, their invocations
-  go on, so they still count, and each one gets its own end. The caller of the last
-  run got `not_running`.
+  go on, so they still count, and each one gets its own end. A call whose caller waits
+  for the result does not go on: it ends, and its item leaves the inbox
+  (`design-machine.md` section 7.1).
 - An invocation can end while its item stays in the inbox, for example when the machine
   does not start. Such an item does not count.
 

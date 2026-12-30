@@ -7,12 +7,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import sqlite3
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.agents.definition import Concurrency
-from hagent_app.router import InvocationHandle, InvocationRequest, InvocationResult
+from hagent_app.router import (
+    InvocationHandle,
+    InvocationRequest,
+    InvocationResult,
+    store,
+)
+from hagent_app.storage.migrate import default_source
 from helpers.agents import definition
 from helpers.wait import wait_until
 
@@ -20,6 +29,9 @@ from helpers.wait import wait_until
 from test_machine_chat import Env, _chat
 from test_machine_chat import env as chat_env  # noqa: F401
 from test_machine_inbox_routing import _event, _until, _waits
+
+# The migrations of the order numbers and of the callers that wait.
+ARRIVAL, CALLERS = 20261230181026, 20261230190925
 
 
 def _invoke(agent: Agent, text: str = "x") -> InvocationRequest:
@@ -400,6 +412,193 @@ async def test_the_newest_fire_gives_the_data(
     (item,) = await env.read(agent.id, limit=100)
     assert item["data"]["count"] == 7
     assert item["data"]["data"]["changes"][-1]["new_state"]["state"] == "7"
+
+
+# ------------------------------------------- a call whose caller waits
+
+
+async def _state(env: Env, invocation_id: str) -> tuple[str, list[str]]:
+    """The status of an invocation, and the states of its items."""
+    (row,) = await env.db("SELECT status FROM invocations WHERE id = ?", invocation_id)
+    items = await env.db(
+        "SELECT state FROM machine_inbox WHERE invocation_id = ?", invocation_id
+    )
+    return row["status"], [i["state"] for i in items]
+
+
+@pytest.mark.parametrize("leased", [False, True])
+async def test_a_stop_ends_a_call_whose_caller_waits(
+    chat_env: Env, leased: bool
+) -> None:
+    """The caller gets its result at the stop, so the agent must not get the call
+    after it, also before the router starts again."""
+    env = chat_env
+    agent = await env.machine_agent(on_failure={"mode": "fixed", "value": "safe"})
+    call = await env.router.submit(_invoke(agent), waits=True)
+    await call.taken()
+    if leased:
+        assert len(await env.read(agent.id)) == 1
+    await env.router.stop()
+    result = await _end(call)
+    assert (result.fallback_reason, result.result) == ("app_stopped", "safe")
+    assert await env.read(agent.id, limit=100) == []
+    env.clock.shift = timedelta(hours=1)
+    assert await env.read(agent.id, limit=100) == []
+    await env.router.start(env.ctx)
+    assert await _state(env, call.invocation_id) == ("fallback", ["expired"])
+    assert not env.router._lanes
+
+
+async def test_a_start_ends_the_waiting_calls_of_a_crash(chat_env: Env) -> None:
+    """After a crash, the row still runs and its item still waits. The machine
+    starts before the router, so it already ends the item."""
+    env = chat_env
+    agent = await env.machine_agent()
+    calls = [await env.router.submit(_invoke(agent, str(n))) for n in range(3)]
+    for call in calls:
+        await call.taken()
+    assert len(await env.read(agent.id, limit=1)) == 1
+    await env.router.stop()
+    lost = [c.invocation_id for c in calls[:2]]
+    await env.db(
+        "UPDATE invocations SET caller_waits = 1 WHERE id IN (?, ?) RETURNING id", *lost
+    )
+    ends: list[InvocationResult] = []
+    env.router.add_result_listener(ends.append)
+    await env.machine.stop()
+    await env.machine.start(env.ctx)
+    for invocation_id in lost:
+        assert await _state(env, invocation_id) == ("running", ["expired"])
+    await env.router.start(env.ctx)
+    for invocation_id in lost:
+        status, items = await _state(env, invocation_id)
+        assert (status in {"fallback", "error"}, items) == (True, ["expired"])
+    assert [e.invocation_id for e in ends] == lost
+    assert {e.fallback_reason for e in ends} == {"app_restart"}
+    # Nobody waits for the third one, so it goes on.
+    assert await _state(env, calls[2].invocation_id) == ("running", ["queued"])
+
+
+async def test_a_start_ends_a_waiting_call_that_never_went_in(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = chat_env
+    agent = await env.machine_agent()
+    gate = _Gate(env, monkeypatch, "put")
+    await env.submit(InvocationRequest(agent.id, "outside", text="m"))
+    await asyncio.wait_for(gate.at.wait(), 30)
+    call = await env.router.submit(_invoke(agent), waits=True)
+    await env.router.stop()
+    assert (await _end(call)).error_code == "not_running"
+    gate.go.set()
+    await env.router.start(env.ctx)
+    await _waits(env, agent.id, "default", 1)
+    status, items = await _state(env, call.invocation_id)
+    assert (status, items) == ("error", [])
+    (item,) = await env.read(agent.id, limit=100)
+    assert item["kind"] == "message"
+
+
+async def test_a_call_goes_on_when_its_caller_waits_no_more(chat_env: Env) -> None:
+    env = chat_env
+    agent = await env.machine_agent()
+    call = await env.router.submit(_invoke(agent), waits=True)
+    await call.taken()
+    await env.router.detach(call.invocation_id)
+    await env.router.stop()
+    await env.router.start(env.ctx)
+    (item,) = await env.read(agent.id, wait=25)
+    path = f"/inbox/{item['id']}/result"
+    await env.call(agent.id, "POST", path, {"result": "done"})
+    await wait_until(lambda: not env.router._lanes)
+    assert await _state(env, call.invocation_id) == ("ok", ["acked"])
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_a_restart_gives_no_new_deadline(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    """The app stops before the item of a background call is in the inbox."""
+    env = chat_env
+    agent = await env.machine_agent()
+    env.router.harnesses.get("machine").now = env.clock  # type: ignore[attr-defined]
+    gate = _Gate(env, monkeypatch, "put")
+    begin = env.clock()
+    call = await env.submit(_invoke(agent))
+    await asyncio.wait_for(gate.at.wait(), 30)
+    await env.router.stop()
+    gate.go.set()
+    env.clock.shift = timedelta(days=1) if late else timedelta(seconds=40)
+    await env.router.start(env.ctx)
+    if late:
+        await wait_until(lambda: not env.router._lanes)
+        status, items = await _state(env, call.invocation_id)
+        assert (status, items) == ("error", [])
+        assert await env.read(agent.id, limit=100) == []
+    else:
+        await _waits(env, agent.id, "default", 1)
+        (row,) = await env.db("SELECT deadline FROM machine_inbox")
+        left = datetime.fromisoformat(row["deadline"]) - begin
+        assert timedelta(seconds=59) < left < timedelta(seconds=70)
+
+
+# --------------------------------------------- the upgrade of a merged fire
+
+
+async def test_an_upgrade_gives_a_merged_fire_one_time(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a database from before the order numbers, the head has the data of its
+    part, but not its number. A later fire of the trigger is an item of its own."""
+    env = chat_env
+    agent = await env.machine_agent()
+    gate = _Gate(env, monkeypatch, "put")
+    await env.submit(InvocationRequest(agent.id, "outside", text="m"))
+    await asyncio.wait_for(gate.at.wait(), 30)
+    fires = [await env.submit(_fire(agent, state)) for state in "123"]
+    gate.go.set()
+    await _waits(env, agent.id, "default", 2)
+    (_, trigger) = await env.read(agent.id, limit=100)
+    await env.router.stop()
+
+    texts = [
+        f.read_text()
+        for f in sorted(default_source().iterdir(), key=lambda f: f.name)
+        if f.name.startswith((str(ARRIVAL), str(CALLERS)))
+    ]
+    assert len(texts) == 2
+
+    def old(conn: sqlite3.Connection) -> None:
+        # A fire that waited for its turn at the stop.
+        store.insert(conn, "f" * 32, _fire(agent, "4"), status="queued")
+        for text in texts:
+            for column in re.findall(r"ADD COLUMN (\w+)", text):
+                conn.execute(f"ALTER TABLE invocations DROP COLUMN {column}")
+        for text in texts:
+            conn.executescript(text)
+
+    await env.h.db.run(old)
+    await env.router.start(env.ctx)
+    later = "f" * 32
+
+    async def placed() -> bool:
+        return (await _state(env, later))[1] == ["queued"]
+
+    await _until(placed)
+    rows = await env.db("SELECT data FROM machine_inbox WHERE kind = 'trigger'")
+    states = [
+        [c["new_state"]["state"] for c in json.loads(r["data"])["data"]["changes"]]
+        for r in rows
+    ]
+    assert states == [["1", "2", "3"], ["4"]]
+    await env.ack(agent.id, trigger["id"])
+
+    async def ended() -> bool:
+        found = [(await _state(env, f.invocation_id))[0] for f in fires]
+        return found == ["ok", "coalesced", "coalesced"]
+
+    await _until(ended)
+    assert await _state(env, later) == ("running", ["queued"])
 
 
 # ------------------------------------------ the end of a replaced item

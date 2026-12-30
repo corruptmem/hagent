@@ -2257,7 +2257,9 @@ Delivery contract (each point is a test of TASK-210.16):
 
 So the agent gets each item at least once, and each acked item exactly
 once. "Delivery once" means this contract: the HTTP transport cannot give
-more.
+more. A trigger item has no deadline, so it can come back late and cost another
+turn: the agent checks the current state before it acts, and uses the item ID to do
+nothing twice.
 
 Merges and limits:
 
@@ -4258,7 +4260,9 @@ Rules:
   machine. At the deadline, the item becomes `expired`, a read no longer
   returns it, and the invocation ends with the fallback result of the
   definition (design section 9.7) and the code `machine_busy`. A result
-  after the deadline fails with `expired`.
+  after the deadline fails with `expired`. The deadline starts when the router takes the
+  call, and a restart of the app does not change it. The deadline ends the call, not the
+  turn that already read it: this turn can go on and can still act.
 - **Result.** `POST /inbox/<id>/result` takes one JSON value. A result
   type `text` needs a text. With a `result_schema`, the channel checks
   the value. The body has at most 4 MiB (`too_large`) and 100,000 values
@@ -5736,9 +5740,13 @@ notes on the decision, the transaction, the limits, the refused parts and
   Its item stays in the inbox. The next start resumes the wait, and the
   reply or the result of the agent reaches the invocation. The same applies
   after a crash. The deadline of an `invocation` item goes on while the app is
-  stopped. One exception: a peer message with no item yet ends with its
-  fallback result, because it can have gone to a port of the machine
-  (TASK-292.24).
+  stopped. Two exceptions (TASK-292.24):
+  - A call whose caller waits for the result ends at the stop with its fallback
+    result, or at the next start after a crash. Its item expires before the machine
+    can read again, also when the agent has it. A call with `wait: false`, or one
+    that went on after a timeout, does not end.
+  - A peer message or an input change with no item yet ends with its fallback
+    result. The message can have gone to a port of the machine.
 - **Cancel by the operator or a newer invocation.** A cancel of an invocation ends its `queued`
   item as `expired`, with `"ended_by": "cancel"` in `data`. The agent
   never gets the item. A `leased` item stays, because the agent has it

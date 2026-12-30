@@ -3,4 +3,4 @@
 - Router: each invocation that a newer one replaces ends with the status `cancelled`, also in a burst. A stop of the app during a cancel records the cancel (TASK-292.24).
 - Upgrade note: each save of an agent stores the new concurrency fields, and an earlier release cannot load them. Make a backup of the database before the upgrade. A rollback needs this backup (TASK-292.24).
 - Router: the order of arrival decides which invocation waits and which one goes. The newest one wins, also when a trigger fires again and after a restart of the app (TASK-292.24).
-- Router: a stop of the app keeps each invocation whose item waits in the inbox or that the agent has. It goes on after the start and gets its own result. Before, only messages did, and each other one ended with its fallback result (TASK-292.24).
+- Router: a stop of the app keeps each invocation whose item waits in the inbox or that the agent has. It goes on after the start, with the same deadline, and gets its own result. A call whose caller waits for the result ends at the stop, and the agent does not get it after the start (TASK-292.24).

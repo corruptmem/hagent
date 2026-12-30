@@ -1572,10 +1572,32 @@ class Inbox:
         self._changed(agent_id, "acked", (item.inbox,))
         return item
 
-    async def cancel(self, agent_id: str, invocation_id: str) -> Item | None:
+    async def end_lost_calls(self) -> None:
+        """End the items of the calls whose caller waited when the last app run
+        ended, and the items past their deadline. The app calls it before it opens a
+        channel: the router ends the invocations a moment later."""
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "UPDATE machine_inbox SET state = 'expired', updated_at = ?,"
+                " ended_at = ?, data = json_set(data, '$.ended_by', 'cancel')"
+                " WHERE state IN ('queued', 'leased') AND invocation_id IN ("
+                "SELECT id FROM invocations WHERE caller_waits = 1"
+                " AND status IN ('queued', 'running'))",
+                (now, now),
+            )
+
+        await self._db.run(run)
+        await self.sweep()
+
+    async def cancel(
+        self, agent_id: str, invocation_id: str, *, leased: bool = False
+    ) -> Item | None:
         """End the ``queued`` item of a cancelled invocation as
         ``expired``, with ``data.ended_by`` ``cancel``: the agent never
-        reads it. A leased item stays: the agent has it already. Return
+        reads it. A leased item stays: the agent has it already. With
+        ``leased`` it ends too, so it never comes back after its lease. Return
         the ended item, or ``None``."""
         now = iso(self.now())
 
@@ -1584,9 +1606,9 @@ class Inbox:
                 row = conn.execute(
                     "UPDATE machine_inbox SET state = 'expired', updated_at = ?,"
                     " ended_at = ?, data = json_set(data, '$.ended_by', 'cancel')"
-                    " WHERE agent_id = ? AND invocation_id = ? AND state = 'queued'"
-                    " RETURNING id",
-                    (now, now, agent_id, invocation_id),
+                    " WHERE agent_id = ? AND invocation_id = ?"
+                    " AND (state = 'queued' OR (state = 'leased' AND ?)) RETURNING id",
+                    (now, now, agent_id, invocation_id, leased),
                 ).fetchone()
                 return None if row is None else _get(conn, agent_id, int(row[0]))
 
