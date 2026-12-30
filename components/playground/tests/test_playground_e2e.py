@@ -365,6 +365,13 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
     page.goto(f"{world.playground.ha_url}/{LIGHT_PAGE}")
     page.get_by_text("Kitchen Lights").first.wait_for(timeout=60_000)
     shot(page, "light")
+    # The other tests use this agent too. Together, their scripted calls cost more than
+    # the default budget of a day, and an agent with no budget does no work.
+    current = world.app(f"agents/{agent}")
+    definition = current["definition"]
+    definition["budget"]["daily_usd"] = 5
+    body = {"definition": definition, "base_version": current["version"]}
+    world.app(f"agents/{agent}", "PUT", body)
 
 
 def test_the_agent_uses_the_real_client(world: World) -> None:
@@ -426,9 +433,11 @@ def test_an_agent_finds_an_entity_that_a_person_renamed(world: World) -> None:
         command = f"hagent-cli ha find-entities '{words}' --json"
         return json.loads(world.run(agent, command))["entities"]
 
-    assert [e["entity_id"] for e in find("bed light")] == ["light.bed_light"]
+    # No other test uses this light: the tests share one HA.
+    old = "light.ceiling_lights"
+    assert [e["entity_id"] for e in find("ceiling light")] == [old]
     change = {"name": "Night Lamp", "new_entity_id": "light.night_lamp"}
-    world.registry("entity", entity_id="light.bed_light", **change)
+    world.registry("entity", entity_id=old, **change)
     found = until(lambda: find("night lamp"), "new name")
     # HA decides if the name of the device comes first.
     shown = world.ha("states/light.night_lamp")["attributes"]["friendly_name"]
@@ -436,7 +445,7 @@ def test_an_agent_finds_an_entity_that_a_person_renamed(world: World) -> None:
     assert [(e["entity_id"], e["name"], e["readable"]) for e in found] == [
         ("light.night_lamp", shown, False)
     ]
-    assert find("bed_light") == []
+    assert find("ceiling_lights") == []
     # The names give no right to the state.
     state = world.run(agent, "hagent-cli ha get-state light.night_lamp 2>&1; true")
     assert "not_found" in state
