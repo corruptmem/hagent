@@ -398,7 +398,8 @@ def outside_hours(
         one["cost_usd"] = float(from_pusd(int(row["cost"] or 0)))
     for row in conn.execute(
         "SELECT strftime('%Y-%m-%dT%H:00:00Z', created_at) AS hour, COUNT(*) AS n"
-        " FROM tool_audit WHERE agent_id = ? AND trace_id IS NULL"
+        " FROM tool_audit LEFT JOIN audit_large_calls ON audit_id=id"
+        " WHERE agent_id = ? AND COALESCE(outside, trace_id IS NULL)"
         " AND created_at >= ? AND (? IS NULL OR created_at < ?) GROUP BY hour",
         (agent_id, since, until, until),
     ):
@@ -411,27 +412,7 @@ def outside_hours(
 # The rows of one page of an hour outside a turn.
 OUTSIDE_PAGE = 50
 MAX_OUTSIDE_PAGE = 200
-# The characters of a target of an HA call group. The agent chooses the
-# request, so the target can be long: the database cuts it before the groups.
-TARGET_CHARS = 200
 _HOUR = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:00:00Z")
-# The target of an HA call: the entities or the path of its request, not the
-# whole request. A history request also holds its times, so each call would
-# be a group of its own. A service call adds its service.
-_TARGET = (
-    "CASE WHEN NOT json_valid(request) THEN ''"
-    " WHEN tool = 'ha.call_service' THEN"
-    " COALESCE(json_extract(request, '$.domain'), '') || '.'"
-    " || COALESCE(json_extract(request, '$.service'), '')"
-    " || COALESCE(' ' || CAST(COALESCE(json_extract(request, '$.target'),"
-    " json_extract(request, '$.data.entity_id')) AS TEXT), '')"
-    " ELSE CAST(COALESCE(json_extract(request, '$.entity_id'),"
-    " json_extract(request, '$.entity_ids'),"
-    " json_extract(request, '$.statistic_ids'),"
-    " json_extract(request, '$.path'), json_extract(request, '$.list'),"
-    " json_extract(request, '$.subscribe'), json_extract(request, '$.type'), '')"
-    " AS TEXT) END"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,19 +484,27 @@ def outside_ha_calls(
     """One page of the HA calls without a trace in ``hour``, in groups of
     tool and target, the largest group first. The database counts the
     rows: no answer holds the rows themselves."""
-    where = "agent_id = ? AND created_at >= ? AND created_at < ? AND trace_id IS NULL"
+    source = (
+        " FROM tool_audit a LEFT JOIN audit_large_calls v ON v.audit_id=a.id"
+        " WHERE agent_id = ? AND created_at >= ? AND created_at < ?"
+        " AND COALESCE(v.outside, trace_id IS NULL)"
+    )
     args = (agent_id, hour.start, hour.end)
     total = conn.execute(
-        f"SELECT COUNT(*) FROM tool_audit WHERE {where}",  # noqa: S608 - fixed clause
+        "SELECT COUNT(*)" + source,
         args,
     ).fetchone()[0]
+    # Materialize only the small fields. If SQLite flattens the subquery,
+    # its group sorter copies the entire request even with a cached target.
     rows = conn.execute(
-        "SELECT tool, target, COUNT(*) AS n,"  # noqa: S608 - fixed clauses
+        "WITH calls AS MATERIALIZED"  # noqa: S608 - fixed clauses
+        " (SELECT tool, COALESCE(v.result,status) AS status, created_at, finished_at,"
+        " COALESCE(v.target, CASE WHEN octet_length(request)>4096 THEN ''"
+        " ELSE (SELECT target FROM audit_targets WHERE id=a.id) END) AS target"
+        f" {source})"
+        " SELECT tool, target, COUNT(*) AS n,"
         " SUM(status IN ('error', 'denied')) AS errors, MIN(created_at) AS first,"
-        " MAX(COALESCE(finished_at, created_at)) AS last FROM"
-        " (SELECT tool, status, created_at, finished_at,"
-        f" substr({_TARGET}, 1, {TARGET_CHARS}) AS target"
-        f" FROM tool_audit WHERE {where})"
+        " MAX(COALESCE(finished_at, created_at)) AS last FROM calls"
         " GROUP BY tool, target ORDER BY n DESC, tool, target LIMIT ? OFFSET ?",
         (*args, limit + 1, offset),
     ).fetchall()

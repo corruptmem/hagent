@@ -18,7 +18,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -164,11 +166,26 @@ NO_RETRY = frozenset(
 )
 
 
+# Match the HA read allowance. Each channel has one agent.
+RADIO_CALLS = 600
+RADIO_WINDOW = 60
+
+
 @dataclass
 class _Count:
     """The open requests of one channel."""
 
     value: int = 0
+    radio: deque[float] = field(default_factory=deque)
+
+    def admit_radio(self) -> bool:
+        now = time.monotonic()
+        while self.radio and self.radio[0] <= now - RADIO_WINDOW:
+            self.radio.popleft()
+        if len(self.radio) >= RADIO_CALLS:
+            return False
+        self.radio.append(now)
+        return True
 
 
 AGENT = web.AppKey("agent_id", str)
@@ -596,6 +613,8 @@ class ChannelServer:
             return channel_error(
                 "rate_limited", "too many open channel requests", retry_after=1
             )
+        if request.path.startswith("/radio/") and not count.admit_radio():
+            return channel_error("rate_limited", "too many radio calls", retry_after=1)
         count.value += counted
         try:
             with request.app[BODIES].hold() as hold:

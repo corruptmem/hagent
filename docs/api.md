@@ -2920,7 +2920,8 @@ the sender are `null`, and all people share one read mark.
 
 | Request | Body | Answer |
 |---|---|---|
-| `GET api/rooms` | none | `{"items": [<room>]}`, the last changed first |
+| `GET api/rooms?limit=&offset=` | none | `{"items": [<room>], "next_offset": 50}`, newest change first. The limit is 1 to 200, default 50. Start at offset 0. The last page gives `null` for the next offset. |
+| `DELETE api/rooms/{room_id}` | none | `{"deleted": true}`. A person deletes the room for everyone. Its messages, members, read marks, reactions and news go with it. |
 | `POST api/rooms` | `name` (1 to 120 characters), `agents` (a list of agent IDs, optional) | `201` with the room |
 | `GET api/rooms/{room_id}` | none | the room |
 | `PATCH api/rooms/{room_id}` | `name`, `paused` (true or false), each optional | the room |
@@ -3511,6 +3512,8 @@ targets of the calls of the agent in the last `days` days, newest first:
 
 - One item for each target and source. `source` is `audit` (change rows)
   or `testing` (record writes). A call to two entities counts for each.
+- If the latest audit entry for a target holds only some target IDs,
+  `last_target_count` gives the number before the app shortened the list.
 - `kind` is `entity`, `all`, `area`, `device`, `floor`, `label`, `service`
   or `command`. `entity_id` is the entity ID for the kind `entity`, else
   `null`.
@@ -3532,8 +3535,7 @@ targets of the calls of the agent in the last `days` days, newest first:
   is an ISO time that is not after the write time, in UTC. Else it is the
   write time. The window and the order use this time.
 - `skipped` counts the values of a record output that have another shape,
-  and the targets over 255 characters. The list leaves them out: the
-  history route refuses such a target.
+  targets over 255 characters and target IDs omitted from large audit requests.
 - `last_error` passes the redaction of the audit view (see "Audit log").
 
 Errors: `bad_request` (400) for a bad parameter, `agent_not_found` (404).
@@ -4648,7 +4650,7 @@ Terms:
 - **Reply**: a chat message of the operator that answers a pin.
 
 A machine agent pins a message through its channel ("Chat of a machine
-agent"). An agent has at most 20 open pins. Each new pin sends one notice
+agent"). An agent has at most 20 open pins and can add 120 in one hour. Each new pin sends one notice
 (see "Pin notice settings") and a `pins` change event. A runaway guard
 limits the notices: at most 10 for each agent in one hour. Above the limit,
 the app logs the pin and sends no notice. The pin itself works.
@@ -5091,18 +5093,24 @@ tool call or an audit write waits for at most one batch. The setting
 
 | Rows | The rows go when |
 |---|---|
+| Denied calls and their daily summaries | older than 30 days |
 | Permitted reads in the audit log | older than `audit_read_days`, or past the newest `audit_reads_per_agent` rows of the agent |
 | Invocations that ended | older than `chat_days`, or past the newest `chats_per_agent` rows of the agent |
 | Messages of the agent, and the ended operator messages and answers of its inbox | older than `chat_days`, or past the newest `chats_per_agent` rows of each of the two kinds |
+| Closed pins and their replies | closed for more than `chat_days`. A pin protects its post from the age and count rules until the pin expires. All pins go with a deleted agent. |
 | Decided harness requests | the message of the card is deleted |
 | Each row above | the agent is deleted. An invocation that a provider call names stays until `chat_days` |
 
 A **permitted read** is an audit row of a call that the scope check
 allowed, that changes no HA state and writes nothing. The rule never deletes
-an audit row of an HA change or of a denied call, a running invocation, or a
+an audit row of an HA change, a running invocation, or a
 pinned message. The provider calls stay, so the cost totals stay. The cap
 never deletes an invocation that a provider call names, and no row that is
 newer than 8 days.
+
+The byte limit of 256 MiB for agent posts also applies to recent posts.
+Each post counts for at least 1 KiB. Open pins, requests, questions and
+drafts stay. The app counts existing posts in batches after an update.
 
 ### Audit log
 
@@ -5113,7 +5121,7 @@ holds each change to HA, each denied call and each call of a machine through
 its channel (origin `machine`, also a read). Old rows can have the level
 `manage` or the origin `code`. `decision=allowed` lists the permitted rows, and
 `decision=denied` the denied calls only. `before` is an audit row ID: only
-older rows. The retention rule deletes the old permitted reads (see
+older rows. The retention rule deletes old permitted reads and denials (see
 "Retention of agent rows"). The other rows stay.
 
 `view` is `all` (the default), `changes` or `actions`. `view=changes` is the "Changes
@@ -5152,6 +5160,14 @@ has `shadow`: `true` for an old would-be write of the removed code harness.
 ```
 
 - `status` is `pending`, `ok`, `error`, `denied` or `dry_run`.
+- After 1,000 denials of one agent in a UTC day, one `audit.denied` row
+  holds the additional count in `request.count`. Its reason code is
+  `daily_summary`. It has no invocation or trace.
+- The app keeps requests up to 4 KiB for reads and denials and 256 KiB
+  for permitted changes. Above that limit it keeps the full size
+  (`request_bytes`) and the SHA-256 digest (`sha256`) of the sorted ASCII
+  JSON. It keeps short scalar fields (up to 255 characters), the first 20
+  IDs per target list and the total (`target_count`) as space permits.
 - `origin` is `machine` for an HA call from a machine through its channel.
   An old row can have `code` or `null`.
 - `previous` is the previous version of the item of an `admin` change.
@@ -5774,7 +5790,7 @@ Each later message has this form:
 | `outputs` | `created`, `updated`, `deleted`, `value`, `device_created`, `device_updated`, `device_deleted` | `key`. The app sends it after each change of a managed output or device: its spec, or the value of an output (`value`). A confirmation sends none. `id` is the agent ID. |
 | `inputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed input: its spec, or its value (`value`). `id` is the agent ID. |
 | `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when an agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
-| `rooms` | `created`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
+| `rooms` | `created`, `deleted`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed` and `removed`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
 | `chats` | `read` | none. The app sends it when a reader read more of a chat (TASK-267.3). It does not name the reader. `id` is the agent ID. |

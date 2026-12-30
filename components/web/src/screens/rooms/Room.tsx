@@ -25,7 +25,7 @@ import {
   roomKeys,
   roomMessagesQuery,
   roomsApi,
-  roomsQuery,
+  roomQuery,
   storeRoom,
   trimMessages,
   type Room as RoomData,
@@ -53,8 +53,8 @@ import { usePlace } from "./usePlace";
 const NEAR_TOP = 400;
 
 export function Room({ roomId }: { roomId: string }) {
-  const rooms = useQuery(roomsQuery());
-  const room = rooms.data?.find((r) => r.id === roomId);
+  const rooms = useQuery(roomQuery(roomId));
+  const room = rooms.data;
   if (room) return <OpenRoom room={room} />;
   return (
     <div className="chat">
@@ -222,12 +222,9 @@ function Conversation({
       setText("");
       setPicks([]);
       // The query for new messages then loads it, with the ones before it.
-      client.setQueryData<RoomData[]>(roomKeys.rooms, (rooms) =>
-        rooms?.map((r) =>
-          r.id === room.id
-            ? { ...r, last_message: Math.max(r.last_message, posted.id) }
-            : r,
-        ),
+      client.setQueryData<RoomData>(
+        roomKeys.one(room.id),
+        (r) => r && { ...r, last_message: Math.max(r.last_message, posted.id) },
       );
       void client.invalidateQueries({ queryKey: roomKeys.rooms });
     },

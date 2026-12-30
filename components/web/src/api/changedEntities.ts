@@ -23,6 +23,8 @@ export interface ChangedTarget {
   entity_id: string | null;
   source: ChangeSource;
   last_service: string;
+  /** Total when the audit request includes a sample of the target IDs. */
+  last_target_count?: number;
   last_at: string;
   /** ok, error, pending, dry_run or recorded. */
   last_status: string;
@@ -41,7 +43,7 @@ export interface ChangedList {
   days: number;
   /** true when the scan bound cut the window. */
   truncated: boolean;
-  /** Values of a record output with an unknown shape. */
+  /** Unrecognized record values and target IDs omitted from the list. */
   skipped: number;
 }
 

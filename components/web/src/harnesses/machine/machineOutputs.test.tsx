@@ -113,7 +113,7 @@ function call(id: number, change: Partial<ChangedCall> = {}): ChangedCall {
 }
 
 const CHANGED = [
-  target({}),
+  target({ last_target_count: 12000 }),
   target({
     target: "climate.lounge",
     entity_id: "climate.lounge",
@@ -783,6 +783,7 @@ describe("/outputs sections (TASK-245)", () => {
     expect(await hall.findByText("Hall light")).toBeVisible();
     expect(hall.getByText("on")).toBeVisible();
     expect(hall.getByText("done")).toBeVisible();
+    expect(hall.getByText(/12000 targets/)).toBeVisible();
     expect(hall.getByText(/light\.turn_on/)).toBeVisible();
     const lounge = within(rows[1] as HTMLElement);
     expect(lounge.getByText("would change")).toBeVisible();

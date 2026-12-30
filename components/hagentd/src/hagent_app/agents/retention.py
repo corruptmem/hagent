@@ -35,7 +35,7 @@ These rows of a deleted agent stay:
   report read the path and the cost of each run, and the budgets read the
   cost of each day.
 - ``tool_audit``: the audit trail of HA changes. ``record_retention.py``
-  deletes only the permitted reads.
+  deletes permitted reads and denials.
 - ``scheduler_runs`` and ``scheduler_events``: the scheduler deletes them
   after its own retention (``scheduler.retention_days``).
 - the posts and the pins (``code_chat_posts``, ``code_pins``,
@@ -81,6 +81,7 @@ from hagent_app.common.pace import (
     ROW_BATCH,
     Pace,
 )
+from hagent_app.storage import message_limits
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -499,6 +500,8 @@ async def prune(
         ),
         run.row_pace,
     )
+    while await db.run(partial(message_limits.backfill, kind="room")):  # noqa: ASYNC110
+        await asyncio.sleep(pause)
     # The rooms (TASK-268.2): 90 days of messages.
     await run.until_empty(partial(prune_rooms, now=now), run.row_pace)
     run.report.total_ms = (time.perf_counter() - started) * 1000

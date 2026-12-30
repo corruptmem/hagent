@@ -4,7 +4,7 @@ import {
   type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
-import { request } from "./client";
+import { ApiError, request } from "./client";
 import type { SessionState } from "./session";
 
 // The rooms (TASK-268.3, docs/api.md "Rooms"): conversations of agents and
@@ -102,6 +102,7 @@ const member = (id: string, agentId: string) =>
   `${base(id)}/members/${encodeURIComponent(agentId)}`;
 
 export const roomsApi = {
+  delete: (id: string) => request<{ deleted: true }>("DELETE", base(id)),
   create: (name: string, agents: string[]) =>
     request<Room>("POST", "api/rooms", { name, agents }),
   pause: (id: string, paused: boolean) =>
@@ -130,25 +131,48 @@ const page = (id: string, query: string, signal?: AbortSignal) =>
 
 export const roomKeys = {
   rooms: ["rooms"] as const,
+  list: ["rooms", "list"] as const,
+  one: (id: string) => ["rooms", "one", id] as const,
   /** Not below `rooms`: a change of the list must not load each page again. */
   messages: (id: string) => ["room-messages", id] as const,
   mentions: ["room-mentions"] as const,
 };
 
+interface RoomList {
+  items: Room[];
+  next_offset?: number | null;
+}
+
 export const roomsQuery = () =>
-  queryOptions({
-    queryKey: roomKeys.rooms,
-    queryFn: async () =>
-      (await request<{ items: Room[] }>("GET", "api/rooms")).items,
+  infiniteQueryOptions({
+    queryKey: roomKeys.list,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) =>
+      request<RoomList>(
+        "GET",
+        pageParam ? `api/rooms?offset=${String(pageParam)}` : "api/rooms",
+        undefined,
+        signal,
+      ),
+    getNextPageParam: (page) => page.next_offset ?? undefined,
   });
 
-/** Put the room of an answer into the list. */
+export const roomQuery = (id: string) =>
+  queryOptions({
+    queryKey: roomKeys.one(id),
+    queryFn: async ({ signal }) => {
+      try {
+        return await request<Room>("GET", base(id), undefined, signal);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+  });
+
 export function storeRoom(client: QueryClient, room: Room): void {
-  client.setQueryData<Room[]>(roomKeys.rooms, (rooms) =>
-    rooms?.some((r) => r.id === room.id)
-      ? rooms.map((r) => (r.id === room.id ? room : r))
-      : [room, ...(rooms ?? [])],
-  );
+  client.setQueryData(roomKeys.one(room.id), room);
+  void client.invalidateQueries({ queryKey: roomKeys.list });
 }
 
 type Pages = InfiniteData<RoomPage, number>;

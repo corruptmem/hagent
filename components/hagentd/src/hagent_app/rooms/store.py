@@ -35,6 +35,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.common.traces import utc_text
 from hagent_app.peers.rules import list_refusal, sender_refusal
 from hagent_app.peers.service import RATE_WINDOW, pair_count
+from hagent_app.storage import message_limits
 from hagent_app.storage.database import transaction
 
 ROOM_PREFIX: Final = "room-"
@@ -45,6 +46,10 @@ MAX_ID: Final = 64
 # Runaway limits of one agent, far above normal use: the rooms that it makes in
 # 24 hours, and its posts in one hour.
 MAX_ROOMS: Final = 50
+# Ten full days of room creation. A quarter GiB holds over 8,000 posts
+# even at 8,000 four-byte characters each. Account at least 1 KiB per row.
+MAX_OWNED = 500
+ROOM_BYTES = 256 * 1024 * 1024
 ROOM_WINDOW: Final = timedelta(hours=24)
 MAX_POSTS: Final = 600
 # The messages that a room keeps. The hourly limit counts mentions, so no
@@ -343,6 +348,21 @@ def create(
         creator = None
         if by.kind == "agent":
             creator = _acting(conn, str(by.id))
+            owned = conn.execute(
+                "SELECT COUNT(*) FROM rooms WHERE creator_kind='agent' AND"
+                " creator_id=? AND changed_at >= ?",
+                (
+                    creator.id,
+                    (datetime.now(UTC) - timedelta(days=RETENTION_DAYS)).isoformat(),
+                ),
+            ).fetchone()[0]
+            if owned >= MAX_OWNED:
+                raise RoomError(
+                    "room_limit",
+                    f"Room limit reached ({MAX_OWNED} with changes in the last "
+                    f"{RETENTION_DAYS} days). Use an existing room or ask a person "
+                    "to delete an unused room.",
+                )
             made = conn.execute(
                 "SELECT COUNT(*) FROM rooms WHERE creator_kind = 'agent'"
                 " AND creator_id = ? AND created_at >= ?",
@@ -561,6 +581,11 @@ def post(  # noqa: PLR0913 - the message and who sends it
                 " AND sender_id = ? AND at >= ?",
                 (agent.id, since),
             ).fetchone()[0]
+            sent += conn.execute(
+                "SELECT COUNT(*) FROM room_rate_history WHERE sender=? AND"
+                " recipient IS NULL AND at>=?",
+                (agent.id, since),
+            ).fetchone()[0]
             if sent >= MAX_POSTS:
                 msg = f"you posted {sent} messages in the last hour, the limit"
                 raise RoomError("rate_limited", msg)
@@ -624,7 +649,30 @@ def post(  # noqa: PLR0913 - the message and who sends it
             "DELETE FROM room_messages WHERE room_id = ? AND id <= ? AND at < ?",
             (room_id, message_id - MAX_MESSAGES, since),
         )
+        if room["creator_kind"] == "agent":
+            owner = room["creator_id"]
+            _trim(conn, owner)
+            if message_limits.excess(conn, "room", owner, ROOM_BYTES) > 0:
+                raise RoomError("rate_limited", "room storage is full")
     return posted
+
+
+def _trim(conn: sqlite3.Connection, owner: str) -> int:
+    over = message_limits.excess(conn, "room", owner, ROOM_BYTES)
+    if over <= 0:
+        return 0
+    doomed = []
+    for room, number, size in conn.execute(
+        "SELECT item,number,bytes FROM message_sizes WHERE kind='room' AND agent_id=?"
+        " ORDER BY at,rowid LIMIT ?",
+        (owner, message_limits.BATCH),
+    ):
+        doomed.append((room, number))
+        over -= size
+        if over <= 0:
+            break
+    conn.executemany("DELETE FROM room_messages WHERE room_id=? AND id=?", doomed)
+    return len(doomed)
 
 
 def _set_quiet(
@@ -1022,9 +1070,35 @@ def room_for_person(
     return _for_person(conn, _room(conn, room_id), user_id)
 
 
-def rooms_for_person(conn: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
-    rows = conn.execute("SELECT * FROM rooms ORDER BY changed_at DESC, id").fetchall()
-    return [_for_person(conn, r, user_id) for r in rows]
+def rooms_for_person(
+    conn: sqlite3.Connection, user_id: str, offset: int = 0, limit: int = DEFAULT_LIMIT
+) -> dict[str, Any]:
+    rows = conn.execute(
+        "SELECT * FROM rooms ORDER BY changed_at DESC, id LIMIT ? OFFSET ?",
+        (limit + 1, offset),
+    ).fetchall()
+    return {
+        "items": [_for_person(conn, r, user_id) for r in rows[:limit]],
+        "next_offset": offset + limit if len(rows) > limit else None,
+    }
+
+
+def delete_room(conn: sqlite3.Connection, room_id: str) -> None:
+    with transaction(conn):
+        _room(conn, room_id)
+        agents = conn.execute(
+            "DELETE FROM machine_inbox WHERE kind='room_news' AND"
+            " json_extract(data,'$.room.id')=? RETURNING agent_id",
+            (room_id,),
+        ).fetchall()
+        for agent in {r[0] for r in agents}:
+            conn.execute(
+                "DELETE FROM room_wakes WHERE agent_id=? AND NOT EXISTS ("
+                " SELECT 1 FROM machine_inbox WHERE agent_id=? AND"
+                " kind='room_news' AND state='queued')",
+                (agent, agent),
+            )
+        conn.execute("DELETE FROM rooms WHERE id=?", (room_id,))
 
 
 def mark_read(
@@ -1052,6 +1126,21 @@ def prune_batch(
     go with their message."""
     before = (now - timedelta(days=RETENTION_DAYS)).astimezone(UTC).isoformat()
     with transaction(conn):
+        deliveries = conn.execute(
+            "DELETE FROM room_news_rate WHERE rowid IN"
+            " (SELECT rowid FROM room_news_rate WHERE at <= ? LIMIT ?)",
+            ((now - RATE_WINDOW).isoformat(timespec="microseconds"), limit),
+        ).rowcount
+        rates = conn.execute(
+            "DELETE FROM room_rate_history WHERE rowid IN"
+            " (SELECT rowid FROM room_rate_history WHERE at<? LIMIT ?)",
+            ((now - RATE_WINDOW).isoformat(), limit),
+        ).rowcount
+        owner = conn.execute(
+            "SELECT agent_id FROM message_usage WHERE kind='room' AND bytes>? LIMIT 1",
+            (ROOM_BYTES,),
+        ).fetchone()
+        trimmed = 0 if owner is None else _trim(conn, owner[0])
         messages = conn.execute(
             "DELETE FROM room_messages WHERE rowid IN"
             " (SELECT rowid FROM room_messages WHERE at < ? LIMIT ?)",
@@ -1065,4 +1154,9 @@ def prune_batch(
             " LIMIT ?)",
             (before, limit),
         ).rowcount
-    return {"room_messages": messages, "rooms": rooms}
+    return {
+        "room_messages": messages + trimmed,
+        "rooms": rooms,
+        "room_rate_history": rates,
+        "room_news_rate": deliveries,
+    }
