@@ -20,6 +20,10 @@ standard error. The exit status:
 - 3: ``wait`` found no open shutdown, for example after a cancel.
 - 4: the time of ``wait`` is over.
 - 5: the app does not run, or it starts now.
+- 6: the answer of the app is too large.
+
+While the app cannot check that no agent runs, the state stays ``stopping``, and
+``fault`` says why. ``wait`` prints this text on the standard error.
 """
 
 from __future__ import annotations
@@ -32,10 +36,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hagent_app.backup.control import send, socket_path
+from hagent_app.backup.control import AnswerTooLargeError, send, socket_path
 
 COMMAND = "maintenance"
-DONE, REFUSED, USAGE, NO_SHUTDOWN, TIMEOUT, NO_APP = range(6)
+DONE, REFUSED, USAGE, NO_SHUTDOWN, TIMEOUT, NO_APP, TOO_LARGE = range(7)
 CALL_SECONDS = 30.0
 POLL_SECONDS = 1.0
 
@@ -46,8 +50,8 @@ async def call(path: Path, body: dict[str, Any]) -> dict[str, Any] | None:
         answer = await send(path, f"{COMMAND} {json.dumps(body)}", CALL_SECONDS)
     except OSError, TimeoutError, ValueError:
         return None
-    # The app gives a state or a code. Without both, it stops while it answers.
-    if answer is None or not ("status" in answer or "code" in answer):
+    # The app gives a state or a code. Without one, it stops while it answers.
+    if answer is None or not answer.keys() & {"status", "state", "code"}:
         return None
     return None if answer.get("code") == "starting" else answer
 
@@ -57,7 +61,11 @@ def _show(answer: dict[str, Any]) -> None:
 
 
 async def once(path: Path, body: dict[str, Any]) -> int:
-    answer = await call(path, body)
+    try:
+        answer = await call(path, body)
+    except AnswerTooLargeError as err:
+        print(f"the app runs, but {err}", file=sys.stderr)
+        return TOO_LARGE
     if answer is None:
         print("the app does not run, or it starts now", file=sys.stderr)
         return NO_APP
@@ -70,12 +78,19 @@ async def once(path: Path, body: dict[str, Any]) -> int:
 
 async def wait(path: Path, timeout: float | None) -> int:  # noqa: ASYNC109 - the time of the caller
     end = None if timeout is None else time.monotonic() + timeout
+    fault = None
     while True:
-        answer = await call(path, {"do": "status"})
+        answer = await call(path, {"do": "state"})
         if answer is not None and answer["ok"]:
-            state = answer["status"]["state"]
+            state = answer["state"]
+            if answer["fault"] != fault:
+                fault = answer["fault"]
+                print(fault or "the fault is over", file=sys.stderr)
             if state in {"maintenance", "off"}:
-                _show(answer)
+                code = await once(path, {"do": "status"})
+                if code != DONE:
+                    # The state is sure. Only the details are missing.
+                    print(json.dumps({"state": state}, indent=2))
                 return DONE if state == "maintenance" else NO_SHUTDOWN
         if end is not None and time.monotonic() >= end:
             print("the time is over: the maintenance mode is not on", file=sys.stderr)

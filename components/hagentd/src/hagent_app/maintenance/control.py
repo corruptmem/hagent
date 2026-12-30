@@ -20,7 +20,9 @@ STARTING = "starting"
 
 
 class MaintenanceControl:
-    """Runs one command and answers ``{ok, status}`` or ``{ok, code, error}``."""
+    """Runs one command and answers ``{ok, status}`` or ``{ok, code, error}``. The
+    command ``state`` answers ``{ok, state, fault}``: it is small for each number of
+    agents."""
 
     def __init__(self, maintenance: Maintenance) -> None:
         self._maintenance = maintenance
@@ -46,6 +48,8 @@ class MaintenanceControl:
                     await maintenance.end()
                 case "status":
                     pass
+                case "state":
+                    return {"ok": True} | await maintenance.short()
                 case _:
                     return _refusal("invalid_request", "an unknown action")
             return {"ok": True, "status": await maintenance.view()}

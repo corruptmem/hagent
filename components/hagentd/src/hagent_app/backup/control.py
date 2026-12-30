@@ -53,6 +53,9 @@ PAUSE_MAX_SECONDS = 1800.0
 # The most seconds that the client waits for an answer.
 CLIENT_SECONDS = PAUSE_WAIT_SECONDS + 30.0
 _MAX_LINE = 16 * 1024
+# The largest answer that the client reads.
+MAX_ANSWER = 32 * 1024 * 1024
+_CHUNK = 64 * 1024
 
 
 def socket_path(env: dict[str, str] | None = None) -> Path:
@@ -60,6 +63,10 @@ def socket_path(env: dict[str, str] | None = None) -> Path:
     default in ``/run``."""
     env = dict(os.environ) if env is None else env
     return Path(env.get(SOCKET_ENV, DEFAULT_SOCKET))
+
+
+class AnswerTooLargeError(Exception):
+    """The app answers, but the answer is too large."""
 
 
 class BackupComponent:
@@ -185,7 +192,14 @@ async def send(
         writer.write(name.encode() + b"\n")
         await writer.drain()
         async with asyncio.timeout(seconds):
-            line = await reader.readline()
+            # The app closes the connection after its answer. An answer has no small
+            # limit: the state of the maintenance mode has a note of each agent.
+            line = bytearray()
+            while part := await reader.read(_CHUNK):
+                line += part
+                if len(line) > MAX_ANSWER:
+                    msg = f"the answer of the app has more than {MAX_ANSWER} bytes"
+                    raise AnswerTooLargeError(msg)
     finally:
         writer.close()
         with contextlib.suppress(OSError):
