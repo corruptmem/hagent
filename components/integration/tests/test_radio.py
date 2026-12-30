@@ -15,6 +15,8 @@ import os
 import statistics
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -139,6 +141,28 @@ class Sink:
             for scanner in message["scanners"]:
                 found.extend((scanner, record) for record in scanner["records"])
         return found
+
+
+@pytest.fixture(autouse=True)
+def still() -> Iterator[None]:
+    """The clock of the budget stands still, and the timer does not run in a test.
+
+    A poll ends at its budget of 20 ms, and the next poll is then skipped. The
+    timer polls each 5 s. On a slow host, both would change what a poll of a test
+    returns. A test of the budget moves ``radio.time.perf_counter`` itself.
+    """
+    start = radio.async_track_time_interval
+
+    def never(hass: HomeAssistant, action: Any, _every: timedelta, **more: Any) -> Any:
+        return start(hass, action, timedelta(days=1), **more)
+
+    clock = SimpleNamespace(
+        perf_counter=lambda: 0.0, monotonic=time.monotonic, time=time.time
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(radio, "time", clock)
+        patch.setattr(radio, "async_track_time_interval", never)
+        yield
 
 
 @pytest.fixture
@@ -803,10 +827,12 @@ async def test_poll_time_at_home_scale(
     hass: HomeAssistant,
     scanners: Callable[..., FakeScanner],
     tap: tuple[RadioTap, Sink],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each scanner hears every device: 25 500 pairs, all changed at each
     poll. Report the time of one full read with no limit, and of the polls
     with the default limits. ``pytest -s`` shows the figures."""
+    monkeypatch.setattr(radio, "time", time)  # the real clock
     tapper, sink = tap
     fakes = [scanners(f"AA:BB:CC:01:00:{n:02X}") for n in range(SCANNERS)]
 
