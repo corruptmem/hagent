@@ -42,10 +42,12 @@ def test_reader_exposes_only_read_methods() -> None:
     # ancestors and sub_agents read the agent tree (task-51.5).
     # find is get in the transaction of the caller: a harness request reads
     # the definition in the transaction that saves the request (TASK-260).
+    # enabled reads the switch for each request of a machine (TASK-292.12).
     assert public == {
         "ancestors",
         "sub_agents",
         "diff",
+        "enabled",
         "find",
         "get",
         "get_version",

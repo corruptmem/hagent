@@ -1613,6 +1613,44 @@ decision D3). The System health page shows them.
   the pool).
 - `message` is text for a person. It names the effect and the next step.
 
+##### Machines without an agent
+
+An **unknown machine** is a machine that no agent of the database has
+(TASK-292.8, `design-machine.md` section 14). The app stops it and never deletes
+it by itself.
+
+`GET api/machine/unknown`
+
+```json
+{"available": true,
+ "machines": [{"name": "hagent-3f2a…", "reason": "no_agent", "agent": null,
+               "state": "stopped", "created_at": "2026-12-09T00:00:00Z",
+               "versions": 3, "deletable": true, "adoptable": true,
+               "error": null}]}
+```
+
+- `available` is false while the machine harness does not run.
+- `reason` is `no_agent`, `other_installation` (the machine has the ID of another
+  install, and the app does not change it), `other_name` (an agent has the ID of
+  the machine, but its machine has another name) or `delete_failed` (a person
+  deleted the agent, but Incus did not delete the machine: the app tries again, and
+  `error` says why it failed).
+- `agent` is the name of the agent of the database with the ID of the machine, else
+  `null`. `versions` is the number of its saved versions.
+
+`DELETE api/machine/unknown/{name}` stops and deletes the machine with its
+versions. It returns `{"deleted": true}`. 409 `agent_exists`: an agent of the
+database has the ID of this machine.
+
+`POST api/machine/unknown/{name}/adopt` with `{"name": "Heating"}` makes an agent
+with this name and the ID of the machine. It returns 201 with `agent_id` and
+`name`. The agent is off and has no permissions. When `agent` is not `null`, send
+`{}`: the answer is 200, and the agent has its machine again. 409
+`not_adoptable`: hagent cannot run this machine.
+
+Both give 404 `not_found` for the machine of an agent, 409 `not_writable` for a
+machine whose name does not start with `name_prefix`, and 502 `incus_failed`.
+
 ##### Harness requests
 
 A **harness request** is a request of a machine agent for a permission
@@ -2585,7 +2623,7 @@ good for 1.5 seconds.
  "processes": {"items": [{"pid": 212, "command": "python -m hagent_agent",
                           "cpu": 0.08, "memory": 148897792}],
                "count": 1, "more": false},
- "enabled": true, "fault": false, "held": false, "failed": null,
+ "enabled": true, "fault": false, "held": false, "failed": null, "failed_error": null,
  "ports": [{"name": "graph", "mode": "ui", "port": 8080, "title": "Heating graph",
             "path": "/", "state": "active", "methods": null,
             "url": "http://hagent.local:18000/graph/", "listening": true}],
@@ -2618,9 +2656,13 @@ good for 1.5 seconds.
 - `held` is true when the operator stopped the machine. It stays true when the
   stop failed or when a program on the host starts the machine, so `state` can be
   `running`.
-- `failed` is the last step that failed: `stop`, `start`, `restart` or `null`. A
-  start of the app counts too. It is `null` again when the machine reaches the
-  state of that step.
+- `failed` is the last step that failed: `stop`, `start`, `restart`, `limits` (Incus
+  did not take the limits of the agent) or `null`. A step of the app counts too. It
+  is `null` again when the machine reaches the state of that step. The app runs a
+  failed step of its own again each minute, and then less often (design-machine
+  section 14).
+- `failed_error` is the error of that step in one line of at most 300 characters,
+  else `null`.
 - `fault` is true when the machine is off after a crash or after a start that
   failed. The status sensor then shows `error`.
 
@@ -2689,7 +2731,8 @@ design-machine section 18.17). The default size is 80 columns and 24 rows.
   closes the WebSocket after each of them.
 - The error codes are `agent_not_found`, `harness_unavailable`,
   `machine_not_running`, `busy` (2 terminals for each agent, 8 for all),
-  `timeout`, `open_failed` and `audit_failed`.
+  `timeout`, `open_failed` and `audit_failed`. `timeout` says that the machine did
+  not open the shell in 15 s, or did not take an input in 10 s.
 - When the WebSocket closes, the app ends the shell. The audit log records each
   terminal.
 

@@ -308,6 +308,7 @@ _SHAPES: Mapping[str, tuple[str, str]] = {
     "not_found": ("invalid_request_error", "not_found_error"),
     "not_supported": ("invalid_request_error", "not_found_error"),
     "scope_denied": ("permission_error", "permission_error"),
+    "agent_off": ("permission_error", "permission_error"),
     "model_not_allowed": ("permission_error", "permission_error"),
     # An Anthropic error has no code: this type says that the request is the cause,
     # and not the model.

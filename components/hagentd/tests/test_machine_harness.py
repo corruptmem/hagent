@@ -240,7 +240,7 @@ async def test_an_old_machine_fails_before_mounts_or_start(
     machines._meta_checked.discard(name)
     with pytest.raises(MachineError, match="machine layout"):
         await env.machine.ensure(agent.id)
-    assert env.machine._failed[agent.id] == "start"
+    assert env.machine._failed[agent.id].step == "start"
     with pytest.raises(MachineError, match="machine layout"):
         await machines.start(agent.id)
     assert _status(env, agent.id) == ("Running" if running else "Stopped")
@@ -649,8 +649,8 @@ async def test_the_start_converges_each_machine(env: Env) -> None:
     await env.restart_machine()
     await wait_until(lambda: _status(env, kept.id) == "Running")
     await wait_until(lambda: _status(env, made.id) == "Running")
-    await wait_until(lambda: _status(env, orphan) is None)
-    await wait_until(lambda: not _channel_dir(env, orphan).exists())
+    # No agent ever had this machine: it stops and stays (TASK-292.8).
+    await wait_until(lambda: _status(env, orphan) == "Stopped")
     assert _status(env, turned_off.id) == "Stopped"
     assert _status(env, gone.id) is None
     # The channel of each machine is open again.

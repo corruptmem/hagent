@@ -313,13 +313,20 @@ class Channel:
     # ------------------------------------------------------------- inbox
 
     def read(
-        self, wait: int = 0, limit: int = 20, lease: int = DEFAULT_LEASE
+        self,
+        wait: int = 0,
+        limit: int = 20,
+        lease: int = DEFAULT_LEASE,
+        *,
+        kind: str | None = None,
     ) -> list[Item]:
         """Lease the oldest items. Wait at most ``wait`` seconds for one."""
         data = self.call(
             "GET",
             "/inbox",
-            params={"wait": wait, "limit": limit, "lease": lease},
+            params=_without_none(
+                {"wait": wait, "limit": limit, "lease": lease, "kind": kind}
+            ),
             timeout=wait + _TIMEOUT,
         )
         return [

@@ -51,6 +51,8 @@ _LOG = logging.getLogger(__name__)
 type Kind = Literal["start", "stop", "crash", "oom"]
 type Change = Literal["start", "stop"]
 type Action = Literal["stop", "start", "restart"]
+# A step that can fail: ``limits`` is the change of the limits in Incus.
+type Step = Action | Literal["limits"]
 type CauseName = Literal["operator", "app", "host", "machine", "unknown"]
 
 # The check with no event: it finds an OOM kill and each change whose event
@@ -71,6 +73,8 @@ OOM_AGE = timedelta(seconds=20)
 # The app writes the time of the last look this often, not at each look.
 SEEN_AGE = timedelta(minutes=5)
 MAX_RECORDS = 200
+# The most characters of the error of a failed step.
+MAX_ERROR = 300
 
 _STOP_ACTIONS = frozenset(
     {"instance-stopped", "instance-shutdown", "instance-restarted"}
@@ -451,10 +455,30 @@ class MachineStatus:
 
     value: Literal["up", "stopped", "error"]
     held: bool
-    failed: Action | None
+    failed: Step | None
+    # The text of the failure, for the operator (TASK-292.22).
+    error: str | None = None
 
 
-def status_of(mark: Mark | None, failed: Action | None, *, held: bool) -> MachineStatus:
+@dataclass(frozen=True, slots=True)
+class Failure:
+    """A step that failed, with its error."""
+
+    step: Step
+    error: str
+
+    @classmethod
+    def of(cls, step: Step, err: BaseException) -> Failure:
+        return cls(step, error_text(err))
+
+
+def error_text(err: BaseException) -> str:
+    """The text of an error for a page, in one line and not too long."""
+    text = " ".join(str(err).split()) or type(err).__name__
+    return text if len(text) <= MAX_ERROR else text[: MAX_ERROR - 1] + "…"
+
+
+def status_of(mark: Mark | None, failed: Step | None, *, held: bool) -> MachineStatus:
     """The status of a machine, for the sensor and for the panel. The real state
     comes first: a hold is a wish of the operator, and not a state."""
     running = mark is not None and mark.running

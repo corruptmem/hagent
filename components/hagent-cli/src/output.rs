@@ -7,7 +7,7 @@ use std::process;
 
 use serde_json::{Value, json};
 
-use crate::error::{Failure, Result, printable};
+use crate::error::{Failure, Result, printable, printable_json};
 use crate::table::Show;
 
 /// The most characters of one cell of a row.
@@ -109,7 +109,7 @@ fn is_plain(value: &Value) -> bool {
 fn scalar(value: &Value) -> String {
     match value {
         Value::String(text) => printable(text),
-        other => other.to_string(),
+        other => printable_json(&other.to_string()),
     }
 }
 
@@ -156,7 +156,7 @@ fn entry(out: &mut String, pad: &str, key: &str, field: &Value, depth: usize) {
             }
         }
         Value::Array(items) if items.iter().all(is_plain) => {
-            let _ = writeln!(out, "{pad}{key}: {}", printable(&field.to_string()));
+            let _ = writeln!(out, "{pad}{key}: {}", printable_json(&field.to_string()));
         }
         Value::Object(map) if map.is_empty() => {
             let _ = writeln!(out, "{pad}{key}: {{}}");
@@ -271,7 +271,7 @@ fn services(out: &mut String, body: &Value) {
             row(
                 out,
                 &[
-                    format!("{name}.{service}"),
+                    format!("{name}.{}", cell(Some(&service.as_str().into()))),
                     cell(spec.get("name")),
                     cell(spec.get("description")),
                 ],
@@ -292,7 +292,7 @@ fn statistics(out: &mut String, body: &Value) {
     header(out, &names);
     for (entity, list) in found.into_iter().flatten() {
         for item in list.as_array().into_iter().flatten() {
-            let mut cells = vec![entity.clone()];
+            let mut cells = vec![cell(Some(&entity.as_str().into()))];
             cells.extend(COLUMNS.iter().map(|c| cell(item.get(c))));
             row(out, &cells);
         }
@@ -303,10 +303,11 @@ fn statistics(out: &mut String, body: &Value) {
 fn answer(body: &Value) -> String {
     let chat = body.pointer("/choices/0/message/content");
     let mut out = match chat.or_else(|| body.get("content")) {
-        Some(Value::String(text)) => text.clone(),
+        Some(Value::String(text)) => printable(text),
         Some(Value::Array(parts)) => parts
             .iter()
             .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .map(printable)
             .collect(),
         _ => String::new(),
     };
@@ -371,6 +372,18 @@ mod tests {
         let long = json!([{"address": "x".repeat(201)}]);
         let long = text(Show::Rows("", &["address"]), &long);
         assert!(long.ends_with("…(+1 characters)\n"));
+    }
+
+    #[test]
+    fn a_name_from_ha_cannot_control_the_terminal() {
+        let body = json!([{"domain": "a", "services": {"b\u{1b}[2J\tc": {"name": "N"}}}]);
+        assert_eq!(
+            text(Show::Services, &body),
+            "service\tname\tdescription\na.b\\u{1b}[2J\\tc\tN\t-\n"
+        );
+        let body = json!({"sensor.a\u{1b}[2J": [{"mean": 1}]});
+        let shown = text(Show::Statistics, &body);
+        assert!(shown.contains("\nsensor.a\\u{1b}[2J\t-\t1\t"), "{shown}");
     }
 
     /// The facts of a machine with `count` models. Each third one is callable.

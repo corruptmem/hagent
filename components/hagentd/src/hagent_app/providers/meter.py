@@ -101,7 +101,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -185,7 +185,14 @@ def local_now() -> datetime:
 
 def next_budget_day(now: datetime) -> datetime:
     """The start of the budget day after ``now``: the next local midnight."""
-    naive = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
+    return budget_day_start(now.date() + timedelta(days=1), now)
+
+
+def budget_day_start(day: date, now: datetime) -> datetime:
+    """The start of the budget day ``day``: its local midnight in the zone of
+    ``now``. ``now`` is the current time of the clock. The result is the same
+    during the whole day, also across a clock change."""
+    naive = datetime.combine(day, datetime.min.time())
     if isinstance(now.tzinfo, ZoneInfo):
         return naive.replace(tzinfo=now.tzinfo)
     if now.utcoffset() == now.astimezone().utcoffset():
@@ -792,6 +799,11 @@ class Meter:
     def resets_at(self, now: datetime | None = None) -> datetime:
         """The start of the next budget day: the next local midnight."""
         return next_budget_day(self._clock() if now is None else now)
+
+    def day_start(self, day: str) -> datetime:
+        """The start of the budget day ``day``, an ISO date as in
+        ``BudgetState.day``."""
+        return budget_day_start(date.fromisoformat(day), self._clock())
 
     async def clear_reservations(self) -> int:
         """Delete all reservations and all refusals (``budget_holds``). Call

@@ -1,0 +1,3 @@
+- App: a machine that no agent of the database has stays in Incus, for example after the restore of an older export. The app stops it, names it in the log, and never deletes it by itself. Only the delete of an agent deletes its machine (TASK-292.8).
+- App: each machine carries the ID of its hagent installation. An existing machine gets the ID at the next start and goes on. The app does not change a machine of another installation (TASK-292.8).
+- UI: System health shows "Machines without an agent". There you delete such a machine, or adopt it: hagent makes an agent for it that is off and has no permissions (TASK-292.8).
