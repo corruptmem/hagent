@@ -67,6 +67,12 @@ MAX_LOG_CHARS = 300
 # hagent"), and the line of systemd after each end of the service.
 _AGENT_ENDED = re.compile(r"agentd: the agent program ended\b")
 _SERVICE_ENDED = re.compile(r"\S+: Scheduled restart job, restart counter is at ")
+# The other lines of systemd about the service that give a cause. They have paths of the
+# service and codes, and no text of a program.
+_SERVICE_FAILED = re.compile(
+    r"\S+\.service: (?!Consumed |Scheduled restart job)", re.ASCII
+)
+MAX_CAUSES = 4
 # A longer time shows in hours.
 MAX_MINUTES = 120
 # The error of a refused call in ``provider_calls`` (``relay.UpstreamError``).
@@ -203,15 +209,26 @@ def start_problem(
         and e["text"].strip()
         and not e["text"].startswith("agentd: ")
     ]
-    last = [e for e in ends if e["source"] == "agent"][-1:]
-    log = [*own[-MAX_LOG_LINES:], *last]
+    # When the service itself ends, only systemd knows the cause. Each end repeats the
+    # same lines, so take the newest one of each.
+    causes = dict.fromkeys(
+        e["text"]
+        for e in reversed(new)
+        if e["source"] == "system" and _SERVICE_FAILED.match(e["text"])
+    )
+    last = [e["text"] for e in ends if e["source"] == "agent"][-1:]
+    log = [
+        *(e["text"] for e in own[-MAX_LOG_LINES:]),
+        *reversed([*causes][:MAX_CAUSES]),
+        *last,
+    ]
     return Problem(
         "agent_not_started",
         f"The agent program ended {len(ends)} times and did not read its messages."
         " It starts again and again, with a longer wait each time.",
         since=None if last_read is None else last_read.isoformat(),
         inbox=DEFAULT_INBOX,
-        log=tuple(e["text"][:MAX_LOG_CHARS] for e in log),
+        log=tuple(text[:MAX_LOG_CHARS] for text in log),
     )
 
 

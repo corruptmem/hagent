@@ -6485,7 +6485,7 @@ null. `log` is a list of lines, empty for each code but `agent_not_started`:
 |---|---|---|
 | `disk_start_failed` | The last start failed, because the disk is full and Incus cannot write there. The host switch is then off (section "A full disk"). The message names the host service to start. | the error of Incus |
 | `disk_full` | The machine runs or is stopped, and less than 4 MiB of its disk are free. The message says to remove files or to revert. | the qgroup of the machine in sysfs |
-| `agent_not_started` | The machine runs, and the program of the agent ended 3 times or more after the last read of the inbox `default` (TASK-293.19). No item needs to wait. `log` has the last 8 lines of the agent, and the line of its last end. It takes the place of `inbox_not_read` and `inbox_behind` for `default`. | the journal of the machine and the reads of the channel |
+| `agent_not_started` | The machine runs, and the program of the agent ended 3 times or more after the last read of the inbox `default` (TASK-293.19). No item needs to wait. `log` has the last 8 lines of the agent, the causes that systemd names for the end of the service (4 at most), and the line of its last end. It takes the place of `inbox_not_read` and `inbox_behind` for `default`. | the journal of the machine and the reads of the channel |
 | `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
@@ -6497,7 +6497,10 @@ null. `log` is a list of lines, empty for each code but `agent_not_started`:
   no program read the inbox `default` for 10 s, and at most once each 15 s. So an agent
   that works costs nothing. Two lines count as an end: the one that `agentd` of the
   default agent writes, and the one that systemd writes about a new start of the service.
-  The second one also works for an agent with its own program in `agentd.service`. The
+  The second one also works for an agent with its own program in `agentd.service`. When
+  the service itself does not start, only systemd knows the cause, for example a missing
+  file or a full memory. So the notice shows its lines about a failure too. They have
+  paths and codes, and no text of a program. The
   lines come from the machine. So the app takes them as text, cuts them and removes its
   known secrets, as in the logs panel. A wrong line only shows a notice in the chat of
   this one agent. The next read of the inbox ends the notice.

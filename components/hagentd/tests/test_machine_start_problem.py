@@ -67,6 +67,47 @@ def test_the_end_of_the_service_itself_counts_too() -> None:
     assert start_problem(crossed, START - timedelta(seconds=1), START) is None
 
 
+# What systemd 257 writes for a service that it cannot start, or that the kernel ends.
+def _failed(at: float, *about: str) -> list[dict[str, Any]]:
+    texts = [
+        "Started agentd.service - The agent.",
+        *(f"agentd.service: {text}" for text in about),
+        "agentd.service: Consumed 1.2s CPU time, 90M memory peak.",
+        SERVICE,
+    ]
+    return [_line(text, at, "system") for text in texts]
+
+
+def test_the_cause_of_systemd_is_in_the_notice() -> None:
+    """The root process does not start, so it writes no line."""
+    causes = (
+        "Changing to the requested working directory failed: No such file or directory",
+        "Failed at step CHDIR spawning /srv/agent/.venv/bin/python: No such file",
+        "Main process exited, code=exited, status=200/CHDIR",
+        "Failed with result 'exit-code'.",
+    )
+    lines = [line for n in range(4) for line in _failed(n, *causes)]
+    found = start_problem(lines, START - timedelta(seconds=1), START)
+    assert found is not None
+    assert found.log == tuple(f"agentd.service: {text}" for text in causes)
+
+
+def test_the_lines_of_systemd_come_after_the_ones_of_the_agent() -> None:
+    lines = []
+    for n in range(4):
+        lines += [_line(f"Work {n}-{m}", n) for m in range(5)]
+        killed = "Main process exited, code=killed, status=9/KILL"
+        lines += _failed(n + 0.5, killed, "Failed with result 'oom-kill'.")
+    found = start_problem(lines, START - timedelta(seconds=1), START)
+    assert found is not None
+    assert len(found.log) == MAX_LOG_LINES + 2
+    assert found.log[-3:] == (
+        "Work 3-4",
+        "agentd.service: Main process exited, code=killed, status=9/KILL",
+        "agentd.service: Failed with result 'oom-kill'.",
+    )
+
+
 def test_the_log_of_the_notice_is_short() -> None:
     lines = [_line("x" * 5000, 1) for _ in range(50)]
     lines += [_line(ENDED, 2) for _ in range(3)]

@@ -1686,8 +1686,8 @@ The list is empty when the agent can work.
   or `inbox_limit`. A disk problem comes first, then `inbox_not_read` and
   `inbox_behind`. `inbox_limit` comes last.
 - `agent_not_started` (TASK-293.19): the program of the agent ended 3 times or more and
-  did not read the inbox `default` in this time. `log` has the last lines of its log, at
-  most 9 with 300 characters each. The machine wrote them, so show them as plain text.
+  did not read the inbox `default` in this time. `log` has the last lines of its log and
+  the causes that systemd names, at most 13 lines with 300 characters each. The machine wrote them, so show them as plain text.
   `log` is empty for each other code. The next read of the inbox ends this problem.
 - `model_not_callable` (TASK-247): the app blocks the first choice for a program
   with no model setting of its own. Another model can still be callable.
