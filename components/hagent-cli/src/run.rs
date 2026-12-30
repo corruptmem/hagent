@@ -24,6 +24,8 @@ const JSON: &str = "application/json";
 const DRAFT_STEP: Duration = Duration::from_secs(1);
 /// The app closes a draft with no change for 10 minutes.
 const DRAFT_ALIVE: Duration = Duration::from_secs(240);
+/// The most characters of a message, as in the app.
+const MAX_MESSAGE_TEXT: usize = 64_000;
 
 pub fn run(args: &Args) -> Result<()> {
     match args.cmd.run {
@@ -539,21 +541,18 @@ fn events(args: &Args, counted: &str) -> Result<()> {
         let whole = response.read()?;
         return print(args, &whole);
     }
-    let idle = wait(args);
+    if let Some(end) = end {
+        response.body.set_deadline(end, wait(args));
+    }
     let mut reader = BufReader::new(response.body);
     let mut count = 0.0;
     let mut last = None;
     let ended = loop {
-        let left = end.map(|e| e.saturating_duration_since(Instant::now()));
-        if left.is_some_and(|l| l.is_zero()) {
+        let next = next_event(&mut reader);
+        if end.is_some_and(|e| Instant::now() >= e) {
             return Ok(());
         }
-        let limit = left.map_or(idle, |l| l.min(idle));
-        reader
-            .get_ref()
-            .set_wait(limit)
-            .map_err(|e| Failure::local(e.to_string()))?;
-        match next_event(&mut reader) {
+        match next {
             Ok(Some(event)) => {
                 if let Some(failure) = stream_error(&event) {
                     return Err(failure);
@@ -568,7 +567,6 @@ fn events(args: &Args, counted: &str) -> Result<()> {
                 }
             }
             Ok(None) => break None,
-            Err(_) if end.is_some_and(|e| Instant::now() >= e) => return Ok(()),
             Err(err) => break Some(err),
         }
     };
@@ -706,12 +704,20 @@ impl Draft<'_> {
 }
 
 /// The time to the next change of the draft.
-fn pause_of(raw: &[u8]) -> Duration {
-    if raw.is_empty() {
-        DRAFT_ALIVE
-    } else {
-        DRAFT_STEP
+fn pause_of(quiet: bool) -> Duration {
+    if quiet { DRAFT_ALIVE } else { DRAFT_STEP }
+}
+
+/// Add as much of the next piece as fits, and report whether any text was lost.
+fn keep_text(pending: &mut String, remaining: &mut usize, text: &str) -> bool {
+    if let Some((cut, _)) = text.char_indices().nth(*remaining) {
+        pending.push_str(&text[..cut]);
+        *remaining = 0;
+        return true;
     }
+    pending.push_str(text);
+    *remaining -= text.chars().count();
+    false
 }
 
 /// Send stdin in pieces, until its end.
@@ -757,22 +763,30 @@ fn draft(args: &Args) -> Result<()> {
     .map_err(|e| Failure::local(e.to_string()))?;
     thread::spawn(move || read_input(&sender));
     let mut raw = Vec::new();
+    let mut pending = String::new();
+    let mut remaining = MAX_MESSAGE_TEXT;
+    let mut truncated = false;
     let mut sent = Instant::now();
     let mut fault = None;
     let is_cut = loop {
-        let found = input.recv_timeout(pause_of(&raw).saturating_sub(sent.elapsed()));
+        let quiet = pending.is_empty() && raw.is_empty();
+        let found = input.recv_timeout(pause_of(quiet).saturating_sub(sent.elapsed()));
         // A signal does not wait for the input that is in the queue.
         if signals::signal().is_some() {
             break true;
         }
         match found {
-            Ok(Input::Data(data)) => {
+            Ok(Input::Data(data)) if !truncated => {
                 // The first text of a quiet draft waits for one step too.
-                if raw.is_empty() {
+                if quiet {
                     let half = Instant::now().checked_sub(DRAFT_STEP / 2);
                     sent = sent.max(half.unwrap_or(sent));
                 }
                 raw.extend(data);
+                truncated = keep_text(&mut pending, &mut remaining, &take_text(&mut raw));
+                if truncated {
+                    raw.clear();
+                }
             }
             Ok(Input::End) | Err(RecvTimeoutError::Disconnected) => break false,
             Ok(Input::Stop) => break true,
@@ -780,18 +794,19 @@ fn draft(args: &Args) -> Result<()> {
                 fault = Some(text);
                 break true;
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            // After the limit, the program only reads on, so that the producer can end.
+            Ok(Input::Data(_)) | Err(RecvTimeoutError::Timeout) => {}
         }
         // Also when the input never pauses.
-        if sent.elapsed() >= pause_of(&raw) {
-            let text = take_text(&mut raw);
-            if !text.is_empty() || draft.id.is_some() {
-                draft.grow(&text)?;
+        if sent.elapsed() >= pause_of(pending.is_empty() && raw.is_empty()) {
+            if !pending.is_empty() || draft.id.is_some() {
+                draft.grow(&pending)?;
+                pending.clear();
             }
             sent = Instant::now();
         }
     };
-    let text = String::from_utf8_lossy(&raw).into_owned();
+    truncated |= keep_text(&mut pending, &mut remaining, &String::from_utf8_lossy(&raw));
     // A text that somebody cut off gets no pin and no notice.
     let fields = if is_cut {
         Map::new()
@@ -799,20 +814,27 @@ fn draft(args: &Args) -> Result<()> {
         draft.last.clone()
     };
     if draft.id.is_some() {
-        draft.patch(&text, Some(fields)).map_err(|e| draft.end(e))?;
-    } else if !text.is_empty() {
+        draft
+            .patch(&pending, Some(fields))
+            .map_err(|e| draft.end(e))?;
+    } else if !pending.is_empty() {
         if is_cut {
             draft.last = Map::new();
         }
-        draft.post(&text, true)?;
+        draft.post(&pending, true)?;
     } else if !is_cut {
         return Err(Failure::usage("stdin is empty: there is no text to send"));
     }
     if let Some(fault) = fault {
         return Err(Failure::local(format!("stdin: {fault}")));
     }
-    if draft.id.is_none() {
+    let Some(id) = &draft.id else {
         return Ok(());
+    };
+    if truncated && !is_cut {
+        let reason =
+            format!("the message {id} is final with its first {MAX_MESSAGE_TEXT} characters");
+        return Err(Failure::new("too_large", reason).next(format!("hagent-cli message get {id}")));
     }
     print(args, &draft.message)
 }

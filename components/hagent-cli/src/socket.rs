@@ -217,8 +217,9 @@ pub fn commands(args: &Args) -> Result<()> {
             Ok(Some(answer)) => answer,
             other => {
                 let timed_out = matches!(&other, Err(Error::Io(e)) if http::is_timeout(e));
-                if timed_out && end.is_some_and(|e| Instant::now() >= e) {
-                    break;
+                // The system can end the wait a little before --for ends.
+                if timed_out && left.is_some_and(|l| limit.is_none_or(|b| l <= b)) {
+                    continue;
                 }
                 if signals::signal().is_some() && open.is_empty() {
                     break;

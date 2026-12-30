@@ -934,7 +934,9 @@ the item says who did.",
         errors: MESSAGE_ERRORS,
         example: "make 2>&1 | hagent-cli message stream",
         notes: "The program sends the new text once a second. SIGINT and SIGTERM make the draft \
-final with the text so far, with no pin and no notice, and give exit 0.",
+final with the text so far, with no pin and no notice, and give exit 0. At most 64000 characters \
+go into the message. If stdin is longer, the program reads it to the end, makes the message \
+final with its options, and exits with 4.",
         check: "hagent-cli message list shows the draft.",
         run: Run::Draft,
         ..DEFAULT

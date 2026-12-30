@@ -486,7 +486,7 @@ Body fields with another name: `reply-to` sets `in_reply_to`.
 
 Errors: `bad_request`, `not_found`, `too_large`, `rate_limited`.
 
-The program sends the new text once a second. SIGINT and SIGTERM make the draft final with the text so far, with no pin and no notice, and give exit 0.
+The program sends the new text once a second. SIGINT and SIGTERM make the draft final with the text so far, with no pin and no notice, and give exit 0. At most 64000 characters go into the message. If stdin is longer, the program reads it to the end, makes the message final with its options, and exits with 4.
 
 ```sh
 make 2>&1 | hagent-cli message stream

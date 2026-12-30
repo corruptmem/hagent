@@ -340,6 +340,33 @@ fn a_stream_prints_events_and_a_signal_ends_it_with_0() {
 }
 
 #[test]
+fn a_quiet_stream_ends_while_heartbeats_continue() {
+    let channel = fake(|_, _, mut stream| {
+        stream.write_all(STREAM.as_bytes()).unwrap();
+        for _ in 0..13 {
+            if stream.write_all(b": ping\n\n").is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(300));
+        }
+    });
+    let start = Instant::now();
+    let found = channel.run(&["radio", "stream-records", "--for", "2"], b"");
+    assert_eq!(
+        (found.code, found.out.as_str(), found.err.as_str()),
+        (0, "", "")
+    );
+    assert!((Duration::from_millis(1900)..Duration::from_millis(3500)).contains(&start.elapsed()));
+}
+
+#[test]
+fn message_stream_help_gives_the_text_limit() {
+    let channel = drafts(None);
+    let found = channel.run(&["message", "stream", "--help"], b"");
+    assert!(found.out.contains("64000 characters"), "{}", found.out);
+}
+
+#[test]
 fn a_cut_stream_names_the_last_record() {
     let channel = fake(|_, _, mut stream| {
         stream.write_all(STREAM.as_bytes()).unwrap();
