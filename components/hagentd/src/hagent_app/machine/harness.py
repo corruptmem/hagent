@@ -394,6 +394,15 @@ class MachineHarness(BaseHarness):
         database row, so the run finds it again."""
         return request.source in {"chat", "room", "outside"}
 
+    async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
+        """True for a trigger whose last item still waits in the inbox: the new
+        fire merges into it."""
+        spec = item_spec(request, agent.definition.result.type)
+        delivery = self._runtime.delivery()
+        if delivery is None or spec is None or spec.merge_key is None:
+            return False
+        return await delivery.inbox.merges(agent.id, request.inbox, spec.merge_key)
+
     def keeps_on_stop(self, run: HarnessRun) -> bool:
         """The invocation stays running when the app stops: its item stays in
         the inbox, and the next start resumes the wait (``resumes``)."""

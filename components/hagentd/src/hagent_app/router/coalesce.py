@@ -1,6 +1,6 @@
 """Merge waiting event and schedule invocations into one (task-57).
 
-In mode ``queued``, the router merges waiting invocations of one agent that
+The router merges waiting invocations of one agent that
 have the same **merge key** (design section 9.6). The merge key is the
 source and the trigger ID (``event`` or ``schedule``). So parts of one
 trigger merge, and two triggers never merge. The data keys keep the names
@@ -40,13 +40,13 @@ from typing import Any
 
 from hagent_app.router.models import InvocationRequest
 
-# The sources that a definition can mark as mergeable, and the caller key
+# The sources that merge, and the caller key
 # that names the subscription or the schedule of each one.
 KEY_FIELDS = {"event": "subscription_id", "schedule": "schedule_id"}
 MERGEABLE_SOURCES = frozenset(KEY_FIELDS)
 # The reserved key of the merge metadata in the caller data.
 COALESCED_KEY = "coalesced"
-# The default of ``concurrency.coalesce_max_changes``.
+# The most ``changes`` (or ``events``) entries of one merged invocation.
 MAX_CHANGES = 100
 # The most fires in ``schedules``. The newest ones stay.
 MAX_SCHEDULES = 20

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
-import json
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
@@ -24,7 +23,7 @@ from hagent_app.agents.models import (
     ResetKeep,
 )
 from hagent_app.agents.service import AgentService
-from hagent_app.agents.store import parse_definition
+from hagent_app.agents.store import parse_written
 from hagent_app.common.people import Person, person_of
 from hagent_app.harness.descriptor import (
     DESCRIPTORS,
@@ -104,7 +103,7 @@ def _definition(body: dict[str, Any], *, new: bool = False) -> AgentDefinition:
     raw = body.get("definition")
     if not isinstance(raw, dict):
         raise ApiError(400, "invalid_body", "the body needs a definition object")
-    return parse_definition(json.dumps(fill_new_agent(raw) if new else raw))
+    return parse_written(fill_new_agent(raw) if new else raw)
 
 
 def _optional_int(body: dict[str, Any], key: str) -> int | None:

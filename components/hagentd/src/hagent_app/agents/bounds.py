@@ -313,23 +313,14 @@ def _check_limits(
 def _check_runs(
     child: AgentDefinition, parent: AgentDefinition, name: str
 ) -> list[dict[str, Any]]:
-    """Concurrency: no more runs than the parent. (The minimum wake-up
-    bound went with TASK-160.)"""
-    errors: list[dict[str, Any]] = []
-    if child.concurrency.mode == "parallel" and parent.concurrency.mode != "parallel":
-        errors.append(
-            _error(
-                ["concurrency", "mode"],
-                f"{name} does not run in parallel; choose another mode",
-            )
-        )
-    errors += _not_above(
-        ["concurrency", "queue_size"],
-        child.concurrency.queue_size,
-        parent.concurrency.queue_size,
+    """Concurrency: no more unanswered items than the parent. (The minimum
+    wake-up bound went with TASK-160.)"""
+    return _not_above(
+        ["concurrency", "max_unanswered"],
+        child.concurrency.max_unanswered,
+        parent.concurrency.max_unanswered,
         name,
     )
-    return errors
 
 
 # Optional limits that a sub-agent takes from its parent when it leaves them

@@ -160,7 +160,6 @@ export interface AutomationRights {
   change: boolean;
 }
 export type ResultType = "none" | "text" | "structured";
-export type ConcurrencyMode = "queued" | "single" | "restart" | "parallel";
 /** The on-failure result mode (design section 9.7). */
 export type FallbackMode = "last_result" | "fixed" | "no_change" | "error";
 
@@ -255,13 +254,9 @@ export interface AgentDefinition {
     daily_usd: number | null;
   };
   concurrency: {
-    mode: ConcurrencyMode;
-    queue_size: number;
-    /** Merge waiting invocations of coalesce_sources (task-57). */
-    coalesce: boolean;
-    coalesce_sources: ("event" | "schedule")[];
-    /** The most changes of one merged invocation. 10 to 1000. */
-    coalesce_max_changes: number;
+    /** The most items of one inbox with no answer yet. 1 to 100. */
+    max_unanswered: number;
+    when_full: "refuse" | "replace_oldest";
   };
   on_failure: { mode: FallbackMode; value: unknown };
   /** The fallback skills of the core (design section 13.7). */

@@ -3,7 +3,7 @@
 ``RouterComponent.submit(request)`` handles one invocation in this order:
 
 1. If the agent does not exist or is turned off, refuse it with an error.
-2. Apply the concurrency mode of the agent to its queue (section 9.6).
+2. Apply the limit of the unanswered items of the agent (section 9.6).
 3. When the invocation starts, read the agent snapshot. The invocation
    keeps it to the end, so that a change takes effect only between
    invocations.
@@ -20,7 +20,9 @@ Terms:
 
 - **Lane**: the queue of one agent, or of one Assist conversation. Each
   inbox of an agent other than ``default`` has its own lane (TASK-266.2).
-- **Active job**: a running invocation that nobody cancelled.
+- **Active job**: a running invocation that nobody cancelled and that the harness
+  does not hold yet.
+- **Unanswered job**: a job that waits, is active, or that the harness holds.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
 from hagent_app.agents.bounds import ancestor_errors
@@ -70,7 +72,6 @@ from hagent_app.router.models import (
     AGENT_NOT_FOUND,
     AGENT_OFF,
     ASSIST_OFF,
-    BUSY,
     CANCELLED,
     CHAT_SOURCE,
     EXCEEDS_PARENT,
@@ -78,6 +79,7 @@ from hagent_app.router.models import (
     HARNESS_UNAVAILABLE,
     INPUT_SOURCE,
     KEPT_SOURCES,
+    MAX_KEPT_MESSAGES,
     MAX_WAITING_INPUTS,
     NO_LAST_RESULT,
     NOT_RUNNING,
@@ -102,10 +104,6 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The default limit of merged changes (task-57). The lane field ``coalesce``
-# hides the module name inside the class body.
-_MAX_CHANGES = coalesce.MAX_CHANGES
-
 
 def _router_config(config: Config) -> RouterConfig:
     """The ``router`` options. Ignore an option that an earlier version had."""
@@ -117,56 +115,33 @@ def _router_config(config: Config) -> RouterConfig:
     return config.section("router", RouterConfig)
 
 
-def _mode_refusal(
-    mode: Mode, size: int, lane: _Lane, *, source: str, operator: bool = False
-) -> tuple[str, str] | None:
-    """The refusal of the concurrency mode for a new invocation, or None.
-    ``operator``: the typed operator flag of the invocation.
-
-    The changes of inputs have a limit of their own (TASK-272). The harness counts
-    the ones that it holds, because there a change can still merge."""
-    if source == INPUT_SOURCE:
-        if sum(_is_input(j) for j in lane.waiting) >= MAX_WAITING_INPUTS:
-            return QUEUE_FULL, f"{MAX_WAITING_INPUTS} changes wait for the agent"
-        return None
-    active = sum(not _is_input(j) for j in lane.active)
-    waiting = sum(not _is_input(j) for j in lane.waiting)
-    if mode == "single" and (active or waiting):
-        return BUSY, "the agent is busy (mode single)"
-    # An invocation that the harness holds still counts (TASK-151). A
-    # flagged message counts only the held flagged messages, so held
-    # unflagged messages never refuse it (TASK-142).
-    held = lane.held(operator=operator)
-    if mode == "queued" and (active or waiting or held) and waiting + held >= size:
-        return QUEUE_FULL, f"the queue holds {size}"
-    if mode == "parallel" and active >= size:
-        return QUEUE_FULL, f"{size} invocations run"
-    return None
-
-
 def _is_input(job: _Job) -> bool:
     return job.request.source == INPUT_SOURCE
 
 
-def _set_merge(
-    lane: _Lane, agent: Agent, request: InvocationRequest, mode: Mode
-) -> None:
-    """Set the merge settings of the lane of ``request`` (task-57).
+@dataclass(frozen=True, slots=True)
+class _Limit:
+    """The most unanswered invocations of one lane, and the rule for one more."""
 
-    Only the agent lane in mode ``queued`` merges. A conversation lane and
-    the other modes never merge.
-    """
-    concurrency = agent.definition.concurrency
-    lane.max_changes = concurrency.coalesce_max_changes
-    if (
-        request.conversation_id
-        or mode != "queued"
-        or concurrency.mode != "queued"
-        or not concurrency.coalesce
-    ):
-        lane.coalesce = frozenset()
-        return
-    lane.coalesce = frozenset(concurrency.coalesce_sources) & coalesce.MERGEABLE_SOURCES
+    size: int
+    replace: bool = False
+    # Count only the messages that nothing replaces (``KEPT_SOURCES``).
+    kept_only: bool = False
+
+
+def _limit_refusal(
+    limit: _Limit, lane: _Lane, request: InvocationRequest
+) -> tuple[str, str] | None:
+    """The refusal of a new invocation that takes a place, or ``None``."""
+    if request.source == INPUT_SOURCE:
+        # The changes of inputs have a limit of their own (TASK-272). The harness
+        # counts the ones that it holds, because there a change can still merge.
+        if sum(_is_input(j) for j in lane.waiting) >= MAX_WAITING_INPUTS:
+            return QUEUE_FULL, f"{MAX_WAITING_INPUTS} changes wait for the agent"
+        return None
+    if limit.replace or len(lane.unanswered(request, limit)) < limit.size:
+        return None
+    return QUEUE_FULL, f"{limit.size} invocations have no answer yet"
 
 
 def _join_trigger_fire(job: _Job, request: InvocationRequest) -> None:
@@ -202,7 +177,6 @@ def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] 
     return None
 
 
-type Mode = Literal["queued", "single", "restart", "parallel"]
 type ResultListener = Callable[[InvocationResult], None]
 
 
@@ -217,8 +191,12 @@ class _Job:
     request: InvocationRequest
     future: asyncio.Future[InvocationResult]
     task: asyncio.Task[None] | None = None
-    # "cancelled" (restart mode or ``cancel``) or "app_stopped".
+    # "cancelled" (a newer invocation or ``cancel``) or "app_stopped". It is set
+    # one time: a second cancel of the task would stop the record of the end.
     cancel_reason: str | None = None
+    # The job has its result. Only the record of its parts and the delivery are
+    # left, so nothing cancels it any more.
+    ended: bool = False
     # The task ran its first step.
     begun: bool = False
     agent: Agent | None = None
@@ -288,20 +266,15 @@ class _JobRun:
 @dataclass(eq=False, slots=True)
 class _Lane:
     key: str
-    mode: Mode = "queued"
-    running: set[_Job] = field(default_factory=set)
+    # In the order of the start. A dict, because a set has no order.
+    running: dict[_Job, None] = field(default_factory=dict)
     waiting: deque[_Job] = field(default_factory=deque)
-    # The sources that merge in this lane (task-57). Empty: no merge.
-    coalesce: frozenset[str] = frozenset()
-    max_changes: int = _MAX_CHANGES
 
-    def mergeable(self, job: _Job) -> bool:
-        """True if ``job`` can merge with another job of this lane."""
-        return (
-            job.request.source in self.coalesce
-            and coalesce.merge_key(job.request) is not None
-            and job.cancel_reason is None
-        )
+    @staticmethod
+    def mergeable(job: _Job) -> bool:
+        """True if ``job`` can merge with another waiting job of this lane
+        (task-57)."""
+        return coalesce.merge_key(job.request) is not None and job.cancel_reason is None
 
     def merge_target(self, job: _Job) -> _Job | None:
         """The waiting job with the merge key of ``job``, or None.
@@ -325,17 +298,30 @@ class _Lane:
     def active(self) -> list[_Job]:
         return [j for j in self.running if j.cancel_reason is None and not j.released]
 
-    def held(self, *, operator: bool = False) -> int:
-        """The running invocations that the harness holds (TASK-151), but not the
-        changes of inputs: they have a limit of their own.
-        ``operator``: count only the messages with the operator flag."""
-        return sum(
-            1
-            for j in self.running
-            if j.released
+    def unanswered(self, request: InvocationRequest, limit: _Limit) -> list[_Job]:
+        """The jobs that count against ``limit`` for ``request``, the oldest
+        first.
+
+        The changes of inputs have a limit of their own (TASK-272). A message with
+        the operator flag counts only the messages with the flag, so other held
+        messages never refuse it (TASK-142)."""
+        return [
+            j
+            for j in (*self.running, *self.waiting)
+            if j.cancel_reason is None
+            and not j.ended
             and not _is_input(j)
-            and j.cancel_reason is None
-            and (j.request.operator or not operator)
+            and (j.request.operator or not request.operator)
+            and not (limit.replace and j.request.source in KEPT_SOURCES)
+            and not (limit.kept_only and j.request.source not in KEPT_SOURCES)
+        ]
+
+    def fire_goes_in(self, request: InvocationRequest) -> bool:
+        """True if an active job puts an earlier fire of the trigger of
+        ``request`` into the inbox now. The new fire merges into that item."""
+        key = coalesce.merge_key(request)
+        return key is not None and any(
+            coalesce.merge_key(j.request) == key for j in self.active
         )
 
     @property
@@ -465,8 +451,10 @@ class RouterComponent:
             self._unsubscribe = None
         jobs = [j for lane in self._lanes.values() for j in lane.running]
         for job in jobs:
-            if job.task is not None and not job.task.done():
-                job.cancel_reason = job.cancel_reason or "app_stopped"
+            # A job that a cancel ends already, or that has its result, still
+            # records its end: the stop only waits for it.
+            if job.cancel_reason is None and not job.ended and job.task is not None:
+                job.cancel_reason = "app_stopped"
                 job.task.cancel()
         tasks = [j.task for j in jobs if j.task is not None]
         if tasks:
@@ -475,7 +463,9 @@ class RouterComponent:
             await asyncio.gather(*list(self._changes), return_exceptions=True)
         for lane in self._lanes.values():
             heads = [*lane.waiting, *jobs]
-            for job in [*lane.waiting, *(p for j in heads for p in j.parts)]:
+            # ``jobs`` too: the stop can cancel a task before its first step, and
+            # then nothing else ends the job.
+            for job in [*heads, *(p for j in heads for p in j.parts)]:
                 if not job.future.done():
                     job.future.set_result(
                         self._refusal(job, NOT_RUNNING, "the app stops; it runs later")
@@ -618,24 +608,15 @@ class RouterComponent:
                 await self._refuse(job, *refusal)
                 return handle
             lane = self._lanes.setdefault(request.queue_key, _Lane(request.queue_key))
-            mode, size = self._mode(agent, request)
-            lane.mode = mode
-            _set_merge(lane, agent, request, mode)
-            # A mergeable invocation merges into the waiting one with the
-            # same merge key (task-57). It takes no queue slot, so the queue
-            # limit does not refuse it.
-            merges = lane.merge_target(job) is not None
-            refusal = (
-                None
-                if merges
-                else _mode_refusal(
-                    mode,
-                    size,
-                    lane,
-                    source=request.source,
-                    operator=request.operator,
-                )
+            limit = self._limit(agent, request)
+            # An invocation that merges into one that waits takes no place, so
+            # the limit does not refuse it (task-57).
+            merges = lane.merge_target(job) is not None or (
+                request.source != INPUT_SOURCE
+                and len(lane.unanswered(request, limit)) >= limit.size
+                and await self._merges(agent, lane, request)
             )
+            refusal = None if merges else _limit_refusal(limit, lane, request)
             if refusal is not None:
                 await self._refuse(job, *refusal)
                 return handle
@@ -647,37 +628,33 @@ class RouterComponent:
             # The target can start during the insert: look again.
             target = lane.merge_target(job)
             if target is not None:
-                self._add_part(lane, target, job)
+                self._add_part(target, job)
                 return handle
-            if mode == "restart":
-                # A message of another agent and a change of an input are never
-                # cancelled by a restart (task-55 review L2, TASK-271): the
-                # sender got "queued" and does not learn of a loss.
-                for other in [*lane.running, *lane.waiting]:
-                    if other.request.source not in KEPT_SOURCES:
-                        self._cancel_job(lane, other, "cancelled")
+            if limit.replace and not merges:
+                replaced = lane.unanswered(request, limit)
+                for other in replaced[: len(replaced) - limit.size + 1]:
+                    self._cancel_job(lane, other, "cancelled")
             lane.waiting.append(job)
             self._pump(lane)
         return handle
 
-    def _add_part(self, lane: _Lane, head: _Job, part: _Job) -> None:
+    @staticmethod
+    def _add_part(head: _Job, part: _Job) -> None:
         """Merge ``part`` into the waiting job ``head`` (task-57).
 
         Only memory changes: the row of the part stays ``queued`` until the
         head ends (``_settle_parts``). Synchronous, so the head cannot start
         between the merge of its data and the record of the part.
         """
-        head.request = coalesce.merge(
-            head.request, part.request, max_changes=lane.max_changes
-        )
+        head.request = coalesce.merge(head.request, part.request)
         head.parts += [part, *part.parts]
         part.parts = []
 
     def _absorb(self, lane: _Lane, head: _Job) -> None:
         """Merge the waiting jobs with the merge key of ``head`` into it.
 
-        This finds work after a restart, or after a change of the setting:
-        new jobs normally merge when they arrive.
+        This finds work after a restart: new jobs normally merge when they
+        arrive.
         """
         if not lane.mergeable(head):
             return
@@ -685,7 +662,7 @@ class RouterComponent:
         for other in [w for w in lane.waiting if lane.mergeable(w)]:
             if coalesce.merge_key(other.request) == key:
                 lane.waiting.remove(other)
-                self._add_part(lane, head, other)
+                self._add_part(head, other)
 
     async def _settle_parts(self, job: _Job, result: InvocationResult) -> None:
         """End the parts of a job that ended. Never raises.
@@ -741,7 +718,11 @@ class RouterComponent:
         """
         for lane in self._lanes.values():
             for job in [*lane.running, *lane.waiting]:
-                if job.id == invocation_id and job.cancel_reason is None:
+                if (
+                    job.id == invocation_id
+                    and job.cancel_reason is None
+                    and not job.ended
+                ):
                     self._cancel_job(lane, job, "cancelled")
                     self._pump(lane)
                     return True
@@ -801,27 +782,37 @@ class RouterComponent:
 
     # ------------------------------------------------------------ lanes
 
-    def _mode(self, agent: Agent, request: InvocationRequest) -> tuple[Mode, int]:
+    def _limit(self, agent: Agent, request: InvocationRequest) -> _Limit:
+        """The limit for ``request`` in its lane (design section 9.6)."""
         if request.conversation_id:
-            # Assist runs the messages of one conversation in order. The
-            # chat of an agent is one conversation, so its messages run one
-            # at a time, outside the concurrency mode of the agent. A chat
-            # message that the harness holds frees the queue (TASK-151,
-            # ``_release``).
-            return "queued", self._config.assist_queue_size
+            # A conversation has a limit of its own, outside the one of the
+            # definition. The chat of an agent is one conversation.
+            return _Limit(self._config.assist_queue_size)
         concurrency = agent.definition.concurrency
-        if request.source in KEPT_SOURCES and concurrency.mode == "restart":
-            # A message never cancels the work of another agent
-            # (task-55), and a change of an input never cancels another one
-            # (TASK-271): it waits as in mode queued.
-            return "queued", concurrency.queue_size
-        return concurrency.mode, concurrency.queue_size
+        if concurrency.when_full == "refuse":
+            return _Limit(concurrency.max_unanswered)
+        if request.source in KEPT_SOURCES:
+            # A message never cancels the work of another agent (task-55), and a
+            # newer invocation never cancels a message: its sender got "queued"
+            # and does not learn of a loss.
+            return _Limit(MAX_KEPT_MESSAGES, kept_only=True)
+        return _Limit(concurrency.max_unanswered, replace=True)
+
+    async def _merges(
+        self, agent: Agent, lane: _Lane, request: InvocationRequest
+    ) -> bool:
+        """True if the item of ``request`` merges into one that waits in the
+        inbox of the agent, or that goes in now."""
+        harness = self.harnesses.find(agent)
+        return lane.fire_goes_in(request) or (
+            harness is not None and await harness.merges(agent, request)
+        )
 
     def _pump(self, lane: _Lane) -> None:
-        """Start waiting jobs while the mode permits it."""
+        """Start the next waiting job when no job is active."""
         if self._stopping:
             return
-        while lane.waiting and (lane.mode == "parallel" or not lane.active):
+        while lane.waiting and not lane.active:
             job = lane.waiting.popleft()
             self._absorb(lane, job)
             self._start(lane, job)
@@ -840,13 +831,13 @@ class RouterComponent:
             self._pump(lane)
 
     def _start(self, lane: _Lane, job: _Job) -> None:
-        lane.running.add(job)
+        lane.running[job] = None
         job.task = asyncio.create_task(self._run(job), name=f"invocation-{job.id}")
         job.task.add_done_callback(lambda _t: self._done(lane, job))
         self._notify_activity(job.request.agent_id)
 
     def _done(self, lane: _Lane, job: _Job) -> None:
-        lane.running.discard(job)
+        lane.running.pop(job, None)
         if not self._stopping:
             self._pump(lane)
             if not lane.running and not lane.waiting:
@@ -854,6 +845,8 @@ class RouterComponent:
         self._notify_activity(job.request.agent_id)
 
     def _cancel_job(self, lane: _Lane, job: _Job, reason: str) -> None:
+        if job.cancel_reason is not None or job.ended:
+            return
         job.cancel_reason = reason
         if job in lane.waiting:
             lane.waiting.remove(job)
@@ -920,6 +913,7 @@ class RouterComponent:
             result = await asyncio.shield(
                 self._fallback(job, "runtime_unavailable", error=repr(err))
             )
+        job.ended = True
         await asyncio.shield(self._settle_parts(job, result))
         self._deliver(job, result)
 
@@ -1149,12 +1143,6 @@ class RouterComponent:
                 len(rows) - resumed,
             )
         for lane in list(self._lanes.values()):
-            first = lane.waiting[0].request
-            # A conversation lane keeps the mode ``queued`` and never merges.
-            agent = None if first.conversation_id else await reader.get(first.agent_id)
-            if agent is not None:
-                mode, _ = self._mode(agent, first)
-                _set_merge(lane, agent, first, mode)
             self._pump(lane)
 
     # ------------------------------------------------------------ helpers

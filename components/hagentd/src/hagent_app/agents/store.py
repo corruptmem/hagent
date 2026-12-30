@@ -21,7 +21,7 @@ from hagent_app.agents.bounds import (
     MAX_TREE_SUB_AGENTS,
     ancestor_errors,
 )
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import AgentDefinition, refused_merge_fields
 from hagent_app.agents.models import (
     Agent,
     AgentNotFoundError,
@@ -89,6 +89,23 @@ def parse_definition(text: str | bytes) -> AgentDefinition:
     except ValidationError as err:
         msg = "the agent definition is not valid"
         raise DefinitionInvalidError(msg, validation_details(err)) from err
+
+
+def parse_written(raw: Mapping[str, Any]) -> AgentDefinition:
+    """The definition ``raw`` that a client sends. As ``parse_definition``, but it
+    also refuses an old field that no longer has an effect. A stored definition
+    with such a field loads."""
+    if fields := refused_merge_fields(raw):
+        msg = "the agent definition is not valid"
+        why = "the app always merges a trigger into its item that waits"
+        raise DefinitionInvalidError(
+            msg,
+            [
+                {"loc": ["concurrency", f], "msg": why, "type": "removed_field"}
+                for f in fields
+            ],
+        )
+    return parse_definition(json.dumps(raw))
 
 
 # ----------------------------------------------------------------- reads

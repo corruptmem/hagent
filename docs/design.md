@@ -727,7 +727,7 @@ machine path reads these parts (`design-machine.md` section 5.9):
 | Notes | `tools.notes`: the right to change the notes of entities and devices (section 8). |
 | Guardrails | The number of managed outputs and inputs, their changes in 60 s, and the permitted keys and platforms (section 11). |
 | Budget | A daily cost limit. An empty value uses the default agent budget of the settings (section 17). |
-| Concurrency | How the router handles an invocation that arrives while another runs (section 9.6). |
+| Concurrency | The most unanswered items of each inbox, and what happens to one more (section 9.6). |
 | On failure | What the router returns when the agent gives no result (section 9.7). |
 | Skills | Up to 20 skills by name and an optional version (section 13.7). |
 | Peers | The peer agents whose messages the agent accepts, and the limits (section 7.7). |
@@ -941,8 +941,8 @@ paths.
 
 **Rate.** The service counts the peer invocations of the receiver from the
 sender in the last hour, from the invocation table, so the count holds
-across a restart. A message that the router refused at once (`busy`,
-`queue_full`) counts too. A message that was cancelled before it started
+across a restart. A message that the router refused at once
+(`queue_full`) counts too. A message that was cancelled before it started
 does not count. One lock covers the count and the submit. No limit applies
 to the total of all senders of one receiver: the hourly limit for each
 pair and the daily budget of the receiver are the bounds.
@@ -971,9 +971,9 @@ The receiver invocation is independent of the sender:
   receiver pays from its own budget, under its own limits. The cost of
   the sender invocation does not include it.
 - A cancel of the sender does not cancel it.
-- In concurrency mode `restart`, a peer message waits as in mode `queued`:
-  a peer never cancels the work of another agent. A later invocation does
-  not cancel a waiting or running peer message either, so a message is
+- With the rule `replace_oldest` (section 9.6), a peer message replaces nothing: a
+  peer never cancels the work of another agent. A later invocation does
+  not replace a peer message either, so a message is
   never lost without a record.
 
 **Tools.** The `peer` tool group (section 8) has `peer.list` and
@@ -1429,10 +1429,6 @@ fields of a stored definition. New saves store the new form.
   area) is in the new baseline, so the monitor never reports that growth.
   This occurs once.
 
-The rule "concurrency `parallel` only for an agent with no outputs" went
-with the field `outputs`. A load must not fail for a stored definition,
-and the converted form cannot tell an old output from a control entity.
-
 **Grants.** A machine agent asks for access with a harness request
 (`docs/design-machine.md` section 5.10). An approval adds the granted
 control targets to `control` and the read targets to `read`. No level
@@ -1581,7 +1577,7 @@ The router handles each invocation in this sequence:
 
 1. If the agent is turned off, or its harness is not available, it refuses
    the invocation with an error.
-2. It applies the concurrency mode of the agent (section 9.6).
+2. It applies the limit of the unanswered items of the agent (section 9.6).
 3. It gives the invocation to the harness of the agent (section 6.3). The
    machine harness puts one item into the inbox of the agent
    (`design-machine.md` section 7.1).
@@ -1599,66 +1595,81 @@ app checks the model, reserves the cost and records each call.
 ### 9.6 Concurrency
 
 Invocations for one agent can arrive at the same time, for example from an
-automation, an event trigger and the review. Each agent has one queue. The
-concurrency mode in the definition sets what happens when an invocation
-arrives while another one runs. The modes have the same names and meanings
-as HA automation modes:
+automation, an event trigger and the review. The router puts each one into the
+inbox of the agent as one item, in the order of arrival (`design-machine.md`
+section 7.1). The agent decides when it reads an item, and how many items it
+works on.
 
-| Mode | Behaviour |
+An **unanswered item** is an invocation whose item has no end yet: the router puts
+it into the inbox now, it waits there, or the agent has it. The definition sets a
+limit of the unanswered items of each inbox, and the rule for one more item:
+
+| Field | Value |
 |---|---|
-| `queued` (default) | The new invocation waits, and runs when the current one ends. The queue holds 10 invocations by default. |
-| `single` | The new invocation fails at once with an error. |
-| `restart` | The runtime cancels the current invocation, and starts the new one. A cancelled invocation writes nothing more. A peer message, a mention in a room and a change of a managed input wait as in mode `queued`, and nothing cancels them. |
-| `parallel` | Both run. The user chooses this only for agents with no outputs. |
+| `concurrency.max_unanswered` | The limit, 1 to 100. The default is 10. |
+| `concurrency.when_full` | `refuse` (default): the new invocation fails at once with `queue_full`. `replace_oldest`: the oldest unanswered invocation ends with the status `cancelled`, and the new one takes its place. |
 
-**Coalesced invocations (task-57).** An agent that subscribes to noisy
-entities can get more events than it can answer. In mode `queued`, the
-router therefore merges waiting invocations of one agent with the same
-**merge key**: the source and the trigger ID (`event` or `schedule`).
+- A replaced item that still waits leaves the inbox, so the agent never gets it. When
+  the agent has the item already, the agent can go on with it. The caller does not
+  get its result.
+- Each replaced invocation has its own end: the caller and the history get it.
+- Nothing replaces a peer message, a mention in a room, a message of a connected
+  program or a change of a managed input. With `replace_oldest`, these messages do not
+  count against `max_unanswered`. They have a limit of their own of 100.
+- The changes of managed inputs have a limit of their own with each rule
+  (`design-machine.md` section 5.3.1).
+- The count is in the memory of the app. After a start of the app, an item whose
+  invocation ended with the last run does not count.
 
-- A new invocation merges into the waiting invocation with its merge key.
-  It takes no queue slot, so each merge key holds at most one waiting
-  invocation.
-- When an invocation starts, it takes every other waiting invocation with
-  its merge key. This covers the queue of the last app run.
-- The invocation that runs (the head) gets the merged input: every change
-  in order, the latest state of each entity, and each fire of the
-  schedule. One item of the inbox answers the whole burst.
-  `docs/api.md` ("Event and schedule data") gives the shape and the
-  limits.
-- A merged invocation (a part) ends with its head: with the status
-  `coalesced` and the ID of the head, no model call and no cost. A part of
-  a cancelled head ends `cancelled`. A part of a head that the app stop
-  interrupts stays queued, and runs after the next start.
+**Definitions from before TASK-292.24.** They have the fields `mode`, `queue_size`,
+`coalesce`, `coalesce_sources` and `coalesce_max_changes`. The app reads them as
+follows, with no change of the stored text:
 
-The
-definition sets the mergeable sources (`concurrency.coalesce_sources`,
-`event` and `schedule` by default), the limit of merged changes, and can
-turn the merge off (`concurrency.coalesce`). Chat, Assist,
-`hagent.invoke`, AI Task, wake-up, peer, parent and test invocations carry
-a request that a person or another agent waits for, so they never merge.
+| Old | New |
+|---|---|
+| `mode: queued` | `max_unanswered` is `queue_size`, `when_full` is `refuse`. |
+| `mode: single` | `max_unanswered` is 1, `when_full` is `refuse`. |
+| `mode: restart` | `max_unanswered` is 1, `when_full` is `replace_oldest`. |
+| `coalesce*` | No field. The merge below is always on. The management API refuses a value that is not the old default. |
+
+**Merged triggers.** An agent that subscribes to noisy entities can get more events
+than it can answer. So a new fire of a trigger merges into the item of the same
+trigger that still waits in the inbox (`design-machine.md` section 7.1). It needs no
+place, so the limit never refuses it.
+
+A fire can also arrive while the router puts an item into the inbox. It then waits in
+the queue of the router for some milliseconds. Such invocations with the same **merge
+key** become one invocation (task-57). The merge key is the source and the trigger ID
+(`event` or `schedule`). The same occurs at the start of the app with the queue of
+the last run.
+
+- The invocation that goes on (the head) gets the merged input: every change in
+  order, the latest state of each entity, and each fire of the schedule.
+  `docs/api.md` ("Event and schedule data") gives the shape and the limits.
+- A merged invocation (a part) ends with its head: with the status `coalesced` and
+  the ID of the head, no model call and no cost. A part of a cancelled head ends
+  `cancelled`. A part of a head that the app stop interrupts stays queued, and runs
+  after the next start.
+
+Chat, Assist, `hagent.invoke`, AI Task, peer and parent invocations carry a request
+that a person or another agent waits for, so they never merge.
 The router also does not merge the changes of a managed input: the inbox of
 the machine agent merges them (`design-machine.md` section 5.7.6).
-A review (an invocation with `data.review`, section 14) never merges
-either: each review runs on its own. One exception (TASK-160): a further
+A review (an invocation with `data.review`, section 14) does not merge in the router
+either. One exception (TASK-160): a further
 fire of a conversation trigger joins the waiting review of the same
-trigger, so that a busy agent does not get a stack of the same turn. A
-fire while that review runs waits for its own turn.
+trigger, so that a busy agent does not get a stack of the same turn.
 A merge never crosses agents.
-The other modes never merge: `single` refuses, `restart` keeps only the
-newest, and `parallel` runs each one.
 
 Each Assist conversation has its own queue, so that a person does not
 wait for background work. Each agent has one chat queue for the same
-reason. The chat messages of the agent run one at a time in it, so two
-chat turns never run on the same history at the same time. The Assist
-and chat queues use mode `queued`, outside the concurrency mode of the
-agent.
+reason. The limit of these queues is `router.assist_queue_size`, with the rule
+`refuse`, outside the limit of the definition.
 
-The machine harness releases the lane as soon as the item is in the inbox.
+The machine harness releases the queue as soon as the item is in the inbox.
 So a chat message or a trigger never waits for the work before it. Each inbox
-other than `default` has its own queue (TASK-266.2), so items that nobody reads
-in one inbox do not fill the queue of another one.
+other than `default` has its own queue and its own count (TASK-266.2), so items that
+nobody reads in one inbox do not fill another one.
 
 A change of the definition takes effect between invocations. An invocation
 uses the version that was active when it started.
@@ -2704,7 +2715,7 @@ Removed by TASK-255: the example used rules and knowledge stores.
 | `admin` scope | A blanket scope: full access to HA, with no narrower form. |
 | Indirect services | Denied for `read` and `control` scopes unless the scope names each one (section 8). |
 | Prompt injection | The scope check, the egress list and the budget limit the effect. |
-| Concurrency | A per-agent queue with HA automation modes. `queued` by default. |
+| Concurrency | A limit of the unanswered items of each inbox. One more item fails, or replaces the oldest. |
 | On-failure result | `last_result` by default. Used when the agent gives no result in time. |
 | Versions | Definitions have unchanging versions and a restore. |
 | Own writes | Recognised by HA context IDs, and ignored by event triggers by default. |

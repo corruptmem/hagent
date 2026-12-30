@@ -1126,6 +1126,13 @@ class Inbox:
             self._room_item(put.item)
         return put
 
+    async def merges(self, agent_id: str, inbox: str, merge_key: str) -> bool:
+        """True when a new trigger with ``merge_key`` merges into a queued one."""
+        found = await self._db.run(
+            lambda c: _merge_target(c, agent_id, inbox, "trigger", merge_key)
+        )
+        return found is not None
+
     async def has_input_room(
         self, agent_id: str, inbox: str, merge_key: str | None
     ) -> bool:

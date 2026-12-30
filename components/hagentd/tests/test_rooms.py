@@ -742,11 +742,11 @@ async def test_a_router_fault_for_one_mention_does_not_stop_the_others(
     assert len(await rooms.items(b, wait=20)) == 1
 
 
-async def test_a_mention_waits_behind_work_in_mode_restart(rooms: Rooms) -> None:
+async def test_a_mention_does_not_replace_another_one(rooms: Rooms) -> None:
     a, b = await _linked(rooms.env, "Ada", "Ben")
     data = b.definition.to_data()
     data["peers"] = {"send_to": [a.id], "accept_from": [a.id]}
-    data["concurrency"]["mode"] = "restart"
+    data["concurrency"] = {"max_unanswered": 1, "when_full": "replace_oldest"}
     await rooms.env.h.agents.update(b.id, AgentDefinition.from_json(json.dumps(data)))
     room = await rooms.room(a, b)
     await rooms.post(a, room, b, text="one")

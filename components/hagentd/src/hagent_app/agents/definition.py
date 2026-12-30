@@ -35,7 +35,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from hagent_app.common.egress_hosts import MAX_ENTRIES, HostError, parse_entry
-from hagent_app.harness.descriptor import DESCRIPTORS, Feature
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import LEGACY_KIND, MACHINE
 from hagent_app.providers.reasoning import ReasoningEffort
 
@@ -660,36 +660,58 @@ class Budget(_Model):
     daily_usd: float | None = Field(default=None, ge=0, le=1000)
 
 
-type CoalesceSource = Literal["event", "schedule"]
-
-
-def _coalesce_default() -> list[CoalesceSource]:
-    return ["event", "schedule"]
-
-
 class Concurrency(_Model):
-    """What happens when an invocation arrives while another runs."""
+    """The limit of the unanswered items of each inbox (design section 9.6)."""
 
-    mode: Literal["queued", "single", "restart", "parallel"] = "queued"
-    queue_size: int = Field(default=10, ge=1, le=100)
-    # Task-57: in mode queued, merge waiting invocations of these sources
-    # into one invocation (design section 9.6). Only ``event`` and
-    # ``schedule`` can merge: other sources carry a request that a person
-    # or another agent waits for.
-    coalesce: bool = True
-    coalesce_sources: list[CoalesceSource] = Field(
-        default_factory=_coalesce_default, max_length=2
-    )
-    # The most ``changes`` (and ``events``) entries of one merged
-    # invocation. The last change of each entity stays first.
-    coalesce_max_changes: int = Field(default=100, ge=10, le=1000)
+    # The most invocations that have no answer yet.
+    max_unanswered: int = Field(default=10, ge=1, le=100)
+    # What happens to one more: the router refuses it, or it takes the place of
+    # the oldest one.
+    when_full: Literal["refuse", "replace_oldest"] = "refuse"
 
-    @model_validator(mode="after")
-    def _unique_sources(self) -> Self:
-        if len(set(self.coalesce_sources)) != len(self.coalesce_sources):
-            msg = "coalesce_sources lists a source twice"
-            raise ValueError(msg)
-        return self
+
+# The fields before TASK-292.24 that set a merge. The inbox always merges the
+# triggers (``machine/inbox.py``), so nothing takes their place.
+_OLD_MERGE_FIELDS: Mapping[str, Any] = {
+    "coalesce": True,
+    "coalesce_sources": ["event", "schedule"],
+    "coalesce_max_changes": 100,
+}
+
+
+def convert_legacy_concurrency(data: Any) -> Any:
+    """``data`` with the limit and the rule in the place of the fields before
+    TASK-292.24 (``mode``, ``queue_size`` and the merge fields). This is a pure
+    function on JSON data. A value that the old fields did not permit stays, so
+    the validation names it."""
+    old = data.get("concurrency") if isinstance(data, Mapping) else None
+    if not isinstance(old, Mapping) or not (
+        old.keys() & {"mode", "queue_size", *_OLD_MERGE_FIELDS}
+    ):
+        return data
+    new = {k: v for k, v in old.items() if k not in _OLD_MERGE_FIELDS}
+    mode, size = new.get("mode", "queued"), new.get("queue_size", 10)
+    if (
+        not new.keys() & {"max_unanswered", "when_full"}
+        and mode in ("queued", "single", "restart")
+        and type(size) is int
+        and 1 <= size <= 100  # noqa: PLR2004 - the old range
+    ):
+        new = {
+            "max_unanswered": size if mode == "queued" else 1,
+            "when_full": "replace_oldest" if mode == "restart" else "refuse",
+        }
+    return {**data, "concurrency": new}
+
+
+def refused_merge_fields(data: Mapping[str, Any]) -> list[str]:
+    """The old merge fields of ``data`` that ask for something that the app does
+    not do. A stored definition loads without them, but a client that sends one
+    must learn that it has no effect."""
+    old = data.get("concurrency")
+    if not isinstance(old, Mapping):
+        return []
+    return [k for k, v in _OLD_MERGE_FIELDS.items() if k in old and old[k] != v]
 
 
 class OnFailure(_Model):
@@ -1150,14 +1172,6 @@ class AgentDefinition(_Model):
         if self.machine.limits.custom and not DESCRIPTORS.takes(self, "machine.limits"):
             msg = _not_a_field("machine.limits", self.kind)
             raise ValueError(msg)
-        if self.concurrency.mode == "parallel" and not DESCRIPTORS.has(
-            self, Feature.PARALLEL
-        ):
-            msg = (
-                "concurrency 'parallel' needs a harness with parallel runs: "
-                f"{_harness(self.kind)} has none"
-            )
-            raise ValueError(msg)
         if self.guardrails.sub_agent_depth >= 1 and self.budget.daily_usd is None:
             # The spend of sub-agents counts toward this budget (task-51.5):
             # it must be a value, not the default of the settings.
@@ -1182,15 +1196,18 @@ class AgentDefinition(_Model):
         """Parse and validate a definition from JSON text."""
         return cls.model_validate_json(text, by_alias=True)
 
-    # The removed fields go, and the old HA fields (TASK-248.1) convert,
-    # before the validation, on each path: a stored definition and the API
-    # input. A model validator in "before" mode would validate JSON
-    # input in Python mode, where a strict tuple refuses a list.
+    # The removed fields go, and the old HA fields (TASK-248.1) and the old
+    # concurrency fields (TASK-292.24) convert, before the validation, on each
+    # path: a stored definition and the API input. A model validator in "before"
+    # mode would validate JSON input in Python mode, where a strict tuple refuses
+    # a list.
 
     @classmethod
     def _converted(cls, data: Any) -> Any:
         try:
-            return convert_legacy_ha(drop_removed_fields(data))
+            return convert_legacy_ha(
+                convert_legacy_concurrency(drop_removed_fields(data))
+            )
         except ValueError as err:
             raise ValidationError.from_exception_data(
                 cls.__name__,

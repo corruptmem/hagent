@@ -142,6 +142,11 @@ class Harness(Protocol):
         of a deleted agent is not known."""
         ...
 
+    async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
+        """True if ``request`` joins work that already waits for ``agent``, so
+        that it needs no place of its own."""
+        ...
+
     def required_outputs(
         self, conn: sqlite3.Connection, agent: Agent
     ) -> Mapping[str, int]:
@@ -176,6 +181,10 @@ class BaseHarness:
 
     async def changed(self, change: AgentChange) -> None:
         del change
+
+    async def merges(self, agent: Agent, request: InvocationRequest) -> bool:
+        del agent, request
+        return False
 
     def required_outputs(
         self, conn: sqlite3.Connection, agent: Agent

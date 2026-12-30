@@ -1335,10 +1335,10 @@ the rate and the room of the inbox before it takes a change. It then waits until
 the item is in the inbox. When the item does not get there, the old value comes
 back and HA shows an error to the person. This wait is at most 5 s. After it, the
 change waits in the queue of the router, which survives a restart of the app.
-The mode `restart` of `concurrency` cancels no such item.
+The rule `replace_oldest` of `concurrency` replaces no such item.
 
 The changes of inputs have a limit of their own: 200 changes wait for one agent, in all
-its inboxes together. They do not count against `concurrency.queue_size` or the limit
+its inboxes together. They do not count against `concurrency.max_unanswered` or the limit
 of 1000 items of an inbox. So a person can tick many items of a list before the agent
 reads, and other work does not take this room. At the limit, HA shows an error and
 keeps the old value. A change that merges into a waiting item needs no room.
@@ -1953,7 +1953,7 @@ always uses `default`. With no name, the item goes to `default`.
 - When the operator changes the inbox of a trigger, the next items go to the new
   inbox. An item that waits stays where it is.
 - **An inbox does not block another one.** The router has one queue for each
-  inbox of an agent (`agent/inbox:<name>`). The mode and the size of
+  inbox of an agent (`agent/inbox:<name>`). The limit and the rule of
   `concurrency` apply to each queue. So items that nobody reads in one inbox
   refuse, delay or cancel nothing in another one. The chat also has one queue for
   each inbox. Ten answers that a service does not read do not stop the messages
@@ -2424,7 +2424,7 @@ read.
 | `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
 | `budget.daily_usd` | The meter, for each model call of the channel. `GET /self` gives it in `budget.daily_usd`. |
-| `concurrency.*` | The router: the queue of the agent. |
+| `concurrency.*` | The router: the limit of the unanswered items of each inbox, and the rule for one more (design section 9.6). |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
@@ -5396,7 +5396,7 @@ notes on the decision, the transaction, the limits, the refused parts and
   Its item stays in the inbox. The next start resumes the wait, and the
   reply of the agent reaches the invocation. The same applies after a
   crash. Each other invocation ends with its fallback result.
-- **Cancel by the operator.** A cancel of an invocation ends its `queued`
+- **Cancel by the operator or a newer invocation.** A cancel of an invocation ends its `queued`
   item as `expired`, with `"ended_by": "cancel"` in `data`. The agent
   never gets the item. A `leased` item stays, because the agent has it
   already.
