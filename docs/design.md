@@ -1177,8 +1177,9 @@ The radio triggers of section 12 need the group too.
 **`notes`** — changes of the notes of entities and devices (TASK-291). It is off by
 default and has no narrower form. The tool `notes.set` writes or deletes one note
 through the custom integration Entity Notes. A call names the text that the agent read,
-and the app refuses it when HA has another text. The audit log keeps the old text. The
-group is only for the change: each machine agent reads the notes in the directory of its
+and the app refuses it when HA has another text. The audit log keeps the old text. So
+`ha.call_service` refuses each service of this integration that can change something, also
+with `admin`. The group is only for the change: each machine agent reads the notes in the directory of its
 channel (`docs/design-machine.md` sections 5.16 and 5.17).
 
 **`ha`** — Home Assistant, per target (TASK-248). `tools.ha` has four

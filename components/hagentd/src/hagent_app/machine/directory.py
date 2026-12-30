@@ -13,9 +13,10 @@ no right: each other route keeps its scope check.
   from the names of the entity and the device, and the rule changes between
   versions of HA. So the app takes the result and does not make it again.
 - **No load.** The entities, the devices and the areas come from the state cache and
-  the registry snapshot, which follow the events of HA. Only the integrations need a
-  command, because HA sends no event for them (``Integrations``), and the notes
-  (``tools/notes.py``), which have a cache too.
+  the registry snapshot, which follow the events of HA. Only the integrations and
+  the notes (``tools/notes.py``) need a command, and the app keeps the answer. The
+  integrations can be ``ENTRIES_TTL`` old: the app does not use the subscription of HA
+  for their changes.
 - **A note** is text of a person or an agent (TASK-291). A list has its start, and the
   answer for one thing has all of it with its ``note_version``. A writer gives the
   version back, so it must read the whole text first.
@@ -39,8 +40,9 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.ha.client import HAError
 from hagent_app.machine.ha_api import HAFailure
+from hagent_app.machine.public_title import public_title
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
-from hagent_app.tools.notes import Notes, note_version
+from hagent_app.tools.notes import Notes, note_version, registry_key
 from hagent_app.tools.registry import RegistrySnapshot
 
 if TYPE_CHECKING:
@@ -87,7 +89,8 @@ OLD_NOTES = "the app cannot read the notes now, so they can be old or missing"
 class Integration:
     """One config entry of HA, with the only fields that the app keeps. HA sends no
     ``data`` and no ``options``, but it sends texts of errors, which can hold an
-    address."""
+    address. The title can hold one too, so the app keeps ``public_title`` of it:
+    also a search does not find the address."""
 
     domain: str
     title: str
@@ -104,7 +107,7 @@ def _integrations(raw: Any) -> dict[str, Integration]:
         off = item.get("disabled_by") is not None
         found[item["entry_id"]] = Integration(
             str(item.get("domain") or ""),
-            str(item.get("title") or ""),
+            public_title(str(item.get("title") or "")),
             "disabled" if off else str(item.get("state") or ""),
         )
     return found
@@ -249,12 +252,16 @@ def short_note(text: str | None) -> dict[str, Any]:
     return {"note": text[:SHORT_NOTE].rstrip() + "…", "note_cut": True}
 
 
-def whole_note(text: str | None) -> dict[str, Any]:
-    """The note of one thing, with the version that a change must name."""
+def whole_note(view: View, target: str, text: str | None) -> dict[str, Any]:
+    """The note of one thing, with the version that a change must name. There is no
+    version while the app does not know which thing has this ID now."""
+    doubt = view.registry.doubt
+    known = target not in doubt.entities and target not in doubt.devices
+    key = registry_key(view.registry, target)
     return {
         "note": text or None,
         "note_cut": False,
-        "note_version": note_version(text or ""),
+        "note_version": note_version(key or target, text or "") if known else None,
     }
 
 
@@ -493,7 +500,7 @@ class Directory:
         if entity_id not in view.entity_ids():
             raise HAFailure("not_found", "HA has no entity with this ID")
         scoped = await self._scoped(agent_id)
-        note = whole_note(notes.entities.get(entity_id))
+        note = whole_note(view, entity_id, notes.entities.get(entity_id))
         row = entity_row(view, scoped, entity_id) | note
         return row | {"warning": self.warning() or old}
 
@@ -546,7 +553,7 @@ class Directory:
             raise HAFailure("not_found", "HA has no device with this ID")
         ids = view.by_device().get(device_id, ())
         row = device_row(view, entries, device, ids, DEVICE_ENTITIES)
-        note = whole_note(notes.devices.get(device_id))
+        note = whole_note(view, device_id, notes.devices.get(device_id))
         return row | note | {"warning": warning or old}
 
     async def integrations(self, agent_id: str, search: Search) -> dict[str, Any]:

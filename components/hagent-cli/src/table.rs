@@ -262,7 +262,7 @@ const NOTE_TARGET: Arg = pos(
     "The entity ID or the device ID.",
 );
 const SEEN_NOTE: &str = "The note_version of ha get-entity or ha get-device: it names the text \
-that you read. none when there is no note.";
+that you read, also when there is no note.";
 const REQUEST_INBOX: Arg = arg(
     "inbox",
     "NAME",
@@ -1110,10 +1110,10 @@ it. conflict means that you have the right already.",
             arg("seen", "VERSION", To::Body("seen"), Ty::Word, SEEN_NOTE).req(),
         ],
         errors: NOTE_ERRORS,
-        example: "hagent-cli ha set-note light.hall 'The switch is behind the door.' --seen none",
+        example: "hagent-cli ha set-note light.hall 'The switch is behind the door.' --seen 0123456789ab",
         notes: "It needs the right for notes: see request create-notes. It replaces the whole text. \
 Read the old one first with ha get-entity or ha get-device. conflict means that the note changed after \
-that: the error shows the new text. HA can have a limit for the length.",
+that: the error shows the new text. Read the thing again then. HA can have a limit for the length.",
         check: "hagent-cli ha get-entity or ha get-device shows the note now.",
         ..DEFAULT
     },

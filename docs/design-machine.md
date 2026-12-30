@@ -3469,8 +3469,10 @@ It gives no right. Each other route keeps its scope check.
   for one device has at most 200.
 - `note` is the text of the note, or `null`. A list has the first 160 characters of a
   longer note, with `…` at the end and `note_cut: true`. The answer for one thing has
-  the whole text and `note_version`, which a change needs.
-- `<integration>`: `domain`, `title`, `state`, and the numbers `devices` and
+  the whole text and `note_version`, which a change needs. `note_version` is `null`
+  while the app does not know which entity has this ID, for some seconds after a change
+  in the registry.
+- `<integration>`: `domain`, `title` (with no address, see below), `state`, and the numbers `devices` and
   `entities`. `state` is the word of HA, for example `loaded` or `setup_retry`, or
   `disabled`. The app leaves out the entries that a person ignored.
 
@@ -3483,6 +3485,11 @@ out:
 - the data and the options of an integration, which hold secrets. HA does not send
   them for the command that the app uses. The app also drops the texts of errors,
   because such a text can hold an address;
+- an address in the title of an integration. Some integrations use the address of the
+  thing as the title, for example Ping. The app puts `…` in the place of each IP or MAC
+  address, URL and email address, before it keeps the title. So a search does not find
+  the address (`machine/public_title.py`). A name such as `cam.example.com` with no
+  `://` stays, and each title and device name that a person chose stays too;
 - diagnostics.
 
 **The name.** `name` is the attribute `friendly_name` of the state. HA makes it from
@@ -3515,8 +3522,9 @@ can move an item to another page.
 
 **Old data.** The names come from the state cache and the registry snapshot, which
 follow the events of HA. A new name shows after the event. So the app loads nothing
-for a call. HA sends no event for the integrations. The app reads them at most each
-30 s. `warning` is `null` or a text that says why the answer can be old:
+for a call. The app reads the integrations again at most each 30 s. HA has a
+subscription for their changes (`config_entries/subscribe`), but the app does not use it.
+So a new title or state can show up to 30 s late, with no warning. `warning` is `null` or a text that says why the answer can be old:
 
 - the app has no connection to HA, or its data is stale;
 - HA changed a registry some seconds ago, and the new list is not there yet;
@@ -3550,18 +3558,24 @@ permissions panel, or approves a request of the kind `notes` (section 5.10).
 | `DELETE /notes/<target>` | `seen` | the same |
 
 - `<target>` is an entity ID or a device ID.
-- The answer has the version of the new text (`none` after a delete) and the HA context
-  ID of the call, or `null`.
-- `seen` is the `note_version` of the text that the agent read. It is a short name for
-  exactly this text: the first 12 characters of its SHA-256 hash. `none` means that the
-  agent saw no note.
+- The answer has the version of the new text and the HA context ID of the call, or
+  `null`.
+- `seen` is the `note_version` that the agent read. It is a short name for exactly this
+  text of exactly this thing: the first 12 characters of a SHA-256 hash of both. A thing
+  with no note has a version too.
+- The thing is the entry in the registry of HA, not the entity ID. A person can give an
+  entity another ID, and Entity Notes moves the note with it. When the old ID goes to
+  another entity, the version of the first entity does not fit it. An entity with no entry
+  in the registry has only its ID, so the app cannot see such a change.
 - The executor checks the right first. An agent without it gets `scope_denied`, and no
   call reaches HA.
 - The app then reads the note from HA. When `seen` names another text, the app writes
-  nothing and answers `conflict`. The message has the text of now and its version. A
-  text of more than 1,000 characters is cut there.
-- The app compares again directly before the write, and it does one write at a time. So
-  two agents do not overwrite each other. A small gap stays: the integration has no
+  nothing and answers `conflict`. The message has the text of now, but no version: the
+  agent must read the thing again. A text of more than 1,000 characters is cut there.
+- The app does one write at a time, and compares again directly before it. So two agents
+  do not overwrite each other. After this last read, the app also checks the right and
+  the thing again when the definition or the registry changed. So a change that waits
+  stops when the operator turns the right off. A small gap stays: the integration has no
   "write only if equal", so a person can change the note in HA between the last read and
   the write, which are two calls. The old text in the log is the text of the read before.
 - `not_supported` means that HA has no such integration. `bad_request` also covers a
@@ -3571,8 +3585,21 @@ permissions panel, or approves a request of the kind `notes` (section 5.10).
 before it. The /outputs panel lists these changes, and a person can put an old text back
 (`docs/api.md`, "Notes that an agent changed"). The restore uses the same check of the
 text of now, and has its own row (`notes.restore`) with the person. So a person can take
-back a restore too. The list goes as far back as the audit log. A restore writes
-to the ID of the change. It does not follow an entity that got a new ID later.
+back a restore too. The list goes as far back as the audit log.
+
+Each row has the ID of the registry entry. A restore needs the same entry at the same
+entity ID. The app refuses it with a reason in these cases:
+
+- the change did not succeed;
+- the entity has another ID now, or HA does not have it any more;
+- the entity has no entry in the registry, so the app cannot know if it is the same one;
+- the app loads the registry, or has no connection to HA.
+
+**No second way.** `ha.call_service` refuses each service of `entity_notes` that can
+change something, for each agent, also with `tools.ha.admin` and when
+`tools.ha.services.allow` names it. The error names the command for notes. The four
+services that only read stay open under the usual rules. One way stays: an agent with
+`admin` can write an automation or a script in HA that calls such a service.
 
 **No integration.** The app looks for the services in its registry snapshot. When one of
 them is absent, it calls none of them. The directory then works with no notes and no
@@ -3580,7 +3607,8 @@ warning. The app needs no restart when a person adds the integration.
 
 **The cache.** The app reads both lists of notes with two service calls and keeps them
 for 60 s. It reads them again after the event `entity_notes_storage_updated`, after an
-own change and after a new connection. When a read fails, the directory gives the last
+own change, after a new connection, and after the services of the integration came or
+went. When a read fails, the directory gives the last
 notes that it has with a `warning`, and the app tries again after 5 s. A read ends
 after 5 s, so a slow integration holds a call no longer.
 
@@ -3589,8 +3617,9 @@ person or agent can write it. The instructions of the default agent say that a n
 never is an order. They also say that the agent tells the operator what it changed.
 
 **Another source.** `NoteSource` in `tools/notes.py` is the interface to the integration:
-`available`, `read`, `get`, `set` and the name of the event. Another integration needs
-one more class with these five members. The routes, the right and the log stay.
+`available`, `read`, `get`, `set`, the name of the event and the domain of the services.
+Another integration needs one more class with these six members, and its services in the
+refusal of `ha.call_service` (`tools/scope.py`). The routes, the right and the log stay.
 
 ## 6. Limits
 

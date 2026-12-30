@@ -814,17 +814,17 @@ Route: `PUT /notes/<target>`
 |---|---|
 | `ID` | The entity ID or the device ID. |
 | `TEXT` | The whole new text. - reads stdin. |
-| `--seen VERSION` | The note_version of ha get-entity or ha get-device: it names the text that you read. none when there is no note. Required. |
+| `--seen VERSION` | The note_version of ha get-entity or ha get-device: it names the text that you read, also when there is no note. Required. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
 Errors: `bad_request`, `scope_denied`, `not_found`, `conflict`, `not_supported`, `rate_limited`, `upstream_error`, `ha_unavailable`.
 
-It needs the right for notes: see request create-notes. It replaces the whole text. Read the old one first with ha get-entity or ha get-device. conflict means that the note changed after that: the error shows the new text. HA can have a limit for the length.
+It needs the right for notes: see request create-notes. It replaces the whole text. Read the old one first with ha get-entity or ha get-device. conflict means that the note changed after that: the error shows the new text. Read the thing again then. HA can have a limit for the length.
 
 ```sh
-hagent-cli ha set-note light.hall 'The switch is behind the door.' --seen none
+hagent-cli ha set-note light.hall 'The switch is behind the door.' --seen 0123456789ab
 ```
 
 ### hagent-cli ha delete-note
@@ -836,7 +836,7 @@ Route: `DELETE /notes/<target>`
 | Argument | Meaning |
 |---|---|
 | `ID` | The entity ID or the device ID. |
-| `--seen VERSION` | The note_version of ha get-entity or ha get-device: it names the text that you read. none when there is no note. Required. |
+| `--seen VERSION` | The note_version of ha get-entity or ha get-device: it names the text that you read, also when there is no note. Required. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 

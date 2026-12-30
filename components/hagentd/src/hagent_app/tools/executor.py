@@ -292,14 +292,15 @@ class ToolExecutor:
                 )
             except ScopeDeniedError as err:
                 return await self._refuse(call, audit_id, err)
-            env = self._env
+            check = partial(self._again, ctx, tool, args, prepared, basis)
+            env = replace(self._env, check=check)
             if tool.paged:
-                check = partial(self._again, ctx, tool, args, prepared, basis)
                 env = replace(env, ha=cast("HAClient", CheckedHA(env.ha, check)))
             # Nothing waits between this point and the start of ``run``.
             data = await tool.run(ctx, env, prepared)
         except ScopeDeniedError as err:
-            # The permission ended between two pages. HA got the first ones.
+            # The permission ended between two pages, and HA got the first ones. Or it
+            # ended while the tool waited for its change, and HA got none.
             await self._finish(audit_id, "error", err.message)
             return ToolResult(False, error_code=err.code, error=err.message)
         except asyncio.CancelledError:

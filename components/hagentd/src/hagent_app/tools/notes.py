@@ -7,12 +7,18 @@ is the only one now: the integration "Entity Notes" (domain ``entity_notes``).
 ``NoteBook`` is what the app uses:
 
 - ``read`` gives all notes for the directory, from a cache. The app reads them again
-  after an event of the source, after a new connection to HA, or after ``TTL``.
+  after an event of the source, after its services came or went, after a new
+  connection to HA, or after ``TTL``.
 - ``now`` asks HA for one note.
 - ``change`` writes a note only when its text is still the one that the writer saw.
-  One change at a time runs, so two writers of the app cannot cross. HA has no check
-  of its own: a person who saves a note between the last read and the write loses
-  that text. The gap is one round trip to HA.
+  One change at a time runs, so two writers of the app cannot cross. After the last
+  wait, the permission of the writer is checked again. HA has no check of its own: a
+  person who saves a note between the last read and the write loses that text. The gap
+  is one round trip to HA.
+
+An entity ID can go to another entity, and the note moves with its entity. So a
+``note_version`` names the text and the thing: its key in the registry of HA
+(``registry_key``), which stays when the entity ID changes.
 
 With no such integration in HA, ``NoteBook`` sends nothing to HA.
 
@@ -28,7 +34,7 @@ import asyncio
 import hashlib
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -43,11 +49,13 @@ from hagent_app.tools.base import (
     ToolEnv,
     ToolUnavailableError,
 )
+from hagent_app.tools.registry import SERVICE_EVENTS
+from hagent_app.tools.scope import NOTES_DOMAIN, registry_changing
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.ha.client import Event, HAClient, ServiceResult
-    from hagent_app.tools.registry import HARegistry
+    from hagent_app.tools.registry import HARegistry, RegistrySnapshot
 
 _LOG = logging.getLogger(__name__)
 
@@ -61,20 +69,37 @@ CONFLICT_CHARS = 1000
 TTL = 60.0
 RETRY = 5.0
 READ_TIMEOUT = 5.0
-# The version of a thing with no note.
-NO_NOTE = "none"
 NO_SOURCE = "Home Assistant has no integration that keeps notes (Entity Notes)"
 
 
-def note_version(text: str) -> str:
-    """A short name for exactly this text. A writer gives it back to show which text
-    it saw."""
-    return hashlib.sha256(text.encode()).hexdigest()[:12] if text else NO_NOTE
+def note_version(key: str, text: str) -> str:
+    """A short name for exactly this text of exactly this thing. A writer gives it back
+    to show what it saw. ``key`` is the ``registry_key``, or the ID of a thing that has
+    none. No text (``""``) has a version too."""
+    return hashlib.sha256(f"{key}\n{text}".encode()).hexdigest()[:12]
 
 
 def kind_of(target: str) -> Kind:
     """An entity ID has a dot. A device ID of HA has none."""
     return "entity" if "." in target else "device"
+
+
+def registry_key(registry: RegistrySnapshot, target: str) -> str | None:
+    """The ID that the thing keeps for its life. A device ID is one. ``None`` for an
+    entity with no entry in the registry, and for a thing that HA does not have."""
+    if kind_of(target) == "device":
+        return target if target in registry.devices else None
+    entry = registry.entities.get(target)
+    return None if entry is None else entry.id
+
+
+def sure_registry(registry: HARegistry, target: str) -> RegistrySnapshot:
+    """The registry when it is sure which thing has the ID ``target`` now. Raise
+    ``RegistryUnavailableError`` or ``ScopeDeniedError``."""
+    found = registry.current()
+    if target in found.doubt.entities or target in found.doubt.devices:
+        raise registry_changing(target)
+    return found
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,8 +113,9 @@ class Notes:
 class NoteSource(Protocol):
     """One integration of HA that keeps notes. No text (``""``) is no note."""
 
-    # The event type that HA fires after a change.
+    # The event type that HA fires after a change, and the domain of the services.
     event: str
+    domain: str
 
     def available(self) -> bool:
         """True when HA has the integration. It asks nothing."""
@@ -108,7 +134,7 @@ class EntityNotes:
     connection of the app is."""
 
     event = "entity_notes_storage_updated"
-    _DOMAIN = "entity_notes"
+    domain = NOTES_DOMAIN
     # The services of each kind: list, get, set and delete, and the field of the ID.
     _ENTITY = ("list_notes", "get_note", "set_note", "delete_note", "entity_id")
     _DEVICE = (
@@ -127,13 +153,13 @@ class EntityNotes:
         registry = self._registry()
         snapshot = None if registry is None else registry.last()
         return snapshot is not None and all(
-            snapshot.has_service(self._DOMAIN, service)
+            snapshot.has_service(self.domain, service)
             for service in (*self._ENTITY[:4], *self._DEVICE[:4])
         )
 
     async def _ask(self, service: str, data: Mapping[str, Any] | None = None) -> Any:
         done = await self._ha.call_service(
-            self._DOMAIN, service, data, return_response=True
+            self.domain, service, data, return_response=True
         )
         return done.response
 
@@ -157,7 +183,7 @@ class EntityNotes:
         data = {key: target, "note": text} if text else {key: target}
         try:
             done: ServiceResult = await self._ha.call_service(
-                self._DOMAIN, write if text else delete, data
+                self.domain, write if text else delete, data
             )
         except HACommandError as err:
             if err.code in {"service_validation_error", "invalid_format"}:
@@ -203,8 +229,15 @@ class NoteBook:
         """Listen for changes. Without the events, the cache has ``TTL`` only."""
         try:
             await self._ha.subscribe_events(self._changed, self._source.event)
+            # The integration can load again with other notes and no event of its own.
+            for event in SERVICE_EVENTS:
+                await self._ha.subscribe_events(self._service, event)
         except (HAError, TimeoutError) as err:
             _LOG.warning("no events for changed notes: %s", err)
+
+    def _service(self, event: Event) -> None:
+        if event["data"].get("domain") == self._source.domain:
+            self._changed()
 
     def _changed(self, _event: Event | None = None) -> None:
         self._changes += 1
@@ -223,6 +256,8 @@ class NoteBook:
     async def read(self) -> tuple[Notes, bool]:
         """All notes, and true when they are not old. With no source: no notes."""
         if not self.available:
+            # When the integration comes back, its notes can be others.
+            self._changed()
             return Notes(), True
         async with self._reading:
             if self._ha.connected and not self._fresh():
@@ -248,31 +283,47 @@ class NoteBook:
             raise ToolUnavailableError(NO_SOURCE)
         return await self._source.get(target)
 
-    async def change(self, target: str, text: str, seen: str) -> str | None:
+    async def change(
+        self,
+        target: str,
+        text: str,
+        seen: str,
+        key: str,
+        check: Callable[[], Awaitable[object]],
+    ) -> str | None:
         """Write the note when HA still has the text of the version ``seen``. Return
-        the HA context ID. Raise ``StoreError`` and ``HAError``."""
+        the HA context ID. Raise ``StoreError`` and ``HAError``.
+
+        ``check`` raises when the writer may not write any more, or when ``target`` is
+        not the thing with ``key`` any more. It runs after each wait. When it has to
+        wait itself, it must look at the text again."""
         async with self._writing:
-            check_seen(await self.now(target), seen)
+            await check()
+            check_seen(await self.now(target), seen, key)
+            await check()
+            # Nothing waits from here to the hand-over to HA.
             try:
                 return await self._source.set(target, text)
             finally:
                 self._changed()
 
 
-def check_seen(now: str, seen: str) -> None:
-    """Raise ``conflict`` with the text of now when ``seen`` is another version."""
-    version = note_version(now)
-    if version == seen:
+def check_seen(now: str, seen: str, key: str) -> None:
+    """Raise ``conflict`` with the text of now when ``seen`` is another version. The
+    message has no version: the ID can belong to another thing now, so the writer must
+    read that too."""
+    if note_version(key, now) == seen:
         return
     if not now:
-        msg = f"there is no note any more; its note_version is {NO_NOTE}"
+        text = "It has no note now."
     elif len(now) > CONFLICT_CHARS:
-        msg = (
-            f"the note has another text now, with {len(now)} characters. Read the "
-            f"whole note again. It starts with: {now[:CONFLICT_CHARS]}"
-        )
+        text = f"The note has {len(now)} characters now: {now[:CONFLICT_CHARS]}…"
     else:
-        msg = f"the note has another text now, with the note_version {version}: {now}"
+        text = f"The note is now: {now}"
+    msg = (
+        "the note changed after you read it, or the ID belongs to another thing now. "
+        f"Read the thing and its note again. {text}"
+    )
     raise StoreError("conflict", msg)
 
 
@@ -281,18 +332,17 @@ class SetNoteArgs(Args):
 
     target: str = Field(min_length=1, max_length=255)
     text: str = Field(max_length=MAX_NOTE)
-    seen: str = Field(pattern=r"^([0-9a-f]{12}|none)$")
+    seen: str = Field(pattern=r"^[0-9a-f]{12}$")
 
 
-def _known(env: ToolEnv, target: str) -> bool:
+def _known(env: ToolEnv, registry: RegistrySnapshot, target: str) -> bool:
     """HA has the thing, and it is not disabled."""
-    registry = env.registry.last()
     if kind_of(target) == "device":
-        device = None if registry is None else registry.devices.get(target)
+        device = registry.devices.get(target)
         return device is not None and not device.disabled
     if env.states.get(target) is not None:
         return True
-    entry = None if registry is None else registry.entities.get(target)
+    entry = registry.entities.get(target)
     return entry is not None and not entry.disabled
 
 
@@ -303,36 +353,39 @@ class SetNote(Tool):
     group = "notes"
     description = (
         "Write the note of a Home Assistant entity or device. Give the "
-        "note_version of the text that you read, or none."
+        "note_version of the text that you read."
     )
     args_model = SetNoteArgs
     changes_ha = True
     writes = True
-    checks_registry = False
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: SetNoteArgs
     ) -> Prepared:
         if env.notes is None:
             raise ToolUnavailableError(NO_SOURCE)
-        if not _known(env, args.target):
+        registry = sure_registry(env.registry, args.target)
+        if not _known(env, registry, args.target):
             raise StoreError("not_found", "HA has no entity or device with this ID")
+        key = registry_key(registry, args.target)
         now = await env.notes.now(args.target)
-        check_seen(now, args.seen)
+        check_seen(now, args.seen, key or args.target)
         text = args.text.strip()
+        # With the key in the request, a new check that finds another thing at this ID
+        # ends the call.
         return Prepared(
-            {"target": args.target, "text": text},
-            (args.target, text, args.seen),
+            {"target": args.target, "text": text, "registry_id": key},
+            (args.target, text, args.seen, key or args.target),
             previous={"note": now},
             previous_note="the note before the change",
         )
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        if env.notes is None:
+        if env.notes is None or env.check is None:
             raise ToolUnavailableError(NO_SOURCE)
-        target, text, seen = prepared.payload
-        context_id = await env.notes.change(target, text, seen)
-        return {"context_id": context_id, "note_version": note_version(text)}
+        target, text, seen, key = prepared.payload
+        context_id = await env.notes.change(target, text, seen, key, env.check)
+        return {"context_id": context_id, "note_version": note_version(key, text)}
 
 
 NOTE_TOOLS: tuple[Tool, ...] = (SetNote(),)

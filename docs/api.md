@@ -3459,6 +3459,7 @@ routes list the changes of one machine agent and put an old text back.
 {"items": [{"id": 41, "at": "...", "target": "light.<room>", "kind": "entity",
             "before": "Behind the door", "after": "On the wall",
             "by": "agent", "user_name": null, "status": "ok", "error": null,
+            "problem": null,
             "now": {"text": "On the wall", "version": "0123456789ab"}}],
  "next_before": null}
 ```
@@ -3467,8 +3468,9 @@ routes list the changes of one machine agent and put an old text back.
 - `before` and `after` are the texts. An empty text is no note.
 - `by` is `agent`, or `person` for a restore. `user_name` names the person.
 - `status` is `ok`, `error` or `pending`. `error` is the text of the error, or `null`.
-- `now` is the text that HA has now and its version. It is `null` when the app cannot
-  read the notes.
+- `problem` is a text that says why the app cannot put the old text back now, or `null`.
+  For example, the change did not succeed, or the entity ID belongs to another entity now.
+- `now` is the text that HA has now and its version. It is `null` with a `problem`.
 - `limit` is 1 or more (default 20; a value above 100 counts as 100). `next_before` is
   the `before` of the next page, or `null`.
 - The list comes from the audit log and goes as far back as this log.
@@ -3482,7 +3484,8 @@ item of the list, so a person can take it back.
 
 Errors: `bad_request` (400), also for a bad `seen`; `invalid_note` (400) when the
 integration refuses the text; `not_found` (404) for the agent or the change; `conflict`
-(409) when the note has another text now; `notes_unavailable` (409) when HA has no such
+(409) when the note has another text now; `not_restorable` (409) with the text of the
+`problem`; `notes_unavailable` (409) when HA has no such
 integration; `ha_error` (502); `harness_unavailable` and `not_ready` (503).
 
 ## HA state reads

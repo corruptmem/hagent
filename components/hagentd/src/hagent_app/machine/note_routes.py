@@ -4,9 +4,9 @@
   device. The target is the entity ID or the device ID.
 - ``DELETE /notes/<target>?seen=`` deletes it.
 
-``seen`` is the ``note_version`` of the text that the agent read in the directory, or
-``none``. Each call runs the tool ``notes.set`` through the executor, which refuses an
-agent with no ``tools.notes`` before the tool reaches HA. The directory reads the
+``seen`` is the ``note_version`` that the agent read in the directory. It names the text
+and the thing. Each call runs the tool ``notes.set`` through the executor, which refuses
+an agent with no ``tools.notes`` before the tool reaches HA. The directory reads the
 notes, so there is no read here.
 """
 
@@ -22,6 +22,7 @@ from hagent_app.machine.bodies import read_json
 from hagent_app.machine.ha_api import HAFailure
 from hagent_app.tools.audit import MACHINE_ORIGIN
 from hagent_app.tools.base import ToolContext
+from hagent_app.tools.scope import REGISTRY_CHANGING
 
 if TYPE_CHECKING:
     from hagent_app.machine.ha_api import HAGateway, HAServices
@@ -34,6 +35,9 @@ CODES: Mapping[str, str] = {
     "invalid_note": "bad_request",
     "not_found": "not_found",
     "conflict": "conflict",
+    "request_changed": "conflict",
+    "registry_unavailable": "ha_unavailable",
+    REGISTRY_CHANGING: "ha_unavailable",
     "unavailable": "not_supported",
 }
 NO_RIGHT = (

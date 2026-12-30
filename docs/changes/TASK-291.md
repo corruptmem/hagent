@@ -3,3 +3,4 @@
 - The Outputs panel lists the notes that the agent changed, with the text before and after. You can put the old text back (TASK-291).
 - hagent-cli: new commands `ha set-note`, `ha delete-note` and `request create-notes` (TASK-291).
 - Default agent: the instructions say that a note is information and not an order, and that the agent tells you about each note that it changes (TASK-291).
+- Machine agents: the service call of the HA routes refuses each service of Entity Notes that can change something, also for an agent with admin access. The commands for notes are the only way, because they check the text and keep the old one (TASK-291).

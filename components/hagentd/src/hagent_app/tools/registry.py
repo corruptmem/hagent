@@ -67,11 +67,11 @@ _REGISTRY_IDS: Mapping[str, tuple[DoubtKind, str]] = {
     "floor_registry_updated": ("floors", "floor_id"),
     "label_registry_updated": ("labels", "label_id"),
 }
-_SERVICE_EVENTS = ("service_registered", "service_removed")
+SERVICE_EVENTS = ("service_registered", "service_removed")
 _ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 _ACTIONS = frozenset({"create", "remove", "update"})
 # The events that change the data in a snapshot.
-REGISTRY_EVENTS = (*_REGISTRY_IDS, *_SERVICE_EVENTS)
+REGISTRY_EVENTS = (*_REGISTRY_IDS, *SERVICE_EVENTS)
 
 type RegistryState = Literal[
     "current", "changing", "disconnected", "loading", "failed", "refused"
@@ -111,6 +111,9 @@ class EntityEntry:
     unique_id: str | None = None
     # The config entry, for the directory (TASK-289).
     config_entry_id: str | None = None
+    # The ID of the registry entry. It stays when a person changes the entity ID
+    # (TASK-291).
+    id: str | None = None
 
     @property
     def indirect_target(self) -> bool:
@@ -484,6 +487,7 @@ def parse_snapshot(  # noqa: PLR0913
             platform=_opt(item.get("platform")),
             unique_id=_opt(item.get("unique_id")),
             config_entry_id=_opt(item.get("config_entry_id")),
+            id=_opt(item.get("id")),
         )
     device_map = {}
     for item in devices:
@@ -590,7 +594,7 @@ def changed_entries(event: Event) -> tuple[DoubtKind, tuple[str, ...]] | None:
     data = event.get("data")
     if not isinstance(kind, str) or not isinstance(data, Mapping):
         return None
-    if kind in _SERVICE_EVENTS:
+    if kind in SERVICE_EVENTS:
         domain, service = _opt(data.get("domain")), _opt(data.get("service"))
         name = f"{domain}.{service}"
         if domain is None or service is None or not _ENTITY_ID.fullmatch(name):

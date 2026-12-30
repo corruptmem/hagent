@@ -11,7 +11,8 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import aiohttp
 import pytest
@@ -22,13 +23,21 @@ from hagent_app.machine import directory
 from hagent_app.machine.ha_api import HAServices
 from hagent_app.machine.note_api import NoteApi
 from hagent_app.tools import registry as registry_module
-from hagent_app.tools.notes import NO_NOTE, note_version
+from hagent_app.tools.notes import NoteBook, note_version
+from hagent_app.tools.notes import Notes as Notes2
 from helpers.fake_notes import FakeNotes
 from helpers.home import DEV_KITCHEN
 from helpers.wait import polls, wait_until
 from test_machine_ha import Env
 from test_machine_ha import env as env  # noqa: PLC0414 - the fixture
 
+
+def version(text: str, target: str = "light.lounge") -> str:
+    """The version of a text of a thing of the sample home (``helpers/home.py``)."""
+    return note_version(f"entry-of-{target}" if "." in target else target, text)
+
+
+SOFA = version("Behind the sofa")
 LONG = "The bulb is old. " * 20
 WRITES = {"set_note", "delete_note", "set_device_note", "delete_device_note"}
 
@@ -80,6 +89,24 @@ async def start_notes(env: Env, monkeypatch: pytest.MonkeyPatch) -> Notes:
     return Notes(env, fake)
 
 
+async def _other_entity(notes: Notes) -> None:
+    """``light.lounge`` is another entity of HA now."""
+    notes.env.h.ha.entry("entity", "light.lounge")["id"] = "another-entry"
+    await _reload(notes)
+
+
+async def _reload(notes: Notes) -> None:
+    """The app sees that the entity ``light.lounge`` changed, and loads it."""
+    before = notes.env.h.registry.last()
+    await notes.env.h.ha.registry_changed("entity", "light.lounge")
+
+    def there() -> bool:
+        found = notes.env.h.registry.settled()
+        return found is not None and not found.same_load(before)
+
+    await wait_until(there)
+
+
 def _code(body: Any) -> str:
     return str(body["error"]["code"])
 
@@ -114,8 +141,10 @@ async def test_a_long_note_is_cut_in_a_list_and_whole_for_one_thing(
     assert "note_version" not in row
     one = await notes.get("entities/light.lounge")
     assert (one["note"], one["note_cut"]) == (LONG.strip(), False)
-    assert one["note_version"] == note_version(LONG.strip())
-    assert (await notes.get("entities/light.hall"))["note_version"] == NO_NOTE
+    assert one["note_version"] == version(LONG.strip())
+    assert (await notes.get("entities/light.hall"))["note_version"] == version(
+        "", "light.hall"
+    )
 
 
 async def test_a_change_in_ha_shows_after_its_event(notes: Notes) -> None:
@@ -132,6 +161,44 @@ async def test_a_change_in_ha_shows_after_its_event(notes: Notes) -> None:
     assert await shown() == "Now on the table"
 
 
+async def test_the_notes_load_again_after_the_integration_did(notes: Notes) -> None:
+    """Review SHOULD 2: the integration goes and comes back with other notes, with no
+    event of its own, and no call of the directory sees it away."""
+    await notes.get("entities")
+    notes.ha.entities["light.lounge"] = "Now on the table"
+    for event in ("service_removed", "service_registered"):
+        data = {"domain": "entity_notes", "service": "list_notes"}
+        await notes.env.h.ha.fire_event(event, data)
+    for _ in polls():
+        found = await notes.get("entities/light.lounge")
+        if found["note"] == "Now on the table":
+            break
+        await asyncio.sleep(0.01)
+    assert found["note"] == "Now on the table"
+
+
+async def test_the_notes_load_again_after_the_source_was_away() -> None:
+    """Review SHOULD 2: the same with no event of HA at all."""
+
+    class Source:
+        event, domain, there, notes = "changed", "x", True, Notes2({"a.b": "Old"})
+
+        def available(self) -> bool:
+            return self.there
+
+        async def read(self) -> Notes2:
+            return self.notes
+
+    source = Source()
+    link = SimpleNamespace(connected=True, link=1)
+    book = NoteBook(cast("Any", source), cast("Any", link), lambda: 0.0)
+    assert (await book.read())[0].entities == {"a.b": "Old"}
+    source.there, source.notes = False, Notes2({"a.b": "New"})
+    assert (await book.read())[0].entities == {}
+    source.there = True
+    assert (await book.read())[0].entities == {"a.b": "New"}
+
+
 async def test_a_failure_of_the_notes_gives_a_warning(notes: Notes) -> None:
     notes.ha.broken = True
     body = await notes.get("entities?q=lounge")
@@ -146,7 +213,7 @@ async def test_with_no_integration_the_directory_works_and_a_change_does_not(
     assert (status, body["note"], body["warning"]) == (200, None, None)
     found = Notes(env, FakeNotes.__new__(FakeNotes))
     await found.allow()
-    status, body = await found.put("light.lounge", "Text", NO_NOTE)
+    status, body = await found.put("light.lounge", "Text", version(""))
     assert (status, _code(body)) == (404, "not_supported")
     assert "no integration that keeps notes" in body["error"]["message"]
     assert env.h.ha.commands_of("call_service") == []
@@ -156,7 +223,7 @@ async def test_with_no_integration_the_directory_works_and_a_change_does_not(
 
 
 async def test_a_change_without_the_right_never_reaches_ha(notes: Notes) -> None:
-    seen = note_version("Behind the sofa")
+    seen = SOFA
     status, body = await notes.put("light.lounge", "Gone", seen)
     assert (status, _code(body)) == (403, "scope_denied")
     assert "create-notes" in body["error"]["message"]
@@ -168,9 +235,9 @@ async def test_a_change_without_the_right_never_reaches_ha(notes: Notes) -> None
 
 async def test_the_right_ends_at_once(notes: Notes) -> None:
     await notes.allow()
-    seen = note_version("Behind the sofa")
+    seen = SOFA
     status, body = await notes.put("light.lounge", "First", seen)
-    assert (status, body["note_version"]) == (200, note_version("First"))
+    assert (status, body["note_version"]) == (200, version("First"))
     await notes.allow(False)
     status, _ = await notes.put("light.lounge", "Second", body["note_version"])
     assert status == 403
@@ -188,7 +255,7 @@ async def test_a_change_writes_and_a_delete_removes(notes: Notes, target: str) -
     assert (now["note"], now["note_version"]) == ("New text", body["note_version"])
     path = f"/notes/{target}?seen={now['note_version']}"
     status, body, _ = await notes.env.call("DELETE", path)
-    assert (status, body["note_version"]) == (200, NO_NOTE)
+    assert (status, body["note_version"]) == (200, version("", target))
     assert (await notes.get(f"{kind}/{target}"))["note"] is None
     # The audit log keeps the text before each change.
     rows = [r for r in await notes.env.audit() if r["tool"] == "notes.set"]
@@ -201,12 +268,15 @@ async def test_a_change_writes_and_a_delete_removes(notes: Notes, target: str) -
 
 async def test_a_change_of_an_unread_text_is_a_conflict(notes: Notes) -> None:
     await notes.allow()
-    for seen in (NO_NOTE, note_version("Another text")):
+    for seen in (version(""), version("Another text")):
         status, body = await notes.put("light.lounge", "Mine", seen)
         assert (status, _code(body)) == (409, "conflict")
         assert "Behind the sofa" in body["error"]["message"]
-        assert note_version("Behind the sofa") in body["error"]["message"]
-    status, body = await notes.put("light.kitchen", "Mine", note_version("Old"))
+        # The agent must read again, so the refusal gives no version.
+        assert SOFA not in body["error"]["message"]
+    status, body = await notes.put(
+        "light.kitchen", "Mine", version("Old", "light.kitchen")
+    )
     assert (status, _code(body)) == (409, "conflict")
     assert notes.writes == []
 
@@ -223,7 +293,7 @@ async def test_a_text_that_changed_after_the_check_is_a_conflict(
         return await begin(*args, **more)
 
     monkeypatch.setattr(notes.env.h.audit, "begin", slow)
-    seen = note_version("Behind the sofa")
+    seen = SOFA
     status, body = await notes.put("light.lounge", "Mine", seen)
     assert (status, _code(body)) == (409, "conflict")
     assert notes.ha.entities["light.lounge"] == "Text of a person"
@@ -232,7 +302,7 @@ async def test_a_text_that_changed_after_the_check_is_a_conflict(
 
 async def test_two_changes_at_once_do_not_cross(notes: Notes) -> None:
     await notes.allow()
-    seen = note_version("Behind the sofa")
+    seen = SOFA
     done = await asyncio.gather(
         *(notes.put("light.lounge", f"Text {n}", seen) for n in range(4))
     )
@@ -240,12 +310,118 @@ async def test_two_changes_at_once_do_not_cross(notes: Notes) -> None:
     assert notes.writes == ["set_note"]
 
 
+@pytest.mark.parametrize("wait", ["lock", "read"])
+async def test_the_right_can_end_while_a_change_waits(
+    notes: Notes, monkeypatch: pytest.MonkeyPatch, wait: str
+) -> None:
+    """Review MUST 3: the operator turns the right off while the change waits for
+    another change, or for the last read of the note."""
+    await notes.allow()
+    book = notes.env.h.executor.env.notes
+    assert book is not None
+    now, reads = book.now, 0
+
+    async def slow(target: str) -> str:
+        nonlocal reads
+        reads += 1
+        text = await now(target)
+        if wait == "read" and reads == 2:  # the read directly before the write
+            await notes.allow(False)
+        return text
+
+    monkeypatch.setattr(book, "now", slow)
+    if wait == "read":
+        status, body = await notes.put("light.lounge", "Mine", SOFA)
+    else:
+        async with book._writing:
+            change = asyncio.create_task(notes.put("light.lounge", "Mine", SOFA))
+            await wait_until(lambda: bool(book._writing._waiters))
+            await notes.allow(False)
+        status, body = await change
+    assert (status, _code(body)) == (403, "scope_denied")
+    assert notes.writes == []
+
+
+@pytest.mark.parametrize("text", ["", "Behind the sofa"])
+async def test_a_version_is_good_for_one_thing_only(notes: Notes, text: str) -> None:
+    """Review MUST 4: after the read, the ID goes to another entity with the same
+    text."""
+    await notes.allow()
+    await notes.ha.write("light.lounge", text)
+    seen = (await notes.get("entities/light.lounge"))["note_version"]
+    await _other_entity(notes)
+    status, body = await notes.put("light.lounge", "Mine", seen)
+    assert (status, _code(body)) == (409, "conflict")
+    assert notes.writes == []
+
+
+async def test_a_rename_during_a_change_stops_it(
+    notes: Notes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review MUST 4: the ID goes to another entity during the last read."""
+    await notes.allow()
+    book = notes.env.h.executor.env.notes
+    assert book is not None
+    now, reads = book.now, 0
+
+    async def slow(target: str) -> str:
+        nonlocal reads
+        reads += 1
+        text = await now(target)
+        if reads == 2:
+            await _other_entity(notes)
+        return text
+
+    monkeypatch.setattr(book, "now", slow)
+    status, body = await notes.put("light.lounge", "Mine", SOFA)
+    assert (status, _code(body)) == (409, "conflict")
+    assert notes.writes == []
+
+
+@pytest.mark.parametrize("service", ["set_note", "delete_device_note", "restore_notes"])
+@pytest.mark.parametrize("way", ["rest", "websocket"])
+async def test_the_service_call_of_an_admin_changes_no_note(
+    notes: Notes, service: str, way: str
+) -> None:
+    """Review MUST 2: the right for notes and its checks have no second way."""
+    await notes.env.rescope({"level": "admin"})
+    data = {"entity_id": "light.lounge", "note": "Mine"}
+    if way == "rest":
+        path = f"/ha/api/services/entity_notes/{service}"
+        status, body, _ = await notes.env.call("POST", path, data)
+        assert status == 403
+        message = json.dumps(body)
+    else:
+        connector = aiohttp.UnixConnector(path=str(notes.env.sock))
+        async with (
+            aiohttp.ClientSession(connector=connector) as session,
+            session.ws_connect("http://127.0.0.1:3180/ha/api/websocket") as ws,
+        ):
+            await ws.receive_json()
+            await ws.send_json({"type": "auth", "access_token": "hagent"})
+            await ws.receive_json()
+            call = {"domain": "entity_notes", "service": service, "service_data": data}
+            await ws.send_json({"id": 1, "type": "call_service", **call})
+            answer = await ws.receive_json()
+        assert answer["success"] is False
+        message = answer["error"]["message"]
+    assert "ha set-note" in message
+    assert notes.ha.ran == []
+
+
+async def test_an_admin_can_still_read_with_the_services(notes: Notes) -> None:
+    await notes.env.rescope({"level": "admin"})
+    path = "/ha/api/services/entity_notes/list_notes?return_response"
+    status, body, _ = await notes.env.call("POST", path, {})
+    assert (status, notes.ha.ran) == (200, ["list_notes"]), body
+
+
 async def test_the_refusals_of_a_change(notes: Notes) -> None:
     await notes.allow()
-    seen = note_version("Behind the sofa")
-    for target, text, version, expected in (
-        ("light.nothing", "Text", NO_NOTE, (404, "not_found")),
-        ("0" * 32, "Text", NO_NOTE, (404, "not_found")),
+    seen = SOFA
+    for target, text, seen_now, expected in (
+        ("light.nothing", "Text", version(""), (404, "not_found")),
+        ("0" * 32, "Text", version(""), (404, "not_found")),
         ("light.lounge", "x" * 201, seen, (400, "bad_request")),  # a limit of HA
         ("light.lounge", "x" * 10_001, seen, (400, "bad_request")),
         ("light.lounge", " ", seen, (400, "bad_request")),
@@ -253,7 +429,7 @@ async def test_the_refusals_of_a_change(notes: Notes) -> None:
         ("light.lounge", "Text", "the old one", (400, "bad_request")),
         ("light.lounge", "Text", None, (400, "bad_request")),
     ):
-        status, body = await notes.put(target, text, version)
+        status, body = await notes.put(target, text, seen_now)
         assert (status, _code(body)) == expected, (target, text)
     status, body, _ = await notes.env.call("DELETE", "/notes/light.lounge")
     assert (status, _code(body)) == (400, "bad_request")
@@ -278,6 +454,10 @@ async def api(notes: Notes) -> AsyncIterator[TestClient[Any, Any]]:
         registry=lambda: h.registry,
         audit=lambda: h.audit,
     )
+    current = await h.agents.get(notes.env.agent.id)
+    data = json.loads(current.definition.model_dump_json()) | {"kind": "machine"}
+    await h.agents.update(current.id, AgentDefinition.from_json(json.dumps(data)))
+    await notes.allow()
     app = aiohttp.web.Application(middlewares=[_error_middleware])
     app.add_routes(NoteApi(lambda: (services, h.db)).routes())
     async with TestClient(TestServer(app)) as client:
@@ -287,15 +467,9 @@ async def api(notes: Notes) -> AsyncIterator[TestClient[Any, Any]]:
 async def test_a_person_puts_the_old_text_back(
     notes: Notes, api: TestClient[Any, Any]
 ) -> None:
-    current = await notes.env.h.agents.get(notes.env.agent.id)
-    data = json.loads(current.definition.model_dump_json()) | {"kind": "machine"}
-    await notes.env.h.agents.update(
-        notes.env.agent.id, AgentDefinition.from_json(json.dumps(data))
-    )
-    await notes.allow()
     base = f"/api/agents/{notes.env.agent.id}/notes/changes"
     assert (await (await api.get(base)).json())["items"] == []
-    seen = note_version("Behind the sofa")
+    seen = SOFA
     await notes.put("light.lounge", "Wrong", seen)
     [change] = (await (await api.get(base)).json())["items"]
     assert (change["before"], change["after"], change["by"], change["status"]) == (
@@ -304,14 +478,14 @@ async def test_a_person_puts_the_old_text_back(
         "agent",
         "ok",
     )
-    assert change["now"] == {"text": "Wrong", "version": note_version("Wrong")}
+    assert change["now"] == {"text": "Wrong", "version": version("Wrong")}
     # Somebody writes a new text: the person did not see it.
     await notes.ha.write("light.lounge", "Newer")
     path = f"{base}/{change['id']}/restore"
     answer = await api.post(path, json={"seen": change["now"]["version"]})
     assert answer.status == 409
     assert "Newer" in (await answer.json())["error"]["message"]
-    answer = await api.post(path, json={"seen": note_version("Newer")})
+    answer = await api.post(path, json={"seen": version("Newer")})
     assert answer.status == 200, await answer.text()
     assert notes.ha.entities["light.lounge"] == "Behind the sofa"
     rows = (await (await api.get(base)).json())["items"]
@@ -324,7 +498,98 @@ async def test_a_person_puts_the_old_text_back(
     assert len(page["items"]) == 1
     older = await (await api.get(f"{base}?before={page['next_before']}")).json()
     assert older["items"][-1]["id"] == change["id"]
-    assert (
-        await api.post(f"{base}/99999/restore", json={"seen": "none"})
-    ).status == 404
+    assert (await api.post(f"{base}/99999/restore", json={"seen": SOFA})).status == 404
     assert (await api.get(f"/api/agents/{'0' * 32}/notes/changes")).status == 404
+
+
+async def _changed(notes: Notes, api: TestClient[Any, Any]) -> tuple[str, Any]:
+    """The agent changed the note of ``light.lounge``: the list and the change."""
+    base = f"/api/agents/{notes.env.agent.id}/notes/changes"
+    status, body = await notes.put("light.lounge", "Wrong", SOFA)
+    assert status == 200, body
+    [change] = (await (await api.get(base)).json())["items"]
+    assert change["problem"] is None
+    return base, change
+
+
+@pytest.mark.parametrize("case", ["other", "moved", "gone", "no entry"])
+async def test_a_restore_needs_the_same_entity(
+    notes: Notes, api: TestClient[Any, Any], case: str
+) -> None:
+    """Review MUST 4: the old text never goes to another entity, or to an ID that no
+    entity has."""
+    ha, registry = notes.env.h.ha, notes.env.h.registry
+    entry = ha.entry("entity", "light.lounge")
+    if case == "no entry":
+        entry["id"] = None
+        await _reload(notes)
+        found = await notes.get("entities/light.lounge")
+        status, _ = await notes.put("light.lounge", "Wrong", found["note_version"])
+        assert status == 200
+        base = f"/api/agents/{notes.env.agent.id}/notes/changes"
+        [change] = (await (await api.get(base)).json())["items"]
+        expected = "no entry in the registry"
+    else:
+        base, change = await _changed(notes, api)
+        if case == "other":
+            entry["id"], expected = "another-entry", "does not have this entity"
+        elif case == "moved":
+            entry["entity_id"], expected = "light.sofa", "has the ID light.sofa now"
+        else:
+            ha.registry["entity"].remove(entry)
+            expected = "does not have this entity"
+        await _reload(notes)
+    assert registry.settled() is not None
+    notes.env.h.reset()
+    before = list(notes.writes)
+    [row] = (await (await api.get(base)).json())["items"]
+    assert (row["now"], expected in row["problem"]) == (None, True), row
+    # A person with an old page sends the version that it had.
+    for seen in (version("Wrong"), version("")):
+        path = f"{base}/{change['id']}/restore"
+        answer = await api.post(path, json={"seen": seen})
+        error = (await answer.json())["error"]
+        assert (answer.status, error["code"]) == (409, "not_restorable")
+        assert expected in error["message"]
+    assert notes.writes == before
+
+
+async def test_a_rename_during_a_restore_stops_it(
+    notes: Notes, api: TestClient[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, change = await _changed(notes, api)
+    book = notes.env.h.executor.env.notes
+    assert book is not None
+    now, reads = book.now, 0
+
+    async def slow(target: str) -> str:
+        nonlocal reads
+        reads += 1
+        text = await now(target)
+        if reads == 2:
+            await _other_entity(notes)
+        return text
+
+    monkeypatch.setattr(book, "now", slow)
+    path = f"{base}/{change['id']}/restore"
+    answer = await api.post(path, json={"seen": change["now"]["version"]})
+    assert answer.status == 409
+    assert notes.ha.entities["light.lounge"] == "Wrong"
+
+
+async def test_a_failed_change_has_nothing_to_put_back(
+    notes: Notes, api: TestClient[Any, Any]
+) -> None:
+    """Review SHOULD 1."""
+    base = f"/api/agents/{notes.env.agent.id}/notes/changes"
+    status, _ = await notes.put("light.lounge", "x" * 201, SOFA)  # a limit of HA
+    assert status == 400
+    [failed] = (await (await api.get(base)).json())["items"]
+    assert (failed["status"], failed["now"]) == ("error", None)
+    assert "did not succeed" in failed["problem"]
+    status, body = await notes.put("light.lounge", "Good", SOFA)
+    assert status == 200
+    path = f"{base}/{failed['id']}/restore"
+    answer = await api.post(path, json={"seen": body["note_version"]})
+    assert (answer.status, _code(await answer.json())) == (409, "not_restorable")
+    assert notes.ha.entities["light.lounge"] == "Good"

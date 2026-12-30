@@ -24,7 +24,6 @@ from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.radio_routes import RadioChannel
 from hagent_app.machine.radio_stream import RadioStreams
 from hagent_app.tools.audit import AuditLog
-from hagent_app.tools.notes import note_version
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
 from helpers.fake_providers import fixture
@@ -166,7 +165,7 @@ async def test_an_agent_changes_a_note(
     late = await cli(sock, *drop, old)
     assert (late.code != 0, "In the hall" in late.err) == (True, True), late.err
     assert home.entities["light.lounge"] == "In the hall"
-    done = await cli(sock, *drop, note_version("In the hall"))
+    done = await cli(sock, *drop, await seen())
     assert (done.code, home.entities) == (0, {}), done.err
 
 

@@ -305,7 +305,7 @@ SELF = {"tools__self": True}
 
 ROOM_OUTPUT = {"key": "room", "name": "Room", "platform": "sensor"}
 SELF_ONLY = {"tools__self": True}
-NOTE = {"target": "light.hall", "text": "Behind the door", "seen": "none"}
+NOTE = {"target": "light.hall", "text": "Behind the door", "seen": "0" * 12}
 
 CASES = [
     # output.set (task-64): only the outputs of the invocation agent

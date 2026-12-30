@@ -20,7 +20,9 @@ export interface NoteChange {
   /** ok, error or pending. */
   status: string;
   error: string | null;
-  /** What HA has now, or null when the app cannot read it. */
+  /** Why the app cannot put the old text back now, or null. */
+  problem: string | null;
+  /** What HA has now, or null with a problem. */
   now: { text: string; version: string } | null;
 }
 

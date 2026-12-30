@@ -15,6 +15,7 @@ from urllib.parse import quote
 import pytest
 from hagent_app.machine import directory
 from hagent_app.tools import registry as registry_module
+from hagent_app.tools.notes import note_version
 from helpers.home import DEV_BEDROOM, DEV_KITCHEN
 from helpers.wait import wait_until
 from test_machine_ha import Env
@@ -152,7 +153,7 @@ async def test_an_entity_outside_the_scope_has_names_only(env: Env) -> None:
         "readable": False,
         "note": None,
         "note_cut": False,
-        "note_version": "none",
+        "note_version": note_version("entry-of-light.lounge", ""),
         "warning": None,
     }
     assert (await _get(env, "entities/lock.front"))["hidden"] is True
@@ -263,7 +264,7 @@ async def test_a_device_has_no_secret(env: Env) -> None:
         "note": None,
         "note_cut": False,
     }
-    whole = found | {"note_version": "none", "warning": None}
+    whole = found | {"note_version": note_version(DEV_KITCHEN, ""), "warning": None}
     assert await _get(env, f"devices/{DEV_KITCHEN}") == whole
     assert (await _get(env, "devices?integration=hue&area=kitchen"))["total"] == 1
     assert (await _get(env, "devices?integration=zha"))["total"] == 0
@@ -274,6 +275,48 @@ async def test_a_disabled_device_stays_out(env: Env) -> None:
     await _reload(env, "device")
     assert (await _get(env, "devices?q=acme"))["total"] == 0
     assert (await env.call("GET", f"/directory/devices/{DEV_KITCHEN}"))[0] == 404
+
+
+@pytest.mark.parametrize(
+    ("title", "shown"),
+    [
+        ("192.0.2.17", "…"),  # what Ping makes
+        ("Ping 192.0.2.17", "Ping …"),
+        ("Printer (192.0.2.17:631)", "Printer (…)"),
+        ("host.192.0.2.17", "host.…"),
+        ("2001:db8::17", "…"),
+        ("Router fe80::1%eth0", "Router …"),
+        ("IP:fe80::17", "IP…"),
+        ("2001:db8:0:0:0:0:0:17", "…"),
+        ("::ffff:192.0.2.17", "…"),
+        ("Camera [2001:db8::17]:8123", "Camera …"),
+        ("Tag AA:BB:CC:DD:EE:0F", "Tag …"),
+        ("Tag aa-bb-cc-dd-ee-0f", "Tag …"),
+        ("Tag aabb.ccdd.ee0f", "Tag …"),
+        ("plug-AABBCCDDEE0F", "plug-…"),
+        ("https://cam.example.com/x?token=1 door", "… door"),
+        ("rtsp://user:pass@cam.example.com", "…"),
+        ("Mail of ann@example.com", "Mail of …"),
+        ("<ann@example.com>", "<…>"),
+        # These are no addresses.
+        ("Bridge 2", "Bridge 2"),
+        ("Backup 10:30:00", "Backup 10:30:00"),
+        ("Version 2026.12.3", "Version 2026.12.3"),
+        ("Home: lights @ night", "Home: lights @ night"),
+        ("Dead beef cafe", "Dead beef cafe"),
+    ],
+)
+async def test_a_title_has_no_address(env: Env, title: str, shown: str) -> None:
+    """Review MUST 1: also a search does not find the address."""
+    entry = {"entry_id": "p1", "domain": "ping", "title": title, "state": "loaded"}
+    env.h.ha.handlers["config_entries/get"] = lambda *_: [entry]
+    [row] = (await _get(env, "integrations?q=ping"))["integrations"]
+    assert row["title"] == shown
+    if shown != title:
+        for word in ("192.0.2", "db8", "fe80", "0f", "example", "token"):
+            if word in title.casefold():
+                found = await _get(env, f"integrations?q={word}")
+                assert found["total"] == 0, word
 
 
 async def test_an_integration_has_no_secret(env: Env) -> None:

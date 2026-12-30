@@ -134,7 +134,7 @@ async def _notes_status(env: Env, agent: Agent) -> int:
     """The status of ``DELETE /notes/<target>`` (TASK-291): 403 without the right.
     The test HA has no notes, so with the right the tool answers 501."""
     connector = aiohttp.UnixConnector(path=str(_sock(env, agent)))
-    url = "http://127.0.0.1:3180/notes/light.hall?seen=none"
+    url = "http://127.0.0.1:3180/notes/light.hall?seen=0123456789ab"
     async with (
         aiohttp.ClientSession(connector=connector) as session,
         session.delete(url) as response,

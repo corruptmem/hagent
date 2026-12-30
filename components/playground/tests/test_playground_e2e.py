@@ -448,10 +448,43 @@ def test_an_agent_finds_an_entity_that_a_person_renamed(world: World) -> None:
     )
 
 
-def test_an_agent_reads_and_changes_a_note(world: World) -> None:
-    """TASK-291, with the service calls and the event of the real HA. A person writes a
-    note, gives the right, and puts the old text back."""
+def _fits(page: Page) -> None:
+    """Nothing is wider than the phone."""
+    wide = page.evaluate("document.documentElement.scrollWidth")
+    assert wide <= PHONE["width"]
+
+
+def _allow_notes(world: World, page: Page, agent: str) -> None:
+    """The agent asks for the right to change notes, and a person approves it."""
+    chat = f"{world.playground.url}/agents/{agent}/chat"
+    reason = "To write down where the light is."
+    world.run(agent, f"hagent-cli request create-notes --reason '{reason}'")
+    page.goto(chat)
+    approve = page.get_by_role("button", name="Approve", exact=True)
+    approve.wait_for(timeout=30_000)
+    page.get_by_text("the notes of all entities and devices").wait_for()
+    _fits(page)
+    shot(page, "notes-request")
+    approve.click()
+    until(
+        lambda: world.app(f"agents/{agent}")["definition"]["tools"]["notes"],
+        "right for notes",
+    )
+    page.goto(f"{chat}?view=permissions")
+    switch = page.get_by_role("switch", name="Change notes")
+    switch.wait_for()
+    assert switch.is_checked()
+    switch.scroll_into_view_if_needed()
+    _fits(page)
+    shot(page, "notes-switch")
+
+
+def test_an_agent_reads_and_changes_a_note(world: World, page: Page) -> None:
+    """TASK-291, with the service calls and the event of the real HA. A person writes
+    a note, approves the request for the right, and puts the old text back, in the UI at
+    the width of a phone."""
     agent = world.agents[0]
+    chat = f"{world.playground.url}/agents/{agent}/chat"
 
     def light() -> Any:
         command = f"hagent-cli ha get-entity {LIGHT} --json"
@@ -461,19 +494,23 @@ def test_an_agent_reads_and_changes_a_note(world: World) -> None:
         command = f"hagent-cli ha set-note {LIGHT} '{text}' --seen {seen}"
         return world.run(agent, f"{command} 2>&1; true")
 
-    assert (light()["note"], light()["note_version"]) == (None, "none")
+    empty = light()
+    assert empty["note"] is None
     note = {"entity_id": LIGHT, "note": "Behind the door"}
     world.ha("services/entity_notes/set_note", "POST", note)
     until(lambda: light()["note"] == "Behind the door", "note in the directory")
     assert LIGHT in world.run(agent, "hagent-cli ha find-entities 'behind the door'")
 
     assert "scope_denied" in change("On the wall", light()["note_version"])
-    found = world.app(f"agents/{agent}")
-    found["definition"]["tools"]["notes"] = True
-    body = {"definition": found["definition"], "base_version": found["version"]}
-    world.app(f"agents/{agent}", "PUT", body)
+    _allow_notes(world, page, agent)
 
-    assert "conflict" in change("On the wall", "none")
+    # The general service call is no second way.
+    service = "entity_notes.set_note"
+    data = json.dumps({"entity_id": LIGHT, "note": "Mine"})
+    call = f"hagent-cli ha call-service {service} --body '{data}' 2>&1; true"
+    assert "ha set-note" in world.run(agent, call)
+
+    assert "conflict" in change("On the wall", empty["note_version"])
     assert light()["note"] == "Behind the door"
     change("On the wall", light()["note_version"])
     assert light()["note"] == "On the wall"
@@ -483,9 +520,17 @@ def test_an_agent_reads_and_changes_a_note(world: World) -> None:
     assert [(c["before"], c["after"]) for c in done] == [
         ("Behind the door", "On the wall")
     ]
-    seen = {"seen": done[0]["now"]["version"]}
-    world.app(f"{changes}/{done[0]['id']}/restore", "POST", seen)
-    assert light()["note"] == "Behind the door"
+    page.goto(f"{chat}?view=outputs")
+    page.locator("summary", has_text="Notes the agent changed").click()
+    back = page.get_by_role("button", name=f"Put the old note of {LIGHT} back")
+    back.wait_for()
+    back.scroll_into_view_if_needed()
+    _fits(page)
+    shot(page, "notes-list")
+    back.click()
+    until(lambda: light()["note"] == "Behind the door", "old text of the note")
+    page.get_by_text("The note has the old text now.").first.wait_for()
+    shot(page, "notes-restored")
 
 
 def test_a_change_of_a_demo_entity_wakes_the_agent(world: World) -> None:

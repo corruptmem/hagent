@@ -602,6 +602,7 @@ describe("/outputs sections (TASK-245)", () => {
       user_name: null,
       status: "ok",
       error: null,
+      problem: null,
       now: { text: "Newer", version: "0123456789ab" },
       ...more,
     });
@@ -610,7 +611,7 @@ describe("/outputs sections (TASK-245)", () => {
       if (path !== list) return undefined;
       const items = [
         change(3, {}),
-        change(2, { now: null }),
+        change(2, { now: null, problem: "The entity has a new ID." }),
         change(1, { now: { text: "Behind the door", version: "a" } }),
       ];
       return { status: 200, body: { items, next_before: null } };
@@ -625,7 +626,7 @@ describe("/outputs sections (TASK-245)", () => {
     // The person sees the text that a restore replaces.
     expect(within(rows[0] as HTMLElement).getByText("Newer")).toBeVisible();
     expect(
-      within(rows[1] as HTMLElement).getByText(/cannot read the notes/),
+      within(rows[1] as HTMLElement).getByText("The entity has a new ID."),
     ).toBeVisible();
     expect(
       within(rows[2] as HTMLElement).getByText(/has the old text now/),

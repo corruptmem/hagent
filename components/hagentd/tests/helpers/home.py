@@ -208,6 +208,7 @@ SERVICES: dict[str, dict[str, dict[str, Any]]] = {
 
 def _entry(item: dict[str, Any]) -> dict[str, Any]:
     return {
+        "id": f"entry-of-{item['entity_id']}",
         "device_id": None,
         "area_id": None,
         "labels": [],

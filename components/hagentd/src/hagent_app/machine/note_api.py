@@ -9,6 +9,9 @@
 
 The audit log is the store of the old texts (``tool_audit.previous``). A restore has an
 audit row too, with the person, so a restore can be taken back in the same way.
+
+An entity ID can go to another entity. So each row has the ``registry_key`` of its
+thing, and a restore needs the same thing at the same ID (``_problem``).
 """
 
 from __future__ import annotations
@@ -26,7 +29,14 @@ from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.tools.audit import AuditCall
 from hagent_app.tools.base import ToolUnavailableError
-from hagent_app.tools.notes import kind_of, note_version
+from hagent_app.tools.notes import (
+    kind_of,
+    note_version,
+    registry_key,
+    sure_registry,
+)
+from hagent_app.tools.registry import RegistryUnavailableError
+from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
@@ -34,9 +44,12 @@ if TYPE_CHECKING:
     from hagent_app.machine.ha_api import HAServices
     from hagent_app.storage import Database
     from hagent_app.tools.notes import NoteBook
+    from hagent_app.tools.registry import HARegistry
 
 BASE = "/api/agents/{agent_id:[a-f0-9]{32}}/notes/changes"
 RESTORE = "notes.restore"
+# The field of a change for the app only.
+KEY = "_key"
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
 # The tools stand literally in the query, so SQLite uses the index tool_audit_notes.
@@ -63,7 +76,32 @@ def _change(row: sqlite3.Row) -> dict[str, Any]:
         "user_name": request.get("user_name") if by_person else None,
         "status": row["status"],
         "error": row["error"],
+        KEY: request.get("registry_id"),
     }
+
+
+def _problem(change: dict[str, Any], registry: HARegistry | None) -> str | None:  # noqa: PLR0911
+    """Why the text before the change cannot go back now, or ``None``."""
+    if change["status"] != "ok":
+        return "This change did not succeed, so there is nothing to put back."
+    key, target = change[KEY], change["target"]
+    if key is None:
+        return (
+            "This entity has no entry in the registry of Home Assistant, so the app "
+            "cannot know if the ID still belongs to the same entity."
+        )
+    if registry is None:
+        return "The app has not loaded the registry of Home Assistant yet."
+    try:
+        found = sure_registry(registry, target)
+    except (RegistryUnavailableError, ScopeDeniedError) as err:
+        return f"The app does not know now which thing has this ID: {err}."
+    if registry_key(found, target) == key:
+        return None
+    now = next((e.entity_id for e in found.entities.values() if e.id == key), None)
+    if now is not None:
+        return f"The entity has the ID {now} now. Change its note in Home Assistant."
+    return "Home Assistant does not have this entity or device any more."
 
 
 class NoteApi:
@@ -117,10 +155,16 @@ class NoteApi:
         for item in items:
             # The text of now is only for a person who can act on it.
             item["now"] = None
-            if notes is not None and good and book is not None and book.available:
-                texts = notes.entities if item["kind"] == "entity" else notes.devices
-                text = texts.get(item["target"], "")
-                item["now"] = {"text": text, "version": note_version(text)}
+            item["problem"] = _problem(item, services.registry())
+            key = item.pop(KEY)
+            if item["problem"] is not None:
+                continue
+            if notes is None or not good or book is None or not book.available:
+                item["problem"] = "The app cannot read the notes of Home Assistant now."
+                continue
+            texts = notes.entities if item["kind"] == "entity" else notes.devices
+            text = texts.get(item["target"], "")
+            item["now"] = {"text": text, "version": note_version(key, text)}
         return json_response(
             {
                 "items": items,
@@ -145,7 +189,13 @@ class NoteApi:
         book, audit = self._book(services), services.audit()
         if book is None or audit is None:
             raise ApiError(503, "not_ready", "the tools do not run yet")
-        target, text = found["target"], found["before"]
+
+        async def check() -> None:
+            problem = _problem(found, services.registry())
+            if problem is not None:
+                raise StoreError("not_restorable", problem)
+
+        target, text, key = found["target"], found["before"], found[KEY]
         call = AuditCall(
             agent.id,
             agent.version,
@@ -155,11 +205,13 @@ class NoteApi:
             {
                 "target": target,
                 "text": text,
+                "registry_id": key,
                 "change": change,
                 **person_fields(person_of(request)),
             },
         )
         try:
+            await check()
             now = await book.now(target)
             row = await audit.begin(
                 call,
@@ -167,7 +219,9 @@ class NoteApi:
                 previous_note="the note before a person restored it",
             )
             try:
-                context_id = await book.change(target, text, str(body["seen"]))
+                context_id = await book.change(
+                    target, text, str(body["seen"]), key, check
+                )
             except (StoreError, HAError, TimeoutError) as err:
                 await audit.finish(row, "error", error=str(err))
                 raise
@@ -179,7 +233,7 @@ class NoteApi:
         except (HAError, TimeoutError) as err:
             msg = f"Home Assistant did not take the note: {err}"
             raise ApiError(502, "ha_error", msg) from err
-        return json_response({"text": text, "version": note_version(text)})
+        return json_response({"text": text, "version": note_version(key, text)})
 
 
 def _number(request: web.Request, name: str) -> int | None:

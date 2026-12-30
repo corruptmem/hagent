@@ -75,11 +75,9 @@ export function ChangedNotes({ agentId }: { agentId: string }) {
 }
 
 /** Why a person cannot put the text back now, or null. */
-function blocked({ status, now, before }: NoteChange): string | null {
-  if (status !== "ok") return "This change did not succeed.";
-  if (!now) return "The app cannot read the notes of Home Assistant now.";
-  if (now.text === before) return "The note has the old text now.";
-  return null;
+function blocked({ problem, now, before }: NoteChange): string | null {
+  if (problem !== null) return problem;
+  return now?.text === before ? "The note has the old text now." : null;
 }
 
 function NoteRow({ agentId, item }: { agentId: string; item: NoteChange }) {

@@ -68,7 +68,7 @@ TEXTS: Mapping[str, str] = {
     ),
     "PUT /notes/<target>": (
         "Write the note of an entity or a device: {text, seen}. seen is the"
-        " note_version that you read in the directory, or none."
+        " note_version that you read in the directory."
     ),
     "DELETE /notes/<target>": "Delete a note. Query: seen, its note_version.",
     "GET /outputs": "Your managed outputs (HA entities) and devices.",

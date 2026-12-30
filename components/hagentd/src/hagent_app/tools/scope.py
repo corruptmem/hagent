@@ -121,6 +121,14 @@ from hagent_app.tools.registry import (
 # Use fullmatch: "$" in Python also matches before a final newline.
 ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 _NAME = re.compile(r"[a-z0-9_]+")
+# The integration that keeps the notes (``tools/notes.py``, TASK-291). Only the tool
+# ``notes.set`` changes a note: it has its own right, checks the text that the agent
+# read and keeps the old text. So the general service call has only the services that
+# are known to change nothing.
+NOTES_DOMAIN = "entity_notes"
+NOTES_READS = frozenset(
+    {"list_notes", "get_note", "list_device_notes", "get_device_note"}
+)
 TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
 _TEMPLATE_MARKS = ("{{", "{%", "{#")
 _SPECIAL = frozenset({"all", "none"})
@@ -608,6 +616,13 @@ def _check_names(domain: str, service: str) -> None:
     if not (_NAME.fullmatch(domain) and _NAME.fullmatch(service)):
         raise ScopeDeniedError(
             "invalid_service", f"not a valid service name: {domain}.{service}"
+        )
+    if domain == NOTES_DOMAIN and service not in NOTES_READS:
+        raise ScopeDeniedError(
+            "use_notes",
+            f"{domain}.{service} is not open as a service, also with admin access. "
+            "Change a note with hagent-cli ha set-note or ha delete-note "
+            "(PUT or DELETE /notes/<target>); they need the right for notes",
         )
 
 
