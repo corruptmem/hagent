@@ -119,6 +119,8 @@ pub enum Run {
     Call,
     Inbox,
     Ack,
+    /// Fills the ID of the shutdown when the agent names none.
+    Ready,
     Download,
     Upload,
     Draft,
@@ -2013,20 +2015,32 @@ the same.",
         noun: "shutdown",
         verb: "ready",
         about: "Say that you are ready for the planned stop.",
-        routes: &["POST /shutdown/ready"],
-        args: &[pos(
-            "note",
-            "NOTE",
-            To::Body("note"),
-            Ty::Text,
-            "What you prepared, at most 500 characters. The operator reads it.",
-        )
-        .opt()],
+        routes: &["POST /shutdown/ready", "GET /shutdown"],
+        args: &[
+            pos(
+                "note",
+                "NOTE",
+                To::Body("note"),
+                Ty::Text,
+                "What you prepared, at most 500 characters. The operator reads it.",
+            )
+            .opt(),
+            arg(
+                "shutdown",
+                "ID",
+                To::Body("shutdown_id"),
+                Ty::Word,
+                "The shutdown_id of the inbox item. With none, the program takes the \
+shutdown that is planned now.",
+            ),
+        ],
         errors: &["bad_request", "conflict"],
-        example: "hagent-cli shutdown ready 'The backup automation is on'",
+        run: Run::Ready,
+        example: "hagent-cli shutdown ready --shutdown 5e0c 'The backup automation is on'",
         notes: "Do your preparation first, and end your turn after this command: the stop \
 can come soon. The app does not wait longer than stops_at for an agent that is not ready. \
-A second call replaces the note. conflict: no stop is planned.",
+A second call replaces the note. Give the ID: an answer with no ID can count for a later \
+stop that you did not prepare for. conflict: this stop is over, or none is planned.",
         check: "hagent-cli shutdown get shows ready_at.",
         ..DEFAULT
     },

@@ -30,6 +30,7 @@ pub fn run(args: &Args) -> Result<()> {
         Run::Call => call(args),
         Run::Inbox => inbox(args),
         Run::Ack => ack(args),
+        Run::Ready => ready(args),
         Run::Download => download(args),
         Run::Upload => upload(args),
         Run::Draft => draft(args),
@@ -156,6 +157,28 @@ fn ack(args: &Args) -> Result<()> {
         return Err(Failure::new("not_found", format!("no inbox item {id}")));
     }
     Ok(())
+}
+
+/// The answer names its shutdown. With no ID, ask the app for the one that is planned.
+fn ready(args: &Args) -> Result<()> {
+    let mut built = build(args)?;
+    if let Some(Value::Object(body)) = &mut built.body
+        && !body.contains_key("shutdown_id")
+    {
+        let ask = Built {
+            method: "GET",
+            target: "/shutdown".to_owned(),
+            body: None,
+        };
+        let found: Value =
+            serde_json::from_slice(&send_json(args, &ask, Watch::No)?).unwrap_or(Value::Null);
+        let Some(id) = found.get("shutdown_id").filter(|id| id.is_string()) else {
+            return Err(Failure::new("conflict", "no shutdown is planned"));
+        };
+        body.insert("shutdown_id".to_owned(), id.clone());
+    }
+    let body = send_json(args, &built, Watch::No)?;
+    print(args, &body)
 }
 
 // -------------------------------------------------------------------- files
