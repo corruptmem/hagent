@@ -1,11 +1,11 @@
 ---
 id: TASK-292.18
 title: 'Price overrides: refuse a row with no input price'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:47'
-updated_date: '2026-12-30 16:21'
+updated_date: '2026-12-30 21:10'
 labels:
   - review
   - ui
@@ -26,9 +26,9 @@ Source: code review of 2026-12-30, finding F19. The private review report holds 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A row with a model key and an empty Input cannot be saved, and the page says why.
-- [ ] #2 A row shows a rate of 0 as "0", not as a dash.
-- [ ] #3 The page shows the price that the override replaces.
+- [x] #1 A row with a model key and an empty Input cannot be saved, and the page says why.
+- [x] #2 A row shows a rate of 0 as "0", not as a dash.
+- [x] #3 The page shows the price that the override replaces.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -36,3 +36,9 @@ Source: code review of 2026-12-30, finding F19. The private review report holds 
 <!-- SECTION:PLAN:BEGIN -->
 1. Check the finding on main. 2. Write a test that shows the fault or the new behaviour. 3. Build it (helper for the area "webui"). 4. Review by a model of another company, full check, land.
 <!-- SECTION:PLAN:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A price row with no input price cannot be saved. A rate of 0 shows as 0. The page shows the price that the override replaces, from the new route GET /api/models/list-price. On main in d1c46b65.
+<!-- SECTION:FINAL_SUMMARY:END -->
