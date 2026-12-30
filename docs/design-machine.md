@@ -2404,7 +2404,10 @@ Rules:
   rule. If it still does not fit, the save fails with `too_large`.
 - At most 60 agent saves in one day (runaway limit, `rate_limited`).
 - `exclude` holds at most 100 absolute glob patterns in the machine.
-  The exclusions apply to the export only, not to versions.
+  The exclusions apply to the export only, not to versions. `*`, `?` and a
+  character class such as `[!0]` match within one path segment. `**` matches
+  any number of segments. A pattern with exactly two slashes at its start
+  matches no path.
 
 ### 5.9 The definition fields that the machine path reads (TASK-210.13)
 
@@ -4662,7 +4665,11 @@ The operator sees the records in the /report panel (`GET
   in it depend on decision D1.
 - **Export.** The app builds the export of a machine from a snapshot
   path, without the paths in `/backup`. `incus export` has no exclusions,
-  so the app does not use it.
+  so the app does not use it. The machine controls the files and the
+  patterns. So the export runs in a process of its own, with a memory
+  limit, a byte limit (256 GiB, a sparse file counts in full) and a time
+  limit (4 hours). The process ends when the browser goes away. It matches a
+  pattern one path segment at a time, so the time of a match has a bound.
 - **Delete.** Only the operator deletes a version.
 
 ### 11.1 As built in TASK-210.7
@@ -7487,14 +7494,19 @@ and no git process of the app reads a file of the machine.
    does not have yet. It writes each file to a temporary name and renames
    it at the end. A short read gives `changed`.
 4. **Index.** For each new pack, the app runs
-   `git index-pack --strict --threads=1`. The app writes the `.idx` itself:
-   it never takes the `.idx` of the machine.
+   `git index-pack --fsck-objects --threads=1`. The app writes the `.idx`
+   itself: it never takes the `.idx` of the machine. This step checks each
+   object of the pack, but not the links between objects. A repository can
+   have more than one pack, and an object of one pack can name an object of
+   another pack. A cruft pack (a pack of unreachable objects, from `git gc`)
+   can name an object that no longer exists.
 5. **Ref.** The app writes `refs/heads/main` and `HEAD` of the quarantine
    itself.
 6. **Fetch.** `git fetch` copies `main` of the quarantine into the
    staging ref `refs/hagent/incoming` of the mirror, with
-   `transfer.fsckObjects`. A corrupt object stops the fetch
-   (`git_failed`).
+   `transfer.fsckObjects`. A corrupt object, or an object of `main` that is
+   missing, stops the fetch (`git_failed`). Unreachable objects do not go
+   into the mirror.
 7. **Fast-forward only.** When `main` of the mirror is an ancestor of the
    new commit, `git update-ref` moves `main` with a compare-and-swap. Else
    the app sets `diverged` and keeps `main`. It never forces. The state
@@ -7600,8 +7612,8 @@ machine").
   fetches from its own quarantine. So no file of the machine reaches the
   config of a git process.
 - **The app writes the `.idx`.** An index of the machine could point at
-  other data. `index-pack --strict` builds it from the pack and checks
-  each object.
+  other data. `index-pack --fsck-objects` builds it from the pack and
+  checks each object.
 - **Refs in Python.** HEAD and the refs are short text. Python reads them
   with a size limit, so the app runs no git command on them.
 - **Staging ref and compare-and-swap.** The fetch never moves `main`. Only
