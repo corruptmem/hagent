@@ -129,6 +129,7 @@ NOTES_DOMAIN = "entity_notes"
 NOTES_READS = frozenset(
     {"list_notes", "get_note", "list_device_notes", "get_device_note"}
 )
+GROUP_ATTRIBUTES = ("entity_id", "group_entities")
 TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
 _TEMPLATE_MARKS = ("{{", "{%", "{#")
 _SPECIAL = frozenset({"all", "none"})
@@ -584,7 +585,7 @@ def _expand_groups(
     """Add the members of group entities, also of nested groups.
 
     A group entity (for example a light group or a ``group.*`` entity)
-    acts on its members. HA lists them in the ``entity_id`` attribute.
+    acts on its members. HA lists them in the attributes in ``GROUP_ATTRIBUTES``.
     """
     found = set(entity_ids)
     frontier = set(found)

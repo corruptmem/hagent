@@ -1251,6 +1251,11 @@ operator gives each right apart:
 - **Service data.** The runtime also checks entity IDs inside the service
   data, not only in the target. A call that names an entity outside the
   scope fails.
+- **Group targets.** The app checks each member of a group, including
+  nested groups. It combines the `entity_id` and `group_entities` lists
+  in the HA state. A template entity can act on other entities without
+  listing them. The app cannot check those actions. Give control of a
+  template entity only if the agent can have all its effects.
 - **Indirect services.** Some services run other actions, so they can reach
   entities outside the scope. The runtime denies these services unless the
   scope permits each one by name: `script.*`, `automation.*`, `scene.*`,
