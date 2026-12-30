@@ -41,7 +41,8 @@ from playwright.sync_api import Locator, Page, Route, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import play  # the path above
+import model  # the path above
+import play
 
 LIGHT = "light.kitchen_lights"
 # The page of the light in HA. From "/", HA goes on to the overview at the first visit,
@@ -332,6 +333,19 @@ def test_ports_that_another_program_has_are_not_free() -> None:
         other.bind(("127.0.0.1", first + 5))
         with reserved_ports(11) as found:
             assert found != first
+
+
+def test_the_scripted_model_runs_a_stalled_command_again() -> None:
+    """The computer of the tests can have no time for a command for some seconds."""
+    agent = play.DEFAULT_AGENT_DIR / "agentd/src/agent_cli/tools.py"
+    assert model.STALLED in agent.read_text()
+    call = {"type": "function_call", "arguments": '{"command": "echo x"}'}
+    ask = {"role": "user", "content": "[inbox item 1] run: echo x"}
+    stalled = {"type": "function_call_output", "output": f"{model.STALLED} More."}
+    again = model.decide({"input": [ask, call, stalled]})
+    assert (again.tool, again.arguments) == ("shell", {"command": "echo x"})
+    many = model.decide({"input": [ask, *(call, stalled) * 9]})
+    assert model.STALLED in many.text
 
 
 def test_a_failed_test_does_not_show_the_token_of_home_assistant() -> None:
