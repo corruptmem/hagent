@@ -13,6 +13,8 @@ import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
+from decimal import Decimal
 from typing import Any
 
 import aiohttp
@@ -183,6 +185,8 @@ async def test_a_body_with_no_model_is_a_bad_request(make_env: MakeEnv) -> None:
         ({"reasoning": {"effort": "minimal"}}, 403),
         ({"reasoning_effort": "low"}, 403),
         ({"input": [{"type": "configuration_update"}]}, 403),
+        ({"questions": [{"type": "predicate", "reasoning": {"effort": "high"}}]}, 403),
+        ({"questions": [{"type": "predicate", "output_config": {}}]}, 403),
     ],
 )
 async def test_the_effort_cap_of_the_model_applies(
@@ -323,6 +327,34 @@ def test_a_decision_has_the_cache_rates_of_its_model() -> None:
     assert cost(TokenUsage(input_tokens=300_000)) == 300_000 * 2 * PUSD
     long = TokenUsage(input_tokens=300_000, cache_read_tokens=300_000)
     assert cost(long) == 300_000 * 2 * PUSD // 10
+
+
+@pytest.mark.parametrize("known", ["cache_read", "cache_write"])
+def test_one_known_cache_rate_does_not_hide_the_other(
+    monkeypatch: pytest.MonkeyPatch, known: str
+) -> None:
+    """genai-prices can get the two cache rates of the decisions one by one."""
+    prices, find = PriceTable(), PriceTable._genai_prices
+
+    def later(self: PriceTable, provider: str, model: str, usage: TokenUsage) -> Any:
+        found = find(self, provider, model, usage)
+        if provider != "openai-decisions":
+            return found
+        assert found.rates is not None
+        rate = Decimal("0.05")
+        if known == "cache_read":
+            rates = replace(found.rates, cache_read=rate)
+        else:
+            rates = replace(found.rates, cache_write=rate)
+        return replace(found, rates=rates)
+
+    monkeypatch.setattr(PriceTable, "_genai_prices", later)
+    usage = TokenUsage(input_tokens=1000, cache_read_tokens=500, cache_write_tokens=500)
+    rates = prices.cost("openai-decisions", "gpt-6-luna", usage).rates
+    assert rates is not None
+    want = {"cache_read": Decimal("0.01"), "cache_write": Decimal("0.125")}
+    want[known] = Decimal("0.05")
+    assert {"cache_read": rates.cache_read, "cache_write": rates.cache_write} == want
 
 
 async def test_the_reservation_covers_a_cold_cache_and_no_output(

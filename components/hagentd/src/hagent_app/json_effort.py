@@ -216,9 +216,10 @@ def _tool_control(tools: Any) -> str:
 
 
 def _nested(body: Mapping[str, Any]) -> Iterator[str]:
-    """The effort controls below the top level: in an item of the conversation or
-    in a tool. Text of the agent and the arguments of a tool call do not count."""
-    for name in ("input", "messages"):
+    """The effort controls below the top level: in an item of the conversation, in a
+    question of a decision call or in a tool. Text of the agent and the arguments of
+    a tool call do not count."""
+    for name in ("input", "messages", "questions"):
         items = body.get(name)
         for item in items if isinstance(items, list) else ():
             if not isinstance(item, dict):

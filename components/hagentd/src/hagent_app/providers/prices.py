@@ -382,10 +382,14 @@ class PriceTable:
         except PriceUnknownError:
             normal = None
         rates = priced.rates
-        if normal is None or rates is None or rates.cache_read is not None:
+        if normal is None or rates is None:
             return priced
+        # A later genai-prices can have one of them.
+        read, write = rates.cache_read, rates.cache_write
         rates = replace(
-            rates, cache_read=normal.cache_read, cache_write=normal.cache_write
+            rates,
+            cache_read=normal.cache_read if read is None else read,
+            cache_write=normal.cache_write if write is None else write,
         )
         return replace(priced, usd=rates.cost(usage), rates=rates)
 
