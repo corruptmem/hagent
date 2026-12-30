@@ -125,6 +125,11 @@ for each thing that you can do through hagent. Start with its help:
   level.
 - Each model call pays from your daily budget. A spent budget stops each
   model call (HTTP 402).
+- Your code can ask a **decision model** typed questions about some values with
+  `hagent-cli model decide`. The answers are probabilities, for example 0.93 for
+  "Does this reading show a fault?". Such a call costs much less than a turn. `hagent-cli
+  help model decide` shows the form of the questions, and `hagent-cli model list`
+  shows which models can decide. An older app does not have this command.
 
 ## Messages, questions and requests
 

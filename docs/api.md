@@ -5186,7 +5186,8 @@ by local day of HA, with today included:
 - `path` is the path of the linked invocation (see "List invocations"). A
   call without an invocation has `embedding` or `other`. An invocation that
   did not finish has `none`.
-- `call_type` is `chat`. Old calls can have `decision` or `embedding`.
+- `call_type` is `chat`, or `decision` for a decision call of a machine agent
+  (design-machine section 5.1). Old calls can have `embedding`.
   `embedding_cost_usd` is the cost of the old embedding calls.
 - `purpose` has the values of `purpose` in the trace. `null` groups the
   calls from before that field.

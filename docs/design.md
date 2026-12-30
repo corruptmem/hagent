@@ -1664,8 +1664,9 @@ Section 10.6 stays.
 ### 10.3 Decision models
 
 A **decision request** gives a decision model a state and typed questions.
-The model returns the probability of each answer. `self.decide` and the
-decision paths of the channel send one. Section 16 describes the adapter.
+The model returns the probability of each answer. A machine agent sends one through
+the path `POST /llm/openai/v1/decisions` of its channel (`docs/design-machine.md`,
+section 5.1). Section 16 describes the adapter of the app.
 
 ### 10.6 Versions
 
