@@ -11,7 +11,9 @@ After ``data/``, the export file holds:
 
 The export asks the running app for each snapshot (``hagent_app.machine
 .export_control``), reads it from the pool, and lets the app remove it. A machine
-that fails gives an entry in ``failed`` and no archive. The rest goes on.
+that fails gives an entry in ``failed`` and no archive. The rest goes on. An agent
+has "no machine yet" only when the app says so and the copied database has no trace of
+a machine (``hagent_app.machine.evidence``). The restore looks for the traces too.
 
 The restore refuses an export whose lists, archives and database do not agree. For
 a machine in ``failed`` it writes the reason beside the archives, so the agent does
@@ -35,7 +37,9 @@ from pathlib import Path
 from typing import Any
 
 from hagent_app.backup.control import send
+from hagent_app.backup.identity import Identity
 from hagent_app.harness.kinds import MACHINE
+from hagent_app.machine.evidence import with_machine
 
 _LOG = logging.getLogger(__name__)
 
@@ -52,6 +56,9 @@ ARCHIVE_SECONDS = 4 * 3600.0
 KEEP_FREE_BYTES = 2 * 1024**3
 _CHECK_BYTES = 64 * 1024**2
 _CHUNK = 1024 * 1024
+# The reason of a missing machine, in its file for the app.
+_MAX_REASON = 2000
+_LOST = "it had a machine, and the app did not find it at the export"
 _MAX_INDEX = 16 * 1024**2
 _AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -83,10 +90,12 @@ class Failed:
 
 @dataclass(frozen=True, slots=True)
 class Agent:
-    """A machine agent of the copied database."""
+    """A machine agent of the copied database. ``had_machine``: the database has a
+    trace of a machine."""
 
     agent: str
     name: str
+    had_machine: bool = field(default=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -96,7 +105,9 @@ class Index:
     none: list[Agent] = field(default_factory=list)
 
     def to_json(self) -> bytes:
-        return json.dumps(asdict(self), indent=2).encode()
+        found = asdict(self)
+        found["none"] = [{"agent": a.agent, "name": a.name} for a in self.none]
+        return json.dumps(found, indent=2).encode()
 
     @staticmethod
     def read(raw: bytes) -> Index:
@@ -105,7 +116,7 @@ class Index:
             index = Index(
                 [Archive(**m) for m in found["machines"]],
                 [Failed(**f) for f in found["failed"]],
-                [Agent(**a) for a in found["none"]],
+                [Agent(a["agent"], a["name"]) for a in found["none"]],
             )
             good = all(_SHA256.fullmatch(m.sha256) for m in index.machines)
         except (ValueError, KeyError, TypeError) as err:
@@ -130,9 +141,10 @@ def agents_of(database: Path) -> list[Agent]:
             " ORDER BY id",
             (MACHINE.kind,),
         ).fetchall()
+        known = with_machine(conn)
     finally:
         conn.close()
-    found = [Agent(str(i), str(n)) for i, n in rows]
+    found = [Agent(str(i), str(n), str(i) in known) for i, n in rows]
     if bad := [a.name for a in found if not _AGENT.fullmatch(a.agent)]:
         msg = f"the ID of the agent {bad[0]} is no file name"
         raise MachinesError(msg)
@@ -142,7 +154,8 @@ def agents_of(database: Path) -> list[Agent]:
 # ------------------------------------------------------------------- export
 
 
-async def _ask(control: Path, **body: Any) -> dict[str, Any]:
+async def _ask(control: Path, identity: Identity, **body: Any) -> dict[str, Any]:
+    body["app"] = identity.to_json()
     try:
         answer = await send(control, f"{COMMAND} {json.dumps(body)}", CALL_SECONDS)
     except TimeoutError as err:
@@ -159,13 +172,14 @@ async def _ask(control: Path, **body: Any) -> dict[str, Any]:
     return answer
 
 
-async def check_app(control: Path) -> None:
+async def check_app(control: Path, identity: Identity) -> None:
     """Raise ``MachinesError`` when no app can save the machines."""
-    await _ask(control, do="check")
+    await _ask(control, identity, do="check")
 
 
 async def add_machines(
     control: Path,
+    identity: Identity,
     agents: list[Agent],
     work: Path,
     add: Callable[[str, Path], None],
@@ -176,7 +190,7 @@ async def add_machines(
     for agent in agents:
         agent_id, name = agent.agent, agent.name
         try:
-            made = await _add(control, agent, work, add)
+            made = await _add(control, identity, agent, work, add)
         except MachinesError as err:
             _LOG.error("the machine of %s (%s) failed: %s", name, agent_id, err)
             index.failed.append(Failed(agent_id, name, str(err)))
@@ -190,21 +204,32 @@ async def add_machines(
 
 
 async def _add(
-    control: Path, agent: Agent, work: Path, add: Callable[[str, Path], None]
+    control: Path,
+    identity: Identity,
+    agent: Agent,
+    work: Path,
+    add: Callable[[str, Path], None],
 ) -> Archive | None:
     """``None``: the agent has no machine yet."""
     agent_id = agent.agent
-    saved = await _ask(control, do="save", agent=agent_id)
+    saved = await _ask(control, identity, do="save", agent=agent_id)
     if saved["version"] is None:
+        if agent.had_machine:
+            raise MachinesError(_LOST)
         return None
-    version = str(saved["version"])
+    version, root = str(saved["version"]), Path(saved["root"])
     path = work / "machine.tar.gz"
     try:
         try:
-            sha256, size, data = await _write(Path(saved["root"]), path)
+            sha256, size, data = await _write(root, path)
+            if not await asyncio.to_thread(root.is_dir):
+                msg = "its snapshot went away before the end of the archive"
+                raise MachinesError(msg)
         finally:
             try:
-                await _ask(control, do="delete", agent=agent_id, version=version)
+                await _ask(
+                    control, identity, do="delete", agent=agent_id, version=version
+                )
             except MachinesError as err:
                 _LOG.warning(
                     "the snapshot %s of %s stays for some hours: %s",
@@ -303,6 +328,16 @@ def check_index(index: Index, names: Iterable[str], database: Path) -> None:
         raise MachinesError(f"{msg}: {', '.join(odd[:5])}" if odd else msg)
 
 
+def check_new(index: Index, database: Path) -> None:
+    """An agent in ``none`` with a trace of a machine is not new: it goes to
+    ``failed``, and a person decides."""
+    had = {a.agent for a in agents_of(database) if a.had_machine}
+    index.failed += [
+        Failed(a.agent, a.name, _LOST) for a in index.none if a.agent in had
+    ]
+    index.none = [a for a in index.none if a.agent not in had]
+
+
 def restore_machines(tar: tarfile.TarFile, index: Index, data_dir: Path) -> None:
     """Write each archive into ``RESTORE_DIR`` of ``data_dir``, and the reason of
     each machine with no archive. The app makes the machines
@@ -313,7 +348,7 @@ def restore_machines(tar: tarfile.TarFile, index: Index, data_dir: Path) -> None
     folder.mkdir(mode=0o700)
     for failed in index.failed:
         (folder / f"{failed.agent}.json").write_text(
-            json.dumps({"missing": failed.error}), "utf-8"
+            json.dumps({"missing": failed.error[:_MAX_REASON]}), "utf-8"
         )
     for machine in index.machines:
         name = f"{FOLDER}/{machine.agent}.tar.gz"

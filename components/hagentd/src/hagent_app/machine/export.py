@@ -283,7 +283,7 @@ def write_export(
 # The extended attributes that a machine needs: those of its programs, the access
 # lists and the file capabilities. The rest belongs to the host or its kernel.
 ATTRIBUTES = re.compile(
-    r"user\..+|security\.capability|system\.posix_acl_(access|default)"
+    r"user\..+|security\.capability|system\.posix_acl_(access|default)", re.DOTALL
 )
 _NO_ATTRIBUTES = {errno.ENODATA, errno.ENOTSUP}
 # The unit of a hole. The tar format needs parts of whole blocks of 512 bytes.
@@ -292,13 +292,23 @@ _PAGE = 4096
 MAX_PARTS = 4096
 
 
-def _attributes(full: str) -> dict[str, str]:
-    """The extended attributes as records of a PAX header."""
+def _attributes(full: str, path: str) -> dict[str, str]:
+    """The extended attributes as records of a PAX header. Raise ``ExportError`` for a
+    name that such a header cannot hold: an archive never leaves one out with no
+    word."""
     found: dict[str, str] = {}
     for name in os.listxattr(full, follow_symlinks=False):
-        # A name that is no UTF-8 has no record in a PAX header.
-        if not ATTRIBUTES.fullmatch(name) or not name.isprintable():
+        if not ATTRIBUTES.fullmatch(name):
             continue
+        try:
+            name.encode()
+        except UnicodeEncodeError as err:
+            shown = os.fsencode(path).decode("utf-8", "replace")
+            msg = (
+                f"the file {shown!r} has an extended attribute with a name that is not"
+                " UTF-8, and no archive can hold it. Remove it, then export again"
+            )
+            raise ExportError("bad_attribute", msg) from err
         try:
             value = os.getxattr(full, name, follow_symlinks=False)
         except OSError as err:
@@ -374,7 +384,7 @@ def _add_whole(tar: tarfile.TarFile, full: str, path: str, left: int) -> int:
         return 0
     info.uname = info.gname = ""
     if not info.islnk():
-        info.pax_headers = _attributes(full)
+        info.pax_headers = _attributes(full, path)
     if not info.isreg():
         tar.addfile(info)
         return 0

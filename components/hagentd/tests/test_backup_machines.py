@@ -12,11 +12,12 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tarfile
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,18 +38,21 @@ from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http import HttpServer
 from hagent_app.machine import export as archive
 from hagent_app.machine import restores
+from hagent_app.machine import versions as rules
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.export import ExportError, write_whole
 from hagent_app.machine.export_control import ExportControl
 from hagent_app.machine.export_process import whole_chunks
 from hagent_app.machine.images import Image, Images, metadata_tar
-from hagent_app.machine.incus import IMAGE_MARK, IncusClient
+from hagent_app.machine.incus import IMAGE_MARK, IncusClient, IncusError
 from hagent_app.machine.lifecycle import MachineError, Machines, machine_name
+from hagent_app.machine.states import StateRecords
 from hagent_app.machine.versions import (
     PendingRevert,
     VersionError,
     _begin_revert,
 )
+from hagent_app.storage import Database
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
@@ -126,6 +130,8 @@ def test_the_archive_gives_the_same_file_system_back(tmp_path: Path) -> None:
     program.chmod(0o4755)
     os.setxattr(program, "user.plain", b"text")
     os.setxattr(program, "user.a=b%", b"\xff\0=\n")
+    os.setxattr(program, "user.a\tb", b"tab")
+    os.setxattr(program, "user.a\nb", b"line")
     os.setxattr(root / "etc", "user.folder", b"1")
     # Read by the user, the group 33 and all others.
     entries = [(1, 6, -1), (2, 4, 33), (4, 4, -1), (16, 4, -1), (32, 4, -1)]
@@ -202,10 +208,20 @@ def test_the_archive_leaves_out_what_no_machine_can_use(tmp_path: Path) -> None:
     root.mkdir()
     os.mknod(root / "socket", stat.S_IFSOCK | 0o600)
     (root / "file").write_text("x")
-    os.setxattr(root / "file", os.fsdecode(b"user.\xff"), b"no UTF-8 name")
     _write(root, tmp_path / "a.tar.gz")
     with tarfile.open(tmp_path / "a.tar.gz") as tar:
         assert tar.getnames() == [".", "file"]
+
+
+def test_an_attribute_that_no_archive_can_hold_is_an_error(tmp_path: Path) -> None:
+    """GNU tar takes only a name in UTF-8. The error names the file, so a person can
+    remove the attribute."""
+    root = tmp_path / "rootfs"
+    (root / "srv").mkdir(parents=True)
+    (root / "srv/file").write_text("x")
+    os.setxattr(root / "srv/file", os.fsdecode(b"user.\xff"), b"value")
+    with pytest.raises(ExportError, match="srv/file"):
+        _write(root, tmp_path / "a.tar.gz")
 
 
 def test_the_data_of_an_archive_has_a_limit(tmp_path: Path) -> None:
@@ -451,7 +467,9 @@ async def test_an_export_brings_each_machine_to_a_new_host(  # noqa: PLR0915 - o
         assert broken not in started.base
         assert back.name(broken) not in back.fake.instances
         # The archives and the images hold private data.
-        assert [p.name for p in waiting.iterdir()] == [f"{broken}.json"]
+        await wait_until(
+            lambda: [p.name for p in waiting.iterdir()] == [f"{broken}.json"]
+        )
         assert set(back.fake.images) == {TEST_IMAGE}
     with tarfile.open(fileobj=io.BytesIO(raw[heating])) as tar:
         notes = tar.extractfile("srv/agent/notes")
@@ -726,6 +744,7 @@ async def test_the_machines_need_the_running_app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("HAGENT_CONTROL_SOCKET", str(tmp_path / "none.sock"))
+    await (await Database.open(tmp_path / "hagent.db")).close()
     file = tmp_path / "out/export.tar.gz"
     arguments = ("export", "--machines", "--output", str(file))
     assert await _cli(monkeypatch, None, tmp_path, *arguments) == 1
@@ -760,19 +779,36 @@ async def test_the_app_refuses_files_with_the_user_ids_of_the_host(
         agent = await old.add("Heating")
         config = old.fake.instances[old.name(agent)]["config"]
         config["volatile.last_state.idmap"] = '[{"Hostid": 500000000}]'
-        control = ExportControl(old.machine.export_parts)
-        answer = await control(json.dumps({"do": "save", "agent": agent}))
+        answer = await _order(old, "save", agent)
         assert not answer["ok"]
         assert "user IDs of the host" in answer["error"]
+        control = ExportControl(old.machine.export_parts)
         for bad in ("", "[]", "{}", '{"do": "save"}', '{"do": "other", "agent": "x"}'):
             assert not (await control(bad))["ok"]
         assert old.snaps(agent) == []
 
 
+async def _claim(install: Install) -> dict[str, Any]:
+    """What an export says about its database."""
+    file = install.data / "hagent.db"
+    db = install.machine._db
+    assert db is not None
+    query = "SELECT value FROM app_info WHERE key = 'installation_id'"
+    return {
+        "device": file.stat().st_dev,
+        "inode": file.stat().st_ino,
+        "installation": await db.run(lambda c: c.execute(query).fetchone()[0]),
+    }
+
+
+async def _order(install: Install, do: str, agent: str, **more: str) -> dict[str, Any]:
+    """One step of the export of a machine."""
+    body = {"do": do, "agent": agent, "app": await _claim(install), **more}
+    return await ExportControl(install.machine.export_parts)(json.dumps(body))
+
+
 async def _save(install: Install, agent: str) -> str:
-    """The first step of the export of a machine."""
-    control = ExportControl(install.machine.export_parts)
-    answer = await control(json.dumps({"do": "save", "agent": agent}))
+    answer = await _order(install, "save", agent)
     assert answer["ok"], answer
     return str(answer["version"])
 
@@ -802,11 +838,9 @@ async def test_the_snapshot_of_an_export_is_no_version(
             assert temporary not in {v.id for v in listed}
             with pytest.raises(VersionError):
                 await versions.delete(agent, temporary)
-            control = ExportControl(old.machine.export_parts)
-            order = {"do": "delete", "agent": agent, "version": own[0]}
-            assert not (await control(json.dumps(order)))["ok"]
-            order["version"] = temporary
-            assert (await control(json.dumps(order)))["ok"]
+            for name, good in ((own[0], False), (temporary, True)):
+                answer = await _order(old, "delete", agent, version=name)
+                assert answer["ok"] is good
             assert temporary not in old.snaps(agent)
             assert set(own) <= set(old.snaps(agent))
             before = own
@@ -823,12 +857,22 @@ async def test_the_hourly_task_removes_the_snapshot_of_a_killed_export(
         assert versions is not None
         own = (await versions.save_for_operator(agent, "mine")).id
         left = await _save(old, agent)
-        now = datetime.now(UTC)
-        # One archive can take four hours.
-        monkeypatch.setattr(versions, "_clock", lambda: now + timedelta(hours=4))
+        # One archive can take four hours. The clock of the host has no part in it.
+        clock = [0.0]
+        monkeypatch.setattr(rules, "_monotonic", lambda: clock[0])
+        rules_start = versions._exports[left] = 0.0
+        far = datetime.now(UTC) + timedelta(days=300)
+        monkeypatch.setattr(versions, "_clock", lambda: far)
+        clock[0] = rules_start + 4 * 3600
         await versions.tick([agent])
         assert left in old.snaps(agent)
-        monkeypatch.setattr(versions, "_clock", lambda: now + timedelta(hours=7))
+        # A new app does not know when it began.
+        versions._exports.clear()
+        await versions.tick([agent])
+        clock[0] += 5 * 3600
+        await versions.tick([agent])
+        assert left in old.snaps(agent)
+        clock[0] += 2 * 3600
         await versions.tick([agent])
         assert left not in old.snaps(agent)
         assert own in old.snaps(agent)
@@ -890,8 +934,7 @@ async def test_an_export_takes_no_disk_in_the_middle_of_a_revert(
         assert versions is not None
         revert = PendingRevert("a", "b", False, "2026-12-30T00:00:00Z", "own")
         await versions._db.run(lambda c: _begin_revert(c, agent, revert))
-        control = ExportControl(old.machine.export_parts)
-        answer = await control(json.dumps({"do": "save", "agent": agent}))
+        answer = await _order(old, "save", agent)
         assert not answer["ok"]
         assert "revert" in answer["error"]
         assert old.snaps(agent) == []
@@ -910,10 +953,258 @@ async def test_a_machine_that_incus_lost_is_named(
         assert db is not None
         assert await db.run(lambda c: c.execute(marks).fetchone()[0]) == 1
         del old.fake.instances[old.name(agent)]
-        control = ExportControl(old.machine.export_parts)
-        answer = await control(json.dumps({"do": "save", "agent": agent}))
+        answer = await _order(old, "save", agent)
         assert not answer["ok"]
         assert "Incus does not have it now" in answer["error"]
+
+
+@pytest.mark.parametrize("arguments", [(), ("--machines",)])
+@pytest.mark.parametrize("identity", [(), ("--new-identity",)])
+async def test_an_export_refuses_the_app_of_another_data_folder(  # noqa: PLR0913, PLR0917 - fixtures
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: Exported,
+    caplog: pytest.LogCaptureFixture,
+    arguments: tuple[str, ...],
+    identity: tuple[str, ...],
+) -> None:
+    """Both have the same agents, and the machines are different."""
+    new, file = tmp_path / "new", tmp_path / "mixed.tar.gz"
+    argv = ("restore", str(exported.file), *identity)
+    assert await _cli(monkeypatch, None, new, *argv) == 0
+    async with _install(fake_ha, new) as other:
+        await other.runs(exported.agent)
+        fill = _snapshots(other, monkeypatch)
+        fill(exported.agent, {"notes": "of another machine"})
+        argv = ("export", *arguments, "--output", str(file))
+        assert await _cli(monkeypatch, other, tmp_path / "old", *argv) == 1
+        assert "another data folder" in caplog.text
+        assert not file.exists()
+        assert other.snaps(exported.agent) == []
+        # Its own folder is good.
+        assert await _cli(monkeypatch, other, new, *argv) == 0
+
+
+async def test_each_step_of_an_export_names_its_database(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another app can take the socket in the middle of an export."""
+    async with _install(fake_ha, tmp_path / "old") as old:
+        fill = _snapshots(old, monkeypatch)
+        agent = await old.add("Heating")
+        fill(agent, {"notes": "x"})
+        good = await _claim(old)
+        wrong: tuple[Any, ...] = (
+            good | {"inode": good["inode"] + 1},
+            good | {"device": good["device"] + 1},
+            good | {"installation": "other"},
+            {},
+            None,
+        )
+        control = ExportControl(old.machine.export_parts)
+        for app in wrong:
+            order = {"do": "save", "agent": agent, "app": app}
+            assert not (await control(json.dumps(order)))["ok"], app
+        assert old.snaps(agent) == []
+
+
+@pytest.mark.parametrize("trace", ["version", "mark", "start"])
+async def test_an_agent_with_a_trace_of_a_machine_is_not_new(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    started: Started,
+    trace: str,
+) -> None:
+    file, data = tmp_path / "export.tar.gz", tmp_path / "new"
+    async with _install(fake_ha, tmp_path / "old") as old:
+        agent = await old.add("Heating")
+        versions, db = old.machine.versions, old.machine._db
+        assert versions is not None
+        assert db is not None
+        if trace == "version":
+            await versions.save_for_operator(agent, "mine")
+        kept = {"version": "machine_versions", "mark": "machine_state_marks"}.get(trace)
+        if trace == "mark":
+            assert old.machine.records is not None
+            await old.machine.records.look()
+        monkeypatch.setattr(StateRecords, "look", _no_converge)
+
+        def forget(conn: sqlite3.Connection) -> None:
+            for table in (
+                *("machine_versions", "machine_state_marks", "machine_states"),
+                *(["machine_provisioned"] if kept else []),
+            ):
+                if table != kept:
+                    conn.execute(f"DELETE FROM {table}")  # noqa: S608 - a constant
+
+        await db.run(forget)
+        old.machine.gate.close()
+        del old.fake.instances[old.name(agent)]
+        argv = ("export", "--machines", "--output", str(file))
+        assert await _cli(monkeypatch, old, old.data, *argv) == MISSING_MACHINES
+    assert [f.agent for f in _index(file).failed] == [agent]
+    assert await _cli(monkeypatch, None, data, "restore", str(file)) == 3
+    started.base.clear()
+    async with _install(fake_ha, data) as back:
+        with pytest.raises(MachineError, match="restore_failed"):
+            await back.machine._make_run(agent)
+        assert started.base == {}
+
+
+async def test_the_restore_also_looks_for_the_traces_of_a_machine(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: Exported,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The export says that the agent is new, and its database says more."""
+
+    def change(name: str, data: bytes) -> bytes | None:
+        if name.startswith("machines/"):
+            return None
+        if name == machines.INDEX:
+            new = [{"agent": exported.agent, "name": "Heating"}]
+            return json.dumps({"machines": [], "failed": [], "none": new}).encode()
+        return data
+
+    odd, data = tmp_path / "odd.tar.gz", tmp_path / "new"
+    _changed(exported.file, odd, change)
+    status = await _cli(monkeypatch, None, data, "restore", str(odd))
+    assert status == MISSING_MACHINES
+    assert "NOT in the export: the machine of Heating" in caplog.text
+    async with _install(fake_ha, data) as back:
+        with pytest.raises(MachineError, match="restore_failed"):
+            await back.machine._make_run(exported.agent)
+        assert back.fake.instances == {}
+
+
+async def test_the_database_knows_a_machine_before_its_first_start(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    known: list[int] = []
+    start = Machines.start
+    async with _install(fake_ha, tmp_path / "old") as old:
+        db = old.machine._db
+        assert db is not None
+        count = "SELECT COUNT(*) FROM machine_provisioned WHERE agent_id = ?"
+
+        async def look(self: Machines, agent_id: str) -> Any:
+            known.append(
+                await db.run(lambda c: c.execute(count, (agent_id,)).fetchone()[0])
+            )
+            return await start(self, agent_id)
+
+        monkeypatch.setattr(Machines, "start", look)
+        agent = await old.add("Heating")
+        assert known[0] == 1
+        # The row goes with the agent.
+        await old.agents.service().delete(agent)
+        assert (await db.run(lambda c: c.execute(count, (agent,)).fetchone()[0])) == 0
+
+
+async def test_a_snapshot_that_goes_away_gives_no_archive(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archive of a folder that somebody deletes can miss files with no error."""
+    file, write = tmp_path / "export.tar.gz", machines._write
+
+    async def lose(root: Path, path: Path) -> tuple[str, int, int]:
+        made = await write(root, path)
+        await asyncio.to_thread(shutil.rmtree, root.parent)
+        return made
+
+    monkeypatch.setattr(machines, "_write", lose)
+    async with _install(fake_ha, tmp_path / "old") as old:
+        fill = _snapshots(old, monkeypatch)
+        fill(await old.add("Heating"), {"notes": "x"})
+        argv = ("export", "--machines", "--output", str(file))
+        assert await _cli(monkeypatch, old, old.data, *argv) == MISSING_MACHINES
+    assert "went away" in _index(file).failed[0].error
+
+
+@pytest.mark.parametrize("kind", ["json", "image"])
+@pytest.mark.parametrize("fault", ["a pipe", "a link", "a folder"])
+async def test_a_restore_file_of_a_wrong_kind_stops_the_start_at_once(  # noqa: PLR0913, PLR0917 - fixtures
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: Exported,
+    started: Started,
+    kind: str,
+    fault: str,
+) -> None:
+    data, agent = tmp_path / "new", exported.agent
+    assert await _cli(monkeypatch, None, data, "restore", str(exported.file)) == 0
+    monkeypatch.setattr(MachineComponent, "converge", _no_converge)
+    waiting = data / machines.RESTORE_DIR
+    fingerprint, _ = _fingerprint((waiting / f"{agent}.tar.gz").read_bytes())
+    path, away = waiting / f"{agent}.{kind}", tmp_path / "away"
+    if path.exists():
+        path.rename(away)
+    else:
+        away.write_text("of another program")
+    before = away.read_text()
+    match fault:
+        case "a pipe":
+            os.mkfifo(path)
+        case "a link":
+            path.symlink_to(away)
+        case _:
+            path.mkdir()
+    async with _install(fake_ha, data) as back:
+        try:
+            async with asyncio.timeout(20):
+                with pytest.raises(MachineError, match="restore_failed"):
+                    await back.machine._make_run(agent)
+        finally:
+            if fault == "a pipe":
+                # Let a reader go that waits.
+                with suppress(OSError):
+                    os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        assert back.fake.instances == {}
+        assert away.read_text() == before
+        if fault == "a folder":
+            path.rmdir()
+        else:
+            path.unlink()
+        if kind == "json":
+            away.rename(path)
+        await back.machine._make_run(agent)
+        assert started.base == {agent: fingerprint}
+        assert list(waiting.iterdir()) == []
+
+
+async def test_the_archive_stays_until_the_first_good_start(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: Exported,
+    started: Started,
+) -> None:
+    """Incus can show a new machine and take it back when its create fails late."""
+    data, agent = tmp_path / "new", exported.agent
+    assert await _cli(monkeypatch, None, data, "restore", str(exported.file)) == 0
+    monkeypatch.setattr(MachineComponent, "converge", _no_converge)
+    waiting = data / machines.RESTORE_DIR
+    fingerprint, _ = _fingerprint((waiting / f"{agent}.tar.gz").read_bytes())
+    start = Machines.start
+
+    async def busy(*_: Any) -> None:
+        raise IncusError(500, "the instance is busy")
+
+    async with _install(fake_ha, data) as back:
+        monkeypatch.setattr(Machines, "start", busy)
+        for _ in range(2):
+            with pytest.raises(IncusError):
+                await back.machine._make_run(agent)
+        del back.fake.instances[back.name(agent)]
+        monkeypatch.setattr(Machines, "start", start)
+        await back.machine._make_run(agent)
+        assert started.base == {agent: fingerprint}
+        assert list(waiting.iterdir()) == []
 
 
 def _changed(source: Path, target: Path, change: Callable[[str, bytes], Any]) -> None:

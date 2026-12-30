@@ -9,13 +9,17 @@ machine into ``RESTORE_DIR`` of the data folder:
 - ``<agent>.image``: the ID of its image in Incus. The app writes it before the
   import, so that a new start of the app finds the image again.
 
-Before the first start of the agent, the app makes an image of the file, makes
-the machine from the image, and removes both: they hold the private data of the
-machine. A fault stops the start, and the file stays. The app does not take the
-published image then, because the agent would lose its files with no word. The same
-applies when one of the files is missing, when the app cannot look for them, and when
-the export does not hold the machine. A person then restores another export, or moves
-the files of the agent away to start with a new machine.
+Before the first start of the agent, the app makes an image of the file and makes
+the machine from the image. After the first good start it removes both: they hold
+the private data of the machine. Until then the machine can still go away, because
+Incus can take back a create that fails late. A fault stops the start, and the file
+stays. The app does not take the published image then, because the agent would lose
+its files with no word. The same applies when one of the files is missing, when the
+app cannot look for them, and when the export does not hold the machine. A person then
+restores another export, or moves the files of the agent away to start with a new
+machine.
+
+The app never waits for one of the files and follows no link: ``_open``.
 
 The metadata of the image comes from the app (``metadata_tar``), without
 templates: a template would write ``/etc/hosts`` of the machine again.
@@ -24,15 +28,17 @@ templates: a template would write ``/etc/hosts`` of the machine again.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import stat
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 
 import aiohttp
 
@@ -58,6 +64,8 @@ _LOG = logging.getLogger(__name__)
 # of the two.
 RESTORE_SECONDS = 4 * 3600.0
 _CHUNK = 1024 * 1024
+# The limit of ``.json`` and ``.image``.
+_MAX_FACTS = 64 * 1024
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 
 
@@ -112,6 +120,8 @@ class MachineRestores:
         if found is None or not stat.S_ISREG(found.st_mode):
             msg = f"{path} is {'missing' if found is None else 'not a file'}"
             raise _failed(msg)
+        # A file of a wrong kind stops the start now, and not after the import.
+        await asyncio.to_thread(self._fingerprint, agent_id)
         metadata = metadata_tar(facts["sha256"], restored=True)
         sha256, fingerprint = await asyncio.to_thread(_hash, path, metadata)
         if sha256 != facts["sha256"]:
@@ -123,7 +133,7 @@ class MachineRestores:
             await asyncio.to_thread(self._check_space, facts["data"])
         # Also for an image of an earlier restore: ``finish`` then removes it.
         await asyncio.to_thread(
-            self._file(agent_id, "image").write_text, fingerprint, "ascii"
+            _replace, self._file(agent_id, "image"), fingerprint.encode()
         )
         if there:
             return image
@@ -141,7 +151,7 @@ class MachineRestores:
             raise _failed(msg)
 
     async def finish(self, agent_id: str, machine: str) -> None:
-        """The agent has its ``machine``. Remove the file and the image that it
+        """The ``machine`` of the agent started. Remove the file and the image that it
         came from. A fault stops nothing: the next start tries again."""
         try:
             await self._finish(agent_id, machine)
@@ -169,14 +179,19 @@ class MachineRestores:
 
     async def forget(self, agent_id: str) -> None:
         """The agent is gone: remove its files and its image."""
-        fingerprint = await asyncio.to_thread(self._fingerprint, agent_id)
+        try:
+            fingerprint = await asyncio.to_thread(self._fingerprint, agent_id)
+        except OSError as err:
+            _LOG.warning("cannot read the image ID of a restore: %s", err)
+            fingerprint = None
         await self._clear(agent_id, fingerprint)
 
     def _fingerprint(self, agent_id: str) -> str | None:
         try:
-            text = self._file(agent_id, "image").read_text("ascii").strip()
+            raw = _read(self._file(agent_id, "image"))
         except FileNotFoundError:
             return None
+        text = raw.decode("ascii", "replace").strip()
         return text if _FINGERPRINT.fullmatch(text) else None
 
     async def _clear(self, agent_id: str, fingerprint: str | None) -> None:
@@ -202,9 +217,50 @@ def _status(path: Path) -> os.stat_result | None:
         return None
 
 
+def _open(path: Path) -> IO[bytes]:
+    """Open a file to read it. Raise ``OSError`` for a link, a folder, a pipe or a
+    device: the open of a pipe would wait for a writer."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags)
+    except OSError as err:
+        if err.errno == errno.ELOOP:
+            msg = f"{path} is not a file"
+            raise OSError(msg) from err
+        raise
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        msg = f"{path} is not a file"
+        raise OSError(msg)
+    return os.fdopen(fd, "rb")
+
+
+def _read(path: Path) -> bytes:
+    with _open(path) as file:
+        raw = file.read(_MAX_FACTS + 1)
+    if len(raw) > _MAX_FACTS:
+        msg = f"{path} is too large"
+        raise OSError(msg)
+    return raw
+
+
+def _replace(path: Path, data: bytes) -> None:
+    """Write the whole file or leave the old one. It follows no link."""
+    temp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def _facts(path: Path) -> dict[str, Any]:
     try:
-        found = json.loads(path.read_text("utf-8"))
+        found = json.loads(_read(path))
         if "missing" in found:
             msg = (
                 f"the export does not hold it ({found['missing']}). Restore an export"
@@ -212,7 +268,13 @@ def _facts(path: Path) -> dict[str, Any]:
             )
             raise _failed(msg)
         facts = {"sha256": str(found["sha256"]), "data": int(found["data"])}
-    except (FileNotFoundError, ValueError, KeyError, TypeError) as err:
+    except (
+        FileNotFoundError,
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+    ) as err:
         msg = "the file with its facts is missing or damaged. Restore the export again"
         raise _failed(msg) from err
     return facts
@@ -222,7 +284,7 @@ def _hash(path: Path, metadata: bytes) -> tuple[str, str]:
     """The SHA-256 of the file, and of the metadata with the file: the ID that
     Incus gives the image."""
     alone, both = hashlib.sha256(), hashlib.sha256(metadata)
-    with path.open("rb") as file:
+    with _open(path) as file:
         while chunk := file.read(_CHUNK):
             alone.update(chunk)
             both.update(chunk)

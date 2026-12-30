@@ -71,6 +71,7 @@ from hagent_app.machine.definition_wake import put_wake
 from hagent_app.machine.directory import Directory
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
 from hagent_app.machine.endpoint import Endpoints
+from hagent_app.machine.evidence import note_machine
 from hagent_app.machine.export_control import ExportParts
 from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.grants import RequestError
@@ -2067,12 +2068,14 @@ class MachineComponent:
             await self.versions.finish_revert(agent_id)
         await self._refresh_metadata(agent_id)
         machine = await machines.provision(agent_id)
-        if self.restores is not None:
-            await self.restores.finish(agent_id, machine.name)
+        await self._note_machine(agent_id)
         await self._mount_metadata(agent_id)
         await self._open_channel(agent_id)
         await self._add_egress(agent_id)
         result = await machines.start(agent_id)
+        # Not before: Incus can take back a machine whose create fails late.
+        if self.restores is not None:
+            await self.restores.finish(agent_id, machine.name)
         self._ended(agent_id, running=True)
         await self._after_start(agent_id)
         if result.grew:
@@ -2080,6 +2083,17 @@ class MachineComponent:
                 "the disk of the machine of agent %s is full; the reserve is in use",
                 agent_id,
             )
+
+    async def _note_machine(self, agent_id: str) -> None:
+        """The database knows of the machine before the agent can write to it
+        (``evidence.py``)."""
+        if self._db is None:
+            return
+        try:
+            await self._db.run(lambda c: note_machine(c, agent_id))
+        except sqlite3.Error as err:
+            msg = f"the app cannot note the machine in its database: {err}"
+            raise MachineError(msg) from err
 
     async def _remove(self, agent_id: str) -> None:
         if self.channel is not None:

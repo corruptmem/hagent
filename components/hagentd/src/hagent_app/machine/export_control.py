@@ -4,7 +4,8 @@
 The export is a process of its own in the app container. Only the app has the lock
 of an agent and writes to Incus. So the export sends the command
 ``machine-export`` with a JSON object through the control socket
-(``hagent_app.backup.control``):
+(``hagent_app.backup.control``). ``app`` in each object names the database of the
+export (``hagent_app.backup.identity``). The app refuses another one.
 
 - ``{"do": "check"}``: is the machine harness ready.
 - ``{"do": "save", "agent": ID}``: take a snapshot. The answer has its ID as
@@ -25,7 +26,9 @@ from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
+from hagent_app.backup import identity
 from hagent_app.harness.kinds import MACHINE
+from hagent_app.machine.evidence import with_machine
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError
 from hagent_app.machine.versions import VersionError, pending_reverts
@@ -69,8 +72,11 @@ class ExportControl:
         try:
             body = json.loads(argument)
             async with asyncio.timeout(STEP_SECONDS):
+                error = await identity.refusal(parts.db, body.get("app"))
+                if error is not None:
+                    return _refusal(error)
                 return {"ok": True} | await _run(parts, body)
-        except ValueError, KeyError, TypeError:
+        except ValueError, KeyError, TypeError, AttributeError:
             return _refusal("a bad command")
         except TimeoutError:
             return _refusal(f"no answer in {STEP_SECONDS:.0f} seconds")
@@ -139,12 +145,7 @@ async def _check_new(parts: ExportParts, agent_id: str) -> None:
     if await parts.restores.waiting(agent_id):
         msg = "it waits for its first start after a restore; start it first"
         raise VersionError("waiting", msg)
-    seen = await parts.db.run(
-        lambda c: c.execute(
-            "SELECT 1 FROM machine_state_marks WHERE agent_id = ?", (agent_id,)
-        ).fetchone()
-    )
-    if seen is not None:
+    if agent_id in await parts.db.run(with_machine):
         raise VersionError("lost", "it had a machine, and Incus does not have it now")
 
 

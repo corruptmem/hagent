@@ -20,6 +20,8 @@ then starts with the same agents. Terms:
 The export is consistent while the app runs
 (``hagent_app.backup.snapshot``, ``hagent_app.backup.control``):
 
+0. It asks the running app if it uses the database of the data folder
+   (``hagent_app.backup.identity``). Each request for a machine asks it again.
 1. It pauses the git writes of the running app through the control socket.
    When no app runs, no pause is necessary.
 2. It copies each database file with the SQLite online backup API. The
@@ -67,6 +69,7 @@ from typing import IO, Any, cast
 
 from hagent_app.backup import machines as machine_part
 from hagent_app.backup.control import PAUSE_MAX_SECONDS, send, socket_path
+from hagent_app.backup.identity import Identity, read_identity
 from hagent_app.backup.machines import RESTORE_DIR, Index, MachinesError
 from hagent_app.backup.snapshot import (
     SIDE_SUFFIXES,
@@ -199,9 +202,10 @@ async def export(
         msg = f"{output} exists"
         raise ExportError(msg)
     path = control or socket_path()
+    identity = await _check_identity(path, config.database_path)
     if machines:
         try:
-            await machine_part.check_app(path)
+            await machine_part.check_app(path, identity)
         except MachinesError as err:
             msg = f"the export cannot get the machines: {err}"
             raise ExportError(msg) from err
@@ -211,7 +215,13 @@ async def export(
     try:
         try:
             draft = await asyncio.to_thread(
-                _Draft, data_dir, database_files(config), output, paused_at, machines
+                _Draft,
+                data_dir,
+                database_files(config),
+                output,
+                paused_at,
+                machines,
+                identity,
             )
         finally:
             if paused:
@@ -219,7 +229,7 @@ async def export(
         index = None
         if machines:
             index = await machine_part.add_machines(
-                path, draft.agents, draft.work, draft.add_archive
+                path, identity, draft.agents, draft.work, draft.add_archive
             )
         return await asyncio.to_thread(draft.finish, index)
     except OSError as err:
@@ -228,6 +238,24 @@ async def export(
     finally:
         if draft is not None:
             await asyncio.to_thread(draft.close)
+
+
+async def _check_identity(path: Path, database: Path) -> Identity:
+    """The identity of the database. Raise ``ExportError`` when the app on the
+    control socket uses another one."""
+    if not await asyncio.to_thread(database.exists):
+        msg = f"no database in {database.parent}"
+        raise ExportError(msg)
+    try:
+        found = await asyncio.to_thread(read_identity, database)
+        # ``None``: no app runs.
+        answer = await send(path, f"check {json.dumps(found.to_json())}")
+    except (sqlite3.Error, OSError, ValueError) as err:
+        msg = f"the export cannot check the app on {path}: {err}; run it as root"
+        raise ExportError(msg) from err
+    if answer is not None and not answer.get("ok"):
+        raise ExportError(str(answer.get("error")))
+    return found
 
 
 async def _pause(path: Path) -> bool:
@@ -302,13 +330,14 @@ class _Draft:
     folder ``work`` beside it. The constructor writes the data folder. Then come
     the machines. ``finish`` gives the file its name. ``close`` removes the rest."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 - the facts of one export
         self,
         data_dir: Path,
         databases: list[Path],
         output: Path,
         paused_at: float | None,
         machines: bool,
+        identity: Identity,
     ) -> None:
         self._output = output
         self._partial = output.with_name(f".{output.name}.partial")
@@ -323,6 +352,10 @@ class _Draft:
                     copies.append(self.work / database.name)
             main = self.work / DATABASE_FILE
             _check(main.exists(), f"no database in {data_dir}")
+            _check(
+                read_identity(data_dir / DATABASE_FILE, main) == identity,
+                "another database file took the place of the first one",
+            )
             _drop_keys(main)
             self._manifest = _manifest(main, [c.name for c in copies])
             # The machines of the export are the ones of this copy.
@@ -569,6 +602,7 @@ def restore(
             _check_database(staging / DATABASE_FILE, manifest)
             if index is not None:
                 machine_part.check_index(index, names, staging / DATABASE_FILE)
+                machine_part.check_new(index, staging / DATABASE_FILE)
                 machine_part.restore_machines(tar, index, staging)
         if new_identity:
             _drop_identity(staging)

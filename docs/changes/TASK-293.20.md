@@ -4,3 +4,5 @@
   agent. The command names each machine that is in the export and each one that is
   not. An agent whose machine is not in the export does not start with an empty
   machine: a person decides. `deploy/standalone/README.md` gives the steps of a move.
+- An export asks the app if both use the same data folder, and stops when they do not
+  (TASK-293.20).

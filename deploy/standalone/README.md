@@ -532,6 +532,8 @@ sudo podman exec hagent python -m hagent_app.backup export --machines
 - **The app must run.** Only the app can take a snapshot of a machine. The machines
   can run or be off. The export copies the files of the snapshot and removes the
   snapshot. The saved versions of the machine stay.
+- **The app and the data folder belong together.** When a host has two installs, the
+  export refuses the app of the other one. This applies without `--machines` too.
 - **For a move, use the maintenance mode.** In this mode no agent runs, so the
   database and the machines fit together. Without it, a machine that runs is in the
   export as after a power cut.
@@ -542,7 +544,8 @@ sudo podman exec hagent python -m hagent_app.backup export --machines
   `NOT in the export` with the reason, or `no machine yet`. The list is from the same
   moment as the database in the export.
 - **A machine that fails.** The command ends with the status 3. The rest of the export
-  is valid. Do not remove the old host now. Correct the fault, and export again.
+  is valid. An agent that had a machine, and has none now, is a failure too. Do not
+  remove the old host now. Correct the fault, and export again.
 - **Keys.** The export then holds each file of each machine, also the keys and
   passwords that an agent keeps there.
 - The export leaves out sockets and devices. The backup exclusions of an agent have
@@ -553,8 +556,8 @@ export before the first start of its agent:
 
 - The pool of the new host needs the space of the files, plus 2 GiB.
 - The files wait in `/var/lib/hagent/machine-restore/`. The app removes the files of
-  a machine after it made the machine. For an agent that is off, they wait until you
-  turn it on.
+  a machine after the first good start of the machine. For an agent that is off, they
+  wait until you turn it on.
 - When a step fails, the agent does not start. The log and the status of the machine
   give the reason. The files stay, and the app tries again.
 - When a machine is not in the export, the restore names it and ends with the status 3.
