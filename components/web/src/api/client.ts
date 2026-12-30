@@ -16,7 +16,7 @@ import type {
   InvocationSummaryReport,
   Trace,
   AgentDefinition,
-  AgentSummary,
+  AgentList,
   Diff,
   HaUsers,
   NotifyServices,
@@ -147,10 +147,13 @@ export const api = {
     request<DiagnosticsStatus>("PATCH", "api/diagnostics", body),
   getMemoryReport: (top = 10) =>
     request<MemoryReport>("GET", `api/diagnostics/memory?top=${String(top)}`),
-  listAgents: () =>
-    request<{ agents: AgentSummary[] }>("GET", "api/agents").then(
-      (r) => r.agents,
-    ),
+  listAgents: () => request<AgentList>("GET", "api/agents"),
+  /** The address of the definition as it is stored, for a download. */
+  exportAgentUrl: (id: string) => appUrl(`${agentPath(id)}/export`).pathname,
+  restoreAgent: (id: string, version: number, baseVersion: number) =>
+    request<Agent>("POST", `${agentPath(id)}/versions/${version}/restore`, {
+      base_version: baseVersion,
+    }),
   getAgent: (id: string) => request<Agent>("GET", agentPath(id)),
   defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   harnesses: () => request<HarnessList>("GET", "api/harnesses"),

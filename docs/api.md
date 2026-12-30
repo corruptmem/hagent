@@ -877,9 +877,10 @@ database. Each item has these fields:
 | `problem` | Why, in words. |
 | `restore_version` | For `definition`: the newest version that loads, or `null`. Otherwise `null`. |
 
-For an agent with the reason `definition`, these routes work: "Delete an
-agent", "List versions", "Read a version" and "Restore a version". After a
-restore, it is a normal agent again.
+Until its delete, such an agent keeps its name and its skills. "Export an
+agent" and "Delete an agent" work for each of them. For the reason
+`definition`, "List versions", "Read a version" and "Restore a version" also
+work. After a restore, it is a normal agent again.
 
 ### Create an agent
 
@@ -907,6 +908,17 @@ The UI creates a machine agent with "New machine agent".
 `GET api/agents/{id}`
 
 Returns the agent.
+
+### Export an agent
+
+`GET api/agents/{id}/export`
+
+Returns the agent as a file (`Content-Disposition: attachment`):
+`{"id", "name", "kind", "enabled", "version", "created_at", "updated_at",
+"definition"}`. `definition` is the current definition as it is stored. The
+app does not check it, so the route also works for an agent that the app
+cannot run (`unsupported` in "List agents"). A stored text that is not JSON
+is a string. 404 `agent_not_found`: no such agent, or a deleted one.
 
 ### Edit an agent
 

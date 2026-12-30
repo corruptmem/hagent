@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Any, Protocol
@@ -178,6 +179,7 @@ class AgentsApi:
             web.get(f"/api/agents/{_ID}", h(self.get)),
             web.put(f"/api/agents/{_ID}", h(self.update)),
             web.delete(f"/api/agents/{_ID}", h(self.delete)),
+            web.get(f"/api/agents/{_ID}/export", h(self.export)),
             web.put(f"/api/agents/{_ID}/enabled", h(self.set_enabled)),
             web.post(f"/api/agents/{_ID}/copy", h(self.copy)),
             web.get(f"/api/agents/{_ID}/versions", h(self.versions)),
@@ -339,6 +341,21 @@ class AgentsApi:
         """GET /api/agents/{id}."""
         agent = await self._service().get(request.match_info["agent_id"])
         return json_response(agent_json(agent))
+
+    async def export(self, request: web.Request) -> web.Response:
+        """GET /api/agents/{id}/export: the agent with its definition as it is
+        stored, as a file. It works for each agent of the list, also for one
+        that the app cannot run (TASK-292.23)."""
+        agent = await self._service().stored(request.match_info["agent_id"])
+        data = asdict(agent)
+        text = data.pop("text")
+        del data["parent_agent_id"]
+        try:
+            data["definition"] = json.loads(text)
+        except ValueError, RecursionError:
+            data["definition"] = text
+        name = f'attachment; filename="agent-{agent.id}.json"'
+        return json_response(data, headers={"Content-Disposition": name})
 
     async def update(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}."""

@@ -656,6 +656,25 @@ export interface Agent extends AgentSummary {
   definition: AgentDefinition;
 }
 
+/** A stored agent that the app cannot run (`unsupported` of `GET api/agents`). */
+export interface UnsupportedAgent {
+  id: string;
+  name: string;
+  /** Not an `AgentKind`: it can be a kind that the app no longer has. */
+  kind: string;
+  version: number;
+  reason: "kind" | "definition";
+  problem: string;
+  /** The newest version that loads, or null. */
+  restore_version: number | null;
+}
+
+/** The answer of `GET api/agents`. */
+export interface AgentList {
+  agents: AgentSummary[];
+  unsupported?: UnsupportedAgent[];
+}
+
 export type VersionChange = "create" | "edit" | "copy" | "restore";
 
 export interface VersionSummary {
@@ -667,6 +686,8 @@ export interface VersionSummary {
   /** The approval of a harness request that made the version. */
   note?: string | null;
   request_id?: string | null;
+  /** False: this release refuses the stored definition (TASK-292.20). */
+  loads?: boolean;
 }
 
 export interface Version extends VersionSummary {

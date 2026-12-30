@@ -23,6 +23,7 @@ import { ChatList } from "./ChatList";
 import { PinnedList } from "./PinnedList";
 import { NewRoomDialog } from "./rooms/NewRoomDialog";
 import { RoomRow } from "./rooms/RoomRow";
+import { UnsupportedAgents } from "./UnsupportedAgents";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary } from "../api/types";
 import { NewAgentButton } from "../harnesses/NewAgentButton";
@@ -586,6 +587,7 @@ export function AgentsList() {
       ) : (
         agentTable
       )}
+      <UnsupportedAgents />
     </section>
   );
 }

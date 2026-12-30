@@ -8,6 +8,7 @@ agent list. The app does not load it, and the list reports it as
 unsupported.
 """
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator
@@ -17,14 +18,17 @@ from typing import Any
 
 import aiohttp
 import pytest
-from hagent_app.agents import store
+from hagent_app.agents import AgentsComponent, store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.providers.service import ProvidersComponent
+from hagent_app.scheduler.store import list_items
+from hagent_app.skills.store import skill_users
 from hagent_app.storage import Database
 from helpers.fake_ha import FakeHA
+from helpers.wait import polls
 
 NOW = "2026-12-18T00:00:00+00:00"
 PIPELINE_ID = "a" * 32
@@ -197,3 +201,62 @@ async def test_the_budget_reads_take_an_agent_of_a_removed_kind(api: Api) -> Non
     assert all("pipeline" not in json.dumps(b.to_data()) for b in spent)
     await meter.spent_budgets(PIPELINE_ID)
     await meter.budget_state(PIPELINE_ID)
+
+
+async def test_the_operator_exports_and_deletes_an_agent_of_a_removed_kind(
+    api: Api,
+) -> None:
+    """TASK-292.23: the export is the definition as it is stored. After the
+    delete, the name is free and the skill is not in use."""
+    db = next(c for c in api.components if isinstance(c, AgentsComponent)).service()._db
+
+    def name_skill(conn: sqlite3.Connection) -> None:
+        with conn:
+            conn.execute(
+                "UPDATE agent_versions SET definition ="
+                " json_set(definition, '$.skills', json(?)) WHERE agent_id = ?",
+                ('[{"name": "charts"}]', CODE_ID),
+            )
+
+    await db.run(name_skill)
+    assert (await db.run(lambda c: skill_users(c, "charts"))).agents == (
+        (CODE_ID, "Climate"),
+    )
+    async with aiohttp.ClientSession(headers={"X-Hagent-UI": "1"}) as session:
+        url = f"{api.url}/agents/{CODE_ID}"
+        async with session.get(f"{url}/export") as resp:
+            assert resp.status == 200
+            assert resp.headers["Content-Disposition"] == (
+                f'attachment; filename="agent-{CODE_ID}.json"'
+            )
+            body = await resp.json()
+        assert body == {
+            "id": CODE_ID,
+            "name": "Climate",
+            "kind": "code",
+            "enabled": True,
+            "version": 1,
+            "created_at": NOW,
+            "updated_at": NOW,
+            "definition": {**_CODE, "skills": [{"name": "charts"}]},
+        }
+        new = {"definition": {**_BASE, "name": "climate", "kind": "machine"}}
+        del new["definition"]["models"]
+        async with session.delete(url) as resp:
+            assert (resp.status, await resp.json()) == (200, {"deleted": True})
+        async with session.get(f"{url}/export") as resp:
+            assert resp.status == 404
+        async with session.get(f"{api.url}/agents") as resp:
+            left = [a["id"] for a in (await resp.json())["unsupported"]]
+        assert left == [PIPELINE_ID, NO_KIND_ID]
+    assert not await db.run(lambda c: skill_users(c, "charts"))
+    agents = next(c for c in api.components if isinstance(c, AgentsComponent)).service()
+    made = await agents.create(AgentDefinition.model_validate(new["definition"]))
+    assert made.name == "climate"
+    # Its trigger goes too.
+    for _ in polls():
+        if not await db.run(lambda c: list_items(c, agent_id=CODE_ID)):
+            break
+        await asyncio.sleep(0.01)
+    else:
+        pytest.fail("the trigger of the deleted agent stays")

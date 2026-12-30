@@ -195,6 +195,15 @@ def stored_agent(conn: sqlite3.Connection, agent_id: str) -> StoredAgent | None:
     return None if row is None else _stored(row)
 
 
+def get_stored(conn: sqlite3.Connection, agent_id: str) -> StoredAgent:
+    """``stored_agent``. Raise ``AgentNotFoundError``."""
+    found = stored_agent(conn, agent_id)
+    if found is None:
+        msg = f"no agent with ID {agent_id!r}"
+        raise AgentNotFoundError(msg)
+    return found
+
+
 def _stored(row: sqlite3.Row) -> StoredAgent:
     return StoredAgent(
         id=row["id"],
@@ -212,8 +221,8 @@ def _stored(row: sqlite3.Row) -> StoredAgent:
 def _supported(conn: sqlite3.Connection, agent_id: str) -> StoredAgent:
     """The row of a live agent of a registered harness, also when its definition
     does not load. Raise ``AgentNotFoundError``."""
-    found = stored_agent(conn, agent_id)
-    if found is None or found.kind not in DESCRIPTORS:
+    found = get_stored(conn, agent_id)
+    if found.kind not in DESCRIPTORS:
         msg = f"no agent with ID {agent_id!r}"
         raise AgentNotFoundError(msg)
     return found
@@ -824,14 +833,14 @@ def delete_agent(
     *,
     base_version: int | None = None,
 ) -> list[str]:
-    """Delete an agent, also one whose definition does not load.
+    """Delete an agent, also one that the app cannot run.
 
     The agent row and its versions stay for history, marked as deleted.
     The live sub-agents below the agent go too (task-51.5). Return the IDs of
     every deleted agent, the agent first.
     """
     with transaction(conn):
-        agent = _supported(conn, agent_id)
+        agent = get_stored(conn, agent_id)
         _check_base(agent, base_version)
         doomed = [agent.id] + [
             d

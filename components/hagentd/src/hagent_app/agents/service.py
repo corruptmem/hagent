@@ -25,6 +25,7 @@ from hagent_app.agents.models import (
     DefinitionInvalidError,
     FieldChange,
     ResetKeep,
+    StoredAgent,
     UnsupportedAgent,
     VersionRecord,
 )
@@ -219,6 +220,11 @@ class AgentService:
     async def unsupported_agents(self) -> list[UnsupportedAgent]:
         """The live agents that the app cannot run, with the reason of each."""
         return await self._db.run(store.unsupported_agents)
+
+    async def stored(self, agent_id: str) -> StoredAgent:
+        """The row of one live agent with its definition as it is stored, also
+        when the app cannot run it. Raise ``AgentNotFoundError``."""
+        return await self._db.run(lambda c: store.get_stored(c, agent_id))
 
     async def get(self, agent_id: str) -> Agent:
         """One live agent. Raise ``AgentNotFoundError``."""

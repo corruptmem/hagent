@@ -1298,6 +1298,21 @@ export const AGENTS_TEXT = {
   noKind: "This install can run no agent kind.",
 } as const;
 
+/** The stored agents that hagent cannot run (TASK-292.23). */
+export const UNSUPPORTED_TEXT = {
+  title: "Agents that hagent cannot run",
+  hint: "Each one keeps its name and its skills until you delete it. Export its definition first if you want to keep it.",
+  export: "Export",
+  exportLabel: (name: string) => `Export ${name}`,
+  restore: (version: number) => `Restore version ${version}`,
+  restoreLabel: (version: number, name: string) =>
+    `Restore version ${version} of ${name}`,
+  delete: "Delete",
+  deleteLabel: (name: string) => `Delete ${name}`,
+  deleteText:
+    "Its name is then free, and its skills are no longer in use. You cannot undo this.",
+} as const;
+
 /**
  * The creation screen of an agent (TASK-231.3). Each harness folder gives
  * the description line of its own screen.

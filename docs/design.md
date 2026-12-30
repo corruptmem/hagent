@@ -451,7 +451,10 @@ kind (TASK-208.3).
 agents of the kinds `pipeline` and `code`. No harness takes them. Such an
 agent is an **unsupported agent**: the app does not load it, and it never
 runs. `GET api/agents` names it in `unsupported`. Its rows stay in the
-database.
+database until the operator deletes the agent. Until then, it keeps its name
+and its skills. The agents list of the UI shows each unsupported agent with
+its reason. The operator can export its definition and delete it
+(TASK-292.23).
 
 **Definitions that do not load.** A later release can refuse a definition
 that an earlier release saved. An agent with such a current definition is

@@ -2575,7 +2575,8 @@ th.hidden-label {
 }
 
 /* Small buttons for secondary actions in a dense row. */
-button.small {
+button.small,
+a.button.small {
   min-height: 32px;
   padding: 0 var(--hg-space-3);
   font-size: var(--hg-font-size-m);
@@ -9641,4 +9642,41 @@ button.ghost.room-tag {
   display: block;
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
+}
+
+/* ----------------------- Agents that hagent cannot run (TASK-292.23) */
+
+.agents-unsupported {
+  margin-top: var(--hg-space-6);
+}
+
+.agents-unsupported h2 {
+  margin: 0 0 var(--hg-space-2);
+  font-size: var(--hg-font-size-l);
+}
+
+.agents-unsupported ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agents-unsupported li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2) var(--hg-space-4);
+  padding: var(--hg-space-3) 0;
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.agents-unsupported li > div {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.agents-unsupported li p {
+  margin: var(--hg-space-1) 0 0;
+  overflow-wrap: anywhere;
 }

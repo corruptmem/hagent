@@ -184,6 +184,11 @@ async def test_the_operator_deletes_the_bad_agent(
     await api.ctx.db.run(lambda c: spoil(c, bad["id"], text))
     [row] = (await api.call("GET", "/api/agents"))[1]["unsupported"]
     assert row["restore_version"] is None
+    # The export gives the text when it is not JSON (TASK-292.23).
+    status, data = await api.call("GET", f"/api/agents/{bad['id']}/export")
+    assert status == 200
+    stored = data["definition"]
+    assert (stored if isinstance(stored, str) else json.dumps(stored)) == text
     api.events.clear()
     assert (await api.call("DELETE", f"/api/agents/{bad['id']}"))[0] == 200
     assert [(e.action, e.id) for e in api.events] == [("deleted", bad["id"])]
