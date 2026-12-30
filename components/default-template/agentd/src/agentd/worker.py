@@ -360,14 +360,18 @@ class Worker:
                 self._told = False
             if self._blocked is None and not self._parked:
                 continue
+            block = self._blocked
             try:
                 now = await self._turns.state()
             except ChannelError as err:
                 log.info("cannot read the budget: %s", err)
                 continue
-            if self._blocked is None or self._blocked.ended(now, self._turns.worked):
+            if block is None or block.ended(now, self._turns.worked):
                 async with self._reads:
-                    self._unpark(now)
+                    # The wait can be long. ``now`` says nothing about a block that
+                    # came in this time, so the next round looks at it.
+                    if self._blocked is block:
+                        self._unpark(now)
             if self._stopped and not self._told:
                 await self._tell()
             rounds += 1

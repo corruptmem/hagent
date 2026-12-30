@@ -86,7 +86,7 @@ from agentd.rooms import look
 from agentd.settings import INSTRUCTIONS, Settings
 from agentd.tools import JOBS, forget_jobs
 from agentd.turns import Turns, starter_instructions
-from agentd.worker import Worker
+from agentd.worker import Block, Worker
 
 type Reply = str | list[str] | dict[str, Any] | Exception
 type Script = Callable[[list[ModelMessage], AgentInfo], Reply]
@@ -2203,6 +2203,41 @@ def test_unpark_fills_only_the_available_slots(settings: Settings) -> None:
     assert len(agent._held) == worker.MAX_HELD
 
 
+async def test_a_new_block_during_the_wait_for_the_reader_stays(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The round of the parked items waits for a read. A refusal that comes in this
+    time keeps all items parked until its next try."""
+    monkeypatch.setattr(worker, "RENEW_SECONDS", 0.01)
+    fake = FakeChannel()
+    channel = fake.channel()
+    turns = Turns(settings, channel, FakeModel(lambda *_: "").make)
+    agent = Worker(settings, channel, turns)
+    for n in range(2):
+        fake.put("message", {"text": f"Chat {n}"})
+    first, second = channel.read()
+    agent._parked[first.id] = first
+    state = await turns.state()
+    asked = asyncio.Event()
+
+    async def facts() -> CallState:
+        asked.set()
+        return state
+
+    monkeypatch.setattr(turns, "state", facts)
+    async with agent._reads:
+        loop = asyncio.create_task(agent._park_loop())
+        await asyncio.wait_for(asked.wait(), 10)
+        await asyncio.sleep(0.05)
+        block = Block(state, retry_at=time.monotonic() + 3600)
+        await agent._park(second, block)
+    await asyncio.sleep(0.2)
+    loop.cancel()
+    assert agent._blocked is block
+    assert set(agent._parked) == {first.id, second.id}
+    assert agent._chat.empty()
+
+
 async def test_a_refused_result_gets_a_second_try(settings: Settings) -> None:
     fake = FakeChannel()
     item = _invocation(fake, None)
@@ -2857,6 +2892,52 @@ async def test_the_operator_reads_that_the_history_did_not_parse(
     await _do(settings, fake, _hello, *items)
     assert [m["text"] for m in fake.posted()] == [f"Hello.\n\n{NO_HISTORY}", "Hello."]
     assert file.with_suffix(".bad").read_text() == "{"
+
+
+@pytest.mark.parametrize("fails", ["chat.lost.tmp", "chat.bad.tmp"])
+async def test_the_operator_reads_of_the_loss_also_when_its_note_fails(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    file = _talk(settings)
+    file.write_text("{")
+    write, link = Path.write_bytes, Path.hardlink_to
+
+    def full(path: Path) -> None:
+        if path.name == fails:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
+
+    def write_bytes(path: Path, data: bytes) -> int:
+        full(path)
+        return write(path, data)
+
+    def hardlink_to(path: Path, target: Path) -> None:
+        full(path)
+        link(path, target)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    monkeypatch.setattr(Path, "hardlink_to", hardlink_to)
+    fake = FakeChannel()
+    items = [fake.put("message", {"text": f"Hi {n}"}) for n in range(2)]
+    await _do(settings, fake, _hello, *items)
+    assert [m["text"] for m in fake.posted()] == [f"Hello.\n\n{NO_HISTORY}", "Hello."]
+
+
+def test_a_later_save_writes_the_note_that_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(tmp_path)
+    history.save(_turns(1))
+    (tmp_path / "threads" / "chat.json").write_text("{")
+    with monkeypatch.context() as patch:
+        _no_space(patch)
+        assert history.load() == []
+    assert history.lost == NO_HISTORY
+    assert History(tmp_path).lost == ""
+    history.save(_turns(1))
+    # A restart before the answer loses nothing.
+    assert History(tmp_path).lost == NO_HISTORY
+    history.told()
+    assert (history.lost, History(tmp_path).lost) == ("", "")
 
 
 def test_a_full_disk_does_not_stop_a_turn_without_its_history(
