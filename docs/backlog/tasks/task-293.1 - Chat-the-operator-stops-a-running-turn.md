@@ -1,11 +1,11 @@
 ---
 id: TASK-293.1
 title: 'Chat: the operator stops a running turn'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:50'
-updated_date: '2026-12-30 17:44'
+updated_date: '2026-12-30 22:26'
 labels:
   - review
   - idea
@@ -30,10 +30,10 @@ Source: code review of 2026-12-30, feature S1. The operator has not selected thi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A control on a running item ends the turn within 10 s; the machine keeps running.
-- [ ] #2 The item ends with a state that says who stopped it, and it does not run again.
-- [ ] #3 The agent posts no answer for it, and the next item starts.
-- [ ] #4 The channel contract describes the signal, so that an agent with its own program can follow it.
+- [x] #1 A control on a running item ends the turn within 10 s; the machine keeps running.
+- [x] #2 The item ends with a state that says who stopped it, and it does not run again.
+- [x] #3 The agent posts no answer for it, and the next item starts.
+- [x] #4 The channel contract describes the signal, so that an agent with its own program can follow it.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -41,3 +41,9 @@ Source: code review of 2026-12-30, feature S1. The operator has not selected thi
 <!-- SECTION:NOTES:BEGIN -->
 The work is part of TASK-295.2 (agent-cli).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The operator can stop a running turn from the chat, and the machine goes on. The app decides between the stop and the answer in one transaction. Known limit: a stop in the moment when the agent posts to a room or an inbox comes too late for that post. It works only for an agent with the new image; design-machine.md describes the signal for other programs. On main in 72d086a0.
+<!-- SECTION:FINAL_SUMMARY:END -->

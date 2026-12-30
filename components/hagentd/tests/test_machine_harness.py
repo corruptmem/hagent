@@ -44,6 +44,7 @@ from helpers.wait import WAIT_SECONDS, polls, wait_until
 # The catalogue keys of the fake relay. The chat model of a new test agent
 # (openai/gpt-5-mini) is not first, so the test sees the reorder.
 RELAY_MODELS = ["anthropic/claude-sonnet-5-5", "openai/gpt-5-mini", "openai/gpt-5.2"]
+PRICE = {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}
 
 
 @dataclass
@@ -112,6 +113,9 @@ class _Relay:
 
     def call_problem(self, key: str, agent_id: str) -> str | None:
         return self.model_problem(key, agent_id)
+
+    def price(self, key: str) -> dict[str, float] | None:
+        return PRICE if key == "openai/gpt-5.2" else None
 
     def model_problem(self, key: str, agent_id: str) -> str | None:
         assert agent_id
@@ -422,6 +426,7 @@ async def test_self_keeps_the_old_image_contract_after_a_save(relayed: Env) -> N
             "problem_code": None,
             "callable": True,
             "effort_cap": None,
+            "price": PRICE,
         }
 
 

@@ -2383,6 +2383,7 @@ class MachineComponent:
                         "problem": reason,
                         "problem_code": code,
                         "effort_cap": agent.definition.machine.effort_caps.get(name),
+                        "price": relay.price(name),
                     }
                 )
         return {

@@ -56,7 +56,13 @@ import { OlderRequests } from "./OlderRequests";
 import { newSendId } from "./sendId";
 import { MachineProblems } from "./MachineProblems";
 import { PanelFrame } from "./PanelFrame";
-import { activityOf, blocksOf, entryKey, useMachinePages } from "./entries";
+import {
+  activityOf,
+  blocksOf,
+  entryKey,
+  runningItem,
+  useMachinePages,
+} from "./entries";
 import { MachineNavContext, type MachineNav } from "./nav";
 import { useHeldCard } from "./settled";
 import { useMarkRead } from "./useMarkRead";
@@ -282,6 +288,7 @@ function Conversation({
     ? `${entryKey(newest)}:${newest.type === "message" ? newest.text.length : 0}`
     : "";
   const activity = activityOf(entries);
+  const running = runningItem(entries);
 
   // The view follows a new entry or more draft text only while it is at
   // the bottom, and not while the pointer or a finger is on an open request
@@ -315,7 +322,7 @@ function Conversation({
     el.scrollTop = el.scrollHeight;
     setSeenKey(lastKey);
     // The on-screen keyboard changes the height.
-  }, [newestKey, lastKey, activity, height, held, sending]);
+  }, [newestKey, lastKey, activity, running, height, held, sending]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -367,6 +374,11 @@ function Conversation({
     onSettled: () => {
       setSending(null);
     },
+  });
+  const stop = useMutation({
+    mutationFn: (itemId: string) => machineChatApi.stopItem(agentId, itemId),
+    onSettled: () =>
+      client.invalidateQueries({ queryKey: machineChatKeys.agent(agentId) }),
   });
   // The sends of this agent on their way, also of a chat that closed since.
   const flying = useIsMutating({ mutationKey: ["machine-chat-send", agentId] });
@@ -496,11 +508,32 @@ function Conversation({
               </div>
             </div>
           )}
-          {activity ? (
+          {activity || running ? (
             <div role="listitem" className="machine-row">
-              <p className="machine-activity">
-                {activity === "working" ? "Working…" : "Waiting in the inbox"}
-              </p>
+              <div className="machine-activity">
+                {activity === "working"
+                  ? "Working…"
+                  : activity
+                    ? "Waiting in the inbox"
+                    : null}{" "}
+                {running ? (
+                  <button
+                    type="button"
+                    className="link"
+                    title={NOTES.stopTurn}
+                    disabled={stop.isPending}
+                    onClick={() => {
+                      stop.mutate(running);
+                    }}
+                  >
+                    Stop
+                  </button>
+                ) : null}
+              </div>
+              {/* When the turn ended before the stop, another item runs. */}
+              <ErrorMessage
+                error={stop.variables === running ? stop.error : null}
+              />
             </div>
           ) : null}
         </div>

@@ -9,5 +9,7 @@
 !agentd/uv.lock
 !agentd/src/agentd/*.py
 agentd/src/agentd/.*
-!agentd/src/agentd/instructions.md
+!agentd/src/agent_cli/*.py
+agentd/src/agent_cli/.*
+!agentd/src/agent_cli/instructions.md
 !image/rootfs

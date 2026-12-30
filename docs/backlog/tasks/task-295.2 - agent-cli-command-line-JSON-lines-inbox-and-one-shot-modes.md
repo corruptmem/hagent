@@ -5,6 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-30 17:42'
+updated_date: '2026-12-30 22:26'
 labels:
   - default-template
 dependencies:
@@ -31,3 +32,9 @@ One program for the main agent, for sub-agents and for use by hand.
 - [ ] #6 `--instructions`, `--model`, `--effort`, `--max-time` and `--max-requests` for each turn, and `--max-cost` for the session through a restart work
 - [ ] #7 The operator can stop a running turn from the chat and the machine goes on (this is TASK-293.1)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+On main in 72d086a0. Open: with --json, turn.jsonl can say delivered before the reader of stdout has the line, and three small points. The branch of TASK-295.3 fixes them.
+<!-- SECTION:NOTES:END -->

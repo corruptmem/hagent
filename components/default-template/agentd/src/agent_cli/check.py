@@ -17,7 +17,8 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import Model
 
-from agentd.models import (
+from agent_cli.journal import log_cause
+from agent_cli.models import (
     BlockedError,
     all_blocked,
     budget_spent,
@@ -27,9 +28,9 @@ from agentd.models import (
     has_cap,
     small_model,
 )
-from agentd.prompts import frame, room_data
-from agentd.rooms import RoomView
-from agentd.settings import Settings
+from agent_cli.prompts import frame, room_data
+from agent_cli.rooms import RoomView
+from agent_cli.settings import Settings
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ async def must_read(  # noqa: PLR0913 - the facts of one check
     settings: Settings,
     models: Callable[[str], Model],
     *,
+    metered: Callable[[str, Model], Model],
     facts: Mapping[str, Any],
     brief: str,
     view: RoomView,
@@ -100,7 +102,7 @@ async def must_read(  # noqa: PLR0913 - the facts of one check
         async with asyncio.timeout(CHECK_SECONDS):
             result = await Agent(name="room-check", retries=0).run(
                 question(view, item_data, facts, brief),
-                model=model,
+                model=metered(key, model),
                 instructions=RULES,
                 model_settings=check_settings(
                     key, model, settings, capped=has_cap(facts, key)
@@ -116,8 +118,9 @@ async def must_read(  # noqa: PLR0913 - the facts of one check
                 budget=budget_spent(err),
                 status=err.status_code,
             ) from err
-        log.warning("the quick check of %s failed: %r", view.room, err)
+        log.warning("the quick check of %s failed: %s", view.room, log_cause(err))
         return True
     words = re.findall(r"\w+", result.output.lower())
-    log.info("quick check of %s with %s: %s", view.room, key, words[:1])
-    return words[:1] != ["no"] or "yes" in words
+    wakes = words[:1] != ["no"] or "yes" in words
+    log.info("quick check of %s with %s: %s", view.room, key, "yes" if wakes else "no")
+    return wakes

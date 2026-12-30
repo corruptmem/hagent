@@ -45,8 +45,9 @@ class Settings:
       (``AGENTD_SMALL_MODEL``). Empty: ``models.small_model`` finds one. ``off``:
       no check, so the chat model reads all new messages.
     - ``instructions``: the file of the starter instructions
-      (``AGENTD_INSTRUCTIONS``). The default is ``instructions.md`` in
-      this package. The agent can change it.
+      (``--instructions``), or ``None`` for none. ``agentd`` gives the main session
+      ``instructions.md`` of this package, or the file of ``AGENTD_INSTRUCTIONS``.
+      The agent can change it.
     - ``state``: the folder of the chat history and of the ended items.
     - ``metadata``: the directory that the app fills
       (``AGENTD_METADATA``).
@@ -62,13 +63,16 @@ class Settings:
     - ``cache``: the lifetime of the prompt cache of an Anthropic model
       (``AGENTD_CACHE``: ``1h``, ``5m`` or ``off``). Another value
       counts as the default.
-    - ``max_requests`` and ``turn_seconds``: runaway limits of one turn.
+    - ``max_requests`` and ``turn_seconds``: runaway limits of one turn, with all its
+      checks and repairs.
+    - ``invocation_seconds``: the time limit of an invocation (``--max-time``). The
+      deadline of the caller also counts, and the earlier one wins.
     """
 
     model: str = ""
     effort: str = ""
     small_model: str = ""
-    instructions: Path = INSTRUCTIONS
+    instructions: Path | None = INSTRUCTIONS
     state: Path = Path("/var/lib/agentd")
     metadata: Path = METADATA
     workspace: Path = field(default_factory=Path.cwd)
@@ -79,6 +83,7 @@ class Settings:
     cache: CacheLifetime = "1h"
     max_requests: int = 500
     turn_seconds: int = 7200
+    invocation_seconds: int | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
@@ -89,7 +94,7 @@ class Settings:
             model=env.get("AGENTD_MODEL", "").strip(),
             effort=env.get("AGENTD_EFFORT", "").strip(),
             small_model=env.get("AGENTD_SMALL_MODEL", "").strip(),
-            instructions=Path(env.get("AGENTD_INSTRUCTIONS", base.instructions)),
+            instructions=Path(env.get("AGENTD_INSTRUCTIONS") or INSTRUCTIONS),
             state=Path(env.get("AGENTD_STATE", base.state)),
             metadata=Path(env.get("AGENTD_METADATA") or base.metadata),
             openai_base_url=env.get("OPENAI_BASE_URL", base.openai_base_url),

@@ -44,8 +44,19 @@ export type MachineOption =
 /** The values of the options that the operator changed. */
 export type OptionValues = Record<string, string | boolean>;
 
+/** The stop of a turn (TASK-293.1). The app can only ask: the agent program ends its
+ * own work, and an older one does not know the stop. */
+export interface StopState {
+  /** The operator asked the agent to stop the turn. */
+  stopped?: boolean;
+  /** The agent said that the turn is over. */
+  stop_confirmed?: boolean;
+  /** The answer was there before the stop. */
+  answered?: boolean;
+}
+
 /** An item of the inbox of the agent. */
-export interface MachineInboxItem {
+export interface MachineInboxItem extends StopState {
   id: string;
   /** The name of its inbox (TASK-266). */
   inbox?: string;
@@ -60,6 +71,8 @@ export interface MachineInboxItem {
   removable?: boolean;
   /** The operator removed the item before the agent got it. */
   removed?: boolean;
+  /** The agent has the item, so the operator can stop its turn (TASK-293.1). */
+  stoppable?: boolean;
   /** The operator can send the failed item again now (TASK-293.7). */
   resendable?: boolean;
   /** The failed item that this one repeats. */
@@ -86,7 +99,7 @@ export interface MachineInboxPage {
 }
 
 /** A turn of `GET .../machine/turns`, from the records of the app. */
-export interface MachineTurnRow {
+export interface MachineTurnRow extends StopState {
   trace_id: string;
   cause_text: string;
   started_at: string | null;
@@ -175,7 +188,7 @@ interface EntryNotice {
 
 /** A message of the agent, of the operator or of a connected program. The agent
  * text is model text. */
-export interface MachineMessageEntry extends EntryNotice {
+export interface MachineMessageEntry extends EntryNotice, StopState {
   type: "message";
   cursor: string;
   id: string;
@@ -610,6 +623,12 @@ export const machineChatApi = {
     request<MachineInboxItem>(
       "POST",
       `${base(agentId)}/machine/inbox/${encodeURIComponent(itemId)}/remove`,
+    ),
+  /** Stop the turn of an item that the agent has. */
+  stopItem: (agentId: string, itemId: string) =>
+    request<MachineInboxItem>(
+      "POST",
+      `${base(agentId)}/machine/inbox/${encodeURIComponent(itemId)}/stop`,
     ),
   /** Send a failed item again. The answer is the new item. */
   resendItem: (agentId: string, itemId: string) =>

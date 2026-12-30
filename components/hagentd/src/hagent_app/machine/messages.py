@@ -47,7 +47,7 @@ from hagent_app.common.people import Person, person_fields, stored_fields
 from hagent_app.common.traces import touch
 from hagent_app.machine import chat_reads
 from hagent_app.machine import inbox as inbox_rows
-from hagent_app.machine.inbox import Inbox, insert_item, iso
+from hagent_app.machine.inbox import Inbox, Item, insert_item, iso
 from hagent_app.pins import store as pin_store
 from hagent_app.pins.notify import Receiver
 from hagent_app.storage import message_limits
@@ -57,6 +57,7 @@ _LOG = logging.getLogger(__name__)
 
 MAX_TEXT = 64_000
 MAX_STEP = 200
+MAX_KEY = 200
 MAX_TITLE = pin_store.MAX_TITLE_CHARS
 MAX_DRAFTS = 20
 MAX_STEPS_PER_HOUR = 600
@@ -709,10 +710,17 @@ class Messages:
 
     # ------------------------------------------------------------ post
 
-    async def post(  # noqa: PLR0915 - the checks of section 5.7.2
+    async def post(
         self, agent_id: str, body: Any, traceparent: str | None
     ) -> dict[str, Any]:
         """``POST /messages``."""
+        return (await self.post_once(agent_id, body, traceparent))[0]
+
+    async def post_once(  # noqa: PLR0915 - the checks of section 5.7.2
+        self, agent_id: str, body: Any, traceparent: str | None
+    ) -> tuple[dict[str, Any], bool]:
+        """``POST /messages``: the message, and false when an earlier post with the
+        same ``key`` made it."""
         if not isinstance(body, dict):
             msg = "the body must be a JSON object"
             raise _bad(msg)
@@ -746,10 +754,17 @@ class Messages:
         trace = parse_traceparent(traceparent or body.get("traceparent"))
         in_reply_to = body.get("in_reply_to")
         started = body.get("started_by")
+        key = _message_key(body, final=kind == "text" and not draft)
         ident = pin_store.new_id()
 
-        def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], _Notice | None]:
+        def run(
+            conn: sqlite3.Connection,
+        ) -> tuple[dict[str, Any], _Notice | None, bool]:
             with transaction(conn):
+                known = _with_key(conn, agent_id, key)
+                if known is not None:
+                    return message_json(conn, known), None, False
+                _refuse_stopped(conn, agent_id, in_reply_to, started)
                 reply = _reply_target(conn, agent_id, in_reply_to)
                 origin = _started_by(conn, agent_id, started, trace)
                 _limits(conn, agent_id, kind=kind, draft=draft, now_dt=now_dt)
@@ -767,7 +782,8 @@ class Messages:
                 conn.execute(
                     "INSERT INTO machine_messages (id, agent_id, kind, state, title,"
                     " in_reply_to, started_by, trace_id, span_id, created_at,"
-                    " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " updated_at, message_key)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         ident,
                         agent_id,
@@ -780,6 +796,7 @@ class Messages:
                         None if trace is None else trace[1],
                         now,
                         now,
+                        key,
                     ),
                 )
                 if trace is not None:
@@ -790,16 +807,18 @@ class Messages:
                 _space(conn, agent_id, ident)
                 row = _row(conn, agent_id, ident)
                 assert row is not None  # noqa: S101 - written above
-                return message_json(conn, row), notice
+                return message_json(conn, row), notice, True
 
-        message, notice = await self._run(run)
+        message, notice, created = await self._run(run)
+        if not created:
+            return message, False
         self._changed(agent_id, "posted")
         if notice is not None:
             if notice.pin_id is not None:
                 self._pins_changed(agent_id, "pinned")
             await self._notices(agent_id, [notice])
-            return await self.get(agent_id, message["id"])
-        return message
+            return await self.get(agent_id, message["id"]), True
+        return message, True
 
     async def _run[R](self, fn: Callable[[sqlite3.Connection], R]) -> R:
         try:
@@ -1336,6 +1355,40 @@ class Messages:
             self._changed(found, "cut")
         return len(rows)
 
+    async def stop_turn(self, agent_id: str, ident: str, person: Person | None) -> Item:
+        """Stop the turn of an inbox item (``inbox.stop_item``), and close its open
+        drafts. The new state of the item, its drafts and ``answered`` belong
+        together: a message of the turn arrives before all of them or never."""
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> tuple[Item, list[str]]:
+            with transaction(conn):
+                item = inbox_rows.stop_item(
+                    conn,
+                    agent_id,
+                    ident,
+                    person,
+                    now,
+                    partial(_has_answer, conn, agent_id),
+                )
+                rows = conn.execute(
+                    "UPDATE machine_messages SET state = 'cut', updated_at = ?"
+                    " WHERE state = 'draft' AND agent_id = ?"
+                    " AND (in_reply_to = ? OR started_by = ?) RETURNING id",
+                    (now, agent_id, item.id, item.id),
+                ).fetchall()
+                for row in rows:
+                    chat_reads.message_ended(conn, agent_id, row["id"], now)
+                return item, [str(row["id"]) for row in rows]
+
+        item, cut = await self._db.run(run)
+        self._inbox.item_stopped(item)
+        for row_id in cut:
+            self._draft_events.pop(post_id(row_id), None)
+        if cut:
+            self._changed(agent_id, "cut")
+        return item
+
     async def expire_questions(self) -> int:
         """Expire the open questions past ``expires_at``: unpin by the app
         and put a ``question_expired`` item into its inbox. The item goes
@@ -1422,6 +1475,52 @@ def _space(conn: sqlite3.Connection, agent: str, ident: str) -> None:
     message_limits.trim_chat(conn, agent, ident)
     if message_limits.excess(conn, "chat", agent, message_limits.CHAT_BYTES) > 0:
         raise MessageError("rate_limited", "no space for this chat message")
+
+
+def _message_key(body: Mapping[str, Any], *, final: bool) -> str | None:
+    """The ``key`` of a post."""
+    key = body.get("key")
+    if key is None:
+        return None
+    if not isinstance(key, str) or not 1 <= len(key) <= MAX_KEY:
+        msg = f"key must have 1 to {MAX_KEY} characters"
+        raise _bad(msg)
+    if not final:
+        msg = "only a final text message takes a key"
+        raise _bad(msg)
+    return key
+
+
+def _with_key(
+    conn: sqlite3.Connection, agent_id: str, key: str | None
+) -> sqlite3.Row | None:
+    """The message that an earlier post with the same key made."""
+    if key is None:
+        return None
+    found = conn.execute(
+        "SELECT id FROM machine_messages WHERE agent_id = ? AND message_key = ?",
+        (agent_id, key),
+    ).fetchone()
+    return None if found is None else _row(conn, agent_id, found["id"])
+
+
+def _refuse_stopped(conn: sqlite3.Connection, agent_id: str, *named: Any) -> None:
+    """Raise ``stopped`` for a message that names an item whose turn the operator
+    stopped. A message with only the trace of the item goes on: a script of an earlier
+    turn can still run in the background, and its news are not the answer."""
+    for value in named:
+        item = None if value is None else inbox_rows.get_item(conn, agent_id, value)
+        if item is not None and item.stopped:
+            raise MessageError("stopped", f"the operator stopped the turn of {value}")
+
+
+def _has_answer(conn: sqlite3.Connection, agent_id: str, item_id: str) -> bool:
+    found = conn.execute(
+        "SELECT 1 FROM machine_messages WHERE agent_id = ? AND in_reply_to = ?"
+        " AND kind = 'text' AND state = 'final' LIMIT 1",
+        (agent_id, item_id),
+    ).fetchone()
+    return found is not None
 
 
 def _reply_target(conn: sqlite3.Connection, agent_id: str, value: Any) -> str | None:

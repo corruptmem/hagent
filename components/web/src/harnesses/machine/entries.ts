@@ -163,6 +163,28 @@ function isNamed({ inbox }: { inbox?: string | null }): boolean {
 }
 
 /**
+ * The inbox item of the turn that runs now, for the stop of the operator
+ * (TASK-293.1). The agent holds more items than the one that it works on, so the
+ * newest message can be one that waits. A step or a draft shows the turn that runs.
+ * Before the first one, it is the oldest message that the agent has.
+ */
+export function runningItem(entries: MachineEntry[]): string | null {
+  let oldest: string | null = null;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (!entry || entry.type === "divider") continue;
+    if (entry.type === "message" && entry.role !== "agent") {
+      if (entry.item_state === "leased" && !isNamed(entry)) oldest = entry.id;
+      continue;
+    }
+    const turn = entry.turn;
+    if (turn?.item_id && turn.started_at && !turn.ended_at && !isNamed(turn))
+      return turn.item_id;
+  }
+  return oldest;
+}
+
+/**
  * What the agent does with the newest message: `working` while it holds
  * the inbox item, `waiting` while the item is in the inbox. Null when there
  * is nothing to wait for.
