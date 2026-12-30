@@ -13,12 +13,14 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.retention import prune_machine_batch
+from hagent_app.backup.control import BackupComponent, send
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.machine.check import machine_config
 from hagent_app.machine.inbox import insert_item
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import machine_name
+from hagent_app.maintenance.control import MaintenanceControl
 from hagent_app.maintenance.service import (
     FAULT_LOOK,
     FAULT_NO_INCUS,
@@ -30,6 +32,8 @@ from helpers.wait import wait_until
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from test_maintenance import Mode, _nothing_runs, _restart, eventually
 from test_maintenance import mode as mode  # noqa: PLC0414 - the fixture
+from test_maintenance_host import Host
+from test_maintenance_host import host as host  # noqa: PLC0414 - the fixture
 
 
 def _name(mode: Mode, agent: Agent) -> str:
@@ -238,24 +242,102 @@ async def test_a_restart_checks_the_stored_mode_again(mode: Mode) -> None:
     assert not mode.runs(idle)
 
 
-async def test_a_failed_list_does_not_end_a_checked_mode(
-    mode: Mode, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The host updates Incus in the mode."""
+async def test_a_start_that_the_app_sees_ends_the_all_clear(mode: Mode) -> None:
+    """A program on the host starts a machine in the mode."""
+    env = mode.env
     agent = await _idle(mode)
     await mode.on()
+    before = (await mode.call("GET"))["current"]
+    env.fake.stop_gate = asyncio.Event()
+    env.fake.started(_name(mode, agent))
+    await _look(mode)
+    # No step of the loop ran yet.
+    assert await mode.state() == "stopping"
+    step = asyncio.create_task(mode.step())
+    await _nothing_runs(mode)
+    assert await mode.state() == "stopping"
+    assert env.maintenance.gate.sealed
+    env.fake.stop_gate.set()
+    await step
+    await wait_until(lambda: not mode.runs(agent) and not env.machine._moves)
+    await mode.step()
+    assert await mode.state() == "maintenance"
+    assert env.maintenance.gate.sealed
+    after = (await mode.call("GET"))["current"]
+    assert after["reached_at"] == before["reached_at"]
+    assert not (await mode.row(agent))["starts_again"]
+
+
+async def test_the_loop_finds_a_machine_in_the_mode(
+    mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The event of the start is lost, and the machine does not stop."""
+    agent = await _idle(mode)
+    await mode.on()
+    _set(mode, agent, "Running")
+
+    async def rest(_: str) -> None:
+        return
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mode.env.machine, "rest", rest)
+        await mode.step()
+        found = await mode.call("GET")
+        fault = FAULT_RUNS.format(names=_name(mode, agent))
+        assert (found["state"], found["current"]["fault"]) == ("stopping", fault)
+        assert mode.env.maintenance.gate.sealed
+    await mode.step()
+    assert await mode.state() == "maintenance"
+    assert not mode.runs(agent)
+
+
+async def test_the_host_gets_a_fresh_answer(
+    mode: Mode,
+    host: Host,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No event and no step of the loop: ``status`` and ``wait`` ask Incus."""
+    maintenance = mode.env.maintenance
+    agent = await _idle(mode)
+    await mode.on()
+    backup = BackupComponent(host.socket)
+    backup.handlers["maintenance"] = MaintenanceControl(maintenance)
+    maintenance.active = True
 
     async def away(_: Any) -> Any:
         raise TimeoutError
 
-    with monkeypatch.context() as patch:
-        patch.setattr(IncusClient, "instances", away)
+    async def refused(fault: str) -> None:
+        """Each command alone finds it, and the gate stays sealed."""
+        code, status = await host.run("status")
+        assert (code, status["state"]) == (0, "stopping")
+        assert status["current"]["fault"] == fault
+        maintenance._checked = True  # as before the status
+        # The wait uses this small answer alone when the status is too large.
+        small = await send(host.socket, 'maintenance {"do": "state"}')
+        assert small == {"ok": True, "state": "stopping", "fault": fault}
+        maintenance._checked = True
+        code, error = await host.run("wait", "--timeout", "0.1")
+        assert (code, fault in error) == (4, True)
+        assert maintenance.gate.sealed
+
+    await backup.start(None)  # type: ignore[arg-type]
+    try:
+        assert (await host.run("wait", "--timeout", "5"))[0] == 0
+        _set(mode, agent, "Running")
+        await refused(FAULT_RUNS.format(names=_name(mode, agent)))
         await mode.step()
-        assert await mode.state() == "maintenance"
-    _set(mode, agent, "Running")
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    assert not mode.runs(agent)
+        assert not mode.runs(agent)
+        assert (await host.run("status"))[1]["state"] == "maintenance"
+        with monkeypatch.context() as patch:
+            patch.setattr(IncusClient, "instances", away)
+            await refused(FAULT_LOOK)
+        await mode.step()
+        code, status = await host.run("wait", "--timeout", "5")
+        assert (code, status["state"]) == (0, "maintenance")
+    finally:
+        maintenance.active = False
+        await backup.stop()
 
 
 # --------------------------------------- the time ends while the app is off

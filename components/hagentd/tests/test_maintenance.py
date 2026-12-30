@@ -614,6 +614,7 @@ async def _restart(mode: Mode, down: Callable[[], None] = lambda: None) -> None:
     machine.gate = env.maintenance.gate
     machine.shutdown = env.maintenance
     machine.wanted = env.maintenance.wanted
+    machine.seen_running = env.maintenance.seen_running
     machine.rooms, machine.outputs, machine.inputs = old.rooms, old.outputs, old.inputs
     env.maintenance._machine = machine
     env.maintenance.added = machine.item_added

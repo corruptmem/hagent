@@ -22,7 +22,8 @@ STARTING = "starting"
 class MaintenanceControl:
     """Runs one command and answers ``{ok, status}`` or ``{ok, code, error}``. The
     command ``state`` answers ``{ok, state, fault}``: it is small for each number of
-    agents."""
+    agents. Both ask Incus again before they answer ``maintenance``, because a
+    deployment stops the app after this answer."""
 
     def __init__(self, maintenance: Maintenance) -> None:
         self._maintenance = maintenance
@@ -47,8 +48,9 @@ class MaintenanceControl:
                 case "end":
                     await maintenance.end()
                 case "status":
-                    pass
+                    await maintenance.check()
                 case "state":
+                    await maintenance.check()
                     return {"ok": True} | await maintenance.short()
                 case _:
                     return _refusal("invalid_request", "an unknown action")

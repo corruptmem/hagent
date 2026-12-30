@@ -227,6 +227,7 @@ async def env(  # noqa: PLR0915 - one start for each part
         maintenance = Maintenance(machine.gate, machine, ChangeEvents(), clock)
         machine.shutdown = maintenance
         machine.wanted = maintenance.wanted
+        machine.seen_running = maintenance.seen_running
         maintenance.added = machine.item_added
         await maintenance.start(ctx)
         await machine.start(ctx)

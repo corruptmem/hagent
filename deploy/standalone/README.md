@@ -291,7 +291,9 @@ $M wait --timeout 600
 `wait` ends when no agent runs. The mode comes earlier than the time to prepare when each
 agent is ready. When hagent cannot check that each machine is off, the state stays
 `stopping`, `wait` does not end, and `fault` says why. Do not update in this state. After a
-restart, the state is also `stopping` until hagent checked the machines again.
+restart, the state is also `stopping` until hagent checked the machines again. `status` and
+`wait` check them anew before they answer `maintenance`. When you update Incus too, use
+`wait` again after it.
 
 After `wait`, do the steps below. After the new version runs and you looked at the
 UI, start the agents again:

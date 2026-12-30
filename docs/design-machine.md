@@ -7519,8 +7519,9 @@ code asks for the mode.
   machine does not start for it.
 - A start or a restart by the operator gives 409 `maintenance`.
 - When a program on the host starts a machine in the mode, the app stops it again. The state
-  is `stopping` until the next check. A list that fails in the mode changes nothing, because
-  the host can update Incus in this time.
+  is `stopping` from the moment that the app sees the machine until a new list shows that all
+  is off. A list that fails also sends the state back to `stopping`. The app reads the list
+  every 5 s. The gate stays sealed, and the stored times do not change.
 
 ### 22.4 The items
 
@@ -7572,6 +7573,10 @@ small answer for each number of agents. It prints a fault on the standard error.
 it asks for the whole state. The output and the exit status come from this one answer: when
 the state changed meanwhile, the new state counts. When this answer is too large, `wait`
 prints the state alone.
+
+`status` and `wait` make the app read a new list of Incus before it answers `maintenance`. So
+a deployment never relies on an old check. When the list fails or shows a running machine,
+the answer is `stopping`, and `wait` goes on.
 
 ### 22.7 The end
 

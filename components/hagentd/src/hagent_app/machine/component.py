@@ -314,11 +314,12 @@ class MachineComponent:
         # rooms (TASK-268.2). ``app.py`` sets both.
         self.peer_lock = asyncio.Lock()
         # The gate of the maintenance mode, the planned shutdown for the channel,
-        # and the note that an agent wants a start (TASK-288). ``app.py`` binds
-        # them.
+        # the note that an agent wants a start, and the news that a machine started
+        # while the gate is closed (TASK-288). ``app.py`` binds them.
         self.gate = RunGate()
         self.shutdown: ShutdownPort | None = None
         self.wanted: Callable[[str], Awaitable[bool]] | None = None
+        self.seen_running: Callable[[], None] = lambda: None
         self.rooms: RoomService | None = None
         self.secrets: Callable[[], Iterable[str]] = tuple
         # The webhook route of the main HTTP port (TASK-210.6). It keeps the
@@ -1131,6 +1132,8 @@ class MachineComponent:
         for record in found:
             if record.kind == "start":
                 self._ended(agent_id, running=True)
+                if self.gate.closed:
+                    self.seen_running()
                 if record.cause not in {"operator", "app"}:
                     task = asyncio.create_task(
                         self._started_outside(agent_id),

@@ -17,6 +17,7 @@ from hagent_app.backup import control
 from hagent_app.backup.control import BackupComponent, send
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
+from hagent_app.machine.component import MachineComponent
 from hagent_app.maintenance import __main__ as command
 from hagent_app.maintenance.service import Maintenance
 from helpers.fake_ha import FakeHA
@@ -224,6 +225,15 @@ async def test_a_bad_command_changes_nothing(
         assert await send(host.socket, "resume") == {"ok": True}
     finally:
         await app.stop()
+
+
+def test_the_app_connects_the_machines_with_the_mode() -> None:
+    components = default_components()
+    (machine,) = [c for c in components if isinstance(c, MachineComponent)]
+    (maintenance,) = [c for c in components if isinstance(c, Maintenance)]
+    assert machine.gate is maintenance.gate
+    assert machine.wanted == maintenance.wanted
+    assert machine.seen_running == maintenance.seen_running
 
 
 async def test_no_http_route_does_it_without_a_login() -> None:

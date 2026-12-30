@@ -474,6 +474,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     machine.gate = providers.gate = maintenance.gate
     machine.shutdown = maintenance
     machine.wanted = maintenance.wanted
+    machine.seen_running = maintenance.seen_running
     maintenance.added = machine.item_added
     http.add_routes(MaintenanceApi(maintenance, inspect_secrets).routes())
     # The control socket of the export (TASK-135) and of the maintenance mode. It
