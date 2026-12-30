@@ -202,6 +202,18 @@ agent-cli --json --continue job              # JSON lines on stdin and stdout.
 - **The journal.** It has the item, the class of an error, its status and its code. It
   has no text of a prompt, of an answer or of a provider. The folder of the turn has the
   cause.
+- **The status in a terminal.** OSC 7501 (the Program Status Protocol) is a message from
+  a program to its terminal. A terminal that knows it shows if `agent-cli` works
+  (`working`), waits for a prompt (`idle`), waits because no model call works
+  (`blocked`), or ended a turn (`done`, `error`). Only a session that reads its prompts
+  from the terminal shows a status. **A run with `--one`, or with a pipe as stdin, shows
+  none**: the program must read the answer of the terminal, and it could not give back a
+  text that a person types at the same time. The program asks the terminal first and
+  waits 0.5 s at most. The reports go to `/dev/tty` and not to stdout, only while the
+  program is in the foreground. They have no text of a prompt or of an answer.
+  `--no-tty` turns this off. A command of the shell tool has no terminal, so a sub-agent
+  that it starts never writes to the terminal of its parent. A released `tmux` drops the
+  reports. The status is for people: a program uses `--json` and the exit code.
 - **Exit code.** 0: it worked. 1: the one turn failed, its result did not arrive, or
   nobody reads stdout. 2: a wrong command, or a session or an inbox that the process
   cannot use.

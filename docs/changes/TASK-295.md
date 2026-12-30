@@ -33,3 +33,5 @@
   its inbox again (TASK-293.19).
 - `GET /self` of the machine channel and the model list of the management API give the
   `price` of each model: the USD for one million tokens, or null (TASK-295.2).
+- A session of `agent-cli` in a terminal shows if the agent works, waits, is blocked or is
+  done, when the terminal knows OSC 7501. `--no-tty` turns this off (TASK-295.4).

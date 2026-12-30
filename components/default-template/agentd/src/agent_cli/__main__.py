@@ -21,6 +21,7 @@ from agent_cli.channel import Channel
 from agent_cli.journal import JournalFormatter, SafeFormatter
 from agent_cli.models import build_model, model_client
 from agent_cli.settings import Settings
+from agent_cli.status import Source, of_stdin
 from agent_cli.store import DEFAULT_INBOX, StoreError
 from agent_cli.terminal import Front, InputError, lines_of, whole_prompt
 
@@ -36,11 +37,14 @@ async def _serve(options: Options, alive: Alive | None) -> int:
 
 async def _work(options: Options) -> int:
     settings = Settings.from_env(os.environ)
-    lines = None
+    lines = status = None
     if options.prompt == "-":
         options = await asyncio.to_thread(_prompt_of_stdin, options)
     elif not options.one:
-        lines = lines_of()
+        source: Source = sys.stdin.buffer
+        if not options.no_tty:
+            status, source = await asyncio.to_thread(of_stdin)
+        lines = lines_of(source)
     front = Front(sys.stdout, json_lines=options.json, terminal=sys.stdout.isatty())
     async with model_client() as http:
         task = asyncio.create_task(
@@ -52,6 +56,7 @@ async def _work(options: Options) -> int:
                 front,
                 lines=lines,
                 traceparent=os.environ.get("TRACEPARENT"),
+                status=status,
             )
         )
         loop = asyncio.get_running_loop()
@@ -64,6 +69,9 @@ async def _work(options: Options) -> int:
         except asyncio.CancelledError:
             # The one turn did not end.
             return FAILED if options.one else WORKED
+        finally:
+            if status is not None:
+                status.close()
 
 
 def _prompt_of_stdin(options: Options) -> Options:

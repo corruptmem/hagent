@@ -40,6 +40,15 @@ def _long(*_: object) -> Reply:
     return "x" * 300_000
 
 
+def _tty(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+    found = _returned(messages)
+    if found is None:
+        command = "(: < /dev/tty) 2>/dev/null && echo shell: a || echo shell: no"
+        return {"shell": {"command": command}}
+    word = found.partition("shell: ")[2].split()[0]
+    return f"the command has {word} terminal"
+
+
 def main() -> None:
     script, item, *argv = sys.argv[1:]
     fake = FakeChannel()
@@ -50,6 +59,7 @@ def main() -> None:
         "fail": _fail,
         "long": _long,
         "work": _work,
+        "tty": _tty,
     }
     model = FakeModel(scripts[script])
     program.__dict__["Channel"] = fake.channel

@@ -38,6 +38,7 @@ from agent_cli.channel import Item
 from agent_cli.delivery import Deliveries, Delivery
 from agent_cli.history import EndedItems
 from agent_cli.settings import Settings
+from agent_cli.status import Status
 from agent_cli.store import Store, StoreError, turn_folders
 from agent_cli.terminal import Front
 
@@ -54,6 +55,7 @@ class Program:
         self.out = io.StringIO()
         self.lines: asyncio.Queue[str | None] | None = None
         self.terminal = False
+        self.status: Status | None = None
 
     async def _lines(self) -> AsyncIterator[str]:
         assert self.lines is not None
@@ -84,6 +86,7 @@ class Program:
                 front,
                 lines=self._lines() if self.lines else None,
                 traceparent=traceparent,
+                status=self.status,
             )
 
     def events(self) -> list[dict[str, Any]]:
