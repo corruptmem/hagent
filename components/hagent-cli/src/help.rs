@@ -50,6 +50,7 @@ fn screen() -> String {
          hagent-cli help exit-codes    each exit status and error code\n\n\
          A dash (-) as a text or as JSON reads stdin. --json prints the exact answer.\n\
          An error goes to stderr: error: CODE: REASON, then next: WHAT TO DO.\n\
+         With --json, it is one JSON object: code, message, retry_after and next.\n\
          Exit: 0 done, 2 usage, 3 no answer, 4 bad request, 5 not found, 6 not allowed,\n\
          7 budget spent, 8 too many calls, 9 wrong state, 10 failed behind hagent.\n",
     );

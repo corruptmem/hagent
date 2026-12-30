@@ -17,7 +17,7 @@ from datetime import datetime
 from itertools import pairwise
 from typing import Any
 
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.store import load_definition
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.machine.inbox import insert_item
 from hagent_app.storage.database import transaction
@@ -98,17 +98,16 @@ def changed_fields(
         " AND version BETWEEN ? AND ? ORDER BY version",
         (agent_id, mark, version),
     ).fetchall()
-    data = [
-        _fields(
-            AgentDefinition.from_json(r["definition"]).model_dump(
-                mode="json", by_alias=True
-            )
-        )
-        for r in rows
-    ]
+    data = []
+    for row in rows:
+        # A version that does not load never ran (TASK-292.20).
+        definition = load_definition(row["definition"])
+        if definition is not None:
+            fields = _fields(definition.model_dump(mode="json", by_alias=True))
+            data.append((fields, row["request_id"]))
     found: set[str] = set()
-    for (before, after), row in zip(pairwise(data), rows[1:], strict=True):
-        if requests or row["request_id"] is None:
+    for (before, _), (after, request_id) in pairwise(data):
+        if requests or request_id is None:
             found |= {
                 k for k in before.keys() | after.keys() if before.get(k) != after.get(k)
             }

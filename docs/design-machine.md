@@ -582,10 +582,26 @@ no command, and when a command names a route that is gone.
   the variable `TRACEPARENT` as the header `traceparent` (section 5.11).
 - **No second try.** The program sends each request one time. After a cut
   connection, a call that can have an effect or a cost fails with the text
-  "The result is unknown", and the next step says how to find the result.
+  "The result is unknown", and the next step says how to find the result. The
+  one exception is `--reconnect` of the two radio streams, which only read.
 - **Errors.** An error goes to stderr as `error: <code>: <reason>`, then
   `next: <what to do>`. The exit status shows the class of the error, for
-  example 6 for a scope refusal and 7 for a spent budget.
+  example 6 for a scope refusal and 7 for a spent budget. With `--json`, the
+  error is one JSON object on one line: `code`, `message`, `retry_after` (a
+  number of seconds or `null`) and `next`. Also a usage error has this form.
+- **`--reconnect` (TASK-293.21).** `radio stream-records` and `radio
+  stream-events` connect again after a cut connection, a `rate_limited` answer
+  or a failure that can pass (`radio_unavailable`, `unavailable`,
+  `upstream_error`). The pause starts at 1 s and doubles up to 30 s. A longer
+  `retry_after` wins. After a connection of 30 s or more, the pause starts at
+  1 s again. Each other refusal, for example `agent_off`, and a failure of the
+  first connection end the program.
+  The caller of the record stream sees one long stream. The program sends the ID
+  of the last record as `Last-Event-ID`, or the seq of `Hagent-Radio-Seq` when no
+  record came (section 5.13). `--for` and `--limit` count over all connections.
+  The program applies `--min-interval` itself, and the later requests do not have
+  `min_interval`, because the app knows only the records of one connection. The
+  program does not print a `live` event that only the new connection caused.
 
 ## 4. Error model
 
@@ -1427,10 +1443,10 @@ the rate and the room of the inbox before it takes a change. It then waits until
 the item is in the inbox. When the item does not get there, the old value comes
 back and HA shows an error to the person. This wait is at most 5 s. After it, the
 change waits in the queue of the router, which survives a restart of the app.
-The mode `restart` of `concurrency` cancels no such item.
+The rule `replace_oldest` of `concurrency` replaces no such item.
 
 The changes of inputs have a limit of their own: 200 changes wait for one agent, in all
-its inboxes together. They do not count against `concurrency.queue_size` or the limit
+its inboxes together. They do not count against `concurrency.max_unanswered` or the limit
 of 1000 items of an inbox. So a person can tick many items of a list before the agent
 reads, and other work does not take this room. At the limit, HA shows an error and
 keeps the old value. A change that merges into a waiting item needs no room.
@@ -2048,7 +2064,7 @@ always uses `default`. With no name, the item goes to `default`.
 - When the operator changes the inbox of a trigger, the next items go to the new
   inbox. An item that waits stays where it is.
 - **An inbox does not block another one.** The router has one queue for each
-  inbox of an agent (`agent/inbox:<name>`). The mode and the size of
+  inbox of an agent (`agent/inbox:<name>`). The limit and the rule of
   `concurrency` apply to each queue. So items that nobody reads in one inbox
   refuse, delay or cancel nothing in another one. The chat also has one queue for
   each inbox. Ten answers that a service does not read do not stop the messages
@@ -2257,7 +2273,9 @@ Delivery contract (each point is a test of TASK-210.16):
 
 So the agent gets each item at least once, and each acked item exactly
 once. "Delivery once" means this contract: the HTTP transport cannot give
-more.
+more. A trigger item has no deadline, so it can come back late and cost another
+turn: the agent checks the current state before it acts, and uses the item ID to do
+nothing twice.
 
 Merges and limits:
 
@@ -2525,7 +2543,7 @@ read.
 | `peers.accept_from` | `GET /self`. The peer check of a message to the machine reads it. |
 | `peers.max_depth`, `peers.max_per_hour` | The peer check of a message to the machine: the lower limit of the two agents applies. |
 | `budget.daily_usd` | The meter, for each model call of the channel. `GET /self` gives it in `budget.daily_usd`. |
-| `concurrency.*` | The router: the queue of the agent. |
+| `concurrency.*` | The router: the limit of the unanswered items of each inbox, and the rule for one more (design section 9.6). |
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
@@ -3329,6 +3347,12 @@ client that resumes by time drops the records that it already has by
 `seq`. It must not drop them by `time`, because `time` is the advert time
 and does not follow the seq order.
 
+A stream with no resume point starts after the highest seq that the store gave
+before the subscribe. Its response has this seq in the header
+`Hagent-Radio-Seq`. A client that got no record yet resumes with this seq.
+`since` is not exact enough for this: an idle store writes no marks, so `since`
+can repeat old records.
+
 A resume point older than the oldest stored record (the raw window, 12
 hours by default) gives `missed` with `oldest_seq`, and the stream starts
 at the oldest record. A resume seq above the highest seq of the store (for
@@ -3375,7 +3399,8 @@ end at once.
 
 **Programs in the machine.** A reader connects again after a failure and after
 45 s with no data. For the record stream, it sends `Last-Event-ID` with its
-last seq, so it loses no record that the store still has. The event stream has
+last seq, or the seq of `Hagent-Radio-Seq` before its first record. So it loses no
+record that the store still has. The event stream has
 no resume: the events of an outage are lost.
 
 ### 5.14 Rooms: `/rooms/...` (TASK-268.2, TASK-276)
@@ -4256,11 +4281,13 @@ Rules:
 - **Deadline.** An `invocation` item has the deadline of the machine
   harness setting `invocation_seconds` (default 60, 5 to 600; TASK-210.16
   adds it), counted
-  from the creation of the item. The time includes a start of the
+  from the time when the router takes the call. The time includes a start of the
   machine. At the deadline, the item becomes `expired`, a read no longer
   returns it, and the invocation ends with the fallback result of the
   definition (design section 9.7) and the code `machine_busy`. A result
-  after the deadline fails with `expired`.
+  after the deadline fails with `expired`. A restart of the app does
+  not change the deadline. The deadline ends the call, not the
+  turn that already read it: this turn can go on and can still act.
 - **Result.** `POST /inbox/<id>/result` takes one JSON value. A result
   type `text` needs a text. With a `result_schema`, the channel checks
   the value. The body has at most 4 MiB (`too_large`) and 100,000 values
@@ -5240,7 +5267,8 @@ Implementation (TASK-210.3):
   background task: each machine agent and each machine of the install.
   The machine of an agent that a person deleted goes. A machine that no agent
   ever had stops and stays (see "Unknown machines"). A machine of an agent that is off
-  stops. A machine of an agent that is on starts (machines have
+  stops. A machine of an agent whose definition does not load stops and stays
+  (TASK-292.20). A machine of an agent that is on starts (machines have
   `boot.autostart=false`), and an agent made while the harness was
   unavailable gets its machine.
 - Each change of one agent runs under one lock of that agent. The step
@@ -5739,11 +5767,18 @@ notes on the decision, the transaction, the limits, the refused parts and
 - **Ack without a result.** The app refuses an ack of an open
   `invocation` item with the code `bad_request` (section 5.7.6). The item
   stays open, so the agent can still post the result before the deadline.
-- **Stop of the app.** A stop of the app keeps a waiting chat invocation.
+- **Stop of the app.** A stop of the app keeps each waiting invocation.
   Its item stays in the inbox. The next start resumes the wait, and the
-  reply of the agent reaches the invocation. The same applies after a
-  crash. Each other invocation ends with its fallback result.
-- **Cancel by the operator.** A cancel of an invocation ends its `queued`
+  reply or the result of the agent reaches the invocation. The same applies
+  after a crash. The deadline of an `invocation` item goes on while the app is
+  stopped. Two exceptions (TASK-292.24):
+  - A call whose caller waits for the result ends at the stop with its fallback
+    result, or at the next start after a crash. Its item expires before the machine
+    can read again, also when the agent has it. A call with `wait: false`, or one
+    that went on after a timeout, does not end.
+  - A peer message or an input change with no item yet ends with its fallback
+    result. The message can have gone to a port of the machine.
+- **Cancel by the operator or a newer invocation.** A cancel of an invocation ends its `queued`
   item as `expired`, with `"ended_by": "cancel"` in `data`. The agent
   never gets the item. A `leased` item stays, because the agent has it
   already.
