@@ -12,8 +12,9 @@ registerHarnessUi("machine", {
   // The starts, stops and crashes, and the web requests, in the /report
   // panel (TASK-210.9, TASK-210.39).
   report: () => import("./ReportStates"),
-  // The quota state of the machine pool (TASK-210.32).
-  health: () => import("./PoolHealth"),
+  // The quota state of the machine pool (TASK-210.32) and the machines that
+  // no agent has (TASK-292.8).
+  health: () => import("./MachineHealth"),
   // /versions holds the versions
   // (TASK-210.7), /report the report (TASK-231.10).
   tabPanels: { versions: "versions", report: "report" },

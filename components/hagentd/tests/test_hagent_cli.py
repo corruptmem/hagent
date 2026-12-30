@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,7 @@ from hagent_app.common.people import Person
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.radio_routes import RadioChannel
-from hagent_app.machine.radio_stream import RadioStreams
+from hagent_app.machine.radio_stream import RadioStreams, StreamLimits
 from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
@@ -250,6 +251,62 @@ async def test_websocket_commands_and_a_subscription(ha_env: HAEnv) -> None:  # 
 # ------------------------------------------------- messages, inbox, agents
 
 
+async def test_message_stream_reads_the_whole_producer_output(
+    chat_env: ChatEnv,  # noqa: F811
+) -> None:
+    agent = await chat_env.machine_agent()
+    chat_env.machine.people = lambda: [Person("ann", "Ann")]
+    sock = chat_env.sock(agent.id)
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as pipe_in, os.fdopen(writer, "wb") as pipe_out:
+        process = await asyncio.create_subprocess_exec(
+            CLI,
+            "message",
+            "stream",
+            "--title",
+            "Build",
+            "--pin",
+            "--notify",
+            "normal",
+            "--body",
+            '{"to": ["ann"]}',
+            env={"HAGENT_SOCKET": str(sock)},
+            stdin=pipe_in,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        producer = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import sys, time\n"
+            "for text, size in [('λ', 40000), ('x', 40000), ('y', 80000)]:\n"
+            "    sys.stdout.buffer.write(text.encode() * size)\n"
+            "    sys.stdout.buffer.flush()\n"
+            "    time.sleep(1.2)\n"
+            "sys.exit(17)",
+            stdout=pipe_out,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    try:
+        async with asyncio.timeout(WAIT_SECONDS):
+            (_, err), (_, producer_err) = await asyncio.gather(
+                process.communicate(), producer.communicate()
+            )
+    finally:
+        for child in (process, producer):
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+    assert producer.returncode == 17, producer_err.decode()
+    assert process.returncode == 4 and err.startswith(b"error: too_large: ")
+    (message,) = (await cli(sock, "message", "list", "--json")).json["messages"]
+    assert (message["state"], message["title"]) == ("final", "Build")
+    assert message["pin"]["open"] is True
+    assert message["notice"] != "none"
+    assert message["to"] == [{"id": "ann", "name": "Ann"}]
+    assert message["text"] == "λ" * 40000 + "x" * 24000
+
+
 async def test_messages_and_the_inbox(chat_env: ChatEnv) -> None:  # noqa: F811
     agent = await chat_env.machine_agent()
     sock = chat_env.sock(agent.id)
@@ -264,6 +321,10 @@ async def test_messages_and_the_inbox(chat_env: ChatEnv) -> None:  # noqa: F811
         *("message", "ask", "Now?", "--title", "Q", "--json"),
         *("--choice", "yes=Yes", "--choice", "Later"),
     )
+    for delay, code in (("1m", 0), ("45s", 2), ("30d", 0), ("31d", 4)):
+        line = ["message", "ask", "Now?", "--title", "Q", "--expires-at", delay]
+        done = await cli(sock, *line, "--choice", "Yes", "--choice", "No")
+        assert done.code == code, (delay, done.err)
     listed = (await cli(sock, "message", "list", "--json")).json
     ids = {m["id"] for m in listed["messages"]}
     assert {posted["id"], streamed.json["id"], asked.json["id"]} <= ids
@@ -806,7 +867,10 @@ async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:
     async with radio_env(tmp_path, FakeStore()) as env, short_dir() as folder:
         audit = AuditLog(env.db)
         streams = RadioStreams(
-            lambda: cast("Any", FakeFeed()), env.agents.reader, lambda: audit
+            lambda: cast("Any", FakeFeed()),
+            env.agents.reader,
+            lambda: audit,
+            limits=StreamLimits(heartbeat=0.3),
         )
         services = ChannelServices(
             radio=RadioChannel(env.agents.reader, lambda: env.executor),

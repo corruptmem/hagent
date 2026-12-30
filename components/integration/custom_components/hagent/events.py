@@ -17,9 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from homeassistant.core import callback
-from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN
 from .link import LinkError
 from .values import text
 
@@ -174,9 +172,7 @@ class EventInbox:
             del self._waiting[unique_id]
 
     def _disabled(self, unique_id: str) -> bool:
-        entities = er.async_get(self._runtime.hass)
-        entity_id = entities.async_get_entity_id("event", DOMAIN, unique_id)
-        entry = None if entity_id is None else entities.async_get(entity_id)
+        entry = self._runtime.own_entity("event", unique_id)
         return entry is not None and entry.disabled
 
     def _fire(self, target: EventTarget, event: Mapping[str, Any]) -> None:
