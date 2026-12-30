@@ -67,6 +67,8 @@ function change(
       automation_id: "night1",
       entity_id: "automation.night",
       name: "Night light",
+      target: "automation.night",
+      right_off: false,
       base: "e".repeat(64),
       digest: DIGEST,
       direct: false,
@@ -236,8 +238,105 @@ describe("a new or changed automation (TASK-290)", () => {
   it("offers no decision while the app does not know the result", async () => {
     app(change({ writing: true }));
     const view = await card();
-    expect(view.getByText(/did not answer the write/)).toBeVisible();
+    expect(view.getByText(/waits for the answer/)).toBeVisible();
     expect(view.queryByRole("group", { name: "Decision" })).toBeNull();
+  });
+
+  it.each(["open", "approved"] as const)(
+    "lets a person end the wait of a change that is %s",
+    async (state) => {
+      const calls = app(
+        change(
+          { writing: true },
+          { state, decision: state === "open" ? null : DECISION },
+        ),
+      );
+      const view = await card();
+      expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
+      await userEvent.click(view.getByRole("button", { name: "End the wait" }));
+      await waitFor(() => {
+        expect(posts(calls)[0]?.path).toBe(`${BASE}/requests/${ID}/release`);
+      });
+    },
+  );
+
+  it("cannot approve a change that the difference does not show", async () => {
+    app(change(), (call) =>
+      call.path.endsWith("/content")
+        ? {
+            status: 200,
+            body: { ...CONTENT, diff: [{ mark: "@", text: "9 equal lines" }] },
+          }
+        : undefined,
+    );
+    const view = await card();
+    await view.findByRole("region", { name: "Difference in YAML" });
+    expect(
+      view.getByRole("button", { name: "Approve and change" }),
+    ).toBeDisabled();
+  });
+
+  it("names the automation outside the difference", async () => {
+    app(change());
+    const view = await card();
+    expect(
+      view.getByText("Automation: Night light (automation.night)"),
+    ).toBeVisible();
+    expect(view.queryByText(/no right to propose/)).toBeNull();
+  });
+
+  it("falls back to the entity ID when there is no name", async () => {
+    app(change({ name: "" }));
+    const view = await card();
+    expect(view.getByText("Automation: automation.night")).toBeVisible();
+  });
+
+  it("says when the agent lost its right", async () => {
+    app(change({ right_off: true }));
+    const view = await card();
+    expect(view.getByText(/Your approval still works/)).toBeVisible();
+    expect(
+      await view.findByRole("button", { name: "Approve and change" }),
+    ).toBeInTheDocument();
+  });
+
+  it("names the blueprint and says that it can change", async () => {
+    app(change(), (call) =>
+      call.path.endsWith("/content")
+        ? {
+            status: 200,
+            body: {
+              ...CONTENT,
+              names: { ...CONTENT.names, blueprint: "motion.yaml" },
+            },
+          }
+        : undefined,
+    );
+    const view = await card();
+    const names = await view.findByRole("list", {
+      name: "Names in the automation",
+    });
+    expect(names).toHaveTextContent(
+      /Blueprint: motion.yaml.*later change of the blueprint also changes/,
+    );
+  });
+
+  it("undoes the entity that the card shows, after a new name in HA", async () => {
+    const calls = app(
+      change(
+        { target: "automation.renamed" },
+        { state: "approved", decision: DECISION },
+      ),
+    );
+    const view = await card();
+    expect(view.getByText(/it is now automation.renamed/)).toBeVisible();
+    await userEvent.click(view.getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(posts(calls)[0]?.body).toEqual({
+        decided_at: DECISION.at,
+        entity_id: "automation.renamed",
+      });
+    });
   });
 
   it("shows a change with no question, with its content and Undo", async () => {

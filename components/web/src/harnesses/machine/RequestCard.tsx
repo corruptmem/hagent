@@ -42,7 +42,12 @@ import { Loading } from "../../components/ui";
 import { chatTime } from "../../screens/inspect/format";
 import { AgentCard } from "./AgentCard";
 import { AgentReason } from "./AgentReason";
-import { AutomationDetails, OpenChange } from "./AutomationChange";
+import {
+  AutomationDetails,
+  AutomationName,
+  OpenChange,
+  Waiting,
+} from "./AutomationChange";
 import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
 import { Actor } from "./PersonName";
@@ -361,6 +366,7 @@ export function RequestCard({
     >
       <div className="agent-card-main">
         <p className="agent-card-title">{request.title}</p>
+        {change ? <AutomationName request={change} /> : null}
         <AgentReason reason={request.reason} />
         {request.kind === "automation_change" ? (
           open ? null : (
@@ -413,9 +419,20 @@ function DecidedResult({
   request: HarnessRequest;
 }) {
   const client = useQueryClient();
+  // The undo of a written automation goes to HA.
+  const change =
+    request.kind === "automation_change" && request.state === "approved"
+      ? request
+      : null;
+  const writing = change?.change.writing ?? false;
   const undo = useMutation({
     mutationFn: () =>
-      machineChatApi.undo(agentId, request.id, request.decision?.at ?? ""),
+      machineChatApi.undo(
+        agentId,
+        request.id,
+        request.decision?.at ?? "",
+        change ? { entity_id: change.change.target } : undefined,
+      ),
     onSettled: async () => {
       await client.invalidateQueries({
         queryKey: machineChatKeys.agent(agentId),
@@ -439,7 +456,7 @@ function DecidedResult({
         {request.decision?.version
           ? ` · Definition version ${String(request.decision.version)}`
           : null}
-        {undoable(request) ? (
+        {undoable(request) && !writing ? (
           <>
             {" · "}
             <button
@@ -461,6 +478,9 @@ function DecidedResult({
           </span>
         ) : null}
       </p>
+      {change?.change.writing ? (
+        <Waiting agentId={agentId} request={change} />
+      ) : null}
       <ErrorMessage error={undo.error} />
     </>
   );

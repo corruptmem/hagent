@@ -395,14 +395,20 @@ export interface AutomationChange {
   action: "add" | "edit";
   automation_id: string;
   entity_id: string | null;
+  /** The name in the new content. A hidden character shows as its number. */
   name: string;
+  /** The entity that has the ID in HA now. Null when there is none. */
+  target: string | null;
+  /** True when the agent could not send this change now. The approval of the
+   * operator still works. */
+  right_off: boolean;
   /** The digest of the content that the agent changed. Null for a new one. */
   base: string | null;
   /** The digest of the new content. An approval names it. */
   digest: string;
   /** True for a change with no question (the right `change`). */
   direct: boolean;
-  /** True while the app does not know if HA wrote the automation. */
+  /** True while the app does not know if HA did the write or the undo. */
   writing: boolean;
 }
 
@@ -658,11 +664,24 @@ export const machineChatApi = {
    * `decision.at` that the operator saw. Each decision has a new `at`, so
    * the app refuses the undo with `conflict` when the decision changed
    * since. */
-  undo: (agentId: string, requestId: string, decidedAt: string) =>
+  undo: (
+    agentId: string,
+    requestId: string,
+    decidedAt: string,
+    /** Only for an automation: the entity that the card shows for the undo. */
+    target?: { entity_id: string | null },
+  ) =>
     request<HarnessRequest>(
       "POST",
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/undo`,
-      { decided_at: decidedAt },
+      { decided_at: decidedAt, ...target },
+    ),
+  /** End the wait for the answer of HA about an automation. */
+  release: (agentId: string, requestId: string) =>
+    request<HarnessRequest>(
+      "POST",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/release`,
+      {},
     ),
 };
 
