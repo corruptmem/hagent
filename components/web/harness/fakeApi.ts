@@ -40,6 +40,7 @@ import {
   MEMORY_REPORT,
   SETTINGS,
   SKILLS,
+  maintenanceOf,
   outputHistoryOf,
   skillDetail,
 } from "./seed/misc";
@@ -144,6 +145,7 @@ const GET: Route[] = [
       }),
   ],
   [/^api\/push$/, () => ok(pushState())],
+  [/^api\/maintenance$/, () => ok(maintenanceOf(FAULT))],
   [/^api\/programs$/, () => ok(programList())],
   [/^api\/programs\/proposals$/, () => ok(proposalList())],
   [/^api\/agents$/, () => ok({ agents: EMPTY ? [] : AGENT_SUMMARIES })],

@@ -2044,6 +2044,11 @@ the operator changes only the host. Two installs with the same ID must not
 run at the same time. `--new-identity` drops both values: the app makes
 new ones at the first start, and the operator adds the integration again.
 
+**Planned stop.** The operator can plan a stop of all agents before an update. The
+agents get time to prepare. Then no agent runs until the operator ends the maintenance
+mode, also after a restart of the app. `design-machine.md` section 22 describes it. The
+control socket takes this command too, for a deployment on the host.
+
 **Stop.** After SIGTERM, the app stops each component in reverse start
 order. Each component stop has 5 seconds at most, and the whole stop has
 15 seconds (`STOP_SECONDS`). The HTTP server waits at most 1 second for

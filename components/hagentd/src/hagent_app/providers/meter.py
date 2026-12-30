@@ -93,6 +93,7 @@ A refused call of no agent stores no hold.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -113,6 +114,7 @@ from hagent_app.common.traces import TraceContext, current_trace, touch
 from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
+from hagent_app.maintenance.gate import MaintenanceError, RunGate
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
@@ -351,6 +353,8 @@ class Meter:
         # Runs with the provider of a call that failed with HTTP 402
         # (TASK-186): the credit watcher then reads the balance soon.
         self.on_payment_required: Callable[[str], None] | None = None
+        # The maintenance mode closes it: then no model call runs (TASK-288).
+        self.gate = RunGate()
 
     # Budgets
 
@@ -665,7 +669,11 @@ class Meter:
                     cur.lastrowid, day, spec.agent_id, amount_pusd, priced
                 )
 
-        found = await self._db.run(run)
+        found, cancel = await self._whole(run)
+        if cancel is not None:
+            if isinstance(found, Reservation):
+                await self._release(found)
+            raise cancel
         if isinstance(found, BudgetExceededError):
             if spec.agent_id is None or found.payer is None:
                 # A refused call of no agent stores no refusal.
@@ -813,8 +821,18 @@ class Meter:
 
         Inside the handler stage, the guardrails of the core check the call
         first (``guardrails/runtime.py``). A refused call raises
-        ``GuardrailError`` before the reservation and leaves no record.
+        ``GuardrailError`` before the reservation and leaves no record. So does a
+        call in the maintenance mode (``MaintenanceError``).
         """
+        # The gate counts the call until its end: the maintenance mode waits for it.
+        with self.gate.enter("model"):
+            async with self._call(spec, estimate, needed_pusd) as call:
+                yield call
+
+    @asynccontextmanager
+    async def _call(
+        self, spec: CallSpec, estimate: TokenUsage, needed_pusd: int | None
+    ) -> AsyncIterator[MeteredCall]:
         guardrails_runtime.check_call(
             spec.call_type,
             spec.provider,
@@ -825,6 +843,10 @@ class Meter:
         )
         amount, priced = self.estimate(spec, estimate)
         reservation = await self.reserve(spec, amount, priced, needed_pusd)
+        if self.gate.closed:
+            # The mode began in the reservation. No request went out.
+            await self._release(reservation)
+            raise MaintenanceError
         call = MeteredCall(
             spec,
             reservation,
@@ -856,6 +878,36 @@ class Meter:
             await self._finish(call, error="the provider did not report usage")
         else:
             await self._finish(call, error=None)
+
+    async def _release(self, reservation: Reservation) -> None:
+        """Drop the reservation of a call that did not run. It leaves no record."""
+
+        def run(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                conn.execute(
+                    "DELETE FROM budget_reservations WHERE id = ?", (reservation.id,)
+                )
+
+        _, cancel = await self._whole(run)
+        if cancel is not None:
+            raise cancel
+
+    async def _whole[R](
+        self, fn: Callable[[sqlite3.Connection], R]
+    ) -> tuple[R, asyncio.CancelledError | None]:
+        """Run ``fn`` to its end, also when the caller is cancelled. A cancel does not
+        stop the thread of the database, so the caller must know what it wrote. Return
+        the result and the cancel. The anyio scope holds the cancels of a deadline back,
+        which come again and again."""
+        task = asyncio.create_task(self._db.run(fn))
+        cancel: asyncio.CancelledError | None = None
+        with anyio.CancelScope(shield=True):
+            while not task.done():
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError as err:
+                    cancel = err
+        return task.result(), cancel
 
     def _estimated(self, call: MeteredCall) -> tuple[int, str]:
         """The cost of a call that ran with no known usage (module
@@ -988,7 +1040,10 @@ class Meter:
                 if call.trace is not None and spec.agent_id is not None:
                     touch(conn, spec.agent_id, call.trace[0], call.started_at)
 
-        await self._db.run(run)
+        # A second cancel must not lose the record and its reservation.
+        _, cancel = await self._whole(run)
+        if cancel is not None:
+            raise cancel
 
 
 _INSERT_CALL = (

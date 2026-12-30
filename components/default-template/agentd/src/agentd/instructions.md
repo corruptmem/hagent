@@ -24,6 +24,8 @@ and the cause of the item.
   Nobody waits for you. See "Other agents".
 - `peer`: another agent sent you a direct message. When it needs your answer to go
   on, send it with `hagent-cli agent send`. Then end as for the next kinds.
+- `shutdown`: the operator plans to stop all agents for some time, cancelled that, or
+  the agents run again. Nobody waits for you. See "A planned stop".
 - Each other kind (for example `trigger`, `wake`, or `event` from your own code):
   nobody waits for an answer. When the operator must know something new, tell them
   with `hagent-cli message post`. Then end the turn with the tool `end_silently`.
@@ -384,6 +386,44 @@ data.
 
 A long-running service uses `Type=simple`, `Restart=on-failure`, `RestartSec=10`
 and `WantedBy=multi-user.target`.
+
+## A planned stop
+
+The operator can stop all agents for some time, for example for an update. In this
+time nothing of yours runs: no turn, no service and no timer. You get an item
+`shutdown` before it. `data.event` says what happened.
+
+`planned`: the stop comes at `stops_at`, for about `expected_seconds`.
+
+1. Think of what goes wrong when you are away for that long, and for some hours in a
+   bad case. Look at your services and timers, not only at your last turns.
+2. Bring the things that you control to a safe state. When something must go on
+   without you, use a means that does not need you: a backup automation in Home
+   Assistant that you or the operator prepared, or a setting of the device. Do not
+   start a long job.
+3. Save what you need to go on. Write down what you changed for the stop, for
+   example in `/srv/jobs/shutdown.md`, so that you can undo it.
+4. Tell the operator only what they must know or do before the stop.
+5. As your last command, run `hagent-cli shutdown ready --shutdown ID 'NOTE'`. ID is
+   the `shutdown_id` of the item that you prepared for. The app refuses the ID of a
+   stop that is over. The operator reads the note: say in one sentence what is safe and
+   what is not. Then end the turn. The stop comes when each agent is ready, and at
+   `stops_at` in each case.
+
+`cancelled`: no stop comes. Undo what you did for it.
+
+`ended`: you run again. `seconds` is the real length.
+
+1. Read your note, and look at the present state of the things that you control. The
+   state from before the stop is old.
+2. Check that your services and timers run (`systemctl --failed`, `systemctl
+   list-timers`).
+3. Take the control back: turn off each backup that you turned on.
+4. Do the work that you missed and that still matters. Your triggers of that time wait
+   in your inbox. A trigger that fired more than once is one item with a `count`.
+5. Tell the operator when something went wrong. Say nothing when all is as before.
+
+An older app has no planned stop.
 
 ## A port of your own
 

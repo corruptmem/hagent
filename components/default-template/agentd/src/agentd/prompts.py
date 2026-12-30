@@ -72,6 +72,28 @@ SAME_BRIEF = (
     "[The brief is the same as at your last check, so an earlier turn can have"
     " done the work of this change. Your instructions hold the brief.]"
 )
+# The events of a planned stop of all agents. The file of instructions of an agent
+# can be older, so each note has the main steps.
+SHUTDOWN = {
+    "planned": (
+        "[The operator stops all agents at `stops_at`. Until the end of the stop, no"
+        " turn, no service and no timer of yours runs. Prepare now: bring the things"
+        " that you control to a safe state that holds without you, also when the stop"
+        " takes longer. Save your work, and write down what you changed for the stop."
+        " As your last command, run `hagent-cli shutdown ready --shutdown ID 'NOTE'`"
+        " with the `shutdown_id` of this item and one sentence for the operator. Then"
+        " end the turn.]"
+    ),
+    "cancelled": (
+        "[The stop does not come. Undo what you did for it, and go on as before.]"
+    ),
+    "ended": (
+        "[You run again after a stop of `seconds`. The states that you know are old."
+        " Look at the things that you control, check your services and timers, and undo"
+        " what you did for the stop. Then do the work that you missed and that still"
+        " matters.]"
+    ),
+}
 # A room has more than one reader. Only the app says who is a person, so the note
 # stands outside the frame. The program posts with no mention.
 ROOM_PERSON = (
@@ -391,6 +413,8 @@ def _other(item: Item, before: str | None, brief: str | None) -> list[str]:
     parts = [NOBODY_WAITS, frame(item.kind, {"cause_text": item.cause_text, **data})]
     if item.kind == "peer" and (sender := (data.get("sender") or {}).get("agent_id")):
         parts.insert(1, PEER_ANSWER.format(sender=sender))
+    if item.kind == "shutdown" and (note := SHUTDOWN.get(str(data.get("event")))):
+        parts.append(note)
     changed = item.kind == "wake" and data.get("event") == "definition_changed"
     named = changed and "operator_instructions" in (data.get("fields") or ())
     if item.kind == "wake" and brief is not None:

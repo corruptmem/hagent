@@ -20,7 +20,7 @@ import contextlib
 import logging
 import uuid
 from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -60,11 +60,13 @@ from hagent_app.machine.radio_stream import RadioStreamRoutes, RadioStreams
 from hagent_app.machine.repo_routes import RepoRoutes
 from hagent_app.machine.request_routes import RequestRoutes
 from hagent_app.machine.room_routes import RoomRoutes
+from hagent_app.machine.shutdown_routes import ShutdownPort, ShutdownRoutes
 from hagent_app.machine.sockets import give_socket
 from hagent_app.machine.trace_routes import PREFIX as TRACE_PREFIX
 from hagent_app.machine.trace_routes import TraceRoutes
 from hagent_app.machine.ui_routes import UiRoutes
 from hagent_app.machine.version_routes import VersionRoutes
+from hagent_app.maintenance.gate import CODE, TEXT, MaintenanceError, RunGate
 from hagent_app.providers.relay import (
     ChannelWriter,
     Family,
@@ -134,6 +136,8 @@ STATUS: Mapping[str, int] = {
     "entity_disabled": 409,
     "not_ready": 503,
     "radio_unavailable": 503,
+    # The app is in the maintenance mode (TASK-288).
+    "maintenance": 503,
 }
 NO_RETRY = frozenset(
     {
@@ -215,6 +219,9 @@ class ChannelServices:
     radio_streams: RadioStreams | None = None
     # The rooms (TASK-268.2).
     rooms: RoomService | None = None
+    # The planned shutdown, and the gate of the maintenance mode (TASK-288).
+    shutdown: ShutdownPort | None = None
+    gate: RunGate = field(default_factory=RunGate)
 
 
 def _no_retry(response: web.StreamResponse, code: str | None) -> None:
@@ -232,6 +239,15 @@ def family_refusal(family: Family, code: str, message: str) -> web.Response:
     )
     _no_retry(response, code)
     return response
+
+
+def _maintenance_refusal(path: str) -> web.Response:
+    """The app is in the maintenance mode. A program on the host can start a machine:
+    the app stops it again, and the agent does nothing before that."""
+    family = LLM_PATHS.get(path)
+    if family is not None:
+        return family_refusal(family, CODE, TEXT)
+    return channel_error(CODE, TEXT, retry_after=60)
 
 
 class _Writer(ChannelWriter):
@@ -379,7 +395,9 @@ class ChannelServer:
         app.router.add_route("*", "/llm/{tail:.*}", self._llm_other)
         services = self._services
         if services.ha is not None and services.ha_client is not None:
-            HARoutes(services.ha, services.ha_client, lambda r: r.app[AGENT]).add(app)
+            HARoutes(
+                services.ha, services.ha_client, lambda r: r.app[AGENT], services.gate
+            ).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.traces is not None:
@@ -431,6 +449,10 @@ class ChannelServer:
             ).add(app)
         if services.rooms is not None:
             RoomRoutes(services.rooms, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.shutdown is not None:
+            ShutdownRoutes(
+                services.shutdown, channel_error, lambda r: r.app[AGENT]
+            ).add(app)
         app.router.add_route("*", "/{tail:.*}", self._other)
         runner = web.AppRunner(
             app,
@@ -473,7 +495,12 @@ class ChannelServer:
         # the next request too: reset the value after the call.
         trace = current_trace.set(parse_traceparent(request.headers.get("traceparent")))
         try:
-            response = await self._serve(request, handler)
+            # The gate counts the call until its end: the maintenance mode waits for
+            # it (TASK-288).
+            with self._services.gate.enter("channel"):
+                response = await self._serve(request, handler)
+        except MaintenanceError:
+            response = _maintenance_refusal(request.path)
         finally:
             current_trace.reset(trace)
         if not response.prepared:

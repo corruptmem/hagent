@@ -76,6 +76,7 @@ from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.limits import Limits, effective
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.states import Change, StateRecords, caused
+from hagent_app.maintenance.gate import RunGate
 
 _LOG = logging.getLogger(__name__)
 _DEVICE_PATHS = {BIN_DEVICE: "/hagent/bin", RUN_DEVICE: "/hagent/run"}
@@ -239,6 +240,22 @@ def _port_device(paths: MachinePaths, key: str, port: int) -> dict[str, str]:
     }
 
 
+async def running_machines(incus: IncusClient, config: MachineConfig) -> dict[str, str]:
+    """Each instance of hagent that is not off, as Incus lists it now: the agent ID by
+    the name. An instance between two states, or with a state that Incus does not know,
+    counts as running."""
+    found: dict[str, str] = {}
+    for item in await incus.instances():
+        keys = item.get("config") or {}
+        if (
+            item.get("project") == config.project
+            and keys.get(MANAGED_KEY) == "true"
+            and str(item.get("status")).lower() != "stopped"
+        ):
+            found[str(item.get("name"))] = str(keys.get(AGENT_KEY) or "")
+    return found
+
+
 class Machines:
     """The lifecycle of the machines of one install."""
 
@@ -259,6 +276,8 @@ class Machines:
         self.reserve_used: set[str] = set()
         # The machines whose last start failed for a full disk, by agent ID.
         self.start_disk_full: set[str] = set()
+        # The maintenance mode closes it: then no machine starts (TASK-288).
+        self.gate = RunGate()
         # Writes a record of each start and stop (TASK-210.9).
         self.records: StateRecords | None = None
         # The machines whose devices below ``/hagent`` this app run checked.
@@ -433,11 +452,13 @@ class Machines:
             await self.records.done(agent_id, change)
 
     async def start(self, agent_id: str) -> StartResult:
-        """Start the machine and write its record. See ``_start_machine``."""
-        async with self._step(agent_id, "start"):
-            result = await self._start_machine(agent_id)
-            if result.started:
-                await self._look(agent_id, "start")
+        """Start the machine and write its record. See ``_start_machine``. Raise
+        ``MaintenanceError`` in the maintenance mode."""
+        with self.gate.enter("start"):
+            async with self._step(agent_id, "start"):
+                result = await self._start_machine(agent_id)
+                if result.started:
+                    await self._look(agent_id, "start")
         if self.started is not None:
             await self.started(agent_id)
         return result

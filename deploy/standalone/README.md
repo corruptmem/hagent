@@ -278,8 +278,54 @@ two installs run the same agent: they then write the same HA entities.
 
 ## 7. Update
 
-1. Stop the app and copy the data folder. An older image cannot open a
-   migrated database, so the copy is the way back:
+Tell the agents before you stop the app, so that they can prepare. The **maintenance
+mode** is the state in which no agent runs. It stays on through the update. Use Settings >
+Maintenance in the UI, or these commands:
+
+```sh
+M="sudo podman exec hagent python -m hagent_app.maintenance"
+$M start --prepare 300 --expected 300 --reason "An update of hagent"
+$M wait --timeout 600
+```
+
+`wait` ends when no agent runs. The mode comes earlier than the time to prepare when each
+agent is ready. When hagent cannot check that each machine is off, the state stays
+`stopping`, `wait` does not end, and `fault` says why. Do not update in this state. After a
+restart, the state is also `stopping` until hagent checked the machines again. `status` and
+`wait` check them anew before they answer `maintenance`. When you update Incus too, use
+`wait` again after it.
+
+After `wait`, do the steps below. After the new version runs and you looked at the
+UI, start the agents again:
+
+```sh
+$M wait --timeout 120
+$M end
+```
+
+| Command | Use |
+|---|---|
+| `start [--prepare SECONDS] [--expected SECONDS] [--reason TEXT]` | Plan the stop and tell the agents. |
+| `cancel` | Cancel it before the agents stop. |
+| `status` | Show the state as JSON. |
+| `wait [--timeout SECONDS]` | Wait until no agent runs. |
+| `end` | End the mode. |
+
+Each command prints the state as JSON. The exit status is 0 when the command worked, 1 when
+the app refused it, 2 for a wrong argument, 3 when `wait` found no planned stop, 4 when the
+time of `wait` is over, 5 when the app does not run or starts now, and 6 when the answer
+of the app is too large. The command needs root on the host, and no login.
+
+**Back to version 0.6.0 or older.** Such a version does not know the maintenance mode and
+does not have this command. It starts the agents, also when the mode was on. The database
+change of this feature only adds tables, so an older version can open the database after it.
+But one update can bring more than one change, and another change can need the copy of step
+1. So always make the copy, and put it back when you go back. The copy holds the state of
+its moment: when the mode was on, the new version is in the mode again after the next
+update. End it then.
+
+1. Stop the app and copy the data folder. An older image can often not open a
+   migrated database, so the copy is the safe way back:
 
    ```sh
    sudo systemctl stop hagent
@@ -311,7 +357,8 @@ two installs run the same agent: they then write the same HA entities.
 6. Remove old images: `sudo podman image prune -f`.
 
 Read `CHANGELOG.md` before an update. The app migrates its
-database at the start. An older image cannot open a migrated database.
+database at the start. Do not expect that an older image can open it: use the copy of
+step 1.
 
 **Update from version 0.6.0 or older.** The unit does not name the AppArmor
 profile `hagent` and the seccomp profile `/etc/hagent/seccomp.json` any more.

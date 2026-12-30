@@ -32,6 +32,7 @@ from genai_prices import UpdatePrices
 from pydantic_ai.settings import ModelSettings
 
 from hagent_app.harness.descriptor import DESCRIPTORS
+from hagent_app.maintenance.gate import RunGate
 from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
@@ -135,6 +136,8 @@ class ProvidersComponent:
         self._refresher: ModelListRefresher | None = None
         # The OpenRouter credit balance (TASK-186). Set at start.
         self.credits: CreditWatcher | None = None
+        # The gate of the maintenance mode (TASK-288). The app binds it.
+        self.gate = RunGate()
         # Runs when the low state of the credit balance changes (the link).
         self.on_credit_change: Callable[[], None] | None = None
         self._config: ProvidersConfig | None = None
@@ -188,6 +191,7 @@ class ProvidersComponent:
         self.catalogue.prices = prices
         self.catalogue.set_openrouter(await load_facts(ctx.db))
         self._meter = Meter(ctx.db, config, prices, self._keys, self._clock)
+        self._meter.gate = self.gate
         self._meter.budget_lookup = _definition_budgets(ctx)
         self._usage = ModelUsage(ctx.db, self._clock)
         if settings is not None:

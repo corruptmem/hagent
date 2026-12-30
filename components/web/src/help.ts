@@ -1073,6 +1073,64 @@ export const SHELL_TEXT = {
   reload: "Reload",
 } as const;
 
+/** The planned stop of all agents and the maintenance mode (TASK-288). */
+export const MAINTENANCE = {
+  help: "Before an update of hagent, plan a stop. Each running agent gets a notice and has time to bring its work to a safe state. Then hagent goes into the maintenance mode: no agent runs, and no model call. The entities in Home Assistant keep their last value, and messages wait. A restart does not end the mode. Only you end it, and the agents that ran before start again.",
+  planTitle: "Stop all agents",
+  plan: "Plan the stop",
+  prepare: "Time to prepare",
+  prepareHelp:
+    "The stop comes earlier when each agent says that it is ready. With 0, it comes at once.",
+  expected: "Expected length",
+  expectedHelp: "The agents read it. The mode does not end by itself.",
+  reason: "Reason",
+  reasonHelp: "Optional. The agents read it.",
+  reasonExample: "An update of hagent",
+  minutes: "minutes",
+  badMinutes: (name: string, max: number) =>
+    `${name}: whole minutes from 0 to ${String(max)}.`,
+  cancel: "Cancel the stop",
+  end: "End maintenance",
+  endTitle: "End the maintenance mode?",
+  endText: (n: number) =>
+    n === 0
+      ? "No agent starts now."
+      : `${String(n)} ${n === 1 ? "agent starts" : "agents start"} again.`,
+  counting: "Looking which agents start…",
+  keep: "Keep it on",
+  details: "Details",
+  barPlanned: (time: string) => `All agents stop at ${time}.`,
+  barStopping: "The agents stop now. No agent can start.",
+  barFault: "The stop waits: a machine can still run. No agent can start.",
+  barOn: (time: string) => `Maintenance mode since ${time}. No agent runs.`,
+  left: (time: string) => `${time} left`,
+  ready: (n: number, all: number) => `${String(n)} of ${String(all)} ready`,
+  plannedTitle: "A stop is planned",
+  plannedText: "The agents work as normal until then.",
+  stoppingTitle: "The agents stop",
+  stoppingText: "The maintenance mode is on when no machine runs.",
+  onTitle: "Maintenance mode",
+  onText: "No agent runs. Messages wait until the end of the mode.",
+  stops: "Stops",
+  stopped: "Stopped",
+  cancelled: "Cancelled",
+  length: "Length",
+  lengths: (real: string, expected: string) => `${real} (expected ${expected})`,
+  by: "Planned by",
+  host: "A program on the host",
+  agents: "Agents",
+  noAgents: "There is no agent.",
+  status: {
+    preparing: "Prepares",
+    ready: "Ready",
+    stopping: "Stops",
+    off: "Off",
+  },
+  startsAgain: "Starts again",
+  staysOff: "Stays off",
+  lastTitle: "Last stop",
+} as const;
+
 /** The list of chats on a phone, and the unread counts (TASK-267.3). */
 export const CHATS_TEXT = {
   list: "Chats",

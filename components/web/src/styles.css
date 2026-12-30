@@ -157,6 +157,41 @@ ol {
     var(--hg-color-bg);
 }
 
+/* TASK-288: a planned stop of all agents, and the maintenance mode. */
+.shell-bar.planned,
+.shell-bar.maintenance {
+  background:
+    linear-gradient(var(--hg-color-warning-tint), var(--hg-color-warning-tint)),
+    var(--hg-color-bg);
+}
+
+.shell-bar.maintenance {
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.shell-bar.planned > a,
+.shell-bar.maintenance > a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.shell-bar-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.maintenance-minutes {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.maintenance-minutes input {
+  width: 7em;
+}
+
 .topbar {
   position: relative;
   display: grid;
