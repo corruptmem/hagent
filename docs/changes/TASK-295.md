@@ -42,3 +42,12 @@
 - The default agent can give work to sub-agents: a second `agent-cli`, Codex, Claude Code or
   pi, each in `tmux`. The end of a sub-agent wakes the agent, also after a failure. Its
   instructions have the commands, the settings and the limits (TASK-295.5).
+- An agent no longer misses messages after the database of the app went back to an older
+  copy, for example after a restored backup. The app gave the numbers of the inbox items and
+  of the room messages a second time, and the agent took the new ones as finished or read.
+  Now a new number is never below the start time of the app in milliseconds. So the numbers
+  are long, for example `inbox-1798761600000`, and they have gaps. Agents that exist need no
+  change (TASK-295).
+- An item that waits since an earlier run of the app gets a new number when new work goes
+  into it, for example news of a room. An older app does not open the database after this
+  update: the way back needs the copy of the data from before the update (TASK-295).

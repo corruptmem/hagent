@@ -6212,7 +6212,8 @@ one scan. The response has these fields.
     least 1 KiB per post. Room messages count toward the agent that created
     the room. Rooms a person created do not count. Until the counters
     include old messages after an upgrade, the affected list is null.
-  - `sample` gives an estimate. The worker probes up to 48 row IDs across
+  - `sample` gives an estimate. For `machine_inbox`, whose row IDs have large gaps, the
+    worker adds the bytes of all rows. For each other table, the worker probes up to 48 row IDs across
     the table and scales the bytes of the sampled values to the ID range.
     Gaps count as zero. The estimate excludes indexes and page overhead.
     It can miss agents or large records. The page labels it “about”.

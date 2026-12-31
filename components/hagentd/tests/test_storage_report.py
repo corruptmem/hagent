@@ -97,6 +97,33 @@ async def test_table_pages_indexes_and_top_agents(
     assert sample["agents"][0] == {"agent_id": "a", "name": "Garden", "bytes": 10003}
 
 
+async def test_the_inbox_with_gaps_in_its_numbers(
+    app: tuple[AppContext, Client],
+) -> None:
+    """A new run starts with a higher number (TASK-295)."""
+    ctx, client = app
+
+    def seed(conn: sqlite3.Connection) -> int:
+        conn.execute(
+            "INSERT INTO agents(id, name, current_version, created_at, updated_at)"
+            " VALUES('a', 'Garden', 1, 'now', 'now')"
+        )
+        for first in (1, 1_798_761_600_000):
+            conn.executemany(
+                "INSERT INTO machine_inbox (id, agent_id, kind, cause, cause_text,"
+                " state, trace_id, span_id, data, created_at, updated_at) VALUES"
+                " (?, 'a', 'wake', 'app', 'x', 'queued', ?, 's', ?, 'now', 'now')",
+                [(first + i, f"t{first + i}", "x" * 1024) for i in range(60)],
+            )
+        return 120 * 1024
+
+    least = await ctx.db.run(seed)
+    tables = {row["name"]: row for row in (await report(client))["tables"]}
+    (agent,) = tables["machine_inbox"]["agents"]
+    assert agent["name"] == "Garden"
+    assert least < agent["bytes"] < 2 * least
+
+
 async def test_last_completed_run_including_zero(
     app: tuple[AppContext, Client],
 ) -> None:

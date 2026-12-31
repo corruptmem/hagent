@@ -22,6 +22,9 @@ TABLE_SECONDS = 0.2
 SAMPLE_WINDOWS = 3
 WINDOW_ROWS = 16
 TOP_AGENTS = 5
+# The numbers of these rows have large gaps (storage/numbers.py), so a sample of row IDs
+# finds nothing. Read all rows. SQLite knows the length of a value without reading it.
+_GAPS = {"machine_inbox"}
 _COUNTERS = {"code_chat_posts": "chat", "room_messages": "room"}
 
 
@@ -67,6 +70,18 @@ def _sample(
     return {agent: round(n * span / len(ids)) for agent, n in counts.items()}
 
 
+def _all(conn: sqlite3.Connection, table: str, columns: list[str]) -> dict[str, int]:
+    size = " + ".join(
+        f"coalesce(octet_length({_quote(column)}), 0)" for column in columns
+    )
+    return dict(
+        conn.execute(
+            f"SELECT agent_id, sum({size}) FROM {_quote(table)}"  # noqa: S608 - quoted schema names
+            " WHERE agent_id IS NOT NULL GROUP BY agent_id"
+        ).fetchall()
+    )
+
+
 def _agents(
     conn: sqlite3.Connection, table: str, columns: list[str]
 ) -> list[dict[str, Any]] | None:
@@ -81,7 +96,7 @@ def _agents(
             (kind, TOP_AGENTS),
         ).fetchall()
     else:
-        counts = _sample(conn, table, columns)
+        counts = (_all if table in _GAPS else _sample)(conn, table, columns)
         if counts is None:
             return None
         top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:TOP_AGENTS]
@@ -146,7 +161,11 @@ def _measure(
     conn.set_progress_handler(
         lambda: int(stop.is_set() or time.monotonic() >= cutoff), 64
     )
-    for row in sorted(tables, key=lambda r: r["name"] not in _COUNTERS):
+    # The read of all rows goes last, so it costs no other table its figures.
+    order = sorted(
+        tables, key=lambda r: (r["name"] in _GAPS, r["name"] not in _COUNTERS)
+    )
+    for row in order:
         table = row["name"]
         if table not in columns:
             continue

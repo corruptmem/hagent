@@ -383,7 +383,8 @@ Name only the machines of this installation. The new version starts them again b
 **Change the version.**
 
 1. Stop the app, and make the last copy. An older version does not open a database that a
-   newer version changed, so this copy is the only way back:
+   newer version changed, so this copy is the only way back. This also holds for an update
+   that changed no table (TASK-295):
 
    ```sh
    sudo systemctl stop hagent
@@ -468,6 +469,10 @@ ways out:
   `$backup/data` and `$backup/hagent.container` exist. The changes after the copy
   stay in `/var/lib/hagent.new`. If that path already exists, move it aside first.
 
+An older version never opens the present database without this copy. Do not delete rows of
+`schema_migrations` to force it: since TASK-295, an older version would delete old messages
+of the rooms.
+
 1. When the version before is 0.6.0 or older, or a build from before TASK-259: start the
    maintenance mode while the new app still runs, and wait until no agent runs (`$M start …` and
    `$M wait …` above). Then each machine is off. Also read the installation ID:
@@ -493,7 +498,8 @@ ways out:
    Then raise the counter of the inbox items. The copy does not know the items that came
    after it, so the app would give their numbers a second time. But an agent remembers the
    numbers that it finished: it would end a new message with such a number and not read it.
-   This also applies when you restore another older copy of the data:
+   A version with TASK-295 does this by itself, and the command does no harm there. For an
+   older version, the command is also necessary when you restore another older copy:
 
    ```sh
    sudo podman run --rm --network none -v /var/lib/hagent:/data \
@@ -504,6 +510,20 @@ ways out:
    db.commit()
    print(*db.execute("SELECT * FROM sqlite_sequence"))'
    ```
+
+   An older version also counts the messages of the rooms from the copy. The default agent
+   remembers the last message that it read in each room, now with a high number. It would
+   take the new messages as read. So do this in the machine of each agent that is in a room,
+   after step 4:
+
+   ```sh
+   systemctl stop agentd
+   rm /var/lib/agentd/sessions/main/room-reads.json
+   systemctl start agentd
+   ```
+
+   The agent then starts again at the next message that the app gives it. An older default
+   agent has the file in another folder: `find /var/lib -name room-reads.json` shows it.
 
 3. Only for a version from step 1: prepare the machines (below).
 4. Start the app: `sudo systemctl start hagent`. When the copy is from the maintenance mode,

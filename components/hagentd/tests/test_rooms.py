@@ -837,6 +837,7 @@ async def test_a_copy_is_in_no_room_and_a_restored_agent_stays(rooms: Rooms) -> 
 # ------------------------------------------------------------ management
 
 
+@pytest.mark.usefixtures("small_numbers")
 async def test_the_list_holds_the_newest_message_and_the_unread_count(
     rooms: Rooms,
 ) -> None:
@@ -882,6 +883,7 @@ async def test_each_change_publishes_an_event(rooms: Rooms) -> None:
     ]
 
 
+@pytest.mark.usefixtures("small_numbers")
 async def test_the_history_has_pages_in_both_directions(rooms: Rooms) -> None:
     a = await rooms.env.machine_agent(name="Ada")
     room = await rooms.room(a)
@@ -937,6 +939,7 @@ async def test_a_bad_post_is_refused(rooms: Rooms, body: Any) -> None:
 # ------------------------------------------------------------- the rest
 
 
+@pytest.mark.usefixtures("small_numbers")
 async def test_the_prune_deletes_old_messages_and_empty_old_rooms(
     rooms: Rooms,
 ) -> None:

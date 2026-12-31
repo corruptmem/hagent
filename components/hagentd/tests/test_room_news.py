@@ -32,6 +32,8 @@ from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from test_rooms import Rooms, _codes, _linked, _restart, _until
 from test_rooms import rooms as rooms  # noqa: PLC0414 - the fixture
 
+pytestmark = pytest.mark.usefixtures("small_numbers")
+
 NEWS = "SELECT * FROM machine_inbox WHERE kind = 'room_news'"
 
 
