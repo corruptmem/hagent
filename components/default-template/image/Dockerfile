@@ -52,7 +52,7 @@ RUN mkdir -p /hagent/ipc /hagent/bin /hagent/run; \
     # /tmp stays on the disk. The tmpfs of systemd takes the memory of the \
     # machine, and one large folder there can stop the agent. \
     systemctl mask tmp.mount; \
-    systemctl enable agentd.service
+    systemctl enable agentd.service agent-origin.service
 
 # The packages of the agent. uv checks the hash of each one and takes only
 # wheels, so no package runs a build script.

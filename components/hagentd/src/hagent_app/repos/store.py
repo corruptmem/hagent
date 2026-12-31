@@ -6,8 +6,8 @@ Rules:
 - With protocol v2, ``git upload-pack`` gives each object of a repository whose ID
   the client knows, also one that no ref reaches. The caller chooses a repository
   that holds nothing else.
-- No repository has an ``alternates`` file. A git step borrows the objects of another
-  one only when the caller says so (``borrow``).
+- No repository has an ``alternates`` file, and no git step borrows the objects of
+  another repository.
 - Each git process runs with the settings and the limits of ``MirrorGit``: no hooks,
   no inherited configuration, ``fsck`` on, a memory limit, a time limit and a kill of
   its process group.
@@ -46,6 +46,12 @@ _CHUNK: Final = 64 * 1024
 _REFS_BYTES: Final = 1 * MIB
 # How often a push looks if its client is still there.
 GONE_SECONDS: Final = 0.5
+# The options of a fetch from another repository of the app: it checked each object.
+LOCAL: Final = (
+    "protocol.file.allow=always",
+    "transfer.fsckObjects=false",
+    "fetch.fsckObjects=false",
+)
 # A push can make git compute for long. The other work of the host goes first.
 _NICE: Final = ("nice", "-n", "10")
 
@@ -90,8 +96,7 @@ class ServeLimits:
 
 
 class StoreGit(MirrorGit):
-    """``MirrorGit`` with an input file, borrowed objects and an output stream, at a
-    low priority."""
+    """``MirrorGit`` with an input file and an output stream, at a low priority."""
 
     async def spawn(
         self,
@@ -108,7 +113,6 @@ class StoreGit(MirrorGit):
         home: Path,
         repo: Path,
         *args: str,
-        borrow: Path | None = None,
         options: tuple[str, ...] = (),
         stdin: IO[bytes] | None = None,
         watch: bool = False,
@@ -119,8 +123,6 @@ class StoreGit(MirrorGit):
         example the credential of a remote. Raise ``MirrorError``."""
         command, found = self._step(home, repo, args, options)
         env = found | dict(env or {})
-        if borrow is not None:
-            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(borrow / "objects")
         try:
             return await self._run_bytes(
                 command,
@@ -248,9 +250,7 @@ class GitStore:
         out = await self._git.run(home_of(repo), repo, "cat-file", "-t", ident)
         return out.strip() == b"commit"
 
-    async def reached(
-        self, repo: Path, commit: str, head: str, borrow: Path | None = None
-    ) -> bool:
+    async def reached(self, repo: Path, commit: str, head: str) -> bool:
         """True when ``head`` reaches ``commit``. Both must exist."""
         out = await self._git.run(
             home_of(repo),
@@ -260,9 +260,54 @@ class GitStore:
             "--end-of-options",
             commit,
             f"^{head}",
-            borrow=borrow,
         )
         return not out.strip()
+
+    async def count(self, repo: Path, commit: str, known: str | None) -> int:
+        """The commits that ``commit`` has and ``known`` does not have."""
+        out = await self._git.run(
+            home_of(repo),
+            repo,
+            "rev-list",
+            "--count",
+            "--end-of-options",
+            commit,
+            *(() if known is None else (f"^{known}",)),
+        )
+        return int(out)
+
+    async def log(
+        self, repo: Path, commit: str, known: str | None, limit: int
+    ) -> list[tuple[str, str, str]]:
+        """The ID, the author and the title of the newest ``limit`` commits that
+        ``known`` does not have. The author and the title are data of the writer. They
+        are empty when they are too long for the app."""
+        fields = "%H%x00%<(100,trunc)%an%x00%<(300,trunc)%s"
+        for form in (fields, "%H%x00%x00"):
+            try:
+                out = await self._git.run(
+                    home_of(repo),
+                    repo,
+                    "log",
+                    f"--max-count={limit}",
+                    "--no-decorate",
+                    "--encoding=UTF-8",
+                    f"--format={form}",
+                    "--end-of-options",
+                    commit,
+                    *(() if known is None else (f"^{known}",)),
+                )
+            except MirrorError:
+                if form != fields:
+                    raise
+            else:
+                break
+        found = []
+        for line in out.decode("utf-8", "replace").split("\n"):
+            if line:
+                ident, author, title = line.split("\0", 2)
+                found.append((ident, author, title))
+        return found
 
     # ------------------------------------------------------------ writes
 
@@ -280,12 +325,6 @@ class GitStore:
             "--template=",
             "--initial-branch=main",
         )
-
-    async def set_ref(self, repo: Path, ref: str, commit: str | None) -> None:
-        """Move or delete one ref."""
-        args = ("-d", ref) if commit is None else (ref, commit)
-        async with GIT_WRITES.write():
-            await self._git.run(home_of(repo), repo, "update-ref", "--no-deref", *args)
 
     async def move(
         self,
@@ -327,20 +366,20 @@ class GitStore:
                     stdin=text,
                 )
 
-    async def fetch(  # noqa: PLR0913 - one fetch
+    async def fetch(
         self,
         git: StoreGit,
         repo: Path,
         url: str,
-        refspec: str,
-        *,
-        env: Mapping[str, str],
-        options: tuple[str, ...],
+        *refspecs: str,
+        env: Mapping[str, str] | None = None,
+        options: tuple[str, ...] = (),
     ) -> list[tuple[str, str, str]]:
-        """Copy the commits of ``refspec`` from a remote on another host. No ref
-        changes: return the moves for ``move``, also the deletes of the refs that the
-        remote lost. ``git`` has the limits. A redirect ends the fetch: it could take
-        the credential to another host."""
+        """Copy the commits of ``refspecs`` from a remote on another host, or from
+        another repository of the app (``LOCAL``). No ref changes: return the moves for
+        ``move``, also the deletes of the refs that the remote lost. ``git`` has the
+        limits. A redirect ends the fetch: it could take the credential to another
+        host."""
         async with GIT_WRITES.write():
             out = await git.run(
                 home_of(repo),
@@ -352,7 +391,7 @@ class GitStore:
                 "--no-recurse-submodules",
                 "--end-of-options",
                 url,
-                refspec,
+                *refspecs,
                 options=(
                     *options,
                     "http.followRedirects=false",
@@ -387,23 +426,19 @@ class GitStore:
         """The time since the last call."""
         return self._seconds.pop(store, 0.0)
 
-    async def complete(self, store: Path) -> bool:
-        """True when the store holds each object that its refs reach. A store that
-        borrowed objects of ``main`` does not."""
-        try:
-            with self._timed(store):
-                await self._push_git.run(
-                    home_of(store), store, "rev-list", "--objects", "--quiet", "--all"
-                )
-        except MirrorError as err:
-            if err.code != "git_failed":
-                raise
-            return False
-        return True
+    def _hiding(self, only: tuple[str, ...] | None) -> tuple[str, ...]:
+        """The options that hide refs. ``only``: git shows no ref but the ones that
+        start with one of these."""
+        if only is None:
+            return self._hidden
+        return tuple(
+            f"transfer.hideRefs={r}" for r in ("refs", *(f"!{o}" for o in only))
+        )
 
-    async def advertise(self, store: Path, borrow: Path | None) -> bytes:
-        """The refs of a store for ``git push``. With ``borrow``, the commit of the
-        clean copy too, so that git sends only the new objects."""
+    async def advertise(
+        self, store: Path, only: tuple[str, ...] | None = None
+    ) -> bytes:
+        """The refs of a store for ``git push``. ``only`` as in ``_hiding``."""
         return await self._git.run(
             home_of(store),
             store,
@@ -411,8 +446,7 @@ class GitStore:
             "--stateless-rpc",
             "--http-backend-info-refs",
             str(store),
-            borrow=borrow,
-            options=(*_RECEIVE, *self._hidden),
+            options=(*_RECEIVE, *self._hiding(only)),
             max_output=_REFS_BYTES,
         )
 
@@ -420,7 +454,6 @@ class GitStore:
         self,
         store: Path,
         body: IO[bytes],
-        borrow: Path | None,
         guard: Guard = GIT_WRITES.write,
     ) -> None:
         """Give a checked push to git. git keeps the new objects apart until it
@@ -437,7 +470,6 @@ class GitStore:
                         "receive-pack",
                         "--stateless-rpc",
                         str(store),
-                        borrow=borrow,
                         options=(
                             *_RECEIVE,
                             *(() if self._into_hidden else self._hidden),
@@ -453,13 +485,12 @@ class GitStore:
         self,
         store: Path,
         body: IO[bytes],
-        borrow: Path | None,
         stop: Callable[[], bool],
         guard: Guard = GIT_WRITES.write,
     ) -> str | None:
         """``receive``, and end git when ``stop`` says so. Return the code of the
         fault. After each end, the ref says if the push worked."""
-        task = asyncio.create_task(self.receive(store, body, borrow, guard))
+        task = asyncio.create_task(self.receive(store, body, guard))
         try:
             while not (await asyncio.wait([task], timeout=GONE_SECONDS))[0]:
                 if stop():
@@ -479,17 +510,21 @@ class GitStore:
     # ------------------------------------------------------------ a fetch
 
     def upload(
-        self, main: Path, *args: str, stdin: IO[bytes] | None = None
+        self,
+        repo: Path,
+        *args: str,
+        stdin: IO[bytes] | None = None,
+        only: tuple[str, ...] | None = None,
     ) -> AsyncGenerator[bytes]:
-        """``git upload-pack`` on a clean copy."""
+        """``git upload-pack``. ``only`` as in ``_hiding``."""
         return self._git.stream(
-            home_of(main),
-            main,
+            home_of(repo),
+            repo,
             "--strict",
             "--stateless-rpc",
             *args,
             stdin=stdin,
-            options=self._hidden,
+            options=self._hiding(only),
         )
 
 

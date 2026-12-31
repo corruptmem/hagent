@@ -59,7 +59,6 @@ from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.maintenance.service import Maintenance
 from hagent_app.outputs import OutputsComponent
-from hagent_app.outside.proposals import Proposals
 from hagent_app.pins import store as pin_store
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
@@ -227,9 +226,6 @@ async def chat_env(  # noqa: PLR0915 - one start for each part
             # The routes of the config files need a link to HA (TASK-300).
             tools.files = machine.files_link = FakeConfigFiles()
             await tools.start(ctx)
-            proposals = Proposals(machine)
-            await proposals.start(h.db, tmp_path, None, None)
-            machine.proposals = proposals
         chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
@@ -293,7 +289,6 @@ async def chat_env(  # noqa: PLR0915 - one start for each part
             await router.stop()
             await machine.stop()
             if tools is not None:
-                await proposals.stop()
                 await tools.stop()
             await pins.stop()
             await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)
@@ -2511,3 +2506,25 @@ async def test_result_checks_admit_another_agent(env: Env) -> None:
     finally:
         release.set()
         await asyncio.gather(*calls)
+
+
+async def test_the_news_of_the_origin_reach_the_inbox(env: Env) -> None:
+    """The parts that the app gives to ``origin_news.py`` (TASK-299.2)."""
+    agent = await env.machine_agent()
+    env.machine.secrets = lambda: ["sk-of-the-app"]
+    env.machine.owner = lambda _agent, branch: {"program": branch}
+    repos = env.machine.repos
+    assert repos is not None
+    assert repos.news is not None
+    desk = repos.news._desk
+    event = {
+        "event": "origin_moved",
+        "repository": "work",
+        "title": desk.clean("Use sk-of-the-app"),
+        **(desk.owner(agent.id, "x") or {}),
+    }
+    assert await desk.tell(agent.id, event)
+    _status, box = await env.call(agent.id, "GET", "/inbox")
+    (item,) = [i for i in box["items"] if i["kind"] == "wake"]
+    assert (item["cause"], item["data"]) == ("app", event)
+    assert (event["title"], event["program"]) == ("Use [redacted]", "x")

@@ -94,8 +94,11 @@ async def test_an_operator_opens_the_origin(env: Env) -> None:
         await wait_until(lambda: not repos._is_origin(f"{agent.id}/climate-agent"))
         found = await (await client.get(f"/api/agents/{agent.id}")).json()
         assert "way" not in found["definition"]["machine"]["repos"]["climate-agent"]
-        status, _body = await env.call(agent.id, "GET", refs)
-        assert status == 403
+        # The address stays, for the branches of the programs. hagent has no copy yet.
+        status, body = await env.call(agent.id, "GET", refs)
+        assert (status, "no copy" in str(body)) == (503, True)
+        _status, body = await env.call(agent.id, "GET", "/self/repos")
+        assert [r["way"] for r in body["repos"]] == ["copy"]
         bad = {"climate-agent": {"way": "both"}}
         assert await _save(client, agent.id, bad) == 422
 

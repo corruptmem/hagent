@@ -122,7 +122,10 @@ also has a link `/usr/local/bin/hagent-cli`, and runs the agent as
 
 The machine owns its copy of the agent. `/srv/agent` is a git repository with one
 commit, which names the release. The agent can change each file, and hagent never
-changes them. So a new release changes only new machines.
+changes them. So a new release changes only new machines. At the first start of the
+machine, `agent-origin.service` makes hagent the git origin of this repository and pushes
+`main`. An agent from before this service sets it up with `hagent-cli repo set agent`,
+`git remote add origin http://127.0.0.1:3180/git/agent.git` and `git push -u origin main`.
 `agentd/src/agent_cli/instructions.md` has the safe steps for a change of its program, and
 the skill `own-code` has the details.
 

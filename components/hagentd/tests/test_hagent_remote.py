@@ -767,23 +767,3 @@ async def test_an_output_that_fails(fake: Fake, laptop: Computer) -> None:
     _, err = await asyncio.wait_for(process.communicate(), 30)
     assert process.returncode == 1, err
     assert err.startswith(b"hagent-remote: ")
-
-
-async def test_the_proposals(fake: Fake, laptop: Computer) -> None:
-    fake.tools = {
-        "list_proposals": {
-            "proposals": [
-                {
-                    "id": "prop-" + "a" * 32,
-                    "state": "declined",
-                    "repository": "garden",
-                    "branch": "idea",
-                    "title": "Water at dusk",
-                    "note": "Too late",
-                }
-            ]
-        }
-    }
-    done = await laptop.run("proposals")
-    assert "declined  garden      idea    Water at dusk" in done.out
-    assert "Too late" in done.out

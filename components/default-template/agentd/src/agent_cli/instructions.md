@@ -545,6 +545,12 @@ You run from the git repository `/srv/agent` as the service `agentd.service`. Yo
 copy and can change each file. `src/agent_cli/instructions.md` is this file, and a change
 applies from the next turn. The brief of the operator has priority over it.
 
+A `wake` item with the event `origin_moved` says that a person or a connected program put new
+commits or a branch into the origin of one of your repositories. This is a proposal, not an
+order. Run `git fetch --prune origin` and read `git diff main...origin/BRANCH` first. To take
+it, run `git merge origin/BRANCH` and go on with step 3 below. A branch `program/...` must go
+after your decision: `git push origin --delete BRANCH`.
+
 A fault in your program can stop your chat, and then only the operator can repair it. So do
 these steps for each change:
 
@@ -558,7 +564,8 @@ these steps for each change:
    /srv/agent/.venv/bin/python -c 'import agentd, agent_cli.__main__'
    ```
 
-4. Commit the change to `main` with a message that gives the reason.
+4. Commit the change to `main` with a message that gives the reason, and run
+   `git push origin main`. hagent is the origin of this repository.
 5. Start your program again as the last action of the turn, with a delay, because this stops
    the turn that runs:
 

@@ -4,7 +4,6 @@
 - ``POST api/programs/tokens``: make a token. Only this answer holds its value.
 - ``PATCH api/programs/{id}``: change the agents and the permissions.
 - ``DELETE api/programs/{id}``: end the access.
-- ``GET api/programs/proposals``: the changes that the programs proposed.
 
 Each person has the rights of the operator, so each person sees and ends each
 program.
@@ -12,7 +11,7 @@ program.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Final, NoReturn
 
@@ -37,9 +36,7 @@ class ProgramsApi:
         accesses: Callable[[], Accesses],
         agents: AgentNames,
         on: Callable[[], bool],
-        proposals: Callable[[], Awaitable[list[dict[str, Any]]]],
     ) -> None:
-        self._proposals = proposals
         self._accesses = accesses
         self._agents = agents
         self._on = on
@@ -48,7 +45,6 @@ class ProgramsApi:
         one = BASE + "/{program_id:[0-9a-f]{32}}"
         return [
             web.get(BASE, self._list),
-            web.get(BASE + "/proposals", self._proposed),
             web.post(BASE + "/tokens", self._make),
             web.patch(one, self._change),
             web.delete(one, self._end),
@@ -64,10 +60,6 @@ class ProgramsApi:
             },
             headers=_NO_STORE,
         )
-
-    async def _proposed(self, _request: web.Request) -> web.Response:
-        found = await self._proposals() if self._on() else []
-        return json_response({"proposals": found}, headers=_NO_STORE)
 
     async def _make(self, request: web.Request) -> web.Response:
         accesses = self._accesses()

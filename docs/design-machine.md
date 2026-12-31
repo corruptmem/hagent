@@ -834,7 +834,6 @@ which check applies. "Budget" says whether the call pays.
 | `/rooms/...` | hagent | the rooms of the agent | the receiver of a mention or of news pays its own turns |
 | `/inbox/...` | hagent | the agent's own inboxes | no |
 | `/files/...` | hagent | the files of the agent's own chat | no (size limits) |
-| `/proposals/...` | hagent | the proposals for the agent's own repositories (section 21.10) | no |
 | `/versions/...`, `/backup` | hagent | the agent's own machine | no (disk cap) |
 | `/requests/...` | hagent | the agent's own harness requests | no |
 | `/shutdown`, `/shutdown/ready` | hagent | the planned stop, for the agent itself (section 5.16) | no |
@@ -2368,7 +2367,7 @@ Kinds:
 | `peer` | `peer` | `sender` (`{"agent_id", "name"}`), `text` (at most 4000 characters) | a peer message when the agent has no `a2a` port |
 | `room` | `room` | `room` (`{"id", "name"}`), `message_id` (the number of the message in the room), `sender` (`{"kind", "id", "name"}`; `kind` is `agent` or `person`; `id` and `name` of a person are `null` when the login is off), `text` (at most 8000 characters) | a mention of the agent in a room (section 5.14) |
 | `room_news` | `room` | `room` (`{"id", "name"}`), `from` and `to` (the numbers of the first and the last new message), `count` (the new messages that the agent can read and that do not mention it) | new messages in a room that the agent hears (section 5.14) |
-| `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
+| `wake` | `revert` or `app` | `event` (`reverted`, `definition_changed` or `origin_moved`) and its fields (sections 11 and 21.12) | the app |
 | `wake` | `app` | `event` (`memory_kills`, `resource_high` or `limits_changed`), `text` and `data` (section 6, TASK-301). They always go to `default`. | the app |
 | `request_decision` | `request` | `request_id`, `kind` (section 5.10), `decision` (`approved`, `partially_approved`, `denied` or `expired`), `user_id` and `user_name`, `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
 | `shutdown` | `operator` | `event` (`planned`, `cancelled` or `ended`) and its fields (section 22.4) | a planned stop of all agents |
@@ -4912,7 +4911,6 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `scheduler_events` | One received event | By age | Keep for scheduler history for 30 days even after deletion | `scheduler/store.py` |
 | `shutdowns` | Reason 500 characters | One per installation shutdown | Preserve maintenance history across deletion | `maintenance/service.py`, `maintenance/store.py` |
 | `shutdown_agents` | Note 500 characters | One per shutdown | Keep with shutdown history for the maintenance report | `maintenance/service.py`, `maintenance/store.py` |
-| `outside_proposals` | Title 200 and note 2,000 characters | 100 open | Keep closed proposals for 180 days. Delete | `outside/proposals.py`, `outside/stores.py` |
 | `outside_access` | One grant | 200 connected programs per installation | Shared grant follows its access policy | `outside/access.py` |
 | `outside_tokens` | One token hash and times | Token issue rate per grant | Remove on expiry or grant cleanup | `outside/access.py` |
 | `skills` | One skill identity | By skill ID | Keep library entries until skill removal | `skills/store.py` |
@@ -9162,26 +9160,24 @@ machine").
 - A save of a remote is a definition change. So, as for each definition
   change, the app saves a machine version first (section 11).
 
-### 21.10 Proposals of connected programs (TASK-274.4)
+### 21.10 Branches of connected programs (TASK-274.4, TASK-299.2)
 
 A **connected program** is a program outside hagent that a person gave access to
-agents (`design.md` section 6.1). It can clone a repository of an agent and propose a
-change with git. The app never writes into the machine: the agent takes the change, or
-it does not.
+agents (`design.md` section 6.1). It can clone a repository of an agent and push a branch
+with git. The agent sees this branch in its origin. It merges the branch, or it does not.
+The app never writes into the machine.
 
 **Terms.**
 
-- **Proposal**: a branch that a program pushed for a repository. Its ID is
-  `prop-<32 hex>`.
-- **Clean copy**: a bare repository (`main.git`) with `main` of the mirror and nothing
-  else.
-- **Store**: a bare repository (`<access ID>.git`) with the branches that one access
-  pushed.
-- **Bundle**: one file with git commits. `git fetch` reads it as a repository.
+- **Branch of a program**: a program pushes `fix`, and the agent sees
+  `program/<program>/fix`. `<program>` is the name of the program and the first 8
+  characters of the ID of its access, so two programs never share it.
+- **Store**: the repository of the app behind the origin of the agent (section 21.11).
+- **View**: a bare repository with what one program sees: `main`, and its own branches
+  with their short names. It is in `machine-repos/<agent>/<repository>/programs/`.
 
-The clean copy and the stores are in `machine-proposals/<agent>/<repository>/` of the
-data folder. The export leaves this folder out, and it drops the proposals from its
-copy of the database.
+The app makes a view from the store, and can delete it at each time. The store decides.
+The export leaves both out, so a program pushes its branches again after a restore.
 
 **The address.** `https://<host>/git/<agent ID>/<repository>.git` takes the smart HTTP
 protocol of git. The routes need no session. Each request brings the secret of the
@@ -9193,84 +9189,48 @@ access, as the password of `Basic` or as `Bearer`.
 | 404 | An agent or a repository outside the access, or one that does not exist |
 | 403 | A missing permission, another host, or a page of another origin |
 | 400 | A fetch without version 2 of the git protocol |
-| 413, 429, 503 | A too large body, too many requests, no mirror yet |
+| 413, 429, 503 | A too large body, too many requests, no copy of the repository yet |
 
-**Fetch** (permission `read`). It gives `main` only. With version 2 of the protocol, a
-client can ask for each object by its ID, also for one that no ref reaches. The mirror
-keeps such objects: a commit that did not fast-forward stays in `refs/hagent/incoming`.
-So no program reads the mirror. The clean copy holds only what `main` reaches. When `main`
-moves without fast-forward, the app makes the clean copy again from nothing. Then an old
-commit, for example one with a key, is gone for each program.
+**Fetch** (permission `read`). It gives `main` and the branches of the program. With version
+2 of the protocol, a client can ask for each object by its ID, also for one that no ref
+reaches. The store keeps such objects, and it has the branches of other writers. So no
+program reads the store. Before each request, the app copies the refs of the program from
+the store to the view. When `main` moves without fast-forward, or the program loses `read`,
+the app makes the view again from nothing. Then an old commit, for example one with a key,
+is gone for each program.
 
 **Push** (permission `propose`). The app does these steps:
 
 1. It reads the command list itself, before the rest of the body. It takes one branch
-   with a safe name. It refuses `main`, a tag, another ref, a delete, a second branch, a
-   shallow push and SHA-256. It counts the push here, also one that fails later.
+   with a safe name. It refuses `main`, a tag, another ref, a second branch, a shallow push
+   and SHA-256. It counts the push here, also one that fails later.
 2. It writes the body to a file, with a limit for its size and its time. The end of the
    access stops the upload.
-3. It waits for the lock of the repository, and then for a place. The agent waits for its bundle in
-   this time, at most 30 s for each push. It checks the access
-   again, because the waits can take minutes.
-4. It gives the file to `git receive-pack` on the store of the access. The options are
-   those of the mirror: `fsck`, no hooks, no inherited settings, a memory limit and a
-   time limit. git has a low priority. It stops when the client goes away or when the
-   access ends.
-5. It reads the ref of the store. Only this decides if the push worked.
-6. It writes the answer itself. No text of git goes out.
+3. It waits for the lock of the view, and then for a place. It checks the access again,
+   because the waits can take minutes.
+4. It gives the file to `git receive-pack` on the view. The options are those of the
+   mirror: `fsck`, no hooks, no inherited settings, a memory limit and a time limit. git has
+   a low priority. It stops when the client goes away or when the access ends.
+5. It reads the ref of the view. Only this decides if git took the push.
+6. It checks the access a last time, copies the branch to the store and moves the ref of
+   the store. The ref moves only when it is at the commit that the program replaces.
+7. It writes the answer itself. No text of git goes out. A stop of the app before this
+   step gives no `ok`, and the next request makes the view equal to the store again.
 
-A push of the same branch updates the open proposal. A declined commit cannot come again,
-also not under another branch name. A new commit on the branch then makes a new proposal.
+**Rules.**
 
-A store has no `alternates` file. The app lends the objects of the clean copy to a push
-only when the access has `read`. A program with `propose` and no `read` must push the
-whole history. It gets one answer for each commit that the app does not take, so it
-cannot ask if `main` holds a commit. An accepted push still shows that the two share some
-history.
+- A program can replace and delete its own branches. git asks for `--force`, as always.
+- A program cannot name a branch of the agent, of the remote or of another program: the
+  app adds `program/<program>/` to each name.
+- The branch stays in hagent. The app never sends it to a remote, and it hides a branch
+  `program/...` of a remote.
+- The agent deletes a branch with `git push origin --delete program/<program>/<branch>`. It
+  cannot change one.
+- A branch outlives its access. The app then deletes only the view.
+- With the automatic copy, the address of section 21.11 gives the agent `main` and the
+  branches of the programs. Each other push stays closed.
 
-A program that loses `read` can have a store that needs objects of `main`. The app does
-not lend them any more, so it refuses each push while such a proposal is open. The agent
-can still take the proposal. A person can give `read` back or connect the program again.
-
-**States.**
-
-| State | Reason |
-| --- | --- |
-| `open` | The agent did not decide yet |
-| `merged` | `main` of the mirror holds the commit |
-| `declined` | The agent refused it, with a note for the program |
-| `withdrawn` | A program with `read` moved the branch back to `main`, the repository went, or `main` got a new history |
-
-A proposal outlives its access. The store of an ended access stays until its last open
-proposal closes. The app deletes a closed proposal after 180 days.
-
-**The message.** The agent gets one inbox message for each new commit, with the source
-`outside`. It holds the commands to use. A command holds only the ID of the proposal and
-the path that the agent registered, and no text of the program.
-
-When a person ends the access, the app takes back a message that the agent did not read
-yet. The proposal stays `open`, and no message follows. The agent finds it with
-`hagent-cli proposal list`.
-
-**Restarts.** git moves the ref first, and the row follows. One step, `_settle`, makes the
-rows and the refs of a store equal. It runs after a push, before git shows the refs, and
-at start. The row holds the ID of the invocation before the app sends the message, and a
-mark after it. So no proposal is lost, and no message comes two times. `_settle` first removes
-the lock files of a killed git. A fault of one store stops no other store. The messages
-have a task of their own, so the message of one agent does not wait for the repository of
-another agent.
-
-**The channel.**
-
-| Route | Command | Result |
-| --- | --- | --- |
-| `GET /proposals` | `hagent-cli proposal list` | The open ones. `?state=all` gives each one |
-| `GET /proposals/<id>` | `hagent-cli proposal get` | One proposal |
-| `GET /proposals/<id>/bundle` | `hagent-cli proposal bundle` | The commits that `main` does not have |
-| `POST /proposals/<id>/decline` | `hagent-cli proposal decline` | `{"note": "..."}`, 1 to 2000 characters |
-
-A proposal of another agent gives `not_found`. A bundle or a decline of a closed proposal
-gives `conflict`.
+**The message.** Section 21.12 describes it.
 
 **Limits.** They are runaway bounds.
 
@@ -9284,10 +9244,8 @@ gives `conflict`.
 | The git processes for the pushes of one access | 300 s in an hour |
 | One fetch | 900 s |
 | The average speed of a fetch | 32 KiB/s, with 20 s of delay. The send buffer of the connection is 128 KiB, so that a steady slow client passes |
-| One store | 512 MiB |
-| All stores of one agent | 4 GiB |
-| Open proposals of one access | 20 |
-| Open proposals of one agent | 100 |
+| The space for the pushes and the views | Half of the limits of section 21.11, so a program never stops the agent |
+| Branches of one access in one repository | 20 |
 | Open git requests of one access | 3 |
 | Pushes and fetches of all programs at a time | 4 |
 | Messages and pushes of one access | 120 in an hour |
@@ -9296,16 +9254,24 @@ A small pack can make git compute until its time ends. So the time of git counts
 access, also when the push fails or its client goes away. The end of an access stops its
 uploads, fetches and pushes, and frees their places.
 
+**The older version.** Before TASK-299.2, a pushed branch was a **proposal** with a state, and
+the agent read it as a file. At its start, the app makes a branch of each open proposal in
+`machine-proposals/`, and the agent gets the message once. When the name is taken, or a
+program cannot push it today (for example `main/sub` or a very long name), the branch gets a
+safe name with the start of its commit: `main-sub-0123456789ab`. The app deletes the folder of
+a repository only when each commit is in the store. So a repository with no copy in hagent,
+and one that is not registered any more, keeps its proposals. The way back is a backup of the data
+folder from before the update.
+
 **Known gaps.**
 
-- A squash or a rebase makes a new commit, so the app does not see the merge. The
-  proposal stays open until the agent declines it.
 - git shows the reason of a refused push only when hagent refuses it before the upload.
   A limit that a push reaches during the upload gives a plain HTTP error. A push that
   hagent refuses at its command list shows its reason when the rest of the upload ends in
   about 10 s.
 - Two accesses that read a large repository just above the smallest speed can hold all
   places for 900 s.
+- A program sees that the agent took its branch only in `main`, or when the branch is gone.
 
 ### 21.11 The app as the git origin (TASK-299.1)
 
@@ -9335,8 +9301,9 @@ because the socket of the channel names the agent. The app never writes into the
 
 **The way.** `machine.repos.<name>.way` is `copy` or `origin`. With no value, it is `copy`.
 There is one exception: a repository with no path and no remote uses the origin, because
-the app has nothing to copy. With `copy`, the address answers 403 with a sentence for the
-agent. With `origin`, the app reads no file of the machine, and `RemotePusher` pushes
+the app has nothing to copy. With `copy`, the agent can fetch `main` and the branches of the
+programs from the address, and delete a branch of a program. Each other push is refused with
+a sentence for the agent. With `origin`, the app reads no file of the machine, and `RemotePusher` pushes
 nothing. A definition with the value `copy` does not have the field, because an older
 release refuses a field that it does not know. Before a downgrade, set each repository to
 the automatic copy.
@@ -9389,7 +9356,8 @@ stage alone proves nothing: the remote perhaps never got it.
 | A push with another history of `main`, also with `--force` | Refused: `non-fast-forward` |
 | A delete of `main` | Refused |
 | A push with another history of another branch, or its delete | Only while the branch is at its mark. The app tells the remote which commit it replaces (`--force-with-lease`), so a new commit of a person is safe |
-| A branch below `program/`, a tag, more than one branch | Refused |
+| A delete of a branch below `program/` | The app takes it, and asks no remote |
+| Another change below `program/`, a tag, more than one branch | Refused |
 
 The switches of the remote apply to each branch: `push` off and a public remote with no
 `allow_public` refuse each push (section 21.7). Directly before each push, the app asks
@@ -9466,7 +9434,7 @@ fetch. A stop of the app ends git, but it waits for a move of the refs.
 **What the agent and the operator see.** The agent gets fixed texts. The text of git and
 the address of the remote go only to the operator, with no secret in them.
 `machine/origin.py` decides, `machine/origin_routes.py` has the routes, and
-`repos/serve.py`, `repos/store.py` and `repos/wire.py` move the bytes. The proposals of
+`repos/serve.py`, `repos/store.py` and `repos/wire.py` move the bytes. The programs of
 section 21.10 use the same three modules.
 
 **Known gaps.**
@@ -9477,6 +9445,41 @@ section 21.10 use the same three modules.
   The push then adds the dropped commits again.
 - The way back to the automatic copy needs a path. It goes on when `main` in the machine
   has each commit of the store.
+
+### 21.12 The message when the origin moves (TASK-299.2)
+
+The agent gets a `wake` item with the event `origin_moved` when another writer changed its
+origin: new commits on `main`, or a new or moved branch of a connected program. A push of the
+agent itself gives none. Nor does the first contact with a remote. With the automatic copy,
+`main` gives none, because only the agent writes it.
+
+```json
+{"event": "origin_moved", "repository": "climate", "path": null,
+ "origin": "http://127.0.0.1:3180/git/climate.git",
+ "main": {"from": "<40 hex>", "to": "<40 hex>", "rewritten": false, "count": 2,
+   "commits": [{"commit": "<40 hex>", "author": "Person A", "title": "Water later"}]},
+ "branches": [{"branch": "program/coder-0123abcd/fix", "commit": "<40 hex>", "new": true,
+   "count": 1, "program": "Coder", "connected_by": "Person A", "title": "Fix the pump"}],
+ "more_branches": 0, "note": "Each title, author, ..."}
+```
+
+- `main` is `null` when it did not move. `rewritten` says that the old commits are not in the
+  new `main`. `commits` has the newest 20, and `count` is the number of all.
+- `branches` has at most 20. `count` is the number of commits that `main` does not have.
+  `program`, `connected_by` and `title` are `null` when the access ended.
+- The titles, the authors and the names are data of other writers, and `note` says so. The
+  app removes its secrets and the control characters, and cuts each text at 200 characters.
+
+**Told**: a hidden ref (`refs/hagent/told/<branch>`) with the commit that the agent knows. The
+news is the difference between the branches and these refs, so a stop of the app loses
+none. A push of the agent moves `told` with `main`. When the agent did not get the message
+about older commits of others yet, `told` stays, and the hidden ref `refs/hagent/others/main`
+keeps the last of these commits for the message. After an update from a version without
+`told`, the agent knows the last `main` of the store. When a branch goes, its `told` goes
+too, so a new branch with the same name is news. The app waits 30 s after the first change
+and looks once in a minute, so several changes give one item. It puts the item into the inbox
+first, and then moves the refs. When the inbox is full, it tries again. A stop between the
+two steps can give the same item twice. `machine/origin_news.py` holds these rules.
 
 ## 22. Planned stop and maintenance mode (TASK-288)
 

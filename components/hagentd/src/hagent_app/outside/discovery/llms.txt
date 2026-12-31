@@ -24,7 +24,7 @@ Read the first skill, then the one for your task. Each one is a Markdown file.
 
 - [Connect and sign in](https://hagent.example/.well-known/agent-skills/hagent-connect/SKILL.md): install hagent-remote, sign in with a person or a token, or connect with MCP
 - [Messages and files](https://hagent.example/.well-known/agent-skills/hagent-messages/SKILL.md): send a message, wait for the reply, and read the files of an agent
-- [Changes to the code of an agent](https://hagent.example/.well-known/agent-skills/hagent-changes/SKILL.md): clone a repository of an agent and propose a change with git
+- [Changes to the code of an agent](https://hagent.example/.well-known/agent-skills/hagent-changes/SKILL.md): clone a repository of an agent and push a branch with git
 
 ## Other files
 

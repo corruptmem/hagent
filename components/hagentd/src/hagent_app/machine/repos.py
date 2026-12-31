@@ -55,12 +55,13 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 from hagent_app.agents.definition import MACHINE_REPO_NAME, MAX_MACHINE_REPOS
-from hagent_app.agents.store import find_agent
+from hagent_app.agents.store import enabled, find_agent
 from hagent_app.common.threads import run_to_end
 from hagent_app.machine.browse import BrowseError, Reader
 from hagent_app.machine.client_dir import CHANNEL_URL
 from hagent_app.machine.mirror import Mirror, MirrorError, MirrorState, read_tip
 from hagent_app.machine.origin import OriginError, Origins, OriginState, Way
+from hagent_app.machine.origin_news import NewsDesk, OriginNews
 from hagent_app.repos.git import Git
 from hagent_app.repos.push import PushOptions, RemoteChangedError, RemotePusher
 from hagent_app.repos.remote import (
@@ -110,10 +111,8 @@ _CHANNEL_TEXT = {
 }
 _NO_PATH = _CHANNEL_TEXT["no_path"]
 _OTHER_TEXT = "the sync failed"
-_WAY_COPY = (
-    "hagent copies this repository from the machine (the automatic copy), so it is no "
-    "git origin; the operator can change this on the page of the repository"
-)
+_WAY_COPY = "hagent copies this repository from the machine"
+_NO_COPY = "hagent has no copy of this repository yet; try again in a minute"
 
 type Connect = Callable[[str], AbstractAsyncContextManager[Reader]]
 type SecretFor = Callable[[str], Awaitable[PushSecret | None]]
@@ -301,14 +300,11 @@ class MachineRepos:
         poll_seconds: float = POLL_SECONDS,
         maintain_seconds: float = MAINTAIN_SECONDS,
         clock: Callable[[], datetime] = _now,
-        moved: Callable[[str, str | None], None] = lambda _agent, _name: None,
         resting: Callable[[], bool] = lambda: False,
+        news: NewsDesk | None = None,
     ) -> None:
         self._db = db
         self.mirror = mirror
-        # ``main`` of a mirror moved, or a registration went (``None``: all of the
-        # agent). It must not block.
-        self._moved = moved
         self._connect = connect
         self._secret_for = secret_for
         self._poll_seconds = poll_seconds
@@ -350,10 +346,10 @@ class MachineRepos:
             secret=self._secret_of,
             pusher=self.pusher,
             changing=lambda key: key in self._changing,
-            moved=moved,
             options=push_options,
             clock=clock,
         )
+        self.news = None if news is None else OriginNews(self.origins, news)
 
     # -------------------------------------------------------- remotes
 
@@ -419,13 +415,28 @@ class MachineRepos:
     async def origin(self, agent_id: str, name: str) -> AsyncIterator[str]:
         """The key of a repository that is a git origin, with its lock. Raise
         ``RepoError``."""
-        await self._origin_reg(agent_id, name)
-        async with self._sync_lock(key_of(agent_id, name)):
-            # The wait can be long.
-            await self._origin_reg(agent_id, name)
-            yield key_of(agent_id, name)
+        async with self.store(agent_id, name) as (key, way):
+            if way == "copy":
+                raise RepoError("way_copy", _WAY_COPY)
+            yield key
 
-    async def _origin_reg(self, agent_id: str, name: str) -> Registration:
+    @contextlib.asynccontextmanager
+    async def store(self, agent_id: str, name: str) -> AsyncIterator[tuple[str, Way]]:
+        """The key and the way of a repository, with its lock. With the way ``copy``,
+        hagent has a copy already. Raise ``RepoError``."""
+        await self.registered(agent_id, name)
+        key = key_of(agent_id, name)
+        async with self._sync_lock(key):
+            # The wait can be long.
+            way = self.way(agent_id, await self.registered(agent_id, name))
+            if way == "copy" and self.mirror.state(agent_id, name).commit is None:
+                raise RepoError("not_ready", _NO_COPY)
+            yield key, way
+
+    async def agent_on(self, agent_id: str) -> bool:
+        return await self._db.run(lambda c: enabled(c, agent_id))
+
+    async def registered(self, agent_id: str, name: str) -> Registration:
         found = (
             await self._db.run(lambda c: get_repo(c, agent_id, name))
             if NAME.fullmatch(name)
@@ -435,8 +446,6 @@ class MachineRepos:
             raise RepoError("not_found", "you registered no repository with this name")
         if agent_id not in self._origin_names:
             raise RepoError("not_ready", "the app is starting; try again")
-        if self.way(agent_id, found) == "copy":
-            raise RepoError("way_copy", _WAY_COPY)
         return found
 
     def _remote_of(self, key: str) -> RemoteConfig | None:
@@ -485,7 +494,6 @@ class MachineRepos:
                 await held.enter_async_context(self._sync_lock(key))
                 await held.enter_async_context(self._ref_lock(key))
             await asyncio.to_thread(self.mirror.remove_agent, agent_id)
-        self._moved(agent_id, None)
         for key in keys:
             self._sync_locks.pop(key, None)
             self._ref_locks.pop(key, None)
@@ -574,7 +582,6 @@ class MachineRepos:
             if key not in self._changing:
                 self._ref_locks.pop(key, None)
             self.origins.forget(key)
-        self._moved(agent_id, name)
 
     async def channel_list(self, agent_id: str) -> list[dict[str, Any]]:
         found = await self._db.run(lambda c: list_repos(c, agent_id))
@@ -657,8 +664,34 @@ class MachineRepos:
                         await self._sync(agent_id, name)
             except Exception:
                 _LOG.exception("machine repository %s: the sync failed", key)
+            try:
+                await self._tell(agent_id, name)
+            except RepoError:
+                # The registration went, or the app starts.
+                pass
+            except (OriginError, MirrorError) as err:
+                _LOG.warning("machine repository %s: no news: %s", key, err)
+            except Exception:
+                _LOG.exception("machine repository %s: the news failed", key)
             if key not in self._again:
                 return
+
+    async def _tell(self, agent_id: str, name: str) -> None:
+        """Tell the agent what other writers changed, when it is time."""
+        key = key_of(agent_id, name)
+        if self.news is None or self._resting() or not self.news.due(key):
+            return
+        reg = await self.registered(agent_id, name)
+        async with self._sync_lock(key):
+            copy = self.way(agent_id, reg) == "copy"
+            facts = {
+                "repository": name,
+                "path": reg.path or None,
+                "origin": origin_url(name),
+            }
+            await self.news.look(
+                agent_id, key, self.pusher.revision(key), facts, copy=copy
+            )
 
     async def _sync_origin(self, agent_id: str, name: str) -> bool:
         """The sync of a repository with the way ``origin``: a fetch from the remote
@@ -757,8 +790,6 @@ class MachineRepos:
             state = await self._failed(
                 agent_id, name, "timeout: the sync took longer than its limit"
             )
-        if state.commit != before:
-            self._moved(agent_id, name)
         if state.commit is not None and (state.commit != before or state.error is None):
             # The pusher does nothing when the remote has the commit.
             self.pusher.nudge(key)

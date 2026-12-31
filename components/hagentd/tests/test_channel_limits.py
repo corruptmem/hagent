@@ -49,9 +49,6 @@ EMPTY = {
     "POST /git/<name>.git/git-upload-pack",
     "POST /git/<name>.git/git-receive-pack",
     "GET /shutdown",
-    "GET /proposals",
-    "GET /proposals/<id>",
-    "GET /proposals/<id>/bundle",
     "GET /ha/api/",
     "GET /ha/api/websocket",
     "GET /ha/api/config",
@@ -157,7 +154,6 @@ def _telemetry(path: str) -> bytes:
 COMMANDS: dict[str, Any] = {
     "PUT /self/repos/<name>": {"path": "/root/" + FILL},
     "POST /shutdown/ready": {"shutdown_id": FILL},
-    "POST /proposals/<id>/decline": {"note": FILL},
     "POST /ha/api/services/<domain>/<service>": {"entity_id": _many()},
     "PUT /notes/<target>": {"text": FILL, "seen": ""},
     "PUT /outputs/<key>": {"platform": "sensor", "name": FILL},

@@ -37,7 +37,7 @@ from collections.abc import (
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
 from aiohttp import web
@@ -127,6 +127,7 @@ from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.new_agent_api import NewAgentApi, NewAgentParts
 from hagent_app.machine.note_api import NoteApi
 from hagent_app.machine.options import Options, OptionsError
+from hagent_app.machine.origin_news import BranchOwner, NewsDesk
 from hagent_app.machine.origins import OriginError, SandboxOrigins, admission
 from hagent_app.machine.pool import (
     QGROUP_STATUS,
@@ -155,7 +156,6 @@ from hagent_app.machine.problems import (
     restart_problem,
     start_problem,
 )
-from hagent_app.machine.proposal_routes import AgentProposals
 from hagent_app.machine.radio_routes import RadioChannel
 from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
@@ -198,7 +198,9 @@ from hagent_app.pins import store as pin_store
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL
 from hagent_app.providers.prices import to_pusd
 from hagent_app.providers.provider_tools import ProviderAccess
+from hagent_app.redact import clean
 from hagent_app.router.models import MAX_WAITING_INPUTS
+from hagent_app.storage.database import transaction
 from hagent_app.tools.basis import Definitions, Grounds
 
 if TYPE_CHECKING:
@@ -268,12 +270,6 @@ STEP_WAIT_SECONDS = 5.0
 # The cause of a stop for the maintenance mode, in the state records.
 MAINTENANCE = "The maintenance mode began"
 UNREADABLE = "The app cannot read the definition of the agent"
-
-
-class OutsideProposals(AgentProposals, Protocol):
-    """``outside.proposals.Proposals``."""
-
-    def nudge(self, agent_id: str, repository: str | None = None) -> None: ...
 
 
 class MachineComponent:
@@ -382,9 +378,8 @@ class MachineComponent:
         # binds the GitHub App. Without it no mirror is pushed.
         self.repos: MachineRepos | None = None
         self.repo_secret: SecretFor | None = None
-        # The changes that connected programs propose (TASK-274.4). The app binds
-        # them.
-        self.proposals: OutsideProposals | None = None
+        # The names of the program behind a branch (TASK-299.2). The app binds it.
+        self.owner: BranchOwner = lambda _agent_id, _branch: None
         self._trace_limits = trace_limits
         # The refused networks of the egress proxy (TASK-210.40).
         self._refused_networks = refused_networks
@@ -666,8 +661,12 @@ class MachineComponent:
             Mirror(data_dir / MIRROR_DIR),
             self.browse.reader,
             secret_for=self._repo_secret,
-            moved=self._repo_moved,
             resting=lambda: self.gate.closed,
+            news=NewsDesk(
+                self._wake_moved,
+                self._redacted,
+                self._owner_of,
+            ),
         )
         self.versions = MachineVersions(
             ctx.db,
@@ -715,7 +714,6 @@ class MachineComponent:
                 outputs=self.outputs,
                 inputs=self.inputs,
                 repos=self.repos,
-                proposals=self.proposals,
                 radio=(
                     RadioChannel(self._reader, self._executor)
                     if self._tools is not None
@@ -905,10 +903,6 @@ class MachineComponent:
         if self._reader is None or self.repos is None:
             return None
         return self._reader, self.repos
-
-    def _repo_moved(self, agent_id: str, name: str | None) -> None:
-        if self.proposals is not None:
-            self.proposals.nudge(agent_id, name)
 
     def _repo_secret(self) -> SecretFor:
         """The push secret source of the mirrors (TASK-241.7)."""
@@ -2150,6 +2144,34 @@ class MachineComponent:
         else:
             if put:
                 self.inbox.added(agent_id)
+
+    async def _wake_moved(self, agent_id: str, event: dict[str, Any]) -> bool:
+        """The ``wake`` item with the ``origin_moved`` event (``origin_news.py``).
+        False: the inbox is full, or the app stops."""
+        inbox, db = self.inbox, self._db
+        if inbox is None or db is None:
+            return False
+        text = f"The origin of {event['repository']} moved"
+        now = inbox.now()
+
+        def put(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                insert_item(conn, agent_id, "wake", "app", text, event, now=now)
+
+        try:
+            await db.run(put)
+        except InboxError as err:
+            _LOG.warning("no message about the origin of agent %s: %s", agent_id, err)
+            return False
+        inbox.added(agent_id)
+        return True
+
+    def _owner_of(self, agent_id: str, branch: str) -> Mapping[str, str] | None:
+        # The app binds ``owner`` after the start of the parts.
+        return self.owner(agent_id, branch)
+
+    def _redacted(self, text: str) -> str:
+        return clean(text, [*self.secrets()])
 
     async def _cut_drafts(self, agent_id: str) -> None:
         """A machine that stops leaves no open draft (section 5.7.2)."""

@@ -34,7 +34,7 @@ from hagent_app.common.people import person_fields
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.machine.mirror import MirrorError, TreeEntry
 from hagent_app.machine.repos import MachineRepos, list_repos
-from hagent_app.outside.access import MESSAGE, PROPOSE, READ, Access, Accesses
+from hagent_app.outside.access import MESSAGE, READ, Access, Accesses
 from hagent_app.redact import PROGRAM_SECRET, REDACTED, clean
 from hagent_app.router.models import OUTSIDE_KEY, OUTSIDE_SOURCE, InvocationRequest
 
@@ -78,14 +78,8 @@ class OutsideError(Exception):
         self.message = message
 
 
-# The proposals of an access (``Proposals.of_program``).
-type ProposalsOf = Callable[[Access], Awaitable[list[dict[str, Any]]]]
-
-
 class Submit(Protocol):
-    async def __call__(
-        self, request: InvocationRequest, *, invocation_id: str | None = None
-    ) -> Any: ...
+    async def __call__(self, request: InvocationRequest) -> Any: ...
 
 
 class Machine(Protocol):
@@ -117,10 +111,8 @@ class OutsideService:
         cancel: Callable[[str], Awaitable[object]],
         machine: Machine,
         secrets: Callable[[], Sequence[str]],
-        proposals: ProposalsOf | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._proposals = proposals
         self._db = db
         self._accesses = accesses
         self._submit = submit
@@ -202,16 +194,9 @@ class OutsideService:
             for a in agents
         ]
 
-    # ------------------------------------------------------------ proposals
-
-    async def proposals_of(self, access: Access) -> list[dict[str, Any]]:
-        """What this access proposed with git (``proposals.py``)."""
-        now = self._check(access, PROPOSE)
-        if self._proposals is None:
-            raise OutsideError("not_ready", "the app is starting or stopping")
-        found = await self._proposals(now)
-        self._check(access, PROPOSE)
-        return found
+    def permissions(self, access: Access) -> list[str]:
+        now = self._accesses.live(access.id)
+        return [] if now is None else sorted(now.permissions)
 
     # ------------------------------------------------------------ messages
 
@@ -237,13 +222,10 @@ class OutsideService:
         sender: Access,
         agent_id: str,
         text: str,
-        permission: str = MESSAGE,
-        invocation_id: str | None = None,
     ) -> str:
         """Put a message of ``sender`` into the inbox of the agent. Return the ID
-        of the item. The caller checked the access. ``permission``: the
-        message waits only as long as the access has it. ``invocation_id``: a new ID
-        that the caller stored (``proposals.py``)."""
+        of the item. The caller checked the access. The message waits only as long as
+        the access has the permission."""
         handle = await self._submit(
             InvocationRequest(
                 agent_id,
@@ -254,16 +236,15 @@ class OutsideService:
                 caller={
                     OUTSIDE_KEY: {
                         "access_id": sender.id,
-                        "permission": permission,
+                        "permission": MESSAGE,
                         "program": sender.program,
                         **person_fields(sender.person),
                     }
                 },
-            ),
-            invocation_id=invocation_id,
+            )
         )
         # The access can end during the submit, before ``drop_waiting`` sees the row.
-        if not self._allows(sender.id, agent_id, permission):
+        if not self._allows(sender.id, agent_id, MESSAGE):
             await self._cancel(str(handle.invocation_id))
             raise OutsideError("access_ended", "the person ended this access")
         item = await self._machine.chat_item(str(handle.invocation_id), handle.done)

@@ -270,8 +270,6 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       // The login is off, so no program connects (TASK-274).
       case "GET /api/programs":
         return { status: 200, body: { available: false, programs: [] } };
-      case "GET /api/programs/proposals":
-        return { status: 200, body: { proposals: [] } };
       case "GET /api/maintenance":
         return { status: 200, body: MAINTENANCE_OFF };
       case "GET /api/integration/state":

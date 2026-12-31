@@ -37,7 +37,6 @@ async def _routes() -> list[dict[str, Any]]:
         "outputs",
         "inputs",
         "repos",
-        "proposals",
         "radio",
         "radio_streams",
         "rooms",

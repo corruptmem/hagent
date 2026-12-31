@@ -21,7 +21,7 @@ import {
 } from "./seed/agents";
 import { pushState } from "./push";
 import { chatSummaries } from "./seed/chats";
-import { programList, proposalList } from "./seed/programs";
+import { programList } from "./seed/programs";
 import { react, ROOMS, roomPage } from "./seed/rooms";
 import {
   machineAnswer,
@@ -154,7 +154,6 @@ const GET: Route[] = [
   [/^api\/push$/, () => ok(pushState())],
   [/^api\/maintenance$/, () => ok(maintenanceOf(FAULT))],
   [/^api\/programs$/, () => ok(programList())],
-  [/^api\/programs\/proposals$/, () => ok(proposalList())],
   [
     /^api\/agents$/,
     () =>

@@ -18,7 +18,6 @@ Job = Literal[
     "files",
     "traces",
     "scheduler",
-    "proposals",
     "versions",
 ]
 

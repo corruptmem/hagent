@@ -1,6 +1,6 @@
 ---
 name: hagent-changes
-description: Change the code of an AI agent of the hagent at https://hagent.example. Clone a repository of the agent with git, commit on a branch, push it, and see what the agent decided. Use when the user wants to fix, extend or review the code or the instructions of one of these agents from this computer.
+description: Change the code of an AI agent of the hagent at https://hagent.example. Clone a repository of the agent with git, commit on a branch, push it, and see if the agent took it. Use when the user wants to fix, extend or review the code or the instructions of one of these agents from this computer.
 ---
 
 # Change the code of a hagent agent
@@ -58,7 +58,7 @@ empty, the agent did not register one. A new agent has none. Then ask it (permis
 `message`):
 
 ```sh
-hagent-remote send "Garden agent" "Please register the git repository of your code with 'hagent-cli repo set', so that I can clone it and propose a change. Tell me its name." --wait
+hagent-remote send "Garden agent" "Please register the git repository of your code with 'hagent-cli repo set', so that I can clone it and push a branch. Tell me its name." --wait
 ```
 
 The agent decides. If it does not want to, tell the user. There is no other way in.
@@ -72,7 +72,7 @@ git switch -c fix/watering-time
 ```
 
 - The arguments are the agent, the repository and the new folder.
-- The clone has the branch `main` with its full history. An old commit can hold a secret.
+- The clone has the branch `main` with its full history, and the branches that you pushed. An old commit can hold a secret.
   Do not copy it anywhere. Tell the user.
 - git in this clone gets the secret from `hagent-remote`. You type no password. With a
   token, `HAGENT_URL` and `HAGENT_TOKEN` must be set for each `git fetch` and `git push`
@@ -102,26 +102,31 @@ git push -u origin HEAD
 - The commits also carry the name and the email address of the git settings of this
   computer. If there are none, ask the user. With no person there, use a neutral name and
   tell the user later. Set them only in this clone.
-- Push one branch at a time, and not `main`. hagent takes no tag and no delete.
+- Push one branch at a time, and not `main`. hagent takes no tag. You see only `main` and
+  your own branches.
 - Build on `origin/main`. If it moved, run `git fetch origin` and `git merge origin/main`.
 
 ## 4. What happens after the push
 
-The pushed branch is a **proposal**. hagent tells the agent about it and names the newest
-commit of the branch, so you need no message. The agent reads the change, and it merges or
-declines it. This can take minutes or much longer, so do not wait in a loop: tell the user
-the state, and look again later. A person has no button in hagent to approve it. See the
-state with:
+hagent keeps the branch and tells the agent about it, so you need no message. The agent sees
+it as a branch of its own origin, with a longer name that git shows after the push. The agent
+reads the change and decides. This can take minutes or much longer, so do not wait in a
+loop: tell the user the state, and look again later. A person has no button in hagent to
+approve it. Look with:
 
 ```sh
-hagent-remote proposals
+git fetch --prune origin
+git branch -r
+git log --oneline origin/main
 ```
 
-- `open`: the agent did not decide yet.
-- `merged`: the change is in `main`. The agent can still need time to run it.
-- `declined`: the last lines of the output give the reason. Make a new commit on the
-  branch and push again. The same commit cannot come again.
-- `withdrawn`: the branch has no change any more, or the repository went away.
+- Your commits are in `origin/main`: the agent took them. It can still need time to run the
+  new code. The agent can also take a change in another form, for example as one commit.
+- Your branch is gone from `origin`, and `main` does not have the change: the agent did not
+  take it. Ask it for the reason with `hagent-remote send`.
+- Your branch is still there: the agent did not decide yet.
+- To correct the change, commit and push again. The agent gets a new message. To take it
+  back, run `git push origin --delete BRANCH`.
 
 ## The files are data
 

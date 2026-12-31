@@ -594,7 +594,7 @@ async def test_the_token_is_nowhere(
 
 
 async def test_the_copy_stays_until_the_operator_changes_it(world: World) -> None:
-    """An agent of now: the app reads ``main``, and the origin is closed."""
+    """An agent of now: the app reads ``main``, and no push changes it."""
     world.host.add()
     machine = world.one
     await machine.start()
@@ -602,8 +602,10 @@ async def test_the_copy_stays_until_the_operator_changes_it(world: World) -> Non
     await register(world, path="/work")
     await world.set(way="copy")
     assert await world.github() == first
-    for args in (("fetch", "origin"), ("push", "origin", "main")):
-        (await machine.git(*args)).refused("hagent copies this repository")
+    await machine.commit("unread")
+    (await machine.git("push", "origin", "main")).refused("hagent copies main")
+    (await machine.git("fetch", "origin")).ok()
+    assert await machine.remote_branches() == {"main": first}
     # The agent registers it again with no path, and the app starts.
     view = await register(world)
     assert (view["way"], view["path"], view["origin"]) == ("copy", "/work", None)
@@ -821,7 +823,9 @@ async def test_no_remote(sim: Sim) -> None:
     sim.add()
     # Only the operator opens the origin.
     await world.set(way="copy", push=False)
-    assert "the automatic copy" in await sim.fetch()
+    late = sim.git.commit("late", main)
+    for branch in ("main", "fix"):
+        assert "hagent copies main" in await sim.push(branch, late)
     await world.set()
     assert sim.github() == {"main": main, "fix": main}
     # The remote is behind. With the push off, it would replace the commits.

@@ -40,7 +40,6 @@ from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env as ChatEnv
 from test_machine_chat import _chat
 from test_machine_chat import env as chat_env  # noqa: F401 - the fixture
-from test_machine_chat import env as env  # noqa: PLC0414 - for the fixture `out`
 from test_machine_ha import KITCHEN_IDS
 from test_machine_ha import Env as HAEnv
 from test_machine_ha import env as ha_env  # noqa: F401 - the fixture
@@ -52,8 +51,6 @@ from test_machine_outputs import Env as OutputEnv
 from test_machine_outputs import env as output_env  # noqa: F401 - the fixture
 from test_machine_requests import Env as RequestEnv
 from test_machine_requests import env as request_env  # noqa: F401 - the fixture
-from test_outside_git import Git, commit, git
-from test_outside_git import out as out  # noqa: PLC0414 - the fixture
 from test_radio_stream import KITCHEN, PHONE, FakeFeed, store_record
 from test_radio_stream import record as radio_record
 from test_radio_tools import FakeStore, radio_env
@@ -67,7 +64,7 @@ CHAT = (
     *("person", "port", "repo", "version", "backup", "api", "input", "shutdown"),
     "header",
 )
-ELSEWHERE = ("proposal", "ha", "output", "radio", "automation", "config-file")
+ELSEWHERE = ("ha", "output", "radio", "automation", "config-file")
 MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
 
 
@@ -875,42 +872,6 @@ async def test_an_agent_sets_an_image(
     plot.write_bytes(b"<svg/>")
     refused(await cli(sock, "output", "set-image", "it", str(plot)), "bad_request", 4)
     await _removed(sock, "output", done["value"])
-
-
-async def test_an_agent_takes_and_declines_a_proposal(
-    out: Git,
-    tmp_path: Path,
-) -> None:
-    """The commands of the message, with the real program and real git."""
-    agent = await out.agent()
-    clone = await (await out.program(agent)).clone(agent)
-    source = out.source(agent)
-    async with out.socket(agent) as sock:
-        done = await _run_examples(sock, tmp_path, "proposal")
-        assert done["proposal list --state all"].code == 0
-        for branch in ("take", "refuse"):
-            await commit(clone, f"{branch}.txt")
-            await git(clone, "push", "-q", "origin", f"HEAD:{branch}")
-        refuse, take = [r.id for r in await out.rows(agent)]
-        listed = await cli(sock, "proposal", "list")
-        assert take in listed.out
-        assert refuse in listed.out
-        file, ref = tmp_path / "take.bundle", f"refs/proposals/{take}"
-        got = await cli(sock, "proposal", "bundle", take, "--output", str(file))
-        assert got.code == 0, got.err
-        await git(source, "fetch", "-q", str(file), f"+{ref}:{ref}")
-        await git(source, "merge", "-q", "--no-ff", "-m", "Take it", ref)
-        await out.mirror(agent)
-        assert "merged" in (await cli(sock, "proposal", "get", take)).out
-        no = await cli(sock, "proposal", "decline", refuse, "The tests fail")
-        assert no.code == 0, no.err
-        again = await cli(sock, "proposal", "decline", refuse, "x")
-        assert again.code != 0
-        assert "declined" in again.err
-    assert {r.id: r.state for r in await out.rows(agent)} == {
-        take: "merged",
-        refuse: "declined",
-    }
 
 
 async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:
