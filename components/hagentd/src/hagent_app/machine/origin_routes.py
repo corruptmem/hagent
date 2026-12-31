@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from hagent_app.repos.push import Revision
 
 GIT_PREFIX: Final = "/git/"
-_BASE: Final = GIT_PREFIX + "{repository}"
+_BASE: Final = GIT_PREFIX + "{name}.git"
 _STATUS: Final = {"not_found": 404, "way_copy": 403}
 
 
@@ -85,10 +85,7 @@ class OriginRoutes:
 
     @staticmethod
     def _name(request: web.Request) -> str:
-        name = request.match_info["repository"]
-        if not name.endswith(".git"):
-            raise RefusedError(404, "the address ends with <repository>.git")
-        return name.removesuffix(".git")
+        return request.match_info["name"]
 
     def _start(self, agent_id: str, request: web.Request) -> tuple[str, Revision]:
         """The name of the repository, and its remote at the start of the request. The
