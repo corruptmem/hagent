@@ -24,7 +24,8 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -44,6 +45,7 @@ from hagent_app.storage.database import Database, transaction
 
 if TYPE_CHECKING:
     from hagent_app.agents import AgentReader
+    from hagent_app.machine.limit_grants import MachineView
 
 _LOG = logging.getLogger(__name__)
 
@@ -444,7 +446,17 @@ class Requests:
         self._messages = messages
         self._inbox = inbox
         self.view = view
+        # The machine of an agent, for a request for limits (TASK-301).
+        self.machine: Callable[[str], Awaitable[MachineView | None]] | None = None
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
+
+    async def view_of(self, agent_id: str, kind: CardKind[Any]) -> HAView:
+        """The view for a request of ``kind``. A request for limits also needs the
+        machine of the agent (TASK-301)."""
+        view = self.view()
+        if not kind.about_machine or self.machine is None:
+            return view
+        return replace(view, machine=await self.machine(agent_id))
 
     async def create(
         self, agent_id: str, body: Any, traceparent: str | None
@@ -459,7 +471,7 @@ class Requests:
         request or the new access, never neither of them."""
         kind, reason, wanted = parse_request(body)
         inbox = parse_inbox(body.get("inbox"))
-        view, now_dt = self.view(), self.now()
+        view, now_dt = await self.view_of(agent_id, kind), self.now()
         now = iso(now_dt)
 
         def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], str | None, str]:
@@ -472,7 +484,7 @@ class Requests:
                     raise RequestError("conflict", kind.held_text)
                 same = open_twin(conn, agent_id, now, kind, access)
                 if same is not None:
-                    return request_json(same), None, ""
+                    return {**request_json(same), **more(access)}, None, ""
                 check_limits(conn, agent_id, now_dt)
                 row, pin_id = insert_request(
                     conn,
@@ -486,7 +498,11 @@ class Requests:
                     traceparent=traceparent,
                     now=now_dt,
                 )
-                return request_json(row), pin_id, kind.notice_title(access)
+                found = {**request_json(row), **more(access)}
+                return found, pin_id, kind.notice_title(access)
+
+        def more(access: Any) -> dict[str, Any]:
+            return kind.remarks(access, view)
 
         found, pin_id, notice = await self.db.run(run)
         if pin_id is None:
@@ -535,7 +551,15 @@ class Requests:
                     (iso(now_dt),),
                 ).fetchall()
                 for row in rows:
-                    end(conn, row, "expired", by=APP_UNPIN, person=None, now=now_dt)
+                    end(
+                        conn,
+                        row,
+                        "expired",
+                        by=APP_UNPIN,
+                        person=None,
+                        now=now_dt,
+                        note=kind_of(row).expired_note,
+                    )
                 return [(r["agent_id"], r["inbox"]) for r in rows]
 
         expired = await self.db.run(run)

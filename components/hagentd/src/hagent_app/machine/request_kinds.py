@@ -8,6 +8,8 @@ typed field in the body, in the stored row and in a decision:
 - ``radio``: ``radio``, the radio permission (``part_grants.py``).
 - ``automations``: ``automations``, rights on the automations of HA
   (``automation_grants.py``, TASK-290).
+- ``limits``: ``limits``, more memory, disk, CPU or processes for the machine
+  (``limit_grants.py``, TASK-301).
 - ``automation_change``: one new or changed automation (TASK-290). It asks for
   no permission. ``POST /requests`` does not make it: ``automations.py`` does.
 
@@ -22,16 +24,24 @@ This module is pure. It reaches no writer of definitions.
 
 from __future__ import annotations
 
+import sqlite3
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Protocol
 
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.machine import automation_grants, grants, part_grants, undo
+from hagent_app.machine import (
+    automation_grants,
+    grants,
+    limit_grants,
+    part_grants,
+    undo,
+)
 from hagent_app.machine.automation_change import Change
 from hagent_app.machine.automation_grants import AUTOMATION_RULES
 from hagent_app.machine.grants import Access, HAView, RequestError
+from hagent_app.machine.limit_grants import Wanted
 from hagent_app.machine.part_grants import PartKind, Parts
 
 
@@ -52,6 +62,10 @@ class CardKind[A](ABC):
     # ``label`` starts the app texts, for example "HA access request".
     label: str
     card_text: str
+    # A text of the app for the agent when nobody decided in time.
+    expired_note: str | None = None
+    # True when the kind needs ``HAView.machine``.
+    about_machine = False
 
     @abstractmethod
     def load(self, stored: Any) -> A:
@@ -105,6 +119,30 @@ class RequestKind[A](CardKind[A]):
     def live(self, definition: AgentDefinition, now: datetime) -> AgentDefinition:
         """The definition without the access whose time ended."""
         return definition
+
+    def remarks(self, access: A, view: HAView) -> dict[str, Any]:
+        """More fields for the answer to the agent."""
+        return {}
+
+    def for_card(self, access: A, view: HAView) -> dict[str, Any]:
+        """More fields for the card of an open request."""
+        return {}
+
+    def facts(
+        self, granted: A, definition: AgentDefinition, version: int, view: HAView
+    ) -> dict[str, Any] | None:
+        """More facts for the decision, for example what an undo needs."""
+        return None
+
+    def approved(
+        self,
+        conn: sqlite3.Connection,
+        agent_id: str,
+        facts: Mapping[str, Any],
+        now: str,
+    ) -> None:
+        """More rows in the transaction of the approval. ``facts`` are those of
+        ``facts``."""
 
     def undo_plan_at(  # noqa: PLR0913 - the parts of one undo
         self,
@@ -439,6 +477,96 @@ class AutomationsRequest(PartRequest):
         return automation_grants.entities(access)
 
 
+class LimitsRequest(RequestKind[Wanted]):
+    """The kind ``limits``: ``{"memory_mib": 2048}`` (TASK-301). The approval also
+    writes to Incus, so its undo has its own path (``limit_decisions.py``)."""
+
+    name = field = "limits"
+    label = "Machine limits request"
+    card_text = (
+        "The agent asks for a larger machine. "
+        "Approve or deny the request in the chat of the agent."
+    )
+    held_text = "the machine already has at least these limits"
+    expired_note = (
+        "Nobody decided in time. Do not ask again at once: use less, or tell the "
+        "operator in the chat what you cannot do."
+    )
+    about_machine = True
+
+    def load(self, stored: Any) -> Wanted:
+        return limit_grants.load(stored)
+
+    def dump(self, access: Wanted) -> Any:
+        return limit_grants.dump(access)
+
+    def parse(self, value: Any) -> Wanted:
+        return limit_grants.parse(value)
+
+    def to_ask(
+        self, access: Wanted, definition: AgentDefinition, view: HAView
+    ) -> Wanted | None:
+        return limit_grants.to_ask(access, view.machine)
+
+    def title(self, access: Wanted) -> str:
+        return limit_grants.title(access)
+
+    def remarks(self, access: Wanted, view: HAView) -> dict[str, Any]:
+        return {"needs_setting": limit_grants.needs_setting(access, view.machine)}
+
+    def for_card(self, access: Wanted, view: HAView) -> dict[str, Any]:
+        return {"machine": limit_grants.for_card(access, view.machine)}
+
+    def subset(self, value: Any, asked: Wanted) -> Wanted:
+        return limit_grants.subset(value, asked)
+
+    def rest(self, asked: Wanted, granted: Wanted) -> Wanted:
+        return limit_grants.rest(asked, granted)
+
+    def merge(
+        self,
+        asked: Wanted,
+        granted: Wanted,
+        definition: AgentDefinition,
+        version: int,
+        view: HAView,
+    ) -> tuple[GrantJson, AgentDefinition]:
+        return limit_grants.merge(granted, definition, version, view.machine)
+
+    def facts(
+        self, granted: Wanted, definition: AgentDefinition, version: int, view: HAView
+    ) -> dict[str, Any] | None:
+        grant, _ = limit_grants.merge(granted, definition, version, view.machine)
+        data = grant.to_json()
+        return {
+            "changes": data["changes"],
+            "written": data["limits"],
+            "before": limit_grants.before(grant, definition),
+        }
+
+    def approved(
+        self,
+        conn: sqlite3.Connection,
+        agent_id: str,
+        facts: Mapping[str, Any],
+        now: str,
+    ) -> None:
+        limit_grants.keep_writes(conn, agent_id, facts["written"], now)
+
+    def version_note(self, ident: str, asked: Wanted, granted: Wanted) -> str:
+        return limit_grants.version_note(ident, asked, granted)
+
+    def undo_plan(
+        self,
+        history: Sequence[undo.Version],
+        granted: Any,
+        later: Sequence[tuple[str, Any]],
+        view: HAView,
+    ) -> undo.Plan:
+        # ``limit_decisions.undo_limits`` also needs the old limits of Incus.
+        raise RequestError("conflict", limit_grants.UNKNOWN_TEXT)
+
+
 # The kinds of ``POST /requests``.
 KINDS: Mapping[str, RequestKind[Any]] = {
     kind.name: kind
@@ -448,6 +576,7 @@ KINDS: Mapping[str, RequestKind[Any]] = {
         RadioRequest(),
         NotesRequest(),
         AutomationsRequest(),
+        LimitsRequest(),
     )
 }
 CHANGE_KIND = AutomationChangeKind()

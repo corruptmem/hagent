@@ -701,6 +701,18 @@ class Resources:
         return self._samples.get(agent_id)
 
 
+def kills_since(
+    conn: sqlite3.Connection, agent_id: str, since: datetime
+) -> tuple[int, str | None]:
+    """The number of memory kills since then, and the time of the last one."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(count), 0), MAX(at) FROM machine_states"
+        " WHERE agent_id = ? AND kind = 'oom' AND at >= ?",
+        (agent_id, iso(since)),
+    ).fetchone()
+    return int(row[0]), row[1]
+
+
 def kills_of(mark: Mark | None) -> int | None:
     """The kills since the start of the machine, or ``None`` when the app did not
     see the start."""

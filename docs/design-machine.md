@@ -4560,6 +4560,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_wake_marks` | Version number | One | Replace on definition wake. Delete | `machine/definition_wake.py` |
 | `machine_resources` | One observation, the peaks and the untold kills | One | Replace on observation. Delete | `machine/resources.py` |
 | `machine_resource_warnings` | One state | Three, one for each resource | Replace on observation. Delete | `machine/resources.py` |
+| `machine_limit_writes` | Field and value | Four, one for each limit | Remove when Incus has the value. Delete | `machine/limit_grants.py` |
 | `machine_holds` | Time | One | Remove on release. Delete | `machine/states.py` |
 | `machine_steps` | Action and time | One | Clear after the action or at restart. Delete | `machine/states.py` |
 | `Machine disk` | One root volume | 10 GiB plus image allowance | Delete the machine and its snapshots | `machine/config.py`, `machine/limits.py`, `machine/lifecycle.py` |
