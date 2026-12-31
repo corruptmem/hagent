@@ -82,7 +82,12 @@ class Running:
         self.send(signal.SIGTERM)
         assert self._process.wait(20) == 0
         took = time.monotonic() - started
-        assert not [p for p in map(look, left) if p is not None and not p.ended]
+        # A killed program can take a moment to end on a busy host. The programs of
+        # these tests sleep for longer than this wait, so a program with no kill stays.
+        self.until(
+            lambda: not [p for p in map(look, left) if p is not None and not p.ended],
+            "the end of each program",
+        )
         return took
 
     def clean(self) -> None:
@@ -294,6 +299,15 @@ def test_a_stop_has_an_end_for_deaf_programs(root: Running) -> None:
     # The usual limits take 12 s, and the programs sleep for longer. A busy computer
     # needs some seconds too.
     assert root.stop() < 10
+
+
+def test_a_slow_look_at_the_processes_leaves_no_program(root: Running) -> None:
+    """On a busy host, one look at the processes can take more than the second that
+    the parent gives to ``SIGKILL``. Each program that stays must get it."""
+    deaf = "trap '' TERM; (setsid sleep 65 &) ; touch ready; sleep 66"
+    root.start("/bin/sh", "-c", deaf, stop_main=0.5, stop_others=0.5, slow_look=1.1)
+    root.until((root.folder / "ready").exists, "the start")
+    root.stop()
 
 
 def test_a_reload_starts_only_the_main_session_again(root: Running) -> None:

@@ -2,3 +2,4 @@
 - Cut the CPU time of the integration tests: asyncio records short stacks in its debug mode. Cut the CPU time of the web tests: a try of `findBy` or `waitFor` prints no DOM.
 - A web test of the maths rendering no longer fails on a busy host: it compares two times of the same run, not a time with a fixed limit.
 - Four tests no longer fail on a busy host: the 50 MB frame, the draft change event, the slow reader of a fetch and the signals of the agent during a long command. The slow reader test now has a reader that is slow, so it fails when progress earns no more time.
+- The parent process of the agent now sends `SIGKILL` to the programs that stay after a stop, also when the host is so busy that one look at the processes takes more than 1 second.
