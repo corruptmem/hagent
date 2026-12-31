@@ -156,7 +156,7 @@ def transcript(result: Result) -> list[str]:
         tags = " ".join(f"@{x['name']}" for x in m.get("mentions", ()))
         kind = m["sender"]["kind"]
         kind = "" if kind == "person" else f" ({kind})"
-        text = m["text"].replace("\n", "\n> ")
+        text = m["text"].strip().replace("\n", "\n> ")
         lines.append(f"> **{m['sender']['name']}**{kind} {tags}".rstrip() + f": {text}")
         for r in m.get("reactions", ()):
             names = ", ".join(b["name"] for b in r["by"])
