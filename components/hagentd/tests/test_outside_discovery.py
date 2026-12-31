@@ -157,8 +157,11 @@ async def test_without_the_login_there_is_no_text(
             assert "login" in (await response.json())["error"]["message"]
 
 
-async def test_the_login_page_leads_a_program_to_the_texts(out: Outside) -> None:
+async def test_the_first_answer_leads_a_program_to_the_texts(out: Outside) -> None:
     browser = out.env.browser()
+    refused = await browser.send("GET", "/")
+    assert refused.status == 401
+    assert "/llms.txt" in (await refused.json())["error"]["message"]
     first = await browser.send("GET", "/", PAGE)
     page = await browser.send("GET", first.headers["Location"], PAGE)
     assert '<link rel="describedby" type="text/plain" href="/llms.txt">' in (

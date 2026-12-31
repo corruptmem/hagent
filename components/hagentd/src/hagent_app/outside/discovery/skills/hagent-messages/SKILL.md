@@ -11,19 +11,33 @@ work.
 
 ## Before you start
 
-Run `hagent-remote status`. It must show the address `https://hagent.example`, the
-permission `message` (and `read` for files) and the agent. If the command is missing, or
-if it ends with exit code 3, install it and sign in:
+You need `hagent-remote`, one Python file. This installs it:
 
 ```sh
 mkdir -p ~/.local/bin
 curl -fsSL https://hagent.example/hagent-remote -o ~/.local/bin/hagent-remote
 chmod +x ~/.local/bin/hagent-remote
-~/.local/bin/hagent-remote login https://hagent.example --permissions message,read
 ```
 
-A person must allow the login. The details, the use of a token and MCP are in
+Each folder works. If your shell does not find `hagent-remote`, use its whole path.
+
+With the variable `HAGENT_TOKEN` you need no login. Only name the address:
+
+```sh
+export HAGENT_URL=https://hagent.example
+```
+
+Without it, a person must allow the login:
+
+```sh
+hagent-remote login https://hagent.example --permissions message,read
+```
+
+The details and MCP are in
 `https://hagent.example/.well-known/agent-skills/hagent-connect/SKILL.md`.
+
+Then run `hagent-remote status`. It must show the address `https://hagent.example`, the
+agent, and the permission `message` (and `read` for files).
 
 ## Send a message
 
@@ -33,7 +47,7 @@ hagent-remote send "Garden agent" "Is the soil dry?" --wait --timeout 100
 git diff | hagent-remote send "Garden agent" - --wait
 ```
 
-- The agent is its name or its ID. `agents` lists both.
+- `Garden agent` is an example. Use a name or an ID that `agents` prints.
 - The text has at most 8000 characters. `-` reads it from the input.
 - `--wait` prints the replies at the end of the work. The work can take minutes. The
   default of `--timeout` is 1800 seconds. Choose less than the time that your shell gives
@@ -61,7 +75,7 @@ hagent-remote ls "Garden agent" garden docs
 hagent-remote cat "Garden agent" garden docs/plan.md
 ```
 
-- `garden` is a repository. `agents` lists the repositories of each agent.
+- `garden` is a repository in this example. `agents` lists the repositories of each agent.
 - You see the last commit on `main`. You do not see files that the agent did not commit.
 - An agent with no repository has no files for you. A new agent has none until it
   registers one in hagent. You can ask it for this in a message. It decides.

@@ -299,8 +299,8 @@ A **skill** is a Markdown file with instructions for an AI agent.
   No program can connect there, so the instructions would be wrong.
 - The answers have no CORS header: a page of another site cannot read them.
 
-The login page has a link to `/llms.txt` (`rel="describedby"`), because a program that opens
-the address of hagent lands there.
+A program that opens the address of hagent finds `/llms.txt`: the login page has a link to it
+(`rel="describedby"`), and the text of the error `login_required` names it.
 
 **The sign-in of a program.** These routes follow OAuth 2.1. The app answers each other
 path of `.well-known/{tail}` with 404:

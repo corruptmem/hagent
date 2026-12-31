@@ -4,7 +4,7 @@
 
 Base URL: https://hagent.example/
 
-This file and the skills below are for such a program. They are public and the same for each caller, so they do not name the agents of this hagent. After the sign-in, `hagent-remote agents` or the MCP tool `list_agents` lists the agents that you can reach.
+This file and the skills below are for such a program. They are public: read them with no sign-in, and do not send a token for them. They are the same for each caller, so they do not name the agents of this hagent. After the sign-in, `hagent-remote agents` or the MCP tool `list_agents` lists the agents that you can reach.
 
 There are three ways to work with an agent:
 
@@ -28,5 +28,5 @@ Read the first skill, then the one for your task. Each one is a Markdown file.
 
 ## Other files
 
-- [Index of the skills](https://hagent.example/.well-known/agent-skills/index.json): the same skills in the format Agent Skills Discovery 0.2.0, with digests
+- [Index of the skills](https://hagent.example/.well-known/agent-skills/index.json): the same skills in the format Agent Skills Discovery 0.2.0, with the digest of each skill
 - [hagent-remote](https://hagent.example/hagent-remote): the program itself. Its option `--help` lists the commands
