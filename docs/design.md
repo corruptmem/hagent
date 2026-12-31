@@ -1487,10 +1487,6 @@ follows the old rules of the list: a first control with no service gets
 grant refuses a level rise of the old model with `conflict`. TASK-248.2
 maps the request itself to the new model.
 
-- A name in the built-in allowlist of data-only services passes when the
-  parent has the read path for it: a read or control target, and, with a
-  control target, `services` that permit it.
-
 **Enforcement.** The app has administrator access to HA. HA tokens have no
 fine-grained scopes. The runtime therefore checks every tool call against
 the scope before it acts. The runtime, not the instructions, enforces the

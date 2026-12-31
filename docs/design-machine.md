@@ -4735,8 +4735,8 @@ knows it. `machine/hook_secrets.py` has the check.
 ## 9. Agent content in the operator browser
 
 `ui` ports put HTML of the agent in the browser of the operator. MCP
-Apps views did so too until ADR 2026-12-10. Rich views now wait for a
-later decision (below). The address guard passes the browser of the operator,
+Apps views did so too until ADR 2026-12-10. Panels in the chat now use
+A2UI, and the view code of MCP Apps stays (below). The address guard passes the browser of the operator,
 and the browser sends the session cookie to each port of the host. Without the
 rules below, a page of the agent could call the management API as the operator.
 

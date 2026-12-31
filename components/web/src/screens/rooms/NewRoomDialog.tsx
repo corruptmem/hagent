@@ -30,7 +30,7 @@ export function NewRoomDialog({
       await navigate({ to: "/rooms/$roomId", params: { roomId: room.id } });
     },
   });
-  const sorted = agents.sort((a, b) => a.name.localeCompare(b.name));
+  const sorted = [...agents].sort((a, b) => a.name.localeCompare(b.name));
   return (
     <Dialog
       label={ROOMS_TEXT.create}

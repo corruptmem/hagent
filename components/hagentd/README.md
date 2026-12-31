@@ -338,7 +338,7 @@ person.
 
 The `settings` package owns the settings that the user changes in the
 management UI (design section 7.2): API keys, budgets, price overrides,
-the genai-prices auto-update, decision models and pin notices. Migration
+the genai-prices auto-update and pin notices. Migration
 `1000` adds the table `app_settings`. Each row is one setting as JSON.
 
 Terms:
@@ -1109,9 +1109,10 @@ Rules:
   `Authorization` header (Anthropic: as the SDK sends it) of a provider
   request. Error texts pass through
   `redact`.
-- With a `SettingsComponent`, the budgets, the price overrides, the
-  decision models and `genai_prices_auto_update` come from the settings,
-  with the options as defaults. A change takes effect without a restart.
+- With a `SettingsComponent`, the budgets, the price overrides and
+  `genai_prices_auto_update` come from the settings, with the options as
+  defaults. A change takes effect without a restart. The extra decision
+  models come only from the option `providers.decision_models`.
 - The daily budget of an agent is `budget.daily_usd` of its current
   definition. The meter reads it through `Meter.budget_lookup` on each
   reservation, so an edit applies to the next call. When the value is

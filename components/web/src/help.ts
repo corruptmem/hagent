@@ -1285,9 +1285,6 @@ export const MENTION_REASONS: Readonly<Record<string, string>> = {
   cancelled: "a person or the app stopped it",
   busy: "the agent was busy",
   not_running: "the app was not ready",
-  parent_off: "the parent of the agent was off",
-  parent_not_found: "the parent of the agent no longer exists",
-  exceeds_parent: "the agent may do more than its parent",
   // The app stores these two in place of the first reason.
   fallback_error: "the agent could not answer",
   no_last_result: "the agent could not answer",
