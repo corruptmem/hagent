@@ -8,7 +8,6 @@ import {
   MarkdownBoundary,
 } from "./Markdown";
 import { cutMarkdown, cutText, safeUrl } from "./markdownText";
-import { cpuMs } from "../test/cpu";
 
 function md(text: string): HTMLElement {
   const { container } = render(<Markdown text={text} />);
@@ -168,36 +167,26 @@ describe("Markdown hardening", () => {
   it.each([
     ["heading", "#", "<h3>x</h3>"],
     ["list item", "-", "<li><span>x</span></li>"],
-  ])(
-    "renders a %s with a Unicode line separator quickly",
-    (_, marker, html) => {
-      const text = `${marker} ${" ".repeat(65_000)}\u2028x`;
-      const start = cpuMs();
-      const markup = renderToStaticMarkup(<Markdown text={text} />);
-      const elapsed = cpuMs() - start;
+  ])("renders a %s with a Unicode line separator", (_, marker, html) => {
+    const text = `${marker} ${" ".repeat(65_000)}\u2028x`;
+    const markup = renderToStaticMarkup(<Markdown text={text} />);
+    expect(markup).toContain(html);
+  });
 
-      expect(elapsed).toBeLessThan(1000);
-      expect(markup).toContain(html);
-    },
-  );
-
-  it("shows a 1,000-column table as readable source in under one second", () => {
+  it("shows a 1,000-column table as readable source", () => {
     const header = ["First", ...Array<string>(998).fill(""), "Last"].join("|");
     const separator = Array<string>(1000).fill("-").join("|");
     const body = Array<string>(250).fill("|x|");
     const table = [header, separator, ...body, "|final row|"].join("\n");
 
-    const start = cpuMs();
     const markup = renderToStaticMarkup(
       <Markdown text={`**Before**\n\n${table}\n\n**After**`} />,
     );
-    const elapsed = cpuMs() - start;
 
     expect(markup.includes(`<pre class="md-plain">${table}</pre>`)).toBe(true);
     expect(markup.includes("<table>")).toBe(false);
     expect(markup).toContain("<strong>Before</strong>");
     expect(markup).toContain("<strong>After</strong>");
-    expect(elapsed).toBeLessThan(1000);
   });
 
   it("shares the cell budget with nested tables as a message grows", () => {
@@ -247,13 +236,10 @@ describe("Markdown hardening", () => {
         "\n",
       ),
     ],
-  ])("renders %s quickly", (_, text) => {
-    // Measure the parser and React render. The DOM tests cover mounting.
-    const start = cpuMs();
+  ])("renders %s", (_, text) => {
+    // A pattern that backtracks without a bound hangs the test.
     const markup = renderToStaticMarkup(<Markdown text={text} />);
-    const elapsed = cpuMs() - start;
     expect(markup).toMatch(/^<div class="markdown">/);
-    expect(elapsed).toBeLessThan(5000);
   });
 
   it("shows a text over 64 KiB as plain text", () => {

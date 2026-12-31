@@ -33,6 +33,7 @@ from hagent_app.rooms.component import RoomsComponent
 from hagent_app.router.models import SOURCES
 from helpers.agents import definition
 from helpers.sqlite_steps import count_steps
+from helpers.wait import polls
 from test_machine_a2a import Port, _peers, _send
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env
@@ -115,7 +116,7 @@ class Rooms:
 
 
 async def _until(check: Callable[[], Awaitable[bool]]) -> None:
-    for _ in range(500):
+    for _ in polls():
         if await check():
             return
         await asyncio.sleep(0.02)

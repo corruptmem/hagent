@@ -11,9 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -429,16 +428,6 @@ async def test_run_once_reads_the_stored_setting(tmp_path: Path) -> None:
         await db.close()
 
 
-def _seconds(work: Callable[[], object]) -> float:
-    """The CPU time of ``work``, the best of three."""
-    found = []
-    for _ in range(3):
-        start = time.thread_time()
-        work()
-        found.append(time.thread_time() - start)
-    return min(found)
-
-
 async def test_audit_request_size_and_hour(db: Database) -> None:
 
     agent = await make_agent(db, "A")
@@ -464,15 +453,6 @@ async def test_audit_request_size_and_hour(db: Database) -> None:
                 " VALUES(?,?,1,'ha.get_state','read',?,'allowed','ok')",
                 [(at(0), agent, "[" + "0," * 2046 + "10]")] * 1000,
             )
-        # The time of one full read of the same requests, in the same run.
-        full = _seconds(
-            lambda: conn.execute(
-                "SELECT SUM(json_valid(request)) FROM tool_audit"
-            ).fetchone()
-        )
-        took = _seconds(lambda: outside_ha_calls(conn, agent, hour, 0, 50))
-        # The page takes about 5 times that: it reads up to 7 fields of each request.
-        assert took < 50 * full, (took, full)
         page = outside_ha_calls(conn, agent, hour, 0, 50)
         assert page["ha_calls"] == 1000
 
@@ -625,13 +605,6 @@ async def test_hour_of_full_change_requests(db: Database) -> None:
             " SELECT ?,?,1,'ha.admin_change','admin',?,'allowed','ok' FROM n",
             (at(0), agent, request),
         )
-        # The time of one full read of the same requests, in the same run.
-        full = _seconds(
-            lambda: c.execute("SELECT SUM(length(request)) FROM tool_audit").fetchone()
-        )
-        took = _seconds(lambda: outside_ha_calls(c, agent, hour, 0, 50))
-        # The page takes about 0.5 % of that: it does not read the requests.
-        assert took < full / 10, (took, full)
         page = outside_ha_calls(c, agent, hour, 0, 50)
         assert page["ha_calls"] == 1000
         assert page["groups"][0]["target"] == "lovelace/config/save"

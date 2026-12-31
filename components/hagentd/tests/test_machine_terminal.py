@@ -144,14 +144,14 @@ async def env() -> AsyncIterator[Env]:
 
 
 async def _text(ws: aiohttp.ClientWebSocketResponse) -> dict[str, Any]:
-    message = await ws.receive(timeout=5)
+    message = await ws.receive(timeout=WAIT_SECONDS)
     assert message.type is WSMsgType.TEXT, message
     found: dict[str, Any] = json.loads(message.data)
     return found
 
 
 async def _bytes(ws: aiohttp.ClientWebSocketResponse) -> bytes:
-    message = await ws.receive(timeout=5)
+    message = await ws.receive(timeout=WAIT_SECONDS)
     assert message.type is WSMsgType.BINARY, message
     return cast("bytes", message.data)
 
@@ -235,7 +235,7 @@ async def test_the_end_of_the_shell_ends_the_terminal(env: Env) -> None:
         await _bytes(ws)
         await ws.send_bytes(b"exit\r")
         assert await _text(ws) == {"type": "exit"}
-        assert (await ws.receive(timeout=5)).type in {
+        assert (await ws.receive(timeout=WAIT_SECONDS)).type in {
             WSMsgType.CLOSE,
             WSMsgType.CLOSED,
         }

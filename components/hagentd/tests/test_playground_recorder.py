@@ -35,6 +35,7 @@ from hagent_app.providers.decisions import (
     YesNoAnswer,
     YesNoQuestion,
 )
+from helpers.wait import WAIT_SECONDS
 from playground_programs import FOLDER, load
 from test_playground_conversation import (
     Anthropic,
@@ -435,8 +436,8 @@ async def test_a_slow_record_does_not_delay_a_call() -> None:
     api, text = OpenAI(), OpenAI().answers()[0][1]
     go_on = threading.Event()
     async with running() as world:
-        world.record._find = lambda _request: str(go_on.wait(20))
-        async with asyncio.timeout(5):
+        world.record._find = lambda _request: str(go_on.wait(2 * WAIT_SECONDS))
+        async with asyncio.timeout(WAIT_SECONDS):
             for number in range(3):
                 await world.say(api, api.request(api.user(str(number))), text)
         go_on.set()

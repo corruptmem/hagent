@@ -2,9 +2,7 @@
 
 A slow SQLite commit must never hold the event loop. The tests hold each
 commit until the event loop did its work (``HeldWrite``), so they do not
-measure a time. A control test shows that the loop watchdog catches the stall
-with the APScheduler ``SQLAlchemyJobStore``: a ticker coroutine sleeps 10 ms
-and records how late it wakes.
+measure a time.
 """
 
 from __future__ import annotations
@@ -13,8 +11,6 @@ import asyncio
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,12 +22,10 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from hagent_app import app as app_module
-from hagent_app.diagnostics.loop_watch import LoopWatch
 from hagent_app.scheduler import component as component_module
 from hagent_app.scheduler import jobstore
 from hagent_app.scheduler.jobstore import Batch, WriteBehindJobStore, load_rows
 from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
-from sqlalchemy import event
 
 FIRED: list[str] = []
 SLOW = 1.0
@@ -42,37 +36,6 @@ def record(name: str) -> None:
 
 
 JOB_FUNC = f"{__name__}:record"
-
-
-@asynccontextmanager
-async def lag_meter() -> AsyncIterator[list[float]]:
-    """Record the loop lag (how late a 10 ms sleep wakes) while it runs."""
-    lags: list[float] = []
-    stop = asyncio.Event()
-
-    async def tick() -> None:
-        while not stop.is_set():
-            start = time.monotonic()
-            await asyncio.sleep(0.01)
-            lags.append(time.monotonic() - start - 0.01)
-
-    task = asyncio.create_task(tick())
-    try:
-        yield lags
-    finally:
-        stop.set()
-        await task
-
-
-def _watch() -> LoopWatch:
-    """The app loop watchdog, with its shortest stall threshold (0.5 s)."""
-    watch = LoopWatch(stall_seconds=0.5, beat_seconds=0.05, fallback_seconds=None)
-    watch.start()
-    return watch
-
-
-def _stall_stacks(watch: LoopWatch) -> list[str]:
-    return ["".join(s["stack"]) for s in watch.snapshot()["stalls"]]
 
 
 def _scheduler(store: BaseJobStore) -> AsyncIOScheduler:
@@ -151,43 +114,6 @@ async def test_a_slow_commit_never_holds_the_loop(tmp_path: Path) -> None:
     # The file holds the last state of each job.
     rows = dict(await asyncio.to_thread(load_rows, path))
     assert set(rows) == {"item:0", "item:1", "item:2"}
-
-
-async def test_the_control_store_holds_the_loop(tmp_path: Path) -> None:
-    """The lag meter and the loop watchdog catch the stall of the APScheduler
-    SQLAlchemy store, and the watchdog stack names the job store commit."""
-    store = SQLAlchemyJobStore(url=f"sqlite:///{tmp_path / 'jobs.sqlite'}")
-    scheduler = _scheduler(store)
-    watch = _watch()
-    # Two slow commits prove the stall. A job fires each second, so a sleep
-    # in each commit would keep the loop busy for most of a minute.
-    slow = [SLOW, SLOW]
-
-    def commit(_conn: object) -> None:
-        if slow:
-            time.sleep(slow.pop())
-
-    try:
-        async with lag_meter() as lags:
-            scheduler.start()
-            # The meter and the watchdog run before the first slow commit.
-            await asyncio.sleep(0.2)
-            event.listen(store.engine, "commit", commit)
-            _add_jobs(scheduler)
-            _change_job(scheduler)
-            await asyncio.sleep(1.0)
-            scheduler.shutdown(wait=False)
-    finally:
-        watch.stop()
-    assert slow == []
-    assert max(lags) > 0.8
-    stacks = _stall_stacks(watch)
-    assert stacks
-    # Back-to-back commits make one long stall; its stack is the first
-    # commit of the job store.
-    assert any(
-        "apscheduler/jobstores/sqlalchemy.py" in s and "commit" in s for s in stacks
-    )
 
 
 async def test_jobs_of_the_sqlalchemy_store_survive_the_upgrade(

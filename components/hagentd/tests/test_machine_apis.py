@@ -31,7 +31,7 @@ from hagent_app.machine.traffic_text import Raw, plain_url_text
 from hagent_app.redact import forms
 from hagent_app.storage import connect, migrate
 from helpers.migrations import before
-from helpers.wait import WAIT_SECONDS, wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 from test_machine_a2a import _pair, _peers
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -724,7 +724,7 @@ async def test_the_list_has_only_the_ports_that_the_agent_can_call(
 
 async def _rows(env: Env) -> list[Any]:
     """The call rows, after each open call has its end."""
-    for _ in range(300):
+    for _ in polls():
         rows = await env.db("SELECT * FROM machine_api_calls ORDER BY at")
         task = env.machine.traffic._task if env.machine.traffic else None
         if rows and all(r["status"] for r in rows) and (task is None or task.done()):

@@ -42,6 +42,7 @@ from hagent_app.repos.remote import PublicRemote, PushSecret, RemoteConfig
 from hagent_app.storage import Database
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
+from helpers.wait import WAIT_SECONDS
 from test_machine_mirror import LocalReader, commit, git
 
 TOKEN = "ghs_secret_token_of_the_test"
@@ -708,7 +709,7 @@ async def test_register_during_sync(env: Env) -> None:
     await env.repos.idle()
     key = key_of(env.agent_id, "climate-agent")
     async with env.repos._sync_lock(key):
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(WAIT_SECONDS):
             _, new = await register(env)
         assert not new
     await env.repos.idle()

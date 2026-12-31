@@ -29,6 +29,7 @@ from hagent_app.machine.traffic import Traffic
 from hagent_app.machine.traffic_api import TrafficApi
 from hagent_app.machine.traffic_text import CAPTURE, MAX_STORED, Raw, read
 from hagent_app.storage import Database
+from helpers.wait import polls
 from test_machine_a2a import _calls, _pair, _send
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -95,7 +96,7 @@ class Box:
     async def recorded(self) -> None:
         """Wait until each record is in the database."""
         await _calls(self.env)
-        for _ in range(500):
+        for _ in polls():
             task = self.traffic._task
             if task is None or task.done():
                 return
