@@ -3,11 +3,11 @@ id: TASK-295
 title: >-
   Default agent: agentd as the root process, agent-cli for sessions and
   sub-agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-30 17:42'
-updated_date: '2026-12-31 00:28'
+updated_date: '2026-12-31 08:20'
 labels:
   - default-template
 dependencies: []
@@ -25,7 +25,7 @@ The default agent is one program for one inbox and one history, so it cannot run
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Each subtask is done
-- [ ] #2 An agent on the default image keeps its chat memory and its open inbox items through the update
+- [x] #2 An agent on the default image keeps its chat memory and its open inbox items through the update
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -39,3 +39,9 @@ The default agent is one program for one inbox and one history, so it cannot run
 <!-- SECTION:NOTES:BEGIN -->
 All five subtasks are on main (81e2bfab). Criterion 2 has proof in tests only. It needs a new image of the default agent and the update of a real agent.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+agentd is the root process and agent-cli runs the sessions and the sub-agents. An update of an agent from the image v1.2.0 to the agent of main, in a real Incus machine, kept the chat memory and the open inbox item. The way back and a second update work too. The same rehearsal found that a restored older database gave inbox numbers a second time, so agents ignored new messages: fixed (8d5d88c8). Not live yet.
+<!-- SECTION:FINAL_SUMMARY:END -->
