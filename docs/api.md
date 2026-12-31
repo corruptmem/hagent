@@ -1739,8 +1739,8 @@ The list is empty when the agent can work and there is no warning.
 
 - `code` is `disk_start_failed`, `disk_full`, `agent_not_started`, `inbox_not_read`,
   `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`,
-  `inbox_limit`, `remote_public` or `restart_needed`. A disk problem comes
-  first, then `inbox_not_read` and `inbox_behind`. `inbox_limit`,
+  `inbox_limit`, `memory_kills`, `remote_public` or `restart_needed`. A disk problem
+  comes first, then `memory_kills`, `inbox_not_read` and `inbox_behind`. `inbox_limit`,
   `remote_public` and `restart_needed` come last, in this order.
 - `remote_public` (TASK-66.11): the last check found the GitHub repository of a
   remote public (design-machine section 21.7). It stops no work of the agent.
@@ -1750,6 +1750,9 @@ The list is empty when the agent can work and there is no warning.
 - `restart_needed` (TASK-259): the machine runs since before an update of hagent
   that needs a restart of the machine. The agent works until then. The next start
   of the machine ends this problem.
+- `memory_kills` (TASK-301): the kernel stopped a process of the machine in the last 24
+  hours, because the memory of the machine was full. `message` has the number and the
+  memory limit. `since` is the time of the last one. The agent works.
 - `agent_not_started` (TASK-293.19): the program of the agent ended 3 times or more and
   did not read the inbox `default` in this time. `log` has the last lines of its log and
   the causes that systemd names, at most 13 lines with 300 characters each. The machine wrote them, so show them as plain text.
@@ -1963,6 +1966,20 @@ of `state` is `open`.
   what each wildcard opens. A line `Local address <host>: ...` names each IP
   address that is not on the internet. The entry opens the address, but not the
   ports of hagent itself.
+- For `limits` (TASK-301), the request has `limits`: the asked totals by field
+  (`memory_mib`, `disk_gib`, `cpus`, `processes`). `entities` is empty, and `grant` is
+  `{"base_version", "limits", "changes"}`. A line of `changes` is, for example, `Memory:
+  1228 to 2048 MiB (1.7 times)`. An open request also has `machine`: `{"limits": [<row>],
+  "memory_kills", "memory_kills_day", "last_kill_at"}`, or null while the app cannot read
+  the machine. A row is `{"field", "unit", "now", "wanted", "factor", "used", "peak",
+  "setting", "needs_setting", "host_total", "host_free", "all_limits", "over_host"}`.
+  `all_limits` is the sum of this limit over all machines after the approval. `over_host`
+  is true when this sum is more than the host has. A number that the app does not know is
+  null. Above the machine setting or the host, `grant` is null, and `grant_problem` has
+  the code `conflict`.
+- A decided request for `limits` has `not_applied`: the approved fields that Incus does
+  not have yet. Its `decision` also has `changes`, `written` and `before` (design-machine
+  section 5.10).
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
   An approval with a `duration` also has `ends_at`, the end of the hosts. The key is
@@ -2002,7 +2019,8 @@ a `request_decision` item into the inbox.
   is a wrong subset: the approval and the dry run fail with 400. For `egress`, it
   is a list of hosts of the request. The app refuses a list that leaves out a
   host which a wildcard of the list covers, unless the agent could reach it
-  before. The other rules here are for `ha_scope`. A requested control entity
+  before. For `limits`, it is an object with some of the asked fields, each with at most
+  the asked value. The other rules here are for `ha_scope`. A requested control entity
   can be in `subset.read`: the agent then gets read access only.
   `subset.services.any` can be true only when the request asks for it. The
   app checks an old `level` field and ignores it.
@@ -2104,6 +2122,10 @@ undoes a decision. The channel of the agent has no such route.
   above, and it needs no HA data. When the undo would remove nothing and the agent
   still has a part of the grant, it fails with 409 `conflict`. The next rules
   are for `ha_scope`.
+- For `limits`, the undo gives the machine and the definition their old values back. It
+  keeps a limit that has another value now, and a limit when the machine uses more than
+  90 % of the old one. It fails with 409 `conflict` when it can give back no limit. The
+  agent gets a `limits_changed` wake.
 - For `automation_change`, the undo of an approval or of a change with no question
   puts the content before the change back into HA, or deletes a new automation. The
   state is then `revoked`. It fails with 409 `conflict` when HA has another content
