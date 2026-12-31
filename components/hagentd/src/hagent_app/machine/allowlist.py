@@ -238,7 +238,6 @@ def check_terminal(command: Sequence[str]) -> None:
 type Check = Callable[[str, MachinePaths, MachineConfig], bool]
 
 _INT = re.compile(r"[1-9][0-9]{0,12}")
-_SHARE = r"[1-9][0-9]?%|100%"
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -256,15 +255,11 @@ def _idmap_base(value: str, _: MachinePaths, config: MachineConfig) -> bool:
 
 # Each config key that the outer shell may write, with its check.
 CONFIG_KEYS: Mapping[str, Check] = {
-    # The app writes MiB and a time of 100 ms. After a revert, it also writes back what
-    # a person set in Incus (``limits.kept_config``).
     "limits.memory": lambda v, _p, _c: (
-        re.fullmatch(rf"[1-9][0-9]{{0,7}}MiB|[1-9][0-9]{{0,15}}B|{_SHARE}", v)
-        is not None
+        re.fullmatch(r"[1-9][0-9]{0,7}MiB", v) is not None
     ),
     "limits.cpu.allowance": lambda v, _p, _c: (
-        re.fullmatch(rf"[1-9][0-9]{{0,4}}ms/[1-9][0-9]{{0,4}}ms|{_SHARE}", v)
-        is not None
+        re.fullmatch(r"[1-9][0-9]{0,4}ms/100ms", v) is not None
     ),
     "limits.processes": lambda v, _p, _c: _INT.fullmatch(v) is not None,
     "security.idmap.isolated": lambda v, _p, _c: v == "true",
@@ -519,16 +514,38 @@ RETIRED_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]]
 }
 
 
+# The other forms of a limit that a person can set in Incus. Only a revert writes them,
+# and only the value that the machine had directly before it.
+_SHARE = r"[1-9][0-9]?%|100%"
+HAND_SET = {
+    "limits.memory": re.compile(rf"[1-9][0-9]{{0,15}}B|{_SHARE}"),
+    "limits.cpu.allowance": re.compile(
+        rf"[1-9][0-9]{{0,4}}ms/[1-9][0-9]{{0,4}}ms|{_SHARE}"
+    ),
+}
+
+
+def _hand_set(key: str, value: str, kept: Mapping[str, str]) -> bool:
+    form = HAND_SET.get(key)
+    return form is not None and kept.get(key) == value and bool(form.fullmatch(value))
+
+
 def check_config(
-    config: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+    config: Mapping[str, Any],
+    paths: MachinePaths,
+    settings: MachineConfig,
+    kept: Mapping[str, str] | None = None,
 ) -> None:
-    """Raise ``ForbiddenConfigError`` unless each key and value passes."""
+    """Raise ``ForbiddenConfigError`` unless each key and value passes. ``kept`` holds
+    the limits from before a revert: they can also have a form of ``HAND_SET``."""
     for key, value in config.items():
         check = CONFIG_KEYS.get(key)
         if check is None:
             msg = f"config key {key!r} is not on the allowlist"
             raise ForbiddenConfigError(msg)
-        if not isinstance(value, str) or not check(value, paths, settings):
+        if not isinstance(value, str) or not (
+            check(value, paths, settings) or _hand_set(key, value, kept or {})
+        ):
             msg = f"config value of {key!r} is not allowed"
             raise ForbiddenConfigError(msg)
 
@@ -605,12 +622,16 @@ def check_create(
 
 
 def check_patch(
-    body: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+    body: Mapping[str, Any],
+    paths: MachinePaths,
+    settings: MachineConfig,
+    kept: Mapping[str, str] | None = None,
 ) -> None:
-    """Check the body of an instance patch. Raise ``ForbiddenConfigError``."""
+    """Check the body of an instance patch. Raise ``ForbiddenConfigError``.
+    ``kept``: see ``check_config``."""
     extra = set(body) - {"config", "devices"}
     if extra:
         msg = f"instance fields not allowed: {sorted(extra)}"
         raise ForbiddenConfigError(msg)
-    check_config(body.get("config", {}), paths, settings)
+    check_config(body.get("config", {}), paths, settings, kept)
     check_devices(body.get("devices", {}), paths)

@@ -238,6 +238,8 @@ async def test_a_refused_patch_sends_no_request(shell: Shell) -> None:
         {"config": {"security.privileged": "true"}},
         {"config": {"raw.seccomp": "2\ndenylist\n"}},
         {"config": {"raw.seccomp": ""}},
+        # Only a revert writes a part of the host, and only one that was there.
+        {"config": {"limits.memory": "50%"}},
         # The text without its last line.
         {"config": {"raw.seccomp": "".join(RAW_SECCOMP.splitlines(True)[:-1])}},
         {"devices": {"host": {"type": "disk", "source": "/", "path": "/host"}}},

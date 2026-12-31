@@ -534,12 +534,17 @@ class IncusClient:
             raise ValueError(msg)
 
     async def patch(
-        self, name: str, body: Mapping[str, Any], paths: MachinePaths
+        self,
+        name: str,
+        body: Mapping[str, Any],
+        paths: MachinePaths,
+        *,
+        kept: Mapping[str, str] | None = None,
     ) -> None:
         """Change config keys or devices. The allowlist checks the body
-        first."""
+        first. ``kept``: the limits from before a revert (``check_config``)."""
         self._target(name, paths, "patch")
-        check_patch(body, paths, self._config)
+        check_patch(body, paths, self._config, kept)
         await self._request("PATCH", f"/1.0/instances/{quote(name)}", body)
 
     # ----------------------------------------------------------- images

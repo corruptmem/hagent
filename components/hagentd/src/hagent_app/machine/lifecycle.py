@@ -1341,7 +1341,8 @@ class Machines:
                 source = next((s for s in found if s.get("name") == before), data)
             old = source.get("config") or {}
             config = self._instance_config(agent_id, base, paths)
-            config |= kept_config(old)
+            kept = kept_config(old)
+            config |= kept
             if old.get(LIMITS_KEY):
                 config[LIMITS_KEY] = old[LIMITS_KEY]
             new_devices = self._devices(paths, reserve=False, agent_id=agent_id)
@@ -1351,7 +1352,10 @@ class Machines:
             if size is not None:
                 new_devices[ROOT_DEVICE]["size"] = f"{size}B"
             await self._incus.patch(
-                paths.machine, {"config": config, "devices": new_devices}, paths
+                paths.machine,
+                {"config": config, "devices": new_devices},
+                paths,
+                kept=kept,
             )
             for name in RETIRED_DEVICES:
                 if name in devices:

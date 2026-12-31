@@ -100,8 +100,9 @@ def size_bytes(text: Any) -> int | None:
 
 
 def kept_config(config: Mapping[str, Any]) -> dict[str, str]:
-    """The limits of ``config`` in the forms that the app may write
-    (``allowlist.CONFIG_KEYS``), without a change of a value. It has no disk."""
+    """The limits of ``config`` in the forms that a revert may write
+    (``allowlist.CONFIG_KEYS`` and ``HAND_SET``), without a change of a value. It has
+    no disk."""
     found = {
         key: str(config[key])
         for key in ("limits.memory", "limits.cpu.allowance", "limits.processes")
