@@ -7,7 +7,8 @@
  * reads or that builds up (TASK-266.3), show here too, and so does a program that
  * ends again and again (TASK-293.19). The inbox items wait, and
  * the agent posts nothing about it. So the chat, the status panel and the
- * machine screen show the cause.
+ * machine screen show the cause. A public remote of a repository
+ * (TASK-66.11) is a warning in the same place, and it stops no work.
  */
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -30,6 +31,7 @@ const TITLES: Record<string, string> = {
   inbox_behind: "Items build up in an inbox of the agent",
   inbox_limit: "hagent refused inbox items of the agent",
   model_not_callable: "The default model of the agent is blocked",
+  remote_public: "A repository of the agent is public",
 };
 const NO_MODEL = "The agent cannot call its model";
 const NO_READER = "Nobody reads an inbox of the agent";
@@ -42,9 +44,20 @@ const titleOf = (p: MachineProblem) =>
     ? NO_READER
     : (TITLES[p.code] ?? NO_MODEL);
 
+const isPublic = (p: MachineProblem) => p.code === "remote_public";
+
 /** The chat still works with these problems. */
 const chatWorks = (p: MachineProblem) =>
-  isNamed(p) || p.code === "inbox_behind" || p.code === "inbox_limit";
+  isNamed(p) ||
+  isPublic(p) ||
+  p.code === "inbox_behind" ||
+  p.code === "inbox_limit";
+
+/** The title when the chat works, and the problems are of more than one kind. */
+const mixedTitle = (problems: MachineProblem[]) =>
+  problems.some(isPublic)
+    ? "The agent has warnings"
+    : "The inboxes of the agent have problems";
 
 /** A restart stops a program that only works for a long time, so the logs
  * come first. */
@@ -93,10 +106,12 @@ export function MachineProblems({ agentId }: { agentId: string }) {
     : titles.size === 1
       ? first
       : data.problems.every(chatWorks)
-        ? "The inboxes of the agent have problems"
+        ? mixedTitle(data.problems)
         : "The agent cannot work";
   // The number is about the inbox of the chat.
-  const waiting = data.problems.every(isNamed) ? 0 : data.waiting;
+  const waiting = data.problems.every((p) => isNamed(p) || isPublic(p))
+    ? 0
+    : data.waiting;
   return (
     <div className="warning-box machine-problems" role="status">
       <strong>{title}</strong>
@@ -128,7 +143,9 @@ export function MachineProblems({ agentId }: { agentId: string }) {
                 ? "Time"
                 : p.code === "inbox_behind"
                   ? "Waiting since"
-                  : "Last try"}
+                  : isPublic(p)
+                    ? "Seen as public"
+                    : "Last try"}
               : {formatDate(p.since)}
             </p>
           ) : null}

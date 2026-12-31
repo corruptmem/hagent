@@ -126,6 +126,18 @@ class RemoteConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class PublicRemote:
+    """A remote with push on that the last public check found public.
+    ``name`` is the repository. ``changed_at`` is the time at which the
+    check saw it change from private, or ``None``."""
+
+    name: str
+    url: str
+    allow_public: bool
+    changed_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class PushSecret:
     """The credential of a push: a ``token`` (HTTPS) or an SSH ``key`` (the
     private key in OpenSSH form)."""

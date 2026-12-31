@@ -120,6 +120,34 @@ describe("the repositories of a machine (TASK-241.7)", () => {
     expect(row.getByText(/push_failed/)).toBeVisible();
   });
 
+  it("marks a public repository (TASK-66.11)", async () => {
+    app([
+      repo({
+        remote: { url: URL_A, push: true, allow_public: true },
+        push: { ...repo().push, visibility: "public" },
+      }),
+    ]);
+    const panel = await open();
+    expect(await panel.findByText("Public repository")).toBeVisible();
+  });
+
+  it("drops the confirmation for a public repository with a new address", async () => {
+    app([repo({ remote: { url: URL_A, push: true, allow_public: true } })]);
+    const panel = await open();
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Change remote" }),
+    );
+    const allow = panel.getByRole("checkbox", {
+      name: "Allow a public repository",
+    });
+    expect(allow).toBeChecked();
+    await userEvent.type(
+      panel.getByRole("textbox", { name: "GitHub repository" }),
+      "-other",
+    );
+    expect(allow).not.toBeChecked();
+  });
+
   it("saves the remote in the definition of the agent", async () => {
     const { calls } = app([repo()]);
     const panel = await open();

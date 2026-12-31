@@ -6567,6 +6567,7 @@ null. `log` is a list of lines, empty for each code but `agent_not_started`:
 | `model_not_callable` | The app blocks the model that a program with no model setting must use: the saved choice of an older machine, else the first row of `allowed_models`. Another model can be callable, because a program must not skip a blocked choice. The app does not know the setting of a program, so the message says that a program with its own model can still work. The UI adds the steps to another model (section 5.4). | The relay and price checks of `allowed_models` in `GET /self`. |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). Or the app refused it for an effort cap (section 5.1). `since` is the time of that call. | the model calls of the meter, and the last check of each capped model in the memory of the app |
+| `remote_public` | The GitHub repository of a remote is public (section 21.7). This is a warning: it stops no work, and no item waits for it. One for each repository. | the last public check of the push |
 
 - **An agent that does not start.** The app looks at the journal of the machine only when
   no program read the inbox `default` for 10 s, and at most once each 15 s. So an agent
@@ -8448,6 +8449,21 @@ of the agent.
 `RemotePusher` pushes `main` of the mirror. It reads the mirrors through a
 `PushSource`. The backoff, the check of a public repository and the
 fail-closed rules apply.
+
+**A public remote (TASK-66.11).** The app pushes to a public repository only
+with `allow_public`. This is the second confirmation of the operator. The UI
+removes it when the operator changes the address of the remote. The app shows a
+warning with the problems of the agent (`remote_public`, section 18.8), and
+`/repos` marks the repository:
+
+- With no `allow_public`, the warning shows while the repository is public.
+- With `allow_public`, the warning shows for 7 days after the daily check sees
+  the repository change from private to public. A repository that was public at
+  the first check shows no warning.
+- A remote with `push` off has no check and no warning.
+
+"Copy now" checks a public remote again at once. So a warning ends as soon as
+the operator makes the repository private.
 
 The token comes from `GitHubComponent.push_secret_for(url)`. It is an
 installation token with `contents: write`, narrowed to the one repository

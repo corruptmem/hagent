@@ -62,6 +62,29 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(within(box).getByText("10 inbox items wait.")).toBeVisible();
   });
 
+  it("warns of a public repository with no waiting items (TASK-66.11)", async () => {
+    const message = "The GitHub repository of climate-agent is public";
+    machineApp({
+      problems: [
+        {
+          code: "remote_public",
+          message,
+          since: "2026-12-10T10:00:00+00:00",
+          until: null,
+        },
+      ],
+      waiting: 3,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText(
+      "A repository of the agent is public",
+    );
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(message)).toBeVisible();
+    expect(box.getByText(/^Seen as public: /)).toBeVisible();
+    expect(box.queryByText(/inbox items wait/)).toBeNull();
+  });
+
   it("names the full disk and the next step (TASK-210.38)", async () => {
     const message = "The machine does not start. Next step: start the service";
     const disk = {

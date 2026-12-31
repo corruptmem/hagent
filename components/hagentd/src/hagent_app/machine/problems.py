@@ -3,7 +3,8 @@ TASK-210.36, TASK-210.38, design-machine section 18.8).
 
 A **problem** is a cause that stays until the operator or a new budget day
 ends it. The items of the inbox then wait, and the agent posts nothing about
-it. The operator sees the problem in the UI.
+it. The operator sees the problem in the UI. One warning stops no work: a
+repository of the agent has a public remote (TASK-66.11).
 
 Each problem comes from the records of the app: the checks of the relay, the
 budgets, the model calls of the meter and the reads of the inbox. No value comes
@@ -28,6 +29,7 @@ from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.pool import SERVICE
 from hagent_app.providers.errors import IN_FLIGHT_REASON, QUOTA_CODES
 from hagent_app.providers.meter import SpentBudget
+from hagent_app.repos.remote import PublicRemote
 
 # The statuses of a call that fails again in the same way. 408 and 429 pass,
 # and so does a 5xx. The default agent has the same list. An account with no
@@ -290,6 +292,36 @@ def limit_problems(hits: Sequence[inbox_rows.LimitHit]) -> list[Problem]:
         )
         for hit in hits
     ]
+
+
+def public_remote_problems(
+    found: Sequence[PublicRemote], now: datetime
+) -> list[Problem]:
+    """One warning for each public remote (TASK-66.11). A remote with no second
+    confirmation (``allow_public``) shows while it is public: the app does not
+    push to it. A remote with it shows for ``DAYS`` days after it became public
+    on GitHub. A remote that the operator knew as public shows nothing."""
+    out = []
+    for r in found:
+        if not r.allow_public:
+            text = (
+                f"The GitHub repository of {r.name} is public: {r.url}. hagent does"
+                " not push to it. Next step: make it private on GitHub and select"
+                " Copy now in /repos, or allow a public repository in /repos."
+            )
+        elif r.changed_at is not None and now - datetime.fromisoformat(
+            r.changed_at
+        ) < timedelta(days=DAYS):
+            text = (
+                f"The GitHub repository of {r.name} became public: {r.url}. hagent"
+                " still pushes to it, because its remote allows a public repository."
+                " Anyone can read it. Next step: make it private on GitHub, or"
+                " remove the remote in /repos."
+            )
+        else:
+            continue
+        out.append(Problem("remote_public", text, since=r.changed_at))
+    return out
 
 
 def choice_problem(cause: str) -> Problem:

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents.api import AgentsApi
 from hagent_app.http.server import HttpServer
+from hagent_app.repos.remote import PublicRemote
 from helpers.wait import wait_until
 from test_machine_chat import Env, env
 
@@ -62,3 +64,20 @@ async def test_an_operator_save_reaches_the_pusher(env: Env) -> None:
     )
     assert status == 400
     assert body["error"]["code"] == "bad_request"
+
+
+async def test_a_public_remote_shows_in_the_problems(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await env.machine_agent()
+    repos = env.machine.repos
+    assert repos is not None
+
+    async def public(agent_id: str) -> list[PublicRemote]:
+        assert agent_id == agent.id
+        return [PublicRemote("climate-agent", GITHUB, False, None)]
+
+    monkeypatch.setattr(repos, "public_remotes", public)
+    found = await env.machine.problems(agent, waiting=False)
+    [problem] = [p for p in found if p.code == "remote_public"]
+    assert GITHUB in problem.message
