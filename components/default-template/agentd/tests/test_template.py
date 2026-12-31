@@ -27,7 +27,6 @@ from agent_cli.template import (
     choices,
     manifest,
     settings_of,
-    switched_off,
 )
 from agent_cli.terminal import Front
 
@@ -248,7 +247,38 @@ async def test_the_skills_keep_the_prompt_cache(settings: Settings) -> None:
         assert len(_marks(body)) <= 4
 
 
-def test_a_broken_skill_of_the_agent_stops_nothing(tmp_path: Path) -> None:
-    (tmp_path / "own" / "bad").mkdir(parents=True)
-    (tmp_path / "own" / "bad" / "SKILL.md").write_text("no front matter")
-    assert switched_off(tmp_path, tmp_path / "own") == frozenset()
+# The agent can edit its skills, so each of these can be there.
+BROKEN: dict[str, bytes] = {
+    "bad-yaml": b"---\nname: [x\ndescription: d\n---\nText.\n",
+    "tab-yaml": b"---\nname: tab-yaml\n\tdescription: d\n---\nText.\n",
+    "colon-yaml": b"---\nname: colon-yaml\ndescription: Use it: now\n---\nText.\n",
+    "no-front": b"Text.\n",
+    "open-front": b"---\nname: open-front\n",
+    "empty": b"",
+    "not-text": b"---\nname: not-text\ndescription: \xff\xfe\n---\nText.\n",
+    "other-name": b"---\nname: zzz\ndescription: d\n---\nText.\n",
+    "no-description": b"---\nname: no-description\n---\nText.\n",
+    "a-list": b"---\n- a\n---\nText.\n",
+    "a-word": b"---\nname: a-word\ndescription: d\nmetadata: hi\n---\nText.\n",
+}
+
+
+@pytest.mark.parametrize("name", [*BROKEN, "a-folder", "a-lost-link", "all"])
+async def test_a_broken_skill_of_the_agent_stops_no_turn(
+    settings: Settings, tmp_path: Path, name: str
+) -> None:
+    own = tmp_path / "own"
+    _skill(own, "good")
+    for one in BROKEN if name == "all" else [name]:
+        (own / one).mkdir()
+        file = own / one / "SKILL.md"
+        if one == "a-folder":
+            file.mkdir()
+        elif one == "a-lost-link":
+            file.symlink_to(tmp_path / "gone")
+        else:
+            file.write_bytes(BROKEN[one])
+    fake = FakeChannel()
+    text = await _instructions(replace(settings, skills=own), fake)
+    # The turn has its answer, and the other skill is there.
+    assert "How to good." in text

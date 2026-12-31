@@ -203,7 +203,14 @@ def switched_off(folder: Path, skills: Path) -> frozenset[str]:
         try:
             if file.parent.name not in chosen and not skill(file)["default"]:
                 off.add(file.parent.name)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            yaml.YAMLError,
+        ) as err:
             # The agent can change its skills. The loader of the skills says more.
             log.warning("the skill %s: %s", file.parent.name, log_cause(err))
     return frozenset(off)
