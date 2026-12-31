@@ -53,7 +53,7 @@ async def undo_limits(  # noqa: PLR0913 - the parts of one undo
 
     def done(conn: sqlite3.Connection, version: int | None) -> dict[str, Any]:
         plan: undo.Plan = parts["plan"]
-        keep_writes(conn, agent_id, parts["writes"], iso(now))
+        keep_writes(conn, agent_id, parts["writes"], plan.definition, iso(now))
         # The limits give no wake of a changed definition, and the agent must know
         # that it has less.
         event = {

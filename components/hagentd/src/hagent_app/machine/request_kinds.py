@@ -139,10 +139,11 @@ class RequestKind[A](CardKind[A]):
         conn: sqlite3.Connection,
         agent_id: str,
         facts: Mapping[str, Any],
+        definition: AgentDefinition,
         now: str,
     ) -> None:
         """More rows in the transaction of the approval. ``facts`` are those of
-        ``facts``."""
+        ``facts``, and ``definition`` is the one that the approval saves."""
 
     def undo_plan_at(  # noqa: PLR0913 - the parts of one undo
         self,
@@ -549,9 +550,10 @@ class LimitsRequest(RequestKind[Wanted]):
         conn: sqlite3.Connection,
         agent_id: str,
         facts: Mapping[str, Any],
+        definition: AgentDefinition,
         now: str,
     ) -> None:
-        limit_grants.keep_writes(conn, agent_id, facts["written"], now)
+        limit_grants.keep_writes(conn, agent_id, facts["written"], definition, now)
 
     def version_note(self, ident: str, asked: Wanted, granted: Wanted) -> str:
         return limit_grants.version_note(ident, asked, granted)

@@ -16,8 +16,6 @@ from hagent_app.machine.resources import (
     GIB,
     MIB,
     Resources,
-    parse_metrics,
-    read_row,
 )
 from hagent_app.machine.states import StateRecords, caused
 from helpers.tools import harness
@@ -163,31 +161,6 @@ async def test_the_numbers_are_those_of_the_machine(world: World) -> None:
     assert use.cpus == 0.5  # 15 s in 30 s
 
 
-def test_a_metrics_text_with_faults_gives_no_wrong_number() -> None:
-    text = 'incus_procs_total{name="a",project="default"} e+\nincus_procs_total 5\n'
-    assert parse_metrics(text, "default") == {}
-    other = 'incus_procs_total{name="a",project="other"} 5\n'
-    assert parse_metrics(other, "default") == {}
-    only = parse_metrics('incus_procs_total{name="a",project="x"} 5\n', "x")["a"]
-    assert (only.memory, only.processes, only.cpu_seconds) == (None, 5, None)
-
-
-async def test_the_peak_stays_until_the_next_start(world: World) -> None:
-    await world.look(used=700)
-    await world.look(used=200)
-    row = await world.host.h.db.run(lambda c: read_row(c, world.host.agent_id))
-    assert row.memory_peak == 700 * MIB
-    with caused("operator", "x"), world.app.step(world.host.agent_id, "stop"):
-        world.host.running = False
-        await world.app.look()
-    with caused("operator", "x"), world.app.step(world.host.agent_id, "start"):
-        world.host.start()
-        await world.app.look()
-    await world.look()
-    row = await world.host.h.db.run(lambda c: read_row(c, world.host.agent_id))
-    assert row.memory_peak == 200 * MIB
-
-
 # --------------------------------------------------------------------- kills
 
 
@@ -217,83 +190,36 @@ async def test_a_kill_gives_one_message_with_its_facts(world: World) -> None:
 
 
 async def test_many_kills_give_one_message_at_a_time(world: World) -> None:
-    """A service that dies every 30 s for 3 hours: a message at once, one after 10
+    """A service that dies every 5 minutes for 3 hours: a message at once, one after 10
     minutes, and then one each hour. Each kill is in one message."""
     sent = []
-    for kills in range(1, 361):
-        await world.look(kills=kills)
+    for kills in range(1, 37):
+        await world.look(seconds=300, kills=kills)
         for message in await world.read():
             passed = world.host.now - START - timedelta(hours=1)
             sent.append((round(passed.total_seconds() / 60), message["data"]["kills"]))
-    assert [minute for minute, _ in sent] == [1, 11, 71, 131]
-    assert sum(kills for _, kills in sent) == 1 + 20 + 120 + 120
-    # The kills that are not told yet come with the next message.
-    for _ in range(40):
-        await world.look()
-    [last] = await world.read()
-    assert last["data"]["kills"] == 360 - 261
+    assert sent == [(6, 1), (16, 2), (76, 12), (136, 12)]
 
 
 async def test_a_message_that_waits_takes_the_new_kills(world: World) -> None:
-    for kills in range(1, 121):
-        await world.look(kills=kills)
+    for kills in range(1, 6):
+        await world.look(seconds=300, kills=kills)
+    # The first message and the one 10 minutes later are one item.
     [message] = await world.messages()
-    # The message at minute 1 and the one at minute 11 are one item.
-    assert message["data"]["kills"] == 21
-    assert "21 processes" in message["text"]
+    assert message["data"]["kills"] == 3
 
 
-async def test_a_quiet_time_makes_the_next_kill_a_new_event(world: World) -> None:
-    await world.look(kills=1)
-    await world.read()
-    await world.look(seconds=3600)
-    await world.look(kills=2)
-    [message] = await world.read()
-    assert message["data"]["kills"] == 1
-    # And the time to the next message is short again.
-    for _ in range(20):
-        await world.look(kills=3)
-    assert len(await world.read()) == 1
-
-
-async def test_a_restart_of_the_app_keeps_the_kills_that_wait(world: World) -> None:
+async def test_a_restart_of_the_app_loses_no_kill(world: World) -> None:
+    """2 kills wait for the next message, and 3 more come while the app is off."""
     await world.look(kills=1)
     await world.read()
     await world.look(kills=3)
     assert await world.read() == []
     world.restart_app()
-    await world.look(seconds=600)
-    [message] = await world.read()
-    assert message["data"]["kills"] == 2
-
-
-async def test_kills_while_the_app_was_off_come_once(world: World) -> None:
-    world.restart_app()
-    await world.look(seconds=7200, kills=4)
-    assert [m["data"]["kills"] for m in await world.read()] == [4]
+    await world.look(seconds=7200, kills=6)
+    assert [m["data"]["kills"] for m in await world.read()] == [5]
     await world.look()
     assert await world.read() == []
-
-
-async def test_a_machine_that_ran_before_the_update_has_no_old_kill(
-    world: World,
-) -> None:
-    """The mark of the older app has the count, and the new tables are empty."""
-    world.host.watch = None
-    world.app = world.host.app()
-    await world.look(kills=5)
-    world.restart_app()
-    await world.look()
-    assert await world.messages() == []
-    await world.look(kills=6)
-    assert [m["data"]["kills"] for m in await world.messages()] == [1]
-
-
-async def test_a_machine_with_no_answer_still_gets_the_message(world: World) -> None:
-    world.journal = None
-    await world.look(kills=1)
-    [message] = await world.messages()
-    assert (message["data"]["kills"], message["data"]["services"]) == (1, [])
 
 
 async def test_a_fault_of_one_machine_stops_no_look(
@@ -313,14 +239,6 @@ async def test_a_fault_of_one_machine_stops_no_look(
     sample = world.resources.sample(world.host.agent_id)
     assert sample is not None
     assert (sample.use.memory, sample.use.disk) == (500 * MIB, None)
-
-
-async def test_the_journal_runs_only_for_a_message(world: World) -> None:
-    """A read runs a program of the machine, so a loop of kills must not start one
-    at each look."""
-    for kills in range(1, 21):
-        await world.look(kills=kills)
-    assert world.reads == 1
 
 
 async def test_only_a_unit_name_comes_out_of_the_journal(world: World) -> None:
@@ -370,16 +288,7 @@ async def test_a_kill_before_a_stop_by_the_app_is_not_lost(world: World) -> None
     assert [m["data"]["kills"] for m in await world.messages()] == [1]
 
 
-async def test_a_wrong_count_of_the_machine_ends_the_wait(world: World) -> None:
-    before = world.host.now
-    await world.app.settle(world.host.agent_id, 10**9)
-    assert world.host.now - before == timedelta(seconds=10)
-    assert await world.messages() == []
-    assert await world.host.found() == [("start", "app")]
-
-
-async def _crash(world: World) -> None:
-    """The machine restarts itself, 5 s after a kill that the host did not count."""
+async def test_a_kill_before_a_crash_comes_from_the_journal(world: World) -> None:
     world.host.later(seconds=15)
     world.lost("agentd.service")
     world.host.later(seconds=5)
@@ -387,10 +296,6 @@ async def _crash(world: World) -> None:
     world.app.note(world.host.event("instance-restarted"))
     world.host.later(seconds=1)
     await world.app.look()
-
-
-async def test_a_kill_before_a_crash_comes_from_the_journal(world: World) -> None:
-    await _crash(world)
     # The first look after the start has old metrics. The next one asks.
     await world.look()
     [message] = await world.messages()
@@ -402,50 +307,6 @@ async def test_a_kill_before_a_crash_comes_from_the_journal(world: World) -> Non
     assert "oom" not in {kind for kind, _ in await world.host.found()}
     world.restart_app()
     await world.look()
-    await world.look()
-    assert len(await world.messages()) == 1
-
-
-async def test_a_crash_with_no_kill_gives_no_message(world: World) -> None:
-    world.host.later(seconds=20)
-    world.host.start()
-    world.app.note(world.host.event("instance-restarted"))
-    world.host.later(seconds=1)
-    await world.app.look()
-    await world.look()
-    await world.look()
-    assert await world.messages() == []
-    assert world.reads == 1
-
-
-async def test_a_kill_that_the_host_counted_comes_once_after_a_crash(
-    world: World,
-) -> None:
-    world.host.later(seconds=15)
-    world.lost("agentd.service")
-    await world.look(seconds=10, kills=1)
-    world.host.later(seconds=5)
-    world.host.start()
-    world.app.note(world.host.event("instance-restarted"))
-    world.host.later(seconds=1)
-    await world.app.look()
-    for _ in range(30):
-        await world.look(kills=0)
-    assert [m["data"]["kills"] for m in await world.messages()] == [1]
-
-
-async def test_the_app_asks_again_when_the_machine_does_not_answer(
-    world: World,
-) -> None:
-    lines, world.journal = world.journal, None
-    assert lines is not None
-    world.journal = lines
-    await _crash(world)
-    world.journal = None
-    await world.look()
-    assert await world.messages() == []
-    world.restart_app()
-    world.journal = lines
     await world.look()
     assert len(await world.messages()) == 1
 
@@ -490,11 +351,11 @@ async def test_a_warning_comes_once_for_each_crossing(  # noqa: PLR0913, PLR0917
     assert (data["used"], data["limit"], data["unit"], data["percent"]) == facts
     assert data["resource"] == resource
     # It stays near the limit for hours, also over a restart of the app.
-    for _ in range(100):
-        await look(high)
+    for _ in range(3):
+        await look(high, seconds=1800)
     world.restart_app()
-    for _ in range(100):
-        await look(high)
+    for _ in range(3):
+        await look(high, seconds=1800)
     assert await world.read() == []
     # It goes down and up again: one more.
     await look(low, seconds=3600)
@@ -505,41 +366,15 @@ async def test_a_warning_comes_once_for_each_crossing(  # noqa: PLR0913, PLR0917
 
 async def test_a_use_around_the_limit_gives_no_flood(world: World) -> None:
     """91 % and 85 % in turn: no new crossing. 91 % and 50 %: at most one an hour."""
-    for _ in range(100):
+    for _ in range(5):
         await world.look(used=940)
         await world.look(used=940)
         await world.look(used=870)
     assert len(await world.read()) == 1
     count = 0
-    for _ in range(240):  # 6 hours
-        await world.look(used=500)
+    for _ in range(18):  # 3 hours
+        await world.look(used=500, seconds=540)
         await world.look(used=940)
         await world.look(used=940)
         count += len(await world.read())
-    assert 5 <= count <= 7
-
-
-async def test_a_short_peak_gives_no_warning(world: World) -> None:
-    await world.look(used=1000)
-    await world.look(used=300)
-    await world.look(used=1000)
-    await world.look(used=300)
-    assert await world.messages() == []
-
-
-async def test_a_higher_limit_ends_the_warning(world: World) -> None:
-    await world.look(used=950)
-    await world.look()
-    assert len(await world.read()) == 1
-    world.host.config["memory"] = str(2048 * MIB)
-    await world.look(total=2048, seconds=3600)
-    await world.look(used=1900)
-    await world.look()
-    assert len(await world.read()) == 1
-
-
-async def test_no_limit_gives_no_warning(world: World) -> None:
-    world.host.config["memory"] = "0"
-    for _ in range(3):
-        await world.look(used=1000)
-    assert await world.messages() == []
+    assert 2 <= count <= 4

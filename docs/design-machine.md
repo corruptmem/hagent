@@ -3362,7 +3362,8 @@ no route that writes one.
   write** in the same transaction: a row of `machine_limit_writes` with the value for
   Incus. The app then changes only these limits in Incus, with no restart of the machine,
   and deletes the rows. When Incus fails, the rows stay, and the app tries again. The
-  card says "Not applied yet" until Incus has the value.
+  card says "Not applied yet" until Incus has the value. When a person changes the limit in
+  the definition before that, the newer value wins, and the app drops the old row.
 - The decision holds `changes` (the text of each change), `written` (the values for
   Incus) and `before` (the old value of Incus and of the definition).
 - **Undo.** The app gives back the old value of Incus and the old value of the

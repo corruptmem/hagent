@@ -357,21 +357,48 @@ def _too_full(name: Field, old: float, use: float | None) -> str | None:
 
 
 def keep_writes(
-    conn: sqlite3.Connection, agent_id: str, writes: Mapping[Field, float], now: str
+    conn: sqlite3.Connection,
+    agent_id: str,
+    writes: Mapping[Field, float],
+    definition: AgentDefinition,
+    now: str,
 ) -> None:
-    """Note the limits that Incus must get, in the transaction of the decision."""
+    """Note the limits that Incus must get, in the transaction of the decision.
+    ``definition`` is the one that the decision saves."""
+    limits = definition.machine.limits
     conn.executemany(
         "INSERT OR REPLACE INTO machine_limit_writes (agent_id, field, value,"
-        " created_at) VALUES (?, ?, ?, ?)",
-        [(agent_id, name, float(value), now) for name, value in writes.items()],
+        " definition, created_at) VALUES (?, ?, ?, ?, ?)",
+        [
+            (agent_id, name, float(value), getattr(limits, name), now)
+            for name, value in writes.items()
+        ],
     )
 
 
-def read_writes(conn: sqlite3.Connection, agent_id: str) -> dict[Field, float]:
+def read_writes(
+    conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition
+) -> dict[Field, float]:
+    """The limits that Incus must get. A person can change the limit in the definition
+    after the decision. That is the newer decision, so the row does not count."""
     rows = conn.execute(
-        "SELECT field, value FROM machine_limit_writes WHERE agent_id = ?", (agent_id,)
+        "SELECT field, value, definition FROM machine_limit_writes WHERE agent_id = ?",
+        (agent_id,),
     )
-    return {r[0]: r[1] for r in rows}
+    limits = definition.machine.limits
+    return {r[0]: r[1] for r in rows if getattr(limits, r[0]) == r[2]}
+
+
+def drop_old_writes(
+    conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition
+) -> None:
+    """Delete the rows that a newer definition replaced."""
+    limits = definition.machine.limits
+    conn.executemany(
+        "DELETE FROM machine_limit_writes WHERE agent_id = ? AND field = ?"
+        " AND definition IS NOT ?",
+        [(agent_id, name, getattr(limits, name)) for name in FIELDS],
+    )
 
 
 def end_writes(

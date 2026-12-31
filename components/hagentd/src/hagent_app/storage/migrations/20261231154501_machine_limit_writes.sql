@@ -4,6 +4,9 @@
 -- and the app deletes it when Incus has the value. So a fault of Incus or a stop of
 -- the app loses no decision.
 --
+-- definition is the limit in the definition after the decision. When a person
+-- changes the definition later, the row does not count any more.
+--
 -- Cost: one new table. No row of another table changes.
 
 CREATE TABLE machine_limit_writes (
@@ -12,6 +15,7 @@ CREATE TABLE machine_limit_writes (
         'memory_mib', 'disk_gib', 'cpus', 'processes'
     )),
     value REAL NOT NULL,
+    definition REAL,
     created_at TEXT NOT NULL,
     PRIMARY KEY (agent_id, field)
 ) STRICT;

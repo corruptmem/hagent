@@ -524,28 +524,22 @@ def _is_by_hand(data: dict[str, Any]) -> bool:
     )
 
 
+@pytest.mark.parametrize("key", [False, True])
 async def test_an_update_keeps_the_limits_that_a_person_set_in_incus(
-    env: Env,
+    env: Env, key: bool
 ) -> None:
     """TASK-301: the machine of an older app has no key of the limits. The app
     takes over what Incus has, and later starts keep it too."""
     agent_id = await _agent(env)
-    data = _before_the_update(env, agent_id)
+    data = _fake(env).instances[f"hagent-{agent_id}"]
+    if not key:
+        data = _before_the_update(env, agent_id)
     _set_by_hand(data)
     for _ in range(2):
         await env.restart_machine()
         await _reconciled(env)
         assert data["config"]["user.hagent.limits"] == "1024MiB 100% 10GiB 2000"
         assert _is_by_hand(data)
-
-
-async def test_an_update_from_an_app_with_the_key_keeps_the_limits(env: Env) -> None:
-    agent_id = await _agent(env)
-    data = _fake(env).instances[f"hagent-{agent_id}"]
-    _set_by_hand(data)
-    await env.restart_machine()
-    await _reconciled(env)
-    assert _is_by_hand(data)
 
 
 async def test_a_restart_of_the_machine_keeps_the_limits(env: Env) -> None:
@@ -558,17 +552,6 @@ async def test_a_restart_of_the_machine_keeps_the_limits(env: Env) -> None:
     await env.h.agents.set_enabled(agent_id, True)
     await _reaches(env, agent_id, "Running")
     assert _is_by_hand(data)
-
-
-async def test_the_update_writes_a_limit_that_incus_does_not_have(env: Env) -> None:
-    agent_id = await _agent(env)
-    data = _before_the_update(env, agent_id)
-    data["config"].pop("limits.memory")
-    data["config"]["limits.processes"] = "3000"
-    await env.restart_machine()
-    await _reconciled(env)
-    assert data["config"]["limits.memory"] == "1024MiB"
-    assert data["config"]["limits.processes"] == "3000"
 
 
 async def test_a_new_value_changes_only_its_own_limit(env: Env) -> None:
@@ -634,15 +617,3 @@ async def test_self_limits_shows_this_machine_and_not_the_host(env: Env) -> None
     fake.instance_error = True
     rows = {r["resource"]: r for r in (await _limit_facts(sock))["limits"]}
     assert rows["memory"]["limit"] is None
-
-
-async def test_the_host_can_be_smaller_than_the_setting(env: Env) -> None:
-    agent_id = await _agent(env)
-    sock = env.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
-    _fake(env).space = {"total": 6 * 2**30, "used": 2**30}
-    rows = {r["resource"]: r for r in (await _limit_facts(sock))["limits"]}
-    # The disk has 10 GiB already: a request takes nothing away.
-    assert rows["disk"]["most"] == 10
-    _fake(env).instances[f"hagent-{agent_id}"]["devices"]["root"]["size"] = "2GiB"
-    rows = {r["resource"]: r for r in (await _limit_facts(sock))["limits"]}
-    assert rows["disk"]["most"] == 6

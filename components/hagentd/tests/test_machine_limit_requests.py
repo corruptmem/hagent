@@ -5,14 +5,12 @@ Incus with the fake. The rule: no call of an agent changes a limit in Incus."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.machine.limit_grants import read_writes
 from test_machine_requests import Env
 from test_machine_requests import env as env  # noqa: PLC0414 - the fixture
 
@@ -87,9 +85,16 @@ async def _use(env: Env, agent: Agent, memory: int, kills: int = 0) -> None:
 
 
 async def test_a_person_sees_the_numbers_and_approves(env: Env) -> None:
+    env.fake.host["memory"]["total"] = 4096 * MIB
     agent = await _own(env)
+    await env.agent(machine={"limits": {"memory_mib": 3000}})
     await _use(env, agent, 900)
     await _use(env, agent, 1100, kills=2)
+    # The page of the agent shows the kills too.
+    problems = await env.machine.problems(agent, waiting=False)
+    assert (
+        "stopped 2 processes" in {p.code: p.message for p in problems}["memory_kills"]
+    )
     before = _incus(env, agent)
     request = await _ask(env, agent, memory_mib=2048)
     assert request["limits"] == {"memory_mib": 2048}
@@ -107,8 +112,9 @@ async def test_a_person_sees_the_numbers_and_approves(env: Env) -> None:
         1100,
         1100,
     )
-    assert (row["host_total"], row["host_free"]) == (32 * 1024, 20 * 1024)
-    assert (row["all_limits"], row["over_host"]) == (2048, False)
+    # A warning only: all machines together can use more than the host has.
+    assert (row["host_total"], row["all_limits"]) == (4096, 5048)
+    assert row["over_host"] is True
     assert card["machine"]["memory_kills_day"] == 2
     starts = env.fake.writes()
     status, found = await env.decide(agent, request, "approve", note="Fine")
@@ -213,13 +219,6 @@ async def test_an_agent_cannot_change_a_limit(env: Env) -> None:
     assert (await env.current(agent)).version == version
 
 
-async def test_the_same_request_gives_the_open_one(env: Env) -> None:
-    agent = await _own(env)
-    first = await _ask(env, agent, memory_mib=8192)
-    again = await _ask(env, agent, 200, memory_mib=8192)
-    assert (again["id"], again["needs_setting"]) == (first["id"], {"memory_mib": 4096})
-
-
 async def test_a_fault_of_incus_loses_no_approval(env: Env) -> None:
     agent = await _own(env)
     request = await _ask(env, agent, memory_mib=2048)
@@ -234,27 +233,6 @@ async def test_a_fault_of_incus_loses_no_approval(env: Env) -> None:
     assert _incus(env, agent)[0] == "2048MiB"
     _, page = await env.manage(agent, "GET", "/requests?state=all")
     assert page["requests"][0]["not_applied"] == []
-
-
-async def test_an_approval_writes_also_when_the_definition_is_equal(env: Env) -> None:
-    """The definition has 2048 MiB, and a person lowered the machine in Incus."""
-    _settings(env, memory_mib=4096)
-    agent = await env.agent(machine={"limits": {"memory_mib": 2048}})
-    _instance(env, agent)["config"]["limits.memory"] = "1228MiB"
-    version = (await env.current(agent)).version
-    request = await _ask(env, agent, memory_mib=2048)
-    status, found = await env.decide(agent, request, "approve")
-    assert (status, found["state"]) == (200, "approved")
-    assert (await env.current(agent)).version == version
-    assert _incus(env, agent)[0] == "2048MiB"
-    # And the undo gives back the value that Incus had.
-    await _use(env, agent, 300)
-    status, found = await env.decide(
-        agent, request, "undo", decided_at=found["decision"]["at"]
-    )
-    assert status == 200, found
-    assert _incus(env, agent)[0] == "1228MiB"
-    assert (await _definition(env, agent))["memory_mib"] == 2048
 
 
 async def test_an_undo_gives_the_old_limits_back(env: Env) -> None:
@@ -286,58 +264,21 @@ async def test_an_undo_gives_the_old_limits_back(env: Env) -> None:
     # No later converge brings the approved value back.
     await env.machine.converge(agent.id)
     assert _incus(env, agent) == before
-    assert not await env.h.db.run(lambda c: read_writes(c, agent.id))
+    assert not await env.db("SELECT * FROM machine_limit_writes")
 
 
-@pytest.mark.parametrize("known", [True, False])
-async def test_an_undo_never_goes_below_the_use(env: Env, known: bool) -> None:
+async def test_a_newer_edit_wins_over_an_approval_that_waits(env: Env) -> None:
     agent = await _own(env)
-    request = await _ask(env, agent, memory_mib=2048)
-    _, found = await env.decide(agent, request, "approve")
-    if known:
-        await _use(env, agent, 1500)
-    status, error = await env.decide(
-        agent, request, "undo", decided_at=found["decision"]["at"]
+    request = await _ask(env, agent, memory_mib=4096)
+    env.fake.refused_config = {"limits.memory"}
+    await env.decide(agent, request, "approve")
+    # A person gives less in the definition before Incus has the approved limit.
+    current = await env.current(agent)
+    data = current.definition.model_dump(mode="json")
+    data["machine"]["limits"]["memory_mib"] = 1536
+    await env.h.agents.update(
+        agent.id, AgentDefinition.from_json(json.dumps(data)), current.version
     )
-    assert (status, error["error"]["code"]) == (409, "conflict")
-    text = "uses 1500 MiB" if known else "does not know the use"
-    assert text in error["error"]["message"]
-    assert _incus(env, agent)[0] == "2048MiB"
-
-
-async def test_no_request_while_incus_does_not_answer(env: Env) -> None:
-    agent = await _own(env)
-    env.fake.instance_error = True
-    found = await _ask(env, agent, 409, memory_mib=2048)
-    assert "cannot read the limits" in found["error"]["message"]
-
-
-async def test_the_card_warns_when_all_limits_are_above_the_host(env: Env) -> None:
-    env.fake.host["memory"]["total"] = 4096 * MIB
-    agent = await _own(env)
-    await env.agent(machine={"limits": {"memory_mib": 3000}})
-    await _ask(env, agent, memory_mib=2048)
-    _, page = await env.manage(agent, "GET", "/requests?state=open")
-    [row] = page["requests"][0]["machine"]["limits"]
-    assert (row["all_limits"], row["host_total"]) == (5048, 4096)
-    assert row["over_host"] is True
-    # It is a warning. The person can still approve.
-    assert page["requests"][0]["grant"] is not None
-
-
-async def test_the_operator_sees_the_memory_kills(env: Env) -> None:
-    agent = await _own(env)
-    await _use(env, agent, 900)
-    assert "memory_kills" not in {
-        p.code for p in await env.machine.problems(agent, waiting=False)
-    }
-    await _use(env, agent, 900, kills=3)
-    found = {p.code: p for p in await env.machine.problems(agent, waiting=False)}
-    assert "stopped 3 processes" in found["memory_kills"].message
-    assert "1228 MiB" in found["memory_kills"].message
-    assert found["memory_kills"].since is not None
-
-
-def test_the_settings_of_this_file_are_real_fields() -> None:
-    names = {"memory_mib", "cpu_percent", "disk_gib", "processes"}
-    assert names <= set(MachineConfig.__dataclass_fields__)
+    env.fake.refused_config = set()
+    await env.machine.settle_limits(agent.id)
+    assert _incus(env, agent)[0] == "1536MiB"

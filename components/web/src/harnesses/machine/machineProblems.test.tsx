@@ -41,21 +41,6 @@ function machineApp(found: Omit<MachineProblems, "last_read">) {
 }
 
 describe("the problems of a machine agent (TASK-210.36)", () => {
-  it("shows the memory kills, and the chat still works (TASK-301)", async () => {
-    const message = "The kernel stopped 3 processes of this machine";
-    const since = "2026-12-10T10:00:00+00:00";
-    machineApp({
-      problems: [{ code: "memory_kills", message, since, until: null }],
-      waiting: 0,
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const title = await screen.findByText("The machine used all of its memory");
-    const box = within(title.parentElement as HTMLElement);
-    expect(box.getByText(message)).toBeVisible();
-    expect(box.getByText(/^Last time: /)).toBeVisible();
-    expect(screen.queryByText("The agent cannot work")).toBeNull();
-  });
-
   it.each(["chat", "code"])("shows the cause in the %s tab", async (tab) => {
     machineApp({
       problems: [

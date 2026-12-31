@@ -218,7 +218,7 @@ class RequestDecisions:
             parts["ends_at"] = ends_at if changed else None
             parts["rest"] = kind.rest(asked, granted)
             facts = kind.facts(granted, agent.definition, agent.version, view)
-            parts.update(kind=kind, facts=facts)
+            parts.update(kind=kind, facts=facts, definition=definition)
             note = kind.version_note(ident, asked, granted)
             if parts["ends_at"] is not None:
                 note = f"{note} It ends at {ends_at}."[:MAX_VERSION_NOTE]
@@ -229,7 +229,9 @@ class RequestDecisions:
             whole = not rest
             extra = dict(parts["facts"] or {})
             if parts["facts"] is not None:
-                parts["kind"].approved(conn, agent_id, parts["facts"], iso(now))
+                parts["kind"].approved(
+                    conn, agent_id, parts["facts"], parts["definition"], iso(now)
+                )
             if end_time is not None:
                 extra["ends_at"] = end_time
             return end(
@@ -449,15 +451,19 @@ class RequestDecisions:
                     **card,
                 }
             )
-        return await self._with_pending(agent.id, found)
+        return await self._with_pending(agent, found)
 
     async def _with_pending(
-        self, agent_id: str, requests: list[dict[str, Any]]
+        self, agent: Agent, requests: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
         """Mark each approval of limits that Incus does not have yet (TASK-301)."""
         if not any(r["kind"] == LIMITS and r["decision"] for r in requests):
             return requests
-        waits = await self._requests().db.run(lambda c: read_writes(c, agent_id))
+        # ``agent`` can be from before the decision.
+        definition = (await self._service().get(agent.id)).definition
+        waits = await self._requests().db.run(
+            lambda c: read_writes(c, agent.id, definition)
+        )
         for request in requests:
             if request["kind"] == LIMITS and request["decision"]:
                 written = request["decision"].get("written") or {}

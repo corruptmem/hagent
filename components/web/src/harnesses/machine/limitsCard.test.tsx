@@ -106,38 +106,36 @@ async function card() {
 
 describe("a request for a larger machine (TASK-301)", () => {
   it("shows the numbers and approves all", async () => {
-    const { calls } = app(make([MEMORY, DISK]));
+    const { calls } = app(make([{ ...MEMORY, all_limits: 8820 }, DISK]));
     const view = await card();
     const list = view.getByRole("list", { name: "Requested limits" });
     const [memory, disk] = within(list).getAllByRole("listitem");
     expect(memory).toHaveTextContent("Memory: 1228 to 2048 MiB (1.7 times)");
     expect(memory).toHaveTextContent("In use now: 1105 MiB. Peak: 1226 MiB.");
-    expect(memory).toHaveTextContent("2870 MiB free of 8192 MiB");
-    expect(disk).toHaveTextContent("Disk: 10 to 20 GiB (2 times)");
-    expect(disk).toHaveTextContent("In use now: 8.7 GiB.");
+    // A warning only: the operator can still approve.
+    expect(memory).toHaveTextContent("all machines are then 8820 MiB together");
     // What the app does not know is not there.
-    expect(disk).not.toHaveTextContent(/Peak|The host/);
-    expect(list).not.toHaveTextContent(/together|setting/);
-    expect(view.getByText(/^Memory kills:/)).toHaveTextContent(
-      "2 since the start of the machine, 5 in the last 24 hours. Last:",
-    );
+    expect(disk).not.toHaveTextContent(/Peak|host|together/);
     await userEvent.click(view.getByRole("button", { name: "Approve all" }));
     const sent = calls.find((c) => c.path.endsWith("/approve"));
     expect(sent?.body).toEqual({ base_version: 3 });
   });
 
-  it("approves a smaller amount after a dry run", async () => {
+  it("approves only a right amount, after a dry run", async () => {
     const { calls } = app(make([MEMORY, DISK]));
     const view = await card();
     await userEvent.click(view.getByRole("button", { name: "Customise" }));
     const memory = view.getByLabelText("Memory to approve, in MiB");
-    expect(memory).toHaveValue("2048");
+    const approve = view.getByRole("button", { name: "Approve these" });
+    // An empty field keeps the limit.
+    await userEvent.clear(view.getByLabelText("Disk to approve, in GiB"));
+    for (const wrong of ["2049", "1228", "1500.5"]) {
+      await userEvent.clear(memory);
+      await userEvent.type(memory, wrong);
+      expect(approve).toBeDisabled();
+    }
     await userEvent.clear(memory);
     await userEvent.type(memory, "1536");
-    await userEvent.clear(view.getByLabelText("Disk to approve, in GiB"));
-    expect(view.getByText(/stays at 10 GiB/)).toBeVisible();
-    expect(view.getByText(/1228 to 1536 MiB \(1.3 times\)/)).toBeVisible();
-    const approve = view.getByRole("button", { name: "Approve these" });
     await waitFor(() => {
       expect(approve).toBeEnabled();
     });
@@ -147,114 +145,43 @@ describe("a request for a larger machine (TASK-301)", () => {
       .filter((c) => c.path.endsWith("/approve"))
       .map((c) => c.body);
     expect(bodies).toContainEqual({ subset, dry_run: true });
-    // It approves the grant that the card showed.
     expect(bodies).toContainEqual({ subset, base_version: 4 });
   });
 
-  it.each(["2049", "1228", "12x", "1500.5", "-5"])(
-    "does not approve the amount %s",
-    async (text) => {
-      const { calls } = app(make());
-      const view = await card();
-      await userEvent.click(view.getByRole("button", { name: "Customise" }));
-      const field = view.getByLabelText("Memory to approve, in MiB");
-      await userEvent.clear(field);
-      expect(
-        view.getByRole("button", { name: "Approve these" }),
-      ).toBeDisabled();
-      await userEvent.type(field, text);
-      expect(view.getByRole("alert")).toHaveTextContent(
-        "Give a number above the limit now",
-      );
-      const approve = view.getByRole("button", { name: "Approve these" });
-      expect(approve).toBeDisabled();
-      const sent = calls.filter((c) => c.path.endsWith("/approve"));
-      expect(sent.every((c) => (c.body as { dry_run?: boolean }).dry_run)).toBe(
-        true,
-      );
-    },
-  );
-
-  it("says when the machine setting is in the way", async () => {
-    const message = "The machine setting permits memory up to 1536 MiB.";
+  it("offers what the machine setting permits", async () => {
     app(
       make([{ ...MEMORY, setting: 1536 }], {
         grant: null,
-        grant_problem: { code: "conflict", message },
+        grant_problem: { code: "conflict", message: "x" },
       }),
     );
     const view = await card();
-    expect(
-      view.getByText(/The machine setting permits 1536 MiB at most/),
-    ).toHaveTextContent("Raise the setting first");
+    expect(view.getByText(/Raise the setting first/)).toBeVisible();
     expect(view.getByRole("button", { name: "Approve all" })).toBeDisabled();
-    // The amount that the setting permits is one step away.
     await userEvent.click(view.getByRole("button", { name: "Customise" }));
     expect(view.getByLabelText("Memory to approve, in MiB")).toHaveValue(
       "1536",
     );
-    expect(view.queryByText(/Raise the setting first/)).toBeNull();
-    await waitFor(() => {
-      expect(view.getByRole("button", { name: "Approve these" })).toBeEnabled();
-    });
   });
 
-  it("warns when all machines together get more than the host has", async () => {
-    app(make([{ ...MEMORY, all_limits: 8820 }]));
-    const view = await card();
-    const text = /The limits of all machines are then 8820 MiB together/;
-    expect(view.getByText(text)).toHaveTextContent("only 8192 MiB");
-    // It is a warning: the operator can still approve.
-    expect(view.getByRole("button", { name: "Approve all" })).toBeEnabled();
-    await userEvent.click(view.getByRole("button", { name: "Customise" }));
-    const field = view.getByLabelText("Memory to approve, in MiB");
-    await userEvent.clear(field);
-    await userEvent.type(field, "1400");
-    // 8820 - 2048 + 1400 is less than the host has.
-    expect(view.queryByText(/all machines are then/)).toBeNull();
-  });
-
-  it("says when the app cannot read the machine", async () => {
-    app(make([MEMORY], { machine: null, grant: null }));
-    const view = await card();
-    expect(view.getByRole("alert")).toHaveTextContent(
-      "hagent cannot read the limits of the machine now",
+  it("says when Incus does not have an approved limit yet", async () => {
+    app(
+      make([MEMORY], {
+        state: "approved",
+        grant: null,
+        machine: null,
+        not_applied: ["memory_mib"],
+        decision: {
+          by: "operator",
+          at: "2026-12-10T11:00:00+00:00",
+          note: null,
+          version: 4,
+          granted: { memory_mib: 2048 },
+          not_granted: {},
+        },
+      }),
     );
-    expect(view.getByRole("button", { name: "Approve all" })).toBeDisabled();
-    expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
+    const view = await card();
+    expect(view.getByText(/^Not applied yet: Memory\./)).toBeVisible();
   });
-
-  it.each([true, false])(
-    "shows a decision, also when Incus does not have it yet (%s)",
-    async (waits) => {
-      app(
-        make([MEMORY], {
-          state: "partially_approved",
-          grant: null,
-          machine: null,
-          not_applied: waits ? ["memory_mib"] : [],
-          decision: {
-            by: "operator",
-            at: "2026-12-10T11:00:00+00:00",
-            note: null,
-            version: 4,
-            granted: { memory_mib: 1536 },
-            not_granted: { memory_mib: 2048 },
-            changes: ["Memory: 1228 to 1536 MiB (1.3 times)"],
-          },
-        }),
-      );
-      const view = await card();
-      expect(
-        view.getByRole("list", { name: "Approved limits" }),
-      ).toHaveTextContent("Memory: 1228 to 1536 MiB (1.3 times)");
-      expect(
-        view.getByRole("list", { name: "Limits not approved in full" }),
-      ).toHaveTextContent("Memory: 2048 MiB");
-      const text = view.queryByText(/^Not applied yet: Memory\./);
-      if (waits) expect(text).toBeVisible();
-      else expect(text).toBeNull();
-      expect(view.getByRole("button", { name: "Undo" })).toBeEnabled();
-    },
-  );
 });

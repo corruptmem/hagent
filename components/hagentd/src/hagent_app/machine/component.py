@@ -116,6 +116,7 @@ from hagent_app.machine.limit_facts import (
 )
 from hagent_app.machine.limit_grants import (
     MachineView,
+    drop_old_writes,
     end_writes,
     for_incus,
     read_writes,
@@ -2317,9 +2318,16 @@ class MachineComponent:
 
     async def _limit_writes(self, agent_id: str) -> dict[Field, float]:
         """The approved limits that Incus does not have yet (TASK-301)."""
-        if self._db is None:
+        agent = await self._own_agent(agent_id)
+        if self._db is None or agent is None:
             return {}
-        return await self._db.run(lambda c: read_writes(c, agent_id))
+        definition = agent.definition
+
+        def read(conn: sqlite3.Connection) -> dict[Field, float]:
+            drop_old_writes(conn, agent_id, definition)
+            return read_writes(conn, agent_id, definition)
+
+        return await self._db.run(read)
 
     async def settle_limits(self, agent_id: str) -> None:
         """Give Incus the limits of a decision now. The answer to the person does not
