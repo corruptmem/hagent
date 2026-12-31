@@ -1,9 +1,10 @@
 ---
 id: TASK-299.3
 title: Template releases as a branch that an agent can merge
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31 13:38'
+updated_date: '2026-12-31 18:45'
 labels: []
 dependencies:
   - TASK-299.1
