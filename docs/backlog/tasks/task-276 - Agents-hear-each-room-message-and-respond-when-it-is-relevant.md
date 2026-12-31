@@ -1,11 +1,11 @@
 ---
 id: TASK-276
 title: Agents hear each room message and respond when it is relevant
-status: In Progress
+status: Done
 assignee:
   - '@lead'
 created_date: '2026-12-26 18:02'
-updated_date: '2026-12-29 14:38'
+updated_date: '2026-12-31 02:56'
 labels:
   - peers
   - machine
@@ -40,3 +40,9 @@ Full check at 329445d7: pass. Expected cost with the live agents (long history, 
 
 2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+All subtasks are done. Live since 2026-12-29; the default agent is in the images 1.2.0 and 1.2.1.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-248.1
 title: 'Definition model, scope check and load conversion'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-25 21:10'
+updated_date: '2026-12-31 02:57'
 labels:
   - security
 dependencies: []
@@ -72,3 +72,9 @@ GET /ha/api/services follows read_service_permitted (F4). The docs in design-mac
 
 2026-12-25 backlog review at 6339f742. Criterion 1: agents/definition.py and test_agent_definition.py. Criterion 2: test_ha_permissions_matrix.py. Criterion 5: test_tool_scope.py and test_machine_ha.py. Criterion 3: the conversion and the new form are tested, but no code of the app reads or writes agent.toml [core] since TASK-255.4. Criterion 4: agents/bounds.py still holds the rule, but no test covers it since TASK-255.3 removed the sub-agent tools.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The permission model is live. Overtaken parts, unchecked: no code reads agent.toml [core] since TASK-255.4 (criterion 3), and nothing makes an app sub-agent since TASK-255.3 (criterion 4). TASK-255.3 tracks the removal of the unused sub-agent code.
+<!-- SECTION:FINAL_SUMMARY:END -->

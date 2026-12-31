@@ -1,11 +1,11 @@
 ---
 id: TASK-255.5
 title: 'App: remove the knowledge stores'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-18 22:22'
-updated_date: '2026-12-25 21:11'
+updated_date: '2026-12-31 02:56'
 labels:
   - machine
   - app
@@ -24,7 +24,7 @@ Machine agents have no knowledge stores. Remove the knowledge package, sqlite-ve
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No module, route, setting, screen or dependency of the knowledge stores remains
+- [x] #1 No module, route, setting, screen or dependency of the knowledge stores remains
 - [x] #2 A new timestamp migration drops the knowledge tables
 - [x] #3 The touched tests, ruff and mypy pass
 <!-- AC:END -->
@@ -36,3 +36,9 @@ Builder removed knowledge/ and builtin/, sqlite-vec and pypdf (c3f68271, ecf7847
 
 2026-12-25 backlog review at 6339f742. Criterion 2: test_migration_drop_knowledge.py. Criterion 3: the touched tests, ruff and mypy pass. Criterion 1 stays open: tools/knowledge_tools.py stays for the client library, and each call fails with tool_removed. TASK-261.5 removes the client library.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The knowledge stores are gone, and TASK-261.5 removed the last file (tools/knowledge_tools.py). Checked in the source at 94c43f17.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-253
 title: 'Output attributes: any JSON value, HA size bounds'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-18 01:07'
-updated_date: '2026-12-25 21:10'
+updated_date: '2026-12-31 02:57'
 labels:
   - app
   - integration
@@ -54,3 +54,9 @@ Merged b6a09f41, pushed. Deployed to the VM 2026-12-18 01:54 UTC (rollback image
 
 2026-12-25 backlog review at 6339f742. Criteria 1, 2 and 6: test_output_attributes.py. Criterion 3: test_outputs.py of the integration and docs/link.md, revision 17. Criterion 5: api.md, link.md, test_client_library.py and the fragment. Criterion 4 is not true now: the Outputs tab went with the code harness (TASK-255.4), and the /outputs panel shows no attributes.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Live since link revision 17. Criterion 4 is void and unchecked: the Outputs tab went with the code harness (TASK-255.4).
+<!-- SECTION:FINAL_SUMMARY:END -->

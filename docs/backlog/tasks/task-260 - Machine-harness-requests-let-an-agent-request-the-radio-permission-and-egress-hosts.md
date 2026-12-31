@@ -3,11 +3,11 @@ id: TASK-260
 title: >-
   Machine harness requests: let an agent request the radio permission and egress
   hosts
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-22 02:12'
-updated_date: '2026-12-29 14:38'
+updated_date: '2026-12-31 02:56'
 labels:
   - machine
   - permissions
@@ -36,7 +36,7 @@ Context:
 - [x] #1 A machine agent can request tools.radio through POST /requests; the operator gets an Approve/Deny/Undo card; an approval turns the group on, and an undo turns it off
 - [x] #2 A machine agent can request one or more egress hosts with the same card flow; an approval adds exactly those hosts to machine.egress
 - [x] #3 A request for a permission that the agent already holds gives conflict, as an HA scope request does; the open-request and rate limits apply to the new kinds
-- [ ] #4 The default agent has a tool for the new requests, and the client library (hagent_runner) offers the same request; GET /self routes and the default-agent instructions describe them
+- [x] #4 The default agent has a tool for the new requests, and the client library (hagent_runner) offers the same request; GET /self routes and the default-agent instructions describe them
 - [x] #5 Tests prove that a request never changes the definition before an approval, and that a denied or expired request changes nothing
 - [x] #6 docs/api.md and design-machine.md describe the new request kinds
 <!-- AC:END -->
@@ -50,3 +50,9 @@ Context:
 
 2026-12-29: live since 14:32 UTC (app 6183fc3c on the VM) and 14:35 UTC (integration, link revision 23).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The instructions of the default agent in the images 1.2.0 and 1.2.1 have the commands request create-egress and create-radio. The client library no longer exists (TASK-261), so that part of criterion 4 is void.
+<!-- SECTION:FINAL_SUMMARY:END -->

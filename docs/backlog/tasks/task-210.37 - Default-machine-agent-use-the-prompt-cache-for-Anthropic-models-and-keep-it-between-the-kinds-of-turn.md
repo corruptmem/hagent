@@ -3,11 +3,11 @@ id: TASK-210.37
 title: >-
   Default machine agent: use the prompt cache for Anthropic models, and keep it
   between the kinds of turn
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-10 21:15'
-updated_date: '2026-12-25 21:15'
+updated_date: '2026-12-31 02:56'
 labels: []
 dependencies: []
 parent_task_id: TASK-210
@@ -56,3 +56,9 @@ Second round (2026-12-11): a call with cache marks that does not fit the rest of
 
 2026-12-25 backlog review: all criteria are checked. The task stays open for the measurement with a Claude model. It waits for an Anthropic key on the VM, not for live data, so the label observing is removed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+All criteria are proven. The extra measurement with a Claude model did not run: the VM has no Anthropic key.
+<!-- SECTION:FINAL_SUMMARY:END -->

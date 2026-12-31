@@ -1,10 +1,10 @@
 ---
 id: TASK-241
 title: Move live code agents to machine agents on the standalone install
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12 00:01'
-updated_date: '2026-12-25 21:06'
+updated_date: '2026-12-31 02:56'
 labels:
   - machine
   - deploy
@@ -40,3 +40,9 @@ Operator decisions 2026-12-12:
 
 2026-12-25 backlog review at 6339f742. In Progress, because the subtasks have finished work. Criterion 4: design-machine.md section 20.8 gives the procedure, with the repository, state/ and the cut-over. Criteria 1 to 3 stay open for the lead.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Overtaken. All live agents run as machine agents on the VM (ADR 2026-12-18). Criteria 1 to 3 describe a way back to harnesses that no longer exist, so they stay unchecked.
+<!-- SECTION:FINAL_SUMMARY:END -->

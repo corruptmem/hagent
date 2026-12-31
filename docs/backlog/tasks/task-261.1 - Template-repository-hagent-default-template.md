@@ -1,11 +1,11 @@
 ---
 id: TASK-261.1
 title: Template repository hagent-default-template
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-23 01:36'
-updated_date: '2026-12-25 21:11'
+updated_date: '2026-12-31 02:57'
 labels:
   - machine
 dependencies: []
@@ -41,3 +41,9 @@ G1 opened by the lead for commit ccf5a03. The repository corruptmem/hagent-defau
 
 2026-12-25 backlog review at 6339f742. The criteria are older than TASK-264.1. The repository now has agentd/ and image/, and no hagent_machine, manifest or setup script. Criteria 1 and 3 need new text before a check.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Overtaken. ADR 2026-12-29 keeps the default agent in this repository (TASK-281), so the separate template repository has no use. The criteria stay unchecked.
+<!-- SECTION:FINAL_SUMMARY:END -->

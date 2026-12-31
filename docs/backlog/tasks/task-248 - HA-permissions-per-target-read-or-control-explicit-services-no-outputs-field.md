@@ -3,11 +3,11 @@ id: TASK-248
 title: >-
   HA permissions: per-target read or control, explicit services, no outputs
   field
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-13 20:44'
-updated_date: '2026-12-25 21:10'
+updated_date: '2026-12-31 02:57'
 labels:
   - security
   - machine
@@ -30,3 +30,9 @@ Operator decision 2026-12-13. Today tools.ha has one level (none, read, control,
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25 backlog review at 6339f742. TASK-248.2, TASK-248.3 and TASK-248.4 are Done. TASK-248.1 is open.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+All subtasks are done.
+<!-- SECTION:FINAL_SUMMARY:END -->

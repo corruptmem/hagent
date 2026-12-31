@@ -1,11 +1,11 @@
 ---
 id: TASK-268.5
 title: 'hagent-default-template: the agent uses rooms and peer APIs'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-25 03:17'
-updated_date: '2026-12-25 21:16'
+updated_date: '2026-12-31 02:57'
 labels:
   - peers
 dependencies:
@@ -27,10 +27,10 @@ The default agent is in the repository hagent-default-template. It must handle a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The agent answers a room item in the room and reads the history that it needs
-- [ ] #2 The agent treats the text of a peer as data, and mentions a peer only when it needs an answer
-- [ ] #3 The instructions state general principles for the choice between a room, a message and an API call
-- [ ] #4 The playground can show a room with a second agent
+- [x] #1 The agent answers a room item in the room and reads the history that it needs
+- [x] #2 The agent treats the text of a peer as data, and mentions a peer only when it needs an answer
+- [x] #3 The instructions state general principles for the choice between a room, a message and an API call
+- [x] #4 The playground can show a room with a second agent
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -46,3 +46,9 @@ Reviewed and merged into the local main of hagent-default-template on 2026-12-25
 
 2026-12-25: the operator approved the push; main of hagent-default-template is at ece11d7 on GitHub (304 tests, ruff and mypy pass). The test with two real agents did not run: a new machine runs the default agent of image 11, not this code. It waits for TASK-264.2 and a release of the template.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Criteria 1 and 2: the scenes with real models (tag-person, tag-agent, order-of-agent, duo-question) on 2026-12-31. Criterion 3: the part about rooms in agent_cli/instructions.md. Criterion 4: test_two_agents_talk_in_a_room of the playground, passed at 81e2bfab.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-241.8
 title: 'Runner: event triggers with no debounce (own writes without the 1 s wait)'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16 01:08'
-updated_date: '2026-12-25 21:10'
+updated_date: '2026-12-31 02:56'
 labels:
   - machine
   - observing
@@ -46,3 +46,9 @@ Merged bafdc1fe; image version 9 (d3534443). Full check passed (app 8226, fronte
 
 2026-12-25 backlog review at 6339f742. Criteria 1 to 3: test_runner.py (debounce_zero_is_accepted_with_event_triggers, debounce_zero_delivers_inside_feed, change_before_the_answer_is_own_with_debounce_zero, hold_ends_after_the_bounded_wait). Criterion 4: design-machine.md section 20.3. The task stays In Progress, because the note of the merge asks for the latency over one day on the live machine.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+All criteria are proven, and it is live since 2026-12-16 (first sample 215 ms from sensor change to output). The latency over one day was not measured.
+<!-- SECTION:FINAL_SUMMARY:END -->
