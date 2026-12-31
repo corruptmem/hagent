@@ -12,8 +12,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -37,20 +38,18 @@ class _Process:
 
     pid = _NO_PROCESS
 
-    def __init__(self, work: Callable[[], _Result]) -> None:
+    def __init__(self, work: Coroutine[Any, Any, _Result]) -> None:
         self.stdout, self.stderr = asyncio.StreamReader(), asyncio.StreamReader()
         self.returncode: int | None = None
         self._ended = asyncio.Event()
-        self._work = work
-        asyncio.get_running_loop().call_soon(self._run)
+        self._task = asyncio.create_task(self._run(work))
 
-    def _run(self) -> None:
-        if self.returncode is None:
-            asyncio.get_running_loop().call_soon(self._end, *self._work())
-
-    def _end(self, code: int, out: bytes = b"", err: bytes = b"") -> None:
-        if self.returncode is None:
-            self.returncode = code
+    async def _run(self, work: Coroutine[Any, Any, _Result]) -> None:
+        result: _Result = (-9, b"", b"")
+        try:
+            result = await work
+        finally:
+            self.returncode, out, err = result
             self.stdout.feed_data(out)
             self.stderr.feed_data(err)
             self.stdout.feed_eof()
@@ -58,7 +57,7 @@ class _Process:
             self._ended.set()
 
     def kill(self) -> None:
-        self._end(-9)
+        self._task.cancel()
 
     async def wait(self) -> int:
         await self._ended.wait()
@@ -75,8 +74,19 @@ class FakeGit:
     def __init__(self) -> None:
         self.parents: dict[str, str | None] = {}
         self.stores: dict[Path, _Store] = {}
-        # The refs of each remote, by its address. Each one is private.
+        # The refs of each remote, by its address, and the public ones.
         self.remotes: dict[str, dict[str, str]] = {}
+        self.public: set[str] = set()
+        # The branches that the remote refuses.
+        self.refuse: set[str] = set()
+        # The names of the commands that ran.
+        self.started: list[str] = []
+        # By command. ``before``: the connection ends before the remote gets it.
+        # ``after``: the remote did it, and its answer does not arrive.
+        self.faults: dict[str, str] = {}
+        # A step before or after the next run of a command.
+        self.before: dict[str, Callable[[], Awaitable[None]]] = {}
+        self.after: dict[str, Callable[[], Awaitable[None]]] = {}
 
     def commit(self, name: str, parent: str | None = None) -> str:
         ident = hashlib.sha1(name.encode(), usedforsecurity=False).hexdigest()
@@ -111,7 +121,18 @@ class FakeGit:
         step: Callable[..., _Result] = getattr(self, "_" + name.replace("-", "_"))
         data = b"" if stdin is None or isinstance(stdin, int) else stdin.read()
         await asyncio.sleep(0)
-        return _Process(lambda: step(store, args, data))
+        self.started.append(name)
+        return _Process(self._work(name, partial(step, store, args, data)))
+
+    async def _work(self, name: str, step: Callable[[], _Result]) -> _Result:
+        if hook := self.before.pop(name, None):
+            await hook()
+        fault = self.faults.get(name)
+        result = (0, b"", b"") if fault == "before" else step()
+        await asyncio.sleep(0)
+        if hook := self.after.pop(name, None):
+            await hook()
+        return result if fault is None else (128, b"", b"fatal: Could not resolve host")
 
     def _init(self, store: Path, _args: list[str], _data: bytes) -> _Result:
         for folder in ("objects/pack", "refs"):
@@ -183,18 +204,28 @@ class FakeGit:
             store.commits.add(commit)
             commit = self.parents[commit]
 
-    def _ls_remote(self, _store: Path, _args: list[str], _data: bytes) -> _Result:
+    def _repack(self, _store: Path, _args: list[str], _data: bytes) -> _Result:
+        return 0, b"", b""
+
+    _prune = _repack
+
+    def _ls_remote(self, _store: Path, args: list[str], _data: bytes) -> _Result:
         # The app asks with no credential.
+        if args[-1] in self.public:
+            return 0, b"", b""
         return 128, b"", b"fatal: The requested URL returned error: 401"
 
     def _push(self, store: Path, args: list[str], _data: bytes) -> _Result:
         rest = args[args.index("--") + 1 :]
         leases = [a.partition("=")[2] for a in args if a.startswith("--force-with")]
         url, specs = rest[0], rest[1:]
-        remote = dict(self.remotes[url])
+        remote, bad = dict(self.remotes[url]), ""
         for spec in specs:
             new, ref = spec.split(":", 1)
             old = remote.get(ref)
+            if ref.removeprefix(HEADS) in self.refuse:
+                bad += f"!\t{spec}\t[remote rejected] (a rule)\n"
+                continue
             if new and new not in self.stores[store].commits:
                 return 128, b"", b"fatal: bad object"
             if leases:
@@ -206,7 +237,7 @@ class FakeGit:
             if not new:
                 del remote[ref]
         self.remotes[url] = remote
-        return 0, b"", b""
+        return int(bool(bad)), bad.encode(), b""
 
     def _receive_pack(self, store: Path, args: list[str], data: bytes) -> _Result:
         at = self.stores[store]

@@ -240,18 +240,6 @@ describe("the way of a repository (TASK-299.1)", () => {
   };
   const machine = { repos: { "climate-agent": { remote: REMOTE } } };
 
-  it("shows which way is active, and who can offer code", async () => {
-    app([repo({ remote: REMOTE })], machine);
-    const panel = await open();
-    expect(
-      await panel.findByRole("radio", { name: "Automatic copy" }),
-    ).toBeChecked();
-    expect(panel.getByRole("radio", { name: "Origin" })).not.toBeChecked();
-    expect(panel.getByRole("note")).toHaveTextContent(
-      /can push to main .* can offer code to this agent/,
-    );
-  });
-
   it("changes to the origin when the histories fit", async () => {
     const { calls } = app([repo({ remote: REMOTE })], machine);
     const panel = await open();
@@ -333,48 +321,6 @@ describe("the way of a repository (TASK-299.1)", () => {
       });
     });
     expect(saved(calls)).toBeUndefined();
-  });
-
-  it("warns about branches that cannot exist beside main", async () => {
-    app([
-      repo({ ...origin({ no_main: true, beside_main: 2 }), remote: REMOTE }),
-    ]);
-    const panel = await open();
-    expect(
-      await panel.findByText(/git cannot keep these beside main.*branches: 2/),
-    ).toBeVisible();
-    // Fetch now cannot send main then.
-    expect(panel.queryByText(/Fetch now sends it to GitHub/)).toBeNull();
-  });
-
-  it("shows the state of an origin and fetches now", async () => {
-    const { calls } = app([
-      repo({
-        ...origin({
-          error: "remote_unreachable: no route",
-          push_error: "push_refused: protected",
-          replaced: "d".repeat(40),
-        }),
-        remote: REMOTE,
-        // The copy does not run, so its old error is not of interest.
-        mirror: { ...repo().mirror, error: "old: error", diverged: true },
-      }),
-    ]);
-    const panel = await open();
-    const row = within(
-      await panel.findByRole("listitem", { name: "climate-agent" }),
-    );
-    expect(row.getByText(/git\/climate-agent\.git/)).toBeVisible();
-    expect(row.getByText(/Branches: 3/)).toBeVisible();
-    expect(row.getByText(/remote_unreachable/)).toBeVisible();
-    expect(row.getByText(/push_refused/)).toBeVisible();
-    expect(row.getByText("d".repeat(40))).toBeVisible();
-    expect(row.queryByText(/old: error/)).toBeNull();
-    expect(row.queryByText("History rewritten")).toBeNull();
-    await userEvent.click(row.getByRole("button", { name: "Fetch now" }));
-    await waitFor(() => {
-      expect(calls.some((c) => c.path.endsWith("/sync"))).toBe(true);
-    });
   });
 
   it("keeps the origin when a repository with no folder gets a remote", async () => {

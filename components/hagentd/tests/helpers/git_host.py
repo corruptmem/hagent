@@ -1,7 +1,7 @@
 """A git server that acts as GitHub, on 127.0.0.1 with TLS (TASK-299.1).
 
 ``git http-backend`` serves the repositories. A private repository, and each push, needs
-the token. The faults of ``GitHost`` stop a request at one exact place.
+the token.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import ipaddress
 import os
 import ssl
 import subprocess
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,10 +27,6 @@ from cryptography.x509.oid import NameOID
 TOKEN = "ghs_secret_token_of_the_test"
 
 
-async def _nothing() -> None:
-    return None
-
-
 @dataclass
 class GitHost:
     root: Path
@@ -41,12 +37,6 @@ class GitHost:
     seen: list[tuple[str, str, str | None]] = field(default_factory=list)
     down: bool = False
     redirect: str | None = None
-    # ``before``: the push ends before git gets it. ``after``: git took it, and the
-    # answer never arrives.
-    cut_push: str | None = None
-    # They run around git for a push.
-    before_push: Callable[[], Awaitable[None]] = _nothing
-    after_push: Callable[[], Awaitable[None]] = _nothing
 
     def url(self, name: str = "work") -> str:
         return f"https://127.0.0.1:{self.port}/example/{name}"
@@ -66,15 +56,6 @@ class GitHost:
             self.private.add(name)
         return path
 
-    def pushes(self) -> int:
-        return sum(m == "POST" and p.endswith("receive-pack") for m, p, _ in self.seen)
-
-    def fetches(self) -> int:
-        return sum(
-            m == "GET" and p.endswith("info/refs?service=git-upload-pack")
-            for m, p, _ in self.seen
-        )
-
     async def handle(self, request: web.Request) -> web.StreamResponse:
         word, _, value = request.headers.get("Authorization", "").partition(" ")
         password = None
@@ -93,24 +74,7 @@ class GitHost:
             )
         if not self.repo(name).is_dir():
             return web.Response(status=404, text="Repository not found.")
-        body = await request.read()
-        push = push and request.method == "POST"
-        if push:
-            await self.before_push()
-            if self.cut_push == "before":
-                return self._cut(request)
-        answer = await self._git(request, body)
-        if push:
-            await self.after_push()
-            if self.cut_push == "after":
-                return self._cut(request)
-        return answer
-
-    @staticmethod
-    def _cut(request: web.Request) -> web.Response:
-        assert request.transport is not None
-        request.transport.abort()
-        return web.Response()
+        return await self._git(request, await request.read())
 
     async def _git(self, request: web.Request, body: bytes) -> web.Response:
         env = {

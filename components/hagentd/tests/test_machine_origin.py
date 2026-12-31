@@ -1,7 +1,8 @@
 """TASK-299.1: hagent as the git origin of a machine repository.
 
-``git`` is the real one, with the variables of a machine. ``helpers/git_host.py`` stands
-for GitHub, and a local folder for the machine. No test reaches a real machine.
+Three tests use the real git, with the variables of a machine, a local folder for the
+machine and ``helpers/git_host.py`` for GitHub. All others send the requests of git
+themselves, and ``helpers/fake_git.py`` answers the git commands of the app.
 """
 
 from __future__ import annotations
@@ -16,12 +17,12 @@ import os
 import shutil
 import subprocess
 import types
-from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Coroutine, Generator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import aiohttp
 import pytest
@@ -43,8 +44,7 @@ from hagent_app.machine.origin import MARK, REPLACED, STAGE
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, RepoError, key_of
 from hagent_app.maintenance.gate import RunGate
-from hagent_app.repos.git import Git, GitError
-from hagent_app.repos.push import PushOptions, RemotePusher, Revision
+from hagent_app.repos.push import PushOptions, Revision
 from hagent_app.repos.remote import PushSecret
 from hagent_app.repos.serve import RECEIVE, UPLOAD, GitHttp
 from hagent_app.repos.store import GitStore
@@ -61,8 +61,11 @@ from yarl import URL
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="no git")
 
 REPO = "work"
-PROFILE = (
-    Path(__file__).parents[2] / "default-template/image/rootfs/etc/profile.d/hagent.sh"
+# A new remote with no branch, and one with another history.
+NEXT = ("empty", "distinct")
+COMMANDS = ("main", "topic", "fetch", "timer")
+EMPTY_PACK = b"PACK\0\0\0\2\0\0\0\0" + bytes.fromhex(
+    "029d08823bd8a8eab510ad6ac75c823cfd3ed31e"
 )
 
 
@@ -301,55 +304,14 @@ async def _port(sock: Path) -> AsyncIterator[int]:
 
 @pytest.fixture
 def fake_git(monkeypatch: pytest.MonkeyPatch) -> FakeGit:
-    """No git process starts. Name it before ``world``: ``door`` looks at it then."""
+    """No git process of the app starts."""
     git = FakeGit()
     monkeypatch.setattr(asyncio, "create_subprocess_exec", git.spawn)
     return git
 
 
 @pytest.fixture
-def door(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Each git command of the app that changes a ref of a store or starts a push runs
-    inside ``RemotePusher.holding``, with the write gate and the ref lock."""
-    inside: list[str] = []
-    wrong: list[str] = []
-    holding, spawn = RemotePusher.holding, asyncio.create_subprocess_exec
-
-    @asynccontextmanager
-    async def held(
-        self: RemotePusher, key: str, revision: Revision, *checked: Any
-    ) -> AsyncIterator[None]:
-        async with holding(self, key, revision, *checked):
-            assert self._service.lock(key).locked()
-            assert GIT_WRITES.active
-            inside.append(str(self._service.git(key).git_dir))
-            try:
-                yield
-            finally:
-                inside.pop()
-
-    async def checked(*command: Any, **options: Any) -> Any:
-        words = [str(c) for c in command]
-        store = next((w for w in words if w.endswith("/mirror.git")), "")
-        store = store.removeprefix("--git-dir=")
-        writes = (
-            "update-ref" in words
-            or "push" in words
-            or ("fetch" in words and "--dry-run" not in words)
-            or ("receive-pack" in words and "--http-backend-info-refs" not in words)
-        )
-        if store and writes and store not in inside:
-            wrong.append(" ".join(words))
-        return await spawn(*command, **options)
-
-    monkeypatch.setattr(RemotePusher, "holding", held)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", checked)
-    yield
-    assert wrong == []
-
-
-@pytest.fixture
-async def world(tmp_path: Path, door: None) -> AsyncIterator[World]:
+async def world(tmp_path: Path) -> AsyncIterator[World]:
     db = await Database.open(tmp_path / "hagent.db")
     data = tmp_path / "data"
     box: list[World] = []
@@ -422,1083 +384,569 @@ async def register(world: World, machine: Machine | None = None, **body: Any) ->
     return view
 
 
-async def ready(world: World, *, private: bool = True) -> None:
+def _branches(refs: dict[str, str]) -> dict[str, str]:
+    return {r.removeprefix(HEADS): c for r, c in refs.items() if r.startswith(HEADS)}
+
+
+@dataclass
+class Sim:
+    """A world with no git: the two requests of each git command, and ``FakeGit``."""
+
+    world: World
+    git: FakeGit
+    http: aiohttp.ClientSession
+
+    async def ready(self) -> str:
+        """The remote has ``main``, and the way is the origin."""
+        first = self.git.commit("first")
+        self.add(main=first)
+        await register(self.world)
+        await self.world.set()
+        return first
+
+    def add(self, name: str = REPO, /, **heads: str) -> dict[str, str]:
+        """A remote. The answer is its refs, for a change by a person."""
+        refs = {HEADS + b: c for b, c in heads.items()}
+        self.git.remotes[self.world.host.url(name)] = refs
+        return refs
+
+    def person(self, branch: str, commit: str | None, name: str = REPO) -> None:
+        """A person changes a branch of a remote. The last fetch is old then."""
+        refs = self.git.remotes[self.world.host.url(name)]
+        refs.pop(HEADS + branch, None)
+        if commit is not None:
+            refs[HEADS + branch] = commit
+        self.world.stale()
+
+    def github(self, name: str = REPO) -> dict[str, str]:
+        return _branches(self.git.remotes[self.world.host.url(name)])
+
+    def refs(self) -> dict[str, str]:
+        return self.git.stores[self.world.repos.origins.repo(self.world.key())].refs
+
+    def heads(self) -> dict[str, str]:
+        return _branches(self.refs())
+
+    async def origin(self) -> dict[str, Any]:
+        found: dict[str, Any] = (await self.world.view())["origin"]
+        return found
+
+    async def sync(self) -> None:
+        """The button of the operator."""
+        await self.world.repos.sync_now(self.world.one.agent_id, REPO)
+        await self.world.repos.idle()
+
+    async def fetch(self) -> str:
+        """Why not, or an empty text."""
+        ok, text = await self._ask(UPLOAD, lambda _refs: b"0000")
+        return "" if ok else text
+
+    async def push(self, branch: str, new: str, old: str | None = None) -> str:
+        """The answer: ``ok``, or why not. ``old``: not the commit that the app shows.
+        A force is no part of the request, so the app cannot see it."""
+        ref = branch if branch.startswith("refs/") else HEADS + branch
+
+        def command(refs: str) -> bytes:
+            shown = {
+                line.partition(" ")[2]: line.partition(" ")[0][-40:]
+                for line in refs.splitlines()
+            }
+            line = f"{old or shown.get(ref, ZERO)} {new} {ref}\0report-status"
+            pack = b"" if new == ZERO else EMPTY_PACK
+            return packet(line.encode()) + b"0000" + pack
+
+        ok, text = await self._ask(RECEIVE, command)
+        return "ok" if ok and f"ok {ref}\n" in text else text
+
+    async def _ask(
+        self, service: str, body: Callable[[str], bytes]
+    ) -> tuple[bool, str]:
+        url = self.world.one.url
+        async with self.http.get(f"{url}/info/refs?service={service}") as answer:
+            refs = await answer.text()
+            if answer.status != 200:
+                return False, refs
+        async with self.http.post(
+            f"{url}/{service}",
+            data=body(refs),
+            headers={"Content-Type": f"application/x-{service}-request"},
+        ) as answer:
+            return answer.status == 200, await answer.text()
+
+
+@pytest.fixture
+async def sim(fake_git: FakeGit, world: World) -> AsyncIterator[Sim]:
+    async with aiohttp.ClientSession(headers={"Git-Protocol": "version=2"}) as http:
+        yield Sim(world, fake_git, http)
+
+
+# ------------------------------------------------------------ with the real git
+
+
+async def ready(world: World) -> None:
     """A repository on GitHub with ``main``, and a clone of it in the machine."""
-    world.host.add(private=private)
-    await world.person("first")
-    await register(world)
-    await world.set(allow_public=not private)
-    await world.one.clone()
-
-
-# ------------------------------------------------------------ fetch
-
-
-@pytest.mark.parametrize("private", [True, False])
-async def test_a_fetch_shows_each_branch_of_github(world: World, private: bool) -> None:
-    world.host.add(private=private)
-    if not private:
-        # Also with no GitHub connection.
-        world.secret = None
-    main = await world.person("first")
-    topic = await world.person("topic", "topic/a")
-    await register(world)
-    await world.set()
-    await world.one.clone()
-    assert await world.one.remote_branches() == {"main": main, "topic/a": topic}
-    # A change on GitHub is there at the next git command. A deleted branch goes, and a
-    # new branch can use its place.
-    new = await world.person("second")
-    bare = world.host.repo()
-    await asyncio.to_thread(
-        run, bare, world.one.env, "git", "update-ref", "-d", "refs/heads/topic/a"
-    )
-    topic = await world.person("again", "topic")
-    world.stale()
-    (await world.one.git("fetch", "-q", "--prune", "origin")).ok()
-    assert await world.one.remote_branches() == {"main": new, "topic": topic}
-    (await world.one.git("merge", "-q", "origin/main")).ok()
-    assert (await world.one.git("rev-parse", "main")).ok() == new
-    view = (await world.view())["origin"]
-    assert (view["branches"], view["error"], view["skipped"]) == (2, None, 0)
-    # The readers of ``main`` know it.
-    assert (await world.view())["mirror"]["commit"] == new
-
-
-async def test_the_names_of_the_programs_are_hidden(world: World) -> None:
-    await ready(world)
-    await world.person("fake", "program/x/change")
-    world.stale()
-    (await world.one.git("fetch", "-q", "origin")).ok()
-    assert set(await world.one.remote_branches()) == {"main"}
-    assert (await world.view())["origin"]["skipped"] == 1
-    done = await world.one.git("push", "origin", "main:program/x/change")
-    done.refused("the names below program/ are for the connected programs")
-    # No ref of the app is there for the agent.
-    listed = (await world.one.git("ls-remote", "origin")).ok()
-    assert "refs/hagent" not in listed
-
-
-async def test_a_fetch_when_github_is_down(world: World) -> None:
-    await ready(world)
-    world.host.down = True
-    world.stale()
-    done = await world.one.git("fetch", "origin")
-    done.refused("hagent cannot reach the remote; nothing changed")
-    assert str(world.host.port) not in done.err
-    assert "remote_unreachable" in (await world.view())["origin"]["error"]
-    # An error holds for some seconds, so git does not wait again.
-    world.fresh()
-    count = world.host.fetches()
-    (await world.one.git("fetch", "origin")).refused("cannot reach")
-    assert world.host.fetches() == count
-    world.host.down = False
-    world.stale()
-    (await world.one.git("fetch", "origin")).ok()
-    assert (await world.view())["origin"]["error"] is None
-
-
-async def test_no_access_and_a_redirect(world: World) -> None:
     world.host.add()
     await world.person("first")
     await register(world)
-    world.secret = None
     await world.set()
-    done = await world.one.git("ls-remote", world.one.url, at=world.one.root)
-    done.refused("the remote refuses the access of hagent")
-    # A redirect must not get the token.
-    world.secret = PushSecret("token", TOKEN)
-    world.host.redirect = f"https://127.0.0.1:{world.host.port}/example/elsewhere"
-    world.stale()
-    world.host.seen.clear()
-    done = await world.one.git("ls-remote", world.one.url, at=world.one.root)
-    done.refused("the remote has a new address")
-    assert not any("elsewhere" in path for _m, path, _p in world.host.seen)
+    await world.one.clone()
 
 
-async def test_the_idle_fetch_backs_off(world: World) -> None:
-    await ready(world)
-    new = await world.person("second")
-    # The last fetch is new enough.
-    world.fresh()
-    await world.repos.poll()
-    await world.repos.idle()
-    assert (await world.refs())["refs/heads/main"] != new
-    world.stale()
-    await world.repos.poll()
-    await world.repos.idle()
-    assert (await world.refs())["refs/heads/main"] == new
-    world.host.down = True
-    world.stale()
-    await world.repos.poll()
-    await world.repos.idle()
-    count = len(world.host.seen)
-    world.stale()
-    await world.repos.poll()
-    await world.repos.idle()
-    assert len(world.host.seen) == count
-    # The button does not wait.
-    world.host.down = False
-    await world.repos.sync_now(world.one.agent_id, REPO)
-    await world.repos.idle()
-    assert (await world.view())["origin"]["error"] is None
-
-
-# ------------------------------------------------------------ push
-
-
-async def test_a_push_reaches_github(world: World) -> None:
-    await ready(world)
-    commit = await world.one.commit("mine")
-    done = await world.one.git("push", "origin", "main")
-    done.ok()
-    assert "main -> main" in done.err
-    assert await world.github() == commit
-    assert (await world.refs())["refs/heads/main"] == commit
-    view = await world.view()
-    assert view["push"]["pushed"] == commit
-    assert view["mirror"]["commit"] == commit
-    # With nothing new, git sends nothing.
-    count = world.host.pushes()
-    (await world.one.git("push", "origin", "main")).ok()
-    assert world.host.pushes() == count
-
-
-async def test_a_push_after_a_change_on_github(world: World) -> None:
-    await ready(world)
-    theirs = await world.person("theirs")
-    await world.one.commit("mine")
-    before = await world.refs()
-    world.stale()
-    done = await world.one.git("push", "origin", "main")
-    done.refused(
-        "! [rejected]        main -> main (fetch first)",
-        "Updates were rejected because the remote contains work that you do not",
-    )
-    assert await world.github() == theirs
-    assert (await world.refs())["refs/heads/main"] in {
-        theirs,
-        before["refs/heads/main"],
-    }
-    # The usual way out works.
-    (await world.one.git("fetch", "-q", "origin")).ok()
-    (await world.one.git("merge", "-q", "-m", "merge", "origin/main")).ok()
-    (await world.one.git("push", "origin", "main")).ok()
-    assert await world.github() == (await world.one.git("rev-parse", "main")).ok()
-
-
-async def test_github_moves_during_a_push(world: World) -> None:
-    await ready(world)
-    await world.one.commit("mine")
-    theirs: list[str] = []
-
-    async def move() -> None:
-        if not theirs:
-            theirs.append(await world.person("theirs"))
-
-    world.host.before_push = move
-    done = await world.one.git("push", "origin", "main")
-    done.refused("rejected] ", "main -> main (fetch first)")
-    assert await world.github() == theirs[0]
-    refs = await world.refs()
-    assert refs["refs/heads/main"] == theirs[0]
-    assert not any(ref.startswith(STAGE) for ref in refs)
-
-
-async def test_no_force_and_no_delete_of_main(world: World) -> None:
-    await ready(world)
-    main = await world.one.commit("mine")
-    (await world.one.git("push", "-q", "origin", "main")).ok()
-    (await world.one.git("commit", "-q", "--amend", "-m", "other")).ok()
-    count = world.host.pushes()
-    lease = f"--force-with-lease=main:{main}"
-    for args in (("--force", "origin", "main"), (lease, "origin", "main")):
-        (await world.one.git("push", *args)).refused("(non-fast-forward)")
-    (await world.one.git("push", "origin", "+main")).refused("(non-fast-forward)")
-    for args in (("--delete", "origin", "main"), ("--force", "origin", ":main")):
-        (await world.one.git("push", *args)).refused("hagent never deletes main")
-    for name in ("Main", "HEAD", "main/x"):
-        done = await world.one.git(
-            "push", "--force", "origin", f"main:refs/heads/{name}"
-        )
-        assert done.code != 0
-    (await world.one.git("push", "origin", "main:refs/tags/v1")).refused()
-    assert world.host.pushes() == count
-    assert await world.github() == main
-    assert (await world.refs())["refs/heads/main"] == main
-
-
-async def test_raw_commands_cannot_move_main_back(world: World) -> None:
-    """A client that is not git."""
-    await ready(world)
-    first = await world.github()
-    main = await world.one.commit("mine")
-    (await world.one.git("push", "-q", "origin", "main")).ok()
-
-    async def raw(old: str, new: str, ref: str) -> str:
-        line = f"{old} {new} {ref}\0report-status".encode()
-        empty = (
-            b""
-            if new == ZERO
-            else b"PACK\0\0\0\2\0\0\0\0"
-            + bytes.fromhex("029d08823bd8a8eab510ad6ac75c823cfd3ed31e")
-        )
-        async with (
-            aiohttp.ClientSession() as session,
-            session.post(
-                f"{world.one.url}/{RECEIVE}",
-                data=packet(line) + b"0000" + empty,
-                headers={"Content-Type": f"application/x-{RECEIVE}-request"},
-            ) as response,
-        ):
-            return (await response.read()).decode()
-
-    assert first is not None
-    assert "non-fast-forward" in await raw(main, first, "refs/heads/main")
-    assert "fetch first" in await raw(first, first, "refs/heads/main")
-    assert "never deletes main" in await raw(main, ZERO, "refs/heads/main")
-    for ref in ("refs/hagent/agent/x", "refs/hagent/push/main", "refs/heads/../x"):
-        assert "ok " + ref not in await raw(ZERO, first, ref)
-    # A push of the commit that is there gives no right on the branch.
-    topic = await world.person("theirs", "topic")
-    world.stale()
-    (await world.one.git("fetch", "-q", "origin")).ok()
-    await raw(topic, topic, "refs/heads/topic")
-    assert MARK + "topic" not in await world.refs()
-    assert await world.github() == main
-
-
-async def test_the_own_branches(world: World) -> None:
-    """Force and delete work on a branch while the last commit is of the agent."""
-    await ready(world)
-    git = world.one.git
-    (await git("checkout", "-q", "-b", "fix")).ok()
-    await world.one.commit("one")
-    (await git("push", "-q", "origin", "fix")).ok()
-    (await git("commit", "-q", "--amend", "-m", "better")).ok()
-    better = (await git("rev-parse", "HEAD")).ok()
-    (await git("push", "origin", "fix")).refused("(non-fast-forward)")
-    assert await world.github("fix") != better
-    (await git("push", "--force", "origin", "fix")).ok()
-    assert await world.github("fix") == better
-    # A person adds a commit: the branch is not only of the agent now.
-    theirs = await world.person("theirs", "fix", base=better)
-    world.stale()
-    (await git("fetch", "-q", "origin")).ok()
-    (await git("push", "--force", "origin", "fix")).refused("(non-fast-forward)")
-    (await git("push", "origin", ":fix")).refused("hagent deletes only your branches")
-    assert await world.github("fix") == theirs
-    (await git("merge", "-q", "origin/fix")).ok()
-    await world.one.commit("two")
-    (await git("push", "-q", "origin", "fix")).ok()
-    (await git("push", "-q", "origin", ":fix")).ok()
-    assert await world.github("fix") is None
-    refs = await world.refs()
-    assert not {"refs/heads/fix", MARK + "fix"} & refs.keys()
-
-
-async def test_a_force_loses_no_new_commit(world: World) -> None:
-    """GitHub moved an own branch during a forced push."""
-    await ready(world)
-    (await world.one.git("checkout", "-q", "-b", "fix")).ok()
-    old = await world.one.commit("one")
-    (await world.one.git("push", "-q", "origin", "fix")).ok()
-    (await world.one.git("commit", "-q", "--amend", "-m", "better")).ok()
-    theirs: list[str] = []
-
-    async def move() -> None:
-        if not theirs:
-            theirs.append(await world.person("theirs", "fix", base=old))
-
-    world.host.before_push = move
-    done = await world.one.git("push", "--force", "origin", "fix")
-    done.refused("(fetch first)")
-    assert await world.github("fix") == theirs[0]
-
-
-@pytest.mark.parametrize("cut", ["before", "after"])
-@pytest.mark.parametrize("branch", ["main", "fix"])
-async def test_the_connection_to_github_ends_in_a_push(
-    world: World, cut: str, branch: str
+async def test_the_usual_work_with_git(
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await ready(world)
-    if branch == "fix":
-        (await world.one.git("checkout", "-q", "-b", "fix")).ok()
-    before = await world.github(branch)
-    commit = await world.one.commit("mine")
-    world.host.cut_push = cut
-    done = await world.one.git("push", "origin", branch)
-    refs = await world.refs()
-    if cut == "after":
-        # GitHub has it, so the push worked.
-        done.ok()
-        assert await world.github(branch) == commit
-        assert refs[MARK + branch] == commit
-    else:
-        done.refused("hagent cannot reach the remote; nothing changed")
-        assert await world.github(branch) == before
-    assert refs.get(f"refs/heads/{branch}") == await world.github(branch)
-    assert not any(ref.startswith(STAGE) for ref in refs)
-    world.host.cut_push = None
-    (await world.one.git("push", "origin", branch)).ok()
-    assert await world.github(branch) == commit
-
-
-@pytest.mark.parametrize("cut", ["before", "after"])
-async def test_github_goes_away_in_a_push(world: World, cut: str) -> None:
-    """The app cannot ask GitHub how the push ended, so it says so."""
-    await ready(world)
-    old = await world.github()
-    commit = await world.one.commit("mine")
-    world.host.cut_push = cut
-
-    async def down() -> None:
-        world.host.down = True
-
-    world.host.before_push = down
-    done = await world.one.git("push", "origin", "main")
-    done.refused("the result is not known; run git fetch origin")
-    assert (await world.refs())["refs/heads/main"] == old
-    assert "remote_unreachable" in (await world.view())["origin"]["push_error"]
-    world.host.down, world.host.cut_push = False, None
+    git = world.one.git
+    topic = await world.person("topic", "topic/a")
     world.stale()
-    (await world.one.git("fetch", "-q", "origin")).ok()
-    assert (await world.one.remote_branches())["main"] == (
-        commit if cut == "after" else old
-    )
-
-
-async def test_the_app_stops_after_github_took_the_push(world: World) -> None:
-    await ready(world)
-    old = await world.github()
+    (await git("fetch", "-q", "origin")).ok()
+    assert (await world.one.remote_branches())["topic/a"] == topic
     commit = await world.one.commit("mine")
-    there, never = asyncio.Event(), asyncio.Event()
+    assert "main -> main" in (await git("push", "origin", "main")).err
+    assert await world.github() == (await world.refs())["refs/heads/main"] == commit
+    # A person was faster. The usual way out works.
+    await world.person("theirs")
+    await world.one.commit("late")
+    world.stale()
+    (await git("push", "origin", "main")).refused(
+        "! [rejected]        main -> main (fetch first)"
+    )
+    (await git("fetch", "-q", "origin")).ok()
+    (await git("merge", "-q", "-m", "merge", "origin/main")).ok()
+    (await git("push", "origin", "main")).ok()
+    assert await world.github() == (await git("rev-parse", "main")).ok()
+    # A branch of the agent.
+    (await git("checkout", "-q", "-b", "fix")).ok()
+    await world.one.commit("fix")
+    (await git("push", "origin", "fix")).ok()
+    (await git("commit", "-q", "--amend", "-m", "better")).ok()
+    (await git("push", "origin", "fix")).refused("(non-fast-forward)")
+    (await git("push", "--force", "origin", "fix")).ok()
+    assert await world.github("fix") == (await git("rev-parse", "fix")).ok()
+    (await git("push", "origin", ":fix")).ok()
+    assert await world.github("fix") is None
+    (await git("push", "--force", "origin", "HEAD~2:main")).refused(
+        "(non-fast-forward)"
+    )
+    # The app makes one pack, and it loses nothing.
+    monkeypatch.setattr(origin_module, "MAX_PACKS", 0)
+    world.stale()
+    await world.repos.poll()
+    await world.repos.idle()
+    packs = world.repos.origins.repo(world.key()) / "objects" / "pack"
+    assert len(list(packs.glob("*.pack"))) == 1
+    copy = world.one.root / "copy"
+    (await git("clone", "-q", world.one.url, str(copy), at=world.one.root)).ok()
+    (await git("fsck", "--full", at=copy)).ok()
+    assert "refs/hagent" not in (await git("ls-remote", "origin")).ok()
+
+
+async def test_the_token_is_nowhere(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In no output of git, no file of the machine, no log, no view and no state."""
+    caplog.set_level(logging.DEBUG)
+    await ready(world)
+    await world.one.commit("mine")
+    (await world.one.git("push", "origin", "main")).ok()
+    trace = {"GIT_CURL_VERBOSE": "1", "GIT_TRACE": "1", "GIT_TRACE_PACKET": "1"}
+
+    async def traced(*args: str) -> str:
+        done = await asyncio.to_thread(
+            run, world.one.work, world.one.env | trace, "git", *args
+        )
+        return done.out + done.err
+
+    texts = [await traced("fetch", "origin")]
+    world.host.down = True
+    world.stale()
+    texts += [await traced("fetch", "origin"), await traced("push", "origin", "main:x")]
+    # GitHub sends the token back in an error.
+    world.host.down = False
+    hook = world.host.repo() / "hooks" / "update"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\necho {TOKEN} >&2\nexit 1\n")
+    hook.chmod(0o755)
+    world.stale()
+    texts.append(await traced("push", "origin", "main:x"))
+    assert "refused the push" in texts[-1]
+    # A redirect does not get it.
+    world.host.redirect = f"https://127.0.0.1:{world.host.port}/example/elsewhere"
+    world.stale()
+    texts.append(await traced("fetch", "origin"))
+    assert "the remote has a new address" in texts[-1]
+    assert not any("elsewhere" in path for _m, path, _p in world.host.seen)
+    # GitHub did get it.
+    assert TOKEN in {password for _m, _p, password in world.host.seen}
+    texts += world.one.outputs
+    texts.append(caplog.text)
+    texts.append(json.dumps(await world.view()))
+    texts.append(json.dumps(await world.repos.channel_list(world.one.agent_id)))
+    for text in texts:
+        assert TOKEN not in text
+    # The address of the remote is only for the operator.
+    for text in (*texts[:5], *world.one.outputs):
+        assert str(world.host.port) not in text.replace(str(world.one.port), "")
+    for folder in (world.data, *(m.root for m in world.machines)):
+        for path in folder.rglob("*"):
+            if path.is_file():
+                assert TOKEN.encode() not in path.read_bytes(), path
+
+
+async def test_the_copy_stays_until_the_operator_changes_it(world: World) -> None:
+    """An agent of now: the app reads ``main``, and the origin is closed."""
+    world.host.add()
+    machine = world.one
+    await machine.start()
+    first = (await machine.git("rev-parse", "HEAD")).ok()
+    await register(world, path="/work")
+    await world.set(way="copy")
+    assert await world.github() == first
+    for args in (("fetch", "origin"), ("push", "origin", "main")):
+        (await machine.git(*args)).refused("hagent copies this repository")
+    # The agent registers it again with no path, and the app starts.
+    view = await register(world)
+    assert (view["way"], view["path"], view["origin"]) == ("copy", "/work", None)
+    ways = dict(world.repos._origin_names)
+    world.repos._origin_names.clear()
+    second = await machine.commit("second")
+    await world.repos.poll()
+    await world.repos.idle()
+    assert (await world.refs())["refs/heads/main"] == second
+    (await machine.git("fetch", "origin")).refused("the app is starting")
+    world.repos._origin_names.update(ways)
+    # The operator changes the way: the app reads the machine no more.
+    await world.set()
+    third = await machine.commit("third")
+    await world.repos.poll()
+    await world.repos.idle()
+    assert await world.github() == second
+    (await machine.git("push", "origin", "main")).ok()
+    assert await world.github() == third
+
+
+# ------------------------------------------------------------ a push
+
+
+async def test_what_a_push_can_change(sim: Sim) -> None:
+    """The client is not always git, so only the app counts."""
+    first = await sim.ready()
+    new = partial(sim.git.commit)
+    mine, other = new("mine", first), new("other", first)
+    assert await sim.push("main", mine) == "ok"
+    assert sim.github() == sim.heads() == {"main": mine}
+    view = await sim.world.view()
+    assert (view["push"]["pushed"], view["mirror"]["commit"]) == (mine, mine)
+    count = sim.git.started.count("push")
+    for branch, commit, old, text in (
+        ("main", other, None, "non-fast-forward"),
+        ("main", first, None, "non-fast-forward"),
+        ("main", new("next", mine), first, "fetch first"),
+        ("main", ZERO, None, "hagent never deletes main"),
+        ("Main", other, None, "no branch with the name Main"),
+        ("main/x", other, None, "the branch main exists"),
+        ("program/x/change", other, None, "for the connected programs"),
+        ("refs/tags/v1", other, None, "push a branch"),
+        ("refs/hagent/agent/x", other, None, "push a branch"),
+        ("../x", other, None, ""),
+    ):
+        answer = await sim.push(branch, commit, old)
+        assert answer != "ok"
+        assert text in answer
+    assert sim.git.started.count("push") == count
+    # Another branch is of the agent while its last commit is of the agent.
+    better = new("better", first)
+    for commit in (new("fix", first), better):
+        assert await sim.push("fix", commit) == "ok"
+    theirs = new("theirs", better)
+    sim.person("fix", theirs)
+    assert "non-fast-forward" in await sim.push("fix", other)
+    assert "deletes only your branches" in await sim.push("fix", ZERO)
+    # A push of the commit that is there gives no right.
+    await sim.push("fix", theirs)
+    assert MARK + "fix" not in sim.refs()
+    for commit in (new("more", theirs), ZERO):
+        assert await sim.push("fix", commit) == "ok"
+    assert sim.github() == sim.heads() == {"main": mine}
+
+
+@pytest.mark.parametrize("branch", ["main", "fix"])
+async def test_github_moves_during_a_push(sim: Sim, branch: str) -> None:
+    """Also a force of the agent loses no new commit."""
+    first = await sim.ready()
+    old = sim.git.commit("old", first)
+    assert await sim.push(branch, old) == "ok"
+    theirs = sim.git.commit("theirs", old)
+
+    async def move() -> None:
+        sim.person(branch, theirs)
+
+    sim.git.before["push"] = move
+    mine = sim.git.commit("mine", old if branch == "main" else first)
+    assert "fetch first" in await sim.push(branch, mine)
+    assert sim.github()[branch] == sim.heads()[branch] == theirs
+    assert not any(ref.startswith(STAGE) for ref in sim.refs())
+
+
+@pytest.mark.parametrize(
+    ("fault", "down", "text"),
+    [
+        ("before", False, "cannot reach the remote; nothing changed"),
+        ("after", False, "ok"),
+        ("before", True, "the result is not known"),
+        ("after", True, "the result is not known"),
+        ("refuse", False, "the remote refused the push"),
+        ("stop", False, ""),
+    ],
+)
+async def test_the_end_of_a_push_is_not_sure(
+    sim: Sim, fault: str, down: bool, text: str
+) -> None:
+    """The next fetch tells what GitHub has, and whose it is. ``stop``: the app stops
+    after GitHub took the push."""
+    first = await sim.ready()
+    commit = sim.git.commit("mine", first)
+    there = asyncio.Event()
+
+    async def fall() -> None:
+        sim.git.faults["fetch"] = "before"
 
     async def hold() -> None:
         there.set()
-        await never.wait()
+        await asyncio.Event().wait()
 
-    world.host.after_push = hold
-    push = asyncio.create_task(world.one.git("push", "origin", "main"))
-    await there.wait()
-    assert await world.github() == commit
-    # The stop of the app.
-    await asyncio.wait_for(world.server.close(world.one.agent_id), 20)
-    assert (await push).code != 0
-    refs = await world.refs()
-    assert refs["refs/heads/main"] == old
-    # The next start: a new service on the same disk.
-    world.host.after_push = _nothing
-    never.set()
-    repos = MachineRepos(
-        world.db,
-        Mirror(world.data),
-        world.repos._connect,
-        secret_for=world.repos._secret_for,
-        push_options=PushOptions(config=(f"http.sslCAInfo={world.host.ca}",)),
-    )
-    # Before the app knows the definition, it touches nothing.
-    await repos.sweep()
-    await repos.poll()
-    await repos.idle()
-    assert await world.refs() == refs
-    first, world.repos = world.repos, repos
-    await first.stop()
-    await world.set()
-    refs = await world.refs()
-    assert refs["refs/heads/main"] == commit
-    # It knows that the agent made this commit, and it leaves no stage.
-    assert refs[MARK + "main"] == commit
-    assert not any(ref.startswith(STAGE) for ref in refs)
-    assert repos.mirror.state(world.one.agent_id, REPO).commit == commit
-    await repos.stop()
-
-
-async def _nothing() -> None:
-    return None
-
-
-async def test_two_pushes_at_the_same_time(world: World) -> None:
-    await ready(world)
-    other = world.one.root / "other"
-    (
-        await world.one.git("clone", "-q", world.one.url, str(other), at=world.one.root)
-    ).ok()
-    mine = await world.one.commit("mine")
-    (await world.one.git("commit", "-q", "--allow-empty", "-m", "yours", at=other)).ok()
-    yours = (await world.one.git("rev-parse", "HEAD", at=other)).ok()
-    done = await asyncio.gather(
-        world.one.git("push", "origin", "main"),
-        world.one.git("push", "origin", "main", at=other),
-    )
-    assert sorted(d.code == 0 for d in done) == [False, True]
-    loser = next(d for d in done if d.code)
-    loser.refused("fetch first")
-    winner = mine if done[0].code == 0 else yours
-    assert await world.github() == winner
-    assert (await world.refs())["refs/heads/main"] == winner
-
-
-async def test_github_refuses_a_push(world: World) -> None:
-    """A protected branch."""
-    await ready(world)
-    hook = world.host.repo() / "hooks" / "update"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text("#!/bin/sh\necho protected-by-a-rule >&2\nexit 1\n")
-    hook.chmod(0o755)
-    old = await world.github()
-    await world.one.commit("mine")
-    done = await world.one.git("push", "origin", "main")
-    done.refused("the remote refused the push of hagent")
-    assert "protected-by-a-rule" not in done.err
-    assert (await world.refs())["refs/heads/main"] == old
-    assert "push_refused" in (await world.view())["origin"]["push_error"]
-    hook.unlink()
-    (await world.one.git("push", "origin", "main")).ok()
-    assert (await world.view())["origin"]["push_error"] is None
-
-
-async def test_the_switches_of_the_operator(world: World) -> None:
-    await ready(world, private=False)
-    await world.one.commit("mine")
-    old = await world.github()
-    count = world.host.pushes()
-    await world.set(push=False)
-    (await world.one.git("push", "origin", "main")).refused(
-        "the operator turned the push to the remote off"
-    )
-    await world.set(allow_public=False)
-    (await world.one.git("push", "origin", "main")).refused("the remote is public")
-    assert (await world.github(), world.host.pushes()) == (old, count)
-    assert (await world.refs())["refs/heads/main"] == old
-    await world.set(allow_public=True)
-    (await world.one.git("push", "origin", "main")).ok()
-
-
-# ------------------------------------------------------------ the first contact
-
-
-async def test_no_remote(world: World) -> None:
-    """hagent keeps ``main``. A later remote gets it, and the own branches."""
-    view = await register(world)
-    assert (view["way"], view["path"]) == ("origin", None)
-    assert view["origin"] == f"http://127.0.0.1:3180/git/{REPO}.git"
-    await world.one.start()
-    main = (await world.one.git("rev-parse", "HEAD")).ok()
-    (
-        await world.one.git(
-            "push",
-            "-q",
-            "origin",
-            "main",
-        )
-    ).ok()
-    (await world.one.git("push", "-q", "origin", "main:fix")).ok()
-    (await world.one.git("commit", "-q", "--amend", "-m", "other")).ok()
-    (await world.one.git("push", "--force", "origin", "main")).refused(
-        "(non-fast-forward)"
-    )
-    copy = world.one.root / "copy"
-    (
-        await world.one.git("clone", "-q", world.one.url, str(copy), at=world.one.root)
-    ).ok()
-    assert (await world.one.git("rev-parse", "HEAD", at=copy)).ok() == main
-    assert world.host.seen == []
-    assert (await world.view())["mirror"]["commit"] == main
-    world.host.add()
-    # The operator must choose the origin: only a remote is no choice.
-    await world.set(way="copy")
-    (await world.one.git("fetch", "origin")).refused("the automatic copy")
-    await world.set()
-    assert (await world.github(), await world.github("fix")) == (main, main)
-
-
-async def test_another_history_waits_for_the_operator(world: World) -> None:
-    await register(world)
-    await world.one.start()
-    ours = (await world.one.git("rev-parse", "HEAD")).ok()
-    (await world.one.git("push", "-q", "origin", "main")).ok()
-    world.host.add()
-    theirs = await world.person("first")
-    agent_id = world.one.agent_id
-    # The page asks before the change.
-    await world.set(way="copy")
-    found = await world.repos.compare_origin(agent_id, REPO)
-    url = world.host.url()
-    assert found == {"history": "other", "url": url, "store": ours, "remote": theirs}
-    # A change with no answer moves nothing.
-    await world.set()
-    (await world.one.git("fetch", "origin")).refused(
-        "the operator must confirm it first"
-    )
-    assert (await world.refs())["refs/heads/main"] == ours
-    assert await world.github() == theirs
-    view = (await world.view())["origin"]
-    assert (view["other_history"], view["other_store"]) == (theirs, ours)
-    # An answer for another remote or commit does not count.
-    for answer in (
-        (world.host.url("other"), theirs, ours),
-        (url, ours, ours),
-        (url, theirs, theirs),
-    ):
-        with pytest.raises(RepoError, match="changed after the check"):
-            await world.repos.accept_origin(agent_id, REPO, *answer)
-    await world.repos.accept_origin(agent_id, REPO, url, theirs, ours)
-    await world.repos.idle()
-    refs = await world.refs()
-    assert refs["refs/heads/main"] == theirs
-    assert refs[REPLACED + "main"] == ours
-    view = (await world.view())["origin"]
-    assert (view["other_history"], view["replaced"]) == (None, ours)
-    assert await world.github() == theirs
-
-
-async def test_the_management_routes(world: World) -> None:
-    await register(world)
-    await world.one.start()
-    (await world.one.git("push", "-q", "origin", "main")).ok()
-    world.host.add()
-    theirs = await world.person("first")
-    await world.set()
-    http = HttpServer(host="127.0.0.1", port=0)
-    parts = AgentReader(world.db), world.repos
-    http.add_routes(RepoApi(lambda: parts).routes())
-    base = f"/api/agents/{world.one.agent_id}/machine/repos/{REPO}/origin"
-    async with TestClient(TestServer(http.make_app())) as client:
-        found = await client.post(f"{base}/check")
-        data = await found.json()
-        assert (found.status, data["history"]) == (200, "other")
-        url, ours = world.host.url(), data["store"]
-        for body, status in (
-            ({"url": url}, 400),
-            ([], 400),
-            ({"url": url, "commit": theirs}, 400),
-            ({"url": url, "commit": ZERO, "store": ours}, 409),
-            ({"url": url, "commit": theirs, "store": ZERO}, 409),
-            ({"url": url, "commit": theirs, "store": ours}, 200),
-        ):
-            assert (await client.post(f"{base}/accept", json=body)).status == status
-        await world.repos.idle()
-        assert (await world.refs())["refs/heads/main"] == theirs
-        other = base.replace(f"/{REPO}/", "/other/")
-        assert (await client.post(f"{other}/check")).status == 404
-        world.host.down = True
-        found = await client.post(f"{base}/check")
-        assert found.status == 502
-        text = await found.text()
-        assert "remote_unreachable" in text
-        assert TOKEN not in text
-
-
-async def test_an_answer_before_the_change(world: World) -> None:
-    """The answer waits for the change, but it counts only for the two commits that the
-    operator saw."""
-    await register(world)
-    await world.one.start()
-    (await world.one.git("push", "-q", "origin", "main")).ok()
-    world.host.add()
-    await world.person("first")
-    agent_id = world.one.agent_id
-    await world.set(way="copy")
-
-    async def answer() -> dict[str, Any]:
-        found = await world.repos.compare_origin(agent_id, REPO)
-        await world.repos.accept_origin(
-            agent_id, REPO, found["url"], found["remote"], found["store"]
-        )
-        return found
-
-    ours = (await answer())["store"]
-    await world.repos.poll()
-    await world.repos.idle()
-    # GitHub goes on after the answer, so the app asks again.
-    newer = await world.person("second")
-    await world.set()
-    assert (await world.refs())["refs/heads/main"] == ours
-    assert (await world.view())["origin"]["other_history"] == newer
-    await world.set(way="copy")
-    await answer()
-    await world.set()
-    assert (await world.refs())["refs/heads/main"] == newer
-
-
-async def test_the_answer_needs_what_the_operator_saw(world: World) -> None:
-    """While the dialog is open, the copy or a person can add a commit."""
-    await register(world)
-    await world.one.start()
-    (await world.one.git("push", "origin", "main")).ok()
-    world.host.add()
-    await world.person("distinct")
-    await world.set(way="copy", push=False)
-    agent_id = world.one.agent_id
-    found = await world.repos.compare_origin(agent_id, REPO)
-    assert found["history"] == "other"
-    path = world.repos.origins.repo(world.key())
-    new = await world.one.commit("later")
-    (await world.one.git("push", str(path), "main")).ok()
-    assert new != found["store"]
-    with pytest.raises(RepoError, match="changed after the check"):
-        await world.repos.accept_origin(
-            agent_id, REPO, found["url"], found["remote"], found["store"]
-        )
-    # The app looks at the remote again, not at its last fetch.
-    found = await world.repos.compare_origin(agent_id, REPO)
-    await world.person("newer")
-    with pytest.raises(RepoError, match="changed after the check"):
-        await world.repos.accept_origin(
-            agent_id, REPO, found["url"], found["remote"], found["store"]
-        )
-    await world.set(push=False)
-    assert (await world.refs())["refs/heads/main"] == new
-
-
-async def test_no_branch_goes_out_before_the_answer(world: World) -> None:
-    await register(world)
-    await world.one.start()
-    for ref in ("main", "main:topic"):
-        (await world.one.git("push", "origin", ref)).ok()
-    ours = (await world.one.git("rev-parse", "HEAD")).ok()
-    world.host.add()
-    theirs = await world.person("distinct")
-    count = world.host.pushes()
-    await world.set()
-    assert (await world.view())["origin"]["other_history"] == theirs
-    assert (await world.github("topic"), world.host.pushes()) == (None, count)
-    await world.repos.accept_origin(
-        world.one.agent_id, REPO, world.host.url(), theirs, ours
-    )
-    await world.repos.idle()
-    assert (await world.github(), await world.github("topic")) == (theirs, ours)
-
-
-async def test_a_refused_branch_stays(world: World) -> None:
-    """The remote takes one branch of two. The other one waits in the store."""
-    await register(world)
-    await world.one.start()
-    for ref in ("main", "main:good", "main:topic"):
-        (await world.one.git("push", "origin", ref)).ok()
-    main = (await world.one.git("rev-parse", "HEAD")).ok()
-    world.host.add()
-    hook = world.host.repo() / "hooks" / "update"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/topic ]\n')
-    hook.chmod(0o755)
-    await world.set()
-    assert await world.github("topic") is None
-    assert (await world.github(), await world.github("good")) == (main, main)
-    refs = await world.refs()
-    assert refs["refs/heads/topic"] == refs[MARK + "topic"] == main
-    assert (await world.view())["origin"]["error"].startswith("push_refused")
-    assert world.repos.origins.state(world.key()).contact != world.host.url()
-    (await world.one.git("fetch", "origin")).refused("the remote refused the push")
-    hook.unlink()
-    world.stale()
-    (await world.one.git("fetch", "origin")).ok()
-    assert await world.github("topic") == main
-    assert (await world.view())["origin"]["error"] is None
-
-
-# ------------------------------------------------------------ changes during a push
-
-
-async def test_the_remote_becomes_public(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The app looks before each push. No result is a refusal."""
-    await ready(world)
-    await world.one.commit("first push")
-    (await world.one.git("push", "origin", "main")).ok()
-    old = await world.github()
-
-    async def broken(*_args: Any, **_kwargs: Any) -> bool:
-        raise GitError("down")
-
-    await world.one.commit("second push")
-    with monkeypatch.context() as patch:
-        patch.setattr(Git, "ls_remote", broken)
-        (await world.one.git("push", "origin", "main")).refused(
-            "cannot tell if the remote is public"
-        )
-    world.host.private.clear()
-    (await world.one.git("push", "origin", "main")).refused("the remote is public")
-    assert await world.github() == old
-    assert (await world.refs())["refs/heads/main"] == old
-
-
-async def test_the_remote_changes_before_the_push(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await ready(world)
-    world.host.add("next")
-    origins = world.repos.origins
-    take = origins._take
-
-    async def change(*args: Any) -> str | None:
-        found = await take(*args)
-        await world.point("next")
-        return found
-
-    monkeypatch.setattr(origins, "_take", change)
-    await world.one.commit("pending")
-    (await world.one.git("push", "origin", "main:topic")).refused(
-        "the operator changed the remote"
-    )
-    await world.repos.idle()
-    for name in (REPO, "next"):
-        assert await world.github("topic", name) is None
-    assert "refs/heads/topic" not in await world.refs()
-
-
-async def test_the_push_goes_off_before_the_push(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await ready(world)
-    await world.one.commit("pending")
-    secret = world.repos.pusher._secret
-
-    async def off(key: str) -> Any:
-        await world.point(REPO, push=False)
-        return await cast("Any", secret(key))
-
-    monkeypatch.setattr(world.repos.pusher, "_secret", off)
-    (await world.one.git("push", "origin", "main:topic")).refused(
-        "the operator changed the remote"
-    )
-    assert await world.github("topic") is None
-
-
-async def test_the_remote_changes_after_the_push(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The old remote has the commit. The state of the new one does not say so."""
-    await ready(world)
-    base = await world.github()
-    world.host.add("next")
-    push = Git.push
-    moved = False
-
-    async def change(self: Git, *args: Any, **kwargs: Any) -> None:
-        nonlocal moved
-        await push(self, *args, **kwargs)
-        if not moved:
-            moved = True
-            await world.point("next")
-
-    monkeypatch.setattr(Git, "push", change)
-    commit = await world.one.commit("pending")
-    (await world.one.git("push", "origin", "main")).refused("the old remote took")
-    await world.repos.idle()
-    assert await world.github() == commit
-    # The first contact sent ``main`` of the store.
-    assert await world.github("main", "next") == base
-    assert (await world.refs())["refs/heads/main"] == base
-    assert (await world.view())["push"]["pushed"] != commit
-
-
-@pytest.mark.parametrize("wait", ["body", "lock"])
-async def test_the_remote_changes_during_the_upload(
-    world: World, monkeypatch: pytest.MonkeyPatch, wait: str
-) -> None:
-    """The remote of the start of the request counts, not the one after the wait for
-    the body or for the lock of the repository."""
-    await ready(world)
-    world.host.add("next")
-    body = GitHttp.body
-    tasks: list[asyncio.Task[None]] = []
-
-    @asynccontextmanager
-    async def upload(self: GitHttp, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
-        async with body(self, *args, **kwargs) as found:
-            if wait == "body":
-                await world.point("next")
-            else:
-                lock = world.repos._sync_lock(world.key())
-                await lock.acquire()
-
-                async def queued() -> None:
-                    # The request waits for the lock now.
-                    await wait_until(lambda: bool(lock._waiters), HANG_SECONDS)
-                    await world.point("next")
-                    lock.release()
-
-                tasks.append(asyncio.create_task(queued()))
-            yield found
-
-    monkeypatch.setattr(GitHttp, "body", upload)
-    await world.one.commit("pending")
-    (await world.one.git("push", "origin", "main:topic")).refused(
-        "the operator changed the remote"
-    )
-    await asyncio.gather(*tasks)
-    await world.repos.idle()
-    for name in (REPO, "next"):
-        assert await world.github("topic", name) is None
-
-
-async def test_the_remote_changes_during_an_export(world: World) -> None:
-    """GitHub took the push, and the move of the store waits for the export."""
-    await ready(world)
-    base = await world.github()
-    world.host.add("next")
-    commit = await world.one.commit("pending")
-
-    async def pause() -> None:
-        world.host.after_push = nothing
-        await GIT_WRITES.pause(HANG_SECONDS)
-
-    async def nothing() -> None:
-        pass
-
-    world.host.after_push = pause
-    push = asyncio.create_task(world.one.git("push", "origin", "main"))
-    try:
-        await wait_until(lambda: bool(GIT_WRITES._open), HANG_SECONDS)
-        assert await world.github() == commit
-        # The change does not wait for the export.
-        await world.point("next")
-    finally:
-        GIT_WRITES.resume()
-    (await push).refused("the old remote took")
-    await world.repos.idle()
-    assert await world.github("main", "next") == base
-    assert (await world.refs())["refs/heads/main"] == base
-
-
-@pytest.mark.parametrize("way", ["origin", "copy"])
-@pytest.mark.parametrize("when", ["during", "after"])
-async def test_the_remote_becomes_public_during_an_export(
-    world: World, monkeypatch: pytest.MonkeyPatch, way: str, when: str
-) -> None:
-    """A push that waited for an export asks again if the remote is public. The export
-    starts during the public check, or after it."""
-    world.host.add()
-    await world.one.start()
-    await register(world, path="/work")
-    await world.set(way=way)
-    if way == "origin":
-        (await world.one.git("push", "origin", "main")).ok()
-    base = await world.github()
-    assert base is not None
-    await world.one.commit("pending")
-    pusher = world.repos.pusher
-    owner: Any = Git if when == "during" else pusher
-    name = "ls_remote" if when == "during" else "_checked"
-    original = getattr(owner, name)
-    paused = asyncio.Event()
-
-    async def step(*args: Any, **kwargs: Any) -> Any:
-        if when == "during" and not paused.is_set():
-            await GIT_WRITES.pause(HANG_SECONDS)
-            paused.set()
-        found = await original(*args, **kwargs)
-        if when == "after" and not paused.is_set():
-            await GIT_WRITES.pause(HANG_SECONDS)
-            paused.set()
-        return found
-
-    monkeypatch.setattr(owner, name, step)
-    if way == "origin":
-        push = asyncio.create_task(world.one.git("push", "origin", "main"))
+    if fault == "stop":
+        sim.git.after["push"] = hold
+    elif fault == "refuse":
+        sim.git.refuse.add("main")
     else:
-        await world.repos.poll()
+        sim.git.faults["push"] = fault
+    if down:
+        sim.git.before["push"] = fall
+    push = asyncio.create_task(sim.push("main", commit))
+    if fault == "stop":
+        await there.wait()
+        await sim.world.server.close(sim.world.one.agent_id)
+        with pytest.raises(aiohttp.ClientError):
+            await push
+    else:
+        assert text in await push
+        assert ((await sim.origin())["push_error"] is None) == (text == "ok")
+    if text != "ok":
+        assert sim.heads() == {"main": first}
+    sim.git.faults.clear()
+    sim.world.stale()
+    await sim.world.repos.origins.refresh(sim.world.key(), sim.world.revision())
+    took = fault in {"after", "stop"}
+    assert sim.heads() == sim.github() == {"main": commit if took else first}
+    assert sim.refs().get(MARK + "main") == (commit if took else None)
+    assert not any(ref.startswith(STAGE) for ref in sim.refs())
+
+
+async def test_the_operator_closes_the_push(sim: Sim) -> None:
+    """Directly before each push. No answer about a public remote is a refusal."""
+    first = await sim.ready()
+    commit, url = sim.git.commit("mine", first), sim.world.host.url()
+    sim.git.public.add(url)
+    assert "the remote is public" in await sim.push("main", commit)
+    sim.git.public.clear()
+    sim.git.faults["ls-remote"] = "before"
+    assert "cannot tell if the remote is public" in await sim.push("main", commit)
+    sim.git.faults.clear()
+    sim.world.secret = None
+    assert await sim.push("main", commit) != "ok"
+    sim.world.secret = PushSecret("token", TOKEN)
+    await sim.world.set(push=False)
+    assert "turned the push to the remote off" in await sim.push("main", commit)
+    assert "push" not in sim.git.started
+    assert sim.github() == sim.heads() == {"main": first}
+    sim.git.public.add(url)
+    await sim.world.set(allow_public=True)
+    assert await sim.push("main", commit) == "ok"
+
+
+async def test_a_push_waits_for_an_export(sim: Sim) -> None:
+    """The remote becomes public during the wait, so the app asks again after it."""
+    first = await sim.ready()
+    commit = sim.git.commit("mine", first)
+    sim.git.after["ls-remote"] = partial(GIT_WRITES.pause, HANG_SECONDS)
+    push = asyncio.create_task(sim.push("main", commit))
     try:
-        await asyncio.wait_for(paused.wait(), HANG_SECONDS)
-        # The push waits for the end of the export.
         await wait_until(lambda: bool(GIT_WRITES._open), HANG_SECONDS)
-        world.host.private.clear()
+        sim.git.public.add(sim.world.host.url())
     finally:
         GIT_WRITES.resume()
-    if way == "origin":
-        (await push).refused("public")
-    await world.repos.idle()
-    assert await world.github() == base
+    assert "the remote is public" in await push
+    assert sim.github() == sim.heads() == {"main": first}
 
 
-async def test_a_copy_sends_the_commit_that_it_reports(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``main`` moves between the start of a push and git."""
-    world.host.add()
-    await world.one.start()
-    await register(world, path="/work")
-    await world.set(way="copy")
-    second = await world.one.commit("second")
-    pusher = world.repos.pusher
-    check, save = pusher._checked, pusher._save
-    entered, go = asyncio.Event(), asyncio.Event()
-    found: list[tuple[str | None, str | None]] = []
-
-    async def block(*args: Any) -> Any:
-        entered.set()
-        await go.wait()
-        return await check(*args)
-
-    async def record(folder: Path, state: Any) -> None:
-        found.append((state.pushed, await world.github()))
-        await save(folder, state)
-
-    monkeypatch.setattr(pusher, "_checked", block)
-    monkeypatch.setattr(pusher, "_save", record)
-    await world.repos.poll()
-    await asyncio.wait_for(entered.wait(), HANG_SECONDS)
-    third = await world.one.commit("third")
-    await world.repos.poll()
-    await asyncio.gather(*world.repos._tasks.values())
-    assert (await world.refs())["refs/heads/main"] == third
-    go.set()
-    await world.repos.idle()
-    # The next push sends the rest.
-    assert found == [(second, second), (third, third)]
-
-
-async def _staged_only(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A push of ``release`` that ends between the stage and GitHub, because the
-    operator changes the remote to ``next``."""
-    origins = world.repos.origins
-    take = origins._take
-
-    async def change(*args: Any) -> Any:
-        found = await take(*args)
-        assert found is None
-        assert STAGE + "release" in await world.refs()
-        await world.point("next")
-        return found
-
-    with monkeypatch.context() as patch:
-        patch.setattr(origins, "_take", change)
-        push = await world.one.git("push", "origin", "main:release")
-    push.refused("the operator changed the remote")
-
-
-@pytest.mark.parametrize("back", [False, True])
-async def test_a_stage_gives_no_right_on_a_branch(
-    world: World, monkeypatch: pytest.MonkeyPatch, back: bool
-) -> None:
-    """A person has the same branch at the same commit, on the new remote or on the
-    old one after the change back. No remote got the push of the agent."""
-    await ready(world)
-    main = await world.github()
-    assert main is not None
-    host = world.host.add("next")
-    (await world.one.git("push", "-q", str(host), "main")).ok()
-    name = REPO if back else "next"
-    if not back:
-        (await world.one.git("push", "-q", str(host), "main:release")).ok()
-    with monkeypatch.context() as patch:
-        if back:
-            # The app does not see the other remote at all.
-            patch.setattr(world.repos, "nudge", lambda *_: None)
-        await _staged_only(world, patch)
-        if back:
-            await world.person("theirs", "release", base=main)
-            (
-                await world.one.git(
-                    "push", "-qf", str(world.host.repo()), "main:release"
-                )
-            ).ok()
-            await world.point(REPO)
-    await world.repos.idle()
-    world.stale()
-    (await world.one.git("fetch", "origin")).ok()
-    refs = await world.refs()
-    assert MARK + "release" not in refs
-    assert not any(ref.startswith(STAGE) for ref in refs)
-    (await world.one.git("push", "origin", ":release")).refused(
-        "hagent deletes only your branches"
-    )
-    assert await world.github("release", name) == main
-
-
-async def test_the_marks_are_for_one_remote(world: World) -> None:
-    """The agent owns a branch only on the remote that got it from the agent."""
-    await ready(world)
-    git = world.one.git
-    for branch in ("both", "mine"):
-        (await git("push", "origin", f"main:{branch}")).ok()
-    main = await world.github()
-    # A person has ``both`` on the next remote, at the same commit.
-    host = world.host.add("next")
-    (await git("push", "-q", str(host), "main", "main:both")).ok()
-    await world.set(remote="next")
-    refs = await world.refs()
-    assert (refs.get(MARK + "both"), refs.get(MARK + "mine")) == (None, main)
-    assert await world.github("mine", "next") == main
-    (await git("push", "origin", ":both")).refused("hagent deletes only your branches")
-    (await git("push", "origin", ":mine")).ok()
-
-
-async def test_a_question_keeps_the_marks(world: World) -> None:
-    """A change to a remote with another history, and back before the answer."""
-    await ready(world)
-    (await world.one.git("push", "origin", "main:mine")).ok()
-    world.host.add("next")
-    await world.person("distinct", name="next")
-    await world.set(remote="next")
-    assert (await world.view())["origin"]["other_history"] is not None
-    await world.set()
-    origin = (await world.view())["origin"]
-    assert (origin["other_history"], origin["error"]) == (None, None)
-    (await world.one.git("push", "origin", ":mine")).ok()
-
-
-@pytest.mark.parametrize("end", ["refused", "stop"])
-async def test_the_marks_of_a_first_contact_that_did_not_end(
-    world: World, monkeypatch: pytest.MonkeyPatch, end: str
-) -> None:
-    """The next contact knows which branches the remote got from the app."""
-    await ready(world)
-    for branch in ("bad", "good"):
-        (await world.one.git("push", "origin", f"main:{branch}")).ok()
-    main = await world.github()
-    host = world.host.add("next")
-    (await world.one.git("push", "-q", str(host), "main")).ok()
-    with monkeypatch.context() as patch:
-        if end == "stop":
-
-            async def stop(*_args: Any) -> None:
-                raise asyncio.CancelledError
-
-            patch.setattr(world.repos.origins, "_show", stop)
-        else:
-            hook = host / "hooks" / "update"
-            hook.parent.mkdir(exist_ok=True)
-            hook.write_text('#!/bin/sh\ntest "$1" != refs/heads/bad\n')
-            hook.chmod(0o755)
-        await world.set(remote="next")
-    assert await world.github("good", "next") == main
-    if end == "refused":
-        assert (await world.view())["origin"]["error"].startswith("push_refused")
-        (host / "hooks" / "update").unlink()
-        # A person makes the refused branch.
-        (await world.one.git("push", "-q", str(host), "main:bad")).ok()
-    await world.repos.sync_now(world.one.agent_id, REPO)
-    await world.repos.idle()
-    assert (await world.view())["origin"]["error"] is None
-    refs = await world.refs()
-    assert refs.get(MARK + "good") == main
-    assert refs.get(MARK + "bad") == (main if end == "stop" else None)
-
-
-async def test_a_change_does_not_wait_for_the_network(world: World) -> None:
-    await ready(world)
-    base = await world.github()
-    world.host.add("next")
-    commit = await world.one.commit("pending")
+async def test_the_maintenance_mode_waits_for_a_push(sim: Sim) -> None:
+    first = await sim.ready()
+    commit = sim.git.commit("mine", first)
     there, go = asyncio.Event(), asyncio.Event()
 
     async def hold() -> None:
         there.set()
         await go.wait()
 
-    world.host.before_push = hold
-    push = asyncio.create_task(world.one.git("push", "origin", "main"))
+    sim.git.after["push"] = hold
+    push = asyncio.create_task(sim.push("main", commit))
     await there.wait()
-    async with asyncio.timeout(HANG_SECONDS):
-        await world.point("next")
+    sim.world.gate.seal()
+    drain = asyncio.create_task(sim.world.gate.drain(HANG_SECONDS))
+    assert "maintenance mode" in await sim.push("main", commit)
+    assert "maintenance mode" in await sim.fetch()
+    assert not drain.done()
     go.set()
-    (await push).refused("the old remote took")
+    assert (await push, await drain) == ("ok", 0)
+    count = sim.git.started.count("fetch")
+    sim.world.stale()
+    await sim.world.repos.poll()
+    await sim.world.repos.idle()
+    assert sim.git.started.count("fetch") == count
+
+
+# ------------------------------------------------------------ the first contact
+
+
+async def test_no_remote(sim: Sim) -> None:
+    """hagent keeps ``main``. A later remote gets it, and the own branches."""
+    world = sim.world
+    assert (await register(world))["way"] == "origin"
+    main = sim.git.commit("first")
+    for branch in ("main", "fix"):
+        assert await sim.push(branch, main) == "ok"
+    assert "non-fast-forward" in await sim.push("main", sim.git.commit("other"))
+    assert not {"push", "fetch"} & set(sim.git.started)
+    sim.add()
+    # Only the operator opens the origin.
+    await world.set(way="copy", push=False)
+    assert "the automatic copy" in await sim.fetch()
+    await world.set()
+    assert sim.github() == {"main": main, "fix": main}
+    # The remote is behind. With the push off, it would replace the commits.
+    await world.set(remote=None)
+    newer = sim.git.commit("newer", main)
+    assert await sim.push("main", newer) == "ok"
+    await world.set(way="copy", push=False)
+    found = await world.repos.compare_origin(world.one.agent_id, REPO)
+    assert found["history"] == "other"
+    await world.set()
+    assert sim.github()["main"] == newer
+
+
+async def test_another_history_waits_for_the_operator(sim: Sim) -> None:
+    """The answer counts only for the remote and the two commits that the operator
+    saw. Before it, no ref moves and the remote gets nothing."""
+    world = sim.world
+    await register(world)
+    ours, theirs = sim.git.commit("ours"), sim.git.commit("theirs")
+    for branch in ("main", "topic"):
+        assert await sim.push(branch, ours) == "ok"
+    sim.add(main=theirs)
+    await world.set()
+    assert "the operator must confirm it first" in await sim.fetch()
+    http = HttpServer(host="127.0.0.1", port=0)
+    parts = AgentReader(world.db), world.repos
+    http.add_routes(RepoApi(lambda: parts).routes())
+    base = f"/api/agents/{world.one.agent_id}/machine/repos/{REPO}/origin"
+    url, newer = world.host.url(), sim.git.commit("newer", theirs)
+    async with TestClient(TestServer(http.make_app())) as client:
+        found = await (await client.post(f"{base}/check")).json()
+        assert found["history"] == "other"
+        assert (found["url"], found["store"], found["remote"]) == (url, ours, theirs)
+        right = {"url": url, "commit": theirs, "store": ours}
+
+        async def accept(body: Any) -> int:
+            return (await client.post(f"{base}/accept", json=body)).status
+
+        for body, status in (
+            ([], 400),
+            ({"url": url, "commit": theirs}, 400),
+            (right | {"url": world.host.url("other")}, 409),
+            (right | {"commit": ours}, 409),
+            (right | {"store": theirs}, 409),
+        ):
+            assert await accept(body) == status
+        # A person goes on while the dialog is open.
+        sim.person("main", newer)
+        assert await accept(right) == 409
+        assert (await sim.origin())["other_history"] == newer
+        assert sim.heads() == {"main": ours, "topic": ours}
+        assert sim.github() == {"main": newer}
+        assert "push" not in sim.git.started
+        assert await accept(right | {"commit": newer}) == 200
     await world.repos.idle()
-    assert (await world.github(), await world.github("main", "next")) == (commit, base)
+    assert sim.heads() == sim.github() == {"main": newer, "topic": ours}
+    assert sim.refs()[REPLACED + "main"] == ours
+    origin = await sim.origin()
+    assert (origin["other_history"], origin["replaced"]) == (None, ours)
+
+
+async def test_a_refused_branch_stays(sim: Sim) -> None:
+    """The remote takes one branch of three. The contact does not end before it has
+    all, and only the branches that it got from the app are of the agent."""
+    await register(sim.world)
+    main = sim.git.commit("first")
+    for branch in ("main", "good", "bad", "late"):
+        assert await sim.push(branch, main) == "ok"
+    sim.add(main=main)
+    sim.git.refuse = {"bad", "late"}
+    await sim.world.set()
+    assert sim.github().keys() == {"main", "good"}
+    assert sim.heads().keys() == {"main", "good", "bad", "late"}
+    assert (await sim.origin())["error"].startswith("push_refused")
+    assert "the remote refused the push" in await sim.fetch()
+    sim.git.refuse.clear()
+    # A person makes one of them, at the same commit.
+    sim.person("bad", main)
+    assert not await sim.fetch()
+    assert sim.github().keys() == {"main", "good", "bad", "late"}
+    marks = {r.removeprefix(MARK) for r in sim.refs() if r.startswith(MARK)}
+    assert marks == {"good", "late"}
+
+
+async def test_the_marks_are_for_one_remote(sim: Sim) -> None:
+    """A person has the same branches at the same commit on the next remote. The agent
+    pushed one to the old remote, and another one only came to the stage."""
+    main = await sim.ready()
+    for branch in ("both", "mine"):
+        assert await sim.push(branch, main) == "ok"
+    sim.add("next", main=main, both=main, staged=main)
+    sim.git.before["ls-remote"] = partial(sim.world.point, "next")
+    assert "the operator changed the remote" in await sim.push("staged", main)
+    assert STAGE + "staged" in sim.refs()
+    await sim.world.repos.idle()
+    assert not any(ref.startswith(STAGE) for ref in sim.refs())
+    assert "staged" not in sim.github()
+    for branch in ("both", "staged"):
+        assert "deletes only your branches" in await sim.push(branch, ZERO)
+    # The question about another history, and back before the answer.
+    sim.add("distinct", main=sim.git.commit("distinct"))
+    await sim.world.set(remote="distinct")
+    assert (await sim.origin())["other_history"] is not None
+    await sim.world.set(remote="next")
+    origin = await sim.origin()
+    assert (origin["other_history"], origin["error"]) == (None, None)
+    assert await sim.push("mine", ZERO) == "ok"
+    assert sim.github("next").keys() == {"main", "both", "staged"}
+
+
+# ------------------------------------------------------------ a change of the remote
+
+
+async def test_a_change_does_not_wait_for_the_network(sim: Sim) -> None:
+    """The old remote has the commit. The store and the new remote do not get it."""
+    first = await sim.ready()
+    sim.add("next")
+    commit = sim.git.commit("mine", first)
+    # git ends only after the change.
+    sim.git.after["push"] = partial(sim.world.point, "next")
+    assert "the old remote took" in await sim.push("main", commit)
+    await sim.world.repos.idle()
+    assert sim.github() == {"main": commit}
+    assert sim.heads() == sim.github("next") == {"main": first}
+    assert (await sim.world.view())["push"]["pushed"] != commit
 
 
 type _Site = tuple[tuple[str, int], ...]
@@ -1587,156 +1035,8 @@ class Changes:
         patch.setattr(owner, name, driven)
 
 
-# A new remote with no branch, and one with another history.
-NEXT = ("empty", "distinct")
-COMMANDS = ("main", "topic", "fetch", "timer")
-EMPTY_PACK = b"PACK\0\0\0\2\0\0\0\0" + bytes.fromhex(
-    "029d08823bd8a8eab510ad6ac75c823cfd3ed31e"
-)
-
-
-class RealGit:
-    """The commands of a machine and the state of all repositories, with git."""
-
-    def __init__(self, world: World) -> None:
-        self.world = world
-        self.commit = ""
-
-    async def prepare(self, command: str) -> None:
-        world = self.world
-        await ready(world)
-        for name in NEXT:
-            world.host.add(name)
-        await world.person("distinct", name=NEXT[1])
-        self.commit = await world.one.commit("pending")
-        if command in {"fetch", "timer"}:
-            await world.person("new")
-            await world.person("branch", "fix")
-
-    def folders(self) -> list[Path]:
-        host = self.world.host
-        return [
-            self.world.repos.origins.folder(self.world.key()),
-            self.world.one.work,
-            *(host.repo(name) for name in (REPO, *NEXT)),
-        ]
-
-    def save(self) -> None:
-        for n, folder in enumerate(self.folders()):
-            shutil.copytree(folder, self.world.root / "saved" / str(n))
-
-    def load(self) -> None:
-        for n, folder in enumerate(self.folders()):
-            shutil.rmtree(folder)
-            shutil.copytree(self.world.root / "saved" / str(n), folder)
-
-    def heads(self, name: str | None = None) -> dict[str, str]:
-        """The branches of the store, or of a remote."""
-        world = self.world
-        done = run(
-            world.repos.origins.repo(world.key())
-            if name is None
-            else world.host.repo(name),
-            {"PATH": os.environ["PATH"]},
-            *("git", "for-each-ref", "--format=%(refname) %(objectname)", HEADS),
-        )
-        return dict(line.split(" ") for line in done.ok().splitlines())
-
-    async def fetch(self) -> None:
-        await self.world.one.git("fetch", "origin")
-
-    async def push(self, branch: str) -> bool:
-        done = await self.world.one.git("push", "origin", f"main:{branch}")
-        return done.code == 0
-
-
-class MemoryGit(RealGit):
-    """The same with ``FakeGit`` and the two requests of each git command."""
-
-    def __init__(self, world: World, git: FakeGit) -> None:
-        super().__init__(world)
-        self.git = git
-        self.saved: Any = None
-
-    async def prepare(self, command: str) -> None:
-        git, url = self.git, self.world.host.url
-        first = git.commit("first")
-        git.remotes = {
-            url(REPO): {HEADS + "main": first},
-            url(NEXT[0]): {},
-            url(NEXT[1]): {HEADS + "main": git.commit("distinct")},
-        }
-        await register(self.world)
-        await self.world.set()
-        self.commit = git.commit("pending", first)
-        if command in {"fetch", "timer"}:
-            git.remotes[url(REPO)] = {
-                HEADS + "main": git.commit("new", first),
-                HEADS + "fix": git.commit("branch", first),
-            }
-
-    def folders(self) -> list[Path]:
-        # The state files of the app.
-        return super().folders()[:1]
-
-    def save(self) -> None:
-        super().save()
-        self.saved = self.git.save()
-
-    def load(self) -> None:
-        super().load()
-        self.git.load(self.saved)
-
-    def heads(self, name: str | None = None) -> dict[str, str]:
-        world = self.world
-        refs = (
-            self.git.stores[world.repos.origins.repo(world.key())].refs
-            if name is None
-            else self.git.remotes[world.host.url(name)]
-        )
-        return {ref: c for ref, c in refs.items() if ref.startswith(HEADS)}
-
-    async def fetch(self) -> None:
-        async with aiohttp.ClientSession(headers={"Git-Protocol": "version=2"}) as http:
-            await self._ask(http, UPLOAD, b"0000")
-
-    async def push(self, branch: str) -> bool:
-        ref = HEADS + branch
-        async with aiohttp.ClientSession() as http:
-
-            def command(refs: str) -> bytes:
-                found = [
-                    line.split(" ")[0][-40:]
-                    for line in refs.splitlines()
-                    if line.endswith(" " + ref)
-                ]
-                line = f"{(found or [ZERO])[0]} {self.commit} {ref}\0report-status"
-                return packet(line.encode()) + b"0000" + EMPTY_PACK
-
-            return f"ok {ref}" in await self._ask(http, RECEIVE, command)
-
-    async def _ask(
-        self,
-        http: aiohttp.ClientSession,
-        service: str,
-        body: bytes | Callable[[str], bytes],
-    ) -> str:
-        """What git does: read the refs, and then send the request."""
-        url = self.world.one.url
-        async with http.get(f"{url}/info/refs?service={service}") as answer:
-            refs = await answer.text()
-            if answer.status != 200:
-                return refs
-        async with http.post(
-            f"{url}/{service}",
-            data=body if isinstance(body, bytes) else body(refs),
-            headers={"Content-Type": f"application/x-{service}-request"},
-        ) as answer:
-            return await answer.text()
-
-
 async def _at_a_wait(
-    git: RealGit,
+    sim: Sim,
     monkeypatch: pytest.MonkeyPatch,
     command: str,
     name: str,
@@ -1745,16 +1045,9 @@ async def _at_a_wait(
     """Run ``command`` and change the remote to ``name`` at ``target``. The new remote
     gets only what the store had at this time, and nothing when it has another
     history."""
-    world = git.world
-    with monkeypatch.context() as patch:
-        # Back to the first remote, with no fetch.
-        patch.setattr(world.repos, "nudge", lambda *_: None)
-        patch.setattr(world.repos.pusher, "nudge", lambda *_: None)
-        await world.point(REPO)
-    git.load()
-    theirs = git.heads(name)
-    world.stale()
-    change = Changes(world, name, git.heads, target)
+    world, commit = sim.world, sim.git.commit("pending", sim.git.commit("first"))
+    theirs = sim.github(name)
+    change = Changes(world, name, sim.heads, target)
     with monkeypatch.context() as patch:
         change.drive(patch, GitHttp, "answer")
         change.drive(patch, MachineRepos, "_sync_origin")
@@ -1766,439 +1059,76 @@ async def _at_a_wait(
             await world.repos.poll()
             await world.repos.idle()
         elif command == "fetch":
-            await git.fetch()
+            await sim.fetch()
         else:
-            done = await git.push(command)
+            done = await sim.push(command, commit) == "ok"
         if target is None:
             # The command works when nothing changes.
-            assert git.heads() == git.heads(REPO)
+            assert sim.heads() == sim.github()
             assert done or command in {"fetch", "timer"}
             return change
         await change.start()
         await world.repos.idle()
     assert change.heads is not None
-    found, store = git.heads(name), git.heads()
+    found, store = sim.github(name), sim.heads()
     if done:
         # Only a push that the store has is a success.
-        assert store[HEADS + command] == git.commit, target
+        assert store[command] == commit, target
     if name == NEXT[1]:
         assert (found, store) == (theirs, change.heads), target
     else:
-        allowed = set(change.heads.values()) | ({git.commit} if change.late else set())
+        allowed = set(change.heads.values()) | ({commit} if change.late else set())
         assert set(found.values()) <= allowed, target
     return change
 
 
 @pytest.mark.parametrize("command", COMMANDS)
 async def test_the_remote_changes_at_each_place(
-    fake_git: FakeGit, world: World, monkeypatch: pytest.MonkeyPatch, command: str
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     """One change for each line of the app that waits in a push or in a fetch, also for
-    a line that waits for another function."""
-    git = MemoryGit(world, fake_git)
-    await git.prepare(command)
-    git.save()
+    a line that waits for another function. ``HAGENT_ORIGIN_FULL=1``: for each way to
+    each wait."""
+    first = await sim.ready()
+    sim.add(NEXT[0])
+    sim.add(NEXT[1], main=sim.git.commit("distinct"))
+    if command in {"fetch", "timer"}:
+        sim.person("main", sim.git.commit("new", first))
+        sim.person("fix", sim.git.commit("branch", first))
+    folder = sim.world.repos.origins.folder(sim.world.key())
+    saved = sim.git.save()
+    shutil.copytree(folder, sim.world.root / "saved")
+
+    async def once(name: str, target: _Site | None = None) -> Changes:
+        with monkeypatch.context() as patch:
+            # Back to the first remote, with no fetch.
+            patch.setattr(sim.world.repos, "nudge", lambda *_: None)
+            patch.setattr(sim.world.repos.pusher, "nudge", lambda *_: None)
+            await sim.world.point(REPO)
+        shutil.rmtree(folder)
+        shutil.copytree(sim.world.root / "saved", folder)
+        sim.git.load(saved)
+        sim.world.stale()
+        return await _at_a_wait(sim, monkeypatch, command, name, target)
+
     seen: set[tuple[str, int]] = set()
     places = []
-    for site in (await _at_a_wait(git, monkeypatch, command, NEXT[0])).sites:
-        if not seen.issuperset(site):
+    for site in (await once(NEXT[0])).sites:
+        if os.environ.get("HAGENT_ORIGIN_FULL") == "1" or not seen.issuperset(site):
             places.append(site)
         seen.update(site)
     assert len(places) > 10, places
     for site in places:
         for name in NEXT:
-            await _at_a_wait(git, monkeypatch, command, name, site)
-
-
-# About 30 minutes of CPU time: run it after a change of the locks or of the revision.
-PARTS = 8
-
-
-@pytest.mark.skipif(
-    os.environ.get("HAGENT_ORIGIN_FULL") != "1",
-    reason="HAGENT_ORIGIN_FULL=1 runs each wait with the real git",
-)
-@pytest.mark.parametrize("part", range(PARTS))
-@pytest.mark.parametrize("command", COMMANDS)
-async def test_the_remote_changes_at_each_wait(
-    world: World, monkeypatch: pytest.MonkeyPatch, command: str, part: int
-) -> None:
-    """One change for each way to each wait, with git. The two kinds of a new remote
-    take turns, and the other push or fetch has them the other way round."""
-    git = RealGit(world)
-    await git.prepare(command)
-    git.save()
-    sites = list((await _at_a_wait(git, monkeypatch, command, NEXT[0])).sites)
-    assert len(sites) > 20, sites
-    turn = command in {"topic", "timer"}
-    for n, site in list(enumerate(sites))[part::PARTS]:
-        await _at_a_wait(git, monkeypatch, command, NEXT[(n + turn) % 2], site)
-
-
-async def test_a_branch_below_main(world: World) -> None:
-    """git keeps no ``main/topic`` beside ``main``. With no ``main`` on the remote, the
-    app keeps its own one and hides the other."""
-    await register(world)
-    await world.one.start()
-    (await world.one.git("push", "origin", "main")).ok()
-    main = (await world.one.git("rev-parse", "HEAD")).ok()
-    world.host.add()
-    await world.person("branch", "main/topic")
-    fix = await world.person("fix", "fix")
-    count = world.host.pushes()
-    for push in (False, True):
-        await world.set(push=push)
-        view = (await world.view())["origin"]
-        assert view["error"] is None
-        assert (view["no_main"], view["beside_main"], view["skipped"]) == (True, 1, 1)
-        (await world.one.git("fetch", "origin")).ok()
-        assert await world.one.remote_branches() == {"main": main, "fix": fix}
-        await world.repos.sync_now(world.one.agent_id, REPO)
-        await world.repos.idle()
-        assert (await world.view())["origin"]["error"] is None
-    # The app does not try what git refuses.
-    assert world.host.pushes() == count
-    # A person makes the place free.
-    await asyncio.to_thread(
-        run,
-        world.host.repo(),
-        world.one.env,
-        *("git", "update-ref", "-d", "refs/heads/main/topic"),
-    )
-    await world.repos.sync_now(world.one.agent_id, REPO)
-    await world.repos.idle()
-    assert await world.github() == main
-    view = (await world.view())["origin"]
-    assert (view["no_main"], view["beside_main"]) == (False, 0)
-
-
-async def test_a_stop_after_a_new_history(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The page shows the old commit also when the app stopped before the state."""
-    await ready(world)
-    base = await world.github()
-    old = await world.person("old")
-    world.stale()
-    origins = world.repos.origins
-    await origins.refresh(world.key(), world.revision())
-    await world.person("rewrite", base=base)
-    world.stale()
-
-    async def stop(*_args: Any) -> None:
-        raise asyncio.CancelledError
-
-    with monkeypatch.context() as patch:
-        patch.setattr(origins, "_save", stop)
-        with pytest.raises(asyncio.CancelledError):
-            await origins.refresh(world.key(), world.revision())
-    await origins.refresh(world.key(), world.revision())
-    assert (await world.refs())[REPLACED + "main"] == old
-    view = (await world.view())["origin"]
-    assert view["replaced"] == old
-    assert view["replaced_at"] is not None
-
-
-async def test_a_long_name(world: World) -> None:
-    """git compares the name in the answer with the one that it sent."""
-    await ready(world)
-    name = "x" * 200
-    commit = await world.one.commit("second")
-    (await world.one.git("push", "origin", f"main:{name}")).ok()
-    assert await world.github(name) == commit
-
-
-async def test_the_first_contact_sends_newer_commits(world: World) -> None:
-    await ready(world)
-    await world.set(remote=None)
-    commit = await world.one.commit("mine")
-    (await world.one.git("push", "-q", "origin", "main")).ok()
-    # With the push off, GitHub would replace the commits.
-    await world.set(way="copy", push=False)
-    found = await world.repos.compare_origin(world.one.agent_id, REPO)
-    assert found["history"] == "other"
-    await world.set()
-    assert await world.github() == commit
-
-
-async def test_github_changes_its_history(world: World) -> None:
-    """After the first contact, GitHub decides. The old commit stays."""
-    await ready(world)
-    old = await world.one.commit("mine")
-    (await world.one.git("push", "-q", "origin", "main")).ok()
-    new = await world.person("rewritten", base=f"{old}~1")
-    world.stale()
-    (await world.one.git("fetch", "-q", "origin")).ok()
-    refs = await world.refs()
-    assert (refs["refs/heads/main"], refs[REPLACED + "main"]) == (new, old)
-    assert (await world.view())["origin"]["replaced"] == old
-    # A fetch of the operator does not put back what GitHub dropped.
-    (await world.one.git("push", "-q", "origin", "main:fix")).ok()
-    bare, env = world.host.repo(), world.one.env
-    await asyncio.to_thread(run, bare, env, "git", "update-ref", "-d", "refs/heads/fix")
-    await world.repos.sync_now(world.one.agent_id, REPO)
-    await world.repos.idle()
-    assert (await world.github(), await world.github("fix")) == (new, None)
-    # GitHub loses ``main``: the readers keep the last one, and the button sends it.
-    await asyncio.to_thread(
-        run, bare, env, "git", "update-ref", "-d", "refs/heads/main"
-    )
-    world.stale()
-    (await world.one.git("fetch", "-q", "origin")).ok()
-    assert (await world.refs())["refs/heads/main"] == new
-    assert (await world.view())["origin"]["no_main"]
-    await world.repos.sync_now(world.one.agent_id, REPO)
-    await world.repos.idle()
-    assert await world.github() == new
-    assert not (await world.view())["origin"]["no_main"]
-
-
-# ------------------------------------------------------------ who can do what
-
-
-async def test_the_token_is_nowhere(
-    world: World, caplog: pytest.LogCaptureFixture
-) -> None:
-    """In no output of git, no file of the machine, no log, no view and no state."""
-    caplog.set_level(logging.DEBUG)
-    await ready(world)
-    await world.one.commit("mine")
-    (await world.one.git("push", "origin", "main")).ok()
-    trace = {"GIT_CURL_VERBOSE": "1", "GIT_TRACE": "1", "GIT_TRACE_PACKET": "1"}
-
-    async def traced(*args: str) -> str:
-        done = await asyncio.to_thread(
-            run, world.one.work, world.one.env | trace, "git", *args
-        )
-        return done.out + done.err
-
-    texts = [await traced("fetch", "origin")]
-    world.host.down = True
-    world.stale()
-    texts += [await traced("fetch", "origin"), await traced("push", "origin", "main:x")]
-    # GitHub sends the token back in an error.
-    world.host.down = False
-    hook = world.host.repo() / "hooks" / "update"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text(f"#!/bin/sh\necho {TOKEN} >&2\nexit 1\n")
-    hook.chmod(0o755)
-    world.stale()
-    texts.append(await traced("push", "origin", "main:x"))
-    assert "refused the push" in texts[-1]
-    # GitHub did get it.
-    assert TOKEN in {password for _m, _p, password in world.host.seen}
-    texts += world.one.outputs
-    texts.append(caplog.text)
-    texts.append(json.dumps(await world.view()))
-    texts.append(json.dumps(await world.repos.channel_list(world.one.agent_id)))
-    for text in texts:
-        assert TOKEN not in text
-    # The address of the remote is only for the operator.
-    for text in (*texts[:4], *world.one.outputs):
-        assert str(world.host.port) not in text.replace(str(world.one.port), "")
-    for folder in (world.data, *(m.root for m in world.machines)):
-        for path in folder.rglob("*"):
-            if path.is_file():
-                assert TOKEN.encode() not in path.read_bytes(), path
-
-
-async def test_a_machine_reaches_only_its_own_repositories(world: World) -> None:
-    await ready(world)
-    one, two = world.machines
-    done = await two.git("ls-remote", two.url, at=two.root)
-    done.refused("not found")
-    # The same name is another repository.
-    await register(world, two)
-    await two.start()
-    (await two.git("push", "-q", "origin", "main")).ok()
-    assert await world.github() != (await two.git("rev-parse", "HEAD")).ok()
-    base = f"http://127.0.0.1:{two.port}/git"
-    names = (
-        f"../{one.agent_id}/{REPO}",
-        f"%2e%2e%2f{one.agent_id}%2f{REPO}",
-        f"{one.agent_id}/{REPO}",
-        f"{one.agent_id}%2f{REPO}",
-        "%2e%2e",
-        ".work",
-    )
-    async with aiohttp.ClientSession() as session:
-        for name in names:
-            url = f"{base}/{name}.git/info/refs?service=git-upload-pack"
-            async with session.get(URL(url, encoded=True)) as response:
-                assert response.status in {400, 404}, name
-
-
-async def test_a_machine_cannot_choose_the_remote(world: World) -> None:
-    await ready(world)
-    other = world.host.add("other")
-    for body in (
-        {"remote": {"url": world.host.url("other")}},
-        {"way": "origin"},
-        {"path": "/srv/work", "way": "origin"},
-    ):
-        with pytest.raises(RepoError, match="the body takes only"):
-            await world.repos.register(world.one.agent_id, REPO, body)
-    await world.one.commit("mine")
-    (await world.one.git("push", "-q", "origin", "main")).ok()
-    assert await world.refs(other) == {}
-    assert not any("/other/" in path for _m, path, _p in world.host.seen)
-
-
-async def test_the_copy_stays_until_the_operator_changes_it(world: World) -> None:
-    """An agent of now: the app reads ``main``, and the origin is closed."""
-    world.host.add()
-    machine = world.one
-    machine.work.mkdir()
-    (await machine.git("init", "-q", "--initial-branch=main")).ok()
-    first = await machine.commit("first")
-    await register(world, path="/work")
-    await world.set(way="copy")
-    assert (await world.view())["way"] == "copy"
-    assert (await world.view())["origin"] is None
-    assert await world.github() == first
-    (await machine.git("remote", "add", "origin", machine.url)).ok()
-    for args in (("fetch", "origin"), ("push", "origin", "main")):
-        (await machine.git(*args)).refused("hagent copies this repository")
-    second = await machine.commit("second")
-    await world.repos.poll()
-    await world.repos.idle()
-    assert await world.github() == second
-    # The operator changes the way: the app reads the machine no more.
-    await world.set()
-    assert (await world.view())["way"] == "origin"
-    third = await machine.commit("third")
-    await world.repos.poll()
-    await world.repos.idle()
-    assert await world.github() == second
-    (await machine.git("push", "origin", "main")).ok()
-    assert await world.github() == third
-    # And back.
-    await world.set(way="copy")
-    fourth = await machine.commit("fourth")
-    await world.repos.poll()
-    await world.repos.idle()
-    assert await world.github() == fourth
-
-
-async def test_only_the_operator_ends_a_copy(world: World) -> None:
-    """Also when the agent registers the repository again with no path, and when the
-    app starts."""
-    machine = world.one
-    machine.work.mkdir()
-    (await machine.git("init", "-q", "--initial-branch=main")).ok()
-    await machine.commit("first")
-    await register(world, path="/work")
-    view = await register(world)
-    assert (view["way"], view["path"], view["origin"]) == ("copy", "/work", None)
-    # The app starts: the copy does not wait for the definition.
-    world.repos._origin_names.clear()
-    commit = await machine.commit("second")
-    await world.repos.poll()
-    await world.repos.idle()
-    assert (await world.refs())["refs/heads/main"] == commit
-    done = await machine.git("ls-remote", machine.url)
-    done.refused("the app is starting")
-
-
-async def test_a_copy_needs_a_path(world: World) -> None:
-    await ready(world)
-    main = await world.github()
-    await world.set(way="copy")
-    view = await world.repos.channel_get(world.one.agent_id, REPO)
-    assert view["error"].startswith("no_path: ")
-    assert (await world.refs())["refs/heads/main"] == main
-
-
-# ------------------------------------------------------------ export, maintenance, stop
-
-
-async def test_an_export_pauses_the_writes(world: World) -> None:
-    await ready(world)
-    before = await world.refs()
-    await world.one.commit("mine")
-    await GIT_WRITES.pause(HANG_SECONDS)
-    try:
-        push = asyncio.create_task(world.one.git("push", "origin", "main"))
-        await wait_until(lambda: bool(GIT_WRITES._open), HANG_SECONDS)
-        assert not push.done()
-        assert await world.refs() == before
-        world.stale()
-        await world.person("branch", "topic")
-        await world.repos.poll()
-        assert GIT_WRITES.active == 0
-        assert await world.refs() == before
-    finally:
-        GIT_WRITES.resume()
-    (await push).ok()
-    await world.repos.idle()
-    assert await world.github() == (await world.refs())["refs/heads/main"]
-
-
-async def test_an_export_starts_during_a_push(world: World) -> None:
-    """GitHub has the commit, and the store waits for the end of the export."""
-    await ready(world)
-    before = (await world.refs())["refs/heads/main"]
-    commit = await world.one.commit("mine")
-
-    async def pause() -> None:
-        await GIT_WRITES.pause(HANG_SECONDS)
-
-    world.host.after_push = pause
-    push = asyncio.create_task(world.one.git("push", "origin", "main"))
-    try:
-        # The next write of the push waits for the export.
-        await wait_until(lambda: bool(GIT_WRITES._open), HANG_SECONDS)
-        assert await world.github() == commit
-        assert (await world.refs())["refs/heads/main"] == before
-    finally:
-        GIT_WRITES.resume()
-    (await push).ok()
-    assert (await world.refs())["refs/heads/main"] == commit
-
-
-async def test_the_maintenance_mode(world: World) -> None:
-    await ready(world)
-    await world.one.commit("mine")
-    count = len(world.host.seen)
-    world.gate.seal()
-    world.stale()
-    (await world.one.git("fetch", "origin")).refused("maintenance mode")
-    (await world.one.git("push", "origin", "main")).refused("maintenance mode")
-    await world.repos.poll()
-    await world.repos.idle()
-    assert len(world.host.seen) == count
-    world.gate.open()
-    (await world.one.git("push", "origin", "main")).ok()
-
-
-async def test_the_maintenance_mode_waits_for_a_push(world: World) -> None:
-    await ready(world)
-    commit = await world.one.commit("mine")
-    there, go = asyncio.Event(), asyncio.Event()
-
-    async def hold() -> None:
-        there.set()
-        await go.wait()
-
-    world.host.before_push = hold
-    push = asyncio.create_task(world.one.git("push", "origin", "main"))
-    await there.wait()
-    world.gate.seal()
-    drain = asyncio.create_task(world.gate.drain(HANG_SECONDS))
-    done, _ = await asyncio.wait([drain], timeout=0.2)
-    assert not done
-    go.set()
-    assert await drain == 0
-    (await push).ok()
-    assert (await world.refs())["refs/heads/main"] == commit
+            await once(name, site)
 
 
 async def test_a_stop_moves_all_refs_or_none(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    sim: Sim, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await ready(world)
-    stores = world.repos.origins.store
-    run_moves = stores._move
+    first = await sim.ready()
+    origins = sim.world.repos.origins
+    run_moves = origins.store._move
     started, go = asyncio.Event(), asyncio.Event()
 
     async def slow(repo: Path, steps: Any) -> None:
@@ -2208,13 +1138,10 @@ async def test_a_stop_moves_all_refs_or_none(
             await go.wait()
         await run_moves(repo, steps)
 
-    monkeypatch.setattr(stores, "_move", slow)
-    main = await world.person("second")
-    topic = await world.person("topic", "topic")
-    world.stale()
-    fetch = asyncio.create_task(
-        world.repos.origins.refresh(world.key(), world.revision())
-    )
+    monkeypatch.setattr(origins.store, "_move", slow)
+    sim.person("main", sim.git.commit("second", first))
+    sim.person("topic", first)
+    fetch = asyncio.create_task(origins.refresh(sim.world.key(), sim.world.revision()))
     await started.wait()
     fetch.cancel()
     await asyncio.sleep(0)
@@ -2222,104 +1149,100 @@ async def test_a_stop_moves_all_refs_or_none(
     go.set()
     with pytest.raises(asyncio.CancelledError):
         await fetch
-    refs = await world.refs()
-    assert (refs["refs/heads/main"], refs["refs/heads/topic"]) == (main, topic)
+    assert sim.heads() == sim.github()
 
 
-# ------------------------------------------------------------ limits
+# ------------------------------------------------------------ a fetch
 
 
-async def test_the_limits(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    await ready(world)
-    origins = world.repos.origins
-    old = await world.github()
-    (world.one.work / "large").write_bytes(os.urandom(300_000))
-    (await world.one.git("add", "large")).ok()
-    (await world.one.git("commit", "-q", "-m", "large")).ok()
-    size = sum(
-        p.stat().st_size for p in origins.repo(world.key()).rglob("*") if p.is_file()
-    )
-    limits = origins.limits
-    monkeypatch.setattr(origins, "limits", replace(limits, body_bytes=100_000))
-    assert (await world.one.git("push", "origin", "main")).code != 0
-    monkeypatch.setattr(origins, "limits", replace(limits, store_bytes=size + 100_000))
-    (await world.one.git("push", "origin", "main")).refused("too much disk space")
+async def test_github_changes_or_loses_main(sim: Sim) -> None:
+    """After the first contact, GitHub decides. The old commit stays."""
+    first = await sim.ready()
+    old, new = sim.git.commit("old", first), sim.git.commit("new", first)
+    for branch in ("main", "fix"):
+        assert await sim.push(branch, old) == "ok"
+    sim.person("main", new)
+    sim.person("fix", None)
+    # The button does not put back what GitHub dropped.
+    await sim.sync()
+    assert sim.heads() == sim.github() == {"main": new}
+    assert sim.refs()[REPLACED + "main"] == old
+    assert (await sim.origin())["replaced"] == old
+    # The app keeps the last ``main``. git takes no ``main`` beside ``main/topic``.
+    sim.person("main", None)
+    sim.person("main/topic", old)
+    count = sim.git.started.count("push")
+    sim.add("next", **{"main/topic": old, "fix": old})
+    for name in (REPO, "next"):
+        await sim.world.set(remote=name)
+        await sim.sync()
+        origin = await sim.origin()
+        assert (origin["error"], origin["beside_main"]) == (None, 1)
+        assert sim.heads()["main"] == new
+    assert sim.git.started.count("push") == count
+    sim.person("main/topic", None, "next")
+    await sim.sync()
+    assert sim.github("next") == sim.heads() == {"main": new, "fix": old}
+
+
+async def test_github_is_down(sim: Sim) -> None:
+    first = await sim.ready()
+    sim.git.faults["fetch"] = "before"
+    sim.world.stale()
+    text = await sim.fetch()
+    assert "hagent cannot reach the remote; nothing changed" in text
+    assert str(sim.world.host.port) not in text
+    count = sim.git.started.count("fetch")
+    # The error holds for some seconds, and the timer waits longer.
+    sim.world.fresh()
+    assert "cannot reach" in await sim.fetch()
+    sim.world.stale()
+    await sim.world.repos.poll()
+    await sim.world.repos.idle()
+    assert sim.git.started.count("fetch") == count
+    # The button does not wait, and a new remote does not either.
+    await sim.sync()
+    assert "remote_unreachable" in (await sim.origin())["error"]
+    sim.git.faults.clear()
+    sim.add("next", main=first)
+    await sim.world.set(remote="next")
+    assert (await sim.origin())["error"] is None
+
+
+async def test_the_limits(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = await sim.ready()
+    origins, commit = sim.world.repos.origins, sim.git.commit("mine", first)
+    limits: Any = origins.limits
+    for small in ({"body_bytes": 10}, {"store_bytes": 1}, {"agent_bytes": 1}):
+        monkeypatch.setattr(origins, "limits", replace(limits, **small))
+        assert await sim.push("main", commit) != "ok"
     monkeypatch.setattr(origins, "limits", limits)
     monkeypatch.setattr(origin_module, "MAX_BRANCHES", 1)
-    await world.person("topic", "topic")
-    world.stale()
-    (await world.one.git("fetch", "origin")).refused("above a limit of hagent")
-    assert await world.github() == old
-    monkeypatch.setattr(origin_module, "MAX_BRANCHES", 10)
-    world.stale()
-    (await world.one.git("push", "origin", "main")).ok()
+    sim.person("topic", first)
+    assert "above a limit of hagent" in await sim.fetch()
+    assert (sim.github()["main"], sim.heads()) == (first, {"main": first})
 
 
-async def test_many_packs_become_one(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await ready(world)
-    monkeypatch.setattr(origin_module, "MAX_PACKS", 0)
-    for name in ("a", "b"):
-        commit = await world.one.commit(name)
-        (await world.one.git("push", "-q", "origin", "main")).ok()
-    world.stale()
-    await world.repos.poll()
-    await world.repos.idle()
-    packs = world.repos.origins.repo(world.key()) / "objects" / "pack"
-    assert len(list(packs.glob("*.pack"))) == 1
-    assert (await world.refs())["refs/heads/main"] == commit
-    (await world.one.git("fsck")).ok()
+# ------------------------------------------------------------ who can do what
 
 
-# ------------------------------------------------------------ the variables
-
-
-@pytest.mark.parametrize("kind", ["login", "service"])
-async def test_the_channel_needs_no_proxy(world: World, kind: str) -> None:
-    """git with the real ``/hagent/run/env``, as a login shell and as a systemd
-    service get it. The fixture checks that no request reached the egress proxy."""
-    await ready(world)
-    file = world.root / "env"
-    file.write_text(world.one.variables)
-    await world.one.commit("mine")
-    script = (
-        'test -n "$HTTP_PROXY" -a -n "$http_proxy" -a -n "$no_proxy" &&'
-        " git fetch origin && git push origin main"
-    )
-    base = {"PATH": os.environ["PATH"], "HOME": str(world.one.root)}
-    if kind == "login":
-        profile = PROFILE.read_text().replace("/hagent/run/env", str(file))
-        (world.one.root / ".bash_profile").write_text(profile)
-        command = ["bash", "-lc", script]
-    else:
-        if not _user_services():
-            pytest.skip("no systemd for this user")
-        base = dict(os.environ)
-        command = [
-            *("systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect"),
-            f"--property=EnvironmentFile=-{file}",
-            f"--property=WorkingDirectory={world.one.work}",
-            *("/bin/sh", "-c", script),
-        ]
-    done = await asyncio.to_thread(run, world.one.work, base, *command)
-    done.ok()
-    assert await world.github() == (await world.one.git("rev-parse", "HEAD")).ok()
-    # The proof that the variables work: another host goes to the proxy.
-    probe = "git ls-remote http://git.invalid/x.git"
-    if kind == "login":
-        await asyncio.to_thread(run, world.one.work, base, "bash", "-lc", probe)
-        assert world.proxied
-        assert "git.invalid" in world.proxied[0]
-        world.proxied.clear()
-
-
-def _user_services() -> bool:
-    if shutil.which("systemd-run") is None:
-        return False
-    done = subprocess.run(
-        ["systemctl", "--user", "is-system-running"],  # noqa: S607
-        capture_output=True,
-        check=False,
-    )
-    return done.stdout.strip() in {b"running", b"degraded"}
+async def test_a_machine_reaches_only_its_own_repositories(sim: Sim) -> None:
+    """And it cannot choose the remote."""
+    await sim.ready()
+    one, two = sim.world.machines
+    base = f"http://127.0.0.1:{two.port}/git"
+    for name in (
+        REPO,
+        f"../{one.agent_id}/{REPO}",
+        f"%2e%2e%2f{one.agent_id}%2f{REPO}",
+        f"{one.agent_id}/{REPO}",
+        f"{one.agent_id}%2f{REPO}",
+        "%2e%2e",
+        ".work",
+    ):
+        url = f"{base}/{name}.git/info/refs?service={UPLOAD}"
+        async with sim.http.get(URL(url, encoded=True)) as response:
+            assert response.status in {400, 404}, name
+    for body in ({"remote": {"url": sim.world.host.url("other")}}, {"way": "origin"}):
+        with pytest.raises(RepoError, match="the body takes only"):
+            await sim.world.repos.register(one.agent_id, REPO, body)

@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 from aiohttp import web
+from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.repos.git import Git, GitError
 from hagent_app.repos.push import (
     NO_SECRET,
@@ -433,69 +434,85 @@ async def test_a_public_remote_needs_allow_public(
     assert _head_of(bare) == await rig.service.git(REPO).head()
 
 
-async def test_each_push_looks_if_the_remote_is_public(
+async def test_each_push_looks_directly_before_it(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The stored result of the daily check permits no push."""
-    bare = rig.bare()
-    rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri())
-    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
-    answers: list[bool | GitError] = [False]
-
-    async def ls_remote(_self: Git, _url: str, **_: Any) -> bool:
-        found = answers[0]
-        if isinstance(found, GitError):
-            raise found
-        return found
-
-    monkeypatch.setattr(Git, "ls_remote", ls_remote)
-    pusher = rig.pusher()
-    first = await pusher.push(REPO)
-    assert first is not None and first.error is None
-    old = _head_of(bare)
-    assert old is not None
-
-    answers[0] = GitError("the network is down")
-    rig.commit(2)
-    await pusher.idle()
-    state = await pusher.state(REPO)
-    assert state is not None
-    assert (state.visibility, state.error) == ("private", PUBLIC_CHECK_FAILED)
-    assert _head_of(bare) == old
-    answers[0] = True
-    rig.clock.now += timedelta(minutes=2)
-    state = await pusher.push(REPO)
-    assert state is not None
-    assert (state.visibility, state.error) == ("public", PUBLIC_REMOTE)
-    assert _head_of(bare) == old
-    await pusher.stop()
-
-
-async def test_a_change_of_the_remote_ends_the_push(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The operator changes the remote during the last check before the push."""
+    """The stored result permits no push, and no answer is a refusal. After an export
+    the app looks again. A copy or the operator can change something during the look."""
     bare, other = rig.bare(), rig.bare("other.git")
     rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri())
     rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
-    pusher = rig.pusher()
-    calls = 0
+    steps: list[Callable[[], bool]] = []
 
     async def ls_remote(_self: Git, _url: str, **_: Any) -> bool:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            rig.sources.remotes[REPO] = RemoteConfig(other.as_uri())
+        return steps.pop(0)() if steps else False
+
+    def public() -> bool:
+        return True
+
+    def fail() -> bool:
+        raise GitError("down")
+
+    def export() -> bool:
+        # The end of a pause of the writes.
+        GIT_WRITES.resume()
+        return False
+
+    def change() -> bool:
+        rig.sources.remotes[REPO] = RemoteConfig(other.as_uri())
         return False
 
     monkeypatch.setattr(Git, "ls_remote", ls_remote)
+    pusher = rig.pusher()
+    rig.service.on_commit = None
+    await pusher.push(REPO)
+    old = _head_of(bare)
+    assert old is not None
+    rig.commit(2)
+    for looks, error in (
+        ([fail], PUBLIC_CHECK_FAILED),
+        ([export, public], PUBLIC_REMOTE),
+    ):
+        steps[:] = looks
+        rig.clock.now += timedelta(minutes=2)
+        state = await pusher.push(REPO)
+        assert state is not None
+        assert (state.error, _head_of(bare)) == (error, old)
+        assert steps == []
+    rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri(), allow_public=True)
+    steps[:] = [change]
     state = await pusher.push(REPO)
-    assert state is not None and state.pushed is None
-    assert (_head_of(bare), _head_of(other)) == (None, None)
+    assert state is not None and state.pushed == old
+    assert (_head_of(bare), _head_of(other)) == (old, None)
     state = await pusher.push(REPO)
-    assert state is not None and state.url == other.as_uri()
-    assert _head_of(bare) is None
-    assert _head_of(other) == state.pushed is not None
+    assert state is not None
+    assert (_head_of(bare), _head_of(other)) == (old, state.pushed)
+    await pusher.stop()
+
+
+async def test_a_push_sends_the_commit_that_it_reports(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy moves ``main`` during the look at the remote."""
+    bare = rig.bare()
+    rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri())
+    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
+    pusher = rig.pusher()
+    rig.service.on_commit = None
+    looks = 0
+
+    async def ls_remote(_self: Git, _url: str, **_: Any) -> bool:
+        nonlocal looks
+        looks += 1
+        if looks == 2:
+            rig.commit(2)
+        return False
+
+    monkeypatch.setattr(Git, "ls_remote", ls_remote)
+    first = await rig.service.git(REPO).head()
+    state = await pusher.push(REPO)
+    assert state is not None
+    assert state.pushed == _head_of(bare) == first
     await pusher.stop()
 
 

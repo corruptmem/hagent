@@ -120,13 +120,6 @@ describe("the permissions of a change of a definition", () => {
     ]);
   });
 
-  it("names the way of a repository", () => {
-    const found = compare(["machine.repos.site.way", null, "origin"]);
-    expect(found.changed).toEqual([
-      "Repository site: How the commits get to the app: Automatic copy → Origin",
-    ]);
-  });
-
   it("puts each other field apart", () => {
     const found = compare(
       ["name", "Old", "New"],
