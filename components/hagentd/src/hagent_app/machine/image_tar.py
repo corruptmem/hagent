@@ -6,7 +6,8 @@ that a hostile file cannot take the memory of the app. It imports only the
 standard library: ``python -I image_tar.py FILE``.
 
 It writes one JSON object: ``version``, ``size`` (the bytes of the unpacked
-files) and ``entries``, or ``error`` with the reason of a refusal.
+files), ``entries`` and ``manifest`` (the bytes of ``MANIFEST_FILE`` in base64, or
+null), or ``error`` with the reason of a refusal.
 
 The parser is small on purpose. ``tarfile`` reads an extended header of any
 size into memory, so only its parser of one header block is in use here.
@@ -14,6 +15,7 @@ size into memory, so only its parser of one header block is in use here.
 
 from __future__ import annotations
 
+import base64
 import json
 import lzma
 import re
@@ -23,6 +25,7 @@ import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 BLOCK = 512
 READ_BYTES = 256 * 1024
@@ -37,10 +40,18 @@ MAX_NAME_BYTES = 48 * 1024 * 1024
 MAX_PATH_BYTES = 4096
 MAX_HEADER_BYTES = 64 * 1024
 MAX_VERSION_FILE_BYTES = 4096
+# The limit of ``manifest.py``. This program imports only the standard library.
+MAX_MANIFEST_BYTES = 64 * 1024
 MAX_LINK_STEPS = 40
 DISK_BLOCK = 4096
 
 VERSION_FILE = "etc/hagent-image"
+MANIFEST_FILE = "etc/hagent-manifest.json"
+# The files that the check reads, and the limit of each one.
+READ_FILES = {
+    VERSION_FILE: MAX_VERSION_FILE_BYTES,
+    MANIFEST_FILE: MAX_MANIFEST_BYTES,
+}
 MOUNT_FOLDERS = ("hagent/ipc", "hagent/bin", "hagent/run")
 # An Incus image with its own metadata has these at the top.
 FOREIGN_METADATA = ("metadata.yaml", "templates")
@@ -266,7 +277,7 @@ class _Tree:
     kinds: dict[str, str] = field(default_factory=dict)
     links: dict[str, str] = field(default_factory=dict)
     programs: set[str] = field(default_factory=set)
-    version_file: bytes | None = None
+    read: dict[str, bytes] = field(default_factory=dict)
     size: int = 0
     names: int = 0
 
@@ -291,11 +302,11 @@ class _Tree:
                 raise _refuse(msg)
             return
         self.size += -(-entry.size // DISK_BLOCK) * DISK_BLOCK
-        if path == VERSION_FILE:
-            if entry.size > MAX_VERSION_FILE_BYTES:
-                msg = f"/{VERSION_FILE} is too large"
+        if path in READ_FILES:
+            if entry.size > READ_FILES[path]:
+                msg = f"/{path} is too large"
                 raise _refuse(msg)
-            self.version_file = stream.read(_padded(entry.size))[: entry.size]
+            self.read[path] = stream.read(_padded(entry.size))[: entry.size]
             return
         stream.skip(_padded(entry.size))
 
@@ -373,7 +384,18 @@ class _Tree:
         return "/".join(at)
 
 
-def inspect(path: Path, *, limit: int = MAX_UNPACKED_BYTES) -> dict[str, int]:
+def _manifest(tree: _Tree) -> str | None:
+    """The manifest in base64, or ``None`` when the image has none."""
+    data = tree.read.get(MANIFEST_FILE)
+    if data is None:
+        if MANIFEST_FILE in tree.kinds:
+            msg = f"/{MANIFEST_FILE} is no regular file"
+            raise _refuse(msg)
+        return None
+    return base64.b64encode(data).decode("ascii")
+
+
+def inspect(path: Path, *, limit: int = MAX_UNPACKED_BYTES) -> dict[str, Any]:
     """The facts of the image in ``path``. Raise ``RefusedError``."""
     stream = _Stream(path, limit)
     tree = _Tree()
@@ -397,7 +419,7 @@ def inspect(path: Path, *, limit: int = MAX_UNPACKED_BYTES) -> dict[str, int]:
         ):
             msg = f"the image has no empty folder /{folder}"
             raise _refuse(msg)
-    versions = _VERSION.findall(tree.version_file or b"")
+    versions = _VERSION.findall(tree.read.get(VERSION_FILE, b""))
     if len(versions) != 1:
         msg = f"the image has no IMAGE_VERSION in /{VERSION_FILE}"
         raise _refuse(msg)
@@ -405,6 +427,7 @@ def inspect(path: Path, *, limit: int = MAX_UNPACKED_BYTES) -> dict[str, int]:
         "version": int(versions[0]),
         "size": tree.size,
         "entries": len(tree.kinds),
+        "manifest": _manifest(tree),
     }
 
 
