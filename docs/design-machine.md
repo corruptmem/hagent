@@ -1633,8 +1633,8 @@ budget day from the meter (TASK-210.4).
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
   "allowed_models": [
-    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}},
-    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null}
+    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}, "named": true, "released": "2025-12-11", "retired": false},
+    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null, "named": false, "released": null, "retired": false}
   ],
   "model_problem": null,
   "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
@@ -1690,6 +1690,12 @@ budget day from the meter (TASK-210.4).
   Then `price` gives the highest price, so a small request can cost less. It is
   null when the app knows no price. With it, a program can hold a cost limit of
   its own. The budget of hagent uses the exact cost of each call.
+  Three facts help a program to order the models (TASK-297.5). `named` is true
+  for a literal entry of the setting. `released` is the release date from the
+  OpenRouter list, also for the same model of OpenAI or Anthropic. It is null when
+  the app has no date. `retired` is true when the app knows that the provider ended
+  the model: it is not in the OpenRouter list any more, its end date passed, or
+  the price data says it. False can also mean that the app does not know.
 - If the previous choice is no longer permitted, `model_problem` gives
   the cause. A program with no local choice must report the problem.
   It must also report a problem on the first row. Never switch to a
@@ -2519,15 +2525,21 @@ options from `GET /self`. The model of the agent does not declare them.
 
 | Key | Label | Choices |
 |---|---|---|
-| `agentd_model` | Model | The present model first, with the value `default`. Then each other model of `allowed_models` that is callable, or that waits only for a new budget. The hint names the provider, the price for one million tokens (input and output) and the effort cap. A model with no known price says so. |
+| `agentd_model` | Model | The present model first, with the value `default`. Then the other models of `allowed_models` that are callable, or that wait only for a new budget (the order is below). The hint names the provider, the price for one million tokens (input and output) and the effort cap. A model with no known price says so. |
 | `agentd_effort` | Effort | The present effort first, with the value `default`. Then each effort up to the highest cap of the models. |
 
 - `default` changes nothing: the turn uses the model and the effort of the
   agent, also after the operator changes them.
 - Another value counts for the turn of this message only. The program lowers an
   effort above the cap of the model to the cap.
-- With one model, there is no option Model. With more than 64 models, the option
-  has the first 64.
+- The order of the other models: first the ones that the operator named in the
+  setting (`named`). Then the newest release first (`released`). Then the models with
+  no date, with the highest version in the name first.
+- The list leaves out a retired model, a dated snapshot when the same model with no
+  date is in the list, and a model for batches only (`:batch`). A model that the
+  operator named always stays.
+- With one model, there is no option Model. The option has at most 64 models, so
+  the last ones of this order can be missing.
 - When the chosen model is not allowed or not callable any more, the agent
   answers with the cause and asks for another choice. It does not use
   a different model with no notice.

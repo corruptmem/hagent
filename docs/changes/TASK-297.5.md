@@ -1,3 +1,3 @@
 - Machine agents: an agent can put up to 6 links into the header of its page: its own `ui` pages, or `https` addresses. The commands are `hagent-cli header set-link`, `list-links` and `remove-link`. The page marks them as links of the agent, and it shows the host of an outside address before it opens. On a phone the links are in one menu (TASK-297.5).
 - Machine agents: a choice in the message box can have 64 values, with a search. Before, the limit was 8 (TASK-297.5).
-- Default agent: the message box has the controls Model and Effort. They list the models that the agent can use, with their prices. A choice counts for the turn of the message (TASK-297.5).
+- Default agent: the message box has the controls Model and Effort. They list the models that the agent can use, with their prices. The models that you named in the settings come first, then the newest ones. A choice counts for the turn of the message (TASK-297.5).

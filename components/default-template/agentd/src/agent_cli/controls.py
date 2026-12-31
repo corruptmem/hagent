@@ -9,7 +9,7 @@ control comes with each operator message, in ``data.options`` of its inbox item.
 - The first choice is ``DEFAULT``: the model and the effort that the agent uses with no
   choice. So a change of the default needs no change of the choice.
 - The other choices are the models of ``GET /self`` that the agent can call now. A spent
-  budget does not hide a model.
+  budget does not hide a model. ``_offers`` gives their order.
 - A choice is for one turn. The app still checks each model call.
 """
 
@@ -44,6 +44,13 @@ MAX_CHOICES = 64
 MAX_LABEL = 40
 MAX_HINT = 80
 VALUE = re.compile(r"[A-Za-z0-9_./:@+-]{1,128}")
+# The date of a snapshot of a model: ``gpt-4o-2024-05-13``, ``claude-x-20250514`` or
+# ``deepseek-x-0731``, also before a variant (``:free``).
+DATED = re.compile(r"-(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8}|[0-9]{4})(?=:|$)")
+# The version in a name: ``6.2`` of ``gpt-6.2-sol``, and no size such as ``120b``.
+VERSION = re.compile(r"(?<![0-9.])([0-9]{1,2})(?:[.-]([0-9]{1,2}))?(?![0-9b])")
+# OpenRouter serves such a model only for batches, so no turn can use it.
+BATCH = ":batch"
 # The efforts, the lowest first.
 EFFORTS = tuple(THINKING_TOKENS)
 # The program looks for a change after each item, and after this time.
@@ -85,6 +92,43 @@ def _hint(key: str, row: Mapping[str, Any] | None, *, first: str = "") -> str:
     return one_line(" · ".join(filter(None, parts)), MAX_HINT)
 
 
+def _version(key: str) -> tuple[int, int]:
+    found = VERSION.search(key.rsplit("/", 1)[-1])
+    return (int(found[1]), int(found[2] or 0)) if found else (0, 0)
+
+
+def _offers(
+    present: str, by_key: Mapping[str, Mapping[str, Any]]
+) -> list[tuple[str, Mapping[str, Any]]]:
+    """The models beside the ``present`` one, the most useful first, because the list
+    has a limit:
+
+    1. the ones that the operator named in the setting, in its order;
+    2. the ones with a release date, the newest first;
+    3. the other ones, the highest version in the name first. The app has no date for
+       them. A version says little across providers, but an old model comes late.
+
+    2 and 3 leave out a retired model, a dated snapshot of a model in the list, and a
+    model for batches only. An older app gives none of these facts, so 3 applies."""
+    usable = {
+        key: row
+        for key, row in by_key.items()
+        if key != present and _callable(row) and VALUE.fullmatch(key)
+    }
+    named = [(k, r) for k, r in usable.items() if r.get("named")]
+    rest = []
+    for key, row in usable.items():
+        plain = DATED.sub("", key)
+        dated = plain != key and (plain == present or plain in usable)
+        gone = row.get("retired") or key.endswith(BATCH)
+        if not (row.get("named") or dated or gone):
+            rest.append((key, row))
+    # A sort keeps the order of equal ones. No date sorts last.
+    rest.sort(key=lambda o: _version(o[0]), reverse=True)
+    rest.sort(key=lambda o: str(o[1].get("released") or ""), reverse=True)
+    return named + rest
+
+
 def _model_option(
     settings: Settings, facts: Mapping[str, Any]
 ) -> dict[str, Any] | None:
@@ -106,8 +150,7 @@ def _model_option(
     ]
     choices += [
         {"value": key, "label": _name(key), "hint": _hint(key, row)}
-        for key, row in by_key.items()
-        if key != present and _callable(row) and VALUE.fullmatch(key)
+        for key, row in _offers(present, by_key)
     ]
     if len(choices) == 1:
         return None

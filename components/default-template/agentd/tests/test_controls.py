@@ -94,7 +94,7 @@ def test_the_effort_goes_to_the_highest_cap() -> None:
 
 def test_the_declaration_keeps_the_limits_of_the_app() -> None:
     rows = [_row(f"openrouter/{'v' * 60}/{'m' * 50}-{n}") for n in range(100)]
-    rows[3]["effort_cap"] = "minimal"
+    rows[99]["effort_cap"] = "minimal"
     rows.append(_row("x/" + "y" * 200))
     rows.append(_row("x/a b"))
     for option in declaration(Settings(), _facts(*rows), []):
@@ -103,18 +103,96 @@ def test_the_declaration_keeps_the_limits_of_the_app() -> None:
             assert 1 <= len(choice["label"]) <= 40
             assert controls.VALUE.fullmatch(choice["value"])
             assert 1 <= len(choice.get("hint", "x")) <= 80
-    capped = _by_key(declaration(Settings(), _facts(*rows), []))[MODEL]["choices"][3]
+    choices = _by_key(declaration(Settings(), _facts(*rows), []))[MODEL]["choices"]
+    capped = next(c for c in choices if c["value"] == rows[99]["key"])
     assert capped["hint"].endswith("$0.25 in, $2 out per 1M tokens · effort to minimal")
+
+
+def _values(*rows: dict[str, Any]) -> list[str]:
+    option = _by_key(declaration(Settings(), _facts(*rows), []))[MODEL]
+    return [c["value"] for c in option["choices"]][1:]
+
+
+def test_the_most_useful_models_come_first() -> None:
+    def row(key: str, released: str | None = None, **more: Any) -> dict[str, Any]:
+        return _row(key, **{"named": False, "retired": False, **more}) | {
+            "released": released
+        }
+
+    old = [row(f"openai/gpt-3-{chr(97 + n)}", "2023-01-01") for n in range(26)]
+    old += [row(f"openai/gpt-4-{chr(97 + n)}") for n in range(26)]
+    many = [row(f"v/m-{n}x", "2024-01-01") for n in range(20)]
+    found = _values(
+        row(LUNA, "2026-09-22"),
+        # The operator named them, so neither the date nor the end counts.
+        row("v/old-2020-01-01", "2020-01-01", named=True),
+        row("v/old", "2020-01-01", named=True, retired=True),
+        *old,
+        *many,
+        row("openai/gpt-6.2-sol", "2026-11-17"),
+        row("openai/gpt-6.3-astra", "2026-12-11"),
+        row("v/retired", "2026-12-30", retired=True),
+        row("v/blocked", "2026-12-30", callable=False, problem="no key"),
+    )
+    assert found[:4] == [
+        "v/old-2020-01-01",
+        "v/old",
+        "openai/gpt-6.3-astra",
+        "openai/gpt-6.2-sol",
+    ]
+    # Then the older ones, and the ones with no date last: the limit cuts them.
+    assert set(found[4:24]) == {r["key"] for r in many}
+    assert found[24:50] == [r["key"] for r in old[:26]]
+    assert len(found) == 63
+    assert "v/retired" not in found
+
+
+def test_a_dated_snapshot_needs_no_choice() -> None:
+    found = _values(
+        _row(LUNA),
+        _row(f"{LUNA}-2026-09-22"),
+        _row("openai/gpt-4o"),
+        _row("openai/gpt-4o-2024-05-13"),
+        _row("anthropic/claude-sonnet-4"),
+        _row("anthropic/claude-sonnet-4-20250514"),
+        _row("d/v4:free"),
+        _row("d/v4-0731:free"),
+        # A batch model takes no chat call.
+        _row("d/v5:batch"),
+        # The model without the date is not in the list, or not callable.
+        _row("openai/o1-2024-12-17"),
+        _row("d/v3", callable=False),
+        _row("d/v3-0324"),
+    )
+    assert sorted(found) == [
+        "anthropic/claude-sonnet-4",
+        "d/v3-0324",
+        "d/v4:free",
+        "openai/gpt-4o",
+        "openai/o1-2024-12-17",
+    ]
+
+
+def test_an_older_app_gives_the_order_by_the_version() -> None:
+    keys = [LUNA, "openai/gpt-3.5", "openai/gpt-oss-120b", "a/claude-opus-5-5"]
+    keys += ["openai/gpt-6.2-sol", "a/claude-opus-4-5", "openai/gpt-6-sol"]
+    assert _values(*map(_row, keys)) == [
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6-sol",
+        "a/claude-opus-5-5",
+        "a/claude-opus-4-5",
+        "openai/gpt-3.5",
+        "openai/gpt-oss-120b",
+    ]
 
 
 def test_a_model_with_no_price_says_so() -> None:
     old = _row(TERRA)
     del old["price"]
     facts = _facts(_row(LUNA), _row(OPUS, price=None), old)
-    hints = [
-        c["hint"] for c in _by_key(declaration(Settings(), facts, []))[MODEL]["choices"]
-    ]
-    assert hints[1:] == ["anthropic · price not known", "openai"]
+    choices = _by_key(declaration(Settings(), facts, []))[MODEL]["choices"]
+    hints = {c["value"]: c["hint"] for c in choices[1:]}
+    assert hints == {OPUS: "anthropic · price not known", TERRA: "openai"}
 
 
 def test_the_options_of_the_agent_stay() -> None:

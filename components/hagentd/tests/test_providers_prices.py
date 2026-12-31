@@ -100,7 +100,8 @@ def _models(entries: dict[str, Any]) -> dict[str, Any]:
     top = {"max_completion_tokens": 8000}
     return {
         "data": [
-            {"id": k, "pricing": v, "top_provider": top} for k, v in entries.items()
+            {"id": k, "pricing": v, "top_provider": top, "created": 1798207066}
+            for k, v in entries.items()
         ]
     }
 
