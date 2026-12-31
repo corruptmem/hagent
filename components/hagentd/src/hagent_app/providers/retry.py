@@ -15,9 +15,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pydantic_ai.exceptions import ModelHTTPError
-
-from hagent_app.providers.errors import retry_after
+from hagent_app.providers.errors import ErrorReply, retry_after
 
 # The first wait before a retry of an in-flight 402 without ``Retry-After``,
 # in seconds. Each later wait doubles, up to ``in_flight_max_delay``.
@@ -56,16 +54,16 @@ class RetryPolicy:
     in_flight_max_delay: float = 120.0
 
     def in_flight_delay(
-        self, attempt: int, err: ModelHTTPError, jitter: Jitter = _random_jitter
+        self, attempt: int, reply: ErrorReply, jitter: Jitter = _random_jitter
     ) -> float | None:
         """The wait after failed attempt number ``attempt`` (1-based) for
-        the in-flight 402 ``err``, or ``None`` when no retry follows: the
+        the in-flight 402 ``reply``, or ``None`` when no retry follows: the
         attempts are spent, or ``Retry-After`` asks for more than
         ``in_flight_max_delay``. Both waits have a random part: up to half
         on top of ``Retry-After``, and up to half off the backoff."""
         if attempt >= self.in_flight_attempts:
             return None
-        asked = retry_after(err)
+        asked = retry_after(reply)
         if asked is not None:
             if asked > self.in_flight_max_delay:
                 return None

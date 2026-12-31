@@ -7,9 +7,11 @@ retries and backoff (design section 18).
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
-
-from pydantic_ai.exceptions import ModelHTTPError
 
 # The response header with the request ID of OpenAI and of OpenRouter.
 REQUEST_ID_HEADER = "x-request-id"
@@ -161,11 +163,42 @@ def billed_unknown(err: BaseException) -> bool:
     )
 
 
-def retry_after(err: ModelHTTPError) -> float | None:
-    """The wait in seconds that the provider asked for with ``err``, or
-    ``None``."""
-    value = err.retry_after
-    return float(value) if value is not None and value > 0 else None
+@dataclass(frozen=True, slots=True)
+class ErrorReply:
+    """An HTTP error reply of a provider. ``body`` is the parsed JSON. The names in
+    ``headers`` are in lower case, or the mapping ignores the case."""
+
+    status: int
+    body: Any
+    headers: Mapping[str, str]
+
+
+def retry_after(reply: ErrorReply) -> float | None:
+    """The wait in seconds that the provider asked for, or ``None``. The header
+    ``retry-after-ms`` wins over ``Retry-After``, which holds seconds or an HTTP
+    date."""
+    for name, unit in (("retry-after-ms", 1000), ("retry-after", 1)):
+        raw = reply.headers.get(name)
+        if raw is None:
+            continue
+        try:
+            seconds = float(raw) / unit
+        except ValueError:
+            seconds = _seconds_until(raw)
+        if 0 < seconds < float("inf"):
+            return seconds
+    return None
+
+
+def _seconds_until(date: str) -> float:
+    """The seconds until an HTTP date. 0 for a text that is no date."""
+    try:
+        at = parsedate_to_datetime(date)
+    except ValueError, OverflowError:
+        return 0.0
+    # A date with no time zone is in UTC (RFC 9110, section 5.6.7).
+    at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    return (at - datetime.now(UTC)).total_seconds()
 
 
 # The codes of an OpenAI HTTP 429 for an account with no credit or quota. Each
@@ -185,17 +218,17 @@ QUOTA_CODES = (
 IN_FLIGHT_REASON = "in_flight_budget_exhausted"
 
 
-def in_flight_exhausted(err: ModelHTTPError) -> bool:
-    """True when ``err`` is an HTTP 402 that refuses the request only for
+def in_flight_exhausted(reply: ErrorReply) -> bool:
+    """True when ``reply`` is an HTTP 402 that refuses the request only for
     the cost of the other open requests (``IN_FLIGHT_REASON``). A retry
     after those requests end can succeed.
 
     The body is the error object of the response (a mapping with
     ``metadata``), or a mapping that holds it as ``error``.
     """
-    if err.status_code != _HTTP_PAYMENT_REQUIRED:
+    if reply.status != _HTTP_PAYMENT_REQUIRED:
         return False
-    body: Any = err.body
+    body = reply.body
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
         body = body["error"]
     metadata = body.get("metadata") if isinstance(body, dict) else None

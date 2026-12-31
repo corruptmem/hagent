@@ -13,15 +13,19 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 import httpx2
 import pytest
 from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
 from hagent_app.providers.errors import (
+    ErrorReply,
     ProviderHTTPError,
     ProviderResponseError,
     billed_unknown,
     provider_refused,
+    retry_after,
 )
 from hagent_app.providers.http import ProviderHTTP
 from hagent_app.providers.meter import CallSpec
@@ -113,3 +117,18 @@ async def test_estimate_with_no_price_counts_the_reservation(
     [row] = await env.calls()
     assert row["cost_source"] == "reserved"
     assert row["cost_pusd"] == row["reserved_pusd"] == 500_000_000_000
+
+
+def test_the_forms_of_retry_after() -> None:
+    def asked(**headers: str) -> float | None:
+        named = {name.replace("_", "-"): value for name, value in headers.items()}
+        return retry_after(ErrorReply(402, {}, named))
+
+    assert asked(retry_after="7") == 7
+    assert asked(retry_after="7", retry_after_ms="1500") == 1.5
+    later = datetime.now(UTC) + timedelta(hours=1)
+    wait = asked(retry_after=format_datetime(later, usegmt=True))
+    assert wait is not None
+    assert 0 < wait <= 3600
+    for bad in ("0", "-1", "nan", "inf", "soon", "Thu, 01 Jan 1970 00:00:00 GMT"):
+        assert asked(retry_after=bad) is None
