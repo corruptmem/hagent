@@ -15,6 +15,8 @@ from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from test_rooms import Rooms, _linked
 from test_rooms import rooms as rooms  # noqa: PLC0414 - the fixture
 
+pytestmark = pytest.mark.usefixtures("small_numbers")
+
 
 def _path(room: str, message: int | str = 1) -> str:
     return f"/{room}/messages/{message}/reactions"

@@ -4612,6 +4612,30 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 
 ## 7. Delivery and inbound calls
 
+**The numbers after a restore (TASK-295).** An agent remembers the items that it finished
+and the last message that it read in each room. Its files do not go back with the
+database of the app, for example after a way back to an older app or a restored backup.
+With a plain counter, the app then gave the same numbers again. The agent acked such a
+new item and never read it. So a new inbox item and a new room message get a number that
+is not below the start time of this run of the app, in Unix milliseconds
+(`storage/numbers.py`). `inbox-1798761600000` is an example.
+
+- A higher number is always newer. The numbers of one run have no gap, except after a
+  large correction of the clock. Between two runs there is a gap. A program must not count
+  with the numbers.
+- A number has 13 digits. It fits in a JSON number of JavaScript (below 2^53).
+- The rule needs no state outside the database, so it also holds on another computer.
+- When the clock goes back, the numbers still grow by one. A clock that is behind at the
+  start gives no protection until its correction. A clock that was ahead gave high
+  numbers. After a restore, these can come again until the time passes them.
+- These numbers can still come again after a restore. No work depends on them: the
+  records of states, calls, outputs, settings and note changes, the versions of a
+  definition and of the message box options, and the order of the unread messages. The seq
+  of a radio record can also come again when the radio store goes back. A reader that was
+  away then can miss records (section 5.13). An export does not hold this store.
+- Messages of the chat, traces, invocations, requests, triggers, schedules, pins, files and
+  rooms have random IDs. They never come again.
+
 ADR 2026-12-10 changes the direction of the chat and the invocations.
 The agent pulls them from its inbox (section 5.7.6). The app calls into
 the machine only for A2A calls, for the traffic of `ui`, `api` and

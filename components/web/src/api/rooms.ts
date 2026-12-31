@@ -215,7 +215,7 @@ export const newMessagesQuery = (
       );
       client.setQueryData<Pages>(
         roomKeys.messages(id),
-        (data) => data && appended(data, found.messages),
+        (data) => data && appended(data, found.messages, last),
       );
       return found.messages.length;
     },
@@ -228,18 +228,21 @@ export function newestId(data: { pages: RoomPage[] }): number {
 }
 
 /**
- * The history with the messages of `more` that follow its newest one. A load of
- * the history can end between the request and its answer: then `more` can start
- * too late, and it changes nothing.
+ * The history with the messages of `more`, the ones after the message `after`. A
+ * load of the history can end between the request and its answer: then `more` can
+ * start too late, and it changes nothing. The numbers of a room can have gaps.
  *
  * No page gets more than `ROOM_PAGE` messages. A reload gives one full page for
  * each page, so it always reaches back to the oldest message of before.
  */
-export function appended(data: Pages, more: RoomMessage[]): Pages {
+export function appended(
+  data: Pages,
+  more: RoomMessage[],
+  after: number,
+): Pages {
   const last = newestId(data);
   const fresh = more.filter((m) => m.id > last);
-  if (fresh.length === 0 || (last > 0 && fresh[0]?.id !== last + 1))
-    return data;
+  if (fresh.length === 0 || last < after) return data;
   const pages = [...data.pages];
   const pageParams = [...data.pageParams];
   for (const message of fresh) {

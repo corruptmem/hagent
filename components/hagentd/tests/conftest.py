@@ -23,7 +23,7 @@ from hagent_app.machine import lifecycle
 from hagent_app.machine.images import Image, Images
 from hagent_app.providers import catalogue
 from hagent_app.providers import service as providers_service
-from hagent_app.storage import database
+from hagent_app.storage import database, numbers
 from hagent_app.storage.migrate import migrate
 from helpers.fake_ha import FakeHA
 from helpers.images import TEST_IMAGE
@@ -37,6 +37,13 @@ def closed_port() -> Iterator[int]:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         yield int(sock.getsockname()[1])
+
+
+@pytest.fixture
+def small_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The messages of a room have the numbers 1, 2, 3, …, as on a computer with an
+    old clock. ``test_restored_numbers.py`` tests the real ones."""
+    monkeypatch.setattr(numbers, "RUN", numbers.Run(lambda: 0.0))
 
 
 # The imports of the suite make about a million objects that live to the end.

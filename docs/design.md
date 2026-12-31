@@ -1136,7 +1136,9 @@ A full inbox can refuse a mention after the router took it. The mention then sho
 
 **No disclosure.** For an agent that is not a member, each route gives the same
 `not_found` as for a room that does not exist. A message number counts inside one
-room, so it says nothing about other rooms.
+room, so it says nothing about other rooms. A new number is higher than each earlier one, but
+the numbers can have gaps: a new run of the app starts higher (design-machine section 7,
+"The numbers after a restore").
 
 | Event | Result |
 |---|---|

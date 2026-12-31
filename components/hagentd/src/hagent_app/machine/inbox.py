@@ -62,6 +62,7 @@ from hagent_app.machine import chat_sends
 from hagent_app.rooms.hearing import news_refusal
 from hagent_app.rooms.store import wake_refusal
 from hagent_app.router.models import INPUT_SOURCE, MAX_WAITING_INPUTS
+from hagent_app.storage import numbers
 from hagent_app.storage.database import Database, transaction
 
 _LOG = logging.getLogger(__name__)
@@ -1004,6 +1005,10 @@ def _insert(
     """Write one queued item with a new trace."""
     stamp = iso(now)
     trace_id, span_id = new_trace()
+    # SQLite keeps the last number, also when the retention deleted its row.
+    last = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'machine_inbox'"
+    ).fetchone()
     row = {
         "item_key": None,
         "merge_key": None,
@@ -1014,12 +1019,13 @@ def _insert(
         "span_id": span_id,
         "data": json_text.dumps(body, ensure_ascii=False, default=str),
         "stamp": stamp,
+        "id": numbers.RUN.next(0 if last is None else last["seq"]),
     }
     cursor = conn.execute(
-        "INSERT INTO machine_inbox (agent_id, inbox, kind, cause, cause_text,"
+        "INSERT INTO machine_inbox (id, agent_id, inbox, kind, cause, cause_text,"
         " state, attempt, deadline, invocation_id, trace_id, span_id,"
         " merge_key, item_key, data, created_at, updated_at) VALUES"
-        " (:agent_id, :inbox, :kind, :cause, :cause_text, 'queued', 0, :deadline,"
+        " (:id, :agent_id, :inbox, :kind, :cause, :cause_text, 'queued', 0, :deadline,"
         " :invocation_id, :trace_id, :span_id, :merge_key, :item_key, :data,"
         " :stamp, :stamp)",
         row,

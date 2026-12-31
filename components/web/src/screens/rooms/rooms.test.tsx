@@ -1223,7 +1223,7 @@ describe("the pages of the messages", () => {
   });
 
   it("starts a new page when the newest one is full", () => {
-    const after = appended(data(many(100, 101)), many(150, 201));
+    const after = appended(data(many(100, 101)), many(150, 201), 200);
     expect(after.pages.map((p) => p.messages.length)).toEqual([50, 100, 100]);
     expect(after.pageParams).toEqual([0, 301, 201]);
     expect(newestId(after)).toBe(350);
@@ -1232,10 +1232,18 @@ describe("the pages of the messages", () => {
   it("takes no message two times, and leaves no gap", () => {
     const before = data(many(3));
     expect(
-      appended(before, many(3, 2)).pages[0]?.messages.map((m) => m.id),
+      appended(before, many(3, 2), 1).pages[0]?.messages.map((m) => m.id),
     ).toEqual([1, 2, 3, 4]);
     // An answer that starts after a message that the page does not have.
-    expect(appended(before, many(2, 5))).toBe(before);
+    expect(appended(before, many(2, 5), 4)).toBe(before);
+  });
+
+  it("takes the next message after a gap in the numbers", () => {
+    // A new run of the app starts with a higher number (TASK-295).
+    const next = appended(data(many(3)), many(1, 1_798_761_600_000), 3);
+    expect(next.pages[0]?.messages.map((m) => m.id)).toEqual([
+      1, 2, 3, 1_798_761_600_000,
+    ]);
   });
 
   it("forgets the old pages when the room closes", () => {

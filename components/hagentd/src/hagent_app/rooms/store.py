@@ -35,7 +35,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.common.traces import utc_text
 from hagent_app.peers.rules import list_refusal, sender_refusal
 from hagent_app.peers.service import RATE_WINDOW, pair_count
-from hagent_app.storage import message_limits
+from hagent_app.storage import message_limits, numbers
 from hagent_app.storage.database import transaction
 
 ROOM_PREFIX: Final = "room-"
@@ -586,7 +586,7 @@ def post(  # noqa: PLR0913 - the message and who sends it
                 msg = f"you posted {sent} messages in the last hour, the limit"
                 raise RoomError("rate_limited", msg)
         members = _members(conn, room_id)
-        message_id = int(room["last_message"]) + 1
+        message_id = numbers.RUN.next(int(room["last_message"]))
         conn.execute(
             "UPDATE rooms SET last_message = ?, changed_at = ? WHERE id = ?",
             (message_id, at, room_id),
@@ -642,8 +642,11 @@ def post(  # noqa: PLR0913 - the message and who sends it
             )
         _set_quiet(conn, room, message_id, by, now)
         conn.execute(
-            "DELETE FROM room_messages WHERE room_id = ? AND id <= ? AND at < ?",
-            (room_id, message_id - MAX_MESSAGES, since),
+            # The numbers have gaps, so they do not tell how many messages are there.
+            "DELETE FROM room_messages WHERE room_id = ?1 AND at < ?2 AND id <="
+            " (SELECT id FROM room_messages WHERE room_id = ?1"
+            " ORDER BY id DESC LIMIT 1 OFFSET ?3)",
+            (room_id, since, MAX_MESSAGES),
         )
         if room["creator_kind"] == "agent":
             owner = room["creator_id"]
