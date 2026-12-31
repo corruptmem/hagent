@@ -11,6 +11,7 @@ also after a failure.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import http.client
@@ -19,11 +20,13 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
+import textwrap
 import time
 import urllib.error
 import urllib.request
@@ -1488,6 +1491,76 @@ def test_a_dead_agent_starts_again_when_a_child_holds_its_output(world: World) -
     assert "alive" in world.run(agent, "echo alive")
     lines = world.app(f"agents/{agent}/machine/logs")["lines"]
     assert "playground: the agent ended with -9" in {line["text"] for line in lines}
+
+
+def test_an_agent_works_with_sub_agents(world: World) -> None:
+    """TASK-295.5: the commands of the instructions, word for word but the briefs. An
+    end wakes the agent, also a failure, and a helper answers more than one message."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    folder = play.configured().agent_dir / "agentd/src/agent_cli"
+    section = (folder / "instructions.md").read_text().partition("\n## Sub-agents\n")[2]
+    blocks = [
+        textwrap.dedent(block)
+        for block in re.findall(r"^ *```sh\n(.*?)^ *```", section, re.S | re.M)
+    ]
+    one = next(block for block in blocks if "--one --new search" in block)
+    helper = next(block for block in blocks if "--inbox helper" in block)
+    turns = "/var/lib/agentd/sessions/main/turns"
+
+    def start(script: str) -> None:
+        """The agent runs ``script``. It has more than one line."""
+        text = base64.b64encode(script.encode()).decode()
+        world.inside(slot, f"echo {text} | base64 -d > /srv/start.sh")
+        world.run(agent, "sh /srv/start.sh")
+
+    def woke(text: str) -> None:
+        find = f"grep -rlF {shlex.quote(text)} {turns} --include=input.json || true"
+        until(lambda: world.inside(slot, find).strip(), f"wake with {text!r}", 60)
+
+    def brief(command: str) -> str:
+        return re.sub(
+            r"(?<=<<'END'\n).*?(?=END\n)", f"run: {command}\n", one, flags=re.S
+        )
+
+    start(brief("echo found-it; echo $TRACEPARENT > trace; pwd"))
+    woke("search ended with exit status 0.")
+    job = "/srv/jobs/search"
+    assert "found-it\n" + job in world.inside(slot, f"cat {job}/result.md")
+    first = world.inside(slot, f"cat {job}/trace")
+    # It still knows its work.
+    world.inside(slot, "tmux kill-session -t search")
+    more = brief("echo more; echo $TRACEPARENT > trace").replace("--new", "--continue")
+    start(more.replace("result.md", "more.md"))
+    woke("search ended with exit status 0. Read /srv/jobs/search/more.md")
+    assert "more" in world.inside(slot, f"cat {job}/more.md")
+    found = world.inside(slot, "ls -d /var/lib/agentd/sessions/search/turns/*/*")
+    assert len(found.split()) == 2
+    # Each one belongs to the turn that started it. The server of tmux is older than the
+    # second turn.
+    second = world.inside(slot, f"cat {job}/trace")
+    traces = [first.split("-")[1], second.split("-")[1]]
+    assert traces[0] != traces[1]
+    for trace in traces:
+        assert world.inside(slot, f"grep -rlF {trace} {turns} --include=input.json")
+    # A failure of the program itself.
+    start(brief("sleep 7542").replace("search", "broken"))
+    until(lambda: world.inside(slot, "pgrep -f '^sleep 7542' || true"), "command", 30)
+    # Not the shell around it: that one wakes the agent.
+    world.inside(
+        slot, "pkill -9 -f '^[^ ]*python[^ ]* [^ ]*agent-cli --one --new broken'"
+    )
+    woke("broken ended with exit status 137.")
+    # A helper stays, and each answer wakes the agent.
+    world.inside(slot, "tmux kill-server; pkill -f '^sleep 7542'; true")
+    start(re.sub(r"'Read .*?'", "'run: echo first-answer'", helper))
+    woke("```\\nfirst-answer\\n```")
+    world.run(agent, "hagent-cli inbox add ask 'run: echo next-answer' --inbox helper")
+    woke("```\\nnext-answer\\n```")
+    world.inside(slot, "tmux kill-session -t helper")
+    gone = "pgrep -f '[a]gent-cli --new helper' || true"
+    until(lambda: not world.inside(slot, gone).strip(), "end of the helper", 30)
+    assert "alive" in world.run(agent, "echo alive")
 
 
 def test_the_programs_of_an_agent_go_on_when_it_starts_again(world: World) -> None:
