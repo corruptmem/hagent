@@ -498,7 +498,23 @@ async def test_a_stop_before_the_branch_of_the_agent(
         patch.setattr(ProgramBranches, "_publish", staticmethod(stopped))
         assert (await clone.git("push", "origin", "HEAD:fix")).code != 0
     (await clone.git("push", "origin", "HEAD:fix")).ok()
-    assert (await out.heads())[f"{program.place}/fix"] == change
+    branch = f"{program.place}/fix"
+    assert (await out.heads())[branch] == change
+    # The branch moves, and then goes, after git took the push: nothing changes.
+    receive = ProgramBranches._receive
+    store = out.world.repos.origins.repo(out.world.key())
+    other = (await clone.git("rev-parse", "origin/main")).ok()
+    await clone.commit("d.txt")
+    for there in (other, ZERO):
+
+        async def moves(self: Any, *args: Any, there: str = there) -> None:
+            await receive(self, *args)
+            ref = HEADS + branch
+            (await clone.git(f"--git-dir={store}", "update-ref", ref, there)).ok()
+
+        monkeypatch.setattr(ProgramBranches, "_receive", moves)
+        (await clone.git("push", "origin", "HEAD:fix")).refused("the branch moved")
+        assert (await out.heads()).get(branch, ZERO) == there
 
 
 # ------------------------------------------------------------ the older version
