@@ -1,4 +1,7 @@
-"""The settings of the default agent, from the environment of its unit."""
+"""The settings of the default agent, from the environment of its unit.
+
+``template.py`` adds the choices of the operator and names the settings that they can
+choose."""
 
 from __future__ import annotations
 
@@ -16,6 +19,8 @@ METADATA = Path("/hagent/run")
 # The instructions are a file of this repository, so a change of the agent is
 # a commit.
 INSTRUCTIONS = Path(__file__).parent / "instructions.md"
+# The skills of this template: ``/srv/agent/skills`` in the machine.
+SKILLS = Path(__file__).parents[2] / "skills"
 
 
 def _number[D](env: Mapping[str, str], name: str, default: D) -> int | D:
@@ -51,6 +56,7 @@ class Settings:
     - ``state``: the folder of the chat history and of the ended items.
     - ``metadata``: the directory that the app fills
       (``AGENTD_METADATA``).
+    - ``skills``: the folder with the skills of this template.
     - ``workspace``: the folder where a command starts. It is the folder where
       the agent started.
     - ``max_tokens``: the output limit of an Anthropic call
@@ -76,6 +82,7 @@ class Settings:
     instructions: Path | None = INSTRUCTIONS
     state: Path = Path("/var/lib/agentd")
     metadata: Path = METADATA
+    skills: Path = SKILLS
     workspace: Path = field(default_factory=Path.cwd)
     openai_base_url: str = "http://127.0.0.1:3180/llm/openai/v1"
     anthropic_base_url: str = "http://127.0.0.1:3180/llm/anthropic"

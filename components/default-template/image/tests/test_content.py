@@ -5,6 +5,7 @@ python3 image/tests/test_content.py [tar file]
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -19,6 +20,7 @@ AGENT = {
     "LICENSE",
     "pyproject.toml",
     "settings.env",
+    "skills/systemd-services/SKILL.md",
     "uv.lock",
     "src/agent_cli/instructions.md",
     "src/agent_cli/programs.md",
@@ -56,6 +58,7 @@ AGENT = {
             "status",
             "store",
             "telemetry",
+            "template",
             "terminal",
             "tools",
             "trace",
@@ -72,7 +75,7 @@ PRIVATE = re.compile(
     r"root(/\.ssh)?|etc/(credstore(\.encrypted)?|ssl/private)"
     r"|var/(cache|lib|log)/private|var/cache/(ldconfig|apt/archives/partial)"
 )
-PROGRAMS = ("tmux", "git", "curl", "jq")
+PROGRAMS = ("tmux", "git", "curl", "jq", "rg")
 EMPTY = ("hagent/ipc", "hagent/bin", "hagent/run")
 LINKS = {
     "usr/local/bin/hagent-cli": "/hagent/bin/hagent-cli",
@@ -115,6 +118,7 @@ def check(path: Path) -> list[str]:  # noqa: PLR0912 - one step for each rule
         "etc/resolv.conf",
         "etc/machine-id",
         "etc/hagent-image",
+        "etc/hagent-manifest.json",
         "etc/apt/sources.list",
     )
     with tempfile.TemporaryDirectory() as folder:
@@ -132,6 +136,7 @@ def check(path: Path) -> list[str]:  # noqa: PLR0912 - one step for each rule
         agent = Path(folder) / "srv/agent"
         problems += repository(agent, texts.get("etc/hagent-image", ""))
 
+    problems += manifest(texts.get("etc/hagent-manifest.json", ""), path)
     files = {
         name.removeprefix("srv/agent/")
         for name, item in found.items()
@@ -193,6 +198,19 @@ def check(path: Path) -> list[str]:  # noqa: PLR0912 - one step for each rule
     if not re.search(r"^IMAGE_VERSION=\d+$", texts.get("etc/hagent-image", ""), re.M):
         problems.append("no IMAGE_VERSION in /etc/hagent-image")
     return problems
+
+
+def manifest(text: str, image: Path) -> list[str]:
+    """The manifest: the same as beside the image, with each skill of the image."""
+    beside = image.with_name(f"{image.name}.manifest.json")
+    if not beside.is_file() or beside.read_text() != text:
+        return ["the manifest beside the image is not the one in the image"]
+    skills = {
+        f"skills/{skill['name']}/SKILL.md" for skill in json.loads(text)["skills"]
+    }
+    if skills != {name for name in AGENT if name.endswith("/SKILL.md")}:
+        return ["the manifest does not name the skills of the image"]
+    return []
 
 
 def repository(agent: Path, metadata: str) -> list[str]:
