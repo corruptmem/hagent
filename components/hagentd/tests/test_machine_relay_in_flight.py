@@ -14,16 +14,22 @@ from dataclasses import replace
 from typing import Any
 
 import httpx2
+import openai
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from hagent_app.providers import relay as relay_module
 from helpers.wait import polls
+from pydantic_ai import Agent
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai import OpenAIProvider
 
 # These names are fixtures.
 from test_machine_models import (  # noqa: F401
     AGENT,
     KEYS,
+    URL,
     Env,
     _chat_reply,
     _json,
@@ -305,6 +311,36 @@ async def test_a_program_that_leaves_gets_no_more_requests(
     assert steps == 1
     assert len(env.upstream.seen) == 1
     assert await env.providers.reservations() == 0
+
+
+async def test_the_error_of_a_stock_sdk_names_the_reason(
+    make_env: MakeEnv, waits: list[float]
+) -> None:
+    """The default agent puts the message of the error body into the error of
+    its turn."""
+    env = await _env(make_env)
+    env.upstream.reply = _replies(_refused)
+    http = openai.DefaultAsyncHttpxClient(
+        transport=httpx2.AsyncHTTPTransport(uds=str(env.sock))
+    )
+    client = openai.AsyncOpenAI(
+        base_url=f"{URL}/llm/openai/v1", api_key="hagent", http_client=http
+    )
+    model = OpenAIChatModel(
+        "openrouter/openai/gpt-5.2", provider=OpenAIProvider(openai_client=client)
+    )
+
+    with pytest.raises(ModelHTTPError) as info:
+        await Agent(model).run("Name a colour.")
+
+    assert info.value.status_code == 402
+    assert isinstance(info.value.body, dict)
+    # With no Retry-After, the total wait ends the backoff before 8 attempts.
+    sent = len(env.upstream.seen)
+    assert sent < 8
+    assert info.value.body["message"].startswith(f"{REASON}: attempts {sent},")
+    # The SDK sends a 402 only once: every request came from the relay.
+    assert len(await env.rows()) == 1
 
 
 async def test_a_real_connection_sends_the_same_bytes_again() -> None:
