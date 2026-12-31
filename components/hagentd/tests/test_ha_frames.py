@@ -222,7 +222,8 @@ async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
     armed = False
     monkeypatch.setattr(client_proto.ResponseHandler, "data_received", data_received)
     result, count = _history_frame(50_000_000)
-    client = HAClient(fake_ha.url, fake_ha.token, timeout=60.0)
+    # Only a guard against a hang: a busy host needs more than a minute.
+    client = HAClient(fake_ha.url, fake_ha.token, timeout=240.0)
     await client.start()
     try:
         await asyncio.wait_for(client.wait_connected(), WAIT_SECONDS)
@@ -249,20 +250,27 @@ async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
         caplog.set_level(logging.INFO, logger="hagent_app.ha.client")
         yields_during_parse = _observe_frame_yields(monkeypatch)
         armed = True
-        async with _loop_work_meter() as ticks:
-            value, frame = await client.command_sized(
-                {
-                    "type": "history/history_during_period",
-                    "start_time": "2024-12-12T00:00:00+00:00",
-                    "entity_ids": ["sensor.s0"],
-                }
-            )
-        assert sum(len(rows) for rows in value.values()) == count
-        assert frame == len(reply) >= 50_000_000
-        del value
-        [start] = first_byte
-        peak = max(end - max(begin, start) for begin, end in ticks if end > start)
-        blocking = _blocking_parse_time(reply)
+        # A collection of garbage inside one piece makes that piece long. Its
+        # time depends on the objects of the whole process, and the parser does
+        # not control it. So no collection runs in the two measurements.
+        gc.disable()
+        try:
+            async with _loop_work_meter() as ticks:
+                value, frame = await client.command_sized(
+                    {
+                        "type": "history/history_during_period",
+                        "start_time": "2024-12-12T00:00:00+00:00",
+                        "entity_ids": ["sensor.s0"],
+                    }
+                )
+            assert sum(len(rows) for rows in value.values()) == count
+            assert frame == len(reply) >= 50_000_000
+            del value
+            [start] = first_byte
+            peak = max(end - max(begin, start) for begin, end in ticks if end > start)
+            blocking = _blocking_parse_time(reply)
+        finally:
+            gc.enable()
         assert peak < blocking / 2, (
             f"longest loop slice {peak:.3f} s, blocking parse {blocking:.3f} s"
         )

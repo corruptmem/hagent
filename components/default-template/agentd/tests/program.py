@@ -31,7 +31,7 @@ def _fail(*_: object) -> Reply:
 def _work(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
     found = _returned(messages)
     if found is None:
-        command = "sleep 2.5; echo NOTIFY_SOCKET is ${NOTIFY_SOCKET-empty}"
+        command = "sleep 8; echo NOTIFY_SOCKET is ${NOTIFY_SOCKET-empty}"
         return {"shell": {"command": command}}
     return next(x for x in found.splitlines() if x.startswith("NOTIFY"))
 
