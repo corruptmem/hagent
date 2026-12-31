@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 27.
+integration. It describes the link protocol, version 1, revision 28.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -1217,6 +1217,58 @@ The codes are `bad_message`, `bad_path`, `busy`, `changed`, `check_failed`,
 `closed_include`, `closed_path`, `cut`, `failed`, `invalid`, `not_found`, `option_off`,
 `too_large` and `undo_changed`.
 
+## The true last_reported
+
+Revision 28 (TASK-303). `last_reported` is the time of the last report of an entity. It
+also moves when the entity reports the same value again. HA makes the JSON text of a
+state one time for each update. A report with the same value changes only the time in the
+`State` object of HA. Thus `get_states` gives an old time. The integration runs in the
+process of HA, so it reads the true time from the objects.
+
+The app asks only while the setting `true_last_reported` is on (`docs/api.md`,
+"Settings"). The setting is off by default.
+
+**A question.** The app sends `{"type": "last_reported", "id": "<text>", "since":
+<time>}`. A time is a number of Unix seconds of the clock of HA. `since` is `null` or the
+`started` of an earlier answer.
+
+**The answer.** The integration sends one or more parts:
+
+```json
+{"type": "last_reported_result", "id": "<text>", "started": 1767254700.5,
+ "rows": [["sensor.hall_temperature", 1767250800.125, 1767254695.75]],
+ "done": true}
+```
+
+- `started` is the time at the start of the read. It is the same in each part.
+- Each row has the entity ID, `last_updated` and `last_reported`. The answer has a row
+  only for an entity with a `last_reported` at or after `since` that differs from its
+  `last_updated`. For each other entity, the app already has the right time.
+- A part has at most 1,000 rows. That is about 80 KB with entity IDs of 40 characters.
+  The last part has `"done": true`. The parts get no response.
+- The integration reads 500 states in one step. HA does its other work between two steps.
+- With `since` `null`, or later than the clock of HA, the integration uses no `since`.
+
+**The use in the app.** The app asks when the setting goes on, after each new link, after
+each new load of the states, and then every `states.report_refresh_seconds` (300 by
+default).
+
+- The app takes a time only for the same `last_updated` as in its state cache, and only a
+  later time. The time never moves back. When the setting goes off, a time that moved
+  stands still until the entity changes or the app starts again.
+- A newer time wakes no agent, makes no event and writes nothing to the database. The
+  scope of an agent decides which states it reads, as before.
+- A row can come before the event of its update. The app then uses the same `since` in
+  the next question, so it loses no report.
+- `since` is `null` after a start of the app, a new link and a new load of the states.
+- With an older integration or no link, the app sends no question. It reads
+  `get_states` as with the setting off. `GET api/integration/state` says why. An older app
+  sends no question, so a new integration sends nothing.
+
+A true `last_reported` proves only that an integration in HA wrote the state. A gateway
+can write the last value of a dead device again. After a start of HA, the time is the
+time of that start.
+
 ## Messages from the app
 
 | Type | When | Fields |
@@ -1233,6 +1285,7 @@ The codes are `bad_message`, `bad_path`, `busy`, `changed`, `check_failed`,
 | `radio` | Revision 18. The settings of the radio tap changed. | `radio`: the settings object (see "Radio tap"). |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `config_files` | Revision 27. The app asks about the config files of HA. | See "Config files". |
+| `last_reported` | Revision 28. The app asks for the true report times. | See "The true last_reported". |
 | `response` | The answer to one command. | See "Responses". |
 
 Revision 10 (TASK-153). The start and the end of an invocation (a **run
@@ -1689,3 +1742,4 @@ knows. A new protocol number therefore stops every older integration.
 | 25 | Spend comparison: the `hello` field and the message `spend`, and the repair issue `spend_difference` (TASK-293.12). |
 | 26 | The field `result_key` of the command `invoke` (TASK-293.4). |
 | 27 | Config files: the messages `config_files`, `config_files_result` and `config_files_state`, and the repair issue `config_files_cut` (TASK-300). |
+| 28 | The true `last_reported` of the states: the messages `last_reported` and `last_reported_result` (TASK-303). |

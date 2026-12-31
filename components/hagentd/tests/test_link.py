@@ -36,7 +36,8 @@ from hagent_app.agents import Agent, AgentDefinition, AgentService
 from hagent_app.app import AppContext, Component
 from hagent_app.common.attachments import Attachment
 from hagent_app.config import Config
-from hagent_app.ha.config_files import FileError
+from hagent_app.ha.config_files import FILES_REVISION, FileError
+from hagent_app.ha.state_cache import ReportedTimes
 from hagent_app.http import ApiError, HttpServer
 from hagent_app.http.events import ChangeEvents
 from hagent_app.ingress import IngressGuard
@@ -49,7 +50,7 @@ from hagent_app.link import (
     load_or_create_secret,
 )
 from hagent_app.link import component as link_component
-from hagent_app.link.component import SECRET_PATH
+from hagent_app.link.component import SECRET_PATH, STATE_PATH
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
@@ -945,7 +946,7 @@ async def test_hello_keeps_protocol_1_and_adds_the_revision(env: Env) -> None:
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 27)
+    assert (hello["protocol"], hello["revision"]) == (1, 28)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1484,7 +1485,7 @@ async def test_the_config_files_over_the_link(env: Env) -> None:
     """TASK-300: a question with an ID, and one answer without a response."""
     link = env.link
     assert link.files_state().name == "no_link"
-    old = await env.connect(revision=PROTOCOL_REVISION - 1)
+    old = await env.connect(revision=FILES_REVISION - 1)
     assert (await receive(old))["type"] == "hello"
     assert link.files_state().name == "old_integration"
     with pytest.raises(FileError, match="must update the hagent integration"):
@@ -1538,4 +1539,52 @@ async def test_the_config_files_over_the_link(env: Env) -> None:
         await asking
     assert err.value.unsure
     await wait_until(lambda: link.files_state().name == "old_integration")
+    await old.close()
+
+
+# ----------------------------------------------------- the true last_reported
+
+
+async def test_the_true_last_reported_over_the_link(env: Env) -> None:
+    """TASK-303: the app asks only a new integration, and only with the setting on.
+    An answer has parts. No partner gives ``None``: then the times are as before."""
+    link, ask = env.link, env.h.states.reported_source
+    assert ask is not None
+    ws = await env.connect(revision=PROTOCOL_REVISION)
+    assert (await receive(ws))["type"] == "hello"
+    await wait_until(lambda: link.integration_revision() == PROTOCOL_REVISION)
+    assert await ask(None) is None
+
+    async def state() -> str:
+        async with (
+            allowed(env) as base,
+            env.session.get(base + STATE_PATH) as reply,
+        ):
+            return str((await reply.json())["last_reported"])
+
+    assert await state() == "off"
+    link.true_last_reported = lambda: True
+    assert await state() == "on"
+    asking = asyncio.ensure_future(ask(12.5))
+    asked = await receive_type(ws, "last_reported")
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert set(asked) == set(fixture["last_reported"])
+    assert asked["since"] == 12.5
+    part = {**fixture["last_reported_result"], "id": asked["id"], "started": 20.5}
+    rows = [["sensor.a", 1.0, 2.0], ["sensor.b", 1.0, 3.0]]
+    await ws.send_json({**part, "rows": rows[:1], "done": False})
+    await ws.send_json({**part, "rows": rows[1:], "done": True})
+    assert await asking == ReportedTimes(20.5, rows)
+    # The link closes during a question.
+    asking = asyncio.ensure_future(ask(None))
+    await receive_type(ws, "last_reported")
+    await ws.close()
+    assert await asking is None
+    await wait_until(lambda: link.integration_revision() is None)
+    assert await state() == "no_link"
+    old = await env.connect(revision=PROTOCOL_REVISION - 1)
+    assert (await receive(old))["type"] == "hello"
+    await wait_until(lambda: link.integration_revision() == PROTOCOL_REVISION - 1)
+    assert await state() == "old_integration"
+    assert await ask(None) is None
     await old.close()

@@ -1112,7 +1112,7 @@ Route: `GET /ha/api/states/<entity_id>`
 
 Errors: `not_found`, `scope_denied`, `rate_limited`, `ha_unavailable`.
 
-not_found also means that the entity is not in your scope.
+not_found also means that the entity is not in your scope. last_reported is the time of the last report. It moves on a report of the same value only while the operator setting true_last_reported is on, so without it an old time does not prove a dead sensor.
 
 ```sh
 hagent-cli ha get-state light.hall

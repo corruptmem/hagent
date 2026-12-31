@@ -4160,15 +4160,28 @@ HA before 2024.3 sends no `last_reported`. The cache then uses
 HA fires a `state_reported` event for a report that changes nothing. HA
 Core refuses a WebSocket subscription to this event ("Event filter is
 required"). So the app does not subscribe. The state cache reads
-`get_states` again on an interval and moves only `last_reported`. Thus
-`last_reported` can be up to one interval late. The refresh writes nothing
-to the database and never starts a subscription delivery.
+`last_reported` again on an interval and moves only this time. The refresh
+writes nothing to the database and never starts a subscription delivery.
+`last_reported` never moves back.
+
+The setting `true_last_reported` (TASK-303) selects the source of the refresh:
+
+- **Off** (the default): `get_states`. HA makes the text of a state one time, so
+  a report with the same value usually does not move `last_reported`. An old
+  time does not prove a dead sensor.
+- **On**: the hagent integration reads the true time in HA and sends it over the
+  link (`docs/link.md`, "The true last_reported"). `last_reported` is then at
+  most one interval late. With no link or an older integration, the app uses
+  `get_states`, and `GET api/integration/state` says why.
+
+Also a true `last_reported` proves only that an integration in HA wrote the
+state. A gateway can write the last value of a dead device again.
 
 The `states` option section sets the interval:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `report_refresh_seconds` | 300 | The interval of the `last_reported` refresh, in seconds. 0 turns the refresh off. Any other value must be at least 10: each refresh reads every state from HA. A value that is not a number, or that is between 0 and 10, stops the app at start with a configuration error. |
+| `report_refresh_seconds` | 300 | The interval of the `last_reported` refresh, in seconds. 0 turns the refresh off. Any other value must be at least 10: with `true_last_reported` off, each refresh reads every state from HA. A value that is not a number, or that is between 0 and 10, stops the app at start with a configuration error. |
 
 `states.report_refresh_seconds` is an app option (`options.json`), not a
 setting of the Settings page. A refresh that fails logs a warning the
@@ -4776,7 +4789,7 @@ The general settings are `low_credit_threshold_usd`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
 `anthropic_max_output_tokens`, `compaction_max_output_tokens`,
 `cache_lifetime_overrides`, `pin_notify`,
-`database_warning_mb`, `stall_threshold_ms` and `model_labels`. Each other setting is a harness setting. A harness
+`database_warning_mb`, `stall_threshold_ms`, `true_last_reported` and `model_labels`. Each other setting is a harness setting. A harness
 has a harness setting only when its descriptor lists it. Each harness reads
 only its own settings. TASK-255 removed the pipeline and code harnesses
 with their settings. The table `code_settings_backup` keeps the last values
@@ -4807,6 +4820,7 @@ The settings (the plain names):
 | `egress_refused_networks` | Harness setting of the machine harness (TASK-210.40). More networks that the egress proxy refuses for each machine agent, after the DNS answer and also for a listed name (design-machine section 10.2). A list of IPv4 and IPv6 networks in CIDR form, at most 1000. An address with no prefix length is one address (`/32` or `/128`). A save writes the canonical form of each network, for example `2001:db8::/48`. A network with host bits set, a text that is no network and a network twice fail with `settings_invalid`. An IP literal in the egress list of an agent still opens its one address. The default is `[]`. Only the operator changes it, so that an agent cannot open a network of the home. A change applies to the next request, and the proxy closes each open connection to an address in a refused network. |
 | `default_image` | Harness setting of the machine harness (TASK-264.2). The address of the image of a new machine agent when the person names no other one: an `https` URL with at most 500 characters. An origin of the option `machine.image_origins` can use `http` too. Another form fails with `settings_invalid`. `null` takes the built-in address. The code of the image runs as root in the new machine, so only the operator changes it. A change applies only to new agents. |
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
+| `true_last_reported` | General setting (TASK-303). `true`: the states show the true `last_reported` of HA, also after a report with the same value (see "HA state times"). The default is `false`. The app applies a change at once. After a change to `false`, a time that moved stands still until the entity changes. Only the operator changes it, because the programs of all agents can depend on the times. |
 | `database_warning_mb` | General setting (TASK-219). The used size of the database in MiB above which HA shows the repair issue `database_size`, 0 to 10,000,000. 0 turns the warning off. The default is 4,096. Only the operator changes it. See "Read the database size" and `docs/link.md`, "Database size". |
 | `model_labels` | General setting (TASK-223). The operator label of each model: an object keyed by `<provider>:<model>` (the provider `openai`, `openrouter` or `anthropic`), at most 500 entries. Each label has `tier` (`light`, `standard` or `heavy`, or `null`) and `note` (1 to 200 characters, or `null`); one of them at least. The **tier** is the weight class of the model in the judgement of the operator. A twin (the same model through another provider) does not share the label. The catalogue returns `tier` and `note` for each model. The default is `{}`. `model_label_suggestions` of the settings object gives suggestions, not stored values. Only the operator changes it, so that an agent cannot rate the models that it chooses from. A change applies at the next listing or turn. |
 | `library_skills_default` | Harness setting. The skills of a new machine agent (TASK-210.30): a list of at most 50 names of shared skills, each once. A change applies only to new agents. A name that the app does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is `[]`. |
@@ -5270,10 +5284,13 @@ the integration in HA.
   (`docs/link.md`).
 - `connections`: the number of open link connections.
 
-`GET api/integration/state` returns only `{"connections": 1, "config_files": "on"}`, without the secret.
+`GET api/integration/state` returns only `{"connections": 1, "config_files": "on", "last_reported": "off"}`, without the secret.
 Settings > System shows it. `config_files` says if hagent can use the config files of HA
 (TASK-300): `on`, `off` (the option of HA is off), `unknown` (the integration did not say
-it yet), `no_link` or `old_integration`.
+it yet), `no_link` or `old_integration`. `last_reported` says which `last_reported` the
+agents get (TASK-303). `on` is the true one. Each other value says why the times are as
+before: `off` (the setting is off), `refresh_off` (`states.report_refresh_seconds` is 0),
+`no_link` or `old_integration`.
 
 ### A new secret
 

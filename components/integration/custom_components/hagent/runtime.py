@@ -131,6 +131,7 @@ sends. It keeps HA in step with the app:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -170,6 +171,7 @@ from .const import (
     ISSUE_NO_AGENT_BUDGET,
     ISSUE_REPO_SIZE,
     ISSUE_SPEND_DIFFERENCE,
+    LAST_REPORTED,
     MANUFACTURER,
     MAX_DELIVERY_PROBLEMS,
     MAX_PROBLEM_CHARS,
@@ -184,7 +186,8 @@ from .const import (
     signal_connection,
 )
 from .events import EventInbox
-from .link import LinkClient
+from .last_reported import answer_last_reported
+from .link import LinkClient, LinkError
 from .radio import RadioTap, tap_settings
 from .values import text, web_url
 
@@ -758,8 +761,8 @@ class HagentRuntime:
             self._signal_agent(agent_id)
         elif kind == "output_event":
             self.events.receive(msg)
-        elif kind == CONFIG_FILES:
-            self.config_files.receive(msg)
+        elif kind in (CONFIG_FILES, LAST_REPORTED):
+            self._question(msg)
         elif kind == "result" and not msg.get("delivered"):
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
         elif kind == ISSUE_APPROVAL_DELIVERY and isinstance(msg.get("problems"), list):
@@ -778,6 +781,22 @@ class HagentRuntime:
             self.installation_list = True
             self._sync_installation_issue()
             self._sync_installation_budgets(msg[INSTALLATION_BUDGETS])
+
+    @callback
+    def _question(self, msg: Mapping[str, Any]) -> None:
+        """Answer a question of the app. The link goes on during the work."""
+        if msg["type"] == CONFIG_FILES:
+            self.config_files.receive(msg)
+        elif text(msg.get("id")) is not None:
+            self.hass.async_create_background_task(
+                self._tell_reported(msg), "hagent last reported"
+            )
+
+    async def _tell_reported(self, msg: Mapping[str, Any]) -> None:
+        """Send the true ``last_reported`` times (TASK-303)."""
+        if self.client is not None:
+            with contextlib.suppress(LinkError):
+                await answer_last_reported(self.hass, msg, self.client.send)
 
     def _keep_outputs(self, old: Agent | None, new: dict[str, Any]) -> None:
         """Keep the last output list if an app of revision 2 left it out,

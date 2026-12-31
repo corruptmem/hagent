@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from hagent_app.ha import HAClient, StateCache, state_cache
-from hagent_app.ha.state_cache import State
+from hagent_app.ha.state_cache import ReportedTimes, State
 from hagent_app.tools.registry import HARegistry
 from helpers.fake_ha import FakeCommandError, FakeHA, make_context
 from helpers.wait import WAIT_SECONDS, wait_until
@@ -168,6 +168,46 @@ async def test_a_report_moves_only_last_reported_and_never_back(
     assert _times(timed, "sensor.t")[2] == T0 + timedelta(seconds=20)
 
 
+async def test_the_true_times_of_the_source(fake_ha: FakeHA, timed: StateCache) -> None:
+    """TASK-303: ``get_states`` keeps the old time of a steady entity."""
+    t = T0.timestamp()
+    answers = [
+        # The change of sensor.old is not here yet: the next question is the same.
+        ReportedTimes(t + 60, [["sensor.t", t, t + 50], ["sensor.old", t + 5, t + 55]]),
+        # An older time, bad rows and an unknown entity.
+        ReportedTimes(t + 90, [["sensor.t", t, t + 40], ["sensor.t", "x"], [1, 2, 3]]),
+        None,
+        None,
+    ]
+    asked: list[float | None] = []
+
+    async def source(since: float | None) -> ReportedTimes | None:
+        asked.append(since)
+        return answers.pop(0)
+
+    timed.reported_source = source
+    loads = len(fake_ha.commands_of("get_states"))
+    late = T0 + timedelta(seconds=50)
+    await timed.refresh_reported()
+    assert _times(timed, "sensor.t") == ("21.5", T0, late)
+    assert _times(timed, "sensor.old") == ("1", T0, T0)
+    await timed.refresh_reported()
+    assert _times(timed, "sensor.t")[2] == late
+    assert len(fake_ha.commands_of("get_states")) == loads
+    # No answer: the refresh reads the times of ``get_states``.
+    await timed.refresh_reported()
+    assert asked == [None, None, t + 90]
+    assert len(fake_ha.commands_of("get_states")) == loads + 1
+    # A new load of the states does not move the time back, and starts again.
+    await fake_ha.restart()
+    await wait_until(lambda: timed.stale)
+    fake_ha.up()
+    await wait_until(lambda: not timed.stale)
+    assert _times(timed, "sensor.t")[2] == late
+    await timed.refresh_reported()
+    assert asked[-1] is None
+
+
 # --------------------------------------------- the refresh option (review)
 
 
@@ -246,11 +286,11 @@ async def test_the_load_parses_off_the_loop_and_keeps_the_changes_of_that_time(
     threads: list[int] = []
     entered, go = threading.Event(), threading.Event()
 
-    def held(raw: list[dict[str, Any]]) -> dict[str, State]:
+    def held(raw: list[dict[str, Any]], old: Any) -> dict[str, State]:
         threads.append(threading.get_ident())
         entered.set()
         assert go.wait(WAIT_SECONDS)
-        return parse(raw)
+        return parse(raw, old)
 
     monkeypatch.setattr(state_cache, "_parse_states", held)
     load = asyncio.create_task(cache._reload())

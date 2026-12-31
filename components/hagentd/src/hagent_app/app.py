@@ -516,6 +516,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.pulse_history = diagnostics.pulse_history
     # TASK-219: a large database goes to HA as a repair issue.
     link.database = diagnostics.database_state
+    # TASK-303: the true ``last_reported`` of the states.
+    link.true_last_reported = settings.true_last_reported
+    settings.subscribe(
+        lambda names: (
+            link.last_reported_changed() if "true_last_reported" in names else None
+        )
+    )
     diagnostics.radio = link.radio_stats
 
     def registry_status() -> dict[str, Any] | None:

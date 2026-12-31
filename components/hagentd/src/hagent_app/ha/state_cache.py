@@ -26,8 +26,17 @@ HA fires a ``state_reported`` event for a report that changes nothing. HA
 Core refuses a WebSocket subscription to that event ("Event filter is
 required"). A refused subscription on connect would make the client connect
 again in a loop. So the cache does not subscribe. It reads ``last_reported``
-again from ``get_states`` every ``report_refresh_seconds`` instead. The
-refresh moves only ``last_reported`` and writes nothing to the database.
+again every ``report_refresh_seconds`` instead. The refresh moves only
+``last_reported`` and writes nothing to the database.
+
+HA makes the text of a state for ``get_states`` one time. Thus ``get_states``
+gives an old ``last_reported`` for a report with the same value (TASK-303).
+With the setting ``true_last_reported``, the refresh asks the hagent
+integration for the true times (``reported_source``). When the source has no
+answer to give, the refresh reads ``get_states``, as with the setting off.
+A question names the time ``since``, so an answer holds only the entities that
+reported after it. ``since`` moves on only when the cache could use each row:
+a row can come before the ``state_changed`` event of its update.
 ``report_event`` applies a ``state_reported`` event from another source.
 ``last_reported`` never moves back.
 
@@ -110,8 +119,55 @@ class State:
         )
 
 
-def _parse_states(raw: list[dict[str, Any]]) -> dict[str, State]:
-    return {state.entity_id: state for state in map(State.from_ha, raw)}
+def _parse_states(
+    raw: list[dict[str, Any]], old: Mapping[str, State]
+) -> dict[str, State]:
+    """The states of ``get_states``. ``last_reported`` does not move back: the
+    state in ``old`` can have a later one for the same update."""
+    states = {state.entity_id: state for state in map(State.from_ha, raw)}
+    for entity_id, state in states.items():
+        known = old.get(entity_id)
+        if (
+            known is not None
+            and known.last_updated == state.last_updated
+            and known.last_reported > state.last_reported
+        ):
+            states[entity_id] = replace(state, last_reported=known.last_reported)
+    return states
+
+
+@dataclass(frozen=True, slots=True)
+class ReportedTimes:
+    """The true times of the entities that reported the same value again.
+
+    ``started`` is the time of HA at the start of the read, in Unix seconds:
+    the ``since`` of the next question. Each row has the entity ID,
+    ``last_updated`` and ``last_reported``, in Unix seconds.
+    """
+
+    started: float
+    rows: list[Any]
+
+
+def _parse_rows(rows: list[Any]) -> list[tuple[str, datetime, datetime]]:
+    """The rows of ``ReportedTimes``, without the bad ones."""
+    out = []
+    for row in rows:
+        try:
+            entity_id, updated, reported = row
+            times = (
+                datetime.fromtimestamp(updated, UTC),
+                datetime.fromtimestamp(reported, UTC),
+            )
+        except TypeError, ValueError, OverflowError, OSError:
+            continue
+        if isinstance(entity_id, str):
+            out.append((entity_id, *times))
+    return out
+
+
+# The rows that the cache applies before the event loop runs again.
+ROWS_PER_STEP = 500
 
 
 def _parse_time(value: Any, default: datetime | None = None) -> datetime:
@@ -245,7 +301,14 @@ class StateCache:
         self._registry: RegistryView | None = None
         self._lock = asyncio.Lock()
         self._retry_task: asyncio.Task[None] | None = None
-        self._refresh_seconds = report_refresh_seconds
+        self.refresh_seconds = report_refresh_seconds
+        # The true times (TASK-303): the link sets it. It gets ``since`` and
+        # returns ``None`` when it cannot ask.
+        self.reported_source: (
+            Callable[[float | None], Awaitable[ReportedTimes | None]] | None
+        ) = None
+        self._since: float | None = None
+        self._refresh_now = asyncio.Event()
         # Consecutive failed refreshes, for the log rate limit.
         self._refresh_failures = 0
         self._refresh_task: asyncio.Task[None] | None = None
@@ -447,7 +510,7 @@ class StateCache:
         self._client.add_connect_listener(self._reload)
         self._client.add_disconnect_listener(self._on_disconnect)
         await self._subscribe()
-        if self._refresh_seconds > 0:
+        if self.refresh_seconds > 0:
             self._refresh_task = asyncio.create_task(self._refresh_loop())
         if self._client.connected:
             await self._reload()
@@ -508,6 +571,7 @@ class StateCache:
 
     async def _load(self) -> None:
         self._synced = False
+        self._since = None
         self._held = []
         try:
             if self._refused:
@@ -515,7 +579,7 @@ class StateCache:
             raw = await self._client.get_states()
             # 4,000 states need about 60 ms. The thread lets the event loop run
             # (TASK-188). ``_held`` keeps the changes of this time.
-            states = await asyncio.to_thread(_parse_states, raw)
+            states = await asyncio.to_thread(_parse_states, raw, self._states)
             held, self._held = self._held, None
             self._states = states
             for event in held:
@@ -524,6 +588,7 @@ class StateCache:
             self._held = None
         self._synced = True
         self._ready.set()
+        self._refresh_now.set()
         if self._client.connected:
             self._check_end()
         _LOG.info("state cache loaded %d entities", len(self._states))
@@ -630,19 +695,26 @@ class StateCache:
 
     def _report(
         self, entity_id: str, last_updated: datetime, reported: datetime
-    ) -> None:
+    ) -> bool:
+        """Move ``last_reported`` of the same update. False when the report is
+        of an update that the cache does not have yet."""
         current = self._states.get(entity_id)
-        if (
-            current is not None
-            and current.last_updated == last_updated
-            and reported > current.last_reported
-        ):
+        if current is None or current.last_updated < last_updated:
+            return False
+        if current.last_updated == last_updated and reported > current.last_reported:
             self._states[entity_id] = replace(current, last_reported=reported)
+        return True
 
     def _loading(self) -> bool:
         return self._held is not None
 
-    async def refresh_reported(self) -> None:
+    def refresh_soon(self) -> None:
+        """Ask the source for all true times now: the setting or the link is
+        new."""
+        self._since = None
+        self._refresh_now.set()
+
+    async def refresh_reported(self, *, source_only: bool = False) -> None:
         """Read ``last_reported`` of every entity again from HA.
 
         The refresh changes no value, attribute or other time. It skips an
@@ -650,6 +722,14 @@ class StateCache:
         ``state_changed`` event decides for that entity.
         """
         if self._loading() or not self._synced:
+            return
+        since = self._since
+        source = self.reported_source
+        times = None if source is None else await source(since)
+        if times is not None:
+            await self._apply_times(times, since)
+            return
+        if source_only or self._loading() or not self._synced:
             return
         raw = await self._client.get_states()
         if self._loading():
@@ -663,13 +743,33 @@ class StateCache:
                 continue
             self._report(entity_id, last_updated, reported)
 
+    async def _apply_times(self, times: ReportedTimes, since: float | None) -> None:
+        rows = await asyncio.to_thread(_parse_rows, times.rows)
+        complete = True
+        for at in range(0, len(rows), ROWS_PER_STEP):
+            if self._loading():
+                return
+            for row in rows[at : at + ROWS_PER_STEP]:
+                complete = self._report(*row) and complete
+            await asyncio.sleep(0)
+        # A new load or ``refresh_soon`` cleared ``_since`` during the question:
+        # the next question then asks for all times.
+        if complete and self._since == since and not self._loading():
+            self._since = times.started
+
     async def _refresh_loop(self) -> None:
         while True:
-            await asyncio.sleep(self._refresh_seconds)
+            # Only the source gets a question between two intervals.
+            source_only = False
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(self.refresh_seconds):
+                    await self._refresh_now.wait()
+                    source_only = True
+            self._refresh_now.clear()
             if not self._client.connected:
                 continue
             try:
-                await self.refresh_reported()
+                await self.refresh_reported(source_only=source_only)
             except asyncio.CancelledError:
                 raise
             except Exception as err:

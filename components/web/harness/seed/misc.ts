@@ -214,6 +214,7 @@ const SETTING_DEFAULTS: SettingValues = {
   default_image: MACHINE_NEW.image,
   database_warning_mb: 4096,
   stall_threshold_ms: 500,
+  true_last_reported: false,
   pin_notify: { users: [], services: [] },
   model_labels: {},
 };
@@ -232,6 +233,7 @@ const GENERAL_SETTINGS = [
   "pin_notify",
   "database_warning_mb",
   "stall_threshold_ms",
+  "true_last_reported",
   "model_labels",
 ];
 

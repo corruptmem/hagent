@@ -48,6 +48,51 @@ async function openDialog() {
   return { card, dialog: screen.getByRole("dialog", { name: "New secret" }) };
 }
 
+describe("the true report times", () => {
+  it("turns them on and says why the agents do not get them", async () => {
+    let on: boolean | null = null;
+    const api = fakeApi((call) => {
+      if (call.path === "/api/integration/state")
+        return {
+          status: 200,
+          body: {
+            connections: 1,
+            config_files: "off",
+            last_reported: "old_integration",
+          },
+        };
+      if (call.path !== "/api/settings") return undefined;
+      if (call.method === "PATCH")
+        on = (call.body as { true_last_reported: boolean | null })
+          .true_last_reported;
+      return {
+        status: 200,
+        body: settingsBody({
+          settings: { true_last_reported: on },
+          defaults: { true_last_reported: false },
+        }),
+      };
+    });
+    renderApp("/settings/general/system");
+    const field = within(
+      await screen.findByRole("form", { name: "True report times" }),
+    );
+    expect(field.getByRole("checkbox")).not.toBeChecked();
+    expect(
+      screen.queryByText(/integration in Home Assistant is too old/),
+    ).toBeNull();
+    await userEvent.click(field.getByRole("checkbox"));
+    await userEvent.click(field.getByRole("button", { name: /^Save/ }));
+    expect(
+      await screen.findByText(/integration in Home Assistant is too old/),
+    ).toBeVisible();
+    expect(field.getByRole("checkbox")).toBeChecked();
+    expect(
+      api.calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+    ).toEqual([{ true_last_reported: true }]);
+  });
+});
+
 describe("a new link secret", () => {
   it("asks first, shows the secret one time and copies it", async () => {
     // This also gives the test a clipboard.

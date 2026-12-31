@@ -357,7 +357,10 @@ const GET: Route[] = [
   [/^api\/harnesses$/, () => ok(harnessList())],
   [/^api\/machine\/pool$/, () => ok(machinePool(FAULT === "pool"))],
   [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
-  [/^api\/integration\/state$/, () => ok({ connections: 1 })],
+  [
+    /^api\/integration\/state$/,
+    () => ok({ connections: 1, config_files: "on", last_reported: "off" }),
+  ],
   [/^api\/diagnostics\/memory$/, () => ok(MEMORY_REPORT)],
   [/^api\/inspect\/invocations$/, (_m, q) => ok(invocationPage(q))],
   [/^api\/inspect\/invocations\/summary$/, (_m, q) => ok(invocationSummary(q))],

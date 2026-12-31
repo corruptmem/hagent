@@ -56,6 +56,7 @@ from aiohttp import WSMsgType, web
 from hagent_app.agents import Agent, AgentReader, AgentSwitch
 from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.ha.config_files import CODES, FILES_REVISION, FileError, LinkState
+from hagent_app.ha.state_cache import ReportedTimes
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.http.errors import ApiError, json_response
@@ -75,6 +76,10 @@ from hagent_app.link.protocol import (
     INVALID_MESSAGE,
     KINDS_REVISION,
     LAST_INVOCATION,
+    LAST_REPORTED,
+    LAST_REPORTED_RESULT,
+    LAST_REPORTED_REVISION,
+    LAST_REPORTED_SECONDS,
     LINK_PATH,
     MAX_MESSAGE_BYTES,
     MAX_OUTPUTS_BYTES,
@@ -206,7 +211,7 @@ class InputPort(Protocol):
 
 
 # The answers of the integration to a message with an ID.
-_ANSWERS = frozenset({OUTPUT_EVENT_RESULT, CONFIG_FILES_RESULT})
+_ANSWERS = frozenset({OUTPUT_EVENT_RESULT, CONFIG_FILES_RESULT, LAST_REPORTED_RESULT})
 
 
 class _Connection:
@@ -229,6 +234,8 @@ class _Connection:
         self.tasks: set[asyncio.Task[None]] = set()
         # The events that wait for their answer, by event ID (TASK-272).
         self.fired: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        # The rows of a ``last_reported`` answer that is not complete, by ID.
+        self.reported: dict[str, list[Any]] = {}
         self.opened = 0
         # The last ``config_files_state`` (TASK-300): the option of HA, and an ID of
         # the start of HA.
@@ -324,6 +331,8 @@ class LinkComponent:
         self._radio = RadioConfig()
         self.radio_sink: RadioSink | None = None
         self._radio_seen = False
+        # The setting ``true_last_reported`` (TASK-303).
+        self.true_last_reported: Callable[[], bool] = lambda: False
         self._secret = ""
         self._renewing = asyncio.Lock()
         self._reader: AgentReader | None = None
@@ -371,6 +380,7 @@ class LinkComponent:
             load_or_create_secret, ctx.config.data_dir
         )
         self._ctx = ctx
+        ctx.states.reported_source = self._ask_reported
         self._reader = AgentReader(ctx.db)
         self._service = AgentSwitch(ctx.db, self._events)
         self._wake = asyncio.Event()
@@ -387,6 +397,8 @@ class LinkComponent:
 
     async def stop(self) -> None:
         """Close every connection and stop the background tasks."""
+        if self._ctx is not None:
+            self._ctx.states.reported_source = None
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
@@ -458,6 +470,7 @@ class LinkComponent:
             {
                 "connections": len(self._open()),
                 "config_files": self.files_state().name,
+                "last_reported": self._reported_state(),
             }
         )
 
@@ -536,6 +549,7 @@ class LinkComponent:
             if len(self._connections) == 1 and self.radio_sink is not None:
                 self.radio_sink.link_state(True)
             _LOG.info("the integration link connected from %s", client_of(request))
+            self.last_reported_changed()
             async for msg in ws:
                 if conn.closed:
                     break
@@ -597,6 +611,8 @@ class LinkComponent:
             return
         if isinstance(msg, dict) and msg.get("type") in _ANSWERS:
             ident = msg.get("id")
+            if msg["type"] == LAST_REPORTED_RESULT and not _whole(conn, msg):
+                return
             answer = conn.fired.get(ident) if isinstance(ident, str) else None
             if answer is not None and not answer.done():
                 answer.set_result(msg)
@@ -860,6 +876,56 @@ class LinkComponent:
             if isinstance(message, str)
             else "the hagent integration in Home Assistant sent a wrong answer",
         )
+
+    # -------------------------------------------- the true last_reported (TASK-303)
+
+    def _reported_conn(self) -> _Connection | None:
+        """The newest connection that can give the true times."""
+        able = [c for c in self._open() if c.revision >= LAST_REPORTED_REVISION]
+        return max(able, key=lambda c: c.opened, default=None)
+
+    def _reported_state(self) -> str:
+        """Which ``last_reported`` the agents get, for the UI: ``on`` is the true
+        one. Each other value says why it is not."""
+        if not self.true_last_reported():
+            return "off"
+        if self._ctx is not None and not self._ctx.states.refresh_seconds:
+            return "refresh_off"
+        if self._reported_conn() is not None:
+            return "on"
+        return "old_integration" if self._open() else "no_link"
+
+    def last_reported_changed(self) -> None:
+        """The setting or the link is new: ask for the true times now."""
+        if self._ctx is not None and self.true_last_reported():
+            self._ctx.states.refresh_soon()
+
+    async def _ask_reported(self, since: float | None) -> ReportedTimes | None:
+        """The true times of the entities that reported since ``since``
+        (``StateCache.reported_source``). ``None`` with the setting off, and with no
+        integration that can answer."""
+        conn = self._reported_conn()
+        if conn is None or not self.true_last_reported():
+            return None
+        ident = new_context_id()
+        answer = conn.fired[ident] = asyncio.get_running_loop().create_future()
+        rows = conn.reported[ident] = []
+        try:
+            conn.send({"type": LAST_REPORTED, "id": ident, "since": since})
+            # As in ``send_event``: the end of the connection cancels the answer.
+            await asyncio.wait({answer}, timeout=LAST_REPORTED_SECONDS)
+        finally:
+            del conn.fired[ident], conn.reported[ident]
+        if answer.cancelled():
+            return None
+        if not answer.done():
+            msg = "the hagent integration in Home Assistant gave no answer"
+            raise TimeoutError(msg)
+        started = answer.result().get("started")
+        if isinstance(started, bool) or not isinstance(started, int | float):
+            msg = "the hagent integration in Home Assistant sent a wrong answer"
+            raise ValueError(msg)  # noqa: TRY004 - bad data, not a bad call
+        return ReportedTimes(started, rows)
 
     async def _default_on_timeout(self, agent_id: str) -> str:
         """``cancel`` for agents with control entities (the old outputs,
@@ -1388,6 +1454,16 @@ class LinkComponent:
 
     def _host(self) -> str:
         return self._config.host or socket.gethostname()
+
+
+def _whole(conn: _Connection, msg: dict[str, Any]) -> bool:
+    """Keep the rows of one part of a ``last_reported`` answer. True for the last
+    part."""
+    ident, rows = msg.get("id"), msg.get("rows")
+    kept = conn.reported.get(ident) if isinstance(ident, str) else None
+    if kept is not None and isinstance(rows, list):
+        kept.extend(rows)
+    return msg.get("done") is True
 
 
 def _encode_value(value: Any) -> str:

@@ -908,6 +908,9 @@ export interface SettingValues {
   /** General: the stall threshold of the app in ms (TASK-231.1). An older
    * app has no field. */
   stall_threshold_ms?: number | null;
+  /** General: read the true `last_reported` of the states (TASK-303). An older
+   * app has no field. */
+  true_last_reported?: boolean | null;
   /** General: the operator tier and note of each model, by
    * `<provider>:<model>` (TASK-223). An older app has no field. */
   model_labels?: Record<string, ModelLabel> | null;
