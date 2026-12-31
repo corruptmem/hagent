@@ -36,7 +36,17 @@ type Json = dict[str, Any]
 HISTORY = ("input", "messages", "instructions", "system", "tools", "questions")
 # Fields that a provider adds to an answer, or that the agent does not send back.
 # They do not change what the model reads.
-LABELS = frozenset({"id", "status", "logprobs", "cache_control", "index", "caller"})
+LABELS = frozenset(
+    {
+        "id",
+        "status",
+        "logprobs",
+        "cache_control",
+        "prompt_cache_breakpoint",
+        "index",
+        "caller",
+    }
+)
 # OpenRouter gives the reasoning also in this field. An agent that does not send
 # it back changes no text, so the page tells it at the call and starts no fork.
 DETAILS = "reasoning_details"
@@ -65,6 +75,16 @@ def items_of(request: Mapping[str, Any]) -> list[Json]:
     if "messages" in request and is_anthropic(items, request):
         return [part for message in items for part in blocks_of(message)]
     return items
+
+
+def without_meter(items: list[Json]) -> tuple[list[Json], str]:
+    """``items`` with no meter at their end, and the text of the meter. The default
+    agent adds this block to one call, so it is no part of the history."""
+    if items and items[-1].get("role") == "user":
+        text = "".join(texts_of(items[-1]))
+        if text.startswith("<meter>") and text.endswith("</meter>"):
+            return items[:-1], text
+    return items, ""
 
 
 def is_anthropic(messages: Iterable[Json], request: Mapping[str, Any]) -> bool:
@@ -126,6 +146,9 @@ def same_form(value: Any) -> Any:
                 del found["type"]
             if isinstance(found.get("content"), str) and found["content"]:
                 found["content"] = [{"text": found["content"]}]
+        # A mark of the prompt cache makes a list of the text of a tool result.
+        if isinstance(found.get("output"), str) and found["output"]:
+            found["output"] = [{"text": found["output"]}]
         return {k: v for k, v in found.items() if v not in (None, "", [], {})}
     if isinstance(value, list):
         return [same_form(v) for v in value]
@@ -364,7 +387,8 @@ class Conversation:
 
     def start(self, number: int, request: Mapping[str, Any]) -> None:
         """A call starts: its request appends to a fork, or starts one."""
-        items, head = items_of(request), head_of(request)
+        items, meter = without_meter(items_of(request))
+        head = head_of(request)
         keys = [key_of(i) for i in items]
         busy = {fork.number for fork, _ in self._open.values()}
         alone = is_decision(request)
@@ -389,7 +413,7 @@ class Conversation:
         row = {
             "type": "call",
             "number": number,
-            "settings": settings_of(request),
+            "settings": settings_of(request) | ({"meter": meter} if meter else {}),
             "output": [],
             "complete": False,
         }

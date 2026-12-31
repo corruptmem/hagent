@@ -35,6 +35,9 @@ def _output(  # noqa: PLR0911 - one answer for each case
         return {**base, "arguments": json.dumps(arguments)}
 
     items = body["input"]
+    if "<meter>" in _texts(items[-1]):
+        # The agent ends each call with it. It is no part of the talk.
+        items = items[:-1]
     if not body.get("tools"):
         return text("no" if "Good morning" in _texts(items) else "yes")
     if 'data source=\\"program' in _texts(items):

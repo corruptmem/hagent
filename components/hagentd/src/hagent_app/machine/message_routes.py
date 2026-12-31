@@ -36,6 +36,9 @@ _PIN = re.compile(r"[0-9a-f]{32}")
 # The form of the kind of an inbox item.
 _KIND = re.compile(r"[a-z_]{1,32}")
 
+# The version of the message options in a query.
+VERSION = re.compile(r"[0-9]{1,15}", re.ASCII)
+
 
 class _BadQueryError(Exception):
     pass
@@ -361,8 +364,12 @@ class MessageRoutes:
     async def _put_options(self, request: web.Request) -> web.Response:
         assert self._options is not None  # noqa: S101 - routes need it
         body = await read_json(request)
+        given = request.query.get("if_version")
+        if given is not None and not VERSION.fullmatch(given):
+            return self._error("bad_request", "if_version must be a whole number")
+        version = None if given is None else int(given)
         try:
-            found = await self._options.put(self._agent_of(request), body)
+            found = await self._options.put(self._agent_of(request), body, version)
         except OptionsError as err:
             return self._refused(err)
         return json_response(found.to_json())

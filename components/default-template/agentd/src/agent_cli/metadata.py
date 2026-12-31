@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,7 @@ from pydantic_ai.messages import Authority
 from pydantic_ai_harness import Skills
 
 from agent_cli.journal import log_cause
-from agent_cli.template import switched_off
+from agent_cli.template import switched_off, titles
 
 log = logging.getLogger(__name__)
 
@@ -65,12 +65,35 @@ def _trusted(folder: Path) -> tuple[dict[str, Authority], str]:
     return levels, note
 
 
+GUIDE = """\
+# Your skills
+
+A skill is a guide for one kind of work. Load it with `load_capability` before you start
+such work, also when you think that you know how. The operator can switch a skill off.
+When a text names a skill that is not here, it is off: go on without it, and do not read
+its files.
+"""
+
+
+def _guide(folder: Path, own: Path, off: Collection[str]) -> str:
+    """The lines about the skills of the template that are on. ``instructions.md`` names
+    no skill, because the operator can switch each one off."""
+    lines = [
+        f"- `{name}`: {title}"
+        for name, title in titles(own).items()
+        # The operator can install one with the same name, and that one applies.
+        if name not in off and not (folder / "skills" / name).is_dir()
+    ]
+    return "\n".join([GUIDE, *lines]) if lines else ""
+
+
 def skills(
     folder: Path, own: Path
-) -> tuple[list[AbstractCapability[Any]], dict[str, Authority], str]:
+) -> tuple[list[AbstractCapability[Any]], dict[str, Authority], str, str]:
     """The capabilities that offer the skills of ``folder`` and of the template
-    (``own``), the levels of their paths for the workspace of the run, and a note for
-    the instructions.
+    (``own``), the levels of their paths for the workspace of the run, a note for
+    the instructions about other sources, and the lines about the skills of the
+    template that are on (``_guide``).
 
     The harness puts a skill of the operator into the instructions. It gives
     each other skill only as tool output (``list_skills``, ``load_skill``), so
@@ -78,7 +101,7 @@ def skills(
     are a part of the program of the agent, as ``instructions.md`` is."""
     found: list[AbstractCapability[Any]] = []
     levels: dict[str, Authority] = {}
-    note = ""
+    note = guide = ""
     # The first one wins: a skill that the operator installed replaces one of the
     # template with the same name.
     if (folder / "skills").is_dir():
@@ -86,13 +109,15 @@ def skills(
         found.append(Skills[Any](str(folder / "skills"), duplicate_names="keep_first"))
     if own.is_dir():
         levels[str(own)] = "operator"
+        off = switched_off(folder, own)
+        guide = _guide(folder, own, off)
         found.append(
             Skills[Any](
                 str(own),
-                exclude=switched_off(folder, own),
+                exclude=off,
                 duplicate_names="keep_first",
                 unknown_names="skip",
             )
         )
     # One catalogue: two of them with the same name of a skill fail the run.
-    return [Skills.combine(found)] if found else [], levels, note
+    return [Skills.combine(found)] if found else [], levels, note, guide

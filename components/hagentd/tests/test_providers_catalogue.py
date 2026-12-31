@@ -23,7 +23,11 @@ from hagent_app.providers.api import CatalogueApi
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.families import chat_capable, twin
-from hagent_app.providers.openrouter_prices import ListFacts, load_facts
+from hagent_app.providers.openrouter_prices import (
+    ListFacts,
+    load_facts,
+    parse_list_facts,
+)
 from hagent_app.providers.refresh import ModelListRefresher
 from helpers.fake_providers import OPENROUTER_BASE, Reply, route
 from helpers.providers_env import ProvidersEnv
@@ -193,6 +197,7 @@ async def test_refresh_stores_facts_and_keeps_first_seen(
             context_length=128_000,
             supported_parameters=["reasoning", "tools"],
             top_provider={"max_completion_tokens": 9000},
+            created=1798207066,
         ),
         _model("newvendor/b", supported_parameters=["tools"]),
         _model("newvendor/pic", architecture={"output_modalities": ["image"]}),
@@ -213,6 +218,8 @@ async def test_refresh_stores_facts_and_keeps_first_seen(
         assert a.first_seen == now.isoformat()
         assert catalogue.max_output("newvendor/a") == 9000
         assert catalogue.max_output("newvendor/b") is None
+        assert catalogue.released("openrouter", "newvendor/a") == "2026-12-25"
+        assert catalogue.released("openrouter", "newvendor/b") is None
         b = catalogue.get("openrouter", "newvendor/b")
         assert b is not None
         assert b.reasoning is False
@@ -258,18 +265,21 @@ async def test_stored_facts_load(providers_env: StartEnv) -> None:
     def run(conn: Any) -> None:
         conn.execute(
             "INSERT INTO openrouter_prices (model, kind, pricing, fetched_at,"
-            " context_length, reasoning, first_seen, max_output)"
-            " VALUES ('newvendor/a', 'chat', ?, 'v', 99000, 1, 'then', 9000)",
+            " context_length, reasoning, first_seen, max_output, released,"
+            " expires) VALUES ('newvendor/a', 'chat', ?, 'v', 99000, 1, 'then', 9000,"
+            " '2026-12-25', '2027-01-04')",
             (json.dumps(PRICED),),
         )
 
     await env.db.run(run)
     facts = await load_facts(env.db)
-    assert facts == {"newvendor/a": ListFacts(99000, True, "then", 9000)}
+    assert facts == {
+        "newvendor/a": ListFacts(99000, True, "then", 9000, "2026-12-25", "2027-01-04")
+    }
 
 
 async def test_a_list_of_an_older_release_is_stale(providers_env: StartEnv) -> None:
-    """It has no output limits, so the app does not wait for the next day."""
+    """It lacks the limits or the dates, so the app does not wait for the next day."""
     env = await providers_env()
     now = datetime(2026, 12, 30, 1, 0, tzinfo=UTC)
     prices = env.component.meter.prices
@@ -279,11 +289,75 @@ async def test_a_list_of_an_older_release_is_stale(providers_env: StartEnv) -> N
         refresher = ModelListRefresher(
             env.db, prices, catalogue, OPENROUTER_BASE, client, clock=lambda: now
         )
-        _reply_lists(env, _model("newvendor/a", top_provider=top))
+        listed = _model("newvendor/a", top_provider=top, created=1798207066)
+        _reply_lists(env, listed)
         assert await refresher.refresh_if_stale() is True
         assert await refresher.refresh_if_stale() is False
-        catalogue.set_openrouter({"newvendor/a": ListFacts(128_000)})
-        assert await refresher.refresh_if_stale() is True
+        for old in (
+            ListFacts(max_output=9000),
+            ListFacts(released="2026-12-25"),
+        ):
+            catalogue.set_openrouter({"newvendor/a": old})
+            assert await refresher.refresh_if_stale() is True
+
+
+@pytest.mark.parametrize(
+    ("created", "ends", "released", "expires"),
+    [
+        (1798207066, "2027-01-04", "2026-12-25", "2027-01-04"),
+        (1798207066, "2027-01-04T10:00:00Z", "2026-12-25", "2027-01-04"),
+        (None, None, None, None),
+        ("x", 7, None, None),
+        (10**30, "soon", None, None),
+        (True, "", None, None),
+    ],
+)
+def test_the_dates_of_a_list(
+    created: Any, ends: Any, released: str | None, expires: str | None
+) -> None:
+    item = {"id": "v/a", "created": created, "expiration_date": ends}
+    fact = parse_list_facts({"data": [item]})["v/a"]
+    assert (fact.released, fact.expires) == (released, expires)
+
+
+def test_the_release_date_and_the_end_of_a_model() -> None:
+    catalogue = ModelCatalogue()
+    # With no list, the app knows no date and no end at OpenRouter.
+    assert catalogue.released("openai", "gpt-6-luna") is None
+    assert not catalogue.retired("openrouter", "v/gone")
+    catalogue.set_openrouter(
+        {
+            "openai/gpt-6-luna": ListFacts(released="2026-09-22"),
+            "anthropic/claude-opus-5.5": ListFacts(released="2026-09-21"),
+            "anthropic/claude-3.5-haiku": ListFacts(released="2024-11-04"),
+            "anthropic/claude-sonnet-4": ListFacts(released="2025-05-22"),
+            "v/ends": ListFacts(expires="2020-01-01"),
+            "v/later": ListFacts(expires="9999-01-01"),
+        }
+    )
+    found = {
+        ("openrouter", "openai/gpt-6-luna"): "2026-09-22",
+        ("openai", "gpt-6-luna"): "2026-09-22",
+        ("anthropic", "claude-opus-5-5"): "2026-09-21",
+        ("anthropic", "claude-3-5-haiku-latest"): "2024-11-04",
+        ("anthropic", "claude-sonnet-4-0"): "2025-05-22",
+        ("anthropic", "claude-sonnet-4-20250514"): "2025-05-22",
+        ("openai", "gpt-unknown"): None,
+        ("other", "x"): None,
+    }
+    assert {key: catalogue.released(*key) for key in found} == found
+    ended = ("v/ends", "v/later", "v/gone", "openai/gpt-6-luna")
+    assert [catalogue.retired("openrouter", m) for m in ended] == [
+        True,
+        False,
+        True,
+        False,
+    ]
+    # genai-prices keeps this model only to match old prices.
+    assert catalogue.retired("anthropic", "claude-v1")
+    assert not catalogue.retired("anthropic", "claude-opus-5-5")
+    # An end at OpenRouter is not the end at OpenAI.
+    assert not catalogue.retired("openai", "gpt-gone")
 
 
 # ------------------------------------------------------------------ routes

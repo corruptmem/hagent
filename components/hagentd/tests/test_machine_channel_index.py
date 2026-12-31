@@ -24,6 +24,7 @@ async def _routes() -> list[dict[str, Any]]:
         "ha_client",
         "directory",
         "ui",
+        "header",
         "traces",
         "messages",
         "inbox",

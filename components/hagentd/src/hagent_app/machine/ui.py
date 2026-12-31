@@ -42,6 +42,10 @@ async def _nothing(_agent_id: str) -> None:
     return None
 
 
+def _no_change(_agent_id: str) -> None:
+    return None
+
+
 async def _no_unforward(_agent_id: str, _key: str) -> None:
     return None
 
@@ -55,11 +59,14 @@ class MachineUi:
         forward: Forward,
         unforward: Unforward = _no_unforward,
         declared: Declared = _nothing,
+        changed: Callable[[str], None] = _no_change,
     ) -> None:
         self._db = db
         self._forward = forward
         self._unforward = unforward
         self._declared = declared
+        # Called after each change of the ports of an agent.
+        self._changed = changed
         # One lock for each agent: two declarations of one agent must not
         # both pass the checks.
         self._locks: dict[str, asyncio.Lock] = {}
@@ -112,6 +119,7 @@ class MachineUi:
                 await self._unforward(agent_id, old.key)
         if port.mode in {"ui", "api"}:
             await self._declared(agent_id)
+        self._changed(agent_id)
         _LOG.info(
             "agent %s declared the %s port %s on %d",
             agent_id,
@@ -140,6 +148,7 @@ class MachineUi:
                     return port_rows.delete(conn, agent_id, name)
 
             found = await self._db.run(drop)
+            self._changed(agent_id)
             try:
                 await self._unforward(agent_id, old.key)
             except Exception:

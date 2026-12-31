@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -14,10 +15,28 @@ from typing import Any, cast
 import httpx2
 import pytest
 from fake_channel import TRACE, FakeChannel
-from fake_provider import CHAT, MESSAGES, RESPONSES, SECRET, SIGNATURE, Provider
+from fake_provider import (
+    CHAT,
+    MESSAGES,
+    RESPONSES,
+    SECRET,
+    SIGNATURE,
+    Provider,
+    without_meter,
+)
 from folders import main_turns
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -31,6 +50,7 @@ from agent_cli.models import (
     check_settings,
     effort_settings,
     model_client,
+    portable,
     run_settings,
 )
 from agent_cli.settings import Settings
@@ -238,6 +258,7 @@ async def test_an_open_result_schema_goes_into_the_prompt(
             await main_turns(settings, channel, make).invocation(item)
     (body,) = seen
     assert ("format" in body.get("output_config", {})) != is_open
+    body, _ = without_meter(body)
     asked = body["messages"][-1]["content"][-1]["text"]
     assert (json.dumps(schema) in asked) == is_open
 
@@ -607,3 +628,74 @@ async def test_a_capped_claude_opus_4_5_gets_an_effort_and_a_budget(
         assert effort_settings(key, model, "low", small, capped=True) == {
             "anthropic_effort": "low"
         }
+
+
+OTHER_VENDOR = "openrouter/anthropic/claude-sonnet-5.5"
+
+
+@pytest.mark.parametrize("second", [OPENAI, ANTHROPIC, OTHER_VENDOR])
+async def test_a_tool_call_of_another_provider_gets_an_id_that_each_one_takes(
+    settings: Settings, second: str
+) -> None:
+    """Some models of OpenRouter use such an ID, and Anthropic refuses it."""
+
+    def shell() -> str:
+        return "ok"
+
+    odd = "functions.shell:0|" + "x" * 80
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart("Hi")]),
+        ModelResponse(
+            parts=[ToolCallPart("shell", {}, odd)],
+            provider_name="openrouter",
+            model_name="deepseek/deepseek-v4-1214",
+        ),
+        ModelRequest(parts=[ToolReturnPart("shell", "ok", odd)]),
+        ModelResponse(
+            parts=[TextPart("Done.")],
+            provider_name="openrouter",
+            model_name="deepseek/deepseek-v4-1214",
+        ),
+    ]
+    provider = Provider()
+    async with _models(settings, provider) as make:
+        model = make(second)
+        # The same vendor, also when its answer has a longer name of the model.
+        assert portable(history, make(OPENROUTER)) == history
+        found = portable(history, model)
+        await Agent(model, instructions="Help.", tools=[shell]).run(
+            "More", message_history=found
+        )
+    text = json.dumps(provider.seen[0][2])
+    assert odd not in text
+    (ident,) = set(re.findall(r"call_[0-9a-f]{32}", text))
+    assert text.count(ident) == 2
+    # The same ID in each turn, so the prompt cache stays.
+    assert portable(history, model) == found == portable(found, model)
+
+
+async def test_an_answer_of_openrouter_is_not_one_of_openai(
+    settings: Settings,
+) -> None:
+    provider = Provider()
+    async with _models(settings, provider) as make:
+        names = {key: make(key).system for key in (OPENAI, OPENROUTER, ANTHROPIC)}
+        openai = make(OPENAI)
+    assert names == {
+        OPENAI: "openai",
+        OPENROUTER: "openrouter",
+        ANTHROPIC: "anthropic",
+    }
+    # An older program saved it with the name of OpenAI.
+    thought = ThinkingPart("why", id="reasoning", provider_name="openai")
+    old = ModelResponse(
+        parts=[thought, TextPart("Hi", provider_name="openai")],
+        provider_name="openai",
+        model_name="openai/gpt-6-luna",
+    )
+    own = replace(old, model_name="gpt-6-luna-2026-09-22")
+    fixed, same = portable([old, own], openai)
+    assert isinstance(fixed, ModelResponse)
+    assert fixed.provider_name == "openrouter"
+    assert [getattr(p, "provider_name", "") for p in fixed.parts] == ["openrouter"] * 2
+    assert same == own

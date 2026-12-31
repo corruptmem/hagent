@@ -1570,7 +1570,11 @@ def test_the_page_has_the_model_calls_of_each_agent(world: World, page: Page) ->
     # The first call has no history, and the page has each part of it.
     base = f"{world.playground.calls_url}/api/calls/{first}"
     whole = json.loads(request(f"{base}/0")["request"])
-    assert [r["item"] for r in rows[: len(whole["input"])]] == whole["input"]
+    # The agent ends each call with its meter. The page shows it at the call.
+    *parts, meter = whole["input"]
+    assert [r["item"] for r in rows[: len(parts)]] == parts
+    assert calls[0]["settings"]["meter"].startswith("<meter>")
+    assert json.dumps(calls[0]["settings"]["meter"])[1:-1] in json.dumps(meter)
     assert state["chat"]["head"]["tools"] == whole["tools"]
     # No key: not on the page, not in a call, not in a log.
     logs = world.playground.output("logs", "--no-color")
@@ -1604,6 +1608,8 @@ def test_the_page_has_the_model_calls_of_each_agent(world: World, page: Page) ->
 
 def test_new_instructions_start_a_chat_with_a_link(world: World, page: Page) -> None:
     agent = world.agents[0]
+    # A skill that a person switches off changes the instructions too.
+    old = {fork["number"] for fork in world.calls(f"agent={agent}")["forks"]}
     found = world.app(f"agents/{agent}")
     definition = found["definition"] | {"operator_instructions": "Keep it warm."}
     world.app(
@@ -1612,12 +1618,18 @@ def test_new_instructions_start_a_chat_with_a_link(world: World, page: Page) -> 
         {"definition": definition},
     )
     assert "new-brief" in world.run(agent, "echo new-brief")
-    chats = [
-        world.calls(f"agent={agent}&fork={fork['number']}")["chat"]
+    chats = {
+        fork["number"]: world.calls(f"agent={agent}&fork={fork['number']}")["chat"]
         for fork in world.calls(f"agent={agent}")["forks"]
+    }
+    (after,) = [
+        chat
+        for number, chat in chats.items()
+        if number not in old and "the instructions changed" in chat["why"]
     ]
-    (after,) = [c for c in chats if "the instructions changed" in c["why"]]
-    assert after["parent"] == 0  # And not a quick check of the room.
+    # And not a quick check of the room.
+    assert after["parent"] in old
+    assert "turn off the kitchen light" in json.dumps(chats[after["parent"]])
     page.goto(f"{world.playground.calls_url}/#agent={agent}&chat={after['number'] + 1}")
     page.get_by_role("link", name="See the chat before that").click()
     page.get_by_role("link", name="Go to it").last.wait_for()
@@ -1723,15 +1735,15 @@ def test_a_dead_agent_starts_again_when_a_child_holds_its_output(world: World) -
 
 
 def test_an_agent_works_with_sub_agents(world: World) -> None:
-    """TASK-295.5: the commands of the instructions, word for word but the briefs. An
-    end wakes the agent, also a failure, and a helper answers more than one message."""
+    """TASK-295.5: the commands of the skill, word for word but the briefs. An end wakes
+    the agent, also a failure, and a helper answers more than one message."""
     agent = world.agents[0]
     slot = world.slot(agent)
-    folder = play.configured().agent_dir / "agentd/src/agent_cli"
-    section = (folder / "instructions.md").read_text().partition("\n## Sub-agents\n")[2]
+    folder = play.configured().agent_dir / "agentd/skills/shell-and-sub-agents"
+    text = "".join((folder / n).read_text() for n in ("SKILL.md", "sub-agents.md"))
     blocks = [
         textwrap.dedent(block)
-        for block in re.findall(r"^ *```sh\n(.*?)^ *```", section, re.S | re.M)
+        for block in re.findall(r"^ *```sh\n(.*?)^ *```", text, re.S | re.M)
     ]
     one = next(block for block in blocks if "--one --new search" in block)
     helper = next(block for block in blocks if "--inbox helper" in block)

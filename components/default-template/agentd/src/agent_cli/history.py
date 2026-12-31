@@ -27,11 +27,21 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from agent_cli.edit import BadContextError, parse
 from agent_cli.files import without_files
 from agent_cli.journal import log_cause
 from agent_cli.rooms import Mark
 
 log = logging.getLogger(__name__)
+# The file of the history in the folder of a session.
+CONTEXT = "context.json"
+# The answer of a turn whose process died before its end.
+CUT = "[The process stopped in this turn, so nobody got an answer.]"
+# In the last message of the file while its turn runs, with the folder name of the turn.
+# No provider gets it.
+OPEN = "open_turn"
+# Beside it, in the first turn of a session: no history was there before.
+FIRST = "first_turn"
 # The ended items that the agent remembers.
 MAX_ENDED = 500
 # The open room items that the agent remembers.
@@ -102,12 +112,41 @@ def try_write(path: Path, value: Any) -> bool:
     return True
 
 
+def line_of(message: ModelMessage) -> bytes:
+    """``message`` as JSON on one line."""
+    return ModelMessagesTypeAdapter.dump_json([message])[1:-1]
+
+
+def dump(lines: Sequence[bytes]) -> bytes:
+    """A JSON list with one message on each line. A model can edit it with line tools,
+    and an older program reads it too."""
+    return b"[\n" + b",\n".join(lines) + b"\n]\n" if lines else b"[]\n"
+
+
+def open_turn(messages: Sequence[ModelMessage]) -> str | None:
+    """The folder name of the turn that ``messages`` stop in, because its process
+    ended."""
+    last = messages[-1] if messages else None
+    found = (last.metadata or {}).get(OPEN) if last is not None else None
+    return found if isinstance(found, str) else None
+
+
+def not_open(message: ModelMessage) -> ModelMessage:
+    """``message`` without the note of a turn that runs."""
+    if OPEN not in (message.metadata or {}):
+        return message
+    names = (OPEN, FIRST)
+    kept = {k: v for k, v in (message.metadata or {}).items() if k not in names}
+    return replace(message, metadata=kept or None)
+
+
 class History:
     """The model messages of a session, in one file of its folder. A run compacts
-    them, so the file holds what the next run needs, not the whole past."""
+    them, so the file holds what the next run needs, not the whole past. While a turn
+    runs, the file has the messages of its last model call (``show``)."""
 
     def __init__(self, folder: Path) -> None:
-        self._path = folder / "context.json"
+        self._path = folder / CONTEXT
         self._note = folder / "context.lost"
         # A loss that is not in the file ``_note`` yet, or an empty text.
         self._unwritten = ""
@@ -134,6 +173,16 @@ class History:
     @property
     def path(self) -> Path:
         return self._path
+
+    def first_turn_runs(self) -> bool:
+        """True when the file has only messages of the first turn, which still runs."""
+        try:
+            messages = parse(self._path.read_bytes())
+        except (OSError, BadContextError):
+            return False
+        return open_turn(messages) is not None and FIRST in (
+            messages[-1].metadata or {}
+        )
 
     def load(self) -> list[ModelMessage]:
         try:
@@ -176,8 +225,10 @@ class History:
         without its note."""
         if messages and _only_reasoning(messages[-1]):
             messages = messages[:-1]
-        plain = [without_files(_plain(m)) for m in messages]
-        with replacing(self._path, ModelMessagesTypeAdapter.dump_json(plain)):
+        self._replace([line_of(m) for m in saved_form(messages)], lost)
+
+    def _replace(self, lines: Sequence[bytes], lost: str) -> None:
+        with replacing(self._path, dump(lines)):
             self._write_loss()
             if lost:
                 self._keep()
@@ -185,6 +236,24 @@ class History:
                 # stays.
                 if self.lost not in LOSSES[LOSSES.index(lost) :]:
                     write_file(self._note, lost.encode())
+
+    def show(
+        self,
+        messages: Sequence[ModelMessage],
+        turn: str,
+        *,
+        lost: str = "",
+        first: bool = False,
+    ) -> None:
+        """Write the messages of a model call of ``turn``, in the form of ``save`` and
+        with the same ``lost``. ``first``: the session had no history before."""
+        shown = saved_form(messages)
+        if shown:
+            last = shown[-1]
+            note = {OPEN: turn} | ({FIRST: True} if first else {})
+            shown[-1] = replace(last, metadata={**(last.metadata or {}), **note})
+        lines = [line_of(m) for m in shown]
+        self._replace(lines, lost)
 
     def _keep(self) -> None:
         """Keep the history file also as ``context.bad``, but never in place of a
@@ -199,6 +268,11 @@ class History:
         tmp.unlink(missing_ok=True)
         tmp.hardlink_to(self._path)
         tmp.replace(bad)
+
+
+def saved_form(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """``messages`` with no instructions, no pin and no file content."""
+    return [without_files(_plain(not_open(m))) for m in messages]
 
 
 def _plain(message: ModelMessage) -> ModelMessage:
@@ -298,6 +372,16 @@ def after_failure(messages: Sequence[ModelMessage], text: str) -> list[ModelMess
         return kept
     answer = "\n\n".join(t for t in (*said, text) if t)
     return [*kept, ModelResponse(parts=[TextPart(answer)])]
+
+
+def after_cut(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:
+    """The history of a turn whose process ended in it, with ``text`` as its answer."""
+    return after_failure([*messages[:-1], not_open(messages[-1])], text)
+
+
+def closed(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """``messages`` with an end for a turn whose process ended in it."""
+    return messages if open_turn(messages) is None else after_cut(messages, CUT)
 
 
 def after_stop(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:

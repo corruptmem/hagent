@@ -462,3 +462,34 @@ def test_a_strange_decision_call_does_not_break_the_record(questions: Any) -> No
     found.start(0, {"model": "m", "questions": questions})
     found.end(0, read_answer('{"error": {"message": "bad"}}', 400))
     assert [r["type"] for r in found.forks[0].rows] == ["item", "call"]
+
+
+@each_api
+def test_the_meter_of_the_agent_is_a_value_of_its_call(api: OpenAI) -> None:
+    """The default agent ends each call with it, and with a mark of the prompt cache
+    before it. The history of the next call has neither."""
+    (one, two), (back, said) = api.answers()
+
+    def marked(text: str) -> Json:
+        result = api.result(text)
+        mark = {"prompt_cache_breakpoint": {"mode": "explicit"}}
+        if "output" in result:
+            part = {"type": "input_text", "text": text, **mark}
+            result["output"] = [part]
+        return result
+
+    first = [api.user("What day is it?")]
+    meters = [f"<meter>\nturn: 1\nnow: {n}\n</meter>" for n in range(2)]
+    found = Conversation()
+    found.start(0, api.request(*first, api.user(meters[0])))
+    found.end(0, read_answer(one))
+    second = [*first, *back, marked("Wednesday")]
+    found.start(1, api.request(*second, api.user(meters[1])))
+    found.end(1, read_answer(two))
+    third = [*first, *back, api.result("Wednesday"), *said, api.user("Thanks")]
+    found.start(2, api.request(*third))
+
+    (fork,) = found.forks.values()
+    calls = [r for r in fork.rows if r["type"] == "call"]
+    assert [c["settings"].get("meter") for c in calls] == [*meters, None]
+    assert "<meter>" not in json.dumps([r for r in fork.rows if r["type"] == "item"])
