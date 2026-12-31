@@ -537,3 +537,18 @@ def test_the_migration_starts_each_member_at_the_newest_message(
     assert tuple(row) == ("all", 7)
     assert conn.execute("SELECT quiet_after FROM rooms").fetchone()[0] is None
     assert conn.execute("SELECT COUNT(*) FROM room_hearing").fetchone()[0] == 0
+
+
+async def test_a_withheld_message_is_no_news_after_a_new_permission(talk: Talk) -> None:
+    """The agent cannot read the old message, so the news does not name it."""
+    a, b = await _linked(talk.env, "Ada", "Ben")
+    made = {"name": "W", "agents": [b.id]}
+    room = (await talk.rooms.agent(a, "POST", "", made, 201))["id"]
+    await talk.hear(b)
+    # A message that waits keeps the cursor before the withheld one.
+    await talk.rooms.say(room)
+    await _peers(talk.env, b, accept_from=[])
+    await talk.rooms.post(a, room)
+    await _peers(talk.env, b, send_to=[a.id], accept_from=[a.id])
+    await talk.later()
+    assert await talk.spans(b) == [(1, 1, 1)]

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -315,3 +316,53 @@ async def test_the_routes_redact_secrets(env: Env, api: TestClient[Any, Any]) ->
     assert entry["error"] == "failed [redacted]"
     assert "1234" not in json.dumps(page)
     assert action not in json.dumps(body)
+
+
+RECORD = {"key": "new_service_calls", "name": "Service calls", "platform": "sensor"}
+
+
+async def _create_record(env: Env, agent: Agent) -> None:
+    # TASK-255.3 removed the tool self.create.
+    await env.outputs.create(agent.id, "output", RECORD)
+
+
+async def _record(
+    env: Env,
+    agent: Agent,
+    value: tuple[Any, dict[str, Any]],
+    at: datetime | None = None,
+) -> None:
+    stamp = (at or datetime.now(UTC)).isoformat()
+
+    def run(conn: sqlite3.Connection) -> None:
+        history.record(
+            conn,
+            agent_id=agent.id,
+            writes=[(RECORD["key"], value[0], True, value[1])],
+            invocation_id=None,
+            written_at=stamp,
+            shadow=False,
+        )
+
+    await env.h.db.run(run)
+
+
+async def test_another_agents_calls_never_appear(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    first = await env.agent(name="First")
+    second = await env.agent(name="Second")
+    request = _service("light", "turn_on", {"entity_id": "light.shared"})
+    await _row(env, second, request)
+    await _row(env, second, _service("light", "turn_on", {"entity_id": "light.other"}))
+    await _create_record(env, second)
+    await _record(env, second, _entry("switch", "turn_on", ["switch.other"], 1))
+    body = await _list(api, first)
+    assert body["items"] == []
+    page = await _history(api, first, "light.shared")
+    assert page["items"] == []
+    page = await _history(api, first, "switch.other", source="testing")
+    assert page["items"] == []
+    await _row(env, first, request)
+    body = await _list(api, first)
+    assert [(i["target"], i["count"]) for i in body["items"]] == [("light.shared", 1)]

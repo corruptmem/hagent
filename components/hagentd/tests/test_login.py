@@ -908,3 +908,15 @@ def test_the_export_leaves_the_sessions_out(tmp_path: Path) -> None:
     _drop_keys(path)
     with contextlib.closing(sqlite3.connect(path)) as copy:
         assert copy.execute("SELECT count(*) FROM login_sessions").fetchone() == (0,)
+
+
+async def test_the_app_revokes_the_token_when_the_user_read_fails(env: Env) -> None:
+    def fail(_ha: FakeHA, _msg: Any) -> Any:
+        return None
+
+    env.ha.handlers["auth/current_user"] = fail
+    browser = env.browser()
+    assert (await browser.sign_in(env.ha)).status == 502
+    assert len(env.ha.token_requests) == 1
+    assert env.ha.tokens == {}
+    assert await env.rows() == []

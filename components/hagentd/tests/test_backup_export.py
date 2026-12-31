@@ -494,3 +494,26 @@ async def test_a_failed_restore_leaves_the_data_folder_empty(
     assert moves[-1] == "hagent.db"
     assert SECRET_FILE in moves
     assert list(target.iterdir()) == []
+
+
+async def test_a_restore_refuses_a_member_in_its_staging_folder(
+    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
+) -> None:
+    data = tmp_path / "data"
+    await _stopped_app(fake_ha, data)
+    out = tmp_path / "x.tar.gz"
+    await ex.export(_config(fake_ha, data), out, control=sock_dir / "none")
+    with tarfile.open(out, "r:gz") as tar:
+        members = [(m, tar.extractfile(m)) for m in tar.getmembers()]
+        hostile = tmp_path / "hostile.tar.gz"
+        with tarfile.open(hostile, "w:gz") as dst:
+            for member, handle in members:
+                dst.addfile(member, handle)
+            inner = tarfile.TarInfo(f"data/{ex.STAGING}/z")
+            inner.size = 1
+            dst.addfile(inner, io.BytesIO(b"z"))
+    target = tmp_path / "target"
+    result = ex.restore(hostile, target)
+    assert result.skipped == [f"data/{ex.STAGING}/z"]
+    assert not (target / ex.STAGING).exists()
+    assert (target / "hagent.db").exists()

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import sqlite3
+import stat
 import tarfile
 from collections.abc import AsyncIterator, Collection, Sequence
 from pathlib import Path
@@ -24,6 +27,7 @@ from hagent_app.push.keys import (
     KEY_FILE,
     b64,
     encrypt,
+    load_or_create_key,
     unb64,
 )
 from hagent_app.push.service import PushNotice, PushService, Reached
@@ -578,3 +582,35 @@ async def test_a_push_service_that_hangs_does_not_hold_the_post(
     hold.set()
     await asyncio.gather(*env.pins._tasks)
     assert (await _chat(env, agent.id))["notice_to"][0]["ok"] is True
+
+
+async def test_no_answer_and_no_log_holds_a_secret(
+    env: Env, push: FakePushService, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    browser = await _browser(env, ANN)
+    device = await _turn_on(browser, push, "phone")
+    push.answers["phone"] = [500, UnreachableError("x"), 403]
+    await _ok(browser, "POST", f"/api/push/devices/{device['id']}/test")
+    await _ok(browser, "POST", f"/api/push/devices/{device['id']}/test")
+    text = json.dumps(await _ok(browser, "GET", "/api/push")) + caplog.text
+    subscription = push.browser("phone").subscription()
+    key = _service(env).key
+    for secret in (
+        subscription["endpoint"],
+        subscription["keys"]["auth"],
+        subscription["keys"]["p256dh"],
+        key.secret,
+    ):
+        assert secret not in text
+    # The redaction of the other answers knows the key.
+    assert _component(env).secret_values() == [key.secret]
+
+
+def test_the_key_file_is_private(tmp_path: Path) -> None:
+    key = load_or_create_key(tmp_path)
+    path = tmp_path / KEY_FILE
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert load_or_create_key(tmp_path).public == key.public
+    path.write_text("not a key")
+    assert load_or_create_key(tmp_path).public != key.public

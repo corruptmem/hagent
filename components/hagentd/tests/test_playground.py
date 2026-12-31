@@ -537,3 +537,49 @@ async def test_the_way_out_refuses_a_private_address(
             await way_out.public_address("api.openai.com")
     given.append("8.8.8.8")
     assert await way_out.public_address("api.openai.com") == "8.8.8.8"
+
+
+PROOF = "0123456789abcdef" * 2
+
+
+class Foreign:
+    """A server that is not the Home Assistant of the playground."""
+
+    def __init__(self, status: int, text: str) -> None:
+        self._status, self._text = status, text
+        self.requests: list[tuple[str, str, dict[str, str], bytes]] = []
+
+    async def answer(self, request: web.Request) -> web.Response:
+        body = await request.read()
+        self.requests.append(
+            (request.method, request.path, dict(request.headers), body)
+        )
+        headers = {"Location": "http://127.0.0.1:1/"} if self._status == 302 else {}
+        return web.Response(status=self._status, text=self._text, headers=headers)
+
+
+@asynccontextmanager
+async def _foreign(status: int, text: str) -> AsyncIterator[tuple[Foreign, int]]:
+    server = Foreign(status, text)
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", server.answer)
+    async with TestServer(app) as running:
+        assert running.port is not None
+        yield server, running.port
+
+
+@pytest.mark.parametrize(("status", "text"), [(200, "f" * 32), (302, PROOF)])
+async def test_a_foreign_home_assistant_gets_one_question_and_no_secret(
+    monkeypatch: pytest.MonkeyPatch, status: int, text: str
+) -> None:
+    monkeypatch.setenv("PLAYGROUND_PROOF", PROOF)
+    async with _foreign(status, text) as (server, port):
+        with pytest.raises(net.NotOursError, match="Home Assistant of this playground"):
+            await asyncio.to_thread(net.prove_ha, "127.0.0.1", port, 1.0)
+    assert server.requests
+    if status == 200:
+        assert len(server.requests) == 1
+    for method, path, headers, body in server.requests:
+        assert (method, path, body) == ("GET", "/local/playground.txt", b"")
+        assert set(headers) == {"Host", "Accept-Encoding"}
+        assert PROOF not in path
