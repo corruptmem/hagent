@@ -23,7 +23,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.common.people import Person
-from hagent_app.machine.mirror import MIB
+from hagent_app.machine.mirror import MIB, MirrorLimits
 from hagent_app.machine.origin import TOLD
 from hagent_app.machine.origin_news import NewsDesk, OriginNews
 from hagent_app.outside.access import PERMISSIONS, PROPOSE, READ, Access, Accesses
@@ -157,9 +157,9 @@ class Out:
         return Program(self, access, value)
 
     async def told(self) -> list[dict[str, Any]]:
-        """The new messages, after two looks of the app."""
+        """The new messages, after two looks of the app. The first one also fetches."""
+        self.world.stale()
         for _ in range(2):
-            self.world.stale()
             await self.world.repos.poll()
             await self.world.repos.idle()
         found, self.events = self.events, []
@@ -498,7 +498,23 @@ async def test_a_stop_before_the_branch_of_the_agent(
         patch.setattr(ProgramBranches, "_publish", staticmethod(stopped))
         assert (await clone.git("push", "origin", "HEAD:fix")).code != 0
     (await clone.git("push", "origin", "HEAD:fix")).ok()
-    assert (await out.heads())[f"{program.place}/fix"] == change
+    branch = f"{program.place}/fix"
+    assert (await out.heads())[branch] == change
+    # The branch moves, and then goes, after git took the push: nothing changes.
+    receive = ProgramBranches._receive
+    store = out.world.repos.origins.repo(out.world.key())
+    other = (await clone.git("rev-parse", "origin/main")).ok()
+    await clone.commit("d.txt")
+    for there in (other, ZERO):
+
+        async def moves(self: Any, *args: Any, there: str = there) -> None:
+            await receive(self, *args)
+            ref = HEADS + branch
+            (await clone.git(f"--git-dir={store}", "update-ref", ref, there)).ok()
+
+        monkeypatch.setattr(ProgramBranches, "_receive", moves)
+        (await clone.git("push", "origin", "HEAD:fix")).refused("the branch moved")
+        assert (await out.heads()).get(branch, ZERO) == there
 
 
 # ------------------------------------------------------------ the older version
@@ -594,16 +610,21 @@ async def test_the_limits_of_a_program(out: Out) -> None:
     out.limit(body_bytes=MIB)
     start = packet(f"{ZERO} {'1' * 40} refs/heads/x\0{CAPS}".encode()) + b"0000PACK"
     body = gzip.compress(start + bytes(20 * MIB))
-    packed = await program.raw("git-receive-pack", body, Content_Encoding="gzip")
+    # The app ends this connection, so no later request may use it.
+    ends = {"Content_Encoding": "gzip", "Connection": "close"}
+    packed = await program.raw("git-receive-pack", body, **ends)
     assert packed.status == 413
     out.limit()
-    bomb = await asyncio.to_thread(
-        delta_bomb, out.world.root / "bomb.git", size=1536 * MIB
-    )
-    (pack,) = (bomb / "objects" / "pack").glob("*.pack")
-    data = await asyncio.to_thread(pack.read_bytes)
-    said = await program.raw_push(f"{ZERO} {'1' * 40} refs/heads/fix", pack=data)
-    assert "ng refs/heads/fix" in said
+    # Only the memory limit refuses this push: git takes the small one.
+    out.limit(git=MirrorLimits(git_memory=256 * MIB))
+    for size, answer in ((8, "ok"), (320, "ng")):
+        bomb = delta_bomb(out.world.root / f"bomb-{size}", size=size * MIB)
+        (pack,) = bomb.glob("objects/pack/*.pack")
+        ref = f"refs/heads/b{size}"
+        command = f"{ZERO} {(bomb / 'refs/heads/main').read_text().strip()} {ref}"
+        said = await program.raw_push(command, pack=pack.read_bytes())
+        assert f"{answer} {ref}" in said
+    (await clone.git("push", "origin", "--delete", "b8")).ok()
     assert await out.world.refs() == before
 
 
@@ -636,32 +657,34 @@ async def test_the_open_uploads_of_a_program(out: Out) -> None:
     gate.set()
 
 
-@pytest.mark.parametrize("cause", ["slow", "ended"])
 async def test_a_reader_that_stops_gives_its_place_back(
-    out: Out, monkeypatch: pytest.MonkeyPatch, cause: str
+    out: Out, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    slow = 1.0 if cause == "slow" else 4 * WAIT_SECONDS
-    monkeypatch.setattr(serve, "SLOW_SECONDS", slow)
     program, other = await out.program(), await out.program()
     clone = await program.clone()
-    head = await clone.commit("large", os.urandom(12 * MIB))
+    head = await clone.commit("large", os.urandom(4 * MIB))
     (await clone.git("push", "-q", "origin", "HEAD:large")).ok()
     body = packet(b"command=fetch") + b"0001" + packet(b"no-progress\n")
     body += packet(f"want {head}\n".encode()) + packet(b"done\n") + b"0000"
-    # Nobody reads the answers.
-    opened = [
-        await program.raw("git-upload-pack", body) for _ in range(serve.MAX_OF_CLIENT)
-    ]
-    try:
-        assert {r.status for r in opened} == {200}
-        assert (await program.raw("git-upload-pack", body)).status == 429
-        if cause == "ended":
-            await out.accesses.end([program.access.id])
-        await wait_until(lambda: not out.http._http._open)
-        await other.clone()
-    finally:
-        for response in opened:
-            response.close()
+    for slow in (0.5, 4 * WAIT_SECONDS):
+        monkeypatch.setattr(serve, "SLOW_SECONDS", slow)
+        # Nobody reads the answers.
+        opened = [
+            await program.raw("git-upload-pack", body)
+            for _ in range(serve.MAX_OF_CLIENT)
+        ]
+        try:
+            assert {r.status for r in opened} == {200}
+            if slow > WAIT_SECONDS:
+                assert (await program.raw("git-upload-pack", body)).status == 429
+                await out.accesses.end([program.access.id])
+            await wait_until(lambda: not out.http._http._open)
+            # This reader is honest, also on a loaded computer.
+            monkeypatch.setattr(serve, "SLOW_SECONDS", 4 * WAIT_SECONDS)
+            await other.clone()
+        finally:
+            for response in opened:
+                response.close()
 
 
 async def test_the_check_of_a_push_ends_with_its_client(

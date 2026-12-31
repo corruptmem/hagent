@@ -44,6 +44,7 @@ from hagent_app.machine.origin import MARK, REPLACED, STAGE
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, RepoError, key_of
 from hagent_app.maintenance.gate import RunGate
+from hagent_app.repos import store as store_module
 from hagent_app.repos.push import PushOptions, Revision
 from hagent_app.repos.remote import PushSecret
 from hagent_app.repos.serve import RECEIVE, UPLOAD, GitHttp
@@ -149,9 +150,6 @@ class Machine:
         if commit:
             await self.commit("first")
 
-    async def clone(self) -> None:
-        (await self.git("clone", "-q", self.url, str(self.work), at=self.root)).ok()
-
     async def commit(self, name: str) -> str:
         (self.work / name).write_text(name)
         (await self.git("add", name)).ok()
@@ -191,12 +189,12 @@ class World:
 
     async def set(
         self,
-        machine: Machine | None = None,
         *,
         remote: str | None = REPO,
         way: Any = "origin",
         push: bool = True,
         allow_public: bool = False,
+        wait: bool = True,
     ) -> None:
         """What a save of the operator does."""
         # The definition takes only an address of GitHub, so skip its check.
@@ -209,19 +207,13 @@ class World:
                 url=url, push=push, allow_public=allow_public
             ),
         )
-        machine = machine or self.one
-        await self.repos.set_remotes(machine.agent_id, {REPO: settings})
-        await self.repos.idle()
-
-    async def point(self, remote: str, *, push: bool = True) -> None:
-        """A save of the operator during a git command: nobody waits for it."""
-        settings = MachineRepoSettings.model_construct(
-            way="origin",
-            remote=RemoteSettings.model_construct(
-                url=self.host.url(remote), push=push, allow_public=False
-            ),
-        )
         await self.repos.set_remotes(self.one.agent_id, {REPO: settings})
+        if wait:
+            await self.repos.idle()
+
+    async def point(self, remote: str) -> None:
+        """A save of the operator during a git command: nobody waits for it."""
+        await self.set(remote=remote, wait=False)
 
     async def refs(self, folder: Path | None = None) -> dict[str, str]:
         """The refs of the store, or of ``folder``."""
@@ -247,21 +239,7 @@ class World:
         name: str = REPO,
     ) -> str:
         """A person commits to GitHub in another way."""
-        path = self.root / f"person-{len(list(self.root.glob('person-*')))}"
-        env = self.one.env
-        source = str(self.host.repo(name))
-        await asyncio.to_thread(
-            run, self.root, env, "git", "clone", "-q", source, str(path)
-        )
-        for args in (
-            ("checkout", "-q", "-B", branch, *(() if base is None else (base,))),
-            ("commit", "-q", "--allow-empty", "-m", commit),
-            ("push", "-q", "--force", "origin", branch),
-        ):
-            (await asyncio.to_thread(run, path, env, "git", *args)).ok()
-        return (
-            await asyncio.to_thread(run, path, env, "git", "rev-parse", "HEAD")
-        ).ok()
+        return await asyncio.to_thread(self.host.commit, commit, branch, base, name)
 
     async def view(self) -> dict[str, Any]:
         return (await self.repos.view(self.one.agent_id))[0]
@@ -311,7 +289,18 @@ def fake_git(monkeypatch: pytest.MonkeyPatch) -> FakeGit:
 
 
 @pytest.fixture
-async def world(tmp_path: Path) -> AsyncIterator[World]:
+async def world(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[World]:
+    spawn = asyncio.create_subprocess_exec
+
+    async def unsynced(*command: Any, env: Any, **options: Any) -> Any:
+        # As ``_no_disk_sync`` of ``conftest.py``, for the git of the app and of GitHub.
+        return await spawn(*command, env=env | {"GIT_TEST_FSYNC": "0"}, **options)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unsynced)
+    # A loaded computer gives a process of a low priority almost no time.
+    monkeypatch.setattr(store_module, "_NICE", ())
     db = await Database.open(tmp_path / "hagent.db")
     data = tmp_path / "data"
     box: list[World] = []
@@ -364,6 +353,9 @@ async def world(tmp_path: Path) -> AsyncIterator[World]:
             port = await stack.enter_async_context(_port(sock))
             root = tmp_path / agent.id
             root.mkdir()
+            (root / ".gitconfig").write_text(
+                "[core]\nfsync = none\n[maintenance]\nauto = false\n"
+            )
             await repos.set_remotes(agent.id, {})
             found.machines.append(
                 Machine(agent.id, root, port, variables(port, trap_port))
@@ -485,11 +477,18 @@ async def sim(fake_git: FakeGit, world: World) -> AsyncIterator[Sim]:
 
 async def ready(world: World) -> None:
     """A repository on GitHub with ``main``, and a clone of it in the machine."""
-    world.host.add()
-    await world.person("first")
+    template = world.root.parent / "origin-template"
+    if not template.exists():
+        # Once for each process of pytest: a copy is faster than git.
+        host = GitHost(template, template)
+        host.commit("first", name=host.add().name)
+        source = str(host.repo())
+        (await world.one.git("clone", "-q", source, "work", at=template)).ok()
+    shutil.copytree(template / "example", world.host.root / "example")
     await register(world)
     await world.set()
-    await world.one.clone()
+    shutil.copytree(template / "work", world.one.work)
+    (await world.one.git("remote", "set-url", "origin", world.one.url)).ok()
 
 
 async def test_the_usual_work_with_git(
@@ -964,7 +963,8 @@ def _site(waits: Any) -> _Site:
             frame = getattr(waits, f"{kind}_frame", None)
             if frame is not None:
                 if "hagent_app" in frame.f_code.co_filename:
-                    frames.append((Path(frame.f_code.co_filename).name, frame.f_lineno))
+                    name = frame.f_code.co_filename.rpartition("/")[2]
+                    frames.append((name, frame.f_lineno))
                 waits = getattr(
                     waits, "gi_yieldfrom" if kind == "gi" else f"{kind}_await"
                 )
@@ -1086,9 +1086,10 @@ async def _at_a_wait(
     return change
 
 
+@pytest.mark.parametrize("name", NEXT)
 @pytest.mark.parametrize("command", COMMANDS)
 async def test_the_remote_changes_at_each_place(
-    sim: Sim, monkeypatch: pytest.MonkeyPatch, command: str
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, command: str, name: str
 ) -> None:
     """One change for each line of the app that waits in a push or in a fetch, also for
     a line that waits for another function. ``HAGENT_ORIGIN_FULL=1``: for each way to
@@ -1103,7 +1104,7 @@ async def test_the_remote_changes_at_each_place(
     saved = sim.git.save()
     shutil.copytree(folder, sim.world.root / "saved")
 
-    async def once(name: str, target: _Site | None = None) -> Changes:
+    async def once(target: _Site | None = None) -> Changes:
         with monkeypatch.context() as patch:
             # Back to the first remote, with no fetch.
             patch.setattr(sim.world.repos, "nudge", lambda *_: None)
@@ -1117,14 +1118,13 @@ async def test_the_remote_changes_at_each_place(
 
     seen: set[tuple[str, int]] = set()
     places = []
-    for site in (await once(NEXT[0])).sites:
+    for site in (await once()).sites:
         if os.environ.get("HAGENT_ORIGIN_FULL") == "1" or not seen.issuperset(site):
             places.append(site)
         seen.update(site)
     assert len(places) > 10, places
     for site in places:
-        for name in NEXT:
-            await once(name, site)
+        await once(site)
 
 
 async def test_a_stop_moves_all_refs_or_none(

@@ -231,7 +231,11 @@ class FakeGit:
             if leases:
                 if f"{ref}:{old}" not in leases:
                     return 1, f"!\t{spec}\t[rejected] (stale info)\n".encode(), b""
-            elif old is not None and not (new and self._reaches(new, old)):
+            elif (
+                "--force" not in args
+                and old is not None
+                and not (new and self._reaches(new, old))
+            ):
                 return 1, f"!\t{spec}\t[rejected] (fetch first)\n".encode(), b""
             remote[ref] = new
             if not new:
