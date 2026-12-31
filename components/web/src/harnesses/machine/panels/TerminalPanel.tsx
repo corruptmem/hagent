@@ -229,6 +229,9 @@ function touchScroll(element: HTMLElement, term: Terminal): () => void {
   const move = (e: TouchEvent) => {
     const y = e.touches[0]?.clientY;
     if (last === null || y === undefined) return;
+    // Else the browser makes a fling of the swipe, and the next tap only
+    // stops the fling.
+    e.preventDefault();
     rest += (last - y) / (element.clientHeight / term.rows);
     last = y;
     const lines = Math.trunc(rest);
@@ -236,7 +239,7 @@ function touchScroll(element: HTMLElement, term: Terminal): () => void {
     if (lines !== 0) term.scrollLines(lines);
   };
   element.addEventListener("touchstart", start, { passive: true });
-  element.addEventListener("touchmove", move, { passive: true });
+  element.addEventListener("touchmove", move, { passive: false });
   return () => {
     element.removeEventListener("touchstart", start);
     element.removeEventListener("touchmove", move);

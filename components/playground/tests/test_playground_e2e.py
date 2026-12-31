@@ -1091,7 +1091,7 @@ def test_the_terminal_panel_of_a_machine(  # noqa: PLR0915 - one round
     # The close of the panel closes the socket, and the app ends the shell.
     terminals = [s for s in sockets if "/machine/terminal" in s.url]
     assert [s.is_closed() for s in terminals] == [False]
-    page.get_by_role("button", name="Close").first.tap()
+    page.get_by_role("button", name="Close panel").tap()
     screen.wait_for(state="detached")
     until(terminals[0].is_closed, "close of the socket", 10)
     alive = f"[ -d /proc/{shell} ] && echo alive; true"

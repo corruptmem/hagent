@@ -168,7 +168,8 @@ describe("the terminal panel", () => {
     Object.defineProperty(box, "clientHeight", { value: 240 });
     const finger = (clientY: number) => ({ touches: [{ clientY }] });
     fireEvent.touchStart(box, finger(100));
-    fireEvent.touchMove(box, finger(135));
+    // The browser must not make a fling of it.
+    expect(fireEvent.touchMove(box, finger(135))).toBe(false);
     fireEvent.touchMove(box, finger(140));
     fireEvent.touchMove(box, finger(100));
     expect(terminal().scrolled).toEqual([-3, -1, 4]);
