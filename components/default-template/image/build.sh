@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the machine image: image/out/machine.tar.xz and its SHA-256.
+# Build the machine image: image/out/machine.tar.xz, its SHA-256 and its manifest.
 # It needs Docker with BuildKit, git and xz. The release uses this script too.
 set -eu
 cd "$(dirname "$0")/.."
@@ -26,6 +26,8 @@ rmdir "$empty"
 tar -Af "$out/whole.tar" "$out/machine.tar"
 mv "$out/whole.tar" "$out/machine.tar"
 
+# The same bytes as in the image: hagent compares them.
+tar -xOf "$out/machine.tar" etc/hagent-manifest.json > "$out/machine.tar.xz.manifest.json"
 xz -T0 -6 "$out/machine.tar"
 (cd "$out" && sha256sum machine.tar.xz > machine.tar.xz.sha256)
 ls -lh "$out"
