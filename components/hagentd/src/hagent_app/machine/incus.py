@@ -290,6 +290,15 @@ class IncusClient:
         result = await self._request("GET", f"/1.0/instances/{quote(name)}/state")
         return dict(result)
 
+    async def host_resources(self) -> dict[str, Any]:
+        """The memory and the CPUs of the host."""
+        return dict(await self._request("GET", "/1.0/resources") or {})
+
+    async def pool_resources(self, pool: str) -> dict[str, Any]:
+        """The space of a storage pool."""
+        path = f"/1.0/storage-pools/{quote(pool, safe='')}/resources"
+        return dict(await self._request("GET", path) or {})
+
     async def host_networks(self) -> list[IPNetwork]:
         """The networks of each interface of the sandbox host, from its
         addresses. Only the project ``default`` lists the interfaces that Incus
@@ -525,12 +534,17 @@ class IncusClient:
             raise ValueError(msg)
 
     async def patch(
-        self, name: str, body: Mapping[str, Any], paths: MachinePaths
+        self,
+        name: str,
+        body: Mapping[str, Any],
+        paths: MachinePaths,
+        *,
+        kept: Mapping[str, str] | None = None,
     ) -> None:
         """Change config keys or devices. The allowlist checks the body
-        first."""
+        first. ``kept``: the limits from before a revert (``check_config``)."""
         self._target(name, paths, "patch")
-        check_patch(body, paths, self._config)
+        check_patch(body, paths, self._config, kept)
         await self._request("PATCH", f"/1.0/instances/{quote(name)}", body)
 
     # ----------------------------------------------------------- images

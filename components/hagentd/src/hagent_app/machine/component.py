@@ -25,6 +25,7 @@ import os
 import sqlite3
 import time
 from collections.abc import (
+    AsyncIterator,
     Awaitable,
     Callable,
     Collection,
@@ -34,7 +35,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -96,12 +97,28 @@ from hagent_app.machine.inbox import (
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
 from hagent_app.machine.lifecycle import (
+    Found,
     Machine,
     MachineError,
     Machines,
     running_machines,
 )
-from hagent_app.machine.limits import LimitCheck, effective
+from hagent_app.machine.limit_facts import (
+    FIELDS,
+    NAMES,
+    UNKNOWN_HOST,
+    Field,
+    Host,
+    HostReader,
+    limits_by_field,
+    most,
+    peak_by_field,
+    settings_by_field,
+    sums,
+    use_by_field,
+)
+from hagent_app.machine.limit_grants import MachineView, for_incus
+from hagent_app.machine.limits import LimitCheck, effective, in_incus
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata, egress_facts
@@ -130,6 +147,7 @@ from hagent_app.machine.problems import (
     disk_problem,
     first_problems,
     inbox_problem,
+    kill_problem,
     last_call,
     limit_problems,
     public_remote_problems,
@@ -143,6 +161,16 @@ from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
+from hagent_app.machine.resources import (
+    GIB,
+    MIB,
+    Resource,
+    Resources,
+    Sample,
+    kills_of,
+    kills_since,
+    read_row,
+)
 from hagent_app.machine.restores import RESTORE_DIR, MachineRestores
 from hagent_app.machine.shutdown_routes import ShutdownPort
 from hagent_app.machine.states import (
@@ -154,6 +182,7 @@ from hagent_app.machine.states import (
     StateRecords,
     caused,
     error_text,
+    read_mark,
 )
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from hagent_app.machine.terminal_api import TerminalApi, TerminalParts
@@ -194,6 +223,8 @@ if TYPE_CHECKING:
     from hagent_app.tools.registry import HARegistry
 
 _LOG = logging.getLogger(__name__)
+# The most time that a decision on limits waits for another step of the machine.
+LIMITS_WAIT_SECONDS = 15.0
 # The scoped name of the refused networks of the egress proxy (TASK-210.40).
 REFUSED_NETWORKS = "machine.egress_refused_networks"
 
@@ -284,6 +315,8 @@ class MachineComponent:
         # The state records, the live values and the log of the machines
         # (TASK-210.9, TASK-210.24, TASK-210.25), for the operator only.
         self.records: StateRecords | None = None
+        self.resources: Resources | None = None
+        self._host: HostReader | None = None
         self.monitor: MachineMonitor | None = None
         self.logs: MachineLogs | None = None
         self.terminals = TerminalApi(self._terminal_parts)
@@ -495,6 +528,15 @@ class MachineComponent:
         )
         # Each stop and restart ends the reads of the file browser first.
         machines.stopping = self.browse.stopping
+        self._host = HostReader(self._incus, config.pool)
+        self.resources = Resources(
+            ctx.db,
+            limits=self._limit_bytes,
+            disk=self._disk_use,
+            journal=self._memory_kills,
+            added=self._resources_told,
+            project=config.project,
+        )
         self.records = machines.records = StateRecords(
             ctx.db,
             machines.listing,
@@ -502,6 +544,7 @@ class MachineComponent:
             events=self._incus.events,
             project=config.project,
             changed=self._state_changed,
+            watch=self.resources,
         )
         self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
         self.logs = MachineLogs(
@@ -555,6 +598,8 @@ class MachineComponent:
         self.requests = Requests(
             ctx.db, self._reader, self.messages, self.inbox, self.ha.view
         )
+        self.requests.machine = self.machine_view
+        self.requests.turn = self.limits_turn
         if self._tools is not None:
             self.automations = Automations(
                 AutomationParts(
@@ -651,6 +696,7 @@ class MachineComponent:
                 ha_client=ctx.ha,
                 directory=directory if self._tools is not None else None,
                 scope=self._scope,
+                limits=self._limit_facts,
                 budget=self._own_budget,
                 ui=self.ui,
                 header=self.header,
@@ -699,6 +745,7 @@ class MachineComponent:
             self._incus = self.machines = self.channel = self.browse = None
             self.images = self.restores = None
             self.records = self.monitor = self.logs = self.egress = None
+            self.resources = None
             self.endpoints = self.ui = self.origins = self.a2a = None
             self.header = None
             self.apis = None
@@ -1567,6 +1614,144 @@ class MachineComponent:
         busy = await self._db.run(lambda c: leased(c, agent.id, now))
         return "running" if busy else "idle"
 
+    # ------------------------------------- the use of the limits (TASK-301)
+
+    def _limit_bytes(
+        self, agent_id: str, data: Mapping[str, Any]
+    ) -> dict[Resource, float | None]:
+        """The limits of the instance ``data``, in bytes and processes."""
+        now = in_incus(data, self._machines().image_bytes(agent_id))
+        memory, disk = now["memory_mib"], now["disk_gib"]
+        return {
+            "memory": None if memory is None else memory * MIB,
+            "disk": None if disk is None else disk * GIB,
+            "processes": now["processes"],
+        }
+
+    async def _disk_use(self, agent_id: str) -> int | None:
+        """The disk use of the agent in bytes, without the image."""
+        machines = self._machines()
+        use = await machines.disk_use(agent_id)
+        return (
+            None if use is None else max(0, use.used - machines.image_bytes(agent_id))
+        )
+
+    async def host(self) -> Host:
+        """What the host has now, or nothing known."""
+        if self._host is None:
+            return UNKNOWN_HOST
+        try:
+            return await self._host.read()
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("cannot read the resources of the host: %r", err)
+            return UNKNOWN_HOST
+
+    async def machine_view(
+        self, agent_id: str, *, live: bool = False
+    ) -> MachineView | None:
+        """The machine of the agent for a request for limits, or ``None`` while the
+        app cannot read it. ``live`` reads the use now and not from the last look:
+        a limit goes down next."""
+        config, resources = self._config, self.resources
+        if self._db is None or config is None or resources is None:
+            return None
+        machines = self._machines()
+        since = datetime.now(UTC) - timedelta(days=1)
+        try:
+            everything = await machines.everything()
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("cannot read the limits of the machines: %r", err)
+            return None
+        now, host, (row, mark, (day, last)) = await asyncio.gather(
+            machines.limits_now(agent_id),
+            self.host(),
+            self._db.run(
+                lambda c: (
+                    read_row(c, agent_id),
+                    read_mark(c, agent_id),
+                    kills_since(c, agent_id, since),
+                )
+            ),
+        )
+        if all(value is None for value in now.values()):
+            return None
+        sample = resources.sample(agent_id)
+        if live:
+            sample = await self._sample_now(resources, agent_id, everything)
+        use = use_by_field(sample)
+        return MachineView(
+            now=limits_by_field(now),
+            settings=settings_by_field(config),
+            use=use,
+            peak=peak_by_field(row, use),
+            host=host,
+            sums=sums(
+                in_incus(m.item, machines.image_bytes(m.agent_id)) for m in everything
+            ),
+            kills=kills_of(mark),
+            kills_day=day,
+            last_kill_at=last,
+        )
+
+    async def _sample_now(
+        self, resources: Resources, agent_id: str, machines: Iterable[Found]
+    ) -> Sample | None:
+        """The use directly now, or ``None``."""
+        items = (m.item for m in machines if m.agent_id == agent_id and m.named)
+        try:
+            assert self._incus is not None  # noqa: S101 - it listed the machines
+            metrics = await self._incus.metrics()
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("cannot read the use of the machines: %r", err)
+            return None
+        return await resources.measure(
+            agent_id, next(items, {}), metrics, datetime.now(UTC)
+        )
+
+    async def _limit_facts(self, agent_id: str) -> dict[str, Any] | None:
+        """``GET /self/limits``: the numbers of this machine, and nothing else about
+        the host."""
+        config, resources = self._config, self.resources
+        if self._db is None or config is None or resources is None:
+            return None
+        if await self._own_agent(agent_id) is None:
+            return None
+        now, host, (row, mark) = await asyncio.gather(
+            self._machines().limits_now(agent_id),
+            self.host(),
+            self._db.run(lambda c: (read_row(c, agent_id), read_mark(c, agent_id))),
+        )
+        limits = limits_by_field(now)
+        can = most(limits, settings_by_field(config), host)
+        sample = resources.sample(agent_id)
+        use = use_by_field(sample)
+        peak = peak_by_field(row, use)
+        return {
+            "limits": [
+                {
+                    "resource": NAMES[field][0],
+                    "limit": limits[field],
+                    "used": use[field],
+                    "peak": peak[field],
+                    "most": can[field],
+                    "unit": NAMES[field][1],
+                    "field": field,
+                }
+                for field in FIELDS
+            ],
+            "memory_kills": kills_of(mark),
+            "last_kill_at": row.kills.last_at,
+            "started_at": None if mark is None else mark.started_at,
+            "measured_at": None if sample is None else sample.at.isoformat(),
+        }
+
+    async def _memory_kills(self, agent_id: str) -> list[bytes] | None:
+        return None if self.logs is None else await self.logs.memory_kills(agent_id)
+
+    def _resources_told(self, agent_id: str) -> None:
+        if self.inbox is not None:
+            self.inbox.added(agent_id)
+
     async def _running_machine(self, agent_id: str) -> Machine:
         """The machine of the agent if it runs, else the ``BrowseError`` with
         its state."""
@@ -2169,6 +2354,61 @@ class MachineComponent:
             if self._limit_faults.pop(agent_id, None) is not None:
                 self._moved(agent_id)
 
+    @contextlib.asynccontextmanager
+    async def limits_turn(self, agent_id: str) -> AsyncIterator[None]:
+        """The lock of the agent for a decision on its limits. Raise
+        ``RequestError`` when another step has it for long."""
+        lock = self._agent_lock(agent_id)
+        try:
+            async with asyncio.timeout(LIMITS_WAIT_SECONDS):
+                await lock.acquire()
+        except TimeoutError:
+            msg = "the app works on the machine now; try again"
+            raise RequestError("conflict", msg) from None
+        try:
+            yield
+        finally:
+            lock.release()
+
+    async def write_limits(
+        self,
+        agent_id: str,
+        definitions: tuple[AgentDefinition, AgentDefinition],
+        expected: Mapping[Field, float],
+        values: Mapping[Field, float],
+    ) -> None:
+        """Give Incus the limits of a decision that the caller then saves.
+        ``definitions`` are the one before the decision and the one after it. The
+        caller has ``limits_turn``. Raise ``RequestError``."""
+        if self._config is None:
+            msg = "the machine harness does not run"
+            raise RequestError("machine_unavailable", msg)
+        old, new = (effective(self._config, d.machine.limits) for d in definitions)
+        try:
+            await self._machines().set_limits(
+                agent_id, for_incus(expected), for_incus(values), (old, new)
+            )
+        except MachineError as err:
+            msg = f"{err}. The app saved nothing; look at the request again"
+            raise RequestError("conflict", msg) from err
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("Incus did not set the limits of %s: %r", agent_id, err)
+            msg = (
+                "Incus did not confirm the new limits, and the app saved nothing. Look"
+                " at the limits of the machine and try again"
+            )
+            raise RequestError("machine_unavailable", msg) from err
+
+    async def limits_saved(self, agent_id: str) -> None:
+        """The decision of ``write_limits`` is in the database: Incus keeps only its
+        wanted limits. A fault here changes no limit, and ``repair`` tries again."""
+        agent = await self._own_agent(agent_id)
+        if agent is not None and self._config is not None:
+            self._limits[agent_id] = effective(
+                self._config, agent.definition.machine.limits
+            )
+            await self._apply_limits(agent_id)
+
     async def _make_run(self, agent_id: str) -> None:
         machines = self._machines()
         if self.versions is not None:
@@ -2458,7 +2698,19 @@ class MachineComponent:
             disk_gib=self.machines.limits_of(agent.id).disk_gib,
         )
         restart = restart_problem(needed=agent.id in self.machines.restart_needed)
-        return [p for p in (disk, *found, restart) if p is not None]
+        kills = await self._kill_problem(agent.id)
+        return [p for p in (disk, kills, *found, restart) if p is not None]
+
+    async def _kill_problem(self, agent_id: str) -> Problem | None:
+        """The memory kills of the last day, from the records of the host."""
+        if self._db is None:
+            return None
+        since = datetime.now(UTC) - timedelta(days=1)
+        count, last = await self._db.run(lambda c: kills_since(c, agent_id, since))
+        if not count:
+            return None
+        limit = (await self._machines().limits_now(agent_id))["memory_mib"]
+        return kill_problem(count=count, last_at=last, limit_mib=limit)
 
     def _saw_budget(self, agent_id: str, *, spent: bool) -> None:
         """Note the budget of the agent. An agent can stop its reads while it is

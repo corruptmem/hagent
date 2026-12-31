@@ -134,6 +134,22 @@ def restart_problem(*, needed: bool) -> Problem | None:
     )
 
 
+def kill_problem(
+    *, count: int, last_at: str | None, limit_mib: float | None
+) -> Problem:
+    """The memory kills of the last 24 hours (TASK-301). The numbers come from the
+    host. The names of the services come from the machine, so they stay out."""
+    limit = "" if limit_mib is None else f" of {limit_mib:g} MiB"
+    return Problem(
+        "memory_kills",
+        f"The kernel stopped {count} process{'' if count == 1 else 'es'} of this"
+        f" machine in the last 24 hours, because the machine used all of its memory"
+        f"{limit}. The agent got a message about it. When it goes on, give the"
+        " machine more memory",
+        since=last_at,
+    )
+
+
 _OWNER = {"installation": "all machine agents"}
 
 

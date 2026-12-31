@@ -22,6 +22,7 @@ from hagent_app.machine.states import (
     Mark,
     Record,
     StateRecords,
+    Watch,
     caused,
     oom_counts,
     records,
@@ -61,6 +62,9 @@ class Host:
     metrics: str = ""
     fault: Exception | None = None
     between: bool = False
+    # The limits of the instance, and the watch of the use (TASK-301).
+    config: dict[str, str] = field(default_factory=dict)
+    watch: Watch | None = None
     changed: list[list[Record]] = field(default_factory=list)
 
     async def listing(self) -> Mapping[str, Mapping[str, Any]]:
@@ -69,6 +73,7 @@ class Host:
         return {
             self.agent_id: {
                 "name": "box",
+                "config": self.config,
                 "status": "Error"
                 if self.between
                 else ("Running" if self.running else "Stopped"),
@@ -90,7 +95,12 @@ class Host:
             events=(lambda: pytest.fail("no stream in this test")) if events else None,
             changed=lambda _agent, found: self.changed.append(found),
             clock=lambda: self.now,
+            watch=self.watch,
+            pause=self.pause,
         )
+
+    async def pause(self, seconds: float) -> None:
+        self.later(seconds=seconds)
 
     def later(self, **delta: float) -> None:
         self.now += timedelta(**delta)

@@ -5102,6 +5102,11 @@ button.pinned-label:hover {
   color: var(--hg-color-on-primary);
 }
 
+/* The colours of a card hide the normal style of a disabled button. */
+.agent-card-actions button:disabled {
+  opacity: 0.45;
+}
+
 .agent-card-result {
   margin: 0;
   padding: 10px 14px 12px;
@@ -5178,6 +5183,23 @@ button.pinned-label:hover {
 
 .agent-card-diff > .gap {
   color: var(--hg-color-text-muted);
+}
+
+/* A request for a larger machine: the numbers stand below each limit. */
+.agent-card-main .agent-card-limits {
+  display: grid;
+  gap: 10px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.agent-card-limits p {
+  margin-top: 4px;
+}
+
+.agent-card-limits li input {
+  width: 8em;
+  margin-left: auto;
 }
 
 /* One file of a change of config files (TASK-300). */

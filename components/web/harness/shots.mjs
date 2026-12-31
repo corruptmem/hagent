@@ -476,6 +476,7 @@ const SCREENS = [
   ["machine-inbox-not-read", `agents/${MACHINE}/chat?fault=inbox`],
   ["machine-inboxes-named", `agents/${MACHINE}/chat?fault=named-inboxes`],
   ["machine-automations", `agents/${MACHINE}/chat?fault=automations`],
+  ["machine-limits", `agents/${MACHINE}/chat?fault=limits`],
   [
     "machine-panel-inbox-named",
     `agents/${MACHINE}/chat?view=inbox&fault=named-inboxes`,

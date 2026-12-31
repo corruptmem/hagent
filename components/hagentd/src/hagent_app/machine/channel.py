@@ -235,6 +235,8 @@ class ChannelServices:
     # The names of everything in HA (TASK-289).
     directory: Directory | None = None
     scope: Scope | None = None
+    # The use and the limits of the machine (TASK-301).
+    limits: Scope | None = None
     # The budget of ``GET /self`` alone (TASK-297.4).
     budget: Scope | None = None
     # The ports (TASK-210.5).
@@ -492,6 +494,7 @@ class ChannelServer:
         app[MODEL_SLOTS] = asyncio.Semaphore(MAX_MODEL_CALLS)
         app.router.add_get("/self", self._self)
         app.router.add_get("/self/scope", self._self_scope)
+        app.router.add_get("/self/limits", self._self_limits)
         app.router.add_get("/llm/openai/v1/models", self._models)
         for llm_path in LLM_PATHS:
             app.router.add_post(llm_path, self._llm)
@@ -762,6 +765,13 @@ class ChannelServer:
         found = None if scope is None else await scope(request.app[AGENT])
         if found is None:
             return channel_error("not_found", "the agent has no scope")
+        return json_response(found)
+
+    async def _self_limits(self, request: web.Request) -> web.Response:
+        limits = self._services.limits
+        found = None if limits is None else await limits(request.app[AGENT])
+        if found is None:
+            return channel_error("not_found", "the agent has no machine")
         return json_response(found)
 
     # ------------------------------------------------------------ models

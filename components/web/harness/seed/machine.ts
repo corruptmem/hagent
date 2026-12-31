@@ -40,6 +40,7 @@ import type { MachineVersions } from "../../src/api/machineVersions";
 import { LIGHTING, MACHINE } from "./agents";
 import { automationContent, automationRequests } from "./automations";
 import { fileContent, fileRequests } from "./files";
+import { killProblem, limitRequests } from "./limits";
 import { trafficAnswer } from "./traffic";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
@@ -385,10 +386,12 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
 ];
 
 /** `?fault=automations`: the requests about automations (TASK-290).
- * `?fault=config-files`: the requests about config files (TASK-300). */
+ * `?fault=config-files`: the requests about config files (TASK-300).
+ * `?fault=limits`: the requests for a larger machine (TASK-301). */
 const changeRequests = () => {
   const fault = new URLSearchParams(location.search).get("fault");
   if (fault === "automations") return automationRequests;
+  if (fault === "limits") return limitRequests;
   return fault === "config-files" ? fileRequests : null;
 };
 
@@ -534,7 +537,8 @@ const OPTIONS: MachineOption[] = [
 
 /** `?fault=named-inboxes`: the agent has more than one inbox (TASK-266.3).
  * `?fault=inbox`: the agent does not read its inbox (TASK-210.33).
- * `?fault=start`: the agent does not start (TASK-293.19). */
+ * `?fault=start`: the agent does not start (TASK-293.19).
+ * `?fault=limits`: the kernel stopped programs (TASK-301). */
 function problems(): MachineProblems {
   const fault = new URLSearchParams(location.search).get("fault");
   if (fault === "named-inboxes")
@@ -582,6 +586,8 @@ function problems(): MachineProblems {
       waiting: 2,
       last_read: ago(4 * MINUTE),
     };
+  if (fault === "limits")
+    return { problems: [killProblem], waiting: 0, last_read: ago(20_000) };
   if (fault !== "inbox")
     return { problems: [], waiting: 1, last_read: ago(20_000) };
   const since = ago(26 * MINUTE);

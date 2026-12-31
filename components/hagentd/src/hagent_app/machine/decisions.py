@@ -21,8 +21,9 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import store as agent_store
@@ -33,6 +34,7 @@ from hagent_app.machine.automation_decisions import AutomationDecisions
 from hagent_app.machine.file_decisions import FileDecisions
 from hagent_app.machine.grants import MAX_VERSION_NOTE, HAView, RequestError
 from hagent_app.machine.inbox import iso
+from hagent_app.machine.limit_decisions import undo_limits, write_first
 from hagent_app.machine.request_kinds import (
     CHANGE_KIND,
     CHANGE_KINDS,
@@ -41,6 +43,7 @@ from hagent_app.machine.request_kinds import (
     RequestKind,
 )
 from hagent_app.machine.requests import (
+    LIMITS,
     OPERATOR,
     UNDOABLE,
     Requests,
@@ -49,6 +52,7 @@ from hagent_app.machine.requests import (
     find,
     find_open,
     is_change,
+    kind_of,
     request_id,
     undo_row,
 )
@@ -238,7 +242,7 @@ class RequestDecisions:
         ``grant_problem`` when the definition would not be valid. It saves
         nothing. Raise ``RequestError`` as ``approve`` does."""
         requests = self._requests()
-        view, now_dt = requests.view(), requests.now()
+        view, now_dt = await self._view(agent_id, ident), requests.now()
         now, until = iso(now_dt), _end(now_dt, duration)
         agent = await self._service().get(agent_id)
 
@@ -262,13 +266,53 @@ class RequestDecisions:
         note: str | None,
         subset: Any = WHOLE,
         base_version: int,
+        base_limits: Any = None,
         duration: timedelta | None = None,
     ) -> dict[str, Any]:
         """Save the grant and decide the request. ``base_version`` is the
-        version of the grant that the operator saw. Raise ``RequestError`` or
+        version of the grant that the operator saw, and ``base_limits`` its live
+        limits (only for the kind ``limits``). Raise ``RequestError`` or
         an ``AgentError``; the request then stays open."""
+        async with self._turn(agent_id, ident) as limits:
+            return await self._approve(
+                agent_id,
+                ident,
+                person=person,
+                note=note,
+                subset=subset,
+                base_version=base_version,
+                base_limits=base_limits if limits else None,
+                duration=duration,
+                limits=limits,
+            )
+
+    @contextlib.asynccontextmanager
+    async def _turn(self, agent_id: str, ident: str) -> AsyncIterator[bool]:
+        """A decision on limits has the lock of the machine from its reads to its
+        save (TASK-301), and so has each other end of the request. Give true for such
+        a request."""
+        row = await self._requests().db.run(lambda c: find(c, agent_id, ident))
+        if row["kind"] != LIMITS:
+            yield False
+            return
+        async with self._machine.limits_turn(agent_id):
+            yield True
+
+    async def _approve(  # noqa: PLR0913 - the parts of one decision
+        self,
+        agent_id: str,
+        ident: str,
+        *,
+        person: Person | None,
+        note: str | None,
+        subset: Any,
+        base_version: int,
+        base_limits: Any,
+        duration: timedelta | None,
+        limits: bool,
+    ) -> dict[str, Any]:
         requests = self._requests()
-        view, now = requests.view(), requests.now()
+        view, now = await self._view(agent_id, ident), requests.now()
         until = _end(now, duration)
         ends_at = None if until is None else iso(until)
         parts: dict[str, Any] = {}
@@ -285,6 +329,8 @@ class RequestDecisions:
             changed = definition != agent.definition
             parts["ends_at"] = ends_at if changed else None
             parts["rest"] = kind.rest(asked, granted)
+            facts = kind.facts(granted, agent.definition, agent.version, view)
+            parts.update(facts=facts, definitions=(agent.definition, definition))
             note = kind.version_note(ident, asked, granted)
             if parts["ends_at"] is not None:
                 note = f"{note} It ends at {ends_at}."[:MAX_VERSION_NOTE]
@@ -293,6 +339,9 @@ class RequestDecisions:
         def done(conn: sqlite3.Connection, version: int | None) -> dict[str, Any]:
             rest, end_time = parts["rest"], parts["ends_at"]
             whole = not rest
+            extra = dict(parts["facts"] or {})
+            if end_time is not None:
+                extra["ends_at"] = end_time
             return end(
                 conn,
                 parts["row"],
@@ -305,12 +354,21 @@ class RequestDecisions:
                 granted=parts["granted"],
                 rest=rest,
                 seen_version=parts["seen"],
-                extra=None if end_time is None else {"ends_at": end_time},
+                extra=extra or None,
             )
 
-        found = await self._service().amend(
-            agent_id, change, done, person=person, base_version=base_version
+        amend = partial(
+            self._service().amend,
+            agent_id,
+            change,
+            person=person,
+            base_version=base_version,
         )
+        if limits:
+            await write_first(self._machine, agent_id, amend, parts, seen=base_limits)
+        found = await amend(done)
+        if limits:
+            await self._machine.limits_saved(agent_id)
         # The change event clears the scope cache too. This clear comes
         # first, so the agent has the new scope when it reads the decision.
         if self._machine.ha is not None:
@@ -338,7 +396,8 @@ class RequestDecisions:
                     note=note,
                 )
 
-        found = await requests.db.run(run)
+        async with self._turn(agent_id, ident):
+            found = await requests.db.run(run)
         requests.ended(agent_id, "denied", found["inbox"])
         return found
 
@@ -361,7 +420,7 @@ class RequestDecisions:
         (``AutomationDecisions.undo``). Raise ``RequestError`` or an
         ``AgentError``; nothing then changes."""
         requests = self._requests()
-        view, now = requests.view(), requests.now()
+        view, now = await self._view(agent_id, ident), requests.now()
         by = OPERATOR
 
         def decided(conn: sqlite3.Connection) -> sqlite3.Row:
@@ -383,6 +442,18 @@ class RequestDecisions:
             return await self._changes(row["kind"]).undo(
                 agent, decided, person=person, target=target or {}
             )
+        if row["kind"] == LIMITS and row["state"] != "denied":
+            async with self._machine.limits_turn(agent_id):
+                found = await undo_limits(
+                    self._service(),
+                    self._machine,
+                    agent_id,
+                    decided,
+                    person=person,
+                    now=now,
+                )
+            requests.ended(agent_id, "undone", found["inbox"])
+            return found
         if target:
             msg = "entity_id is only for the undo of an automation"
             raise RequestError("bad_request", msg)
@@ -471,7 +542,7 @@ class RequestDecisions:
         text that names the permission, ``entities`` with the names of HA,
         and for an open request ``grant``, or ``grant_problem`` when the app
         cannot approve the whole request now."""
-        view = self._requests().view()
+        plain = self._requests().view()
         ha = self._machine.ha
         found = []
         for request in requests:
@@ -482,7 +553,11 @@ class RequestDecisions:
             asked = kind.load(request[kind.field])
             names = kind.entities(asked)
             grant = problem = None
+            card: dict[str, Any] = {}
+            view = plain
             if request["state"] == "open":
+                view = await self._requests().view_of(agent.id, kind)
+                card = kind.for_card(asked, view)
                 try:
                     grant = self._grant(kind, asked, asked, agent, view)
                 except (RequestError, DefinitionInvalidError) as err:
@@ -494,9 +569,16 @@ class RequestDecisions:
                     "entities": [] if ha is None else ha.describe(names),
                     "grant": grant,
                     "grant_problem": problem,
+                    **card,
                 }
             )
         return found
+
+    async def _view(self, agent_id: str, ident: str) -> HAView:
+        """The view for the decision on this request."""
+        requests = self._requests()
+        row = await requests.db.run(lambda c: find(c, agent_id, ident))
+        return await requests.view_of(agent_id, kind_of(row))
 
     def _change_for_ui(self, agent: Agent, request: dict[str, Any]) -> dict[str, Any]:
         """A change. The card reads the content on its own (``content``), so a

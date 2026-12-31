@@ -36,7 +36,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import aiohttp
 
@@ -311,6 +311,11 @@ def running_marks(conn: sqlite3.Connection) -> list[str]:
     return [str(r[0]) for r in rows]
 
 
+# Runs in the transaction of the records, with the old mark, the new one and the
+# records.
+type Also = Callable[[sqlite3.Connection, Mark | None, Mark, list[Record]], None]
+
+
 def apply(  # noqa: PLR0913, PLR0917 - the facts of one look
     conn: sqlite3.Connection,
     agent_id: str,
@@ -321,6 +326,7 @@ def apply(  # noqa: PLR0913, PLR0917 - the facts of one look
     *,
     wait: bool = False,
     begun: str | None = None,
+    also: Also | None = None,
 ) -> list[Record] | None:
     """Write the records of the changes since the mark, and the new mark. A
     deleted agent gets none. ``last_look`` is the time of the last good look at
@@ -383,6 +389,8 @@ def apply(  # noqa: PLR0913, PLR0917 - the facts of one look
                     int(new.crashed),
                 ),
             )
+        if also is not None:
+            also(conn, mark, new, found)
     return found
 
 
@@ -517,10 +525,45 @@ type Metrics = Callable[[], Awaitable[str]]
 type Events = Callable[[], contextlib.AbstractAsyncContextManager[Any]]
 
 
+class Watch(Protocol):
+    """Reads the use of the machines in the same look (``resources.Resources``)."""
+
+    async def read(
+        self,
+        found: Mapping[str, Mapping[str, Any]],
+        metrics: str | None,
+        counts: Mapping[str, int],
+        now: datetime,
+    ) -> None: ...
+
+    def write(  # noqa: PLR0913, PLR0917 - the facts of one look
+        self,
+        conn: sqlite3.Connection,
+        agent_id: str,
+        old: Mark | None,
+        new: Mark,
+        records: list[Record],
+        now: datetime,
+        *,
+        counted: bool,
+    ) -> None: ...
+
+    def written(self, agent_id: str) -> None: ...
+
+    def settled(self, agent_id: str) -> None: ...
+
+
+# ``settle`` looks this many times, with this wait between them: Incus keeps its
+# metrics for 8 s.
+SETTLE_LOOKS = 6
+SETTLE_PAUSE = 2.0
+
+
 class StateRecords:
     """Compares the machines with their marks and writes the records.
 
-    ``changed`` gets the agent ID and the records after each new record."""
+    ``changed`` gets the agent ID and the records after each new record. ``watch``
+    reads the use of the machines in the same look."""
 
     def __init__(  # noqa: PLR0913 - the parts of Incus
         self,
@@ -532,8 +575,12 @@ class StateRecords:
         project: str = "default",
         changed: Callable[[str, list[Record]], None] = lambda _agent, _found: None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        watch: Watch | None = None,
+        pause: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._db = db
+        self.watch = watch
+        self._pause = pause
         self._listing = listing
         self._metrics = metrics
         self._open_events = events
@@ -593,6 +640,24 @@ class StateRecords:
         cause then stays."""
         if not await self.look() or agent_id in self._waits:
             self.late(agent_id, change)
+
+    async def settle(self, agent_id: str, kills: int) -> None:
+        """The app stops the machine next. The machine counted ``kills`` memory
+        kills since its start, and the metrics of Incus can be some seconds old. So
+        wait until the host has them too. Only the count of the host gives a record:
+        a machine with a wrong count makes only its own stop longer. When the count
+        does not come, the next run asks the journal (``Resources``)."""
+        for turn in range(SETTLE_LOOKS):
+            mark = await self._db.run(lambda c: read_mark(c, agent_id))
+            if not kills or (mark is not None and mark.oom_kills >= kills):
+                if self.watch is not None:
+                    self.watch.settled(agent_id)
+                return
+            if mark is None or mark.oom_kills == UNCOUNTED:
+                return
+            if turn:
+                await self._pause(SETTLE_PAUSE)
+            await self.look(metrics=True)
 
     async def _read_cut_steps(self) -> None:
         """The steps of the operator that a stop of the app cut. Incus can have
@@ -679,19 +744,39 @@ class StateRecords:
             _LOG.exception("the state records failed")
         return False
 
+    def _also(self, agent_id: str, seen: Seen, now: datetime) -> Also | None:
+        watch = self.watch
+        if watch is None:
+            return None
+        counted = seen.oom_kills is not None
+
+        def write(
+            conn: sqlite3.Connection, old: Mark | None, new: Mark, found: list[Record]
+        ) -> None:
+            watch.write(conn, agent_id, old, new, found, now, counted=counted)
+
+        return write
+
+    async def _read_metrics(self) -> str | None:
+        if self._metrics is None:
+            return None
+        try:
+            async with asyncio.timeout(READ_SECONDS):
+                return await self._metrics()
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("cannot read the OOM counts of Incus: %r", err)
+            return None
+
     async def _look(self, *, metrics: bool) -> None:
         if not self._cut_read:
             await self._read_cut_steps()
         async with asyncio.timeout(READ_SECONDS):
             found = await self._listing()
-        counts: dict[str, int] = {}
-        if metrics and self._metrics is not None:
-            try:
-                async with asyncio.timeout(READ_SECONDS):
-                    counts = oom_counts(await self._metrics(), self._project)
-            except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
-                _LOG.warning("cannot read the OOM counts of Incus: %r", err)
+        text = await self._read_metrics() if metrics else None
+        counts = {} if text is None else oom_counts(text, self._project)
         now = self._clock()
+        if self.watch is not None:
+            await self.watch.read(found, text, counts, now)
         looks: list[tuple[str, str, Seen]] = []
         for agent_id, item in found.items():
             name, status = str(item.get("name")), str(item.get("status")).lower()
@@ -727,12 +812,15 @@ class StateRecords:
                     last_look=self._looked.get(agent_id),
                     wait=wait,
                     begun=self._begun,
+                    also=self._also(agent_id, seen, now),
                 )
             )
             if new is None:
                 self._waits.add(agent_id)
                 self._poke.set()
                 continue
+            if self.watch is not None:
+                self.watch.written(agent_id)
             self._waits.discard(agent_id)
             self._looked[agent_id] = iso(now)
             if new:

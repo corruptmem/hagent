@@ -20,6 +20,7 @@ _ALIASES = frozenset({"/ha/api"})
 TEXTS: Mapping[str, str] = {
     "GET /self": "These facts and this list.",
     "GET /self/scope": "The entities and services of your HA scope.",
+    "GET /self/limits": "The limits of your machine, their use and the memory kills.",
     "GET /self/repos": "The git repositories that you registered, with the mirror.",
     "GET /self/repos/<name>": "One registered git repository.",
     "PUT /self/repos/<name>": (

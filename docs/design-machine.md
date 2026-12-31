@@ -1793,6 +1793,14 @@ it has no meter.
   from the router of the channel, so it names only paths that exist. A
   variable part of a path shows as `<id>`.
 
+- `GET /self/limits` (TASK-301) shows the numbers of this machine. It has one row for
+  each of memory, disk, CPU and processes: the limit, the use now, the peak since the
+  start where the app knows it, and `most`. `most` is the highest limit that a person
+  can give now: the machine setting or the size of the host, the lower one. It also has
+  the number and the time of the memory kills since the start. The numbers come from
+  Incus and from the disk quota, at most 30 seconds old. `null` is not known. The tools
+  in the machine can show the numbers of the host.
+
 - `budget.spent` (TASK-238) is true while a daily budget stops the model
   calls of the agent: its own budget, the one of a parent agent, or the one of
   all machine agents. It does not name the budget, and it gives no cost of
@@ -2361,6 +2369,7 @@ Kinds:
 | `room` | `room` | `room` (`{"id", "name"}`), `message_id` (the number of the message in the room), `sender` (`{"kind", "id", "name"}`; `kind` is `agent` or `person`; `id` and `name` of a person are `null` when the login is off), `text` (at most 8000 characters) | a mention of the agent in a room (section 5.14) |
 | `room_news` | `room` | `room` (`{"id", "name"}`), `from` and `to` (the numbers of the first and the last new message), `count` (the new messages that the agent can read and that do not mention it) | new messages in a room that the agent hears (section 5.14) |
 | `wake` | `revert` or `app` | `event` (`reverted` or `definition_changed`) and its fields (section 11) | the app |
+| `wake` | `app` | `event` (`memory_kills`, `resource_high` or `limits_changed`), `text` and `data` (section 6, TASK-301). They always go to `default`. | the app |
 | `request_decision` | `request` | `request_id`, `kind` (section 5.10), `decision` (`approved`, `partially_approved`, `denied` or `expired`), `user_id` and `user_name`, `note` or `null`, `version` (the new definition version, or `null`), `granted` and `not_granted` (as `decision` of the request, section 5.10) | a decision of a harness request (section 5.10) |
 | `shutdown` | `operator` | `event` (`planned`, `cancelled` or `ended`) and its fields (section 22.4) | a planned stop of all agents |
 | `event` | `machine` | `name`, `text` or `null`, `data` (a JSON value or `null`), `count`, `first_at`, `last_at` | a program in the machine: `POST /inbox/items` |
@@ -2967,13 +2976,14 @@ field in the body, in the request object and in the decision (TASK-260):
 | `automations` | `automations`: an object with `view: true`, `run` (`true`, or a list of 1 to 50 automations) and `propose: true`. At least one of them. | `tools.ha.automations` (section 5.17) |
 | `automation_change` | `change`: the facts of a new or changed automation | HA, not the definition (section 5.17). `POST /requests` does not take this kind. |
 | `file_change` | `change`: the facts of a change of config files | HA, not the definition (section 5.20). `POST /requests` does not take this kind. |
+| `limits` | `limits`: an object with one or more of `memory_mib`, `disk_gib`, `cpus` and `processes`, for example `{"memory_mib": 2048}` | `machine.limits`, and the limits of the machine in Incus (below, "Requests for a larger machine") |
 
 The rules of this section apply to each kind: the routes, the limits, the
 card, the decision, the expiry and the undo. The rules that name `ha` or HA
 apply to `ha_scope` only. "Requests for hosts, the radio data and notes" below
 gives the rules of `egress`, `radio`, `notes`, `config_files` and `automations`.
 Section 5.17 gives the rules of `automation_change`, and section 5.20 the rules of
-`file_change`.
+`file_change`. "Requests for a larger machine" gives the rules of `limits`.
 
 Request object:
 
@@ -3199,7 +3209,9 @@ The chat and the decision:
   inbox. The operator can add a note of at most 2000 characters. The
   note goes into the item.
 - **Expiry.** An open request expires after 7 days. The app unpins it and
-  puts a `request_decision` item with `expired` into the inbox.
+  puts a `request_decision` item with `expired` into the inbox. For `limits`, the item
+  has a `note` of the app: nobody decided in time, and the agent must not ask again at
+  once.
 - The item of an approval is the only item about the new scope: the app
   puts no `definition_changed` wake (section 11.1). `granted` names the
   approved parts of the request, and the approval changes nothing else.
@@ -3328,8 +3340,65 @@ the app refuses it with `request_not_allowed`.
 `machine/part_grants.py` the rules of `egress`, `radio`, `notes` and `config_files`.
 `machine/automation_grants.py` has the rules of `automations`.
 
-Later kinds: the daily budget, the machine limits. Each new kind is a change of
-this document.
+**Requests for a larger machine** (TASK-301). An agent asks for more memory, disk, CPU
+time or processes for its own machine. Only a person changes a limit. The channel has
+no route that writes one.
+
+- Each value is the new total, not the difference. It is above the limit that the
+  machine has in Incus now. The app removes each other value. When nothing is left, the
+  request fails with `conflict`.
+- The answer has `needs_setting`: an object with each asked limit that is above the
+  machine setting, and the value of the setting. A request never raises a setting. The
+  card also says that a person must raise the setting first. An approval above the
+  setting, or above the memory, disk or CPUs of the host, fails with `conflict`. The
+  request stays open.
+- The card shows for each limit: the value now and the wanted one with the unit and the
+  factor ("1228 to 2048 MiB (1.7 times)"), the use now, the peak, and what the host has
+  free. It also shows the memory kills. Each number comes from the host or from Incus,
+  and none from the machine.
+- The card warns when the limits of all machines together are above the size of the host.
+  It is only a warning. A machine does not use all of its limit all the time.
+- `subset` has some of the asked limits, each with at most the asked value. So a person
+  can approve a smaller amount. `not_granted` has each limit that did not get the asked
+  value, with the asked value.
+- An approval never lowers a limit. When a person already gave the machine more in
+  Incus, that value stays.
+- `grant` has `base_limits`: the live limits that the grant starts from. An approval names
+  them. When Incus has other values by then, the approval fails with `conflict`.
+- **Incus first.** An approval and an undo hold the lock of the agent. The app reads the
+  live limits and the machine settings, and runs all checks of the save. Then it changes
+  these limits in Incus, with no restart of the machine. Only after Incus took them does
+  the app save the decision and the definition, in one transaction. When Incus fails, the
+  answer is the error `machine_unavailable`. The app saves nothing, and the request stays
+  as it was.
+- A denial, a withdrawal and the expiry of such a request take the same lock. So one of
+  them comes first, and the later one fails with `conflict`. The expiry tries again in
+  its next round.
+- When the app stops between the two steps, the machine keeps the limits that Incus has,
+  and the person still has the card. The key `user.hagent.limits` holds the wanted limits
+  before and after the decision until the save (section 6). So no later start writes over
+  the live limits.
+- A decision changes the wanted limits only in its own fields. When Incus refused an
+  earlier change of another limit, that fault stays, and the app still tries again.
+- The decision holds `changes` (the text of each change), `written` (the values for
+  Incus) and `before` (the old value of Incus and of the definition).
+- **Undo.** The app gives back the old value of Incus and the old value of the
+  definition. They can be different: a person can set a limit only in Incus. The app keeps
+  a limit that is not the approved one any more. Directly before the change it reads the
+  use: the disk from the kernel, the memory and the processes from the metrics of Incus,
+  which are 8 seconds old at most. It keeps a limit when the machine
+  uses more than 90 % of the old one, or when the use is not known. Else the kernel would
+  stop programs at once, or each write would fail. A lower CPU limit only makes the
+  machine slower, so this rule does not apply to it. When no limit can go back, the undo
+  fails with `conflict` and gives the reasons. The agent gets a `wake` item with
+  `limits_changed`.
+- The app needs an answer of Incus for this kind. Without it, a request and a decision
+  fail with `conflict`.
+
+`machine/limit_grants.py` holds these rules, and `machine/limit_decisions.py` the order of
+the steps.
+
+A later kind: the daily budget. Each new kind is a change of this document.
 
 ### 5.11 Traces: `/otel/v1/traces` (TASK-210.18)
 
@@ -4500,20 +4569,27 @@ does not report the unpacked image size). `GET /self` shows
 `limits.disk_full` while less than 4 MiB are free.
 
 **Limits of one agent (TASK-210.30).** The definition field
-`machine.limits` can set a lower memory, CPU or disk limit for one machine.
+`machine.limits` can set a lower memory, CPU, disk or process limit for one machine.
 The settings are the ceilings: a save above a setting fails, and the outer
 shell also clamps each value to the setting when it applies it. So a later
 lower setting applies at the next start of the app. The outer shell patches the
 Incus config and the root disk at the next converge, with no restart of the
 machine. Section 19 has the rules.
 
-The config key `user.hagent.limits` holds the limits that the app wrote last
-(TASK-292.22). The app writes the limits when this key is not the wanted value,
-in one patch with the key. So a patch that failed runs again. A limit that a
-person changed with Incus stays until the limits of the agent or the settings
-change. A machine from an app without this key gets the limits once, at the first
-start after the update. This can raise a limit that a person lowered with Incus,
-because the app cannot tell it from an old one.
+The config key `user.hagent.limits` holds the limits that the app wanted last
+(TASK-292.22). The app compares it with the wanted limits, field by field
+(TASK-301). It writes only the limits with another wanted value, in one patch with
+the key. So a patch that failed runs again. A limit that a person set only in Incus
+stays: a start of the app, an update of the app and a restart of the machine do not
+change it. A new wanted value of one limit does not change the other limits. A
+machine from an app without this key keeps each limit that Incus has. The app then
+writes the key, and a limit that Incus does not have.
+
+The limits are no part of a version. After a revert, the machine has the limits from
+directly before it. The snapshot `before_revert` holds them, so also a revert that a stop
+of the app cut can end. The disk of the version can hold more than the old size permits.
+When its files use more than 90 % of this size, or when the use is not known, the disk
+keeps the size of the version. The log gives the reason.
 
 The app writes the root disk only when its size is another one. It then keeps the
 settings `limits.read`, `limits.write`, `limits.max`, `size.state` and
@@ -4521,6 +4597,49 @@ settings `limits.read`, `limits.write`, `limits.max`, `size.state` and
 
 `GET /self` reads the limits from the Incus config, so it shows what the
 machine has. A limit that Incus does not have is `null`.
+
+**Messages about the limits (TASK-301).** The app looks at the use of each machine every
+30 seconds, in the look of the state records. It puts two kinds of messages into the
+inbox `default`. Both are a `wake` item with the cause `app`.
+
+A **memory kill** is a process that the kernel stopped because the memory of the machine
+was full. The event is `memory_kills`.
+
+- Incus counts the kills. The message has the number, the time of the first and the last
+  one, the memory limit, the use, the peak and the number since the start.
+- It also has the names of the services that lost a process. Only the journal of the
+  machine knows them. The app reads the lines that systemd (PID 1) wrote with one fixed
+  message ID, and takes only names with the form of a unit. A wrong name can only mislead
+  the agent of this machine. The API of the operator does not give the names.
+- The first kill gives a message at once. The next message waits for 10 minutes, and
+  then for 1 hour while the kills go on. It holds all kills since the last message. While
+  a message still waits in the inbox, the app adds the new kills to it. So many kills
+  give one message.
+- A kill can end the program of the agent. The message stays in the inbox until the
+  program runs again and ends the item.
+- The state record, the mark of the counted kills and the message are in one
+  transaction. So a restart of the app gives no kill twice and loses none.
+- Incus sets its count to 0 at a start, and it keeps an old count for 8 seconds. So a
+  stop by the app first reads the count of the kernel in the machine
+  (`/sys/fs/cgroup/memory.events`). When it is higher, the stop waits until Incus shows
+  the kills, for 12 seconds at most.
+- The host can miss the last kills of a run: after a crash, or when the count did not come
+  in time. The app then asks the journal at the next run, until it gets one answer. It
+  stops 10 minutes after the first try. It stores the answer and sends it when the next
+  message may go out. Such a message has `confirmed: false`. Only the agent sees it: the
+  API of the operator does not list it.
+
+The event `resource_high` is a warning before the machine uses all of its memory, disk
+or processes.
+
+- The warning comes at 90 % of a limit. It ends below 80 %. So a use around the limit
+  gives one warning and not many. Each resource has one warning in an hour at most.
+- Memory and processes need two looks in a row above the limit. The file cache does not
+  count as used memory. CPU has no warning: a full CPU limit stops nothing.
+
+The app stores the state of the kills and of the warnings in `machine_resources` and
+`machine_resource_warnings`. A fault in the read of one machine does not stop the look at
+the others.
 
 **A full disk (TASK-210.38).** Incus writes its own files, for example
 `backup.yaml`, into the volume of the machine at each start and each
@@ -4538,6 +4657,10 @@ this permission. Root in an unprivileged machine does not have it.
 - A normal machine does the same work as before.
 - The kernel forgets the switch at each mount of the pool. The host service
   sets it again (decision D3).
+
+The reserve goes on top of the size that the disk has in Incus. The config key
+`user.hagent.disk_reserve` holds the size with the reserve, so the disk gets it one
+time (TASK-301).
 
 Before this change, the outer shell only gave a full disk a reserve
 (`disk_reserve_mib`, 64 MiB), and started the machine again. This is not a
@@ -4748,6 +4871,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_states` | State change, reason and count | By age | 30 days. Delete | `machine/states.py`, `agents/retention.py` |
 | `machine_state_marks` | One observation | One | Replace on observation. Delete | `machine/states.py` |
 | `machine_wake_marks` | Version number | One | Replace on definition wake. Delete | `machine/definition_wake.py` |
+| `machine_resources` | One observation, the peaks and the untold kills | One | Replace on observation. Delete | `machine/resources.py` |
+| `machine_resource_warnings` | One state | Three, one for each resource | Replace on observation. Delete | `machine/resources.py` |
 | `machine_holds` | Time | One | Remove on release. Delete | `machine/states.py` |
 | `machine_steps` | Action and time | One | Clear after the action or at restart. Delete | `machine/states.py` |
 | `Machine disk` | One root volume | 10 GiB plus image allowance | Delete the machine and its snapshots | `machine/config.py`, `machine/limits.py`, `machine/lifecycle.py` |
@@ -7037,6 +7162,7 @@ null. `log` is a list of lines, empty for each code but `agent_not_started`:
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
 | `restart_needed` | The machine runs since before an update that changed its mounts (section 3.2, TASK-259). It needs a restart. The agent works until then. The next start ends this problem. | the config of the machine in Incus |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
+| `memory_kills` | The kernel stopped a process of the machine in the last 24 hours, because its memory was full (section 6, TASK-301). The message has the number and the memory limit. `since` is the time of the last one. The agent works, and the chat still works. | the count of Incus in the state records |
 | `model_not_callable` | The app blocks the model that a program with no model setting must use: the saved choice of an older machine, else the first row of `allowed_models`. Another model can be callable, because a program must not skip a blocked choice. The app does not know the setting of a program, so the message says that a program with its own model can still work. The UI adds the steps to another model (section 5.4). | The relay and price checks of `allowed_models` in `GET /self`. |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). Or the app refused it for an effort cap (section 5.1). `since` is the time of that call. | the model calls of the meter, and the last check of each capped model in the memory of the app |
@@ -8623,7 +8749,8 @@ gone, the app does not choose an image for it: the start fails with
 Each save of a definition (the create and an update)
 checks the daily budget against the budget of the machine type, and
 `machine.limits` against the machine settings (`limit_above_setting`). The outer shell clamps again
-when it applies the limits. Only a person sets `machine.limits`.
+when it applies the limits. Only a person sets `machine.limits`: in the definition, or
+with the approval of a request (section 5.10).
 
 ### 19.8 Skills
 

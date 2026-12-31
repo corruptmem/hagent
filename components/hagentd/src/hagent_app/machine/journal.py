@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Iterator
@@ -30,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientError
 
-from hagent_app.machine.allowlist import CURSOR, LOG_UNIT
+from hagent_app.machine.allowlist import CURSOR, LOG_UNIT, OOM_COMMAND
 from hagent_app.machine.browse import BrowseError
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError
@@ -40,6 +41,9 @@ if TYPE_CHECKING:
     from hagent_app.machine.incus import IncusClient
     from hagent_app.machine.lifecycle import Machine
 
+_LOG = logging.getLogger(__name__)
+# The time of a read of the memory kills.
+OOM_SECONDS = 4.0
 # The level of the panel and the lowest priority of the journal for it.
 LEVELS = {"info": "info", "warn": "warning", "error": "err"}
 JOURNAL = (
@@ -261,6 +265,28 @@ class MachineLogs:
         args = agent_command(self._limits.lines, self._days())
         lines, _ = await self._lines(agent_id, args)
         return lines[::-1]
+
+    async def memory_kills(self, agent_id: str) -> list[bytes] | None:
+        """The raw lines of systemd about memory kills, the newest first, or ``None``
+        when the machine gives none. The machine can write each line. It gets less
+        time than the panel: the look at all machines waits for it."""
+        try:
+            async with asyncio.timeout(OOM_SECONDS):
+                machine = await self._running(agent_id)
+                found = await self._incus.run_fixed(
+                    machine.name, machine.paths, OOM_COMMAND, self._limits.out_bytes
+                )
+        except (
+            BrowseError,
+            IncusError,
+            MachineError,
+            OSError,
+            ClientError,
+            TimeoutError,
+        ) as err:
+            _LOG.warning("cannot read the memory kills in %s: %r", agent_id, err)
+            return None
+        return found.output.split(b"\n")[:-1] if found.cut or not found.code else None
 
     async def _lines(
         self, agent_id: str, args: tuple[str, ...]

@@ -40,6 +40,7 @@ from test_machine_traces import export, span
 EMPTY = {
     "GET /self",
     "GET /self/scope",
+    "GET /self/limits",
     "GET /self/repos",
     "GET /self/repos/<name>",
     "DELETE /self/repos/<name>",

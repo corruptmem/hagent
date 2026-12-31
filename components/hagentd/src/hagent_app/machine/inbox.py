@@ -329,9 +329,15 @@ class Item:
 
     def for_operator(self, *, agent_on: bool = True) -> dict[str, Any]:
         """The item object of the management API. An agent that is off gets no item
-        again."""
+        again. The names of the services of a memory kill come from the machine, so
+        only the agent gets them (TASK-301)."""
+        found = self.to_json()
+        if found["data"].get("event") == "memory_kills":
+            facts = dict(found["data"].get("data") or {})
+            facts.pop("services", None)
+            found["data"] = {**found["data"], "data": facts}
         return {
-            **self.to_json(),
+            **found,
             "ended_at": self.ended_at,
             "removable": self.removable,
             "removed": self.removed,
@@ -813,14 +819,15 @@ def list_items(
     limit: int,
     before: int | None = None,
 ) -> list[Item]:
-    """The items of the agent in ``states``, newest first. ``before`` is the
-    row ID of the last item of the page before. The inner query reads only
-    the index, so a long history costs little."""
+    """The items of the agent in ``states`` for the operator, newest first. ``before``
+    is the row ID of the last item of the page before. An item with
+    ``agent_only`` is not there."""
     marks = ",".join("?" * len(states))
     rows = conn.execute(
         "SELECT * FROM machine_inbox WHERE id IN ("  # noqa: S608 - marks
         f"SELECT id FROM machine_inbox WHERE agent_id = ? AND state IN ({marks})"
-        " AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
+        " AND (? IS NULL OR id < ?) AND NOT agent_only"
+        " ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
         (agent_id, *states, before, before, limit),
     ).fetchall()
     return [Item.from_row(r) for r in rows]
@@ -857,8 +864,11 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
     over_limit: bool = False,
     inbox: str = DEFAULT_INBOX,
     merge: bool = True,
+    agent_only: bool = False,
 ) -> Put:
     """Insert one item in the transaction of the caller (``Inbox.put``).
+    ``agent_only``: the operator does not see it, because the app has it only from the
+    machine.
     ``over_limit`` puts the item also at the limit of waiting items: an
     item that must never go (a ``question_expired`` item, or a change of an
     input that the app took, TASK-271). The
@@ -898,6 +908,7 @@ def insert_item(  # noqa: PLR0913, PLR0917 - one value for each column
             "deadline": None if deadline is None else iso(deadline),
             "invocation_id": invocation_id,
             "merge_key": merge_key,
+            "agent_only": agent_only,
         },
         body,
         now,
@@ -1036,7 +1047,7 @@ def _renumber(conn: sqlite3.Connection, item: Item) -> int:
 
 def _insert(
     conn: sqlite3.Connection,
-    columns: Mapping[str, str | None],
+    columns: Mapping[str, str | bool | None],
     body: Mapping[str, Any],
     now: datetime,
 ) -> Item:
@@ -1048,6 +1059,7 @@ def _insert(
         "merge_key": None,
         "deadline": None,
         "invocation_id": None,
+        "agent_only": False,
         **columns,
         "trace_id": trace_id,
         "span_id": span_id,
@@ -1058,9 +1070,10 @@ def _insert(
     cursor = conn.execute(
         "INSERT INTO machine_inbox (id, agent_id, inbox, kind, cause, cause_text,"
         " state, attempt, deadline, invocation_id, trace_id, span_id,"
-        " merge_key, item_key, data, created_at, updated_at) VALUES"
+        " merge_key, item_key, agent_only, data, created_at, updated_at) VALUES"
         " (:id, :agent_id, :inbox, :kind, :cause, :cause_text, 'queued', 0, :deadline,"
-        " :invocation_id, :trace_id, :span_id, :merge_key, :item_key, :data,"
+        " :invocation_id, :trace_id, :span_id, :merge_key, :item_key, :agent_only,"
+        " :data,"
         " :stamp, :stamp)",
         row,
     )

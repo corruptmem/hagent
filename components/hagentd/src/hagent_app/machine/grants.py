@@ -41,7 +41,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -62,6 +62,9 @@ from hagent_app.tools.scope import (
     scope_needs_registry,
     service_permitted,
 )
+
+if TYPE_CHECKING:
+    from hagent_app.machine.limit_grants import MachineView
 
 KIND = "ha_scope"
 CARD_TEXT = (
@@ -496,6 +499,9 @@ class HAView:
     # True when there is no snapshot only because HA changed its registries
     # a moment ago (TASK-277).
     changing: bool = False
+    # The machine of the agent, only for a request for limits (TASK-301). ``None``:
+    # the app cannot read it.
+    machine: MachineView | None = None
 
 
 # A grant and an undo compare whole scopes, so they wait until nothing is in

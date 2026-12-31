@@ -376,7 +376,8 @@ def test_the_migration_keeps_the_items(tmp_path: Path) -> None:
         if f.name.endswith("_inbox_resend.sql")
     ]
     conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, before(tmp_path, int(name.split("_")[0])))
+    version = int(name.split("_")[0])
+    migrate(conn, before(tmp_path, version))
     agent = old_agent(
         conn,
         {
@@ -396,7 +397,8 @@ def test_the_migration_keeps_the_items(tmp_path: Path) -> None:
     indexes = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'machine_inbox'"
     names = {r[0] for r in conn.execute(indexes)}
     (old,) = [dict(r) for r in conn.execute("SELECT * FROM machine_inbox")]
-    migrate(conn)
+    # Only this migration: a later one can add its own columns.
+    migrate(conn, before(tmp_path, version + 1))
     (new,) = [dict(r) for r in conn.execute("SELECT * FROM machine_inbox")]
     assert new == {**old, "resent_from": None, "resent_as": None}
     assert names <= {r[0] for r in conn.execute(indexes)}

@@ -77,7 +77,9 @@ from agent_cli.prompts import (
     MAX_BRIEFS,
     NEW_ACCESS,
     NEW_DEFINITION,
+    NEW_LIMITS,
     NEW_SCOPE,
+    NO_LIMITS,
     NOBODY_WAITS,
     NOT_WRITTEN,
     REFUSED,
@@ -1641,6 +1643,28 @@ async def test_a_denial_and_an_expiry_are_refusals(
     model = await _do(settings, fake, lambda *_: "I cannot.", item)
     text = _prompts(model.seen[0])[-1]
     assert (REFUSED in text, HELD in text, APPROVED in text) == (1, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("decision", "wanted", "by_a_person"),
+    [
+        ("approved", NEW_LIMITS, True),
+        ("denied", NO_LIMITS, True),
+        # Nobody decided, so the app wrote the note.
+        ("expired", NO_LIMITS, False),
+    ],
+)
+async def test_a_decision_on_limits_is_no_access(
+    settings: Settings, decision: str, wanted: str, by_a_person: bool
+) -> None:
+    fake = FakeChannel()
+    data = {"kind": "limits", "decision": decision, "version": None, "note": "Less."}
+    item = fake.put("request_decision", data, cause="request")
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    assert wanted in text
+    assert not [t for t in (HELD, REFUSED, NEW_ACCESS, NEW_SCOPE) if t in text]
+    assert ("The operator writes" in text) == by_a_person
 
 
 async def test_a_decision_and_a_new_definition_run_to_the_ack(
