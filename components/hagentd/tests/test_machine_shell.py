@@ -622,6 +622,30 @@ async def test_a_full_disk_gets_the_reserve_once(
     assert "a1" in again.reserve_used
 
 
+async def test_the_reserve_keeps_a_disk_that_a_person_set_in_incus(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-301: a start with a full disk adds the reserve to the size that the
+    disk has. It does not go back to the size of the definition."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
+    machine = await shell.machines.provision("a1")
+    root = shell.fake.instances[machine.name]["devices"]["root"]
+    root["size"] = f"{(20 * 1024 + 512) * MIB}B"
+    full = f"{(20 * 1024 + 512 + 64) * MIB}B"
+    machines = shell.machines
+    for _ in range(2):
+        shell.fake.full_disk_starts = 1
+        assert (await machines.start("a1")).grew is True
+        device = shell.fake.instances[machine.name]["devices"]["root"]
+        assert device["size"] == full
+        await machines.stop("a1")
+        # The next run of the app sees that the reserve is in use.
+        machines = Machines(shell.config, shell.incus)
+        await machines.get("a1")
+        assert "a1" in machines.reserve_used
+    assert (await machines.limits_now("a1"))["disk_gib"] == 20
+
+
 async def test_a_stop_with_an_error_that_stopped_is_no_error(shell: Shell) -> None:
     machines = shell.machines
     await machines.provision("a1")

@@ -36,7 +36,7 @@ import shutil
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
@@ -57,6 +57,7 @@ from hagent_app.machine.allowlist import (
     MANAGED_KEY,
     PORT_DEVICE_PREFIX,
     RAW_SECCOMP,
+    RESERVE_KEY,
     RETIRED_DEVICES,
     RETIRED_PORT_MODES,
     ROOT_DEVICE,
@@ -80,7 +81,13 @@ from hagent_app.machine.client_dir import write_env
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.images import Image, ImageError
 from hagent_app.machine.incus import IncusClient, IncusError
-from hagent_app.machine.limits import Limits, effective, in_incus, size_bytes
+from hagent_app.machine.limits import (
+    FIELDS,
+    Limits,
+    effective,
+    in_incus,
+    size_bytes,
+)
 from hagent_app.machine.pool import DiskUse, Pool
 from hagent_app.machine.states import Change, StateRecords, caused, start_time
 from hagent_app.maintenance.gate import RunGate
@@ -306,6 +313,20 @@ def _resized(
     return {**kept, **root}
 
 
+def _limit_config(values: Mapping[str, float]) -> dict[str, str]:
+    """The Incus config of the limits ``values``. The disk is no config key."""
+    forms = {
+        "memory_mib": ("limits.memory", "MiB"),
+        "cpu_percent": ("limits.cpu.allowance", "ms/100ms"),
+        "processes": ("limits.processes", ""),
+    }
+    return {
+        key: f"{values[name]:.0f}{unit}"
+        for name, (key, unit) in forms.items()
+        if name in values
+    }
+
+
 def foreign_text(machine: str) -> str:
     return (
         f"the machine {machine} belongs to another installation of hagent. System"
@@ -445,18 +466,28 @@ class Machines:
         found = await self._find(agent_id)
         if found is None:
             return None
-        machine, root_size = found
+        machine, data = found
         # The root size tells whether the reserve is in use, also after an
         # app restart.
-        reserve = self._root(machine.paths, reserve=True, agent_id=agent_id)
-        if root_size == reserve["size"]:
+        if self._has_reserve(agent_id, machine.paths, data):
             self.reserve_used.add(agent_id)
         else:
             self.reserve_used.discard(agent_id)
         return machine
 
-    async def _find(self, agent_id: str) -> tuple[Machine, str | None] | None:
-        """The machine of ``agent_id`` and the size of its root disk."""
+    def _has_reserve(
+        self, agent_id: str, paths: MachinePaths, data: Mapping[str, Any]
+    ) -> bool:
+        root = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
+        with_reserve = {
+            # An app before TASK-301 wrote no key.
+            self._root(paths, reserve=True, agent_id=agent_id)["size"],
+            (data.get("config") or {}).get(RESERVE_KEY),
+        }
+        return root.get("size") is not None and root["size"] in with_reserve
+
+    async def _find(self, agent_id: str) -> tuple[Machine, dict[str, Any]] | None:
+        """The machine of ``agent_id`` and its data from Incus."""
         paths = self.paths(agent_id)
         try:
             data = await self._incus.instance(paths.machine)
@@ -470,11 +501,10 @@ class Machines:
             raise MachineError(msg)
         self._note_former(agent_id, paths, data)
         self._refuse_foreign(paths, config)
-        root = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
         machine = Machine(
             paths.machine, agent_id, int(config["security.idmap.base"]), paths
         )
-        return machine, root.get("size")
+        return machine, data
 
     def _refuse_foreign(self, paths: MachinePaths, config: Mapping[str, Any]) -> None:
         """The app never changes a machine of another install (TASK-292.8)."""
@@ -993,9 +1023,7 @@ class Machines:
         config = self._config
         limits = self.limits_of(agent_id)
         return {
-            "limits.memory": f"{limits.memory_mib}MiB",
-            "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
-            "limits.processes": str(limits.processes),
+            **_limit_config(asdict(limits)),
             "security.idmap.isolated": "true",
             "security.idmap.base": str(base),
             "raw.lxc": "",
@@ -1347,47 +1375,98 @@ class Machines:
         return {"type": "disk", "path": "/", "pool": paths.pool, "size": f"{size}B"}
 
     async def _grow(self, paths: MachinePaths, agent_id: str) -> None:
+        """Add the reserve to the disk that the machine has now: a person can have
+        set another size with Incus (TASK-301). The disk gets it one time."""
         data = await self._incus.instance(paths.machine)
         now = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
         root = self._root(paths, reserve=True, agent_id=agent_id)
+        size = size_bytes(now.get("size"))
+        if size is not None:
+            if not self._has_reserve(agent_id, paths, data):
+                size += self._config.disk_reserve_mib * 2**20
+            root["size"] = f"{size}B"
         await self._incus.patch(
-            paths.machine, {"devices": {ROOT_DEVICE: _resized(paths, now, root)}}, paths
+            paths.machine,
+            {
+                "config": {RESERVE_KEY: root["size"]},
+                "devices": {ROOT_DEVICE: _resized(paths, now, root)},
+            },
+            paths,
         )
 
-    async def apply_limits(self, agent_id: str) -> bool:
+    async def apply_limits(
+        self, agent_id: str, writes: Mapping[str, float] | None = None
+    ) -> bool:
         """Set the memory, the CPU time, the processes and the root disk of the
         machine to the limits of the agent (TASK-210.30). Incus applies them to a
         machine that runs. The reserve of a full disk stays. Return true when the
         machine changed.
 
-        The machine keeps the limits that the app wrote last
-        (``user.hagent.limits``). While they are the wanted ones, the app writes
-        nothing: a person can change a limit with Incus. A write that failed did
-        not change the key, so the next call writes again (TASK-292.22)."""
+        The machine keeps the limits that the app wanted last
+        (``user.hagent.limits``). The app writes only a limit whose wanted value
+        is another one since then (TASK-301): a person can change a limit with
+        Incus, and it stays. A write that failed did not change the key, so the
+        next call writes again (TASK-292.22). A machine with no such key is from an
+        older app: it keeps each limit that Incus has.
+
+        ``writes`` holds the values that a person approved for this machine, by the
+        name of the field in ``Limits``. The app writes them in each case."""
         paths = self.paths(agent_id)
         limits = self.limits_of(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             config = data.get("config") or {}
-            if config.get(LIMITS_KEY) == limits.mark():
+            values = self._values_to_write(limits, config, data)
+            values.update(writes or {})
+            if config.get(LIMITS_KEY) == limits.mark() and not values:
                 return False
-            want = {
-                "limits.memory": f"{limits.memory_mib}MiB",
-                "limits.cpu.allowance": f"{limits.cpu_percent}ms/100ms",
-                "limits.processes": str(limits.processes),
-                LIMITS_KEY: limits.mark(),
-            }
-            body: dict[str, Any] = {
-                "config": {k: v for k, v in want.items() if config.get(k) != v}
-            }
-            reserve = agent_id in self.reserve_used
-            root = self._root(paths, reserve=reserve, agent_id=agent_id)
-            now = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
-            if size_bytes(now.get("size")) != size_bytes(root["size"]):
-                body["devices"] = {ROOT_DEVICE: _resized(paths, now, root)}
+            body = self._limits_body(agent_id, paths, data, values)
+            body["config"][LIMITS_KEY] = limits.mark()
             await self._incus.patch(paths.machine, body, paths)
-        _LOG.info("machine %s has new limits: %s", paths.machine, limits)
+        _LOG.info("machine %s has new limits: %s", paths.machine, values)
         return True
+
+    @staticmethod
+    def _values_to_write(
+        limits: Limits, config: Mapping[str, Any], data: Mapping[str, Any]
+    ) -> dict[str, float]:
+        """The limits that the app must write, without the approved ones."""
+        last = Limits.of_mark(config.get(LIMITS_KEY))
+        if last is None:
+            now = in_incus(data, 0)
+            fields = {name for name in FIELDS if now[name] is None}
+        else:
+            fields = last.changed(limits)
+        return {name: getattr(limits, name) for name in FIELDS if name in fields}
+
+    def _limits_body(
+        self,
+        agent_id: str,
+        paths: MachinePaths,
+        data: Mapping[str, Any],
+        values: Mapping[str, float],
+    ) -> dict[str, Any]:
+        """The patch that sets ``values``. It names no other limit."""
+        body: dict[str, Any] = {"config": _limit_config(values)}
+        if (disk := values.get("disk_gib")) is not None:
+            size = round(disk * 2**30) + self.image_bytes(agent_id)
+            root = {"type": "disk", "path": "/", "pool": paths.pool, "size": f"{size}B"}
+            now = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
+            if agent_id in self.reserve_used:
+                body["config"][RESERVE_KEY] = root["size"]
+            if size_bytes(now.get("size")) != size:
+                body["devices"] = {ROOT_DEVICE: _resized(paths, now, root)}
+        return body
+
+    def image_bytes(self, agent_id: str) -> int:
+        """The part of the root disk that is no disk of the agent: its image, and
+        the reserve of a full disk."""
+        size = self._config.root_size_bytes(
+            reserve=agent_id in self.reserve_used,
+            disk_gib=1,
+            image_mib=self.image_mib_of(agent_id),
+        )
+        return size - 2**30
 
     async def limits_now(self, agent_id: str) -> dict[str, float | None]:
         """The limits in the Incus config of the machine, for ``GET /self``
@@ -1399,12 +1478,7 @@ class Machines:
         except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
             _LOG.warning("cannot read the limits of %s: %s", paths.machine, err)
             return in_incus({}, 0)
-        size = self._config.root_size_bytes(
-            reserve=agent_id in self.reserve_used,
-            disk_gib=1,
-            image_mib=self.image_mib_of(agent_id),
-        )
-        return in_incus(data, size - 2**30)
+        return in_incus(data, self.image_bytes(agent_id))
 
     async def _free_idmap_base(self) -> int:
         """The lowest free pinned idmap base. Each isolated instance of the

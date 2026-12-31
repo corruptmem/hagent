@@ -1,10 +1,10 @@
 """The limits of the machine of one agent (TASK-210.30, design-machine
 section 6).
 
-The definition field ``machine.limits`` sets the memory, the CPU time and
-the root disk of one machine. An empty value takes the value of the machine
-settings (``MachineConfig``). A value must not be above the setting: the
-settings are the ceiling that the operator gives the install, and an agent
+The definition field ``machine.limits`` sets the memory, the CPU time, the
+root disk and the processes of one machine. An empty value takes the value of
+the machine settings (``MachineConfig``). A value must not be above the setting:
+the settings are the ceiling that the operator gives the install, and an agent
 definition cannot pass it. Each save of a definition runs ``limit_errors``
 (``DefinitionChecker``), so the UI is not the only check.
 """
@@ -44,6 +44,19 @@ class Limits:
             f" {self.processes}"
         )
 
+    @classmethod
+    def of_mark(cls, text: Any) -> Limits | None:
+        """The limits of a value of ``mark``, or ``None`` for another text."""
+        found = _MARK.fullmatch(str(text or ""))
+        return None if found is None else cls(*(int(n) for n in found.groups()))
+
+    def changed(self, other: Limits) -> set[str]:
+        """The names of the fields with another value in ``other``."""
+        return {f for f in FIELDS if getattr(self, f) != getattr(other, f)}
+
+
+FIELDS = ("memory_mib", "cpu_percent", "disk_gib", "processes")
+_MARK = re.compile(r"(\d+)MiB (\d+)% (\d+)GiB (\d+)", re.ASCII)
 
 _SIZE = re.compile(r"^(\d+)\s*([kKMGT]?i?B?)$")
 _UNITS = {
@@ -97,6 +110,7 @@ def effective(config: MachineConfig, limits: MachineLimits | None) -> Limits:
     memory = config.memory_mib
     cpu = config.cpu_percent
     disk = config.disk_gib
+    processes = config.processes
     if limits is not None:
         if limits.memory_mib is not None:
             memory = min(limits.memory_mib, memory)
@@ -104,7 +118,9 @@ def effective(config: MachineConfig, limits: MachineLimits | None) -> Limits:
             cpu = min(max(round(limits.cpus * CPU_PERCENT), 1), cpu)
         if limits.disk_gib is not None:
             disk = min(limits.disk_gib, disk)
-    return Limits(memory, cpu, disk, config.processes)
+        if limits.processes is not None:
+            processes = min(limits.processes, processes)
+    return Limits(memory, cpu, disk, processes)
 
 
 def _limit_issue(
@@ -161,6 +177,16 @@ def limit_errors(
                 f"the disk is at most {config.disk_gib} GiB (machine settings)",
                 limits.disk_gib,
                 config.disk_gib,
+            )
+        )
+    if limits.processes is not None and limits.processes > config.processes:
+        errors.append(
+            _error(
+                "processes",
+                f"the machine has at most {config.processes} processes"
+                " (machine settings)",
+                limits.processes,
+                config.processes,
             )
         )
     return errors

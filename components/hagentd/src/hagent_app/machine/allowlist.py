@@ -52,6 +52,9 @@ INSTALLATION_KEY = "user.hagent.installation_id"
 # The limits that the app wrote last (TASK-292.22). It tells a new limit of the
 # app from a limit that a person changed with Incus.
 LIMITS_KEY = "user.hagent.limits"
+# The size of the root disk with the reserve of a full disk (TASK-301). The reserve
+# is in use while the disk has this size, also when a person set the size before.
+RESERVE_KEY = "user.hagent.disk_reserve"
 _LIMITS = re.compile(r"\d+MiB \d+% \d+GiB \d+")
 # The settings of the root disk that a person can add with Incus. The app keeps them
 # when it writes another size.
@@ -253,6 +256,7 @@ CONFIG_KEYS: Mapping[str, Check] = {
     AGENT_KEY: lambda v, _p, _c: _AGENT_ID.fullmatch(v) is not None,
     INSTALLATION_KEY: lambda v, _p, c: v == c.installation_id,
     LIMITS_KEY: lambda v, _p, _c: _LIMITS.fullmatch(v) is not None,
+    RESERVE_KEY: lambda v, _p, _c: re.fullmatch(r"[1-9][0-9]{0,15}B", v) is not None,
 }
 
 
@@ -563,8 +567,10 @@ def check_create(
     config = body.get("config", {})
     check_config(config, paths, settings)
     # Defence in depth: a create sets each key, so no machine starts without
-    # its limits, its isolated idmap or the hagent keys.
-    if not isinstance(config, Mapping) or set(config) != set(CONFIG_KEYS):
+    # its limits, its isolated idmap or the hagent keys. A new disk has no reserve.
+    if not isinstance(config, Mapping) or set(config) != set(CONFIG_KEYS) - {
+        RESERVE_KEY
+    }:
         msg = "a machine needs exactly the config keys of the outer shell"
         raise ForbiddenConfigError(msg)
     devices = body.get("devices", {})

@@ -489,7 +489,7 @@ async def test_a_new_disk_size_keeps_the_other_settings(
     env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
     agent_id = await _agent(env)
-    data = _before_the_update(env, agent_id)
+    data = _fake(env).instances[f"hagent-{agent_id}"]
     data["devices"]["root"].update({"limits.read": "1MiB", "readonly": "false"})
     size = int(data["devices"]["root"]["size"].removesuffix("B"))
     _lower_setting(env, disk_gib=5)
@@ -503,15 +503,81 @@ async def test_a_new_disk_size_keeps_the_other_settings(
     assert "readonly" in caplog.text
 
 
-async def test_the_update_writes_the_memory_limit_of_the_definition(env: Env) -> None:
-    """Also when a person lowered it with Incus: the app cannot know this."""
+# The limits that a person set only in Incus: another value for each one.
+_BY_HAND = {
+    "limits.memory": "1228MiB",
+    "limits.cpu.allowance": "150ms/100ms",
+    "limits.processes": "3000",
+}
+_BY_HAND_DISK = f"{20 * 1024**3}B"
+
+
+def _set_by_hand(data: dict[str, Any]) -> None:
+    data["config"].update(_BY_HAND)
+    data["devices"]["root"]["size"] = _BY_HAND_DISK
+
+
+def _is_by_hand(data: dict[str, Any]) -> bool:
+    return data["devices"]["root"]["size"] == _BY_HAND_DISK and all(
+        data["config"][k] == v for k, v in _BY_HAND.items()
+    )
+
+
+async def test_an_update_keeps_the_limits_that_a_person_set_in_incus(
+    env: Env,
+) -> None:
+    """TASK-301: the machine of an older app has no key of the limits. The app
+    takes over what Incus has, and later starts keep it too."""
     agent_id = await _agent(env)
     data = _before_the_update(env, agent_id)
-    data["config"]["limits.memory"] = "256MiB"
+    _set_by_hand(data)
+    for _ in range(2):
+        await env.restart_machine()
+        await _reconciled(env)
+        assert data["config"]["user.hagent.limits"] == "1024MiB 100% 10GiB 2000"
+        assert _is_by_hand(data)
+
+
+async def test_an_update_from_an_app_with_the_key_keeps_the_limits(env: Env) -> None:
+    agent_id = await _agent(env)
+    data = _fake(env).instances[f"hagent-{agent_id}"]
+    _set_by_hand(data)
+    await env.restart_machine()
+    await _reconciled(env)
+    assert _is_by_hand(data)
+
+
+async def test_a_restart_of_the_machine_keeps_the_limits(env: Env) -> None:
+    agent_id = await _agent(env)
+    data = _fake(env).instances[f"hagent-{agent_id}"]
+    _set_by_hand(data)
+    await env.h.agents.set_enabled(agent_id, False)
+    await _reaches(env, agent_id, "Stopped")
+    assert _is_by_hand(data)
+    await env.h.agents.set_enabled(agent_id, True)
+    await _reaches(env, agent_id, "Running")
+    assert _is_by_hand(data)
+
+
+async def test_the_update_writes_a_limit_that_incus_does_not_have(env: Env) -> None:
+    agent_id = await _agent(env)
+    data = _before_the_update(env, agent_id)
+    data["config"].pop("limits.memory")
+    data["config"]["limits.processes"] = "3000"
     await env.restart_machine()
     await _reconciled(env)
     assert data["config"]["limits.memory"] == "1024MiB"
-    data["config"]["limits.memory"] = "256MiB"
-    await env.restart_machine()
-    await _reconciled(env)
-    assert data["config"]["limits.memory"] == "256MiB"
+    assert data["config"]["limits.processes"] == "3000"
+
+
+async def test_a_new_value_changes_only_its_own_limit(env: Env) -> None:
+    """A person set all limits in Incus. A new memory limit in the definition
+    leaves the other ones."""
+    agent_id = await _agent(env)
+    data = _fake(env).instances[f"hagent-{agent_id}"]
+    _set_by_hand(data)
+    await _set_memory(env, agent_id, 512)
+    assert data["config"]["limits.memory"] == "512MiB"
+    assert data["config"]["limits.cpu.allowance"] == _BY_HAND["limits.cpu.allowance"]
+    assert data["config"]["limits.processes"] == _BY_HAND["limits.processes"]
+    assert data["devices"]["root"]["size"] == _BY_HAND_DISK

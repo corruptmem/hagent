@@ -985,6 +985,7 @@ class MachineLimits(_Model):
     - ``cpus``: the CPU time, in CPUs (``limits.cpu.allowance``; 0.5 is half
       of one CPU).
     - ``disk_gib``: the root disk, without the image.
+    - ``processes``: the processes and threads (``limits.processes``, TASK-301).
 
     The model holds only the outer bounds. A save also checks each value
     against the machine settings: a value above the setting fails
@@ -993,11 +994,13 @@ class MachineLimits(_Model):
     memory_mib: Annotated[int, Field(ge=128, le=1_048_576)] | None = None
     cpus: Annotated[float, Field(ge=0.1, le=256)] | None = None
     disk_gib: Annotated[int, Field(ge=1, le=65_536)] | None = None
+    processes: Annotated[int, Field(ge=100, le=1_000_000)] | None = None
 
     @property
     def custom(self) -> bool:
         """True when a value differs from the settings."""
-        return any(v is not None for v in (self.memory_mib, self.cpus, self.disk_gib))
+        values = (self.memory_mib, self.cpus, self.disk_gib, self.processes)
+        return any(v is not None for v in values)
 
 
 # The name of a repository that a machine registers (TASK-241.7): the slug of

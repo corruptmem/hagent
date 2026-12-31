@@ -4304,20 +4304,22 @@ does not report the unpacked image size). `GET /self` shows
 `limits.disk_full` while less than 4 MiB are free.
 
 **Limits of one agent (TASK-210.30).** The definition field
-`machine.limits` can set a lower memory, CPU or disk limit for one machine.
+`machine.limits` can set a lower memory, CPU, disk or process limit for one machine.
 The settings are the ceilings: a save above a setting fails, and the outer
 shell also clamps each value to the setting when it applies it. So a later
 lower setting applies at the next start of the app. The outer shell patches the
 Incus config and the root disk at the next converge, with no restart of the
 machine. Section 19 has the rules.
 
-The config key `user.hagent.limits` holds the limits that the app wrote last
-(TASK-292.22). The app writes the limits when this key is not the wanted value,
-in one patch with the key. So a patch that failed runs again. A limit that a
-person changed with Incus stays until the limits of the agent or the settings
-change. A machine from an app without this key gets the limits once, at the first
-start after the update. This can raise a limit that a person lowered with Incus,
-because the app cannot tell it from an old one.
+The config key `user.hagent.limits` holds the limits that the app wanted last
+(TASK-292.22). The app compares it with the wanted limits, field by field
+(TASK-301). It writes only the limits with another wanted value, in one patch with
+the key. So a patch that failed runs again. A limit that a person set only in Incus
+stays: a start of the app, an update of the app and a restart of the machine do not
+change it. A new wanted value of one limit does not change the other limits. A
+machine from an app without this key keeps each limit that Incus has. The app then
+writes the key, and a limit that Incus does not have. A revert to a version still
+sets all limits to the wanted values.
 
 The app writes the root disk only when its size is another one. It then keeps the
 settings `limits.read`, `limits.write`, `limits.max`, `size.state` and
@@ -4342,6 +4344,10 @@ this permission. Root in an unprivileged machine does not have it.
 - A normal machine does the same work as before.
 - The kernel forgets the switch at each mount of the pool. The host service
   sets it again (decision D3).
+
+The reserve goes on top of the size that the disk has in Incus. The config key
+`user.hagent.disk_reserve` holds the size with the reserve, so the disk gets it one
+time (TASK-301).
 
 Before this change, the outer shell only gave a full disk a reserve
 (`disk_reserve_mib`, 64 MiB), and started the machine again. This is not a
