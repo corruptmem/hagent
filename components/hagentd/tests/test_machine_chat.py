@@ -2506,3 +2506,25 @@ async def test_result_checks_admit_another_agent(env: Env) -> None:
     finally:
         release.set()
         await asyncio.gather(*calls)
+
+
+async def test_the_news_of_the_origin_reach_the_inbox(env: Env) -> None:
+    """The parts that the app gives to ``origin_news.py`` (TASK-299.2)."""
+    agent = await env.machine_agent()
+    env.machine.secrets = lambda: ["sk-of-the-app"]
+    env.machine.owner = lambda _agent, branch: {"program": branch}
+    repos = env.machine.repos
+    assert repos is not None
+    assert repos.news is not None
+    desk = repos.news._desk
+    event = {
+        "event": "origin_moved",
+        "repository": "work",
+        "title": desk.clean("Use sk-of-the-app"),
+        **(desk.owner(agent.id, "x") or {}),
+    }
+    assert await desk.tell(agent.id, event)
+    _status, box = await env.call(agent.id, "GET", "/inbox")
+    (item,) = [i for i in box["items"] if i["kind"] == "wake"]
+    assert (item["cause"], item["data"]) == ("app", event)
+    assert (event["title"], event["program"]) == ("Use [redacted]", "x")
