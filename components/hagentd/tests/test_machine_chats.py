@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,7 +17,10 @@ from hagent_app.agents import Agent
 from hagent_app.common.people import PERSON
 from hagent_app.http.server import _error_middleware
 from hagent_app.login import Person
+from hagent_app.machine import chat_reads
 from hagent_app.machine.chats_api import MAX_PREVIEW, ChatsApi, preview
+from hagent_app.storage import connect, migrate
+from hagent_app.storage.migrate import default_source
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 
@@ -170,3 +175,40 @@ async def test_the_list_holds_no_secret(box: Box) -> None:
     assert "sk-" not in found
     assert len(found) <= MAX_PREVIEW
     assert preview("a \n\t b", []) == "a b"
+
+
+def _message(conn: sqlite3.Connection, ident: str, **change: str) -> None:
+    row = {"kind": "text", "state": "final", "text": "x", "at": "2026-12-01", **change}
+    conn.execute(
+        "INSERT INTO code_chat_posts (id, agent_id, origin, text, created_at)"
+        " VALUES (?, 'agent', 'code', ?, ?)",
+        (ident, row["text"], row["at"]),
+    )
+    conn.execute(
+        "INSERT INTO machine_messages (id, agent_id, kind, state, started_by,"
+        " created_at, updated_at) VALUES (?, 'agent', ?, ?, 'agent', ?, ?)",
+        (ident, row["kind"], row["state"], row["at"], row["at"]),
+    )
+
+
+VERSION = 20261225043200
+
+
+def test_the_migration_marks_the_history_as_read(tmp_path: Path) -> None:
+    early = tmp_path / "early"
+    early.mkdir()
+    for item in default_source().iterdir():
+        if item.name.endswith(".sql") and int(item.name.split("_")[0]) < VERSION:
+            (early / item.name).write_text(item.read_text())
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, early)
+    _message(conn, "new", at="2026-12-02")
+    _message(conn, "old")
+    _message(conn, "step", kind="step")
+    _message(conn, "draft", state="draft")
+    _message(conn, "empty", state="cut", text="")
+    migrate(conn, default_source())
+    rows = conn.execute("SELECT message_id FROM machine_chat_order ORDER BY seq")
+    assert [r[0] for r in rows] == ["old", "new"]
+    assert chat_reads.unread_counts(conn, ["agent"], chat_reads.ALL) == {"agent": 0}
+    conn.close()

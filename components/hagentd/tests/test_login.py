@@ -920,3 +920,12 @@ async def test_the_app_revokes_the_token_when_the_user_read_fails(env: Env) -> N
     assert len(env.ha.token_requests) == 1
     assert env.ha.tokens == {}
     assert await env.rows() == []
+
+
+async def test_a_person_ends_the_own_session(env: Env) -> None:
+    browser = await env.signed_in()
+    (mine,) = await _sessions(browser)
+    answer = await browser.send("DELETE", f"/api/sessions/{mine['id']}", CHANGE)
+    assert answer.status == 200
+    assert browser.cookies == {}
+    assert await env.rows() == []

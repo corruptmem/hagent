@@ -449,3 +449,16 @@ async def test_cancel_during_cost_commit(
     assert await env.reservations() == 0
     (row,) = await env.calls()
     assert row["status"] == "ok" and row["cost_pusd"] > 0
+
+
+async def test_a_call_with_no_agent_and_no_type_sends_no_request(
+    providers_env: StartEnv,
+) -> None:
+    """No paid call is without a budget."""
+    env = await providers_env()
+    with pytest.raises(ValueError, match="agent type that pays"):
+        async with env.component.meter.call(_type_spec(None), MILLION_INPUT):
+            pass
+    assert env.fake.seen == []
+    assert await env.calls() == []
+    assert await env.reservations() == 0

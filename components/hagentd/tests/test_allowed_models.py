@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 from typing import Any
 
 import pytest
@@ -24,6 +26,7 @@ from hagent_app.settings.model import (
     SettingsPatchError,
     parse_patch,
 )
+from hagent_app.storage.migrate import default_source
 
 
 @pytest.mark.parametrize(
@@ -156,3 +159,28 @@ async def test_a_decision_call_out_of_the_list_never_reaches_the_provider(
     )
     with pytest.raises(error):
         await adapter.decide(request, agent_id="agent-1")
+
+
+def test_the_migration_changes_a_stored_empty_list() -> None:
+    """TASK-231.5: only an empty list of allowed models changes."""
+    (path,) = (
+        item
+        for item in default_source().iterdir()
+        if item.name.endswith("_allowed_models_empty.sql")
+    )
+    rows = {
+        "code.allowed_models": "[]",
+        "machine.allowed_models": " [ ] ",
+        "pipeline.allowed_models": '["openai/*"]',
+        "code.library_skills_default": "[]",
+        "code.decision_models": "[]",
+    }
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)")
+        conn.executemany("INSERT INTO app_settings VALUES (?, ?)", rows.items())
+        conn.executescript(path.read_text())
+        after = dict(conn.execute("SELECT key, value FROM app_settings"))
+    assert after == rows | {
+        "code.allowed_models": '["*"]',
+        "machine.allowed_models": '["*"]',
+    }

@@ -775,3 +775,14 @@ def test_denial_does_not_name_hidden_entities() -> None:
             target={"entity_id": ["weather.home", "weather.other"]},
         )
     assert info.value.message == "outside the scope: weather.other"
+
+
+def test_read_needs_a_read_or_control_target() -> None:
+    scope = _scope(inputs={"entities": ["input_boolean.guest"], "devices": []})
+    with pytest.raises(ScopeDeniedError) as info:
+        check_read(scope, ["input_boolean.guest"])
+    assert info.value.code == "level"
+    # TASK-248.1: control implies read, so an old output (now a control
+    # entity) is readable. This is a documented widening of the conversion
+    # (design section 8, "The old form").
+    check_read(_scope(outputs=["input_boolean.guest"]), ["input_boolean.guest"])

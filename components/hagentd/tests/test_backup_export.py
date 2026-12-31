@@ -195,6 +195,7 @@ async def _fill(old: Running, data: Path) -> Before:
 def _check_file(archive: Path, data: Path, fake_ha: FakeHA) -> None:
     """The file: private, without the left-out entries and without secrets."""
     assert stat.S_IMODE(archive.stat().st_mode) == 0o600
+    assert stat.S_IMODE(archive.parent.stat().st_mode) == 0o700
     members = _members(archive)
     names = {m.name for m in members}
     assert members[0].name == ex.MANIFEST

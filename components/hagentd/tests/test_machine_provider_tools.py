@@ -326,3 +326,17 @@ async def test_over_limit_reply_charges_the_search_limit(
     assert 2 * fee <= row["cost_pusd"] < 3 * fee
     assert row["cost_pusd"] <= row["reserved_pusd"]
     assert await env.providers.reservations() == 0
+
+
+async def test_the_cost_of_openrouter_has_its_searches(make_env: MakeEnv) -> None:
+    env = await _env(make_env, ("web_search",))
+    reply = _chat_reply(cost=0.0312)
+    reply["usage"]["server_tool_use_details"] = {"web_search_requests": 3}
+    env.upstream.reply = lambda _r: _json(200, reply)
+    assert (await _ask(env, ROUTED_CHAT, {"tools": [SEARCH[ROUTED_CHAT]]}))[0] == 200
+    [row] = await env.rows()
+    assert (row["web_searches"], row["cost_source"]) == (3, "provider")
+    assert row["cost_pusd"] == 312 * 10**8
+    # The app knows only the highest price of a search, so it computes no cost.
+    assert row["computed_cost_pusd"] is None
+    assert row["drift"] is None

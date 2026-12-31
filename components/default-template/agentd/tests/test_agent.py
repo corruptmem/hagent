@@ -49,6 +49,7 @@ from pydantic_ai_harness.compaction import pin
 from agent_cli import __main__ as program
 from agent_cli import answer, telemetry, worker
 from agent_cli.args import parse
+from agent_cli.channel import ChannelError
 from agent_cli.history import (
     NO_HISTORY,
     NO_REASONING,
@@ -2394,3 +2395,42 @@ async def test_a_slow_command_continues_after_the_turn(
     (stop,) = re.findall(r"`(kill -- -\d+)`", seen[0])
     subprocess.run(["/bin/sh", "-c", stop], check=True)  # noqa: ASYNC221, S603
     await _until(lambda: _gone(pid_file))
+
+
+async def test_a_call_that_must_arrive_tries_again_when_the_app_is_full() -> None:
+    """The requests of other agents can fill the memory of the app."""
+    refusals = [ChannelError("rate_limited", "full", 429)] * 2
+    codes = [ChannelError("conflict", "ended", 409)]
+
+    def call(errors: list[ChannelError]) -> str:
+        if errors:
+            raise errors.pop()
+        return "done"
+
+    assert await answer.must_arrive(lambda: call(refusals)) == "done"
+    with pytest.raises(ChannelError, match="conflict"):
+        await answer.must_arrive(lambda: call(codes))
+
+
+async def test_a_draft_that_the_app_closed_becomes_a_new_message(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Tell me."})
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is None:
+            return {"shell": {"command": "true"}}
+        # The channel opens the draft at the first piece, then closes it.
+        return ["x" * 500, "y"]
+
+    original = fake._patch
+
+    def cut(message: dict[str, Any], body: Any) -> httpx2.Response:
+        message["state"] = "cut"
+        return original(message, body)
+
+    fake._patch = cut  # type: ignore[method-assign]
+    await _do(settings, fake, script, item)
+    states = [(m["state"], len(m["text"])) for m in fake.posted()]
+    assert states == [("cut", 500), ("final", 501)]

@@ -452,3 +452,23 @@ async def test_a_real_call_goes_encrypted_through_the_way_out(
 
 
 # -------------------------------------------------------------------- the page
+
+
+async def test_only_this_computer_reads_the_page() -> None:
+    async with running() as world:
+        for host in ("example.com", f"example.com:{PORT}", "127.0.0.1:1", ""):
+            for path in ("/", "/api/state"):
+                async with world.http.get(
+                    world.page + path, headers={"Host": host}
+                ) as answer:
+                    assert answer.status == 403, host
+        async with world.http.post(f"{world.page}/api/state", headers=HEADERS) as found:
+            assert found.status == 405
+        async with world.http.get(world.page, headers=HEADERS) as answer:
+            rules = answer.headers["Content-Security-Policy"]
+            assert "default-src 'none'; script-src 'self';" in rules
+            assert "unsafe" not in rules
+            assert answer.headers["X-Content-Type-Options"] == "nosniff"
+            assert "<script>" not in await answer.text()
+        assert (await world.get("/../recorder.py"))[0] == 404
+        assert (await world.get("/api/files/x"))[0] == 404

@@ -11,7 +11,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from hagent_app.app import App, default_components
-from hagent_app.config import Config
+from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
 from hagent_app.http.errors import ApiError
 from hagent_app.ingress import IngressGuard
@@ -250,3 +250,11 @@ async def test_ui_refuses_missing_files_and_traversal(ui_server: str) -> None:
             async with session.get(URL(ui_server + path, encoded=True)) as resp:
                 assert await resp.text() != "secret", path
                 assert resp.status in {200, 404}, path
+
+
+@pytest.mark.parametrize("value", ["192.0.2.10", ["x"], ["0.0.0.0/0"], ["::/0"]])
+async def test_a_bad_proxy_option_stops_the_start(value: Any) -> None:
+    guard = IngressGuard()
+    ctx = _Ctx({"ingress": {"trusted_proxies": value}})
+    with pytest.raises(ConfigError, match=r"ingress\.trusted_proxies"):
+        await guard.start(ctx)  # type: ignore[arg-type]

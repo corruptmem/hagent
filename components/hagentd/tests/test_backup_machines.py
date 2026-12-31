@@ -42,7 +42,9 @@ from hagent_app.machine.images import metadata_tar
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import MachineError, Machines, machine_name
 from hagent_app.machine.versions import (
+    PendingRevert,
     VersionError,
+    _begin_revert,
 )
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -780,3 +782,62 @@ async def test_a_restore_refuses_a_damaged_export(
         ex.restore(bad, tmp_path / "new")
     assert list((tmp_path / "new").iterdir()) == []
     assert not (tmp_path / "x.tar.gz").exists()
+
+
+async def test_a_machine_that_exists_stays(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: Exported,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    data, agent = tmp_path / "new", exported.agent
+    assert await _cli(monkeypatch, None, data, "restore", str(exported.file)) == 0
+    waiting = data / machines.RESTORE_DIR
+    away = tmp_path / "away"
+    waiting.rename(away)
+    async with _install(fake_ha, data) as back:
+        await back.runs(agent)
+        away.rename(waiting)
+        await back.machine._make_run(agent)
+        await back.machine._make_run(agent)
+        config = back.fake.instances[back.name(agent)]["config"]
+        assert config["volatile.base_image"] == TEST_IMAGE
+        assert (waiting / f"{agent}.tar.gz").exists()
+        assert caplog.text.count("had a machine before the restore") == 1
+        # The files go with the agent.
+        await back.agents.service().delete(agent)
+        await wait_until(lambda: list(waiting.iterdir()) == [])
+
+
+async def test_the_app_refuses_files_with_the_user_ids_of_the_host(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    async with _install(fake_ha, tmp_path / "old") as old:
+        agent = await old.add("Heating")
+        config = old.fake.instances[old.name(agent)]["config"]
+        config["volatile.last_state.idmap"] = '[{"Hostid": 500000000}]'
+        answer = await _order(old, "save", agent)
+        assert not answer["ok"]
+        assert "user IDs of the host" in answer["error"]
+        control = ExportControl(old.machine.export_parts)
+        for bad in ("", "[]", "{}", '{"do": "save"}', '{"do": "other", "agent": "x"}'):
+            assert not (await control(bad))["ok"]
+        assert old.snaps(agent) == []
+
+
+async def test_an_export_takes_no_disk_in_the_middle_of_a_revert(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _install(fake_ha, tmp_path / "old") as old:
+        fill = _snapshots(old, monkeypatch)
+        agent = await old.add("Heating")
+        fill(agent, {"notes": "x"})
+        versions = old.machine.versions
+        assert versions is not None
+        revert = PendingRevert("a", "b", False, "2026-12-30T00:00:00Z", "own")
+        await versions._db.run(lambda c: _begin_revert(c, agent, revert))
+        answer = await _order(old, "save", agent)
+        assert not answer["ok"]
+        assert "revert" in answer["error"]
+        assert old.snaps(agent) == []

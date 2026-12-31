@@ -16,6 +16,7 @@ from homeassistant.const import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from .world import Json, World, item, problems, survives_garbage
 
@@ -281,3 +282,12 @@ def test_a_lone_surrogate_does_not_reach_the_parser_of_ha() -> None:
     assert values.parse_datetime("\ud800") is None
     assert values.parse_date("\ud800" * 10) is None
     assert values.parse_time("\ud800") is None
+
+
+async def test_a_number_in_the_other_unit_system(world: World) -> None:
+    world.hass.config.units = US_CUSTOMARY_SYSTEM
+    await world.push(inputs=[NUMBER])
+    state = world.state("input", "number", "target")
+    assert state.attributes["unit_of_measurement"] == "°F"
+    assert float(state.state) == 68.9
+    assert await world.sent("number", "set_value", "target", {"value": 70}) == 21.1111

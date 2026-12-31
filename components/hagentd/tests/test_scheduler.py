@@ -850,3 +850,29 @@ async def test_a_subscription_with_no_answer_comes_back(
 
 
 # --------------------------------------------------------------- cron
+
+
+async def test_a_schedule_of_a_turned_off_agent_is_skipped(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-78: no router submit, one skipped run, and a normal run when on."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(**READ_HALL)
+        hourly = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "0 * * * *"}
+        )
+        await env.agents.set_enabled(agent.id, False)
+        await env.scheduler.fire(f"item:{hourly}")
+        assert env.router.requests == []
+        runs = await env.runs(agent)
+        assert [(r["status"], r["invocation_id"]) for r in runs] == [
+            ("skipped_agent_off", None)
+        ]
+        # The skip does not count for the minimum interval: the next due
+        # run after the agent is on again fires normally.
+        await env.agents.set_enabled(agent.id, True)
+        await env.scheduler.fire(f"item:{hourly}")
+        [request] = env.router.requests
+        assert request.data["schedule"]["id"] == hourly
+        runs = await env.runs(agent)
+        assert [r["status"] for r in runs] == ["skipped_agent_off", "submitted"]

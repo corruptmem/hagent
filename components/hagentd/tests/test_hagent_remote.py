@@ -524,3 +524,12 @@ async def test_git_drops_a_refused_access_token(real: Real, laptop: Computer) ->
     done = await laptop.run("git-credential", "get", text=f"{asked}\n\n")
     assert token() != first
     assert token() in done.out
+
+
+async def test_without_the_login_there_is_no_program(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    options = {"ingress": {"allowed_addresses": ["127.0.0.1"], "ui_origins": [UI]}}
+    async with _running(fake_ha, tmp_path, options) as env:
+        response = await env.browser().send("GET", "/hagent-remote")
+        assert response.status == 409

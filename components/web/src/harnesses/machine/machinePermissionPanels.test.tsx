@@ -710,6 +710,21 @@ describe("/permissions (TASK-210.28)", () => {
     expect(panel.getByText("Admin: each service.")).toBeVisible();
     expect(panel.queryByRole("checkbox", { name: "Any service" })).toBeNull();
   });
+
+  it("asks before it gives full access through automations", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("switch", {
+        name: "Automations: Change with no question",
+      }),
+    );
+    const ask = within(
+      await screen.findByRole("dialog", { name: /with no question\?$/ }),
+    );
+    await userEvent.click(ask.getByRole("button", { name: "Cancel" }));
+    expect(saves()).toEqual([]);
+  });
 });
 
 const sub = (

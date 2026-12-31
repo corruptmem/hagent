@@ -351,3 +351,33 @@ async def test_a_reconnect_during_a_load_discards_the_load(h: Harness) -> None:
 
 
 # ------------------------------------------------------- the other users
+
+
+async def test_a_new_device_in_the_service_data_is_seen(h: Harness) -> None:
+    """The scan of the service data must look for IDs that no load shows. A
+    snapshot without the entries in doubt would let this call through."""
+    agent = await h.agent(**_control(entities=["media_player.lounge"]))
+    new = "f" * 32
+    call = {
+        "domain": "media_player",
+        "service": "join",
+        "target": {"entity_id": "media_player.lounge"},
+        "data": {"group_members": [new]},
+    }
+    with Gate(h.ha):
+        h.ha.registry["device"].append({"id": new, "area_id": "lounge", "labels": []})
+        h.ha.registry["entity"].append(
+            {"entity_id": "media_player.new", "device_id": new, "labels": []}
+        )
+        await h.ha.registry_changed("device", new, "create")
+        await h.ha.registry_changed("entity", "media_player.new", "create")
+        await wait_until(lambda: bool(h.registry.current().doubt.devices))
+        result = await h.call(agent, "ha.call_service", call)
+        assert result.error_code == "registry_changing"
+        named = {**call, "data": {"group_members": ["media_player.new"]}}
+        result = await h.call(agent, "ha.call_service", named)
+        assert result.error_code == "out_of_scope"
+    await _settled(h)
+    result = await h.call(agent, "ha.call_service", call)
+    assert result.error_code == "out_of_scope"
+    assert h.ha.commands_of("call_service") == []

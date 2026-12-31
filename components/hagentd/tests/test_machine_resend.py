@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -226,3 +227,21 @@ def test_the_migration_keeps_the_items(tmp_path: Path) -> None:
     (new,) = [dict(r) for r in conn.execute("SELECT * FROM machine_inbox")]
     assert new == {**old, "resent_from": None, "resent_as": None}
     assert names <= {r[0] for r in conn.execute(indexes)}
+
+
+async def test_an_item_goes_again_one_time(chat_env: Env) -> None:
+    env = chat_env
+    agent = await env.machine_agent()
+    await env.submit(InvocationRequest(agent.id, "outside", text="m"))
+    (item,) = await _waiting(env, agent.id)
+    assert (await _resend(env, agent.id, item["id"]))[1]["error"]["code"] == "conflict"
+    await _fail(env, agent.id, item["id"])
+    answers = await asyncio.gather(
+        *(_resend(env, agent.id, item["id"]) for _ in range(3))
+    )
+    assert sorted(a[0] for a in answers) == [200, 409, 409]
+    (new,) = await _waiting(env, agent.id)
+    # The new item can fail and go again too.
+    await _fail(env, agent.id, new["id"])
+    status, third = await _resend(env, agent.id, new["id"])
+    assert (status, third["resent_from"]) == (200, new["id"])

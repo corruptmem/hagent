@@ -669,3 +669,111 @@ async def test_the_export_leaves_the_programs_out(db: Database) -> None:
 def test_a_client_id_is_a_public_https_address(value: str) -> None:
     with pytest.raises(ClientError):
         check_client_id(value)
+
+
+async def test_the_end_of_a_token(out: Outside) -> None:
+    browser = await out.env.signed_in()
+    secret = (await (await _token(browser)).json())["token"]
+    forever = (await (await _token(browser, days=None)).json())["token"]
+    now = out.accesses.now()
+    out.accesses._clock = lambda: now + 400 * 86_400
+    assert (await out.mcp(secret)).status == 401
+    assert (await out.mcp(forever)).status == 200
+    await out.accesses.sweep()
+    assert len(out.accesses) == 1
+
+
+async def test_a_program_gives_its_access_back(out: Outside) -> None:
+    tokens = await out.connected()
+    status, _ = await out.program("/oauth/revoke", {"token": tokens["refresh_token"]})
+    assert status == 200
+    assert (await out.mcp(tokens["access_token"])).status == 401
+    assert (await out.program("/oauth/revoke", {"token": "x"}))[0] == 200
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"client_id": "https://10.0.0.1/x.json"},
+        {"client_id": "vendor"},
+        {"redirect_uri": "http://localhost:4711/other"},
+        {"redirect_uri": "http://evil.example/callback"},
+        {"redirect_uri": "https://vendor.example.evil.example/back"},
+        {"redirect_uri": "http://localhost:4711@evil.example/callback"},
+        {"redirect_uri": None},
+        {"state": "a\nb"},
+    ],
+)
+async def test_a_bad_client_never_gets_the_browser(
+    out: Outside, changes: dict[str, str | None]
+) -> None:
+    browser = await out.env.signed_in()
+    response = await out.ask(browser, **changes)
+    assert response.status == 400
+    assert "Location" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"code_challenge": None}, "invalid_request"),
+        ({"code_challenge_method": "plain"}, "invalid_request"),
+        ({"response_type": "token"}, "unsupported_response_type"),
+        ({"resource": "https://other.example/mcp"}, "invalid_target"),
+    ],
+)
+async def test_a_fault_of_the_request_goes_back(
+    out: Outside, changes: dict[str, str | None], code: str
+) -> None:
+    answer = _query(await out.ask(await out.env.signed_in(), **changes))
+    assert (answer["error"], answer["state"], answer["iss"]) == (code, "s1", UI)
+
+
+async def test_an_old_code_ends(out: Outside, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(oauth, "CODE_SECONDS", -1.0)
+    assert (await out.exchange(await out.code(await out.env.signed_in())))[0] == 400
+
+
+async def test_two_uses_of_a_code_at_one_time_end_the_access(out: Outside) -> None:
+    code = await out.code(await out.env.signed_in())
+    connect = out.accesses.connect
+    gate = asyncio.Event()
+
+    async def slow(*args: Any, **more: Any) -> Any:
+        await gate.wait()
+        return await connect(*args, **more)
+
+    out.accesses.connect = slow  # type: ignore[method-assign]
+    first = asyncio.create_task(out.exchange(code))
+    while not next(iter(out.part.oauth._codes.values())).used:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    assert (await out.exchange(code))[0] == 400
+    gate.set()
+    assert (await first)[0] == 400
+    assert len(out.accesses) == 0
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "evil.example", f"{HOST}.evil.example"])
+async def test_another_host_gets_nothing(out: Outside, host: str) -> None:
+    tokens = await out.connected()
+    browser = out.env.browser()
+    found = await browser.send(
+        "GET", "/.well-known/oauth-authorization-server", {"Host": host}
+    )
+    assert found.status == 404
+    assert (await out.mcp(tokens["access_token"], Host=host)).status == 403
+    status, _ = await out.program("/oauth/token", {}, Host=host)
+    assert status == 400
+
+
+async def test_a_second_try_keeps_the_choice_of_the_person(out: Outside) -> None:
+    browser = await out.env.signed_in()
+    page = await (await out.ask(browser)).text()
+    again = await out.decide(browser, page, agent=[], permission=["message"])
+    text = await again.text()
+    assert 'value="message" checked' in text
+    assert 'value="read" checked' not in text
+    again = await out.decide(browser, page, permission=[])
+    text = await again.text()
+    assert f'value="{AGENT}" checked' in text
+    assert 'value="message" checked' not in text

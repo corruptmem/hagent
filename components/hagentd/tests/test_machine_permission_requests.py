@@ -567,3 +567,45 @@ async def test_an_undo_after_the_expiry_revokes(env: Env) -> None:
     status, done = await _undo(env, agent, found)
     assert (status, done["state"]) == (200, "revoked")
     assert await _hosts(env, agent) == ()
+
+
+async def test_the_undo_of_an_ended_grant_takes_nothing(env: Env) -> None:
+    agent = await env.agent()
+    found = await _ask(env, agent, "egress", egress=[A])
+    assert (await env.decide(agent, found, "approve", duration="1h"))[0] == 200
+    env.clock.shift = timedelta(hours=2)
+    status, back = await _undo(env, agent, found)
+    assert status == 200
+    undo = back["undos"][0]
+    assert undo["taken_back"] == []
+    assert undo["kept"] == [{"part": A, "reason": "its time ended"}]
+
+
+async def test_the_operator_sees_a_wildcard_and_a_local_address(env: Env) -> None:
+    agent = await env.agent()
+    hosts = [WILD, "192.168.4.5:80", "[fd00::1]:443", "93.184.215.14:443"]
+    found = await _ask(env, agent, "egress", egress=hosts)
+    _, listed = await env.manage(agent, "GET", "/requests")
+    lines = listed["requests"][0]["grant"]["changes"]
+    assert lines[0] == f"Network: adds 4 hosts: {', '.join(sorted(hosts))}"
+    assert f"Wildcard {WILD}: opens each name below example.com, at each depth" in lines
+    local = [x.split(" ")[2] for x in lines if x.startswith("Local address")]
+    assert local == ["192.168.4.5:80:", "[fd00::1]:443:"]
+    # The proxy closes the ports of hagent also with an entry (section 10.2).
+    assert all(
+        x.endswith("The ports of hagent itself stay closed")
+        for x in lines
+        if x.startswith("Local address")
+    )
+    (pin,) = await env.db("SELECT title FROM code_pins")
+    assert pin["title"] == "Network access request: 4 hosts, 1 with a wildcard"
+    assert found["egress"] == sorted(hosts)
+
+
+@pytest.mark.parametrize("duration", ["2h", "", 3600, None, ["1h"]])
+async def test_an_unknown_duration_approves_nothing(env: Env, duration: Any) -> None:
+    agent = await env.agent()
+    found = await _ask(env, agent, "egress", egress=[A])
+    status, body = await env.decide(agent, found, "approve", duration=duration)
+    assert (status, body["error"]["code"]) == (400, "bad_request")
+    assert await _hosts(env, agent) == ()

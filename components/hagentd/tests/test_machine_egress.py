@@ -846,3 +846,28 @@ async def test_no_record_and_no_log_has_a_secret(
     ]
     assert secret not in "\n".join(await rig.h.db.run(lambda c: list(c.iterdump())))
     assert secret not in caplog.text
+
+
+async def test_a_refused_network_during_the_connect(rig: Rig) -> None:
+    """A request that checked before the change does not get its connection."""
+    rig.web.gate = asyncio.Event()
+    agent = await rig.agent("a.example:443")
+    stream = await rig.open(agent, _connect("a.example:443"))
+    await wait_until(lambda: len(rig.web.connects) == 1)
+    rig.refused[:] = [ip_network("8.8.8.0/24")]
+    await rig.egress.refuse_again()
+    rig.web.gate.set()
+    assert (await stream[0].read()).startswith(b"HTTP/1.1 403 ")
+    stream[1].close()
+    # The check after the connect records the address, not the list.
+    assert await rig.results(agent) == [("address", "a.example", 443)]
+
+
+async def test_the_proxy_refuses_an_ended_host_with_no_sweep(rig: Rig) -> None:
+    """The list in memory is still fresh, and nothing closed a connection yet."""
+    agent = await rig.agent()
+    await rig.allow(agent, "a.example:443", ends={"a.example:443": _in(60)})
+    (_, writer) = await rig.tunnel(agent, "a.example:443")
+    rig.later[0] = 61
+    assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
+    writer.close()
