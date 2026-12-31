@@ -46,7 +46,7 @@ export const PANELS: readonly PanelSpec[] = [
   {
     name: "status",
     title: "Status",
-    hint: "State, ports, sub-agents, processes",
+    hint: "State, ports, processes",
     icon: "M3 12h4l3-7 4 14 3-7h4",
     aliases: ["definition"],
     content: load(() => import("./StatusPanel")),

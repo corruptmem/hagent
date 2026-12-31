@@ -100,10 +100,6 @@ function Week({ data }: { data: UsageWeek }) {
     <>
       <div className="machine-budget-head">
         <h3 className="machine-previous">Last 7 days</h3>
-        {/* TASK-231.9: no help line under the spend, as on the board. */}
-        {data.sub_agents ? (
-          <Toggletip name="Last 7 days">{MACHINE_BUDGET_TEXT.week}</Toggletip>
-        ) : null}
       </div>
       <div className="spend-days">
         <div className="spend-axis" aria-hidden="true">
@@ -154,7 +150,6 @@ function Week({ data }: { data: UsageWeek }) {
 }
 
 const SOURCES: Record<string, string> = {
-  sub_agents: "Sub-agents",
   embeddings: "Embeddings",
   home_assistant: "Home Assistant",
 };

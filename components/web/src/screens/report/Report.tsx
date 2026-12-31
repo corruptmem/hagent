@@ -5,7 +5,6 @@ import {
   costQuery,
   invocationSummaryQuery,
 } from "../../api/queries";
-import { usageWeekQuery } from "../../api/usage";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { ProviderSpend } from "../../components/ProviderSpend";
 import { reportPart } from "../../harnesses/registry";
@@ -26,7 +25,6 @@ export function Report({ agentId }: { agentId: string }) {
     invocationSummaryQuery({ agent_id: agentId, bucket: "hour" }, DAY_MS),
   );
   const cost = useQuery(costQuery(days, agentId));
-  const week = useQuery(usageWeekQuery(agentId));
   const agent = useQuery(agentQuery(agentId));
   const part = reportPart(agent.data?.definition.kind);
   const total = day.data?.total;
@@ -40,12 +38,6 @@ export function Report({ agentId }: { agentId: string }) {
     <section className="report">
       <h1 className="visually-hidden">Report</h1>
       <ErrorMessage error={day.error ?? cost.error} />
-      {week.data?.sub_agents ? (
-        <p className="meta">
-          Without the sub-agents. The budget of the agent also counts their
-          cost.
-        </p>
-      ) : null}
       <div className="report-tiles" aria-label="Last 24 hours">
         <Tile
           label="Cost, 24 h"

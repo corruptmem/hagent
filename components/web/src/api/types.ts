@@ -243,7 +243,6 @@ export interface AgentDefinition {
     max_chain_depth: number;
     /** null: no limit for one invocation (task-52). */
     max_model_calls: number | null;
-    sub_agent_depth: number;
     /** The most managed outputs of the agent (task-64). */
     max_outputs: number;
     /** The most changed output values in 60 s (TASK-241.5). */
@@ -693,8 +692,6 @@ export interface AgentSummary {
   version: number;
   created_at: string;
   updated_at: string;
-  /** The parent agent of a sub-agent (task-51.5), else null. */
-  parent_agent_id?: string | null;
   /** The kind of the definition (TASK-73). Only the agents list has it. */
   kind?: AgentKind;
 }

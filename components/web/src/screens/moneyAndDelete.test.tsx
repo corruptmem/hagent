@@ -125,12 +125,11 @@ async function rowOf(name: string): Promise<HTMLElement> {
   return row;
 }
 
-const summary = (id: string, name: string, parent: string | null) => ({
+const summary = (id: string, name: string) => ({
   ...makeAgent(),
   definition: undefined,
   id,
   name,
-  parent_agent_id: parent,
 });
 
 describe("the delete dialog of an agent", () => {
@@ -148,26 +147,8 @@ describe("the delete dialog of an agent", () => {
     return { ...api, dialog: screen.getByRole("dialog") };
   }
 
-  it("names the count of the sub-agents that go too", async () => {
-    const child = "c".repeat(32);
-    const { dialog } = await open([
-      summary(AGENT_ID, "Test agent", null),
-      summary(child, "Child", AGENT_ID),
-      summary("d".repeat(32), "Grandchild", child),
-      summary("e".repeat(32), "Another", null),
-    ]);
-    expect(dialog).toHaveTextContent("Its 2 sub-agents are deleted too.");
-  });
-
-  it("names no sub-agent for an agent with none", async () => {
-    const { dialog } = await open([summary(AGENT_ID, "Test agent", null)]);
-    expect(dialog).not.toHaveTextContent("sub-agent");
-  });
-
   it("sends one request for two presses", async () => {
-    const { calls, dialog } = await open([
-      summary(AGENT_ID, "Test agent", null),
-    ]);
+    const { calls, dialog } = await open([summary(AGENT_ID, "Test agent")]);
     const real = globalThis.fetch;
     let release: () => void = () => undefined;
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>

@@ -53,7 +53,7 @@ export function MembersDialog({
   });
   const inside = new Set(room.members.map((m) => m.agent_id));
   const others = (agents.data ?? [])
-    .filter((a) => !a.parent_agent_id && !inside.has(a.id))
+    .filter((a) => !inside.has(a.id))
     .sort((a, b) => a.name.localeCompare(b.name));
   return (
     <Dialog
