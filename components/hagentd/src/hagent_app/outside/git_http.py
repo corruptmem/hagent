@@ -1,10 +1,10 @@
-"""Git over HTTPS for the connected programs (TASK-274.4)::
+"""Git over HTTPS for the connected programs (TASK-274.4, TASK-299.2)::
 
     https://<host>/git/<agent ID>/<repository>.git
 
 This is the smart HTTP protocol of git: ``git clone``, ``git fetch`` and
-``git push`` work with it. A fetch gives ``main`` of the mirror. A push makes a
-proposal (``proposals.py``).
+``git push`` work with it. A fetch gives ``main`` and the branches of the program. A
+push changes one branch of the program (``branches.py``).
 
 **The check.** The routes are open for the login, and each request brings its
 secret: as the password of ``Basic`` (each user name counts) or as ``Bearer``. A
@@ -34,8 +34,9 @@ from typing import Final
 from aiohttp import web
 
 from hagent_app.ingress.origin import from_origins
+from hagent_app.machine.repos import RepoError
 from hagent_app.outside.access import PROPOSE, READ, Access, Accesses
-from hagent_app.outside.proposals import ProposalError, Proposals
+from hagent_app.outside.branches import ProgramBranches
 from hagent_app.outside.push import rule
 from hagent_app.repos.serve import (
     RECEIVE,
@@ -49,7 +50,7 @@ from hagent_app.repos.serve import (
     response,
     version,
 )
-from hagent_app.repos.wire import PushError, packet, read_push, report
+from hagent_app.repos.wire import ZERO, PushError, packet, read_push, report
 
 GIT_PATH: Final = "/git/{agent}/{repository}"
 OPEN_ROUTES: Final = tuple(
@@ -65,16 +66,16 @@ class GitEndpoint:
         self,
         accesses: Callable[[], Accesses | None],
         origin_for: Callable[[web.Request], str | None],
-        proposals: Proposals,
+        branches: ProgramBranches,
     ) -> None:
         self._accesses = accesses
         self._origin_for = origin_for
-        self._proposals = proposals
+        self._branches = branches
         # ``service.MAX_GIT`` is another limit: a slow clone must not stop the tool
         # ``read_file``.
         self._http = GitHttp(
-            lambda: proposals.limits,
-            lambda: proposals.work,
+            lambda: branches.limits,
+            branches.work,
             name="a connected program",
             who="this program",
         )
@@ -95,7 +96,7 @@ class GitEndpoint:
         async def checked(request: web.Request) -> web.StreamResponse:
             try:
                 return await handler(request)
-            except ProposalError as err:
+            except RepoError as err:
                 status = 404 if err.code == "not_found" else 503
                 raise RefusedError(status, err.message) from None
 
@@ -160,7 +161,8 @@ class GitEndpoint:
             # git shows the text of this answer, and not the one of the push itself.
             self._http.room()
             with self._http.count(access.id):
-                found = await self._proposals.advertise(access, agent_id, name)
+                async with self._branches.view(access, agent_id, name) as view:
+                    found = await self._branches.git.advertise(view)
             data = packet(b"# service=git-receive-pack\n") + b"0000" + found
             return response(data, f"{RECEIVE}-advertisement")
         access, agent_id, name = self._check(request, READ)
@@ -168,10 +170,11 @@ class GitEndpoint:
             raise RefusedError(403, "hagent takes only the smart protocol of git")
         version(request)
         with self._http.count(access.id):
-            stores, main = await self._proposals.clean_copy(agent_id, name)
+            async with self._branches.view(access, agent_id, name) as view:
+                pass
             async with asyncio.timeout(WAIT_SECONDS):
                 async with contextlib.aclosing(
-                    stores.upload(main, "--http-backend-info-refs")
+                    self._branches.git.upload(view, "--http-backend-info-refs")
                 ) as out:
                     data = b"".join([chunk async for chunk in out])
         return response(data, f"{UPLOAD}-advertisement")
@@ -183,18 +186,20 @@ class GitEndpoint:
         with self._http.count(access.id):
             async with self._http.body(
                 request,
-                self._proposals.limits.fetch_body_bytes,
+                self._branches.limits.fetch_body_bytes,
                 access.id,
                 self._while_allowed(access, agent_id, READ),
             ) as (body, _):
-                # A client can start here, so this step follows the mirror too.
-                stores, main = await self._proposals.clean_copy(agent_id, name)
+                # The upload of the body can take minutes, so look at the access again.
+                access, _, _ = self._check(request, READ)
+                # A client can start here, so this step follows the store too.
+                async with self._branches.view(access, agent_id, name) as view:
+                    pass
                 async with self._http.transfer():
-                    # The upload of the body can take minutes.
                     self._check(request, READ)
                     return await self._http.send(
                         request,
-                        stores.upload(main, stdin=body),
+                        self._branches.git.upload(view, stdin=body),
                         self._while_allowed(access, agent_id, READ),
                     )
 
@@ -203,7 +208,7 @@ class GitEndpoint:
         content_type(request, RECEIVE)
         self._http.room()
         kind = f"{RECEIVE}-result"
-        limits = self._proposals.limits
+        limits = self._branches.limits
         allowed = self._while_allowed(access, agent_id, PROPOSE)
         try:
             with self._http.count(access.id):
@@ -213,11 +218,11 @@ class GitEndpoint:
                 if push is None:
                     # git tries the sign-in before it sends a large push.
                     return response(b"", kind)
-                self._proposals.admit(access, push)
+                self._branches.admit(access, push)
                 async with self._http.body(
                     request, limits.body_bytes, access.id, allowed, start
                 ) as (body, size):
-                    done = await self._proposals.push(
+                    branch = await self._branches.push(
                         access,
                         agent_id,
                         name,
@@ -231,7 +236,8 @@ class GitEndpoint:
             if err.push is None:
                 raise RefusedError(400, err.message) from None
             return response(report(err.push, err.message), kind)
-        return response(report(push, done.refusal, done.note), kind)
+        note = f"The agent sees this branch as {branch}. It gets a message."
+        return response(report(push, None, "" if push.new == ZERO else note), kind)
 
 
 def _secret(request: web.Request) -> str | None:

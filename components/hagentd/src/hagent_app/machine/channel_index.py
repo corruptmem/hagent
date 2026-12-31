@@ -41,10 +41,6 @@ TEXTS: Mapping[str, str] = {
         "You are ready for the planned stop: {shutdown_id, note}. Optional, and your"
         " last step."
     ),
-    "GET /proposals": "The changes that programs propose to your repositories. ?state=",
-    "GET /proposals/<id>": "One proposal.",
-    "GET /proposals/<id>/bundle": "The commits of an open proposal as a git bundle.",
-    "POST /proposals/<id>/decline": "Refuse a proposal: {note}. The program reads it.",
     "GET /llm/openai/v1/models": (
         "The models that you can call. decisions: the model can also answer"
         " POST /llm/openai/v1/decisions."

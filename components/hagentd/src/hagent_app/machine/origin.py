@@ -13,6 +13,10 @@ Terms:
 - **Stage**: the hidden ref of a push that the app did not accept yet.
 - **Mark**: a hidden ref for each branch that the agent pushed last. The agent can
   replace or delete a branch only while the branch is at its mark.
+- **Branch of a program**: ``program/<program>/<branch>`` (``outside/branches.py``). It
+  stays in the store, and no remote gets it. The agent can only delete it.
+- **Told**: a hidden ref for ``main`` and each branch of a program: the commit that the
+  agent knows (``origin_news.py``).
 
 Rules:
 
@@ -82,11 +86,13 @@ from hagent_app.repos.remote import (
     redact,
 )
 from hagent_app.repos.store import (
+    LOCAL,
     GitStore,
     ServeLimits,
     StoreGit,
     conflict,
     home_of,
+    url_of,
 )
 from hagent_app.repos.wire import HEADS, ZERO, Push, name_problem
 
@@ -96,10 +102,17 @@ HIDDEN: Final = "refs/hagent/"
 REMOTE: Final = HIDDEN + "remote/"
 STAGE: Final = HIDDEN + "push/"
 MARK: Final = HIDDEN + "agent/"
+TOLD: Final = HIDDEN + "told/"
 # The old commit of a branch that a remote with another history replaced.
 REPLACED: Final = HIDDEN + "replaced/"
 # The branches of the connected programs (TASK-299.2). A remote cannot have them.
 PROGRAMS: Final = "program"
+# What the agent sees with the way ``copy``.
+SHOWN_OF_COPY: Final = (MAIN, HEADS + PROGRAMS)
+ONLY_DELETES: Final = (
+    "hagent copies main of this repository from the machine; here you can only delete "
+    "a branch of a program"
+)
 STATE_FILE: Final = "origin.json"
 WORK_DIR: Final = ".work"
 # A fetch is good for this time: one git command makes more than one request.
@@ -282,16 +295,16 @@ def rule(push: Push) -> str | None:
         return "hagent never deletes main" if push.new == ZERO else None
     if push.branch.lower() in {"main", "head"}:
         return f"hagent takes no branch with the name {push.branch}"
-    if _of_program(push.branch):
+    if of_program(push.branch) and push.new != ZERO:
         return f"the names below {PROGRAMS}/ are for the connected programs"
     return None
 
 
-def _of_program(branch: str) -> bool:
+def of_program(branch: str) -> bool:
     return branch == PROGRAMS or branch.startswith(PROGRAMS + "/")
 
 
-def _taken(sent: dict[str, str], refs: _Refs) -> dict[str, str]:
+def _taken(sent: dict[str, str], refs: Refs) -> dict[str, str]:
     """The part of ``sent`` that the remote has."""
     return {b: c for b, c in sent.items() if refs.remote.get(b) == c}
 
@@ -301,13 +314,14 @@ def _below(refs: dict[str, str], prefix: str) -> dict[str, str]:
 
 
 @dataclass(frozen=True, slots=True)
-class _Refs:
+class Refs:
     """The refs of a store by branch."""
 
     heads: dict[str, str]
     remote: dict[str, str]
     marks: dict[str, str]
     stages: dict[str, str]
+    told: dict[str, str]
     replaced: str | None
 
 
@@ -321,7 +335,6 @@ class Origins:
         secret: Callable[[str], Awaitable[PushSecret | None]],
         pusher: RemotePusher,
         changing: Callable[[str], bool],
-        moved: Callable[[str, str | None], None],
         options: PushOptions | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         limits: ServeLimits = LIMITS,
@@ -331,7 +344,6 @@ class Origins:
         self._pusher = pusher
         # A change of the remote waits for the ref lock.
         self._changing = changing
-        self._moved = moved
         self._options = options or PushOptions()
         self._clock = clock
         self.limits = limits
@@ -342,6 +354,8 @@ class Origins:
         self._tidied: dict[str, float] = {}
         # One push of an agent uses the processor at a time.
         self._pushes: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # The time of the first change of a branch that ``origin_news.py`` did not see.
+        self.changed: dict[str, float] = {}
 
     @property
     def work_path(self) -> Path:
@@ -368,6 +382,7 @@ class Origins:
     def forget(self, key: str) -> None:
         self._last.pop(key, None)
         self._tidied.pop(key, None)
+        self.changed.pop(key, None)
 
     async def leave(self, key: str) -> None:
         """The way is ``copy`` now. The next change to ``origin`` is a first contact.
@@ -393,13 +408,14 @@ class Origins:
         await self.store.unlock(repo)
         return repo
 
-    async def _refs(self, repo: Path) -> _Refs:
+    async def refs(self, repo: Path) -> Refs:
         refs = await self.store.refs(repo, "refs/")
-        return _Refs(
+        return Refs(
             _below(refs, HEADS),
             _below(refs, REMOTE),
             _below(refs, MARK),
             _below(refs, STAGE),
+            _below(refs, TOLD),
             refs.get(REPLACED + "main"),
         )
 
@@ -408,10 +424,10 @@ class Origins:
         if self._pusher.revision(key) != revision:
             raise OriginError("remote_changed")
 
-    async def _move(
+    async def move(
         self, key: str, revision: Revision, moves: list[tuple[str, str, str]]
     ) -> None:
-        """Move the refs and tell the readers of ``main``. Raise ``OriginError`` when
+        """Move the refs, and keep ``main`` for its readers. Raise ``OriginError`` when
         the operator changed the remote: then no ref moved."""
         moves = [m for m in moves if m[1] != m[2]]
         if not moves:
@@ -421,19 +437,21 @@ class Origins:
             await self.store.move(self.repo(key), moves, guard)
         except RemoteChangedError:
             raise OriginError("remote_changed") from None
+        if any(ref.startswith(HEADS) for ref, _old, _new in moves):
+            self.changed.setdefault(key, time.monotonic())
         main = next((new for ref, _old, new in moves if ref == MAIN), None)
         if main is not None:
             await self._main_is(key, main)
 
     async def _main_is(self, key: str, main: str) -> None:
-        """Tell the readers of ``main``, unless they know it."""
+        """Keep ``main`` in the state of the mirror, for its readers."""
         agent_id, _, name = key.partition("/")
         now = self._clock().isoformat()
 
-        def save() -> bool:
+        def save() -> None:
             state = self._mirror.state(agent_id, name)
             if state.commit == main and state.error is None and not state.diverged:
-                return False
+                return
             self._mirror.save(
                 agent_id,
                 name,
@@ -446,10 +464,8 @@ class Origins:
                     retry_at=None,
                 ),
             )
-            return True
 
-        if await run_to_end(save):
-            self._moved(agent_id, name)
+        await run_to_end(save)
 
     # ------------------------------------------------------------ fetch
 
@@ -533,9 +549,11 @@ class Origins:
     ) -> OriginState:
         repo, config = await self._open(key), revision.config
         if config is None:
-            refs = await self._refs(repo)
-            stages = refs.stages.items()
-            await self._move(key, revision, [(STAGE + b, c, ZERO) for b, c in stages])
+            refs = await self.refs(repo)
+            moves = [(STAGE + b, c, ZERO) for b, c in refs.stages.items()]
+            if state.contact is None and "main" in refs.heads:
+                moves.append(_told(refs, refs.heads["main"]))
+            await self.move(key, revision, moves)
             if "main" in refs.heads:
                 await self._main_is(key, refs.heads["main"])
             return state.but(
@@ -554,8 +572,9 @@ class Origins:
             revision,
             FETCH_SECONDS if state.contact == config.url else FIRST_SECONDS,
         )
-        refs = await self._refs(repo)
-        if state.contact != config.url:
+        refs = await self.refs(repo)
+        first = state.contact != config.url
+        if first:
             state, refs = await self._first(key, revision, state, refs)
             # The marks are for another remote. The store can move before the end of
             # this contact. So a change back is a first contact too.
@@ -574,7 +593,7 @@ class Origins:
                 if fault is not None:
                     raise fault
                 refs = replace(refs, remote=refs.remote | {"main": main})
-        state = await self._show(key, revision, state, refs, own)
+        state = await self._show(key, revision, state, refs, own, first=first)
         return state.but(
             contact=config.url,
             sent=None,
@@ -654,7 +673,7 @@ class Origins:
         finally:
             await self.store.unlock(repo)
         # All deletes come first: a remote can lose ``a`` and get ``a/b``.
-        await self._move(key, revision, moves)
+        await self.move(key, revision, moves)
 
     @contextlib.contextmanager
     def _credential(
@@ -665,8 +684,8 @@ class Origins:
             yield cred.env
 
     async def _first(
-        self, key: str, revision: Revision, state: OriginState, refs: _Refs
-    ) -> tuple[OriginState, _Refs]:
+        self, key: str, revision: Revision, state: OriginState, refs: Refs
+    ) -> tuple[OriginState, Refs]:
         """The first contact with a remote: send what it lacks, or wait for the
         operator when it has another history. The question about ``main`` comes first:
         the remote gets no branch before its answer. A refused branch stays in the
@@ -716,7 +735,7 @@ class Origins:
                     # It can have some of them.
                     with contextlib.suppress(OriginError):
                         await self._fetch(key, revision, FETCH_SECONDS)
-                    took |= _taken(send, await self._refs(repo))
+                    took |= _taken(send, await self.refs(repo))
                 elif fault.code not in _NOT_SENT:
                     took |= send
                 state = state.but(sent=took, sent_to=url)
@@ -736,22 +755,25 @@ class Origins:
             return "send"
         return "same" if await self.store.reached(repo, ours, theirs) else "other"
 
-    async def _show(
+    async def _show(  # noqa: PLR0913 - one look at the remote
         self,
         key: str,
         revision: Revision,
         state: OriginState,
-        refs: _Refs,
+        refs: Refs,
         own: list[dict[str, str]],
+        *,
+        first: bool,
     ) -> OriginState:
         """Move the branches of the store to the ones of the remote. ``own``: the
-        commits that this remote has from the agent, by branch."""
+        commits that this remote has from the agent, by branch. ``main`` of the
+        ``first`` contact and of the agent itself is no news for the agent."""
         now = self._clock().isoformat()
         repo = self.repo(key)
-        wanted = {b: c for b, c in refs.remote.items() if not _of_program(b)}
+        wanted = {b: c for b, c in refs.remote.items() if not of_program(b)}
         if len(wanted) > MAX_BRANCHES:
             raise OriginError("too_large", f"more than {MAX_BRANCHES} branches")
-        ours = {b: c for b, c in refs.heads.items() if not _of_program(b)}
+        ours = {b: c for b, c in refs.heads.items() if not of_program(b)}
         old, new = ours.get("main"), wanted.get("main")
         moves: list[tuple[str, str, str]] = []
         beside: list[str] = []
@@ -794,7 +816,9 @@ class Origins:
             for b in refs.marks.keys() | marks.keys()
         ]
         moves += [(STAGE + b, c, ZERO) for b, c in refs.stages.items()]
-        await self._move(key, revision, moves)
+        if new is not None and (first or marks.get("main") == new):
+            moves.append(_told(refs, new))
+        await self.move(key, revision, moves)
         if "main" in wanted:
             # Also after a stop between the move and the state.
             await self._main_is(key, wanted["main"])
@@ -820,7 +844,7 @@ class Origins:
             return {"history": "same", "url": None, "store": None, "remote": None}
         try:
             await self._fetch(key, revision, FIRST_SECONDS)
-            refs = await self._refs(repo)
+            refs = await self.refs(repo)
             ours, theirs = refs.heads.get("main"), refs.remote.get("main")
             history = await self._history(repo, ours, theirs)
         except MirrorError as err:
@@ -854,7 +878,7 @@ class Origins:
         try:
             await self._open(key)
             await self._fetch(key, revision, FETCH_SECONDS)
-            refs = await self._refs(repo)
+            refs = await self.refs(repo)
         except MirrorError as err:
             raise OriginError(err.code, err.message) from None
         self._same(key, revision)
@@ -885,18 +909,81 @@ class Origins:
             ):
                 await run_to_end(shutil.rmtree, path, ignore_errors=True)
 
-    async def advertise(self, key: str, revision: Revision) -> bytes:
-        """The refs for ``git push``."""
-        await self.refresh(key, revision)
-        return await self.store.advertise(self.repo(key), None)
-
     async def ready(self, key: str, revision: Revision) -> None:
         """The store shows the remote of now. A client can start with the second
         request of a fetch."""
         await self.refresh(key, revision, IDLE_SECONDS)
 
-    def upload(self, key: str, *args: str, stdin: Any = None) -> AsyncGenerator[bytes]:
-        return self.store.upload(self.repo(key), *args, stdin=stdin)
+    # With the way ``copy``, the store can have more branches from an earlier time.
+
+    async def advertise(self, key: str, way: Way) -> bytes:
+        """The refs for ``git push``."""
+        return await self.store.advertise(self.repo(key), _shown(way))
+
+    def upload(
+        self, key: str, way: Way, *args: str, stdin: Any = None
+    ) -> AsyncGenerator[bytes]:
+        only = _shown(way)
+        return self.store.upload(self.repo(key), *args, stdin=stdin, only=only)
+
+    # ------------------------------------------------------------ the programs
+
+    async def delete_of_program(
+        self, key: str, revision: Revision, push: Push
+    ) -> str | None:
+        """The agent or the program deletes a branch of the program. No remote has it,
+        so the app asks none. Return why not."""
+        try:
+            now = (await self.refs(self.repo(key))).heads.get(push.branch)
+            if now is None:
+                return "hagent has no such branch"
+            if now != push.old:
+                return FETCH_FIRST
+            await self.move(key, revision, [(push.ref, now, ZERO)])
+        except MirrorError as err:
+            _LOG.warning("origin %s: git failed (%s)", key, err.code)
+            return TEXTS["git_failed"]
+        except OriginError as err:
+            return err.message
+        return None
+
+    async def take_of_program(  # noqa: PLR0913, PLR0917 - one branch
+        self,
+        key: str,
+        revision: Revision,
+        source: Path,
+        ref: str,
+        branch: str,
+        old: str,
+    ) -> bool:
+        """Copy ``ref`` of the repository ``source`` of the app to ``branch``, a branch
+        of a program that is at ``old`` now. False: it is not. Raise ``MirrorError`` or
+        ``OriginError``."""
+        repo = self.repo(key)
+        await self.store.unlock(repo)
+        target = HEADS + branch
+        moves = await self.store.fetch(
+            StoreGit(self.limits.git),
+            repo,
+            url_of(source),
+            f"+{ref}:{target}",
+            options=LOCAL,
+        )
+        if [m[:2] for m in moves] != [(target, old)]:
+            return False
+        await self.move(key, revision, moves)
+        return True
+
+    async def room_of_programs(self, key: str, more: int) -> bool:
+        """The programs can fill half of a store and half of the space of an agent. So
+        they never stop the agent."""
+        repo, limits = self.repo(key), self.limits
+        if await asyncio.to_thread(_size, repo) + more > limits.store_bytes // 2:
+            await self.store.pack(repo)
+            if await asyncio.to_thread(_size, repo) + more > limits.store_bytes // 2:
+                return False
+        total = await asyncio.to_thread(_size, repo.parent.parent)
+        return total + more <= limits.agent_bytes // 2
 
     async def push(  # noqa: PLR0911, PLR0913 - a return for each answer
         self,
@@ -916,7 +1003,7 @@ class Origins:
         try:
             await self.refresh(key, revision, PUSH_FRESH_SECONDS)
             repo = self.repo(key)
-            refs = await self._refs(repo)
+            refs = await self.refs(repo)
             old = refs.heads.get(push.branch, ZERO)
             if old != push.old:
                 return FETCH_FIRST
@@ -962,7 +1049,7 @@ class Origins:
         for ref, commit in refs.items():
             if ref == STAGE + branch:
                 with contextlib.suppress(OriginError):
-                    await self._move(key, revision, [(ref, commit, ZERO)])
+                    await self.move(key, revision, [(ref, commit, ZERO)])
 
     async def _take(  # noqa: PLR0911, PLR0913, PLR0917 - the parts of ``push``
         self,
@@ -986,7 +1073,6 @@ class Origins:
                 fault = await self.store.receive_until(
                     repo,
                     body,
-                    None,
                     lambda: gone() or self._changing(key),
                     partial(self._pusher.holding, key, revision),
                 )
@@ -1017,7 +1103,7 @@ class Origins:
         )
 
     async def _publish(
-        self, key: str, revision: Revision, push: Push, refs: _Refs
+        self, key: str, revision: Revision, push: Push, refs: Refs
     ) -> str | None:
         """Send a checked push to the remote, and then move the branch of the store.
         Without a remote, the move is all."""
@@ -1047,9 +1133,10 @@ class Origins:
             (ref, old, push.new),
             (MARK + push.branch, refs.marks.get(push.branch, ZERO), push.new),
             *([] if push.new == ZERO else [(STAGE + push.branch, push.new, ZERO)]),
+            *([_told(refs, push.new)] if push.branch == "main" else []),
         ]
         try:
-            await self._move(key, revision, moves)
+            await self.move(key, revision, moves)
         except OriginError:
             if revision.config is None:
                 raise
@@ -1072,7 +1159,7 @@ class Origins:
             await self.refresh(key, revision)
         except OriginError:
             return UNKNOWN
-        now = (await self._refs(self.repo(key))).remote.get(push.branch, ZERO)
+        now = (await self.refs(self.repo(key))).remote.get(push.branch, ZERO)
         if now == push.new:
             return None
         if now != old and not (now == ZERO and push.branch == "main"):
@@ -1140,6 +1227,15 @@ class Origins:
                 code = _code(code, text)
             return OriginError(code, text)
         return None
+
+
+def _shown(way: Way) -> tuple[str, ...] | None:
+    return SHOWN_OF_COPY if way == "copy" else None
+
+
+def _told(refs: Refs, main: str) -> tuple[str, str, str]:
+    """The agent knows this ``main``."""
+    return TOLD + "main", refs.told.get("main", ZERO), main
 
 
 def _beside_main(branches: Iterable[str]) -> list[str]:

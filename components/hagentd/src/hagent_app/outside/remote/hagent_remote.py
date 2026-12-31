@@ -2,8 +2,8 @@
 """hagent-remote: use the agents of hagent from another computer.
 
 Start with "hagent-remote login https://hagent.example". A person allows the access
-in a browser. Then "agents", "send", "reply", "ls", "cat", "clone" and "proposals"
-work with the agents that this person chose.
+in a browser. Then "agents", "send", "reply", "ls", "cat" and "clone" work
+with the agents that this person chose.
 
 A script with no person sets HAGENT_URL and HAGENT_TOKEN. A person makes the token
 in the settings of hagent, under Connected programs.
@@ -828,15 +828,9 @@ def cmd_logout(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     login = current_login()
     hagent = Hagent(login)
-    tools = {t.get("name") for t in hagent.request("tools/list", {}).get("tools", [])}
-    # A program sees only the tools that its permissions allow.
-    proof = {
-        "message": "send_message",
-        "read": "read_file",
-        "propose": "list_proposals",
-    }
-    permissions = [p for p in PERMISSIONS if proof[p] in tools]
-    agents = hagent.tool("list_agents").get("agents") or []
+    found = hagent.tool("list_agents")
+    permissions = [p for p in PERMISSIONS if p in (found.get("permissions") or [])]
+    agents = found.get("agents") or []
     kind = "login" if login.fixed is None else "token"
     if args.json:
         write_json(
@@ -973,25 +967,6 @@ def cmd_cat(args: argparse.Namespace) -> int:
         write_json(found)
     else:
         write_text(str(found.get("text", "")))
-    return 0
-
-
-def cmd_proposals(args: argparse.Namespace) -> int:
-    found = Hagent(current_login()).tool("list_proposals")
-    if args.json:
-        write_json(found)
-        return 0
-    proposals = found.get("proposals") or []
-    if not proposals:
-        note("This program has no proposals.")
-        return 0
-    names = ("id", "state", "repository", "branch", "title")
-    rows: list[list[str]] = [[name.upper() for name in names]]
-    rows += [[line(p.get(name) or "") for name in names] for p in proposals]
-    table(rows)
-    for proposal in proposals:
-        if proposal.get("note"):
-            print(f"{line(proposal.get('id'))}: {line(proposal['note'])}")
     return 0
 
 
@@ -1179,7 +1154,6 @@ def parser() -> argparse.ArgumentParser:
             found.add_argument("path", metavar="PATH")
         else:
             found.add_argument("directory", metavar="DIR", nargs="?")
-    add("proposals", cmd_proposals, "list the changes that this program proposed")
     found = add("git-credential", cmd_git_credential, "for git: give it the secret")
     found.add_argument("action", metavar="get|store|erase")
     return top

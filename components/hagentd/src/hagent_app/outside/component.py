@@ -7,8 +7,8 @@ program. The parts:
 - ``clients.py``, ``oauth.py``, ``pages.py``: how a person gives access.
 - ``service.py``: what a program can do. Each call checks the access.
 - ``mcp.py``: the way to the service for a coding agent.
-- ``git_http.py``, ``push.py``, ``proposals.py``, ``stores.py``: clone a repository
-  and propose a change with git.
+- ``git_http.py``, ``push.py``, ``branches.py``: clone a repository and push a branch
+  with git.
 - ``remote/``: the command-line program for a person or a script.
 - ``discovery/``: the texts for a program that knows only the address.
 - ``api.py``: the page "Connected programs" of the settings.
@@ -27,6 +27,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.login.config import LoginOptions, login_options
 from hagent_app.outside.access import Accesses
 from hagent_app.outside.api import ProgramsApi
+from hagent_app.outside.branches import ProgramBranches
 from hagent_app.outside.clients import Clients
 from hagent_app.outside.discovery import OPEN_ROUTES as DISCOVERY_ROUTES
 from hagent_app.outside.discovery import Discovery
@@ -34,7 +35,6 @@ from hagent_app.outside.git_http import OPEN_ROUTES as GIT_ROUTES
 from hagent_app.outside.git_http import GitEndpoint
 from hagent_app.outside.mcp import McpEndpoint
 from hagent_app.outside.oauth import MCP_PATH, OPEN_ROUTES, OAuthServer
-from hagent_app.outside.proposals import Proposals
 from hagent_app.outside.remote import REMOTE_PATH, remote_routes
 from hagent_app.outside.service import Machine, OutsideService, Submit
 
@@ -81,14 +81,11 @@ class OutsideComponent:
         self.oauth = OAuthServer(
             self._live, self._origin_for, self._agent_names, clients
         )
-        # It also serves the agents, so it runs with the login off.
-        self.proposals = Proposals(machine, changed=self._publish)
+        self.branches = ProgramBranches(machine)
         self._mcp = McpEndpoint(self._parts, self._origin_for, __version__)
-        self._git = GitEndpoint(lambda: self.accesses, self._origin_for, self.proposals)
+        self._git = GitEndpoint(lambda: self.accesses, self._origin_for, self.branches)
         self._discovery = Discovery(self._origin_for)
-        self._api = ProgramsApi(
-            self._live, self._agent_names, self._on, self.proposals.recent
-        )
+        self._api = ProgramsApi(self._live, self._agent_names, self._on)
 
     def routes(self) -> list[web.RouteDef]:
         parts = (self._discovery, self.oauth, self._mcp, self._git, self._api)
@@ -108,19 +105,17 @@ class OutsideComponent:
                 cancel=self._cancel,
                 machine=self._machine,
                 secrets=self._secrets,
-                proposals=self.proposals.of_program,
             )
             accesses.on_less = self.service.drop_waiting
             # The app can stop between the end of an access and this step.
             await self.service.drop_waiting()
             self.accesses = accesses
-        await self.proposals.start(
-            ctx.db, ctx.config.data_dir, self.accesses, self.service
-        )
+        # Also with the login off: an older version can have proposals.
+        await self.branches.start(ctx.config.data_dir, self.accesses, self.service)
         self._options = options
 
     async def stop(self) -> None:
-        await self.proposals.stop()
+        await self.branches.stop()
         self._options = self.service = self._reader = None
         self.oauth.forget()
         accesses, self.accesses = self.accesses, None
@@ -149,7 +144,7 @@ class OutsideComponent:
     # ------------------------------------------------------ parts
 
     def _changed(self) -> None:
-        self.proposals.accesses_changed()
+        self.branches.accesses_changed()
         self._publish()
 
     def _publish(self) -> None:

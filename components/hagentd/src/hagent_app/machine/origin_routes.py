@@ -18,7 +18,14 @@ from typing import TYPE_CHECKING, Final
 
 from aiohttp import web
 
-from hagent_app.machine.origin import MAX_TRANSFERS, STAGE, OriginError, rule
+from hagent_app.machine.origin import (
+    MAX_TRANSFERS,
+    ONLY_DELETES,
+    STAGE,
+    OriginError,
+    of_program,
+    rule,
+)
 from hagent_app.machine.repos import RepoError, key_of
 from hagent_app.repos.serve import (
     RECEIVE,
@@ -40,7 +47,7 @@ if TYPE_CHECKING:
 
 GIT_PREFIX: Final = "/git/"
 _BASE: Final = GIT_PREFIX + "{name}.git"
-_STATUS: Final = {"not_found": 404, "way_copy": 403}
+_STATUS: Final = {"not_found": 404}
 
 
 class OriginRoutes:
@@ -100,16 +107,19 @@ class OriginRoutes:
         with self._http.count(agent_id):
             if service == RECEIVE:
                 self._http.room()
-                async with self._repos.origin(agent_id, name) as key:
-                    data = await self._origins.advertise(key, revision)
+                async with self._repos.store(agent_id, name) as (key, way):
+                    if way == "origin":
+                        await self._origins.refresh(key, revision)
+                    data = await self._origins.advertise(key, way)
             elif service == UPLOAD:
                 version(request)
-                async with self._repos.origin(agent_id, name) as key:
-                    await self._origins.refresh(key, revision)
+                async with self._repos.store(agent_id, name) as (key, way):
+                    if way == "origin":
+                        await self._origins.refresh(key, revision)
                 async with (
                     asyncio.timeout(WAIT_SECONDS),
                     contextlib.aclosing(
-                        self._origins.upload(key, "--http-backend-info-refs")
+                        self._origins.upload(key, way, "--http-backend-info-refs")
                     ) as out,
                 ):
                     data = b"".join([chunk async for chunk in out])
@@ -128,12 +138,13 @@ class OriginRoutes:
             async with self._http.body(
                 request, limit, agent_id, contextlib.nullcontext()
             ) as (body, _):
-                async with self._repos.origin(agent_id, name) as key:
-                    await self._origins.ready(key, revision)
+                async with self._repos.store(agent_id, name) as (key, way):
+                    if way == "origin":
+                        await self._origins.ready(key, revision)
                 async with self._http.transfer():
                     return await self._http.send(
                         request,
-                        self._origins.upload(key, stdin=body),
+                        self._origins.upload(key, way, stdin=body),
                         contextlib.nullcontext(),
                     )
 
@@ -161,17 +172,25 @@ class OriginRoutes:
                         contextlib.nullcontext(),
                         start,
                     ) as (body, size),
-                    self._repos.origin(agent_id, name) as key,
+                    self._repos.store(agent_id, name) as (key, way),
                 ):
-                    refusal = await self._origins.push(
-                        key,
-                        revision,
-                        push,
-                        body,
-                        size,
-                        place=self._http.transfer,
-                        gone=lambda: gone(request),
-                    )
+                    if of_program(push.branch):
+                        # The rule let only a delete pass.
+                        refusal = await self._origins.delete_of_program(
+                            key, revision, push
+                        )
+                    elif way == "copy":
+                        refusal = ONLY_DELETES
+                    else:
+                        refusal = await self._origins.push(
+                            key,
+                            revision,
+                            push,
+                            body,
+                            size,
+                            place=self._http.transfer,
+                            gone=lambda: gone(request),
+                        )
         except PushError as err:
             if err.push is None:
                 raise RefusedError(400, err.message) from None

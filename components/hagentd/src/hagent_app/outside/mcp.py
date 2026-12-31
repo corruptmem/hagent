@@ -33,7 +33,7 @@ from aiohttp import web
 from hagent_app import json_text
 from hagent_app.http.errors import json_response
 from hagent_app.ingress.origin import from_origins
-from hagent_app.outside.access import MESSAGE, PROPOSE, READ, Access, Accesses
+from hagent_app.outside.access import MESSAGE, READ, Access, Accesses
 from hagent_app.outside.oauth import MCP_PATH, RESOURCE_TAIL
 from hagent_app.outside.service import MAX_WAIT, OutsideError, OutsideService
 
@@ -107,7 +107,8 @@ class Tool:
 
 
 async def _list_agents(s: OutsideService, a: Access, _args: Mapping[str, Any]) -> Any:
-    return {"agents": await s.list_agents(a)}
+    # The live access: a person can change the permissions at each time.
+    return {"agents": await s.list_agents(a), "permissions": s.permissions(a)}
 
 
 async def _send(s: OutsideService, a: Access, args: Mapping[str, Any]) -> Any:
@@ -128,17 +129,14 @@ async def _read(s: OutsideService, a: Access, args: Mapping[str, Any]) -> Any:
     return await s.read(a, args["agent"], args["repository"], args["path"])
 
 
-async def _proposals(s: OutsideService, a: Access, _args: Mapping[str, Any]) -> Any:
-    return {"proposals": await s.proposals_of(a)}
-
-
 TOOLS: Final = (
     Tool(
         "list_agents",
         "List agents",
-        "List the agents that you can reach, with their repositories. git_urls has the "
+        "List the agents that you can reach, with their repositories. permissions says "
+        "what you may do: message, read, propose. git_urls has the "
         "address of each repository for git clone. With the permission propose you can "
-        "push a branch there: it becomes a proposal for the agent.",
+        "push a branch there: the agent gets it and decides if it merges it.",
         _schema(()),
         _list_agents,
     ),
@@ -196,15 +194,6 @@ TOOLS: Final = (
         ),
         _read,
         READ,
-    ),
-    Tool(
-        "list_proposals",
-        "List your proposals",
-        "List the changes that you proposed with git push, newest first. state is "
-        "open, merged, declined (note has the reason) or withdrawn.",
-        _schema(()),
-        _proposals,
-        PROPOSE,
     ),
 )
 _BY_NAME: Final = {t.name: t for t in TOOLS}

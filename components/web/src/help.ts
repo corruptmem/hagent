@@ -546,17 +546,9 @@ export const PROGRAMS = {
     },
     propose: {
       label: "Propose changes",
-      help: "It can send a branch. The agent decides if it uses the change.",
+      help: "It can push branches of its own. The agent decides if it merges them.",
     },
   },
-  proposals: "Proposed changes",
-  states: {
-    open: "Open",
-    merged: "Merged",
-    declined: "Declined",
-    withdrawn: "Withdrawn",
-  },
-  noTitle: "(no title)",
   token: "Token",
   by: "Connected by",
   used: (ago: string) => `Used ${ago}`,

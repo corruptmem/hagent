@@ -14,7 +14,6 @@ const jobs: Record<string, string> = {
   files: "Chat files",
   traces: "Traces",
   scheduler: "Scheduler",
-  proposals: "Proposals",
   versions: "Machine versions",
 };
 

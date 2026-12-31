@@ -107,8 +107,6 @@ HOOK_DECISIONS = "machine_port_optins"
 # The connected programs and their secrets (TASK-274).
 OUTSIDE_TOKENS = "outside_tokens"
 OUTSIDE_ACCESS = "outside_access"
-# The changes that they propose (TASK-274.4): the export leaves out the commits.
-OUTSIDE_PROPOSALS = "outside_proposals"
 # The export ends with an error when the pause of the git writes is this
 # close to its end (``PAUSE_MAX_SECONDS``): the app could then commit
 # during the copy of the repositories.
@@ -142,9 +140,10 @@ LEFT_OUT: Mapping[str, str] = {
     "it can hold a deploy key",
     "machine-templates-known_hosts": "a file of the removed machine templates",
     "machine-repos": "the mirrors of the git repositories of machines "
-    "(TASK-241.7); the app copies them again from the machines",
-    "machine-proposals": "the changes that connected programs propose "
-    "(TASK-274.4); a program pushes again after a restore",
+    "(TASK-241.7); the app copies them again from the machines, and a program "
+    "pushes its branches again",
+    "machine-proposals": "the proposals of an older version (TASK-274.4); the app "
+    "moves them to machine-repos",
     "sandbox-probe": "a work folder of the removed code harness",
     "sandbox-rules": "a work folder of the removed code harness",
     # The name is text here, as TEMPLATE_KEYS: github/store.py GITHUB_FILE.
@@ -445,7 +444,7 @@ class _Draft:
 def _drop_keys(database: Path) -> None:
     """Remove the provider API keys, the deploy keys of the machine templates
     (TASK-210.30), the login sessions (TASK-267.1), the devices of Web Push
-    (TASK-267.4), the connected programs with their proposals (TASK-274) and the
+    (TASK-267.4), the connected programs (TASK-274) and the
     decisions on the webhook ports with a secret (TASK-293.17) from the copy, and their
     bytes. Such a port waits for the operator after a restore."""
     conn = sqlite3.connect(database, autocommit=True)
@@ -461,7 +460,6 @@ def _drop_keys(database: Path) -> None:
             SESSIONS,
             OUTSIDE_TOKENS,
             OUTSIDE_ACCESS,
-            OUTSIDE_PROPOSALS,
         ):
             found = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",

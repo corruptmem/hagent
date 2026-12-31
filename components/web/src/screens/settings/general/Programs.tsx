@@ -20,7 +20,6 @@ import {
 import { PROGRAMS } from "../../../help";
 import { ago, when } from "../../inspect/format";
 import { SettingCard } from "../parts";
-import { Proposals } from "./Proposals";
 import { ChangeDialog, TokenDialog } from "./ProgramDialogs";
 
 type Open =
@@ -87,7 +86,6 @@ export function Programs() {
           </ul>
         ) : null}
       </SettingCard>
-      <Proposals />
       {data?.available ? (
         <SettingCard title={PROGRAMS.otherCommand} help={PROGRAMS.otherHelp}>
           <CopyText

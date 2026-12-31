@@ -61,7 +61,6 @@ from hagent_app.machine.messages import parse_traceparent
 from hagent_app.machine.note_routes import NoteRoutes
 from hagent_app.machine.origin_routes import GIT_PREFIX, OriginRoutes
 from hagent_app.machine.output_routes import OutputRoutes
-from hagent_app.machine.proposal_routes import AgentProposals, ProposalRoutes
 from hagent_app.machine.radio_routes import RadioChannel, RadioRoutes
 from hagent_app.machine.radio_stream import RadioStreamRoutes, RadioStreams
 from hagent_app.machine.repo_routes import RepoRoutes
@@ -263,8 +262,6 @@ class ChannelServices:
     inputs: InputsComponent | None = None
     # The registered git repositories (TASK-241.7).
     repos: MachineRepos | None = None
-    # The changes that connected programs propose (TASK-274.4).
-    proposals: AgentProposals | None = None
     # The reads of the radio store (TASK-254.3).
     radio: RadioChannel | None = None
     # The live radio streams (TASK-254.4).
@@ -564,10 +561,6 @@ class ChannelServer:
             RepoRoutes(services.repos, channel_error, lambda r: r.app[AGENT]).add(app)
         if self._origins is not None:
             self._origins.add(app, agent_id)
-        if services.proposals is not None:
-            ProposalRoutes(
-                services.proposals, channel_error, lambda r: r.app[AGENT]
-            ).add(app)
         if services.radio is not None:
             RadioRoutes(services.radio, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.radio_streams is not None:
