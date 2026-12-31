@@ -240,6 +240,12 @@ class Worker:
         finally:
             await self._give_back()
 
+    @property
+    def idle(self) -> bool:
+        """True when no turn runs and no item waits for one. A parked item can wait
+        for new settings, so it does not count."""
+        return not self._busy and not self._held
+
     def _show(self) -> None:
         """Tell the terminal what the agent does. Others can see it, so it has no text
         of a prompt."""

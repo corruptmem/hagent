@@ -1,7 +1,8 @@
 """The machine images of new agents (TASK-264.2, design-machine section 19).
 
 An **image** is the root file system that a new machine starts from. A
-release publishes it as one file, with a second file that holds its SHA-256.
+release publishes it as one file, with a second file that holds its SHA-256. A
+third file can hold its manifest (``manifest.py``): its skills and its settings.
 ``Images`` finds the release, downloads the file, checks it and imports it
 into Incus.
 
@@ -14,6 +15,7 @@ The file is untrusted:
 - the SHA-256 must be the one that the person saw. A hash from the same server
   protects against a damaged file only, not against a bad publisher;
 - ``image_tar.py`` reads the file in its own process and unpacks nothing;
+- the manifest in the file must be the one that the release showed;
 - the metadata of the image comes only from this module. Incus gets it as a
   separate file, so no template or property of the download has an effect.
 
@@ -24,7 +26,9 @@ the clean-up never removes an image between its import and its first agent.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import logging
@@ -44,6 +48,7 @@ import aiohttp
 
 from hagent_app.common.threads import run_to_end
 from hagent_app.machine import image_tar
+from hagent_app.machine import manifest as manifests
 from hagent_app.machine.incus import (
     IMAGE_MARK,
     IMAGE_PROPERTY,
@@ -51,9 +56,11 @@ from hagent_app.machine.incus import (
     IncusClient,
     IncusError,
 )
+from hagent_app.machine.manifest import ManifestError
 from hagent_app.skills.fetch import FetchError, HttpFetcher, HttpStatusError
 
 if TYPE_CHECKING:
+    from hagent_app.machine.manifest import Manifest
     from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
@@ -68,6 +75,9 @@ MAX_FILE_BYTES = 1024 * MIB
 # About 5 Mbit/s for the published image. The person waits for the create.
 DOWNLOAD_SECONDS = 900.0
 MAX_HASH_FILE_BYTES = 4096
+# The answers of a server for a file that it does not have. A store of files can
+# answer 403 for it. An error here cannot hide a manifest: the import compares.
+_NO_FILE = frozenset({403, 404, 410})
 # Incus writes the file up to two more times, as a rule on the same disk.
 KEEP_FREE_BYTES = 2048 * MIB
 INSPECT_SECONDS = 300.0
@@ -96,25 +106,38 @@ class ImageError(Exception):
 @dataclass(frozen=True, slots=True)
 class Source:
     """One published file. ``address`` is what the person or the setting gave,
-    ``url`` is the file of this release."""
+    ``url`` is the file of this release. ``manifest`` has the bytes of its
+    manifest, or ``None`` when it has none."""
 
     address: str
     url: str
     release: str | None
     sha256: str
+    manifest: bytes | None = None
 
     def to_data(self) -> dict[str, Any]:
-        return asdict(self)
+        """The facts for the API, with the checked manifest and its hash. The page
+        names the hash in the create."""
+        data = asdict(self)
+        raw, found = data.pop("manifest"), known(self.manifest)
+        return {
+            **data,
+            "manifest": None if found is None else found.to_data(),
+            "manifest_sha256": manifest_hash(raw),
+        }
 
 
 @dataclass(frozen=True, slots=True)
 class Image:
     """An image in Incus. ``size``: the bytes of its unpacked files. ``seconds``:
-    the time limit of a create, or ``None`` for the one of each Incus call."""
+    the time limit of a create, or ``None`` for the one of each Incus call.
+    ``manifest``: the bytes of the manifest in the image, empty for an image with no
+    manifest, or ``None`` when an older hagent imported it and did not look."""
 
     fingerprint: str
     size: int
     seconds: float | None = None
+    manifest: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +150,22 @@ class AgentImage:
 
     def to_data(self) -> dict[str, Any]:
         return {**self.source.to_data(), "created_at": self.created_at}
+
+
+def manifest_hash(raw: bytes | None) -> str | None:
+    return None if raw is None else hashlib.sha256(raw).hexdigest()
+
+
+def known(raw: bytes | None) -> Manifest | None:
+    """The manifest in ``raw``, or ``None`` with no manifest. The bytes of a copied
+    image can come with no check. A bad one counts as none."""
+    if not raw:
+        return None
+    try:
+        return manifests.parse(raw)
+    except ManifestError as err:
+        _LOG.warning("a machine image has a bad manifest: %s", err)
+        return None
 
 
 def size_mib(size: int) -> int:
@@ -190,23 +229,47 @@ def _fetch_error(err: FetchError, what: str) -> ImageError:
 
 
 def insert_agent(
-    conn: sqlite3.Connection, agent_id: str, source: Source, size: int
+    conn: sqlite3.Connection, agent_id: str, source: Source, image: Image
 ) -> None:
     """The image row of a new agent, in the transaction of its create."""
     conn.execute(
         "INSERT INTO machine_agent_images"
-        " (agent_id, address, url, release, sha256, size, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        " (agent_id, address, url, release, sha256, size, created_at, manifest)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             agent_id,
             source.address,
             source.url,
             source.release,
             source.sha256,
-            size,
+            image.size,
             datetime.now(UTC).isoformat(),
+            image.manifest or source.manifest,
         ),
     )
+
+
+def _unread(image: Image, source: Source) -> bool:
+    """True when an older hagent imported the image and did not read its manifest,
+    and the release has one. The app then reads the file again."""
+    return image.manifest is None and source.manifest is not None
+
+
+def _same_manifest(found: bytes | None, source: Source) -> None:
+    """Refuse an image with another manifest than the one of its release. The page
+    showed that one to the person."""
+    if found is None or found == (source.manifest or b""):
+        return
+    if source.manifest is None:
+        msg = (
+            "the image has a manifest, but its release does not show it (the file"
+            f" {manifests.SUFFIX} next to the image is missing)"
+        )
+    elif not found:
+        msg = "the release shows a manifest, but the image has none"
+    else:
+        msg = "the manifest in the image is not the one that its release shows"
+    raise ImageError("manifest_mismatch", msg)
 
 
 class Images:
@@ -231,6 +294,8 @@ class Images:
         # The unpacked size of the image of each agent with a record. The
         # root disk of a machine needs it (``size_mib_of``).
         self._sizes: dict[str, int] = {}
+        # The manifest of the image of each agent that has one.
+        self._manifests: dict[str, bytes] = {}
 
     # ------------------------------------------------------------ reads
 
@@ -238,10 +303,11 @@ class Images:
         """Read the sizes, and remove the files that a killed app left."""
         rows = await self._db.run(
             lambda c: c.execute(
-                "SELECT agent_id, size FROM machine_agent_images"
+                "SELECT agent_id, size, manifest FROM machine_agent_images"
             ).fetchall()
         )
         self._sizes = {r["agent_id"]: r["size"] for r in rows}
+        self._manifests = {r["agent_id"]: r["manifest"] for r in rows if r["manifest"]}
 
         def clean() -> None:
             self._work.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -256,6 +322,10 @@ class Images:
         size = self._sizes.get(agent_id)
         return None if size is None else size_mib(size)
 
+    def manifest_of(self, agent_id: str) -> Manifest | None:
+        """The manifest of the image that the agent started from."""
+        return known(self._manifests.get(agent_id))
+
     async def record(self, agent_id: str) -> AgentImage | None:
         row = await self._db.run(
             lambda c: c.execute(
@@ -264,14 +334,20 @@ class Images:
         )
         if row is None:
             return None
-        source = Source(row["address"], row["url"], row["release"], row["sha256"])
+        source = Source(
+            row["address"],
+            row["url"],
+            row["release"],
+            row["sha256"],
+            row["manifest"] or None,
+        )
         return AgentImage(source, row["size"], row["created_at"])
 
     async def resolve(self, address: str) -> Source:
         """The release that ``address`` gives now. The app reads only the small
-        file with the hash. The request or a same-host redirect can name the
-        release. Keep that address so the image and hash come from the same
-        release."""
+        files with the hash and the manifest. The request or a same-host redirect
+        can name the release. Keep that address so that the image, the hash and the
+        manifest come from the same release."""
         address = address.strip()
         parts = urlsplit(address)
         if parts.query or parts.fragment or not parts.path.strip("/"):
@@ -289,17 +365,40 @@ class Images:
             raise ImageError("no_hash", msg)
         # The first hop is the hash request itself. A tagged GitHub address
         # can redirect straight to the temporary address of the asset.
+        url, name = address, None
         for hop in found.hops:
             at = urlsplit(hop)
             release = _RELEASE.search(at.path)
             if release is not None and at.netloc == parts.netloc:
-                url = hop.removesuffix(".sha256")
-                return Source(address, url, release.group(1), hashed.group(1))
-        return Source(address, address, None, hashed.group(1))
+                url, name = hop.removesuffix(".sha256"), release.group(1)
+                break
+        return Source(address, url, name, hashed.group(1), await self._manifest(url))
 
-    async def imported(self, sha256: str) -> bool:
+    async def _manifest(self, url: str) -> bytes | None:
+        """The manifest of the release of the image at ``url``, after the check, or
+        ``None`` when the release has none."""
+        what = "cannot read the manifest of the image"
+        try:
+            found = await self.fetcher.get(
+                url + manifests.SUFFIX, max_bytes=manifests.MAX_BYTES
+            )
+        except HttpStatusError as err:
+            if err.status in _NO_FILE:
+                return None
+            raise _fetch_error(err, what) from err
+        except FetchError as err:
+            raise _fetch_error(err, what) from err
+        try:
+            manifests.parse(found.data)
+        except ManifestError as err:
+            msg = f"the manifest of the image is not valid: {err}"
+            raise ImageError("manifest_invalid", msg) from err
+        return found.data
+
+    async def imported(self, source: Source) -> bool:
         """True when a create needs no download."""
-        return await self._ready(sha256) is not None
+        found = await self._ready(source.sha256)
+        return found is not None and not _unread(found, source)
 
     async def of_agent(self, agent_id: str) -> Image:
         """The image for the new machine of ``agent_id``. It downloads the
@@ -323,20 +422,32 @@ class Images:
     # ----------------------------------------------------------- writes
 
     @contextlib.asynccontextmanager
-    async def hold(self, source: Source) -> AsyncIterator[Image]:
+    async def hold(
+        self, source: Source, *, shown: bool = False
+    ) -> AsyncIterator[Image]:
         """The image of ``source``, after a download when Incus has none. The
         clean-up waits until the block ends, so the caller writes the row of
-        its agent in the block."""
+        its agent in the block.
+
+        ``shown``: ``source`` is from ``resolve``, so its manifest is the one that
+        the release shows. The image must then have the same manifest."""
         async with self._lock:
             found = await self._ready(source.sha256)
-            yield found if found is not None else await self._import(source)
+            if found is None or _unread(found, source):
+                found = await self._import(source, shown=shown)
+            elif shown:
+                _same_manifest(found.manifest, source)
+            yield found
 
-    def created(self, agent_id: str, size: int) -> None:
+    def created(self, agent_id: str, source: Source, image: Image) -> None:
         """The row of the agent is in the database."""
-        self._sizes[agent_id] = size
+        self._sizes[agent_id] = image.size
+        if manifest := image.manifest or source.manifest:
+            self._manifests[agent_id] = manifest
 
     def forget(self, agent_id: str) -> None:
         self._sizes.pop(agent_id, None)
+        self._manifests.pop(agent_id, None)
 
     async def _ready(self, sha256: str) -> Image | None:
         rows = await self._db.run(
@@ -351,7 +462,7 @@ class Images:
             if await self._incus.own_image(fingerprint):
                 if row["state"] != "ready":
                     await self._mark(fingerprint, "ready")
-                return Image(fingerprint, row["size"])
+                return Image(fingerprint, row["size"], manifest=row["manifest"])
         return None
 
     async def _mark(self, fingerprint: str, state: str) -> None:
@@ -369,14 +480,14 @@ class Images:
             )
         )
 
-    async def _import(self, source: Source) -> Image:
+    async def _import(self, source: Source, *, shown: bool) -> Image:
         path = self._work / f"{secrets.token_hex(8)}.tar.xz"
         try:
-            return await self._import_file(source, path)
+            return await self._import_file(source, path, shown=shown)
         finally:
             await run_to_end(lambda: path.unlink(missing_ok=True))
 
-    async def _import_file(self, source: Source, path: Path) -> Image:
+    async def _import_file(self, source: Source, path: Path, *, shown: bool) -> Image:
         metadata = metadata_tar(source.sha256)
         _LOG.info("downloading the machine image %s", source.url)
         try:
@@ -391,7 +502,9 @@ class Images:
                 " The file is damaged or not the one of this release"
             )
             raise ImageError("hash_mismatch", msg)
-        size = await self._inspect(path)
+        size, manifest = await self._inspect(path)
+        if shown:
+            _same_manifest(manifest, source)
         fingerprint = saved.prefixed
         # An image that is there with no row of this install is not its own. A row
         # is there when Incus ended an earlier import after the time limit.
@@ -400,14 +513,15 @@ class Images:
         await self._db.run(
             lambda c: c.execute(
                 "INSERT OR REPLACE INTO machine_images"
-                " (fingerprint, sha256, size, state, own, created_at)"
-                " VALUES (?, ?, ?, 'importing', ?, ?)",
+                " (fingerprint, sha256, size, state, own, created_at, manifest)"
+                " VALUES (?, ?, ?, 'importing', ?, ?, ?)",
                 (
                     fingerprint,
                     source.sha256,
                     size,
                     int(own),
                     datetime.now(UTC).isoformat(),
+                    manifest,
                 ),
             )
         )
@@ -415,7 +529,7 @@ class Images:
             await self._send(metadata, path, fingerprint)
         await self._mark(fingerprint, "ready")
         _LOG.info("imported the machine image %s as %s", source.url, fingerprint[:12])
-        return Image(fingerprint, size)
+        return Image(fingerprint, size, manifest=manifest)
 
     async def _imported_before(self, fingerprint: str) -> bool:
         row = await self._db.run(
@@ -436,8 +550,9 @@ class Images:
             msg = f"Incus did not import the image: {err or type(err).__name__}"
             raise ImageError("import_failed", msg) from err
 
-    async def _inspect(self, path: Path) -> int:
-        """Check the content of the file. Return its unpacked size."""
+    async def _inspect(self, path: Path) -> tuple[int, bytes]:
+        """Check the content of the file. Return its unpacked size and the bytes of
+        its manifest: empty with no manifest."""
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
@@ -472,7 +587,7 @@ class Images:
                 f" needs version {CONTRACT}"
             )
             raise ImageError("contract_mismatch", msg)
-        return int(found["size"])
+        return int(found["size"]), base64.b64decode(found["manifest"] or "")
 
     async def clean_up(self) -> None:
         """Remove each image that this install imported and that nothing uses.

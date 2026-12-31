@@ -119,6 +119,8 @@ MACHINE = HarnessDescriptor(
             "machine.provider_tools",
             # TASK-241.7: the remote of each registered repository.
             "machine.repos",
+            # TASK-297.1: the skills and the settings of the template.
+            "machine.template",
         }
     ),
     # The definition view shows only the fields that the machine path reads

@@ -22,7 +22,7 @@ import {
   type MachineRunState,
   type MachineState,
 } from "../../../api/machineState";
-import { machineNewApi, machineNewKeys } from "../../../api/machineNew";
+import { imageQuery } from "../imageQuery";
 import { agentQuery } from "../../../api/queries";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
@@ -212,12 +212,7 @@ function Machine({
 /** The release and the hash of the image that the agent started from
  * (TASK-264.2). An older agent has no record. */
 function Origin({ agentId }: { agentId: string }) {
-  const { data } = useQuery({
-    queryKey: machineNewKeys.image(agentId),
-    queryFn: () => machineNewApi.image(agentId),
-    staleTime: Infinity,
-    retry: false,
-  });
+  const { data } = useQuery(imageQuery(agentId));
   if (!data?.image) return null;
   const { address, release, sha256 } = data.image;
   return (

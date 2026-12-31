@@ -1,8 +1,8 @@
-"""The brief and the skills of ``/hagent/run``.
+"""The brief and the skills of ``/hagent/run``, and the skills of this template.
 
 The app replaces the files when a fact changes, so the agent reads them at
 each run. A machine can have no ``/hagent/run``: the brief then comes from
-``GET /self``, and the run has no skills.
+``GET /self``, and the run has only the skills of the template.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pydantic_ai.messages import Authority
 from pydantic_ai_harness import Skills
 
 from agent_cli.journal import log_cause
+from agent_cli.template import switched_off
 
 log = logging.getLogger(__name__)
 
@@ -65,16 +66,33 @@ def _trusted(folder: Path) -> tuple[dict[str, Authority], str]:
 
 
 def skills(
-    folder: Path,
+    folder: Path, own: Path
 ) -> tuple[list[AbstractCapability[Any]], dict[str, Authority], str]:
-    """The capability that offers the skills of ``folder``, the levels of its
-    paths for the workspace of the run, and a note for the instructions.
+    """The capabilities that offer the skills of ``folder`` and of the template
+    (``own``), the levels of their paths for the workspace of the run, and a note for
+    the instructions.
 
     The harness puts a skill of the operator into the instructions. It gives
     each other skill only as tool output (``list_skills``, ``load_skill``), so
-    its text never reads as an instruction of the operator."""
-    if not (folder / "skills").is_dir():
-        return [], {}, ""
-    levels, note = _trusted(folder)
-    found = Skills[Any](str(folder / "skills"), duplicate_names="keep_first")
-    return [found], levels, note
+    its text never reads as an instruction of the operator. The skills of the template
+    are a part of the program of the agent, as ``instructions.md`` is."""
+    found: list[AbstractCapability[Any]] = []
+    levels: dict[str, Authority] = {}
+    note = ""
+    # The first one wins: a skill that the operator installed replaces one of the
+    # template with the same name.
+    if (folder / "skills").is_dir():
+        levels, note = _trusted(folder)
+        found.append(Skills[Any](str(folder / "skills"), duplicate_names="keep_first"))
+    if own.is_dir():
+        levels[str(own)] = "operator"
+        found.append(
+            Skills[Any](
+                str(own),
+                exclude=switched_off(folder, own),
+                duplicate_names="keep_first",
+                unknown_names="skip",
+            )
+        )
+    # One catalogue: two of them with the same name of a skill fail the run.
+    return [Skills.combine(found)] if found else [], levels, note

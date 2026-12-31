@@ -11,7 +11,7 @@ import {
   kindOf,
   type Access,
 } from "../haAccess";
-import type { Saving } from "./PermissionsPanel";
+import type { Saving } from "../useSave";
 
 type Picker = "name" | "devices" | "labels";
 const LABELS = {

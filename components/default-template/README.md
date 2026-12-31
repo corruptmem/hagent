@@ -19,7 +19,7 @@ The image needs Docker with Buildx. The scenes need Docker.
 |---|---|
 | `mise run scenes` | Plays scenes in a room with real agents, and writes a report. |
 | `mise run check-agent` | Runs the lint, the types and the tests of the agent. |
-| `mise run image` | Builds `image/out/machine.tar.xz` and its SHA-256. |
+| `mise run image` | Builds `image/out/machine.tar.xz`, its SHA-256 and its manifest. |
 | `mise run image-test` | Tests the content of the built file. |
 
 ## Try the agent
@@ -78,6 +78,7 @@ release. The app starts new machines from the tag in `DEFAULT_IMAGE_URL`.
 ```
 https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz
 https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz.sha256
+https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz.manifest.json
 ```
 
 After you publish the image and its hash file, change the line with
@@ -104,6 +105,7 @@ compression. It must have these parts:
 | `/hagent/ipc`, `/hagent/bin`, `/hagent/run`: empty folders | hagent mounts its socket, its tools and its files there. |
 | Each service and each login shell loads `/hagent/run/env` | The file has the addresses of hagent and of the network proxy. |
 | `/etc/hagent-image` with the line `IMAGE_VERSION=12` | The version of this contract. |
+| `/etc/hagent-manifest.json` (not required) | The **manifest**: the skills and the settings that the operator can choose. The same bytes are at the address of the image with `.manifest.json` at its end. |
 
 hagent shows the journal of `agentd.service` as the log of the agent. When the program
 ends 3 times with no read of the inbox `default`, the operator sees the last lines in the
@@ -239,6 +241,41 @@ ends a turn with no answer has none. `delivered` is false when the result is not
 Each line of stdin is `{"type": "prompt", "text": "..."}` or `{"type": "stop"}`. A stop
 ends the turn that runs, and each prompt before the stop that did not start. Each of them
 gets its own `turn_failed`. The session goes on with the next line.
+
+### The skills and the settings
+
+A **skill** is a guide for one kind of work. The agent sees the name and the description
+of each skill, and loads the text only when it needs it.
+
+- **The skills of this template** are in `agentd/skills`, and in the machine in
+  `/srv/agent/skills`. The agent owns them and can change them. Only the main session
+  has skills.
+- **The skills of hagent** are in `/hagent/run/skills`. When a skill of hagent has the
+  name of a skill of the template, the one of hagent applies.
+- **The settings** are variables of `agentd.service`. `settings.env` names each one.
+
+The operator chooses on the page of the agent. hagent writes the choices to
+`/hagent/run/template.json`: which skills are on, and the values of the settings. The
+first value that exists applies:
+
+1. A line in `/srv/agent/settings.env`. The agent owns this file, and it starts with no
+   active line. It has no switch for a skill.
+2. The choice of the operator in `template.json`.
+3. The default of the manifest. This is also so with an older app, which writes no
+   `template.json`.
+
+A change of a skill applies from the next turn. After a change of a setting, the main
+session ends when no turn runs, and `agentd` starts it again.
+
+`src/agent_cli/template.py` makes the manifest from the files of `skills` and from its
+own list of settings. The build runs it. So the manifest always fits the image. To add a
+skill:
+
+1. Write `agentd/skills/<name>/SKILL.md`. The model reads the `description`. The operator
+   reads `title` and `summary` of `metadata`. With `default: off` in `metadata`, the skill
+   is off until the operator switches it on.
+2. Name each file of the skill in `image/tests/test_content.py`.
+3. Name the skill in the section "Your skills" of `instructions.md`.
 
 ### The files of the agent
 
