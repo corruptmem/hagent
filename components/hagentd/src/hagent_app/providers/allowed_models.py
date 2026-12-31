@@ -55,6 +55,8 @@ from hagent_app.providers.errors import ProviderError
 ENTRY_PATTERN = r"^(?:[a-z0-9_*?\[\]!-]+/\S+|\*[^\s/]*)$"
 MAX_ENTRIES = 200
 DEFAULT_ALLOWED_MODELS: tuple[str, ...] = ("*",)
+# The model of a new agent, when the list permits it.
+DEFAULT_MODEL = ("openai", "gpt-6-luna")
 
 AllowedModelEntry = Annotated[
     str, Field(min_length=1, max_length=200, pattern=ENTRY_PATTERN)
@@ -73,10 +75,14 @@ def model_allowed(patterns: Iterable[str], provider: str, model: str) -> bool:
 
 
 def first_offers(patterns: Sequence[str]) -> list[str]:
-    """The ordered keys before the catalogue matches (TASK-281.6)."""
+    """The ordered keys before the catalogue matches (TASK-281.6).
+
+    The default model comes first, but a list that names it keeps its own order
+    (TASK-296)."""
     keys = [entry for entry in patterns if not set(entry) & set("*?[")]
-    if model_allowed(patterns, "openai", "gpt-5-mini"):
-        keys.insert(0, "openai/gpt-5-mini")
+    default = model_key(*DEFAULT_MODEL)
+    if default not in keys and model_allowed(patterns, *DEFAULT_MODEL):
+        keys.insert(0, default)
     return list(dict.fromkeys(keys))
 
 

@@ -152,13 +152,18 @@ def test_the_migration_changes_a_stored_empty_list() -> None:
 @pytest.mark.parametrize(
     ("patterns", "keys"),
     [
-        (("*",), ["openai/gpt-5-mini"]),
-        (("openrouter/a/b", "openai/*"), ["openai/gpt-5-mini", "openrouter/a/b"]),
+        (("*",), ["openai/gpt-6-luna"]),
+        (("openrouter/a/b", "openai/*"), ["openai/gpt-6-luna", "openrouter/a/b"]),
         (
             ("openrouter/a/*", "openrouter/a/b", "openai/c"),
             ["openrouter/a/b", "openai/c"],
         ),
-        (("openai/gpt-5-mini",), ["openai/gpt-5-mini"]),
+        (("openai/gpt-6-luna",), ["openai/gpt-6-luna"]),
+        # A list that names the default model keeps its own order.
+        (
+            ("openrouter/a/b", "openai/gpt-6-luna", "*"),
+            ["openrouter/a/b", "openai/gpt-6-luna"],
+        ),
         # Only catalogue matches can supply a model for this pattern.
         (("openrouter/a/*",), []),
     ],

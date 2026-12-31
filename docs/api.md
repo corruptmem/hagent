@@ -1125,7 +1125,7 @@ current definition, the app adds no version. `base_version` works as in
   the default harness. `budget.daily_usd` is the setting
   `agent_daily_budget_usd` of that harness. The program chooses the model.
   The channel offers the previous choice first if permitted. Next come
-  `openai/gpt-5-mini` if permitted, literal entries in setting order,
+  `openai/gpt-6-luna` if a pattern permits it, literal entries in setting order,
   and catalogue matches. See "Read the model permissions of a machine".
 - `GET api/agents/{id}/defaults` returns
   `{"definition": <definition>}`: the **default
