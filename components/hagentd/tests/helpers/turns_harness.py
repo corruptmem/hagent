@@ -96,7 +96,7 @@ class TurnsHarness(BaseHarness):
         return await run.fallback(reason, error=turn.error)  # type: ignore[arg-type]
 
 
-def turns_router(turns: Turns, *, models: Any = None) -> RouterComponent:
+def turns_router(turns: Turns) -> RouterComponent:
     """A router whose machine agents run the fake ``turns``.
 
     An app start in an earlier test of the same process can record the
@@ -105,6 +105,6 @@ def turns_router(turns: Turns, *, models: Any = None) -> RouterComponent:
     available."""
     for kind in DESCRIPTORS.kinds():
         DESCRIPTORS.record(kind, None, runs=True)
-    router = RouterComponent(models=models)
+    router = RouterComponent()
     router.harnesses.bind(TurnsHarness(turns))
     return router

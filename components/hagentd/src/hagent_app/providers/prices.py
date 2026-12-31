@@ -47,7 +47,6 @@ longer one, and ``TokenUsage.cache_write_5m_tokens`` counts the other writes.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -567,8 +566,3 @@ def genai_rates(model_price: Any, input_tokens: int) -> Rates | None:
             getattr(model_price, "cache_write_mtok", None), input_tokens
         ),
     )
-
-
-def load_openrouter_rows(rows: list[tuple[str, str, str]]) -> dict[str, Any]:
-    """Turn ``(model, pricing JSON, fetched_at)`` rows into a price mapping."""
-    return {model: json.loads(pricing) for model, pricing, _ in rows}

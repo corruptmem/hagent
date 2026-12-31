@@ -21,7 +21,7 @@ async with meter.call(spec, estimate) as call:
 reservation does not fit. On exit it writes one ``provider_calls`` row and
 deletes the reservation in one transaction. The row of a failed call keeps
 the provider request ID of the error (``request_id``, TASK-91), when the
-response had one (``errors.provider_request_id``).
+response had one (``ProviderHTTPError.request_id``).
 
 The reservation check and insert run in one ``BEGIN IMMEDIATE`` transaction
 on the single database thread, so two reservations never interleave.
@@ -117,10 +117,10 @@ from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
     BudgetExceededError,
     PriceUnknownError,
+    ProviderHTTPError,
     billed_unknown,
     payment_required,
     provider_refused,
-    provider_request_id,
 )
 from hagent_app.providers.prices import (
     PricedCost,
@@ -144,13 +144,6 @@ HOLD_CHECK_INTERVAL = timedelta(minutes=30)
 # of an invocation. Tasks that an invocation starts inherit the value.
 current_invocation: ContextVar[str | None] = ContextVar(
     "hagent_current_invocation", default=None
-)
-
-# Why the current provider calls happen (task-30), for example "summary".
-# A caller sets it around a block of calls. ``CallSpec.purpose`` wins over
-# it. ``Meter`` records the purpose in ``provider_calls.purpose``.
-current_purpose: ContextVar[str | None] = ContextVar(
-    "hagent_current_purpose", default=None
 )
 
 
@@ -207,12 +200,9 @@ class CallSpec:
     then names the agent type that pays (TASK-231.6). A call of an agent
     leaves it ``None``: the type follows from the agent.
     ``price_provider`` is the provider name of the price table (see
-    ``prices``). ``purpose`` says why the app makes the call. ``None``
-    takes ``current_purpose``. ``cache`` is the prompt cache lifetime of the
-    call (``cache.py``). The price table uses it for the cache-write rate.
-    ``reasoning_effort`` is the reasoning effort of the model reference
-    (``reasoning.py``), and ``reasoning_effort_sent`` is true when the
-    request carries it.
+    ``prices``). ``purpose`` says why the app makes the call. ``cache`` is
+    the prompt cache lifetime of the call (``cache.py``). The price table
+    uses it for the cache-write rate.
     """
 
     agent_id: str | None
@@ -222,8 +212,6 @@ class CallSpec:
     price_provider: str
     purpose: str | None = None
     cache: CacheUse | None = None
-    reasoning_effort: str | None = None
-    reasoning_effort_sent: bool = False
     harness: str | None = None
 
 
@@ -301,7 +289,7 @@ class MeteredCall:
     charge_reservation: bool = False
     invocation_id: str | None = None
     purpose: str | None = None
-    # The stream statistics of the call (``chat.py``, TASK-110), or None.
+    # The stream statistics of the call (``relay.py``, TASK-110), or None.
     stream: dict[str, Any] | None = None
     # The token estimate of the reservation (TASK-169).
     estimate: TokenUsage | None = None
@@ -311,7 +299,7 @@ class MeteredCall:
     # again. No request is at the provider then, so a cancel costs nothing.
     idle: bool = False
     # The upstream provider that served an OpenRouter call, as OpenRouter
-    # names it (``chat.upstream_of``, TASK-198), or None.
+    # names it (TASK-198), or None.
     upstream: str | None = None
     # The trace context of a call from the channel of a machine. It only
     # groups the records: no budget reads it (``common/traces.py``).
@@ -763,17 +751,6 @@ class Meter:
         then the harness of the agent (``harness_payer``, TASK-208.4)."""
         return [agent_id, await self.harness_payer_of(agent_id)]
 
-    async def agent_budget_left(self, agent_id: str) -> Decimal:
-        """What ``agent_id`` can still spend today in USD: the lowest rest of
-        its budget and the budget of each ancestor. Open reservations do not
-        count, because they end in a short time."""
-        states = [
-            await self.budget_state(payer)
-            for payer in await self.payers(agent_id)
-            if harness_kind(payer) is None
-        ]
-        return min(s.budget_usd - s.spent_usd for s in states)
-
     async def _budget_of(self, payer: str) -> int:
         """The daily budget of ``payer`` in pico-USD: an agent or a harness."""
         kind = harness_kind(payer)
@@ -839,7 +816,7 @@ class Meter:
             reservation,
             self._clock(),
             invocation_id=current_invocation.get(),
-            purpose=spec.purpose or current_purpose.get(),
+            purpose=spec.purpose,
             estimate=estimate,
             trace=current_trace.get(),
         )
@@ -847,7 +824,7 @@ class Meter:
             yield call
         except BaseException as err:
             error = redact(f"{type(err).__name__}: {err}", self._keys)
-            request_id = provider_request_id(err)
+            request_id = err.request_id if isinstance(err, ProviderHTTPError) else None
             call.refused = call.idle or provider_refused(err)
             if call.usage is None and not call.idle and billed_unknown(err):
                 # The provider can have read the request (TASK-175).
@@ -1015,8 +992,6 @@ class Meter:
             *rate_columns,
             None if spec.cache is None else spec.cache.lifetime,
             int(spec.cache is not None and spec.cache.sent),
-            spec.reasoning_effort,
-            int(spec.reasoning_effort_sent),
             request_id,
             None if call.stream is None else json.dumps(call.stream),
             call.upstream,
@@ -1048,10 +1023,10 @@ _INSERT_CALL = (
     " computed_cost_pusd, provider_cost_pusd, drift, price_source, price_version,"
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
     " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
-    " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent,"
+    " cache_lifetime, cache_lifetime_sent,"
     " request_id, stream_stats, upstream, trace_id, span_id, harness, web_searches)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 

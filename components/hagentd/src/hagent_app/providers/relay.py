@@ -229,11 +229,9 @@ MCP_BETAS = frozenset(
 CHARS_PER_TOKEN = 3
 # The part of a request that the HTTP client gets at a time.
 PART_BYTES = 256 * 1024
-# Bytes per token, for the estimate of the streamed output (the same value
-# as ``chat.STREAM_CHARS_PER_TOKEN``).
+# Bytes per token, for the estimate of the streamed output.
 STREAM_CHARS_PER_TOKEN = 4
-# The keys of a stream delta that hold no model output (also signatures,
-# as in ``chat.py``).
+# The keys of a stream delta that hold no model output (also signatures).
 _DELTA_META = frozenset(
     {
         "type",
@@ -486,7 +484,7 @@ class _Seen:
     # The UTF-8 bytes of the streamed output: the text, the thinking text
     # and the tool call arguments of each delta.
     output_bytes: int = 0
-    # The stream statistics of ``chat.py`` (TASK-110): the events, their
+    # The stream statistics (TASK-110): the events, their
     # times (``time.monotonic``) and the parts by kind.
     started: float = field(default_factory=time.monotonic)
     events: int = 0
@@ -514,7 +512,7 @@ class _Seen:
         self.read(family, event, len(self.searches))
 
     def stats(self) -> dict[str, Any]:
-        """The stream statistics of the call (``chat.py``, TASK-110)."""
+        """The stream statistics of the call (TASK-110)."""
         now = time.monotonic()
         return {
             "streamed": True,
@@ -897,7 +895,7 @@ class ModelRelay:
 
     ``config`` returns the current provider options; ``pins`` returns the
     extra body fields of an OpenRouter call (the session and the upstream
-    route of ``service.session_settings`` and ``service.routing_settings``).
+    route of ``service.openrouter_pins``).
     """
 
     def __init__(  # noqa: PLR0913 - the services of the providers component

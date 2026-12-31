@@ -58,7 +58,6 @@ from hagent_app.providers.meter import (
     current_operator,
 )
 from hagent_app.providers.prices import from_pusd
-from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.router import coalesce, store
 from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
 from hagent_app.router.errors import AlreadySentError, RouterNotRunningError
@@ -376,21 +375,6 @@ class InvocationHandle:
         return None if self._taken.is_set() else self._future.result()
 
 
-class RetryingChatModels:
-    """A chat model factory with retries.
-
-    It wraps each ``MeteredModel`` in a ``RetryingModel``. The router sets
-    ``policy`` from its options when it starts.
-    """
-
-    def __init__(self, factory: Callable[[Any, str], Any]) -> None:
-        self._factory = factory
-        self.policy = RetryPolicy()
-
-    def __call__(self, ref: Any, agent_id: str, /) -> Any:
-        return RetryingModel(self._factory(ref, agent_id), self.policy)
-
-
 class RouterComponent:
     """The router.
 
@@ -401,12 +385,7 @@ class RouterComponent:
 
     name = "router"
 
-    def __init__(
-        self,
-        *,
-        models: RetryingChatModels | None = None,
-    ) -> None:
-        self._models = models
+    def __init__(self) -> None:
         # The harness runtimes by kind (TASK-208.1). The router hands each
         # invocation to the harness of its agent and never checks the kind.
         # The app binds them (TASK-208.5).
@@ -433,14 +412,6 @@ class RouterComponent:
     async def start(self, ctx: AppContext) -> None:
         """Recover the queue of the last run, then accept invocations."""
         self._config = _router_config(ctx.config)
-        if self._models is not None:
-            self._models.policy = RetryPolicy(
-                attempts=self._config.retry_attempts,
-                base_delay=self._config.retry_base_delay,
-                max_delay=self._config.retry_max_delay,
-                in_flight_attempts=self._config.retry_in_flight_attempts,
-                in_flight_max_delay=self._config.retry_in_flight_max_delay,
-            )
         self._ctx = ctx
         self._reader = AgentReader(ctx.db)
         self._lock = asyncio.Lock()
@@ -1314,7 +1285,6 @@ async def fallback_result(
 
 __all__ = [
     "InvocationHandle",
-    "RetryingChatModels",
     "RouterComponent",
     "RouterNotRunningError",
     "fallback_result",

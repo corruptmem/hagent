@@ -15,9 +15,9 @@ has no store of its own. It joins three sources:
    yet, and the context length, the reasoning support and the first-seen
    time of each model.
 3. The Pydantic AI model profiles. They give the reasoning support and the
-   reasoning efforts of a model (``openai_model_profile``, the OpenRouter
-   profile for an OpenRouter ID, and the Anthropic profile for a direct
-   Claude model).
+   reasoning efforts of an OpenAI model and of a direct Claude model.
+   OpenRouter takes the reasoning field for each model, so an OpenRouter
+   model that its list does not name counts as a reasoning model.
 
 For an OpenRouter model, a fact of the OpenRouter list wins over a fact of
 genai-prices, because the list is the newer source.
@@ -33,7 +33,6 @@ source does not give for a model can come from its twin.
 from __future__ import annotations
 
 import logging
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -41,6 +40,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from genai_prices.data_snapshot import get_snapshot
+from pydantic_ai.profiles.anthropic import anthropic_model_profile
 from pydantic_ai.profiles.openai import openai_model_profile
 
 from hagent_app.providers.families import NOT_CHAT, chat_capable, openrouter_id, twin
@@ -114,30 +114,9 @@ def _openai_reasoning(model: str) -> tuple[bool | None, tuple[str, ...]]:
     return bool(profile.get("supports_thinking")), tuple(efforts)
 
 
-def _openrouter_profile_reasoning(model: str) -> bool | None:
-    """The reasoning support of the OpenRouter profile, or ``None``."""
-    from pydantic_ai.providers.openrouter import (  # noqa: PLC0415 - heavy import
-        OpenRouterProvider,
-    )
-
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            profile = OpenRouterProvider.model_profile(model)
-    except Exception:
-        return None
-    if profile is None:
-        return None
-    return bool(profile.get("supports_thinking"))
-
-
 def _anthropic_reasoning(model: str) -> bool | None:
     """The reasoning support of a direct Claude model (Anthropic profile)."""
-    from pydantic_ai.providers.anthropic import (  # noqa: PLC0415 - heavy import
-        AnthropicProvider,
-    )
-
-    profile = AnthropicProvider.model_profile(model)
+    profile = anthropic_model_profile(model)
     return None if profile is None else bool(profile.get("supports_thinking"))
 
 
@@ -271,7 +250,8 @@ class ModelCatalogue:
             )
             reasoning = profile_reasoning if reasoning is None else reasoning
         if reasoning is None:
-            reasoning = _openrouter_profile_reasoning(model)
+            # OpenRouter takes its field ``reasoning`` for each ``vendor/model``.
+            reasoning = True if "/" in model else None
         return CatalogueEntry(
             "openrouter",
             model,

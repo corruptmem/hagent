@@ -143,16 +143,20 @@ async def test_http_error_records_failed_call(providers_env: StartEnv) -> None:
     env = await providers_env()
     env.fake.reply(
         route("openai", "/decisions"),
-        Reply(status=503, json_body={"error": {"message": "overloaded"}}),
+        Reply(
+            status=503,
+            json_body={"error": {"message": "overloaded"}},
+            headers={"x-request-id": "req_1"},
+        ),
     )
     with pytest.raises(ProviderHTTPError) as info:
         await env.component.decisions.decide(_request(OPENAI), agent_id="a1")
     assert info.value.status == 503
-    assert info.value.retryable
     [row] = await env.calls()
     assert row["status"] == "error"
     assert row["cost_pusd"] == 0
     assert row["cost_source"] == "none"
+    assert row["request_id"] == "req_1"
     assert await env.reservations() == 0
 
 

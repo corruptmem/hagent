@@ -99,6 +99,32 @@ async def test_the_relay_waits_for_retry_after_and_sends_again(
     assert await env.providers.reservations() == 0
 
 
+@pytest.mark.parametrize(
+    ("reason", "after", "sent"),
+    [
+        # Each other 402 is final.
+        ("insufficient_credits", "1", 1),
+        # The provider asks for more than the longest wait.
+        (REASON, "121", 1),
+        # The attempts end.
+        (REASON, "1", 8),
+    ],
+)
+async def test_the_relay_gives_up(
+    make_env: MakeEnv, waits: list[float], reason: str, after: str, sent: int
+) -> None:
+    env = await _env(make_env)
+    env.upstream.reply = _replies(lambda: _refused(reason, **{"retry-after": after}))
+
+    status, _, _ = await env.call("POST", PATH, BODY)
+
+    assert status == 402
+    assert len(env.upstream.seen) == sent
+    assert bool(waits) == (sent > 1)
+    [row] = await env.rows()
+    assert (row["cost_pusd"], row["cost_source"]) == (0, "refused")
+
+
 async def test_a_stream_is_sent_again_before_its_first_byte(
     make_env: MakeEnv, waits: list[float]
 ) -> None:

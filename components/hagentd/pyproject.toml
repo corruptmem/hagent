@@ -11,9 +11,9 @@ dependencies = [
     "httpx2>=2.16",
     # providers/meter.py shields its record in an anyio scope.
     "anyio>=4.16",
-    # providers/breakpoints.py overrides private OpenRouterModel methods: a
-    # version bump must pass tests/test_providers_cache.py.
-    "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<2.80",
+    # The model profiles of the catalogue, and the skill loader and the scanner
+    # of pydantic-ai-harness. No extras: the app calls no model with it.
+    "pydantic-ai-slim>=2.79,<2.80",
     "python-slugify>=8",
     # 0.x: the interface can change between minor releases, so pin it.
     "pydantic-ai-harness[skills]==0.79.0",

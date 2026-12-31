@@ -32,7 +32,7 @@ from pydantic import (
     model_validator,
 )
 
-from hagent_app.providers.reasoning import ReasoningEffort
+from hagent_app.agents.definition import ReasoningEffort
 from hagent_app.skills.format import MAX_NAME, SkillFormatError, check_name
 
 if TYPE_CHECKING:

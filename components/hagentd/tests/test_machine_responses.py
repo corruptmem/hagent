@@ -76,9 +76,7 @@ def _text(text: str) -> dict[str, Any]:
 def _stream(
     body: dict[str, Any], *, end: str = "response.completed"
 ) -> httpx2.Response:
-    text = sse_from_json(body)
-    assert text is not None
-    text = text.replace("response.completed", end)
+    text = sse_from_json(body).replace("response.completed", end)
     return httpx2.Response(
         200, content=text.encode(), headers={"content-type": "text/event-stream"}
     )
