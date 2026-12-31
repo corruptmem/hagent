@@ -68,9 +68,10 @@ def pack(members: Iterable[Member], fmt: int = tarfile.GNU_FORMAT) -> bytes:
     return lzma.compress(out.getvalue(), preset=0)
 
 
-def image_file(note: str = "") -> bytes:
+def image_file(note: str = "", manifest: bytes | None = None) -> bytes:
     """A good image. ``note`` makes another file."""
-    return pack([*root_files(), member("./note", note.encode())])
+    more = [] if manifest is None else [member("./etc/hagent-manifest.json", manifest)]
+    return pack([*root_files(), member("./note", note.encode()), *more])
 
 
 @dataclass
@@ -82,6 +83,10 @@ class Files:
     releases: dict[str, bytes] = field(default_factory=dict)
     # The text of the hash file of a release, when it is not the right one.
     hashes: dict[str, str] = field(default_factory=dict)
+    # The manifest file of a release. A release with none gives 404.
+    manifests: dict[str, bytes] = field(default_factory=dict)
+    # The status of the manifest file, when it is not 200 or 404.
+    manifest_status: int | None = None
     requests: list[str] = field(default_factory=list)
     # Send only this many bytes, then cut the connection.
     cut_at: int | None = None
@@ -103,6 +108,11 @@ class Files:
     def sha256(self, tag: str) -> str:
         return hashlib.sha256(self.releases[tag]).hexdigest()
 
+    def publish(self, tag: str, manifest: bytes, note: str = "") -> None:
+        """A release with ``manifest`` in the image and next to it."""
+        self.releases[tag] = image_file(note, manifest)
+        self.manifests[tag] = manifest
+
     @property
     def downloads(self) -> list[str]:
         """The requests for the content of an image file."""
@@ -119,7 +129,7 @@ class Files:
 
 
 def _is_file(path: str) -> bool:
-    return not path.endswith(".sha256")
+    return not path.endswith((".sha256", ".manifest.json"))
 
 
 def _app(files: Files) -> web.Application:
@@ -142,6 +152,12 @@ def _app(files: Files) -> web.Application:
         if request.match_info["name"].endswith(".sha256"):
             text = files.hashes.get(tag, f"{files.sha256(tag)}  {FILE}\n")
             return web.Response(text=text)
+        if request.match_info["name"].endswith(".manifest.json"):
+            if files.manifest_status is not None:
+                return web.Response(status=files.manifest_status)
+            if tag not in files.manifests:
+                raise web.HTTPNotFound
+            return web.Response(body=files.manifests[tag])
         if files.gate is not None:
             await files.gate.wait()
         response = web.StreamResponse(headers=files.headers)

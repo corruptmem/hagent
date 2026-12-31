@@ -561,6 +561,7 @@ every default value.
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
 | `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
+| `machine.template` | object | `{}` | TASK-297.1. What the operator chose for the template in the machine image: `{"skills": {"<name>": true}, "settings": {"<key>": <value>}}`. At most 50 entries each. A value is true or false, a number, a text of one line (at most 1,000 characters) or null. The manifest of the image has the names, the types and the defaults. A create refuses a choice that the manifest does not take (`definition_invalid` with the type `template_choice`). A later save does not check it; the machine then does not get this choice. The data of an agent with no choice does not have the key. Only the operator changes it. Design-machine section 3.5.1 has the rules. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The app gives the skills to the machine (see "Skills"). A save does not check that the skill exists. |
 
 A definition of an earlier version can hold fields that the app removed, for
@@ -1150,7 +1151,7 @@ kind name.
    "features": ["inbox", "pins"],
    "definition_fields": ["machine.egress", "machine.limits",
                          "machine.notify_critical", "machine.provider_tools",
-                         "machine.repos",
+                         "machine.repos", "machine.template",
                          "operator_instructions"],
    "other_fields": [],
    "hidden_fields": [],
@@ -2427,27 +2428,36 @@ list.
 {"url": "https://<host>/<path>/machine.tar.xz"}
 ```
 
-Reads the hash file of the image, at the address with `.sha256` at its end. It
-does not download the image.
+Reads the hash file of the image, at the address with `.sha256` at its end, and the
+manifest, at the address with `.manifest.json` at its end. It does not download the image.
 
 ```json
 {
   "address": "<the address of the request>",
   "url": "<the address of the file of this release>",
-  "release": "v1.0.0", "sha256": "<64 hex>", "imported": false
+  "release": "v1.0.0", "sha256": "<64 hex>", "imported": false,
+  "manifest": {"manifest": 1, "name": "<name>", "description": "<text>",
+               "skills": [], "settings": []},
+  "manifest_sha256": "<64 hex>"
 }
 ```
 
+`manifest` tells which skills and settings the template in the image has
+(TASK-297.1). Design-machine section 3.5.1 has the format. The app adds the defaults of
+missing fields and removes the fields that it does not know. The texts come from the
+maker of the image: show them as plain text. `manifest` and `manifest_sha256` are null
+when the image has no manifest.
+
 `release` is null when the address and same-host redirects show no release name.
 `imported` is true when the app imported this image before: a create then
-downloads only the hash file.
+downloads only the hash file and the manifest.
 
 `POST api/machine/agents`
 
 ```json
 {
   "definition": {"kind": "machine", "name": "<name>", "...": "..."},
-  "image": {"url": "<address>", "sha256": "<64 hex>"}
+  "image": {"url": "<address>", "sha256": "<64 hex>", "manifest_sha256": "<64 hex>"}
 }
 ```
 
@@ -2459,8 +2469,10 @@ machine type, and `machine.limits` at or below the machine settings, else
 other save of the definition checks the same limits. With no `machine.egress` in
 the definition, the app adds the two hosts of PyPI, as `POST api/agents`.
 
-`image` names the address and the hash that the check showed. With no `image`,
-the app takes the default image. The app downloads the file, checks it and imports
+`image` names the address and the hashes that the check showed. `manifest_sha256` is null
+for an image with no manifest. Without this key, the app does not compare the manifest
+with the one of the check. With no `image`, the app takes the default image.
+The app checks `machine.template` against the manifest before the download. The app downloads the file, checks it and imports
 it into Incus, unless Incus has this image. Then it makes the agent. So the
 request can last some minutes. The answer is 201 with the agent, as `POST
 api/agents`. A failed step makes no agent and leaves no file.
@@ -2469,11 +2481,13 @@ The errors of the image, for the check and the create:
 
 | Status | Code | Cause |
 |---|---|---|
-| 409 | `image_changed` | The address has another hash than the request names. |
+| 409 | `image_changed` | The address has another hash or another manifest than the request names. |
 | 422 | `invalid_url` | The address is not an `https` address that the app takes. |
 | 422 | `address_refused` | The host has a private address or an address in a network of the app. |
 | 422 | `no_hash` | The hash file has no SHA-256. |
-| 422 | `too_large` | The file is larger than 1 GiB. |
+| 422 | `too_large` | The image is larger than 1 GiB, or the manifest is larger than 64 KiB. |
+| 422 | `manifest_invalid` | The app does not take the manifest. The message names the field and the reason. |
+| 422 | `manifest_mismatch` | The manifest in the image is not the one that its release shows. |
 | 422 | `hash_mismatch` | The downloaded file has another hash. |
 | 422 | `image_refused` | The file is no machine image that the app takes, for example with no root file system. The message has the reason. |
 | 422 | `contract_mismatch` | The image has another version of the image contract. |
@@ -2487,12 +2501,13 @@ The errors of the image, for the check and the create:
 ```json
 {"image": {
   "address": "<address>", "url": "<url>", "release": "v1.0.0",
-  "sha256": "<64 hex>", "created_at": "<time>"
+  "sha256": "<64 hex>", "created_at": "<time>", "manifest": null
 }}
 ```
 
 The image that the agent started from. `image` is null for an agent from before
-TASK-264.2. 404 `agent_not_found` for an agent of another harness.
+TASK-264.2. `manifest` is as in the check. It is null for an image with no manifest and
+for an agent from before TASK-297.1. 404 `agent_not_found` for an agent of another harness.
 
 ### Views of a machine agent
 

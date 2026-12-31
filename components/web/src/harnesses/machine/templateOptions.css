@@ -1,0 +1,102 @@
+/* The skills and the settings of the template of a machine (TASK-297.1). */
+
+.template-title {
+  font-weight: var(--hg-font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.machine-template-skills {
+  margin-bottom: 22px;
+}
+
+.template-skills > li {
+  padding: 10px 0;
+}
+
+.template-skills .skill-name code {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.template-skills .skill-help {
+  display: block;
+  margin-top: 2px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+}
+
+.template-skills .switch,
+.template-setting .switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin: 0;
+}
+
+.template-settings {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.template-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 0;
+}
+
+.template-setting + .template-setting {
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+/* A switch stands beside its label. */
+.template-toggle {
+  flex-flow: row wrap;
+  align-items: center;
+  column-gap: var(--hg-space-4);
+}
+
+.template-toggle > .template-setting-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.template-toggle > .template-setting-help {
+  flex-basis: 100%;
+}
+
+.template-setting-help,
+.template-setting-help > p {
+  margin: 0;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+}
+
+.template-setting-help:empty {
+  display: none;
+}
+
+.template-setting :is(select, input:not([type="checkbox"])) {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.template-setting-row {
+  display: flex;
+  gap: 8px;
+}
+
+.template-setting-row > input {
+  flex: 1;
+}
+
+.template-setting-row > button {
+  flex: none;
+  min-height: 44px;
+}

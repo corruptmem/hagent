@@ -64,6 +64,8 @@ EXTENSIONS = (
 )
 POOL = "machines"
 IMAGE_FILE = "machine.tar.xz"
+# The first line of a container holds the manifest of its image: 64 KiB at most.
+MAX_LINE = 1024 * 1024
 # The app waits 30 s for a stop, and a new disk needs a moment.
 ORDER_SECONDS = 60.0
 CONNECT_SECONDS = 10.0
@@ -140,12 +142,12 @@ class Limits:
 class Slot:
     """One container and its control socket."""
 
-    def __init__(self, folder: Path, contract: Callable[[str], None]) -> None:
+    def __init__(self, folder: Path, about: Callable[[str, str], None]) -> None:
         self.name = folder.name
         self.ipc = folder / "ipc"
         self.run = folder / "run"
         self._socket = folder / "ctl" / "ctl.sock"
-        self._contract = contract
+        self._about = about
         self._writer: asyncio.StreamWriter | None = None
         self._numbers = itertools.count(1)
         self._answers: dict[int, asyncio.Future[Json]] = {}
@@ -177,7 +179,9 @@ class Slot:
 
     async def listen(self) -> asyncio.Server:
         self._socket.unlink(missing_ok=True)
-        return await asyncio.start_unix_server(self._accept, str(self._socket))
+        return await asyncio.start_unix_server(
+            self._accept, str(self._socket), limit=MAX_LINE
+        )
 
     async def _accept(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -205,7 +209,7 @@ class Slot:
         self.limits = Limits(hello.get("limits"))
         self._came.set()
         self._came = asyncio.Event()
-        self._contract(str(hello.get("image", "")))
+        self._about(str(hello.get("image", "")), str(hello.get("manifest", "")))
         LOG.info("slot %s: the container is there", self.name)
         again = None
         if self.connected is not None:
@@ -463,9 +467,10 @@ class Server:
         self.images: dict[str, Json] = {}
         seen = self._load()
         self.contract = ""
+        self.manifest = ""
         self.slots: dict[str, Slot] = {}
         for folder in sorted((root / "slots").iterdir()):
-            slot = Slot(folder, self._contract)
+            slot = Slot(folder, self._image)
             slot.connected = lambda other, name=folder.name: self._again(name, other)
             slot.lost = self.tell_limits
             if folder.name in seen:
@@ -494,8 +499,9 @@ class Server:
         part.write_text(json.dumps(state))
         part.replace(self._file)
 
-    def _contract(self, text: str) -> None:
-        self.contract = text
+    def _image(self, contract: str, manifest: str) -> None:
+        """What the real image of the agent tells about itself."""
+        self.contract, self.manifest = contract, manifest
 
     def _task(self, work: Awaitable[Any]) -> None:
         task = asyncio.ensure_future(work)
@@ -1038,16 +1044,25 @@ class Server:
         """The image file that a new agent of the playground names. It is small and
         never starts: the files of the agent are in the containers."""
 
+        def small() -> bytes:
+            return image_file(self._need_contract(), self.manifest)
+
         async def image(_request: web.Request) -> web.Response:
-            return web.Response(body=image_file(self._need_contract()))
+            return web.Response(body=small())
 
         async def digest(_request: web.Request) -> web.Response:
-            data = image_file(self._need_contract())
-            return web.Response(text=f"{hashlib.sha256(data).hexdigest()}\n")
+            return web.Response(text=f"{hashlib.sha256(small()).hexdigest()}\n")
+
+        async def manifest(_request: web.Request) -> web.Response:
+            self._need_contract()
+            if not self.manifest:
+                raise web.HTTPNotFound(text="the image has no manifest")
+            return web.Response(text=self.manifest)
 
         app = web.Application()
         app.router.add_get(f"/{IMAGE_FILE}", image)
         app.router.add_get(f"/{IMAGE_FILE}.sha256", digest)
+        app.router.add_get(f"/{IMAGE_FILE}.manifest.json", manifest)
         return app
 
     def _need_contract(self) -> str:
@@ -1162,9 +1177,9 @@ def own_networks() -> list[Json]:
     return found
 
 
-def image_file(contract: str) -> bytes:
+def image_file(contract: str, manifest: str) -> bytes:
     """The smallest image that the check of the app takes, with the contract version
-    of the real image of the agent (``/etc/hagent-image``)."""
+    (``/etc/hagent-image``) and the manifest of the real image of the agent."""
     out = io.BytesIO()
 
     def add(name: str, kind: bytes, data: bytes = b"", link: str = "") -> None:
@@ -1181,6 +1196,8 @@ def image_file(contract: str) -> bytes:
         add("./usr/lib/systemd/systemd", tarfile.REGTYPE, b"\x7fELF" * 2000)
         add("./etc", tarfile.DIRTYPE)
         add("./etc/hagent-image", tarfile.REGTYPE, contract.encode())
+        if manifest:
+            add("./etc/hagent-manifest.json", tarfile.REGTYPE, manifest.encode())
         for name in ("./hagent", "./hagent/ipc", "./hagent/bin", "./hagent/run"):
             add(name, tarfile.DIRTYPE)
     return lzma.compress(out.getvalue(), preset=0)
