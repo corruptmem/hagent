@@ -71,6 +71,9 @@ from agent_cli.models import (
 )
 from agent_cli.prompts import (
     APPROVED,
+    FILE_NEWS,
+    FILES_NOT_WRITTEN,
+    FILES_WRITTEN,
     HELD,
     MAX_BRIEFS,
     NEW_ACCESS,
@@ -1584,6 +1587,47 @@ async def test_a_decision_on_an_automation_is_no_access(
     others = {WRITTEN, NOT_WRITTEN, HELD, REFUSED, APPROVED, NEW_ACCESS} - {wanted}
     assert wanted in text
     assert not [t for t in others if t in text]
+
+
+@pytest.mark.parametrize(
+    ("decision", "wanted"),
+    [
+        ("approved", FILES_WRITTEN),
+        ("denied", FILES_NOT_WRITTEN),
+        ("expired", FILES_NOT_WRITTEN),
+    ],
+)
+async def test_a_decision_on_config_files_says_what_is_active(
+    settings: Settings, decision: str, wanted: str
+) -> None:
+    fake = FakeChannel()
+    data = {
+        "kind": "file_change",
+        "decision": decision,
+        "version": None,
+        "granted": None,
+        "active": False,
+        "reload": ["input_boolean.reload"],
+    }
+    item = fake.put("request_decision", data, cause="request")
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    others = {FILES_WRITTEN, FILES_NOT_WRITTEN, WRITTEN, NOT_WRITTEN, APPROVED}
+    assert wanted in text
+    assert "input_boolean.reload" in text
+    assert not [t for t in others - {wanted} if t in text]
+
+
+@pytest.mark.parametrize("event", ["file_change_refused", "file_change_undone"])
+async def test_the_news_of_a_change_of_config_files(
+    settings: Settings, event: str
+) -> None:
+    fake = FakeChannel()
+    item = fake.put("wake", {"event": event, "message": "line 4 is wrong"})
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    assert FILE_NEWS[event] in text
+    assert "line 4 is wrong" in text
 
 
 @pytest.mark.parametrize("decision", ["approved", "partially_approved"])
