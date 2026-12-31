@@ -1851,8 +1851,9 @@ permission:
 - `file_change`: a change of config files of HA (TASK-300). The field `change` is
   `{"files", "digest", "reload", "restart", "unused", "unchecked", "active", "problem",
   "writing", "operation", "undoing", "right_off", "link_problem"}`. Each of `files` is
-  `{"path", "action", "old", "new", "ha_writes"}`. `action` is `add`, `edit` or
-  `delete`. `old` and `new` are digests, or `null` for no file. `ha_writes` is true for a
+  `{"path", "action", "base", "digest", "ha_writes"}`. `action` is `add`, `edit` or
+  `delete`. `base` and `digest` are the digests of the old and the new content, or `null`
+  for no file. `ha_writes` is true for a
   file that HA writes itself. `reload` lists the reload actions that make the change
   active, and `restart` the integrations that need a restart of HA. `unused` lists the
   files that the configuration does not use. `unchecked` lists the integrations that

@@ -1172,9 +1172,9 @@ gets no response.
 
 | `op` | Fields | `data` |
 |---|---|---|
-| `list` | none | `{"files": [{"path", "size"}], "truncated"}` |
+| `list` | none | `{"files": [{"path", "size", "modified"}], "truncated"}` |
 | `read` | `path` | `{"path", "content", "digest"}` |
-| `check` | `files` | `{"reload", "restart", "unused", "unchecked", "files": [{"path", "old", "new"}]}`. It writes nothing. |
+| `check` | `files` | `{"reload", "restart", "unused", "unchecked", "files": [{"path", "old", "new"}]}`. `old` and `new` are the contents, or `null` for no file. It writes nothing. |
 | `write` | `operation`, `files` | `{"state": "done", "written_at_boot", "boot", "reload", "restart", "unused", "unchecked"}`, or `{"state": "refused", "code", "message", "boot"}` |
 | `status` | `operation` | The data of this write, or `{"state": "running"}` or `{"state": "unknown"}`. It also works while the option is off. |
 

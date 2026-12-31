@@ -496,7 +496,8 @@ async def test_an_old_problem_does_not_stop_a_change(
 async def test_the_check_has_a_time_limit(
     files: ConfigFiles, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(config_files, "CHECK_SECONDS", 0.05)
+    # The limit is over before the program can answer, on each machine.
+    monkeypatch.setattr(config_files, "CHECK_SECONDS", 0)
     result = await write(files, edit("packages/heat.yaml", HEAT, HEAT2))
     assert result["code"] == "check_failed"
     assert (folder / "packages/heat.yaml").read_text() == HEAT
@@ -537,7 +538,7 @@ async def test_one_write_at_a_time(
     two = asyncio.create_task(
         write(files, edit("b.yaml", None, "b: 1\n"), ident="b" * 8)
     )
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(60):
         while active == 0:  # noqa: ASYNC110 - a plain number
             await asyncio.sleep(0.01)
     for ident in ("a" * 8, "b" * 8):

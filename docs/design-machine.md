@@ -4366,13 +4366,15 @@ does not run the check, and a bad file never gets into the live folder.
 
 ```json
 {"files": [{"path": "packages/heating.yaml", "action": "edit",
-            "old": "<digest>", "new": "<digest>", "ha_writes": false}],
+            "base": "<digest>", "digest": "<digest>", "ha_writes": false}],
  "digest": "<digest>", "reload": ["input_boolean.reload"], "restart": [],
  "unused": [], "unchecked": [], "active": null, "problem": null,
  "writing": false, "operation": null, "undoing": false}
 ```
 
-- `digest` stands for each path with its old and its new digest. The approval names
+- In each of `files`, `base` is the digest of the old content and `digest` of the new
+  one. `null` means no file.
+- The outer `digest` stands for each path with its old and its new digest. The approval names
   it. The app then sends exactly the stored content, or nothing.
 - `ha_writes` is true for a file that HA writes itself, for example `scripts.yaml`.
 - `reload` and `restart` say what makes the change active. `unused` names the files
