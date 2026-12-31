@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from bluetooth_data_tools import get_cipher_for_irk, resolve_private_address
 from custom_components.hagent import const, radio
-from custom_components.hagent.const import CONF_RADIO_TAP
+from custom_components.hagent.const import CONF_CONFIG_FILES, CONF_RADIO_TAP
 from custom_components.hagent.radio import (
     IrkResolver,
     MessageBuilder,
@@ -803,9 +803,9 @@ async def test_options_flow(hass: HomeAssistant, fake_app: FakeApp) -> None:
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["step_id"] == "init"
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_RADIO_TAP: False}
+        result["flow_id"], {CONF_RADIO_TAP: False, CONF_CONFIG_FILES: False}
     )
-    assert entry.options == {CONF_RADIO_TAP: False}
+    assert entry.options == {CONF_RADIO_TAP: False, CONF_CONFIG_FILES: False}
     assert entry.runtime_data.radio is not None
     assert entry.runtime_data.radio.allowed is False
     assert await hass.config_entries.async_unload(entry.entry_id)

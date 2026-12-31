@@ -17,11 +17,13 @@ import {
   effectivePermissionsQuery,
   haCatalogQuery,
 } from "../../../api/machinePermissions";
+import { integrationQuery } from "../../../api/integration";
 import { agentQuery, agentsQuery, settingsQuery } from "../../../api/queries";
 import type { Agent, AgentDefinition, ProviderTool } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { Dialog, Icon, Loading } from "../../../components/ui";
+import { INTEGRATION } from "../../../help";
 import { chatTime } from "../../../screens/inspect/format";
 import { useSave, type Change, type Saving } from "../useSave";
 import { HOST_TIMES, withHost, withoutHost, type HostTime } from "../hostTime";
@@ -84,6 +86,7 @@ function Permissions({ agent }: { agent: Agent }) {
       <Peers agent={agent} saving={saving} />
       <Radio agent={agent} saving={saving} />
       <Notes agent={agent} saving={saving} />
+      <ConfigFiles agent={agent} saving={saving} />
       <Network agent={agent} saving={saving} />
     </div>
   );
@@ -1208,6 +1211,49 @@ function Notes({ agent, saving }: { agent: Agent; saving: Saving }) {
           </label>
         </li>
       </ul>
+    </Section>
+  );
+}
+
+/** The right to the config files of HA (TASK-300). No setting writes with no
+ * question. */
+function ConfigFiles({ agent, saving }: { agent: Agent; saving: Saving }) {
+  const on = agent.definition.tools.config_files ?? false;
+  const link = useQuery({ ...integrationQuery(), enabled: on });
+  const problem = on
+    ? INTEGRATION.files[link.data?.config_files ?? "on"]
+    : null;
+  return (
+    <Section title="Config files">
+      <ul className="machine-permission-rows" aria-label="Config files">
+        <li
+          className="machine-permission-row"
+          aria-busy={saving.busy === "config_files"}
+        >
+          <span className="machine-permission-name">
+            Config files of Home Assistant
+          </span>
+          <span className="meta">
+            {on ? "Read, and propose with approval" : "Off"}
+          </span>
+          <label className="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="Read config files and propose changes"
+              checked={on}
+              disabled={saving.busy !== null}
+              onChange={() => {
+                void saving.save("config_files", (d) => ({
+                  ...d,
+                  tools: { ...d.tools, config_files: !on },
+                }));
+              }}
+            />
+          </label>
+        </li>
+      </ul>
+      {problem ? <p className="meta">{problem}</p> : null}
     </Section>
   );
 }

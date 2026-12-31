@@ -49,6 +49,7 @@ type Parts = tuple[str, ...]
 MAX_HOSTS = 20
 RADIO = "radio"
 NOTES = "notes"
+CONFIG_FILES = "config_files"
 
 
 def _bad(message: str) -> RequestError:
@@ -463,6 +464,26 @@ class NotesRight(Switch):
         ]
 
 
+class ConfigFilesRight(Switch):
+    """The kind ``config_files``: the switch ``tools.config_files`` (TASK-300)."""
+
+    name = CONFIG_FILES
+
+    def shown(self, part: str) -> str:
+        return "the right to read the config files and to propose changes"
+
+    def title(self, parts: Parts) -> str:
+        return "Config files access request: read the files and propose changes"
+
+    def lines(self, add: Parts) -> list[str]:
+        return [
+            "Config files: on (the agent can read the YAML files of Home Assistant, "
+            "also a password that is typed in one of them. It can propose changes; a "
+            "person approves each one)"
+        ]
+
+
 EGRESS_RULES = Egress()
 RADIO_RULES = Radio()
 NOTES_RULES = NotesRight()
+CONFIG_FILES_RULES = ConfigFilesRight()

@@ -51,3 +51,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Keep the registry snapshot during a burst of changes](2026-12-29-keep-the-registry-snapshot-during-a-burst-of-changes.md) (2026-12-29)
 - [Keep the default agent with the app](2026-12-29-keep-the-default-agent-with-the-app.md) (2026-12-29)
 - [Give agents plain rights on automations](2026-12-30-give-agents-plain-rights-on-automations.md) (2026-12-30)
+- [Ask a person for each change of a config file](2026-12-31-ask-a-person-for-each-config-file-change.md) (2026-12-31)

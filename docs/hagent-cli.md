@@ -661,7 +661,7 @@ hagent-cli file get file-0123456789abcdef0123456789abcdef --output /tmp/plot.png
 
 ## request
 
-Requests for more access: HA, network, radio, notes, automations.
+Requests for more access: HA, network, automations, ....
 
 ### hagent-cli request list
 
@@ -818,6 +818,28 @@ To change an automation, you need --view and --propose. To add one, --propose is
 
 ```sh
 hagent-cli request create-automations --reason 'To fix the night light' --view --propose
+```
+
+### hagent-cli request create-config-files
+
+Ask the operator for the right to the config files of HA.
+
+Route: `POST /requests`
+
+| Argument | Meaning |
+|---|---|
+| `--reason TEXT` | Why you need it. - reads stdin. Required. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `conflict`, `request_not_allowed`, `rate_limited`.
+
+It opens the config-file commands: you read the files and propose changes. A person approves each change; no right goes past that. The decision comes later as an inbox item of the kind request_decision. Do not wait for it. conflict means that you have the right already.
+
+```sh
+hagent-cli request create-config-files --reason 'To move the heating to a package'
 ```
 
 ### hagent-cli request withdraw
@@ -1338,6 +1360,75 @@ It also needs the right to view. --config is the whole new content, not only the
 
 ```sh
 hagent-cli automation update automation.night --base 9f2c --reason 'The light was too bright' --config '{"alias": "Night light", "triggers": [{"trigger": "sun", "event": "sunset"}], "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.hall"}, "data": {"brightness_pct": 20}}]}'
+```
+
+## config-file
+
+The config files of HA: read, propose changes.
+
+### hagent-cli config-file list
+
+The config files of HA that you can read.
+
+Route: `GET /config-files`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 60. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `too_large`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+Only YAML files. secrets.yaml, .storage, custom_components, the databases, the logs and the backups are closed. read_only: you cannot propose a change. ha_writes: HA writes this file itself, from its own editor.
+
+```sh
+hagent-cli config-file list
+```
+
+### hagent-cli config-file get
+
+Read a config file of HA, and its digest.
+
+Route: `GET /config-files/<path>`
+
+| Argument | Meaning |
+|---|---|
+| `PATH` | The path in the config folder, for example packages/heating.yaml. |
+| `--output FILE` | Write the content to this local file, and print only the facts. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 60. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `too_large`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+Keep the digest: config-file propose needs it.
+
+```sh
+hagent-cli config-file get packages/heating.yaml --output heating.yaml
+```
+
+### hagent-cli config-file propose
+
+Propose a change of config files to the operator.
+
+Route: `POST /config-files/changes`
+
+| Argument | Meaning |
+|---|---|
+| `--file PATH=FILE` | The new content of PATH is in the local FILE. Repeat the flag for more. |
+| `--base PATH=DIGEST` | The digest that you read with config-file get. A file that exists needs it; a new file has none. |
+| `--delete PATH` | Delete this file. It needs --base. Repeat the flag for more. |
+| `--reason TEXT` | Why. The operator reads it. - reads stdin. Required. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 300. |
+
+Errors: `bad_request`, `not_found`, `scope_denied`, `conflict`, `too_large`, `rate_limited`, `ha_unavailable`, `upstream_error`.
+
+One proposal is one change: HA gets all of its files or none. HA checks the whole configuration with the change first; that can take some minutes. bad_request has the errors that HA found. Then a person sees the difference in the chat and approves or denies it. The answer is a request: state open means that it waits. The decision comes later as an inbox item of the kind request_decision. Do not wait for it. The write reloads nothing: reload and restart in the answer say what a person must do then. Do not write a password into a file: use !secret NAME, and ask the operator to add it to secrets.yaml. conflict means that a file changed after you read it: read it again, and make your change again.
+
+```sh
+hagent-cli config-file propose --file packages/heating.yaml=heating.yaml --base packages/heating.yaml=9f2c --reason 'You asked for a frost guard'
 ```
 
 ## output

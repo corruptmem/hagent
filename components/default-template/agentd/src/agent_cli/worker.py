@@ -458,9 +458,20 @@ class Worker:
                 await self._lease(item_id, LEASE)
 
     async def _lease(self, item_id: str, seconds: int) -> bool:
-        """Renew a lease. False when the app ended the item."""
+        """Renew a lease. False when the app ended the item.
+
+        A cancel does not stop the thread of the call. So a cancel waits for its end:
+        at a stop, no renewal reaches the app after ``_give_back``."""
+        call = asyncio.create_task(
+            asyncio.to_thread(self._channel.renew, item_id, seconds)
+        )
         try:
-            await asyncio.to_thread(self._channel.renew, item_id, seconds)
+            await asyncio.shield(call)
+        except asyncio.CancelledError:
+            await asyncio.wait({call})
+            if not call.cancelled() and (failed := call.exception()) is not None:
+                log.info("no new lease for %s: %s", item_id, log_cause(failed))
+            raise
         except ChannelError as err:
             log.info("no new lease for %s: %s", item_id, log_cause(err))
             return isinstance(err, ChannelUnavailableError)

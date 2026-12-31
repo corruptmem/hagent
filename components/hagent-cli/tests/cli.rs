@@ -1162,6 +1162,51 @@ fn an_automation_from_stdin_keeps_the_order_of_its_keys() {
     assert!(sent.contains(config), "{sent}");
 }
 
+/// The program reads a config file into a local file, and sends the local files
+/// of a change with their digests, byte for byte.
+#[test]
+fn config_files_go_through_local_files() {
+    let content = "a: 1\r\n# é = x\n";
+    let answer = json!({"path": "packages/a.yaml", "digest": "12", "content": content});
+    let answer: &'static str = Box::leak(answer.to_string().into_boxed_str());
+    let channel = fixed(200, answer);
+    let local = channel.folder.join("b=c.yaml");
+    let name = local.to_str().unwrap();
+    let line = ["config-file", "get", "packages/a.yaml", "--output", name];
+    let found = channel.run(&line, b"");
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert!(found.out.contains("12") && !found.out.contains("a: 1"));
+    assert_eq!(channel.next().line, "GET /config-files/packages%2Fa.yaml");
+    assert_eq!(fs::read(&local).unwrap(), content.as_bytes());
+    let file = format!("packages/a.yaml={name}");
+    let new = format!("n.yaml={name}");
+    let line = ["config-file", "propose", "--reason", "r", "--file", &file];
+    let more = ["--file", &new, "--base", "packages/a.yaml=12"];
+    let last = ["--delete", "o.yaml", "--base", "o.yaml=34"];
+    let found = channel.run(&[&line[..], &more, &last].concat(), b"");
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert_eq!(
+        channel.next().json(),
+        json!({"reason": "r", "files": [
+            {"path": "packages/a.yaml", "base": "12", "content": content},
+            {"path": "n.yaml", "base": null, "content": content},
+            {"path": "o.yaml", "base": "34", "content": null},
+        ]})
+    );
+    // A forgotten digest or a wrong path never becomes another change.
+    for wrong in [
+        &["--delete", "o.yaml"][..],
+        &["--file", "o.yaml"],
+        &["--file", &new, "--base", "x.yaml=12"],
+        &[],
+    ] {
+        let line = ["config-file", "propose", "--reason", "r"];
+        let found = channel.run(&[&line[..], wrong].concat(), b"");
+        assert_eq!(found.code, 2, "{}", found.err);
+    }
+    fs::remove_file(&local).unwrap();
+}
+
 #[test]
 fn api_sends_the_bytes_of_the_user() {
     let channel = fixed(200, "[1, 2]");

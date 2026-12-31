@@ -495,6 +495,7 @@ class HAGateway:
                 "allow": list(scope.services.allow),
             },
             "automations": tools.ha.automation_rights.model_dump(mode="json"),
+            "config_files": tools.config_files,
         }
 
     # ------------------------------------------------------------ audit

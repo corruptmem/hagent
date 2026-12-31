@@ -17,7 +17,7 @@ function linkApi(refuse = false) {
     if (call.method === "GET" && call.path === "/api/settings")
       return { status: 200, body: settingsBody({}) };
     if (call.path === "/api/integration/state")
-      return { status: 200, body: { connections } };
+      return { status: 200, body: { connections, config_files: "off" } };
     if (call.method === "POST" && call.path === PATH) {
       if (refuse)
         return {

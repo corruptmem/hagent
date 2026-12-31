@@ -67,6 +67,7 @@ from hagent_app.tools.base import (
     call_writes,
 )
 from hagent_app.tools.basis import Basis, CheckedHA
+from hagent_app.tools.config_file_tools import CONFIG_FILE_TOOLS, FILE_WRITES
 from hagent_app.tools.ha_tools import HA_TOOLS, data_service
 from hagent_app.tools.notes import NOTE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
@@ -105,7 +106,13 @@ def tools_with(harness_tools: Iterable[Tool] = ()) -> tuple[Tool, ...]:
 
 
 _AFTER_HARNESS: tuple[Tool, ...] = (
-    PEER_TOOLS + OUTPUT_TOOLS + PIN_TOOLS + RADIO_TOOLS + NOTE_TOOLS + AUTOMATION_TOOLS
+    PEER_TOOLS
+    + OUTPUT_TOOLS
+    + PIN_TOOLS
+    + RADIO_TOOLS
+    + NOTE_TOOLS
+    + AUTOMATION_TOOLS
+    + CONFIG_FILE_TOOLS
 )
 # The tools of the surface: each executor has them. The harness tools come
 # from the app (``ToolsComponent.harness_tools``).
@@ -122,9 +129,12 @@ NON_FINITE_MESSAGE = (
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
 # No harness tool changes HA (``tests/test_tool_executor.py`` checks it). The
-# writes of automations are no tools, but they have audit rows (TASK-290).
+# writes of automations and config files are no tools, but they have audit rows
+# (TASK-290, TASK-300).
 HA_CHANGE_TOOLS: frozenset[str] = (
-    frozenset(t.name for t in SURFACE_TOOLS if t.changes_ha) | AUTOMATION_WRITES
+    frozenset(t.name for t in SURFACE_TOOLS if t.changes_ha)
+    | AUTOMATION_WRITES
+    | FILE_WRITES
 )
 
 

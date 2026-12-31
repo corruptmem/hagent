@@ -51,6 +51,7 @@ from hagent_app.machine.bodies import (
     read_body,
 )
 from hagent_app.machine.channel_index import route_list
+from hagent_app.machine.config_file_routes import ConfigFileRoutes
 from hagent_app.machine.directory_routes import DirectoryRoutes
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
@@ -90,6 +91,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.a2a import A2a
     from hagent_app.machine.apis import PeerApis
     from hagent_app.machine.automations import Automations
+    from hagent_app.machine.config_files import ConfigFileChanges
     from hagent_app.machine.directory import Directory
     from hagent_app.machine.files import Files
     from hagent_app.machine.ha_api import HAGateway
@@ -250,6 +252,8 @@ class ChannelServices:
     requests: Requests | None = None
     # The automations of HA (TASK-290). It approves nothing.
     automations: Automations | None = None
+    # The config files of HA (TASK-300). It approves nothing.
+    config_files: ConfigFileChanges | None = None
     executor: Callable[[], ToolExecutor | None] = lambda: None
     # The versions and the backup exclusions (TASK-210.7).
     versions: MachineVersions | None = None
@@ -533,6 +537,13 @@ class ChannelServer:
         if services.automations is not None:
             AutomationRoutes(
                 services.automations,
+                services.executor,
+                channel_error,
+                lambda r: r.app[AGENT],
+            ).add(app)
+        if services.config_files is not None:
+            ConfigFileRoutes(
+                services.config_files,
                 services.executor,
                 channel_error,
                 lambda r: r.app[AGENT],

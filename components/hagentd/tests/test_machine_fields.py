@@ -464,6 +464,9 @@ PROBES: dict[str, Probe] = {
     "inputs.devices": _pair({}, {"inputs__devices": [DEV_BEDROOM]}, _scope("read")),
     "tools.radio": _pair({}, {"tools__radio": True}, _radio_status),
     "tools.notes": _pair({}, {"tools__notes": True}, _notes_status),
+    "tools.config_files": _pair(
+        {}, {"tools__config_files": True}, _scope("config_files")
+    ),
     "guardrails.max_outputs": _output_guardrail("max_outputs", 0, 1),
     "guardrails.max_ha_changes": _pair(
         {

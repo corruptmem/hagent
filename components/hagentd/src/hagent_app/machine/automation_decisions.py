@@ -29,12 +29,11 @@ from hagent_app.machine.automations import (
     ChangedError,
     UnsureError,
     check_free,
-    end_operation,
     may_send,
-    started_by,
 )
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.inbox import iso
+from hagent_app.machine.operations import started_by, stop_operation
 from hagent_app.machine.request_kinds import CHANGE_KIND
 from hagent_app.machine.requests import (
     OPERATOR,
@@ -59,10 +58,6 @@ _LOG = logging.getLogger(__name__)
 
 # A person can end the wait for HA after this time.
 RELEASE_AFTER: Final = timedelta(seconds=60)
-
-
-def is_change(row: sqlite3.Row) -> bool:
-    return bool(row["kind"] == CHANGE_KIND.name)
 
 
 class AutomationDecisions:
@@ -130,7 +125,7 @@ class AutomationDecisions:
             row = await requests.db.run(
                 lambda c: find_open(c, agent.id, ident, iso(requests.now()))
             )
-            if not is_change(row):
+            if row["kind"] != CHANGE_KIND.name:
                 msg = "a digest is only for a request with an automation"
                 raise RequestError("bad_request", msg)
             change = _change(row)
@@ -203,7 +198,7 @@ class AutomationDecisions:
                 raise
             except RequestError:
                 if begun.started is not None:
-                    await requests.db.run(lambda c: _stop(c, row, begun))
+                    await requests.db.run(lambda c: stop_operation(c, row, begun))
                 raise
         return row, begun
 
@@ -271,7 +266,7 @@ class AutomationDecisions:
             if change.direct and not change.undoing:
                 await self._a.give_up(row)
             else:
-                await requests.db.run(lambda c: _stop(c, row, change))
+                await requests.db.run(lambda c: stop_operation(c, row, change))
                 self._a.parts.messages.card_changed(agent_id, "request_posted")
             _LOG.warning("a person ended the wait for an automation write (%s)", ident)
             return await requests.db.run(
@@ -287,14 +282,8 @@ class Undo:
     seen: str | None
 
 
-def _stop(conn: sqlite3.Connection, row: sqlite3.Row, change: Change) -> None:
-    """End the operation with no result: the request is as before it."""
-    with transaction(conn):
-        end_operation(conn, row, change)
-
-
 def _change(row: sqlite3.Row) -> Change:
-    if not is_change(row):
+    if row["kind"] != CHANGE_KIND.name:
         ident = request_id(row["id"])
         raise RequestError("not_found", f"the request {ident} has no automation")
     change: Change = access_of(row)

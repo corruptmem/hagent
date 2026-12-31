@@ -41,7 +41,7 @@ fn screen() -> String {
         } else {
             verbs.join(" ")
         };
-        out.push_str(&wrap(&format!("  {noun:<11}"), &text, 13));
+        out.push_str(&wrap(&format!("  {noun:<12}"), &text, 14));
     }
     out.push_str(
         "\nhagent-cli help NOUN VERB     the arguments, the route, the errors, an example\n\

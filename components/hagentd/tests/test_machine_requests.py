@@ -18,7 +18,7 @@ import json
 import sqlite3
 import types
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -41,6 +41,7 @@ from hagent_app.machine.decisions import RequestDecisions
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.pins.component import PinsComponent
 from hagent_app.pins.notify import PinNotice
+from helpers.config_files import FakeConfigFiles
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.no_machines import NO_MACHINES
 from helpers.router import make_router
@@ -80,6 +81,7 @@ class Env:
     api: TestClient[Any, Any]
     clock: Clock
     decisions: RequestDecisions
+    files: FakeConfigFiles
 
     async def agent(self, ha: dict[str, Any] | None = None, **changes: Any) -> Agent:
         if ha is not None:
@@ -182,10 +184,13 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         # The lambda holds the executor only, not the harness: the harness
         # has an AgentService (test_the_channel_has_no_path_to_a_decision).
         executor = h.executor
+        files = FakeConfigFiles()
+        executor._env = replace(executor._env, files=files)
         tools = types.SimpleNamespace(
             registry=h.registry, audit=h.audit, executor=lambda: executor
         )
         machine = MachineComponent(router.harnesses, tools=cast("Any", tools))
+        machine.files_link = files
         chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
@@ -209,7 +214,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         api = TestClient(TestServer(http.make_app()))
         await api.start_server()
         try:
-            yield Env(h, machine, notifier, fake, root, api, clock, decisions)
+            yield Env(h, machine, notifier, fake, root, api, clock, decisions, files)
         finally:
             await api.close()
             await router.stop()

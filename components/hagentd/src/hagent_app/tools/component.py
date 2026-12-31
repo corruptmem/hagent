@@ -28,6 +28,7 @@ from hagent_app.tools.stores import (
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+    from hagent_app.ha.config_files import FilesLink
 
 
 class ToolsUnavailableError(RuntimeError):
@@ -61,6 +62,8 @@ class ToolsComponent:
         self.radio: RadioAccess | None = None
         # The notes of entities and devices (TASK-291).
         self.notes: NoteBook | None = None
+        # The config files of HA (TASK-300). ``app.py`` sets it.
+        self.files: FilesLink | None = None
         self.registry: HARegistry | None = None
         # The narrow view of the registry for other components.
         self.registry_handle = RegistryHandle()
@@ -108,6 +111,7 @@ class ToolsComponent:
             radio=self.radio,
             notes=self.notes,
             config=HAConfigApi(ctx.config.ha_url, ctx.config.ha_token),
+            files=self.files,
         )
         self._executor = ToolExecutor(
             env, self.audit, tools=tools_with(self.harness_tools)
