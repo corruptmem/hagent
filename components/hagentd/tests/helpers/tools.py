@@ -146,23 +146,21 @@ class _DoneHandle:
         return self._result
 
 
-class FakeSubRouter:
-    """A router for the sub-agent service: each invocation answers at once.
+class FakeRouter:
+    """A router for the peer service: each invocation answers at once.
 
     ``answer`` builds the result of a request. ``rows`` holds invocation
     rows for ``get``; each submit adds one.
     """
 
     def __init__(self) -> None:
-        self.submitted: list[tuple[InvocationRequest, Any]] = []
+        self.submitted: list[InvocationRequest] = []
         self.cancelled: list[str] = []
         self.rows: dict[str, dict[str, Any]] = {}
         self.answer: Any = lambda request: {"echo": request.text}
 
-    async def submit(
-        self, request: InvocationRequest, *, parent_guard: Any = None
-    ) -> _DoneHandle:
-        self.submitted.append((request, parent_guard))
+    async def submit(self, request: InvocationRequest) -> _DoneHandle:
+        self.submitted.append(request)
         invocation_id = uuid.uuid4().hex
         result = InvocationResult(
             invocation_id,
@@ -278,7 +276,7 @@ class Harness:
     executor: ToolExecutor
     grounds: Grounds
     agent_state: FakeAgentState = field(default_factory=FakeAgentState)
-    sub_router: FakeSubRouter | None = None
+    router: FakeRouter | None = None
     peers: SpyPeers | None = None
     outputs: SpyOutputs | None = None
     # The real pins (TASK-158) on the database of the harness.
@@ -309,8 +307,8 @@ class Harness:
             + (self.peers.calls if self.peers is not None else [])
             + (self.outputs.calls if self.outputs is not None else [])
             + (
-                [("sub_submit", r.agent_id) for r, _ in self.sub_router.submitted]
-                if self.sub_router is not None
+                [("peer_submit", r.agent_id) for r in self.router.submitted]
+                if self.router is not None
                 else []
             )
         )
@@ -324,8 +322,8 @@ class Harness:
         if self.outputs is not None:
             self.outputs.calls.clear()
             self.outputs.published.clear()
-        if self.sub_router is not None:
-            self.sub_router.submitted.clear()
+        if self.router is not None:
+            self.router.submitted.clear()
 
 
 @asynccontextmanager
@@ -348,10 +346,10 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             grounds = Grounds(
                 Definitions(agents.reader, events), client, lambda: registry
             )
-            sub_router = FakeSubRouter()
+            router = FakeRouter()
             peer_service = PeerService()
             peer_service.bind(db, agents.reader)
-            peer_service.use_router(sub_router)
+            peer_service.use_router(router)
             peers = SpyPeers(peer_service)
             outputs = SpyOutputs(db)
             pins = PinsComponent(cast("ChatComponent", _NoChat()))
@@ -380,7 +378,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 executor,
                 grounds,
                 agent_state=agent_state,
-                sub_router=sub_router,
+                router=router,
                 peers=peers,
                 outputs=outputs,
                 pins=pins,

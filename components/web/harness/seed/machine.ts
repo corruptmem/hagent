@@ -914,11 +914,9 @@ export function machineWeek(agentId: string): UsageWeek {
         calls: 6,
         cost_usd: 0.0041,
       },
-      { kind: "sub_agents", name: null, calls: 2, cost_usd: 0.0007 },
       { kind: "embeddings", name: null, calls: 3, cost_usd: 0.0001 },
       { kind: "home_assistant", name: null, calls: 14, cost_usd: 0 },
     ],
-    sub_agents: true,
   };
 }
 
@@ -1059,14 +1057,6 @@ function machineState(): MachineState {
         url: "http://127.0.0.1:18000/data/",
         peers: true,
         listening: true,
-      },
-    ],
-    sub_agents: [
-      {
-        id: hexId(0xa001, 5),
-        name: "Boiler log reader",
-        enabled: true,
-        cost_today_usd: 0.0012,
       },
     ],
   };

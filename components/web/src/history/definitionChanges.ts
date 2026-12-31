@@ -42,7 +42,6 @@ const EFFORTS = ["minimal", "low", "medium", "high"];
 /** The limits with no value: what that means. */
 const NO_VALUE: Record<string, string> = {
   "guardrails.max_ha_changes": HISTORY_TEXT.noLimit,
-  "guardrails.max_model_calls": HISTORY_TEXT.noLimit,
   "budget.daily_usd": HISTORY_TEXT.settingsDefault,
   "machine.limits.memory_mib": HISTORY_TEXT.machineSettings,
   "machine.limits.cpus": HISTORY_TEXT.machineSettings,
@@ -50,10 +49,7 @@ const NO_VALUE: Record<string, string> = {
 };
 
 /** A limit where no value means no limit at all. */
-const OPEN = new Set([
-  "guardrails.max_ha_changes",
-  "guardrails.max_model_calls",
-]);
+const OPEN = new Set(["guardrails.max_ha_changes"]);
 
 const own = <T>(table: Record<string, T>, key: string): T | undefined =>
   Object.hasOwn(table, key) ? table[key] : undefined;

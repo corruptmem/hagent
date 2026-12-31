@@ -1355,18 +1355,6 @@ form.inline,
   gap: var(--hg-space-2);
 }
 
-/* The sub-agents below an agent in the agents list (task-51.5). */
-ul.agent-tree {
-  margin: var(--hg-space-1) 0 0;
-  padding-left: var(--hg-space-4);
-  list-style: none;
-  border-left: 1px solid var(--hg-color-border-control);
-}
-
-ul.agent-tree li {
-  margin: var(--hg-space-1) 0;
-}
-
 /* ------------------------------------------------------------ Text */
 
 .help,
@@ -9259,13 +9247,16 @@ i.theme-window-card {
 .machine-terminal-screen {
   flex: 1;
   min-height: 0;
-  padding: 6px 4px 6px 8px;
   background: #0f1115;
   overflow: hidden;
+  /* A swipe scrolls the lines of the terminal. */
+  touch-action: none;
 }
 
+/* The padding is here: the fit of xterm.js counts it for this element only. */
 .machine-terminal-screen .xterm {
   height: 100%;
+  padding: 6px 4px 6px 8px;
 }
 
 /* Only a touch screen needs the row of keys. */

@@ -32,7 +32,7 @@ export interface UsageToday {
 export const usageKey = (agentId: string) =>
   ["inspect", "usage-today", agentId] as const;
 
-/** A slow refresh, for the spend of other agents and of sub-agents. */
+/** A slow refresh, for the spend of other agents. */
 export const USAGE_POLL_MS = 60_000;
 
 export const usageTodayQuery = (agentId: string) =>
@@ -47,7 +47,7 @@ export const usageTodayQuery = (agentId: string) =>
 // agent this week"): the same calls and the same days as the budget.
 
 export interface SpendSource {
-  kind: "model" | "sub_agents" | "embeddings" | "home_assistant";
+  kind: "model" | "embeddings" | "home_assistant";
   /** The provider and the model of a `model` row, else null. */
   name: string | null;
   calls: number;
@@ -62,8 +62,6 @@ export interface UsageWeek {
   days: { day: string; calls: number; cost_usd: number }[];
   /** What made the spend of today. */
   sources: SpendSource[];
-  /** The agent has a sub-agent, or a deleted one has spend in the numbers. */
-  sub_agents: boolean;
 }
 
 export const usageWeekQuery = (agentId: string) =>

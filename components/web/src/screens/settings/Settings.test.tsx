@@ -366,7 +366,7 @@ describe("settings", () => {
           model_labels: {
             "openai:gpt-6-luna": {
               tier: "light",
-              note: "the default model of the light jobs and of a sub-agent",
+              note: "the default model of the light jobs",
             },
             "openrouter:vendor/m": { tier: null, note: "slow, careful" },
           },

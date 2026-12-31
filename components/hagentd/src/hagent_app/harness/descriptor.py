@@ -40,8 +40,6 @@ class Feature(StrEnum):
     # agent reads it when it wants (TASK-210.16). The message takes message
     # options, not a model choice.
     INBOX = "inbox"
-    # The agent can be a sub-agent (task-51.5).
-    SUB_AGENT = "sub_agent"
 
 
 @dataclass(frozen=True, slots=True)

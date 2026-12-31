@@ -8,7 +8,6 @@ stops it. Each call stays metered.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -128,14 +127,9 @@ async def test_an_operator_call_still_meets_the_installation_budget(
 
 async def test_an_operator_turn_covers_only_its_own_agent(env: Harness) -> None:
     """The operator turn of one agent does not free the budget of another
-    agent, also not of a sub-agent below it."""
+    agent."""
     parent = await env.agent()
     child = await env.agent(name="child")
-    await env.db.run(
-        lambda c: c.execute(
-            "UPDATE agents SET parent_agent_id = ? WHERE id = ?", (parent.id, child.id)
-        )
-    )
     meter = _meter(env, agent_daily_budget_usd=0.10)
     token = current_operator.set(OperatorTurn(parent.id))
     try:
@@ -144,26 +138,3 @@ async def test_an_operator_turn_covers_only_its_own_agent(env: Harness) -> None:
     finally:
         current_operator.reset(token)
     assert caught.value.payer == child.id
-
-
-async def test_an_operator_call_of_a_sub_agent_skips_its_parent_budget(
-    env: Harness,
-) -> None:
-    """The operator turn of a sub-agent skips the budgets that it pays from:
-    its own and its parent's. The spend still counts for the parent."""
-    parent = await env.agent()
-    child = await env.agent(name="child")
-    await env.db.run(
-        lambda c: c.execute(
-            "UPDATE agents SET parent_agent_id = ? WHERE id = ?", (parent.id, child.id)
-        )
-    )
-    meter = _meter(env, agent_daily_budget_usd=1.0)
-    meter.set_agent_budgets({parent.id: 0.10})
-    token = current_operator.set(OperatorTurn(child.id))
-    try:
-        await _spend(meter, child.id)
-    finally:
-        current_operator.reset(token)
-    state = await meter.budget_state(parent.id)
-    assert state.spent_usd == Decimal("0.15")

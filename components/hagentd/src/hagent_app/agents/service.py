@@ -102,18 +102,6 @@ class AgentReader:
         b = await self.version(agent_id, new)
         return store.diff_definitions(a.definition, b.definition)
 
-    async def ancestors(self, agent_id: str) -> list[Agent]:
-        """The live ancestors of a sub-agent, the parent first (task-51.5).
-
-        Empty for an agent with no parent. Raise ``AgentNotFoundError`` when
-        an ancestor is deleted.
-        """
-        return await self._db.run(lambda c: store.ancestors(c, agent_id))
-
-    async def sub_agents(self, parent_id: str) -> list[Agent]:
-        """The live sub-agents of an agent, sorted by name."""
-        return await self._db.run(lambda c: store.sub_agents(c, parent_id))
-
 
 class AgentSwitch:
     """Turn agents on or off, and nothing else.
@@ -238,14 +226,12 @@ class AgentService:
         self,
         definition: AgentDefinition,
         *,
-        parent_agent_id: str | None = None,
         person: Person | None = None,
         also: Callable[[sqlite3.Connection, str], None] | None = None,
         adopt: str | None = None,
     ) -> Agent:
         """Create an agent.
 
-        ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
         ``also`` writes the rows of the caller in the same transaction, and
         ``adopt`` is the ID of the agent of a found machine
         (``store.create_agent``).
@@ -255,7 +241,6 @@ class AgentService:
             lambda c: store.create_agent(
                 c,
                 definition,
-                parent_agent_id=parent_agent_id,
                 person=person,
                 also=also,
                 adopt=adopt,
@@ -368,8 +353,8 @@ class AgentService:
     ) -> list[str]:
         """Delete an agent.
 
-        The sub-agents below it go too: each gets its own event. Return the
-        IDs of every deleted agent, the agent first.
+        The rows below it go too (``store.descendant_ids``): each gets its own
+        event. Return the IDs of every deleted agent, the agent first.
         """
         deleted = await self._db.run(
             lambda c: store.delete_agent(c, agent_id, base_version=base_version)

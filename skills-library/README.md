@@ -10,8 +10,8 @@ Each skill is a folder with a `SKILL.md` file in the Agent Skills format
 (agentskills.io). The audience is an agent that works alone, in turns,
 with no person to pair with.
 
-**The app does not read this folder since TASK-255.4**, and the image does
-not hold it. The code harness served it. To use a skill for a machine agent,
+**The app does not read this folder**, and the image does not hold it. To use
+a skill for a machine agent,
 import it as a shared skill on the Skills page (`POST api/skills/import`,
 `docs/api.md`) from the public repository, and add it to the agent.
 
@@ -36,7 +36,7 @@ import it as a shared skill on the Skills page (`POST api/skills/import`,
 - They remove references to other skills and files of the source that
   this library does not have, and the source's file paths.
 - They replace the examples that print secrets or read credential
-  files, so that the artifact scanner of the harness accepts them.
+  files, so that the artifact scanner of the app accepts them.
 - They add the turn model: a turn ends, and the next turn reads only
   what the agent wrote down.
 
@@ -52,6 +52,6 @@ import it as a shared skill on the Skills page (`POST api/skills/import`,
 - No model IDs of a provider. They change too often.
 - Our own skills use ASD-STE100 style. An adapted skill can keep the
   wording of its source.
-- Each skill passes the artifact scanner of the harness.
+- Each skill passes the artifact scanner of the app.
   `components/hagentd/tests/test_skills_library.py` checks the format, the
   scanner, the rules above and this table.

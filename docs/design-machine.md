@@ -78,7 +78,7 @@ Sources:
 | AG-UI | Agent-User Interaction Protocol: an event stream between an agent and a user interface. The machine harness does not use it since TASK-210.15 (ADR 2026-12-10). |
 | A2A | Agent2Agent: a protocol for calls between agents. Section 12 pins the version. |
 | MCP | Model Context Protocol: a protocol between a model host and servers of tools and resources. |
-| MCP Apps | An MCP extension. A tool declares an HTML view, and the host shows the view in a sandboxed frame. The machine harness does not show MCP Apps views now. A later decision chooses the carrier of rich views (section 9). |
+| MCP Apps | An MCP extension. A tool declares an HTML view, and the host shows the view in a sandboxed frame. The machine harness does not show MCP Apps views now. Panels in the chat use A2UI, and the view code of MCP Apps stays (section 9). |
 | A2UI | Agent-to-User Interface: a declarative JSON format for user interfaces. A client draws it with its own widgets. |
 | SSE | Server-sent events: a stream of text events in one HTTP response. |
 | Sandbox origin | An HTTP listener of the app on a port of its own for each machine agent. It serves only the content of that agent (section 9). |
@@ -991,9 +991,8 @@ The rules of this section apply, with these differences:
 - The reservation counts against the daily budget of the agent and the
   installation budget. A refusal returns `budget_spent` before any byte
   goes to the provider. The text of the refusal starts with "daily budget of".
-  It holds the amounts only for the own budget of the agent, which also counts
-  its sub-agents. For a budget of a parent agent or of all machine agents, it
-  holds no amount, because such an amount tells the costs of other agents. The
+  It holds the amounts only for the own budget of the agent. For a budget of
+  all machine agents, it holds no amount, because such an amount tells the costs of other agents. The
   operator sees the amounts in the UI.
 - The meter settles the cost from the usage of the response. OpenRouter
   sends usage with each response, and with the last chunk of a stream.
@@ -3763,7 +3762,7 @@ Room and message:
   answer are the numbers for the next page in each direction, or `null`. With no
   number, the page holds the newest messages. `limit` is 1 to 200, default 50.
 - Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`,
-  `peer_sub_agent`, `mention_all_not_allowed` (403), `peer_not_found`,
+  `mention_all_not_allowed` (403), `peer_not_found`,
   `peer_off`, `room_full`, `room_limit` (409), `rate_limited` and `unavailable`.
   At `room_limit`, use an existing room or ask a person to delete an unused room.
   A room stops counting after 90 days without a change.
@@ -4574,7 +4573,7 @@ The agent pulls them from its inbox (section 5.7.6). The app calls into
 the machine only for A2A calls, for the traffic of `ui`, `api` and
 `webhook` ports, and for views from an `mcp` port. The first spec also
 used the mode `agui` for the chat. It is removed (section 8). The `mcp`
-mode serves views only, until TASK-210.20.
+mode serves views only.
 
 ### 7.1 Invocations through the inbox (TASK-210.16)
 
@@ -4677,8 +4676,7 @@ The mode `mcp` stays, with the MCP Apps view code:
 `GET api/agents/{id}/machine/view`, `POST api/agents/{id}/machine/mcp`,
 the `/view-proxy` page and the view frame of the UI. The `mcp` port is
 the only source of a view, so the view code works only while the mode
-stays. Both stay unchanged until the later decision on rich views.
-TASK-210.20 then removes or replaces them together (decision D5, section
+stays. The operator decided on 2026-12-25 to keep both (decision D5, section
 17). The `mcp` port is not a chat or invocation path. It serves views
 only.
 
@@ -4849,8 +4847,8 @@ knows it. `machine/hook_secrets.py` has the check.
 ## 9. Agent content in the operator browser
 
 `ui` ports put HTML of the agent in the browser of the operator. MCP
-Apps views did so too until ADR 2026-12-10. Rich views now wait for a
-later decision (below). The address guard passes the browser of the operator,
+Apps views did so too until ADR 2026-12-10. Panels in the chat now use
+A2UI, and the view code of MCP Apps stays (below). The address guard passes the browser of the operator,
 and the browser sends the session cookie to each port of the host. Without the
 rules below, a page of the agent could call the management API as the operator.
 
@@ -4863,8 +4861,7 @@ rules below, a page of the agent could call the management API as the operator.
   agent cannot read the ports of another agent. A `ui` page can call its
   own `api` and `ui` ports with normal same-origin requests.
 - **The sandbox origin serves:** the `ui` and `api` ports of its agent
-  (TASK-210.6), and the proxy page `/view-proxy` until the task of
-  decision D5 removes it. Since TASK-210.6, each request to a sandbox origin
+  (TASK-210.6), and the proxy page `/view-proxy` of the views. Since TASK-210.6, each request to a sandbox origin
   passes the address check and the `Host` check of section 8 first, also a
   request for the proxy page. The app opens the sandbox origin of an agent at
   its first declaration of a `ui` or `api` port.
@@ -4884,21 +4881,19 @@ rules below, a page of the agent could call the management API as the operator.
   `Content-Security-Policy: sandbox` (no tokens) and
   `X-Content-Type-Options: nosniff`. A browser then runs no script of the
   response, also when the operator opens the link.
-- **Rich views: a later decision.** The first spec showed MCP Apps views
-  from the `mcp` port in a double-frame sandbox (section 9.1). The `mcp`
-  mode is removed with AG-UI, because the views came to the chat as
-  AG-UI events. ADR 2026-12-10 leaves the carrier of rich views to a
-  later decision, probably a view attached to a message. Until then the
-  chat shows no view. The view code stays until that decision. A
-  separate task removes it, not TASK-210.16 (decision D5, section 17).
+- **Rich views: A2UI.** The first spec showed MCP Apps views from the `mcp`
+  port in a double-frame sandbox (section 9.1). The chat lost these views with
+  AG-UI, because they came to the chat as AG-UI events. ADR 2026-12-25 "Show agent panels in the chat with A2UI" decides that panels
+  in the chat use A2UI (TASK-270). The view code of MCP Apps and the port mode
+  `mcp` stay. The operator decided this on 2026-12-25 (decision D5, section
+  17). No message can carry an MCP Apps view now.
 
 ### 9.1 As built in TASK-210.5
 
 TASK-210.5 built the views and the Origin check. The Origin check, the
 sandbox port, "Publish the range" and the browser check stay. The other
 points describe the MCP Apps views and the AG-UI run records. TASK-210.16
-removes the AG-UI run records. The view code stays until the later
-decision on rich views, and a separate task removes it (decision D5).
+removes the AG-UI run records. The view code stays (decision D5).
 These points differ from the rules above, or
 add to them:
 
@@ -5546,8 +5541,8 @@ Facts of these sources that the spec depends on:
 
 The first spec pinned AG-UI 1.0, MCP Apps 2026-01-26, MCP core
 2026-07-28 and A2UI 1.0, and chose MCP Apps over A2UI for views. ADR
-2026-12-10 removed AG-UI and the views. The later decision on rich views
-checks these versions again.
+2026-12-10 removed AG-UI and the views. ADR 2026-12-25 chose A2UI for panels
+in the chat.
 
 A change of a pinned version is a change of this document.
 
@@ -5759,7 +5754,7 @@ records them when the operator accepts this spec.
 | The channel is a UNIX socket at `/run/hagent/hagent.sock`. | The socket at `/hagent/ipc/hagent.sock` and the TCP address `127.0.0.1:3180` to the same host endpoint. | Stock SDKs and HA libraries take a TCP URL, not a socket path. |
 | `/ha/websocket` | `/ha/api/websocket` | HA libraries append `/api/websocket` to the base URL. |
 | `/ui/...`: AG-UI events in both directions. | Removed. `/messages/...`, `/inbox/...`, `/requests/...` and `/otel/v1/traces` (sections 5.7, 5.10, 5.11). | ADR 2026-12-10. The first spec had the `agui` port and `/ui/events`. |
-| Port modes `ui`, `api`, `a2a`, `webhook`. | The same four modes, plus `mcp` for views until TASK-210.20. The first spec added `agui` and `mcp`; ADR 2026-12-10 removed `agui`. | The agent pulls its chat and invocations from the inbox. |
+| Port modes `ui`, `api`, `a2a`, `webhook`. | The same four modes, plus `mcp` for views. The first spec added `agui` and `mcp`; ADR 2026-12-10 removed `agui`. | The agent pulls its chat and invocations from the inbox. |
 | A2A calls through the channel. | A2A 1.0, HTTP+JSON binding. Peer messages to and from other kinds map to A2A. | A2A 1.0 renamed the methods. Peers must work across kinds. |
 | `/bin/hagent` | `/hagent/bin/`, the tools of the app (TASK-256), with hagent-cli (TASK-257). The first spec had `/opt/hagent/hagent` with the symlink `/usr/bin/hagent`. | One folder of hagent in the machine (section 3.2). |
 | The runtime is a microVM if possible, else a container. | An unprivileged Incus system container. A VM is decision D2. | Spike recommendation. |
@@ -5875,7 +5870,7 @@ Decided on 2026-12-10 (TASK-210.15). The operator decided D4, D5, D8
 and D9, and accepted the recommendation of this spec for D6, D7 and D10.
 
 - D4: a per-agent opt-in, with no rate limits of its own.
-- D5: a separate task removes the MCP Apps view code, not TASK-210.16.
+- D5: the MCP Apps view code stays (operator, 2026-12-25).
 - D6: option (a), lease and ack. Accepted by the operator, 2026-12-10.
 - D7: option (a), long poll only. Accepted by the operator, 2026-12-10.
 - D8: approve all or deny all by default, with a partial approval.
@@ -5893,16 +5888,17 @@ count against the runaway limit of all notices (10 in one hour). Reason
 for the opt-in: a critical notice passes Do Not Disturb, and model text
 decides when to send it (section 5.7.5).
 
-**D5. The task that removes the MCP Apps view code.** Decided.
+**D5. The MCP Apps view code.** Decided, and changed by the operator on
+2026-12-25.
 
 The view code is `GET api/agents/{id}/machine/view`,
 `POST api/agents/{id}/machine/mcp`, the `/view-proxy` page and the view
-frame of the UI. It is not in TASK-210.16. It stays until the later
-decision on rich views. TASK-210.20 tracks its removal or replacement. The
-sandbox origin listener stays for the `ui` and `api` ports (TASK-210.6).
-TASK-210.16 removes the AG-UI parts and the `agui` port mode only. The
-`mcp` port mode stays with the view code, so views keep working until
-TASK-210.20 (section 8).
+frame of the UI. The first decision said that a later task removes this code
+or replaces it (TASK-210.20). The operator decided on 2026-12-25 that panels
+in the chat use A2UI, and that the view code of MCP Apps and the port mode
+`mcp` stay as they are. So no task removes them now. The sandbox origin
+listener stays for the `ui` and `api` ports (TASK-210.6). TASK-210.16 removed
+the AG-UI parts and the `agui` port mode only (section 8).
 
 **D6. Delivery of inbox items.** Option (a), accepted by the operator,
 2026-12-10.
@@ -7195,12 +7191,8 @@ version of the definition.
   reservations of the calls that run now. A line tells the reserved part.
 - **The days and the sources** are the spend only, by the budget day of the
   meter. One read of the cost records gives all of them.
-- **Sub-agents.** The numbers include the sub-agents, because their spend counts
-  for the budget of the agent. The /report panel shows the agent alone. For an
-  agent that has a sub-agent, or a deleted one with a call in the last 7 days,
-  /budget and /report each have one line about this.
 - **Sources.** One row for each model of the agent itself. The other cost
-  records are the sub-agents and the embeddings, and each has a row. So no row
+  records are the embeddings, and they have a row. So no row
   "other" is necessary, and the rows add up to the spend. The HA calls have a
   row with their number and no cost.
 - **A budget below the spend** is permitted. A call that runs now ends, and the
@@ -7819,7 +7811,7 @@ the hagent code in `metadata.hagent_code`. The media type is
 
 | hagent code | HTTP | gRPC status | A2A reason |
 |---|---|---|---|
-| `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent` | 403 | `PERMISSION_DENIED` | `INVALID_REQUEST` |
+| `peer_not_allowed`, `peer_not_accepted` | 403 | `PERMISSION_DENIED` | `INVALID_REQUEST` |
 | `peer_not_found` | 404 | `NOT_FOUND` | `INVALID_REQUEST` |
 | `peer_off` | 409 | `FAILED_PRECONDITION` | `INVALID_REQUEST` |
 | `peer_rate_limit` | 429 | `RESOURCE_EXHAUSTED` | `INVALID_REQUEST` |
@@ -8949,7 +8941,7 @@ code asks for the mode.
 - A model call asks the gate again after its budget reservation. A refused call returns the
   reservation and costs nothing. A cancel in the middle of the reservation waits for the
   database and returns the reservation too.
-- The router, the scheduler, the rooms, the peers, a sub-agent, a connected program and
+- The router, the scheduler, the rooms, the peers, a connected program and
   `hagent.invoke` have no check of their own. Their work becomes an inbox item, and the
   machine does not start for it.
 - A start or a restart by the operator gives 409 `maintenance`.

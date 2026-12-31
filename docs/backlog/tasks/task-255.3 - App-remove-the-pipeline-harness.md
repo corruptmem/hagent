@@ -1,11 +1,11 @@
 ---
 id: TASK-255.3
 title: 'App: remove the pipeline harness'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-18 22:22'
-updated_date: '2026-12-25 21:11'
+updated_date: '2026-12-31 05:18'
 labels:
   - machine
   - app
@@ -23,7 +23,7 @@ Remove the pipeline harness: pipeline/, the rule engine and backtests, sub-agent
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No module, route, setting or screen of the pipeline harness remains
+- [x] #1 No module, route, setting or screen of the pipeline harness remains
 - [x] #2 A new timestamp migration drops the pipeline tables; old migrations stay
 - [x] #3 A test proves that a stored agent of a removed kind does not stop the app start
 - [x] #4 The touched tests, ruff and mypy pass
@@ -69,3 +69,9 @@ Merge of main into rm-pipeline (commit 168fd7fa, not pushed):
 
 2026-12-25 backlog review at 6339f742. Criterion 2: test_migration_drop_pipeline.py. Criterion 3: test_unsupported_kind.py. Criterion 4: the touched tests, ruff and mypy pass. Criterion 1 stays open: the sub-agent code is still there (agents/bounds.py, parent_agent_id in the store, the router and the UI), and nothing makes a sub-agent now.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Removed the last sub-agent code of the app, the dead package guardrails and three unused fields of the definition. Old definitions still load, and old rows with a parent stay listed and can be deleted. Verified with the full check on the merged result (a559fa0e).
+<!-- SECTION:FINAL_SUMMARY:END -->

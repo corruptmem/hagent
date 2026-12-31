@@ -84,7 +84,6 @@ CODES: Mapping[str, str] = {
     "fixed_field": "bad_request",
     "unknown_device": "bad_request",
     "key_in_use": "bad_request",
-    "sub_agent": "bad_request",
     "limit_reached": "bad_request",
     "not_allowed": "bad_request",
     "rate_limited": "rate_limited",

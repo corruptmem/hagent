@@ -167,15 +167,14 @@ const seeds: AgentSeed[] = [
   {
     summary: {
       id: NIGHT,
-      name: "Night check (sub-agent)",
+      name: "Night check",
       enabled: true,
       version: 2,
       created_at: ago(9 * DAY),
       updated_at: ago(9 * DAY),
-      parent_agent_id: ASSIST,
     },
     definition: definition({
-      name: "Night check (sub-agent)",
+      name: "Night check",
       instructions: "Check that the doors and windows are closed.",
     }),
   },

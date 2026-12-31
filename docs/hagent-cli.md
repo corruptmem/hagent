@@ -20,7 +20,7 @@ The channel decides what is allowed. The program adds no rule of its own.
 | 3 | No answer: no channel, a cut connection or a timeout. | `no_channel`, `no_answer`, `timeout` |
 | 4 | The channel does not accept the request. | `bad_request`, `too_large`, `outputs_too_large`, `not_supported`, `invalid_format`, `unknown_command` |
 | 5 | Not found. | `not_found`, `person_not_found`, `peer_not_found`, `port_not_found` |
-| 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `peer_sub_agent`, `mention_all_not_allowed`, `port_closed`, `unauthorized` |
+| 6 | Not allowed. | `scope_denied`, `model_not_allowed`, `request_not_allowed`, `peer_not_allowed`, `peer_not_accepted`, `mention_all_not_allowed`, `port_closed`, `unauthorized` |
 | 7 | The budget is spent. | `budget_spent` |
 | 8 | Too many calls: wait, then try again. | `rate_limited`, `peer_rate_limit` |
 | 9 | The target is not in a state that permits the call. | `conflict`, `inbox_full`, `expired`, `device_in_use`, `not_editable`, `entity_disabled`, `room_full`, `peer_off` |
@@ -1971,7 +1971,7 @@ Route: `GET /apis/<agent>/<port>/<tail>`, `POST /apis/<agent>/<port>/<tail>`, `P
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 600. |
 
-Errors: `bad_request`, `not_supported`, `too_large`, `peer_not_allowed`, `peer_sub_agent`, `peer_off`, `port_not_found`, `port_closed`, `rate_limited`, `machine_busy`, `port_down`, `port_timeout`, `peer_error`.
+Errors: `bad_request`, `not_supported`, `too_large`, `peer_not_allowed`, `peer_off`, `port_not_found`, `port_closed`, `rate_limited`, `machine_busy`, `port_down`, `port_timeout`, `peer_error`.
 
 An HTTP error of the agent has exit status 11: its body is on stdout, and no file changes. A refusal of hagent has another exit status and no output. The body goes as application/json when no --header names a content-type. A stream prints as it comes. The agent gets your agent ID in the header Hagent-Sender.
 
@@ -2034,7 +2034,7 @@ Route: `POST /rooms`
 
 Body fields with another name: `agent` sets `agents`.
 
-Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_sub_agent`, `room_full`, `rate_limited`, `unavailable`.
+Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `room_full`, `rate_limited`, `unavailable`.
 
 Each agent needs links in both directions with each other agent of the room. A refusal of one agent makes no room.
 
@@ -2058,7 +2058,7 @@ Route: `POST /rooms/<id>/members`
 
 Body fields with another name: `agent` sets `agent_id`.
 
-Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `peer_sub_agent`, `room_full`, `rate_limited`, `unavailable`.
+Errors: `bad_request`, `not_found`, `peer_not_allowed`, `peer_not_accepted`, `peer_not_found`, `peer_off`, `room_full`, `rate_limited`, `unavailable`.
 
 The agent needs links in both directions with each agent of the room. A person can add any agent.
 

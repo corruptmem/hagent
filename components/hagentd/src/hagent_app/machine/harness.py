@@ -78,7 +78,7 @@ TRIGGER_SOURCES = {
     "review": "Review",
     "input": "Input change",
 }
-INVOCATION_SOURCES = frozenset({"invoke", "ai_task", "ai_task_evaluate", "parent"})
+INVOCATION_SOURCES = frozenset({"invoke", "ai_task", "ai_task_evaluate"})
 # The caller keys that name a trigger (``data.trigger`` of a trigger item).
 _TRIGGER_KEYS = (
     "trigger",
