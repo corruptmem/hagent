@@ -19,6 +19,7 @@ AGENT = {
     ".gitignore",
     "LICENSE",
     "image/UPDATE.md",
+    "image/older-files",
     "image/update.sh",
     "image/rootfs/etc/profile.d/hagent.sh",
     "image/rootfs/etc/systemd/system/agentd.service",

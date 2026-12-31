@@ -463,7 +463,8 @@ know which changes are of the agent, and hagent offers nothing. Then the agent t
 release by hand. `ADDRESS` is the address of the image:
 
 ```sh
-cd /srv/agent
+git -C /srv/agent worktree add --detach /srv/agent-next
+cd /srv/agent-next
 curl -fLo /tmp/template.bundle ADDRESS.template.bundle
 git fetch /tmp/template.bundle main
 git merge --allow-unrelated-histories -m 'Take the template' FETCH_HEAD
@@ -473,11 +474,12 @@ Each file that differs is a conflict now: take the file of the release, and add 
 change again. git does not see here that a file moved, so the old files stay. After the
 commit of the merge, `git diff --name-only --diff-filter=A HEAD^2 HEAD` lists the files that
 the release does not have. Take your own changes from the old files of the template, and
-delete these files. Then go on with step 5 of the guide. Later releases merge as usual.
+delete these files. Then go on with step 4 of the guide. Later releases merge as usual.
 
 ### The way back to an older agent
 
-`image/UPDATE.md` has it: `image/update.sh back` reverts the merge. For an agent from before
+`image/UPDATE.md` has it: `/var/lib/agent-update/update.sh back` takes the update back, also
+when the agent does not answer or the update stopped in the middle. For an agent from before
 the sessions, it first runs `python -m agent_cli.rollback`, which gives the older agent the
 present state. Without this, the older agent starts with no history and can do an item again.
 The older agent gets the history of `main`, the answers on their way to the chat and to the
