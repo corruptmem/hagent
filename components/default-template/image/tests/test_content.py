@@ -18,6 +18,12 @@ OUT = Path(__file__).parents[1] / "out" / "machine.tar.xz"
 AGENT = {
     ".gitignore",
     "LICENSE",
+    "image/UPDATE.md",
+    "image/update.sh",
+    "image/rootfs/etc/profile.d/hagent.sh",
+    "image/rootfs/etc/systemd/system/agentd.service",
+    "image/rootfs/etc/systemd/system/service.d/10-hagent-env.conf",
+    "image/rootfs/etc/tmux.conf",
     "pyproject.toml",
     "settings.env",
     "skills/own-code/SKILL.md",

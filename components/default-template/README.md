@@ -79,6 +79,7 @@ release. The app starts new machines from the tag in `DEFAULT_IMAGE_URL`.
 https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz
 https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz.sha256
 https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz.manifest.json
+https://github.com/corruptmem/hagent/releases/download/default-template-v1.2.3/machine.tar.xz.template.bundle
 ```
 
 After you publish the image and its hash file, change the line with
@@ -431,94 +432,53 @@ is small (20 MB), and a fault in the agent does not end it.
 
 ### Update an agent that exists
 
-hagent never changes the agent of a machine that exists. A new image reaches only new
-agents. To bring a machine to a newer version of this agent, do the steps below. The chat,
-the history, the open inbox items, your files and your services stay. The rest of the
-Debian system stays too, so it does not get the newer packages of the image.
+hagent never changes the agent of a machine that exists. A newer release of this template
+comes as a branch `template/VERSION` of the git origin of the agent, and the agent merges it.
+Its own changes, the chat, the history, the open inbox items and its services stay. The
+Debian packages stay as they are.
 
-You need root on the host of hagent, and the `machine.tar.xz` of the new release. Compare it
-with its SHA-256 first. Do one agent, look at it for some time, and then do the next one.
+hagent offers a release when the image for new agents (**Settings > Machine agents**) comes
+from the same place as the image of the agent and is newer. The agent gets a message with
+the command for the guide, and it decides. The page **Repositories** of the agent shows the
+version. To start the update, ask the agent for it in the chat. The guide is
+`image/UPDATE.md` in the new release ([here](image/template/UPDATE.md)). It has the steps, the
+way back and the parts outside `/srv/agent`.
 
-1. Save a version of the machine: in the chat of the agent, or with
-   `hagent-cli version save 'before the new agent'` in the machine. This is the way back
-   when all else fails.
-2. Find the changes that the agent or you made in its program. They do not come over by
-   themselves:
+**The first step for an older agent.** An agent of v1.2 has no git origin. Ask it to run this
+once, in the machine:
 
-   ```sh
-   m=hagent-<agent ID>; project=default   # `project` of the `machine` settings.
-   in_m() { sudo incus exec --project "$project" "$m" -- "$@"; }
-   in_m git -C /srv/agent status --short
-   in_m git -C /srv/agent log --oneline
-   in_m sh -c 'cd /srv/agent && git diff $(git rev-list --max-parents=0 HEAD)'
-   ```
+```sh
+cd /srv/agent
+git status --short    # Its own changes must be in commits.
+hagent-cli repo set agent
+git remote add origin http://127.0.0.1:3180/git/agent.git
+git push -u origin main
+```
 
-   An empty `status`, one commit and an empty `diff` say that nothing changed.
-3. Put the new files into the machine, beside the old ones. The agent goes on. When the
-   machine has `/root/new-agent` or `/root/old-agent` from an earlier update, delete these
-   two folders first:
+An agent that already registered `/srv/agent`, also with the automatic copy, needs nothing.
 
-   ```sh
-   new=$(mktemp -d)
-   tar -xJf machine.tar.xz -C "$new" srv/agent etc/systemd/system/agentd.service \
-     etc/tmux.conf etc/hagent-image etc/hagent-manifest.json usr/bin/rg usr/local/bin/agent-cli
-   in_m mkdir /root/new-agent
-   tar -C "$new" --owner=0 --group=0 -c . | in_m tar -x -C /root/new-agent
-   ```
+**An agent with another first commit.** hagent looks for the first commit of the image in
+`main`: `Start from hagent/components/default-template VERSION`. Without it, git does not
+know which changes are of the agent, and hagent offers nothing. Then the agent takes one
+release by hand. `ADDRESS` is the address of the image:
 
-4. Change the program. The agent is off for some seconds. A turn that runs stops, so
-   choose a quiet moment:
+```sh
+cd /srv/agent
+curl -fLo /tmp/template.bundle ADDRESS.template.bundle
+git fetch /tmp/template.bundle main
+git merge --allow-unrelated-histories -m 'Take the template' FETCH_HEAD
+```
 
-   ```sh
-   in_m sh -ec '
-     mkdir /root/old-agent
-     systemctl stop agentd
-     mv /srv/agent /etc/systemd/system/agentd.service /etc/tmux.conf /etc/hagent-image \
-       /root/old-agent/
-     cd /root/new-agent
-     mv srv/agent /srv/agent
-     cp -a etc/. /etc/
-     cp -a usr/. /usr/
-     systemctl daemon-reload
-     systemctl start agentd'
-   ```
-
-5. Write a message to the agent. Ask for something from an earlier message, so that you see
-   that it knows the history. Then add your changes of step 2 again and commit them.
-   Do not copy the old `settings.env`: a line in it wins over the choice on the page of the
-   agent. An old file has active lines that nobody chose.
-6. Save a version again. A revert to a version from before brings the old agent back.
-
-The first start moves the history into the session `main`. When all is good, delete
-`/root/new-agent` and `/root/old-agent` in the machine, and the folder `$new` on the host.
+Each file that differs is a conflict now: take the file of the release, and add the own
+change again. Then go on with step 5 of the guide. Later releases merge as usual.
 
 ### The way back to an older agent
 
-An older agent does not know the sessions. Give it the present state first, or it starts
-with no history and can do an item again:
-
-```sh
-systemctl stop agentd
-cd /srv/agent
-.venv/bin/python -m agent_cli.rollback   # It writes the files of the older agent.
-# Now install the older version in /srv/agent, with its agentd.service (below).
-systemctl daemon-reload
-systemctl start agentd
-```
-
-After "Update an agent that exists", the older version is in `/root/old-agent`:
-
-```sh
-mkdir /root/newer-agent
-mv /srv/agent /root/newer-agent/
-mv /root/old-agent/agent /srv/agent
-mv /root/old-agent/agentd.service /etc/systemd/system/
-mv /root/old-agent/tmux.conf /root/old-agent/hagent-image /etc/
-```
-
-The command needs the end of the service, and it deletes nothing. After an error, run it
-again. The older agent gets the history of `main`, the answers on their way to the chat
-and to the rooms, and the items that ended. The other sessions stay in their folders.
+`image/UPDATE.md` has it: `image/update.sh back` reverts the merge. For an agent from before
+the sessions, it first runs `python -m agent_cli.rollback`, which gives the older agent the
+present state. Without this, the older agent starts with no history and can do an item again.
+The older agent gets the history of `main`, the answers on their way to the chat and to the
+rooms, and the items that ended. The other sessions stay in their folders.
 
 The next update takes the files of the older agent again:
 

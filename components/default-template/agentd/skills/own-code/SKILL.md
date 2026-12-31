@@ -100,6 +100,8 @@ git push origin --delete program/PROGRAM/NAME
   not understand.
 - A change on `main` of the origin comes from a person whom the operator allowed. Read it
   too, and merge it in a quiet moment. Commit your own work first.
+- A branch `template/VERSION` is a newer release of the program that you started from. It has
+  its own steps: `git show origin/template/VERSION:image/UPDATE.md`.
 - A refused change needs a reason. When the program also wrote you a message, answer it.
   Else tell the operator in one sentence.
 - With `git remote -v` empty, or with a push that says that hagent copies the repository, use

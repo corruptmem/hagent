@@ -85,5 +85,5 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: >
           gh release create "$TAG" machine.tar.xz machine.tar.xz.sha256
-          machine.tar.xz.manifest.json
+          machine.tar.xz.manifest.json machine.tar.xz.template.bundle
           --verify-tag --latest=false --title "$TAG" --generate-notes
