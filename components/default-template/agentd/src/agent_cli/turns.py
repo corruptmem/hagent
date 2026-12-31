@@ -135,7 +135,7 @@ NO_PROMPT = (
 )
 NO_OUTPUTS = (
     "The provider refused a later call of this turn, so this history does not"
-    " have my tool calls and their results. I can have used tools before that."
+    " have my last tool calls and their results. I can have used tools before that."
 )
 # For a turn with a model or an effort that the operator chose for its message.
 HISTORY_STAYS = (
@@ -745,7 +745,9 @@ class Turns:
                 text = NO_PROMPT.format(kind=turn.item.kind, id=turn.item.id)
             kept, lost = [*history, _asked(text)], ""
         elif refused:
-            kept = [*run.past, _asked(text)]
+            # The provider took this input. When it refuses it later, the next turn
+            # tries the histories of ``smaller``.
+            kept = list(turn.taken) or [*run.past, _asked(text)]
             ending = f"{failure} {NO_OUTPUTS}"
         messages = after_failure(kept, ending)
         if not turn.reply or isinstance(err, ChannelError):

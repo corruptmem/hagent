@@ -358,7 +358,12 @@ The program checks these points:
 A bad change does nothing. The bad file stays as `context.refused.json`, and the meter
 tells the reason. The old messages also stay when the call with a change fails, for
 example because the provider refuses it. A change that no call used before the end of the
-turn does nothing, and the next turn tells it.
+turn does nothing, and the next turn tells it. The reason stays in `context.notice.json`
+until a model answered a call with it, so it also comes after a restart.
+
+When the provider refuses a later call of a turn, the history keeps the last input that the
+provider took. When the provider refuses this input in the next turn, the program tries
+smaller histories.
 
 Write a draft beside the file, check it, and then move it over the file with `mv`. A
 command in the background that still writes into the file can lose its change.

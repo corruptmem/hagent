@@ -20,6 +20,7 @@ as ``context.refused.json``, and the meter of the next call tells the reason.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 from collections.abc import Sequence
@@ -58,8 +59,10 @@ from agent_cli.history import (
     History,
     line_of,
     not_open,
+    read_json,
     saved_form,
     without_reasoning,
+    write_file,
 )
 from agent_cli.journal import log_cause
 from agent_cli.settings import Settings
@@ -93,6 +96,12 @@ LIMIT_VAR = "AGENTD_CONTEXT_LIMIT"
 START = 60
 # Notes for the meter.
 USED = "context edit: used"
+NOT_USED = "context edit: refused, nothing changed. Cause: "
+STOPPED = (
+    "context edit: the program stopped while it used your file. Look at your messages"
+)
+# These ones stay until the agent got them, also after a restart.
+KEPT = (NOT_USED, STOPPED)
 NO_FILE = "context edit: not possible now, the program cannot write the file"
 
 
@@ -250,6 +259,9 @@ class ContextFile(AbstractCapability[Turn]):
         sent = list(ctx.messages)
         if isinstance(sent[-1], ModelResponse):
             sent.pop()
+        ctx.deps.taken = sent
+        # The meter of this call had the notes.
+        await last_write(self._keep_notes)
         if not self._begun or edit is not None:
             self._begun = True
             await last_write(self._save, sent, ctx.deps)
@@ -290,15 +302,18 @@ class ContextFile(AbstractCapability[Turn]):
         later turn uses it: nothing tells how old it is."""
         self._not_used()
         try:
+            found = read_json(self._file.notice)
+            for note in found if isinstance(found, list) else ():
+                if str(note).startswith(KEPT) and note not in self.notes:
+                    self.notes.append(note)
+        except OSError as err:
+            log.warning("cannot read a note about the context: %s", log_cause(err))
+        try:
             if self._file.stopped():
                 # The history can have the change: the program saves it first.
-                self.notes.append(
-                    "context edit: the program stopped while it used your file. Look at"
-                    f" your messages. Your file is {self._file.refused}"
-                )
+                self._put_away(STOPPED)
             if self._file.unread():
-                why = "the turn ended before a call could use it"
-                self._tell(why, self._file.refused)
+                self._refuse("the turn ended before a call could use it")
         except OSError as err:
             log.warning("cannot clean up the old context: %s", log_cause(err))
 
@@ -312,10 +327,10 @@ class ContextFile(AbstractCapability[Turn]):
             data = self._file.take()
         except OSError as err:
             log.warning("cannot take the context of the agent: %s", log_cause(err))
-            self._tell(f"the program cannot read the file ({err.strerror})", None)
+            self._tell(f"{NOT_USED}the program cannot read the file ({err.strerror})")
             return None
         if data is None:
-            self._tell("the file is not there", None)
+            self._tell(f"{NOT_USED}the file is not there")
             return None
         try:
             found = self._merged(data, messages)
@@ -349,18 +364,36 @@ class ContextFile(AbstractCapability[Turn]):
 
     def _refuse(self, why: str) -> None:
         """Keep the file that the program took, and tell the agent."""
-        path: Path | None = None
         self._not_used()
+        self._put_away(f"{NOT_USED}{why}")
+
+    def _put_away(self, note: str) -> None:
+        """The note comes first: after a crash in between, the file is still a taken
+        one, and the next start tells it again."""
+        self._tell(f"{note}. Your file is {self._file.refused}")
         try:
-            path = self._file.refuse()
+            self._file.refuse()
         except OSError as err:
             log.warning("cannot keep the refused context: %s", log_cause(err))
-        self._tell(why, path)
+            self.notes.pop()
+            self._tell(note)
 
-    def _tell(self, why: str, path: Path | None) -> None:
+    def _tell(self, note: str) -> None:
         log.warning("refused a changed context")
-        kept = f". Your file is {path}" if path else ""
-        self.notes.append(f"context edit: refused, nothing changed. Cause: {why}{kept}")
+        self.notes.append(note)
+        self._keep_notes()
+
+    def _keep_notes(self) -> None:
+        """Write the notes about a change that no meter with an answer had yet. So they
+        also come after a restart."""
+        kept = [n for n in self.notes if n.startswith(KEPT)]
+        try:
+            if kept:
+                write_file(self._file.notice, json.dumps(kept).encode())
+            else:
+                self._file.notice.unlink(missing_ok=True)
+        except OSError as err:
+            log.warning("cannot keep a note about the context: %s", log_cause(err))
 
     def _not_used(self) -> None:
         """The call that had this note did not work."""
