@@ -170,10 +170,19 @@ def test_orphans_go_on_and_get_their_end(root: Running) -> None:
 def test_the_server_of_tmux_outlives_the_agent(root: Running) -> None:
     """tmux starts its server as a process with no parent."""
     tmux = "tmux -S ./socket"
-    root.start("/bin/sh", "-c", f"{tmux} new-session -d 'sleep 62'; exit 1", wait=5)
+    main = f"{tmux} new-session -d 'sleep 62'; exit 1"
+    # No second start during the test: it could make a new server in the place of a
+    # killed one.
+    root.start("/bin/sh", "-c", main, wait=60, longest_wait=60)
     root.until(lambda: _waits(root.text()), "the end of the agent")
-    names = {p.name.partition(":")[0] for p in below(root.pid)}
-    assert {"tmux", "sleep"} <= names
+    # The server starts the command of its pane after the client ended. On a busy
+    # host, the shell of the pane is not yet ``sleep``.
+    root.until(
+        lambda: (
+            {"tmux", "sleep"} <= {p.name.partition(":")[0] for p in below(root.pid)}
+        ),
+        "the command of the pane",
+    )
     root.stop()
 
 
