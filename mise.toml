@@ -209,7 +209,7 @@ description = "Release X.Y.Z: collect docs/changes/ into CHANGELOG.md and set VE
 usage = 'arg "<version>" help="The new version, X.Y.Z"'
 run = 'uv run python scripts/release.py "$usage_version"'
 
-# scripts/check.py fails when the CPU time or the test lines grow too much.
+# scripts/check.py prints the CPU time and fails when the test lines grow too much.
 [tasks.check]
 description = "Run every check that CI and pre-commit run"
 run = "python3 scripts/check.py"
