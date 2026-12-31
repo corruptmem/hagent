@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, configure } from "@testing-library/react";
+import { cleanup, configure, getConfig } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { LAYOUT, installLayout, layout } from "./layout";
 import { KINDS_KEY } from "../api/prefetch";
@@ -17,6 +17,24 @@ vi.mock("@xterm/addon-fit", () => import("./fakeXterm"));
 // findBy and waitFor give up after this time. The default (1 s) is too short
 // while parallel test runs share the CPU. A passing check returns at once.
 configure({ asyncUtilTimeout: 10_000 });
+
+// Each try of findBy and waitFor that fails prints the whole DOM into its error,
+// and waitFor drops that error. This took 15 % of the CPU time of the tests. So
+// a try prints no DOM. waitFor adds the DOM to the error of its time limit
+// itself, and a getBy outside of a waitFor prints it as before.
+const { getElementError } = getConfig();
+configure({
+  getElementError: (message, container) => {
+    // Set by Testing Library while a waitFor runs its callback.
+    const { _disableExpensiveErrorDiagnostics: isTry } = getConfig() as {
+      _disableExpensiveErrorDiagnostics?: boolean;
+    };
+    if (!isTry) return getElementError(message, container);
+    const error = new Error(message ?? "");
+    error.name = "TestingLibraryElementError";
+    return error;
+  },
+});
 
 /** A WebSocket that never connects. Tests drive it with `emit`. */
 export class FakeWebSocket {
