@@ -75,7 +75,7 @@ async def test_a_public_remote_shows_in_the_problems(
 
     async def public(agent_id: str) -> list[PublicRemote]:
         assert agent_id == agent.id
-        return [PublicRemote("climate-agent", GITHUB, False, None)]
+        return [PublicRemote("climate-agent", GITHUB, False, None, None)]
 
     monkeypatch.setattr(repos, "public_remotes", public)
     found = await env.machine.problems(agent, waiting=False)

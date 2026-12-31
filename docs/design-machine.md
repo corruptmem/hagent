@@ -1107,13 +1107,15 @@ The rules of this section apply, with these differences:
   - It waits for the `Retry-After` of the reply plus a random part of up to half
     of it. With no `Retry-After`, it waits for a backoff from 5 s.
   - It sends the request at most 8 times. All waits together are at most 120 s.
-    A `Retry-After` above the rest of this time ends the call at once.
+    A `Retry-After` or a backoff above the rest of this time ends the call at
+    once. The channel does not make a backoff shorter.
   - The budget reservation stays during the waits. The call has one record, with
     the result of the last attempt.
   - The waits end when the program closes its connection, when the operator
     switches the agent off, or when the maintenance mode starts. A call that ends
     in a wait costs nothing.
-  - After the last attempt, the machine gets the 402 with its `retry-after`. The
+  - After the last attempt, the machine gets the 402 with its `retry-after` and
+    with `x-should-retry: false`. So an SDK adds no retries of its own. The
     message of the error starts with the reason, so the error of a turn names it.
   - Each retry and the end of the retries give a warning in the log.
   - Every other HTTP 402 passes at once.
@@ -8574,10 +8576,15 @@ warning with the problems of the agent (`remote_public`, section 18.8), and
 - With `allow_public`, the warning shows for 7 days after the daily check sees
   the repository change from private to public. A repository that was public at
   the first check shows no warning.
-- A remote with `push` off has no check and no warning.
+- The 7 days need `allow_public` at the time of that check. An operator who sets
+  `allow_public` after the warning knows that the repository is public, so the
+  warning ends. The push state keeps this time as `warn_at`.
+- A remote with `push` off has no check and no warning, and `/repos` shows no
+  visibility for it.
 
-"Copy now" checks a public remote again at once. So a warning ends as soon as
-the operator makes the repository private.
+"Copy now" does not wait for the retry time of a failed push. It checks a public
+remote again at once. So a warning ends as soon as the operator makes the
+repository private.
 
 The token comes from `GitHubComponent.push_secret_for(url)`. It is an
 installation token with `contents: write`, narrowed to the one repository

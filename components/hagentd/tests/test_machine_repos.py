@@ -334,7 +334,7 @@ async def test_a_remote_that_is_public_is_reported(
     await register(env)
     await env.repos.idle()
     [found] = await env.repos.public_remotes(env.agent_id)
-    assert found == PublicRemote("climate-agent", url, False, None)
+    assert found == PublicRemote("climate-agent", url, False, None, None)
     [view] = await env.repos.view(env.agent_id)
     assert view["push"]["visibility"] == "public"
     assert git(env.remote, "for-each-ref") == ""
@@ -358,28 +358,41 @@ async def test_a_remote_with_no_push_is_not_reported(env: Env) -> None:
     url = f"file://{env.remote}"
     env.repos._remotes[env.agent_id] = {"climate-agent": RemoteConfig(url, push=False)}
     assert await env.repos.public_remotes(env.agent_id) == []
+    # ``/repos`` shows no old result either: nothing checks the remote now.
+    [view] = await env.repos.view(env.agent_id)
+    assert view["push"]["visibility"] is None
 
 
 def test_the_warning_of_a_public_remote() -> None:
     now = datetime(2026, 12, 31, tzinfo=UTC)
     day = timedelta(days=1)
 
-    def codes(allow_public: bool, changed: datetime | None) -> list[str]:
-        stamp = None if changed is None else changed.isoformat()
-        remote = PublicRemote("climate-agent", GITHUB, allow_public, stamp)
-        return [p.message for p in public_remote_problems([remote], now)]
+    def found(allow_public: bool, changed: str | None, warn: str | None) -> list[Any]:
+        remote = PublicRemote("climate-agent", GITHUB, allow_public, changed, warn)
+        return public_remote_problems([remote], now)
+
+    def at(days: int) -> str:
+        return (now - days * day).isoformat()
 
     # No second confirmation: the warning stays.
-    for changed in (None, now - 100 * day):
-        [text] = codes(False, changed)
-        assert "does not push" in text
-        assert GITHUB in text
-    # With it, a change to public shows for some days. A repository that was
-    # public at the first check shows nothing.
-    [text] = codes(True, now - day)
-    assert "became public" in text
-    assert codes(True, now - 8 * day) == []
-    assert codes(True, None) == []
+    for changed in (None, at(100)):
+        [problem] = found(False, changed, None)
+        assert "does not push" in problem.message
+        assert GITHUB in problem.message
+        assert problem.since == changed
+    # With it, only a change to public that the remote allowed at that time
+    # shows, and for some days.
+    [problem] = found(True, at(1), at(1))
+    assert "became public" in problem.message
+    assert problem.since == at(1)
+    assert found(True, at(8), at(8)) == []
+    assert found(True, at(1), None) == []
+    # The file of the state can hold any text: no failure of the problems.
+    for bad in ("yesterday", "2026-12-30T10:00:00", "", 5):
+        stored: Any = bad
+        assert found(True, stored, stored) == []
+        [problem] = found(False, stored, stored)
+        assert problem.since is None
 
 
 def test_the_definition_field_takes_github_remotes_only() -> None:

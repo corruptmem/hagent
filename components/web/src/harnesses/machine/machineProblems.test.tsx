@@ -85,6 +85,32 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(box.queryByText(/inbox items wait/)).toBeNull();
   });
 
+  it("keeps a past failed call with a public repository", async () => {
+    machineApp({
+      problems: [
+        {
+          code: "model_call_refused",
+          message: CAUSE,
+          since: "2026-12-10T10:00:00+00:00",
+          until: null,
+        },
+        {
+          code: "remote_public",
+          message: "The GitHub repository of climate-agent is public",
+          since: "2026-12-11T10:00:00+00:00",
+          until: null,
+        },
+      ],
+      waiting: 0,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText("The agent has warnings");
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(/^Time: /)).toBeVisible();
+    expect(box.getByText(/^Seen as public: /)).toBeVisible();
+    expect(screen.queryByText("The agent cannot work")).toBeNull();
+  });
+
   it("names the full disk and the next step (TASK-210.38)", async () => {
     const message = "The machine does not start. Next step: start the service";
     const disk = {

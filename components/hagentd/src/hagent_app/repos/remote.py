@@ -128,13 +128,14 @@ class RemoteConfig:
 @dataclass(frozen=True, slots=True)
 class PublicRemote:
     """A remote with push on that the last public check found public.
-    ``name`` is the repository. ``changed_at`` is the time at which the
-    check saw it change from private, or ``None``."""
+    ``name`` is the repository. ``changed_at`` and ``warn_at`` are those of
+    ``PushState``."""
 
     name: str
     url: str
     allow_public: bool
     changed_at: str | None
+    warn_at: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,7 +224,10 @@ class PushState:
       that failed in a row, and ``retry_at`` is the time of the next one.
     - ``visibility``: the result of the last public check, at
       ``checked_at``. ``changed_at``: the time of the last change of the
-      result (the warning of the daily check).
+      result.
+    - ``warn_at``: the time at which a check saw the repository become public
+      while the remote allowed a public repository, else ``None``. The warning
+      of such a remote starts here (``machine/problems.py``).
     """
 
     url: str | None = None
@@ -236,6 +240,7 @@ class PushState:
     visibility: Visibility | None = None
     checked_at: str | None = None
     changed_at: str | None = None
+    warn_at: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         return asdict(self)

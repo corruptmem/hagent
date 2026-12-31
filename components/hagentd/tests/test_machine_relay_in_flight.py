@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
@@ -237,17 +237,57 @@ async def test_the_maintenance_mode_ends_the_wait(
 ) -> None:
     env = await _env(make_env)
     env.upstream.reply = _replies(lambda: _refused(**{"retry-after": "60"}), _ok)
+    steps: list[float] = []
 
-    async def sleep(_seconds: float) -> None:
-        env.providers.component.meter.gate.close()
+    async def sleep(seconds: float) -> None:
+        steps.append(seconds)
+        if len(steps) == 20:
+            env.providers.component.meter.gate.close()
 
     monkeypatch.setattr(relay_module, "_sleep", sleep)
+
+    status, raw, _ = await env.call("POST", PATH, BODY)
+
+    assert status == 402
+    message = json.loads(raw)["error"]["message"]
+    assert message.startswith(f"{REASON}: attempts 1, waited 20 s.")
+    assert len(steps) == 20
+    assert len(env.upstream.seen) == 1
+    assert await env.providers.reservations() == 0
+
+
+async def test_a_mode_that_starts_before_the_wait_gives_no_wait(
+    make_env: MakeEnv, waits: list[float]
+) -> None:
+    env = await _env(make_env)
+
+    def reply(_request: httpx2.Request) -> httpx2.Response:
+        env.providers.component.meter.gate.close()
+        return _refused()
+
+    env.upstream.reply = reply
 
     status, _, _ = await env.call("POST", PATH, BODY)
 
     assert status == 402
-    assert len(env.upstream.seen) == 1
-    assert await env.providers.reservations() == 0
+    assert waits == []
+
+
+async def test_a_backoff_is_never_made_shorter(
+    make_env: MakeEnv, waits: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no ``Retry-After``: the third backoff (10 to 20 s) does not fit in
+    the rest of the total wait, so no third wait and no early request."""
+    monkeypatch.setattr(relay_module, "IN_FLIGHT_WAIT_SECONDS", 17.0)
+    env = await _env(make_env)
+    env.upstream.reply = _replies(_refused)
+
+    status, _, _ = await env.call("POST", PATH, BODY)
+
+    assert status == 402
+    assert len(env.upstream.seen) == 3
+    # Two waits, in steps of one second: 2.5 to 5 s and 5 to 10 s.
+    assert 7.5 <= sum(waits) <= 15
 
 
 async def test_an_agent_that_stops_in_the_wait_pays_nothing(
@@ -271,6 +311,51 @@ async def test_an_agent_that_stops_in_the_wait_pays_nothing(
     monkeypatch.setattr(relay_module, "_sleep", sleep)
     call = asyncio.create_task(env.call("POST", PATH, BODY))
     await waiting.wait()
+
+    await env.server.cut(AGENT)
+    with pytest.raises(Exception):  # noqa: B017 - the connection ends
+        await call
+
+    [row] = await env.rows()
+    assert (row["cost_pusd"], row["cost_source"]) == (0, "refused")
+    assert await env.providers.reservations() == 0
+
+
+class _Stuck(httpx2.AsyncByteStream):
+    """The body of a 402 that hangs in its read or in its close."""
+
+    def __init__(self, where: str, stuck: asyncio.Event) -> None:
+        self._where = where
+        self._stuck = stuck
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        if self._where == "read":
+            await self._hang()
+        yield _refused().content
+
+    async def aclose(self) -> None:
+        if self._where == "close":
+            await self._hang()
+
+    async def _hang(self) -> None:
+        self._stuck.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("where", ["read", "close"])
+async def test_a_cut_while_the_refusal_is_read_pays_nothing(
+    make_env: MakeEnv, where: str
+) -> None:
+    env = await _env(make_env)
+
+    async def on(_agent_id: str) -> bool:
+        return True
+
+    env.server._services = replace(env.server._services, agent_on=on)
+    stuck = asyncio.Event()
+    env.upstream.reply = lambda _r: httpx2.Response(402, stream=_Stuck(where, stuck))
+    call = asyncio.create_task(env.call("POST", PATH, BODY))
+    await stuck.wait()
 
     await env.server.cut(AGENT)
     with pytest.raises(Exception):  # noqa: B017 - the connection ends
@@ -317,9 +402,9 @@ async def test_the_error_of_a_stock_sdk_names_the_reason(
     make_env: MakeEnv, waits: list[float]
 ) -> None:
     """The default agent puts the message of the error body into the error of
-    its turn."""
+    its turn. The SDK adds no retries, also when the provider asks for one."""
     env = await _env(make_env)
-    env.upstream.reply = _replies(_refused)
+    env.upstream.reply = _replies(lambda: _refused(**{"x-should-retry": "true"}))
     http = openai.DefaultAsyncHttpxClient(
         transport=httpx2.AsyncHTTPTransport(uds=str(env.sock))
     )
@@ -339,7 +424,8 @@ async def test_the_error_of_a_stock_sdk_names_the_reason(
     sent = len(env.upstream.seen)
     assert sent < 8
     assert info.value.body["message"].startswith(f"{REASON}: attempts {sent},")
-    # The SDK sends a 402 only once: every request came from the relay.
+    # Every request came from the relay: one call and one record.
+    assert info.value.status_code == 402
     assert len(await env.rows()) == 1
 
 

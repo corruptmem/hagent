@@ -304,14 +304,13 @@ def public_remote_problems(
     out = []
     for r in found:
         if not r.allow_public:
+            since = _stored_time(r.changed_at)
             text = (
                 f"The GitHub repository of {r.name} is public: {r.url}. hagent does"
                 " not push to it. Next step: make it private on GitHub and select"
                 " Copy now in /repos, or allow a public repository in /repos."
             )
-        elif r.changed_at is not None and now - datetime.fromisoformat(
-            r.changed_at
-        ) < timedelta(days=DAYS):
+        elif (since := _stored_time(r.warn_at)) and now - since < timedelta(days=DAYS):
             text = (
                 f"The GitHub repository of {r.name} became public: {r.url}. hagent"
                 " still pushes to it, because its remote allows a public repository."
@@ -320,8 +319,19 @@ def public_remote_problems(
             )
         else:
             continue
-        out.append(Problem("remote_public", text, since=r.changed_at))
+        stamp = None if since is None else since.isoformat()
+        out.append(Problem("remote_public", text, since=stamp))
     return out
+
+
+def _stored_time(value: str | None) -> datetime | None:
+    """A stored time with a time zone, else ``None``: the file of the push state
+    can hold any text."""
+    try:
+        found = datetime.fromisoformat(value or "")
+    except TypeError, ValueError:
+        return None
+    return None if found.tzinfo is None else found
 
 
 def choice_problem(cause: str) -> Problem:

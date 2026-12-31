@@ -95,14 +95,19 @@ export function MachineProblems({ agentId }: { agentId: string }) {
   });
   if (!data || data.problems.length === 0) return null;
   // With no waiting item, the agent makes no new call. So the app does not
-  // know if the cause of a refused call is still there.
+  // know if the cause of a refused call is still there. A public repository
+  // stops no work, so it does not change this.
+  const work = data.problems.filter((p) => !isPublic(p));
   const past =
     data.waiting === 0 &&
-    data.problems.every((p) => p.code === "model_call_refused");
+    work.length > 0 &&
+    work.every((p) => p.code === "model_call_refused");
   const titles = new Set(data.problems.map(titleOf));
   const [first] = titles;
   const title = past
-    ? "The last model call failed"
+    ? work.length === data.problems.length
+      ? "The last model call failed"
+      : mixedTitle(data.problems)
     : titles.size === 1
       ? first
       : data.problems.every(chatWorks)
@@ -139,12 +144,12 @@ export function MachineProblems({ agentId }: { agentId: string }) {
             </p>
           ) : p.since ? (
             <p className="meta">
-              {past
-                ? "Time"
-                : p.code === "inbox_behind"
-                  ? "Waiting since"
-                  : isPublic(p)
-                    ? "Seen as public"
+              {isPublic(p)
+                ? "Seen as public"
+                : past
+                  ? "Time"
+                  : p.code === "inbox_behind"
+                    ? "Waiting since"
                     : "Last try"}
               : {formatDate(p.since)}
             </p>

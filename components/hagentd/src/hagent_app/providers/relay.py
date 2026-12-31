@@ -44,12 +44,14 @@ No SDK retries a 402, so the relay does, before the agent gets a byte. It
 waits for the ``Retry-After`` of the reply plus a random part, else for a
 backoff (``retry.RetryPolicy``). It sends the request at most
 ``in_flight_attempts`` times, and all waits together are at most
-``IN_FLIGHT_WAIT_SECONDS``. The reservation stays during the waits, so the
-budgets count the call. The call has one record, with the result of the last
-attempt. The relay stops the waits when the program closes its connection or
-the maintenance mode starts. After the last attempt, the agent gets the 402,
-and the message of the error starts with the reason. Every other HTTP 402
-goes to the agent at once.
+``IN_FLIGHT_WAIT_SECONDS``. A ``Retry-After`` or a backoff that does not fit
+in the rest of this time ends the retries. The reservation stays during the
+waits, so the budgets count the call. The call has one record, with the result
+of the last attempt. The relay stops the waits when the program closes its
+connection or the maintenance mode starts. After the last attempt, the agent
+gets the 402 with ``x-should-retry: false``, so its SDK adds no retries. The
+message of the error starts with the reason. Every other HTTP 402 goes to the
+agent at once.
 
 Secrets: the relay removes the key of the agent (a dummy) and adds the key
 of the app. Only allowlisted headers of the provider reply reach the
@@ -131,6 +133,7 @@ from hagent_app.providers.errors import (
     PriceUnknownError,
     ProviderHTTPError,
     in_flight_exhausted,
+    refusal_status,
     retry_after,
 )
 from hagent_app.providers.meter import (
@@ -1410,11 +1413,15 @@ class ModelRelay:
         self, prepared: PreparedCall, call: MeteredCall, writer: ChannelWriter
     ) -> None:
         family = prepared.family
-        response, raw, seen = await self._answer(prepared, call, writer)
+        response, raw, seen, gave_up = await self._answer(prepared, call, writer)
         try:
             out_headers = {
                 k: v for k in PASS_HEADERS if (v := response.headers.get(k)) is not None
             }
+            if gave_up:
+                # The relay made the retries. An SDK that retries on top of them
+                # multiplies the requests and the waits.
+                out_headers.update(NO_RETRY)
             if response.status_code >= _HTTP_ERROR:
                 status = response.status_code
                 await self._error(family, status, raw, out_headers, writer)
@@ -1445,10 +1452,11 @@ class ModelRelay:
 
     async def _answer(
         self, prepared: PreparedCall, call: MeteredCall, writer: ChannelWriter
-    ) -> tuple[httpx2.Response, bytes, _Seen]:
+    ) -> tuple[httpx2.Response, bytes, _Seen, bool]:
         """Send the request, and send it again while the reply is an in-flight 402
-        (module docstring). Return the last reply, the body of an error reply and
-        the statistics of the last attempt. The caller closes the reply."""
+        (module docstring). Return the last reply, the body of an error reply,
+        the statistics of the last attempt, and whether the retries of an
+        in-flight 402 ended. The caller closes the reply."""
         policy = RetryPolicy()
         spec = prepared.spec
         limit = min(IN_FLIGHT_WAIT_SECONDS, self._config().chat_request_timeout_seconds)
@@ -1457,7 +1465,10 @@ class ModelRelay:
             seen = _Seen()  # its clock starts with the attempt
             response = await self._client.send(prepared.request, stream=True)
             if response.status_code < _HTTP_ERROR:
-                return response, b"", seen
+                return response, b"", seen, False
+            # The provider bills nothing for a refusal: also a cut from here to
+            # the next request costs nothing.
+            call.idle = refusal_status(response.status_code)
             try:
                 raw = await _error_body(response)
                 err = _in_flight_error(spec.model, response, raw)
@@ -1465,13 +1476,17 @@ class ModelRelay:
                 await response.aclose()
                 raise
             if err is None:
-                return response, raw, seen
+                return response, raw, seen, False
             # The balance is near its end: the credit watcher reads it soon.
             if attempt == 1 and self._meter.on_payment_required is not None:
                 self._meter.on_payment_required(spec.provider)
             delay = policy.in_flight_delay(attempt, err)
+            asked = retry_after(err)
             left = limit - waited
-            if delay is not None and left > 0 and (retry_after(err) or 0.0) <= left:
+            # The total wait can cut the random part on top of a ``Retry-After``.
+            # It never cuts a backoff: a shorter one is a retry too soon.
+            needed = delay if asked is None else asked
+            if delay is not None and left > 0 and needed is not None and needed <= left:
                 delay = min(delay, left)
                 _LOG.warning(
                     "model call of agent %s got HTTP 402 %s (attempt %d), retry in"
@@ -1482,12 +1497,12 @@ class ModelRelay:
                     delay,
                 )
                 await response.aclose()
-                call.idle = True
-                if await self._pause(delay, writer):
-                    call.idle = False
-                    attempt, waited = attempt + 1, waited + delay
+                completed, elapsed = await self._pause(delay, writer)
+                waited += elapsed
+                if completed:
+                    call.idle = False  # the next request goes out now
+                    attempt += 1
                     continue
-                call.idle = False
             _LOG.warning(
                 "model call of agent %s got HTTP 402 %s, no more retries after"
                 " attempt %d and %.0f s of waiting",
@@ -1496,18 +1511,20 @@ class ModelRelay:
                 attempt,
                 waited,
             )
-            return response, _given_up(err, attempt, waited), seen
+            return response, _given_up(err, attempt, waited), seen, True
 
-    async def _pause(self, seconds: float, writer: ChannelWriter) -> bool:
-        """Wait ``seconds``. Return False, and end the wait, when the program is
-        away or the maintenance mode started: then no request goes out again."""
-        while seconds > 0:
-            step = min(seconds, _PAUSE_STEP_SECONDS)
+    async def _pause(self, seconds: float, writer: ChannelWriter) -> tuple[bool, float]:
+        """Wait ``seconds``. The wait ends early when the program is away or the
+        maintenance mode started: then no request goes out again. Return whether
+        the wait ran to its end, and the seconds that it waited."""
+        left = seconds
+        while not (writer.closed() or self._meter.gate.closed):
+            if left <= 0:
+                return True, seconds
+            step = min(left, _PAUSE_STEP_SECONDS)
             await _sleep(step)
-            seconds -= step
-            if writer.closed() or self._meter.gate.closed:
-                return False
-        return True
+            left -= step
+        return False, seconds - left
 
     async def _error(
         self,

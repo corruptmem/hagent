@@ -1712,7 +1712,8 @@ The list is empty when the agent can work and there is no warning.
 - `remote_public` (TASK-66.11): the last check found the GitHub repository of a
   remote public (design-machine section 21.7). It stops no work of the agent.
   `message` names the repository. `since` is the time at which the check saw it
-  change from private, or `null`.
+  change from private, or `null`. With `allow_public`, the problem shows for 7
+  days after a change that happened while the remote had `allow_public`.
 - `agent_not_started` (TASK-293.19): the program of the agent ended 3 times or more and
   did not read the inbox `default` in this time. `log` has the last lines of its log and
   the causes that systemd names, at most 13 lines with 300 characters each. The machine wrote them, so show them as plain text.
@@ -2695,7 +2696,8 @@ run.
   code and a fixed text.
 - `remote`: `null` with no remote; then no push runs.
 - `push`: the state of the push to the current remote (`pushed`, `error`,
-  `retry_at`, `visibility`). `visibility` is `public`, `private` or `null`.
+  `retry_at`, `visibility`). `visibility` is `public`, `private` or `null`. It
+  is `null` for a remote with `push` off.
 
 The machine has the channel routes `GET /self/repos`,
 `GET`, `PUT` and `DELETE /self/repos/{name}` and
@@ -2704,7 +2706,8 @@ route sets or shows a remote.
 
 `POST api/agents/{id}/machine/repos/{name}/sync`
 
-A sync now, also before `retry_at`. A public remote is checked again. 202 `{"queued": true}`, or 404
+A sync now, also before `retry_at` of the copy and of the push. A public remote is
+checked again. 202 `{"queued": true}`, or 404
 `not_found` with no such repository.
 
 ### Files of a machine

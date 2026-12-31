@@ -184,7 +184,10 @@ class RemotePusher:
         self._tasks[key] = loop.create_task(self._run(key))
 
     def recheck(self, key: str) -> None:
-        """A push of ``key`` soon, which first checks a public remote again."""
+        """The operator asks for a push of ``key`` now. It does not wait for the
+        retry time, and it first checks a public remote again."""
+        if self._config(key) is None:
+            return
         self._recheck.add(key)
         self.nudge(key)
 
@@ -337,7 +340,14 @@ class RemotePusher:
             )
         elif state.visibility is None and public:
             _LOG.warning("%s %s: the remote is public", self._label, key)
-        return state.but(visibility=visibility, checked_at=now, changed_at=changed)
+        warn = state.warn_at
+        if not public or not config.allow_public:
+            warn = None
+        elif state.visibility == "private":
+            warn = now
+        return state.but(
+            visibility=visibility, checked_at=now, changed_at=changed, warn_at=warn
+        )
 
     def _scratch(self) -> Path:
         return self._service.root / SCRATCH_DIR
@@ -351,15 +361,15 @@ class RemotePusher:
             return None
         async with self._lock(key):
             state = await self._for_url(git_dir, config)
+            asked = key in self._recheck
+            self._recheck.discard(key)
             retry = _time(state.retry_at)
             now = self._clock()
-            if retry is not None and now < retry:
+            if retry is not None and now < retry and not asked:
                 # The timer of the retry can be gone (an app restart) or
                 # early: a new one runs the push at the retry time.
                 self._schedule_retry(key, (retry - now).total_seconds())
                 return state
-            asked = key in self._recheck
-            self._recheck.discard(key)
             if state.visibility is None or (asked and state.visibility == "public"):
                 state = await self._checked(key, git_dir, config, state)
             state = await self._attempt(key, git_dir, config, state)
@@ -374,7 +384,8 @@ class RemotePusher:
         the public check (fail closed), a failed secret source or no
         secret."""
         if state.visibility == "public" and not config.allow_public:
-            return state.but(error=PUBLIC_REMOTE, retry_at=None)
+            # An operator who allows it later knows that it is public.
+            return state.but(error=PUBLIC_REMOTE, retry_at=None, warn_at=None)
         if state.visibility is None:
             return self._failed(key, state, PUBLIC_CHECK_FAILED, self._clock())
         try:

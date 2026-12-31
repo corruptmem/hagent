@@ -701,20 +701,30 @@ class MachineRepos:
     async def public_remotes(self, agent_id: str) -> list[PublicRemote]:
         """The remotes of an agent that are public, by the last check. Only a
         remote with push on: the app does not check another one."""
-        found: list[PublicRemote] = []
-        for name, config in sorted(self._remotes.get(agent_id, {}).items()):
-            if not config.push:
-                continue
-            state = await asyncio.to_thread(self._push_state, agent_id, name)
-            if state is None or state.url != config.url:
-                continue
-            if state.visibility == "public":
-                found.append(
-                    PublicRemote(
-                        name, config.url, config.allow_public, state.changed_at
+        remotes = sorted(self._remotes.get(agent_id, {}).items())
+        pushed = [(name, config) for name, config in remotes if config.push]
+        if not pushed:
+            return []
+
+        def read() -> list[PublicRemote]:
+            found: list[PublicRemote] = []
+            for name, config in pushed:
+                state = self._push_state(agent_id, name)
+                if state is None or state.url != config.url:
+                    continue
+                if state.visibility == "public":
+                    found.append(
+                        PublicRemote(
+                            name,
+                            config.url,
+                            config.allow_public,
+                            state.changed_at,
+                            state.warn_at,
+                        )
                     )
-                )
-        return found
+            return found
+
+        return await asyncio.to_thread(read)
 
     def _push_state(self, agent_id: str, name: str) -> PushState | None:
         git_dir = self.mirror.paths(agent_id, name).mirror
@@ -765,6 +775,7 @@ def _push_view(state: PushState | None, remote: RemoteConfig | None) -> dict[str
         "pushed_at": state.pushed_at,
         "error": state.error,
         "retry_at": state.retry_at,
-        "visibility": state.visibility,
+        # With push off, no check runs: an old result must not stay.
+        "visibility": state.visibility if remote.push else None,
         "checked_at": state.checked_at,
     }

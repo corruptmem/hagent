@@ -307,8 +307,8 @@ class MeteredCall:
     estimate: TokenUsage | None = None
     # The provider refused the request (``errors.provider_refused``).
     refused: bool = False
-    # True while the caller waits to send a refused request again. No
-    # request is at the provider then, so a cancel costs nothing.
+    # True from a refusal of the provider until the caller sends the request
+    # again. No request is at the provider then, so a cancel costs nothing.
     idle: bool = False
     # The upstream provider that served an OpenRouter call, as OpenRouter
     # names it (``chat.upstream_of``, TASK-198), or None.
