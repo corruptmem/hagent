@@ -247,6 +247,7 @@ describe("/status (TASK-210.25)", () => {
       release: "v1.0.0",
       sha256: "3f9c2a18".repeat(8),
       created_at: "2026-12-25T10:00:00+00:00",
+      manifest: null,
     };
     app();
     const { panel } = await open("status", "Status");

@@ -231,6 +231,16 @@ export interface AgentRemote {
   allow_public: boolean;
 }
 
+/** The value of a setting of a machine template (TASK-297.1). */
+export type TemplateValue = boolean | number | string | null;
+
+/** `machine.template`: only what the operator chose. The manifest of the image
+ * has the defaults. */
+export interface MachineTemplate {
+  skills: Record<string, boolean>;
+  settings: Record<string, TemplateValue>;
+}
+
 export interface AgentDefinition {
   name: string;
   /** Fixed when the agent is made. */
@@ -300,6 +310,9 @@ export interface AgentDefinition {
     /** The tools of the model provider that the programs of the machine can
      * use (TASK-293.5). The app leaves the field out when it is empty. */
     provider_tools?: ProviderTool[];
+    /** The choices of the operator for the template of the machine
+     * (TASK-297.1). The app leaves the field out when it is empty. */
+    template?: MachineTemplate;
     /** The limits of the machine (TASK-210.30). Each null or absent field
      * takes the machine setting. Only a machine agent has them. */
     limits?: MachineLimits;

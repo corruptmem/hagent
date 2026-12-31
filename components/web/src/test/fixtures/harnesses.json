@@ -13,6 +13,7 @@
         "machine.notify_critical",
         "machine.provider_tools",
         "machine.repos",
+        "machine.template",
         "operator_instructions"
       ],
       "other_fields": [],
