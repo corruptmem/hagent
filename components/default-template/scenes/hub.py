@@ -356,6 +356,7 @@ class Hub:
                             "callable": True,
                             "problem": None,
                             "effort_cap": None,
+                            "context_window": None,
                         }
                         for key in dict.fromkeys((self.model, *SMALL))
                     ],

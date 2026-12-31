@@ -64,6 +64,9 @@ class FakeChannel:
     ends: int = 0
     files: dict[str, bytes] = field(default_factory=dict)
     keys: dict[str, str] = field(default_factory=dict)
+    # The options of the message box.
+    options: list[dict[str, Any]] = field(default_factory=list)
+    version: int = 0
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -275,6 +278,14 @@ class FakeChannel:
         match method, parts:
             case "GET", ["self"]:
                 return _json(self.facts)
+            case "GET", ["messages", "options"]:
+                return _json({"options": self.options, "version": self.version})
+            case "PUT", ["messages", "options"]:
+                given = self.calls[-1].params.get("if_version")
+                if given is not None and int(given) != self.version:
+                    return _error(409, "conflict")
+                self.options, self.version = body["options"], self.version + 1
+                return _json({"options": self.options, "version": self.version})
             case "POST", ["messages"]:
                 for name in filter(None, map(body.get, ("in_reply_to", "started_by"))):
                     if name not in {*self.items, *self.messages, "agent"}:

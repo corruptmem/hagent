@@ -91,9 +91,10 @@ class ModelListRefresher:
 
     def stale(self) -> bool:
         """True when the stored copy is missing, older than one day, or from a
-        release that did not store the output limits."""
+        release that did not store the output limits or the release dates."""
         version = self._prices.openrouter_version
-        if version is None or not self._catalogue.knows_max_output:
+        known = self._catalogue.knows_max_output and self._catalogue.knows_released
+        if version is None or not known:
             return True
         return self._clock() - datetime.fromisoformat(version) >= MAX_AGE
 

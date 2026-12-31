@@ -6,11 +6,14 @@ from pathlib import Path
 
 import pytest
 from older import Older
+from pydantic_ai.messages import ModelResponse
+from test_context import _open
 from test_store import _age, _older, _texts, _turn
 
 from agent_cli import rollback
 from agent_cli.delivery import DELIVERED, Deliveries, Delivery
-from agent_cli.history import NO_HISTORY
+from agent_cli.edit import check_pairs, parse
+from agent_cli.history import CUT, NO_HISTORY, open_turn
 from agent_cli.store import Store
 
 
@@ -82,6 +85,24 @@ def test_an_update_the_way_back_and_the_next_update(
     assert "old talk again" not in copy.read_text()
     assert "new talk" in copy.read_text()
     assert not list(root.glob("*.json"))
+
+
+def test_the_way_back_ends_a_turn_that_a_crash_cut(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The older program knows no open turn, so the history must be whole. A change of
+    the agent that no check saw stays out."""
+    session = store.session("main")
+    _open(session.history)
+    (session.folder / "context.edit.json").write_bytes(b"{")
+    session.close()
+    assert _back(store, monkeypatch) == 0
+    data = (store.sessions.parent / "threads" / "chat.json").read_bytes()
+    messages = parse(data)
+    assert open_turn(messages) is None
+    assert isinstance(messages[-1], ModelResponse)
+    assert messages[-1].text == CUT
+    check_pairs(messages)
 
 
 def test_a_way_back_with_no_work_changes_nothing(

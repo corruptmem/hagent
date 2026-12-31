@@ -1044,3 +1044,13 @@ async def test_the_way_out_refuses_a_private_address(
             await way_out.public_address("api.openai.com")
     given.append("8.8.8.8")
     assert await way_out.public_address("api.openai.com") == "8.8.8.8"
+
+
+def test_the_scripted_model_reads_no_meter() -> None:
+    """The agent ends each call with one. Without this, each result of a command would
+    start the command again."""
+    meter = _call("<meter>\nturn: 1\n</meter>")["input"][0]
+    output = {"type": "function_call_output", "call_id": "1", "output": "the facts"}
+    found = model.decide(_call(HEAD + "run: x", output, meter))
+    assert (found.tool, "the facts" in found.text) == ("", True)
+    assert model.decide(_call(HEAD + "run: x", meter)).arguments == {"command": "x"}

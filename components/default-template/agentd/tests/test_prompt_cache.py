@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 from fake_channel import FakeChannel
-from fake_provider import CHAT, MESSAGES, RESPONSES, Provider
+from fake_provider import CHAT, MESSAGES, RESPONSES, Provider, without_meter
 from folders import main_folder, main_turns
 from test_models import ANTHROPIC, OPENAI, OPENROUTER, _models
 
@@ -99,27 +99,47 @@ async def test_the_second_call_of_a_turn_reads_the_history(settings: Settings) -
         assert _marks(body) == [{"type": "ephemeral", "ttl": "1h"}] * 3
         assert "cache_control" in body["tools"][-1]
         assert "cache_control" in body["system"][-1]
-        assert "cache_control" in body
+        # The third mark is on the last block before the meter.
+        assert "cache_control" not in body
+        lasting, meter = body["messages"][-1]["content"][-2:]
+        assert "cache_control" in lasting
+        assert "cache_control" not in meter
     assert _read(first) == 0
     # The second call reads all that the first one wrote.
     assert _read(second) == _written(first) > 3 * _written(second) > 0
-    assert first["input_tokens"] == second["input_tokens"] == 0
+    # Only the meter is outside of the cache.
+    for usage, meter in zip((first, second), chat.provider.meters, strict=True):
+        assert 0 < usage["input_tokens"] <= len(meter) // 4 + 20
+
+
+def _plain(value: Any) -> Any:
+    """``value`` with no marks. A text with a mark is a list with one text."""
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    marks = ("cache_control", "prompt_cache_breakpoint")
+    plain = {k: _plain(v) for k, v in value.items() if k not in marks}
+    for name in ("output", "content"):
+        inner = plain.get(name)
+        if isinstance(inner, list) and len(inner) == 1 and "text" in inner[0]:
+            plain[name] = inner[0]["text"]
+    return plain
 
 
 def _prompt(body: dict[str, Any]) -> list[str]:
-    """The parts of a request in the order of the prompt, with no marks."""
+    """The parts of a request in the order of the prompt, with no marks and no
+    meter."""
+    body, meter = without_meter(body)
+    assert meter.endswith("\n</meter>")
     parts = [*body["tools"], *body.get("system", [])]
     parts += [body[name] for name in ("instructions",) if name in body]
     for message in body.get("messages") or body["input"]:
         if "system" in body:
-            parts += [(message["role"], block) for block in message["content"]]
+            parts += [[message["role"], block] for block in message["content"]]
         else:
             parts.append(message)
-    text = [json.dumps(p, sort_keys=True) for p in parts]
-    for mark in ("1h", "5m"):
-        plain = json.dumps({"cache_control": {"ttl": mark, "type": "ephemeral"}})
-        text = [p.replace(plain[1:-1] + ", ", "") for p in text]
-    return text
+    return [json.dumps(_plain(p), sort_keys=True) for p in parts]
 
 
 @pytest.mark.parametrize(
@@ -149,18 +169,35 @@ async def test_each_kind_of_turn_continues_the_same_prompt(
         assert _read(after) == _read(before) + _written(before)
 
 
-async def test_a_request_of_an_openai_model_asks_for_no_cache(
-    settings: Settings,
+@pytest.mark.parametrize(
+    ("key", "marked"),
+    [
+        (OPENAI, True),
+        ("openai/gpt-4.1", False),
+        ("openrouter/openai/gpt-6-luna", True),
+        (OPENROUTER, False),
+    ],
+)
+async def test_an_openai_model_gets_one_mark_before_the_meter(
+    settings: Settings, key: str, *, marked: bool
 ) -> None:
-    """OpenAI caches with no mark. The cache setting of Pydantic AI would add a
-    mark and a lifetime. Only the ID for the diagnostics is there."""
-    for key in (OPENAI, OPENROUTER):
-        chat = Chat(replace(settings, state=settings.state / key[:5]), key)
-        await chat.turn()
-        for _, _, body in chat.provider.seen:
-            options = body.pop("prompt_cache_options", {})
-            assert options.keys() <= {"comparison_response_id"}
-            assert "cache" not in json.dumps(body)
+    """GPT-5.6 and later write the cache at the end of the last message. With no mark
+    before the meter, they would read the instructions only. An older model takes no
+    mark. The cache setting of Pydantic AI would add a lifetime. The ID is for the
+    diagnostics."""
+    chat = Chat(settings, key)
+    await chat.turn()
+    for _, _, whole in chat.provider.seen:
+        body, meter = without_meter(whole)
+        options = body.pop("prompt_cache_options", {})
+        assert options.keys() <= {"comparison_response_id"}
+        assert "cache" not in meter.partition("last call")[0]
+        text = json.dumps(body)
+        assert text.count("cache") == (1 if marked else 0)
+        if marked:
+            last = (body.get("input") or body["messages"])[-1]
+            block = (last.get("output") or last["content"])[-1]
+            assert block["prompt_cache_breakpoint"] == {"mode": "explicit"}
 
 
 @pytest.mark.parametrize(
@@ -246,3 +283,22 @@ async def test_a_history_of_an_older_image_goes_on(settings: Settings) -> None:
     path.write_text(json.dumps(saved))
     first, _ = await chat.turn()
     assert _read(first) > 0
+
+
+async def test_the_meter_of_an_invocation_has_the_price_of_its_cache(
+    settings: Settings,
+) -> None:
+    """An invocation writes only short entries to the cache, also with the setting 1h.
+    They cost 1.25 times the input, not 2 times."""
+    chat = Chat(replace(settings, cache="1h"))
+    key = chat.fake.facts["chat_model"]["key"]
+    price = {"input": 1000, "output": 1000, "cache_read": 100, "cache_write": 1250}
+    row = {"key": key, "callable": True, "problem": None, "price": price}
+    chat.fake.facts["allowed_models"] = [row]
+    first, _ = await chat.turn("invocation")
+    written = first["cache_creation_input_tokens"]
+    assert written > 0
+    assert first["cache_creation"]["ephemeral_1h_input_tokens"] == 0
+    tokens = first["input_tokens"] + 20
+    cost = (1000 * tokens + 1250 * written) / 1e6
+    assert f"cost of this turn: {cost:.4f} USD" in chat.provider.meters[-1]

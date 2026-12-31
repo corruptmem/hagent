@@ -1,9 +1,10 @@
 ---
 id: TASK-297.3
 title: 'Default agent: four built-in skills'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-31 03:12'
+updated_date: '2026-12-31 06:10'
 labels: []
 dependencies: []
 parent_task_id: TASK-297
@@ -20,7 +21,13 @@ Skills: (a) services as systemd units, (b) where to start when the agent changes
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each command and example in a skill ran in a playground machine or an image
-- [ ] #2 instructions.md is shorter, names the skills, and keeps each safety rule
-- [ ] #3 With a real model, the agent loads the right skill for a fitting task and does the task (transcripts in the report)
+- [x] #1 Each command and example in a skill ran in a playground machine or an image
+- [x] #2 instructions.md is shorter, names the skills, and keeps each safety rule
+- [x] #3 With a real model, the agent loads the right skill for a fitting task and does the task (transcripts in the report)
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Four built-in skills: systemd-services, own-code, shell-and-sub-agents and own-context. The examples ran in a playground or in the built image. gpt-6-luna and gpt-6.1-terra each loaded the right skill, made a page as a service and put a link to it in the header. Landed as 3df3f189 after a review by another company's model.
+<!-- SECTION:FINAL_SUMMARY:END -->

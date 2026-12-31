@@ -37,6 +37,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
+from agent_cli.meter import Meter, Used
 from agent_cli.settings import CacheLifetime
 from agent_cli.store import Session, StoreError
 from agent_cli.waits import last_write
@@ -105,30 +106,6 @@ def price_of(
                 return replace(price, cache_write=write)
             return price
     return UNKNOWN if any("price" in row for row in rows) else None
-
-
-@dataclass(slots=True)
-class Used:
-    """The calls, the tokens and the cost of one turn. ``cost_usd`` is ``None`` when a
-    call has no known price."""
-
-    requests: int = 0
-    input: int = 0
-    cached: int = 0
-    output: int = 0
-    cost_usd: float | None = 0.0
-
-    def add(self, usage: RequestUsage, cost: float | None) -> None:
-        self.input += usage.input_tokens
-        self.cached += usage.cache_read_tokens
-        self.output += usage.output_tokens
-        known = self.cost_usd is not None and cost is not None
-        self.cost_usd = (self.cost_usd or 0) + (cost or 0) if known else None
-
-    def data(self) -> dict[str, Any]:
-        tokens = {"input": self.input, "cached": self.cached, "output": self.output}
-        cost = None if self.cost_usd is None else round(self.cost_usd, 9)
-        return {"tokens": tokens, "cost_usd": cost}
 
 
 class Spending:
@@ -275,7 +252,8 @@ class _Call:
 
 class MeteredModel(WrapperModel):
     """Counts each call of ``wrapped``, and starts none past a limit. ``used`` is the
-    one of the turn, so all calls of a turn share ``max_requests``."""
+    one of the turn, so all calls of a turn share ``max_requests``. With ``meter``, each
+    call ends with it."""
 
     def __init__(  # noqa: PLR0913 - the parts of the meter
         self,
@@ -287,6 +265,7 @@ class MeteredModel(WrapperModel):
         *,
         max_requests: int,
         hour: bool = False,
+        meter: Meter | None = None,
     ) -> None:
         super().__init__(wrapped)
         self._key = key
@@ -295,6 +274,7 @@ class MeteredModel(WrapperModel):
         self._used = used
         self._max_requests = max_requests
         self._hour = hour
+        self._meter = meter
 
     def _cost(self, usage: RequestUsage) -> float | None:
         if self._price == UNKNOWN:
@@ -375,11 +355,13 @@ class MeteredModel(WrapperModel):
         response, usage = call.response, RequestUsage()
         cost: float | None = 0.0
         sure = False
+        reported: RequestUsage | None = None
         if response is not None:
             usage = response.usage
             # A call always has an input. Without its number, the call ended early or
             # the provider does not tell. It still counts what it did.
             known = usage.input_tokens > 0
+            reported = usage if known else None
             if not known:
                 said = _size([response]) // CHARACTERS
                 usage = RequestUsage(
@@ -399,6 +381,13 @@ class MeteredModel(WrapperModel):
             self._spending.unsure(most - (cost or 0))
         self._spending.add(usage, cost)
         self._used.add(usage, cost)
+        self._used.sure = self._used.sure and sure
+        self._used.last = reported or RequestUsage()
+        if self._meter is not None and response is not None and response.parts:
+            self._meter.answered()
+
+    async def _metered(self, messages: list[ModelMessage]) -> list[ModelMessage]:
+        return messages if self._meter is None else await self._meter.add(messages)
 
     async def request(
         self,
@@ -406,6 +395,7 @@ class MeteredModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        messages = await self._metered(messages)
         async with self._counted(
             messages, model_settings, model_request_parameters
         ) as call:
@@ -423,6 +413,7 @@ class MeteredModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncGenerator[StreamedResponse]:
+        messages = await self._metered(messages)
         async with self._counted(
             messages, model_settings, model_request_parameters
         ) as call:

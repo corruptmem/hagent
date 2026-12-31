@@ -2345,6 +2345,34 @@ Returns the controls that the agent declared for the composer:
 An agent with no declaration has `{"options": [], "version": 0}`. The
 `hint` of a choice is optional: one line of plain text, 1 to 80
 characters (`docs/design-machine.md` section 5.7.7). It is machine text.
+A declaration has at most 8 options. A choice option has 2 to 64 choices.
+
+##### Header links
+
+`GET api/agents/{id}/machine/header-links`
+
+Returns the links that the agent put into the header of its page
+(`docs/design-machine.md` section 5.7.9), the oldest first, at most 6:
+
+```json
+{"links": [
+   {"key": "graph", "label": "Energy graph", "icon": "chart",
+    "port": "graph", "path": "/week", "host": null, "state": "active",
+    "url": "<the address of the port on the sandbox origin>/week"},
+   {"key": "forecast", "label": "Forecast", "icon": "link",
+    "port": null, "path": null, "host": "example.com", "state": "active",
+    "url": "https://example.com/today"}]}
+```
+
+- `label` is machine text: show it as text. `icon` is `link`, `book`, `calendar`,
+  `camera`, `chart`, `home`, `list`, `map` or `star`.
+- `state` is `off` and `url` is `null` when the agent does not declare the `ui` port
+  any more, or when the app has no address for it.
+- For an outside address, show `host` before the page opens.
+- A change sends the event `machine_chat` with the action `header`.
+
+Errors: 404 `agent_not_found` (also for an agent of another kind); 503
+`harness_unavailable`.
 
 ##### Attachments
 
@@ -3450,8 +3478,10 @@ the same order and checks as `GET /self` on the channel (design-machine
 section 5.4). Each row has a model `key`, a boolean `callable`, a
 `problem` if a call cannot start, its `problem_code` (`model_not_callable` or
 `budget_spent`), an optional limit in `effort_cap` and the `price` (USD for one
-million tokens: `input`, `cache_read`, `cache_write`, `output`).
-The last four fields are null when they do not apply. A previous choice
+million tokens: `input`, `cache_read`, `cache_write`, `output`). `named` is true for a
+literal entry of the setting, `released` is the release date or null, and `retired` is
+true when the app knows that the provider ended the model.
+`problem`, `problem_code`, `effort_cap` and `price` are null when they do not apply. A previous choice
 that the settings now exclude gives a message in `model_problem`.
 The route makes no provider call. A provider can still reject a request.
 
