@@ -404,7 +404,9 @@ class Turns:
         key, effort = pick(self._settings, basis.facts, turn.item)
         model = self._models(key)
         skills, levels, note = (
-            await asyncio.to_thread(metadata.skills, self._settings.metadata)
+            await asyncio.to_thread(
+                metadata.skills, self._settings.metadata, self._settings.skills
+            )
             if self._main
             else NO_SKILLS
         )
