@@ -10,6 +10,7 @@
  *   shell.
  * - A phone keyboard has no Esc, Tab, Ctrl or arrow keys. A row of keys
  *   under the terminal gives them on a touch screen.
+ * - xterm.js has no scroll by touch, so a swipe scrolls here.
  */
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
@@ -23,6 +24,8 @@ type Status =
   | { kind: "open" }
   | { kind: "ended"; message: string }
   | { kind: "error"; message: string };
+
+const FONT_SIZE = 13;
 
 const THEME: ITheme = {
   background: "#0f1115",
@@ -42,13 +45,14 @@ export default function TerminalPanel({ agentId }: PanelProps) {
     const element = host.current;
     if (!element) return;
     setStatus({ kind: "connecting" });
+    const font =
+      getComputedStyle(element)
+        .getPropertyValue("--hg-font-family-code")
+        .trim() || "monospace";
     const term = new Terminal({
       cursorBlink: true,
-      fontFamily:
-        getComputedStyle(element)
-          .getPropertyValue("--hg-font-family-code")
-          .trim() || "monospace",
-      fontSize: 13,
+      fontFamily: font,
+      fontSize: FONT_SIZE,
       scrollback: 5000,
       theme: THEME,
     });
@@ -56,6 +60,17 @@ export default function TerminalPanel({ agentId }: PanelProps) {
     term.loadAddon(fit);
     term.open(element);
     fitSafely(fit);
+    // The web font can arrive after xterm.js measured a cell. A new value
+    // makes it measure again. Else the rows do not fit the box.
+    let gone = false;
+    // jsdom has no font set.
+    if ("fonts" in document)
+      void document.fonts.load(`${String(FONT_SIZE)}px ${font}`).then(() => {
+        if (gone) return;
+        term.options.fontFamily = `${font}, monospace`;
+        fitSafely(fit);
+      });
+    const stopTouch = touchScroll(element, term);
 
     const socket = new WebSocket(terminalUrl(agentId, term.cols, term.rows));
     socket.binaryType = "arraybuffer";
@@ -127,6 +142,8 @@ export default function TerminalPanel({ agentId }: PanelProps) {
 
     return () => {
       done = true;
+      gone = true;
+      stopTouch();
       send.current = () => undefined;
       observer?.disconnect();
       input.dispose();
@@ -197,6 +214,33 @@ export default function TerminalPanel({ agentId }: PanelProps) {
       </div>
     </div>
   );
+}
+
+/** Scroll the lines of the terminal with one finger. The box has
+ * `touch-action: none`, so the browser does not take the swipe. */
+function touchScroll(element: HTMLElement, term: Terminal): () => void {
+  let last: number | null = null;
+  // The part of a line that the finger moved and no line showed yet.
+  let rest = 0;
+  const start = (e: TouchEvent) => {
+    last = e.touches.length === 1 ? (e.touches[0]?.clientY ?? null) : null;
+    rest = 0;
+  };
+  const move = (e: TouchEvent) => {
+    const y = e.touches[0]?.clientY;
+    if (last === null || y === undefined) return;
+    rest += (last - y) / (element.clientHeight / term.rows);
+    last = y;
+    const lines = Math.trunc(rest);
+    rest -= lines;
+    if (lines !== 0) term.scrollLines(lines);
+  };
+  element.addEventListener("touchstart", start, { passive: true });
+  element.addEventListener("touchmove", move, { passive: true });
+  return () => {
+    element.removeEventListener("touchstart", start);
+    element.removeEventListener("touchmove", move);
+  };
 }
 
 /** Fit the terminal to its box. A box with no size (a hidden panel) keeps

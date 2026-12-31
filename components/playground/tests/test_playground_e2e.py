@@ -16,6 +16,7 @@ import contextlib
 import hashlib
 import http.client
 import http.server
+import itertools
 import json
 import os
 import re
@@ -40,7 +41,7 @@ from typing import IO, Any, cast
 
 import aiohttp
 import pytest
-from playwright.sync_api import Locator, Page, Route, sync_playwright
+from playwright.sync_api import Locator, Page, Route, WebSocket, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -658,6 +659,101 @@ def test_a_change_of_a_demo_entity_wakes_the_agent(world: World) -> None:
     until(lambda: world.output_state("Kitchen Mood") == "awake", "wake of the agent")
 
 
+# A service of an agent (TASK-266). It takes the changes of its input from the inbox
+# `tank`, with no model. Only a high value wakes the model, with an item in `default`.
+TANK_SERVICE = """\
+import json, subprocess
+
+
+def inbox(*words):
+    command = ["/hagent/bin/hagent-cli", "inbox", *words, "--json"]
+    done = subprocess.run(command, check=True, stdout=subprocess.PIPE)
+    return json.loads(done.stdout)
+
+
+while True:
+    for item in inbox("read", "--inbox=tank", "--wait=30")["items"]:
+        value = item["data"]["data"]["value"]
+        if value >= 90:
+            wake = "run: hagent-cli output set-value tank full"
+            inbox("add", "tank-high", wake, "--key", item["id"])
+        inbox("ack", item["id"])
+        print(f"took {value:g}", flush=True)
+"""
+
+
+def test_a_service_takes_trigger_items_and_wakes_the_model(world: World) -> None:
+    """TASK-266, criterion 2. A change of an input of the agent in HA is a trigger
+    item of the inbox that the input names. The machine has no systemd, so the service
+    is a process in the background."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    program = base64.b64encode(TANK_SERVICE.encode()).decode()
+    world.run(
+        agent,
+        "hagent-cli output set tank --name 'Tank State' --platform sensor"
+        " && hagent-cli output set-value tank ok"
+        " && hagent-cli input set level --name 'Tank Level' --platform number"
+        " --min 0 --max 100 --inbox tank"
+        f" && echo {program} | base64 -d > /srv/tank.py"
+        " && (nohup python3 /srv/tank.py > /srv/tank.log 2>&1 & echo ok)",
+    )
+
+    def entity() -> str | None:
+        for state in world.ha("states"):
+            name = str(state["attributes"].get("friendly_name", ""))
+            if state["entity_id"].startswith("number.") and name.endswith("Tank Level"):
+                return str(state["entity_id"])
+        return None
+
+    level = until(entity, "input in HA")
+
+    def change(value: int) -> None:
+        body = {"entity_id": level, "value": value}
+        world.ha("services/number/set_value", "POST", body)
+
+    def calls() -> int:
+        """The model calls of this agent."""
+        found = world.calls(f"agent={agent}")["agents"]
+        return next(int(a["calls"]) for a in found if a["id"] == agent)
+
+    def items(inbox: str) -> list[Any]:
+        listed = world.app(f"agents/{agent}/machine/inbox?limit=50")["items"]
+        return [item for item in listed if item["inbox"] == inbox]
+
+    def taken() -> str:
+        return world.inside(slot, "cat /srv/tank.log")
+
+    try:
+        before, default = calls(), len(items("default"))
+        for value in (12, 34):
+            change(value)
+            until(lambda v=value: f"took {v}" in taken(), f"item of {value}")
+        # A turn would call the model at once.
+        time.sleep(5)
+        assert calls() == before
+        assert len(items("default")) == default
+        assert [(i["kind"], i["state"]) for i in items("tank")] == [
+            ("trigger", "acked"),
+            ("trigger", "acked"),
+        ]
+        assert world.output_state("Tank State") == "ok"
+
+        change(95)
+        until(lambda: world.output_state("Tank State") == "full", "turn of the model")
+        assert calls() > before
+        wake = items("default")[0]
+        assert (wake["kind"], wake["data"]["name"]) == ("event", "tank-high")
+        until(lambda: items("default")[0]["state"] == "acked", "end of the turn")
+    finally:
+        world.inside(
+            slot,
+            "pkill -f 'python3 /srv/tank[.]py';"
+            " /hagent/bin/hagent-cli input remove level;"
+            " /hagent/bin/hagent-cli output remove tank; true",
+        )
+
+
 def press_still(button: Locator) -> None:
     """Press a button as a person does. Approve and Undo take a press only on a
     button that stayed at its place for 500 ms (TASK-292.16). The pointer on an
@@ -897,6 +993,109 @@ async def _terminal(world: World, agent: str) -> str:
                     await socket.send_bytes(b"echo terminal-$((6*7))\n")
                 seen += message.data.decode(errors="replace")
     return seen
+
+
+# How far the cells of the terminal stay inside their box, at the bottom and the right.
+_ROOM = """() => {
+  const of = (name) => document.querySelector(name).getBoundingClientRect();
+  const box = of('.machine-terminal-screen');
+  const cells = of('.xterm-screen');
+  return [box.bottom - cells.bottom, box.right - cells.right];
+}"""
+
+
+def test_the_terminal_panel_of_a_machine(  # noqa: PLR0915 - one round
+    world: World, page: Page
+) -> None:
+    """TASK-258, criterion 5, on a phone with a touch screen."""
+    agent = world.agents[0]
+    slot = world.slot(agent)
+    sockets: list[WebSocket] = []
+    page.on("websocket", sockets.append)
+    page.set_viewport_size(PHONE)
+    page.goto(f"{world.playground.url}/agents/{agent}/chat")
+    page.locator("#chat-text").fill("/terminal")
+    page.locator("#chat-text").press("Enter")
+    page.get_by_text("Root shell in the machine").wait_for(timeout=30_000)
+    screen = page.locator(".machine-terminal-screen")
+    lines = page.locator(".xterm-rows > div")
+
+    def shows(pattern: str) -> re.Match[str]:
+        def found() -> re.Match[str] | None:
+            return re.search(pattern, "\n".join(lines.all_inner_texts()))
+
+        return cast("re.Match[str]", until(found, pattern, 20))
+
+    def enter(command: str) -> None:
+        screen.tap()
+        page.keyboard.type(f"{command}\n")
+
+    looks = itertools.count()
+
+    def rows() -> int:
+        """The rows of the terminal. All of them show, and the shell has as many."""
+
+        # The padding stays free: no cell goes below or beside the box.
+        def inside() -> bool:
+            bottom, right = page.evaluate(_ROOM)
+            return bool(bottom >= 5.5 and right >= 3.5)
+
+        until(inside, "terminal that fits its box", 10)
+        # A new name each time: the screen still has the answers from before.
+        name = f"rows{next(looks)}"
+        enter(f"clear; echo {name}=$(stty size)=")
+        size = shows(rf"{name}=(\d+) (\d+)=")
+        assert int(size[1]) == lines.count()
+        assert page.viewport_size
+        wide = page.evaluate("document.documentElement.scrollWidth")
+        assert wide <= page.viewport_size["width"]
+        return int(size[1])
+
+    enter("echo pid=$$=")
+    shell = shows(r"pid=(\d+)=")[1]
+    tall = rows()
+    shot(page, "terminal-phone")
+    page.set_viewport_size({"width": PHONE["height"], "height": PHONE["width"]})
+    assert rows() < tall
+    shot(page, "terminal-landscape")
+    page.set_viewport_size(PHONE)
+    assert rows() == tall
+
+    # A key that a phone keyboard does not have.
+    enter("clear; sleep 60")
+    page.get_by_role("button", name="Control C").tap()
+    enter("echo ended=$?=")
+    shows("ended=130=")
+    # Escape goes to the shell, and the panel stays.
+    page.keyboard.press("Escape")
+    assert screen.is_visible()
+
+    # A swipe down shows older lines.
+    enter("clear; seq 1000 1200")
+    shows(r"\b1200\b")
+    assert "1150" not in [text.strip() for text in lines.all_inner_texts()]
+    finger = page.context.new_cdp_session(page)
+
+    def touch(kind: str, *heights: int) -> None:
+        points = [{"x": 195, "y": y} for y in heights]
+        finger.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+
+    # Input.synthesizeScrollGesture sends no touchmove here.
+    touch("touchStart", 200)
+    for y in range(220, 701, 20):
+        touch("touchMove", y)
+    touch("touchEnd")
+    shows(r"\b1150\b")
+    finger.detach()
+
+    # The close of the panel closes the socket, and the app ends the shell.
+    terminals = [s for s in sockets if "/machine/terminal" in s.url]
+    assert [s.is_closed() for s in terminals] == [False]
+    page.get_by_role("button", name="Close").first.tap()
+    screen.wait_for(state="detached")
+    until(terminals[0].is_closed, "close of the socket", 10)
+    alive = f"[ -d /proc/{shell} ] && echo alive; true"
+    until(lambda: not world.inside(slot, alive).strip(), "end of the shell", 20)
 
 
 def _refused(world: World, path: str) -> tuple[int, str]:
