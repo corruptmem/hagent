@@ -964,9 +964,17 @@ async def test_the_api_refuses_an_old_snapshot_before_any_change(
     assert (await env.api.delete(f"{base}/{saved['id']}")).status == 204
 
 
-@pytest.mark.parametrize(("running", "used_gib"), [(True, 5), (False, 15)])
-async def test_a_revert_repairs_edited_mounts_and_keeps_the_limits(
-    box: Box, monkeypatch: pytest.MonkeyPatch, running: bool, used_gib: int
+@pytest.mark.parametrize(
+    ("running", "used_gib", "memory", "kept"),
+    [(True, 5, "2GiB", "2048MiB"), (False, 15, "50%", "50%")],
+)
+async def test_a_revert_repairs_edited_mounts_and_keeps_the_limits(  # noqa: PLR0913, PLR0917
+    box: Box,
+    monkeypatch: pytest.MonkeyPatch,
+    running: bool,
+    used_gib: int,
+    memory: str,
+    kept: str,
 ) -> None:
     """The limits are those from before the revert, also one that a person set only in
     Incus. The disk does not go below the files of the version."""
@@ -975,7 +983,7 @@ async def test_a_revert_repairs_edited_mounts_and_keeps_the_limits(
         return DiskUse(used_gib * 2**30, 20 * 2**30)
 
     monkeypatch.setattr(box.machines, "disk_use", use)
-    box.fake.instances[box.name]["config"]["limits.memory"] = "700MiB"
+    box.fake.instances[box.name]["config"]["limits.memory"] = memory
     saved = await box.versions.save(AGENT, "agent")
     if not running:
         box.on[AGENT] = False
@@ -995,7 +1003,7 @@ async def test_a_revert_repairs_edited_mounts_and_keeps_the_limits(
     assert result.started == running
     restored = box.fake.instances[box.name]
     assert restored["status"] == ("Running" if running else "Stopped")
-    assert restored["config"] == expected_config
+    assert restored["config"] == {**expected_config, "limits.memory": kept}
     if not running:
         expected_devices["root"] = {
             **expected_devices["root"],

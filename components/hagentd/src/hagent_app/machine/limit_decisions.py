@@ -24,15 +24,12 @@ from hagent_app.machine import undo
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.inbox import insert_item
 from hagent_app.machine.limit_grants import undo_plan
-from hagent_app.machine.request_kinds import LimitsRequest
 from hagent_app.machine.requests import OPERATOR, request_id, undo_row
 
 if TYPE_CHECKING:
     from hagent_app.agents import AgentService
     from hagent_app.common.people import Person
     from hagent_app.machine.component import MachineComponent
-
-LIMITS = LimitsRequest.name
 
 
 class _Checked(Exception):  # noqa: N818 - it is the good end
@@ -75,7 +72,9 @@ async def write_first(
         msg = "the limits of the machine changed; look at the request again"
         raise RequestError("conflict", msg)
     if now:
-        await machine.write_limits(agent_id, parts["definition"], now, facts["written"])
+        await machine.write_limits(
+            agent_id, parts["definitions"], now, facts["written"]
+        )
 
 
 async def undo_limits(  # noqa: PLR0913 - the parts of one undo
@@ -98,6 +97,7 @@ async def undo_limits(  # noqa: PLR0913 - the parts of one undo
         decision = json.loads(row["decision"])
         plan, writes = undo_plan(decision, agent.definition, view)
         parts.update(row=row, plan=plan, writes=writes, granted=decision["granted"])
+        parts["definitions"] = (agent.definition, plan.definition)
         note = undo.version_note(request_id(row["id"]), plan)
         return Amendment(plan.definition, note)
 
@@ -138,7 +138,7 @@ async def undo_limits(  # noqa: PLR0913 - the parts of one undo
     # Also with no value to write: Incus must know the wanted limits after the save.
     writes = parts["writes"]
     expected = {name: parts["granted"][name] for name in writes}
-    await machine.write_limits(agent_id, parts["plan"].definition, expected, writes)
+    await machine.write_limits(agent_id, parts["definitions"], expected, writes)
     found: dict[str, Any] = await amend(done)
     await machine.limits_saved(agent_id)
     return found

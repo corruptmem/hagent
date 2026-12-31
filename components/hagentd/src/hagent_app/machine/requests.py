@@ -25,8 +25,10 @@ import logging
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from hagent_app import json_text
@@ -37,6 +39,7 @@ from hagent_app.machine.messages import APP_UNPIN, Messages, post_id
 from hagent_app.machine.request_kinds import (
     CARD_KINDS,
     CardKind,
+    LimitsRequest,
     parse_request,
 )
 from hagent_app.pins import store as pin_store
@@ -57,6 +60,7 @@ NEW_WINDOW = timedelta(hours=24)
 EXPIRY = timedelta(days=7)
 MAX_LIST = 100
 OPERATOR = "operator"
+LIMITS = LimitsRequest.name
 # The end of the cause text of a decision, after ``RequestKind.label``.
 _CAUSE_TEXT = {
     "approved": "approved",
@@ -452,6 +456,12 @@ class Requests:
         self.view = view
         # The machine of an agent, for a request for limits (TASK-301).
         self.machine: Callable[[str], Awaitable[MachineView | None]] | None = None
+        # The lock of a decision on limits: an approval changes the machine before it
+        # ends the request, so nothing else may end the request meanwhile. Raise
+        # ``RequestError`` when it is not free for long.
+        self.turn: Callable[[str], AbstractAsyncContextManager[None]] = lambda _agent: (
+            nullcontext()
+        )
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     async def view_of(self, agent_id: str, kind: CardKind[Any]) -> HAView:
@@ -531,7 +541,9 @@ class Requests:
                 close(conn, row, "withdrawn", pin_store.AGENT_UNPIN, now, None)
                 return request_json(find(conn, agent_id, ident))
 
-        found = await self.db.run(run)
+        row = await self.db.run(lambda c: find(c, agent_id, ident))
+        async with self.turn(agent_id) if row["kind"] == LIMITS else nullcontext():
+            found = await self.db.run(run)
         self._messages.card_changed(agent_id, "request_withdrawn")
         return found
 
@@ -545,14 +557,26 @@ class Requests:
         """Expire the open requests past ``expires_at``."""
         now_dt = self.now()
 
-        def run(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+        def machines(conn: sqlite3.Connection) -> list[str]:
+            rows = conn.execute(
+                "SELECT DISTINCT agent_id FROM machine_requests WHERE state = 'open'"
+                " AND expires_at <= ? AND kind = ?",
+                (iso(now_dt), LIMITS),
+            )
+            return [r[0] for r in rows]
+
+        def run(
+            conn: sqlite3.Connection, limits_of: str | None = None
+        ) -> list[tuple[str, str]]:
+            """The requests for limits of one agent, or all requests of other kinds."""
             with transaction(conn):
                 rows = conn.execute(
                     "SELECT * FROM machine_requests WHERE state = 'open'"
                     " AND expires_at <= ?"
+                    " AND CASE WHEN kind = ? THEN agent_id = ? ELSE ? IS NULL END"
                     # The app writes this change to HA now (TASK-290).
                     " AND json_extract(access, '$.started') IS NULL",
-                    (iso(now_dt),),
+                    (iso(now_dt), LIMITS, limits_of, limits_of),
                 ).fetchall()
                 for row in rows:
                     end(
@@ -567,6 +591,11 @@ class Requests:
                 return [(r["agent_id"], r["inbox"]) for r in rows]
 
         expired = await self.db.run(run)
+        for agent_id in await self.db.run(machines):
+            # A busy machine: the next round tries again.
+            with suppress(RequestError):
+                async with self.turn(agent_id):
+                    expired += await self.db.run(partial(run, limits_of=agent_id))
         for agent_id, inbox in dict.fromkeys(expired):
             self.ended(agent_id, "expired", inbox)
         return len(expired)

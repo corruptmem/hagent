@@ -599,6 +599,7 @@ class MachineComponent:
             ctx.db, self._reader, self.messages, self.inbox, self.ha.view
         )
         self.requests.machine = self.machine_view
+        self.requests.turn = self.limits_turn
         if self._tools is not None:
             self.automations = Automations(
                 AutomationParts(
@@ -2372,19 +2373,20 @@ class MachineComponent:
     async def write_limits(
         self,
         agent_id: str,
-        definition: AgentDefinition,
+        definitions: tuple[AgentDefinition, AgentDefinition],
         expected: Mapping[Field, float],
         values: Mapping[Field, float],
     ) -> None:
-        """Give Incus the limits of a decision that the caller then saves with
-        ``definition``. The caller has ``limits_turn``. Raise ``RequestError``."""
+        """Give Incus the limits of a decision that the caller then saves.
+        ``definitions`` are the one before the decision and the one after it. The
+        caller has ``limits_turn``. Raise ``RequestError``."""
         if self._config is None:
             msg = "the machine harness does not run"
             raise RequestError("machine_unavailable", msg)
-        wanted = effective(self._config, definition.machine.limits)
+        old, new = (effective(self._config, d.machine.limits) for d in definitions)
         try:
             await self._machines().set_limits(
-                agent_id, for_incus(expected), for_incus(values), wanted
+                agent_id, for_incus(expected), for_incus(values), (old, new)
             )
         except MachineError as err:
             msg = f"{err}. The app saved nothing; look at the request again"

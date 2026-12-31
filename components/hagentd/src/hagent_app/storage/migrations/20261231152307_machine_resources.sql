@@ -19,7 +19,13 @@
 --   seen     the number of high reads in a row
 --   sent_at  the time of the last warning
 --
--- Cost: two new tables. No row of another table changes.
+-- machine_inbox.agent_only is 1 for an item that the operator does not see: the app has
+-- its facts only from the machine.
+--
+-- Cost: two new tables and a new column with a constant default. No row changes.
+
+ALTER TABLE machine_inbox ADD COLUMN agent_only INTEGER NOT NULL DEFAULT 0
+    CHECK (agent_only IN (0, 1));
 
 CREATE TABLE machine_resources (
     agent_id TEXT PRIMARY KEY,

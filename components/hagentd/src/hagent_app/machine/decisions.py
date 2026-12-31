@@ -34,7 +34,7 @@ from hagent_app.machine.automation_decisions import AutomationDecisions
 from hagent_app.machine.file_decisions import FileDecisions
 from hagent_app.machine.grants import MAX_VERSION_NOTE, HAView, RequestError
 from hagent_app.machine.inbox import iso
-from hagent_app.machine.limit_decisions import LIMITS, undo_limits, write_first
+from hagent_app.machine.limit_decisions import undo_limits, write_first
 from hagent_app.machine.request_kinds import (
     CHANGE_KIND,
     CHANGE_KINDS,
@@ -43,6 +43,7 @@ from hagent_app.machine.request_kinds import (
     RequestKind,
 )
 from hagent_app.machine.requests import (
+    LIMITS,
     OPERATOR,
     UNDOABLE,
     Requests,
@@ -288,7 +289,8 @@ class RequestDecisions:
     @contextlib.asynccontextmanager
     async def _turn(self, agent_id: str, ident: str) -> AsyncIterator[bool]:
         """A decision on limits has the lock of the machine from its reads to its
-        save (TASK-301). Give true for such a request."""
+        save (TASK-301), and so has each other end of the request. Give true for such
+        a request."""
         row = await self._requests().db.run(lambda c: find(c, agent_id, ident))
         if row["kind"] != LIMITS:
             yield False
@@ -328,7 +330,7 @@ class RequestDecisions:
             parts["ends_at"] = ends_at if changed else None
             parts["rest"] = kind.rest(asked, granted)
             facts = kind.facts(granted, agent.definition, agent.version, view)
-            parts.update(facts=facts, definition=definition)
+            parts.update(facts=facts, definitions=(agent.definition, definition))
             note = kind.version_note(ident, asked, granted)
             if parts["ends_at"] is not None:
                 note = f"{note} It ends at {ends_at}."[:MAX_VERSION_NOTE]
@@ -394,7 +396,8 @@ class RequestDecisions:
                     note=note,
                 )
 
-        found = await requests.db.run(run)
+        async with self._turn(agent_id, ident):
+            found = await requests.db.run(run)
         requests.ended(agent_id, "denied", found["inbox"])
         return found
 

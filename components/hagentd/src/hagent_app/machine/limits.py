@@ -11,6 +11,7 @@ definition cannot pass it. Each save of a definition runs ``limit_errors``
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -47,14 +48,19 @@ class Limits:
             f" {self.processes}"
         )
 
-    @classmethod
-    def of_marks(cls, text: Any) -> list[Limits]:
-        """The limits of the config key, or an empty list for another text. A
-        decision writes two: the wanted limits before it and after it. The app saves
-        the decision after Incus has it, so only the definition tells which of the
-        two counts."""
+    def applied(self, text: Any) -> Limits | None:
+        """The wanted limits that Incus got last, from the value ``text`` of the config
+        key, or ``None`` for another text. ``self`` are the wanted limits now.
+
+        A decision writes two marks: from before it and from after it. The app saves
+        the decision after Incus has it. So the second one counts only when ``self``
+        has its values in the fields of the decision."""
         found = [_MARK.fullmatch(part) for part in str(text or "").split("; ")]
-        return [cls(*(int(n) for n in m.groups())) for m in found if m is not None]
+        marks = [Limits(*(int(n) for n in m.groups())) for m in found if m is not None]
+        if not marks:
+            return None
+        old, new = marks[0], marks[-1]
+        return old if old.changed(new) & new.changed(self) else new
 
     def changed(self, other: Limits) -> set[str]:
         """The names of the fields with another value in ``other``."""
@@ -64,22 +70,50 @@ class Limits:
 FIELDS = ("memory_mib", "cpu_percent", "disk_gib", "processes")
 _MARK = re.compile(r"(\d+)MiB (\d+)% (\d+)GiB (\d+)", re.ASCII)
 
-_SIZE = re.compile(r"^(\d+)\s*([kKMGT]?i?B?)$")
+_SIZE = re.compile(r"(\d+)\s*([kKMGTPE]?i?B?)", re.ASCII)
 _UNITS = {
     "": 1, "B": 1,
-    "kB": 10**3, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12,
-    "KiB": 2**10, "MiB": 2**20, "GiB": 2**30, "TiB": 2**40,
+    "kB": 10**3, "KB": 10**3, "MB": 10**6, "GB": 10**9,
+    "TB": 10**12, "PB": 10**15, "EB": 10**18,
+    "KiB": 2**10, "MiB": 2**20, "GiB": 2**30,
+    "TiB": 2**40, "PiB": 2**50, "EiB": 2**60,
 }  # fmt: skip
-_ALLOWANCE = re.compile(r"^(\d+)ms/(\d+)ms$")
-_PERCENT = re.compile(r"^(\d+)%$")
+_ALLOWANCE = re.compile(r"(\d+)ms/(\d+)ms", re.ASCII)
+_PERCENT = re.compile(r"(\d+)%", re.ASCII)
+
+
+def host_memory() -> int:
+    """The memory of the host in bytes."""
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
 
 
 def size_bytes(text: Any) -> int | None:
     """A size of the Incus config in bytes, or ``None``: no limit, or a form
-    that the app does not know."""
-    match = _SIZE.match(str(text or ""))
+    that the app does not know. Incus takes a memory limit also as a part of the
+    memory of the host, for example ``50%``."""
+    value = str(text or "")
+    if share := _PERCENT.fullmatch(value):
+        return host_memory() * int(share[1]) // 100
+    match = _SIZE.fullmatch(value)
     unit = None if match is None else _UNITS.get(match[2])
     return None if match is None or unit is None else int(match[1]) * unit
+
+
+def kept_config(config: Mapping[str, Any]) -> dict[str, str]:
+    """The limits of ``config`` in the forms that the app may write
+    (``allowlist.CONFIG_KEYS``), without a change of a value. It has no disk."""
+    found = {
+        key: str(config[key])
+        for key in ("limits.memory", "limits.cpu.allowance", "limits.processes")
+        if config.get(key)
+    }
+    memory = found.pop("limits.memory", "")
+    if _PERCENT.fullmatch(memory):
+        found["limits.memory"] = memory
+    elif size := size_bytes(memory):
+        whole = size % 2**20 == 0
+        found["limits.memory"] = f"{size // 2**20}MiB" if whole else f"{size}B"
+    return found
 
 
 def in_incus(data: Mapping[str, Any], image_bytes: int) -> dict[str, float | None]:
@@ -91,9 +125,9 @@ def in_incus(data: Mapping[str, Any], image_bytes: int) -> dict[str, float | Non
     disk = size_bytes(((data.get("devices") or {}).get("root") or {}).get("size"))
     allowance = str(config.get("limits.cpu.allowance") or "")
     cpu: int | None = None
-    if match := _ALLOWANCE.match(allowance):
+    if match := _ALLOWANCE.fullmatch(allowance):
         cpu = round(int(match[1]) * 100 / max(int(match[2]), 1))
-    elif match := _PERCENT.match(allowance):
+    elif match := _PERCENT.fullmatch(allowance):
         cpu = int(match[1])
     processes = str(config.get("limits.processes") or "")
     return {

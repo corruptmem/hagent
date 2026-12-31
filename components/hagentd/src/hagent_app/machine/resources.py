@@ -32,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from hagent_app.common.inboxes import DEFAULT_INBOX
-from hagent_app.machine.inbox import AGENT_ONLY, insert_item
+from hagent_app.machine.inbox import insert_item
 from hagent_app.machine.states import (
     OOM_AGE,
     UNCOUNTED,
@@ -311,8 +311,8 @@ def _read_near(conn: sqlite3.Connection, agent_id: str) -> dict[str, Near]:
 # ----------------------------------------------------------------- messages
 
 _KILLS_KEY = "resources:memory_kills"
-# The key of a kill that only the journal names. The operator does not see it.
-_LOST_KEY = f"{AGENT_ONLY}memory_kills"
+# A kill that only the journal names.
+_LOST_KEY = "resources:lost_kills"
 
 
 def _put(
@@ -334,6 +334,7 @@ def _put(
         now=now,
         merge_key=key,
         over_limit=True,
+        agent_only=key == _LOST_KEY,
     )
 
 

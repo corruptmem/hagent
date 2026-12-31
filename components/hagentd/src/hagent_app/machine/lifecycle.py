@@ -36,7 +36,7 @@ import shutil
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal
@@ -87,6 +87,7 @@ from hagent_app.machine.limits import (
     Limits,
     effective,
     in_incus,
+    kept_config,
     size_bytes,
 )
 from hagent_app.machine.pool import DiskUse, Pool
@@ -97,8 +98,6 @@ _LOG = logging.getLogger(__name__)
 # The count of the memory kills in a machine, and the time to read it.
 KILLS_FILE = b"/sys/fs/cgroup/memory.events"
 KILLS_SECONDS = 3.0
-# The config keys of the limits, without the disk.
-LIMIT_KEYS = ("limits.memory", "limits.cpu.allowance", "limits.processes")
 # The tries of a restore that Incus refuses with "In use". On the VM, three
 # reverts in a row got it at once after the stop (TASK-210.7), then the
 # error did not come back; the cause is not known.
@@ -1342,7 +1341,9 @@ class Machines:
                 source = next((s for s in found if s.get("name") == before), data)
             old = source.get("config") or {}
             config = self._instance_config(agent_id, base, paths)
-            config |= {k: old[k] for k in (*LIMIT_KEYS, LIMITS_KEY) if old.get(k)}
+            config |= kept_config(old)
+            if old.get(LIMITS_KEY):
+                config[LIMITS_KEY] = old[LIMITS_KEY]
             new_devices = self._devices(paths, reserve=False, agent_id=agent_id)
             size, reserve = await self._size_after_restore(
                 agent_id, paths, data, source
@@ -1500,6 +1501,12 @@ class Machines:
             if config.get(LIMITS_KEY) == limits.mark():
                 return False
             values = self._values_to_write(limits, config, data)
+            applied = limits.applied(config.get(LIMITS_KEY))
+            if values and applied and config[LIMITS_KEY] != applied.mark():
+                # The decision of the two marks ended. Say so also when the write of
+                # ``values`` fails: later, the two marks could mean the other end.
+                settled = {"config": {LIMITS_KEY: applied.mark()}}
+                await self._incus.patch(paths.machine, settled, paths)
             body = self._limits_body(agent_id, paths, data, values)
             body["config"][LIMITS_KEY] = limits.mark()
             await self._incus.patch(paths.machine, body, paths)
@@ -1511,15 +1518,17 @@ class Machines:
         agent_id: str,
         expected: Mapping[str, float],
         values: Mapping[str, float],
-        wanted: Limits,
+        wanted: tuple[Limits, Limits],
     ) -> None:
         """Set the limits ``values`` of a decision, which the caller saves after this.
         ``expected`` holds the live values that the decision starts from. Raise
         ``MachineError`` when Incus has another one, and change nothing.
 
-        The machine keeps the wanted limits before the decision and also ``wanted``,
-        the ones after it. So the live values stay when the app stops before the
-        save, and also after it."""
+        ``wanted`` are the wanted limits before and after the decision. The machine
+        keeps two marks: the one that it has, and the same one with the fields of the
+        decision. So the live values stay when the app stops before the save, and also
+        after it. A field that the decision does not touch keeps its mark: ``repair``
+        still writes an earlier change that failed."""
         async with self._lock(self.paths(agent_id).machine):
             machine = await self.get(agent_id)
             if machine is None:
@@ -1530,12 +1539,13 @@ class Machines:
             if any(now[name] != old for name, old in expected.items()):
                 msg = "a person changed a limit of the machine just now"
                 raise MachineError(msg)
-            limits = self.limits_of(agent_id)
-            marks = Limits.of_marks((data.get("config") or {}).get(LIMITS_KEY))
-            old = marks[0] if marks and limits not in marks else limits
+            before, after = wanted
+            old = before.applied((data.get("config") or {}).get(LIMITS_KEY)) or before
+            touched = before.changed(after) | values.keys()
+            new = replace(old, **{name: getattr(after, name) for name in touched})
             body = self._limits_body(agent_id, machine.paths, data, values)
             body["config"][LIMITS_KEY] = "; ".join(
-                dict.fromkeys((old.mark(), wanted.mark()))
+                dict.fromkeys((old.mark(), new.mark()))
             )
             await self._incus.patch(machine.name, body, machine.paths)
         _LOG.info("a person gave machine %s the limits %s", machine.name, values)
@@ -1545,14 +1555,12 @@ class Machines:
         limits: Limits, config: Mapping[str, Any], data: Mapping[str, Any]
     ) -> dict[str, float]:
         """The limits that the app must write."""
-        marks = Limits.of_marks(config.get(LIMITS_KEY))
-        if not marks:
+        applied = limits.applied(config.get(LIMITS_KEY))
+        if applied is None:
             now = in_incus(data, 0)
             fields = {name for name in FIELDS if now[name] is None}
-        elif limits in marks:
-            fields = set()
         else:
-            fields = marks[0].changed(limits)
+            fields = applied.changed(limits)
         return {name: getattr(limits, name) for name in FIELDS if name in fields}
 
     def _limits_body(

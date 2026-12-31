@@ -69,6 +69,9 @@ function make(
   };
 }
 
+/** What the grant of a dry run starts from. The approval names it. */
+const DRY_RUN = { base_version: 4, base_limits: { memory_mib: 1300 } };
+
 function app(found: LimitsRequest) {
   const agent = makeAgent();
   return fakeApi((call) => {
@@ -91,7 +94,7 @@ function app(found: LimitsRequest) {
       const body = call.body as { dry_run?: boolean } | undefined;
       return ok(
         body?.dry_run
-          ? { grant: { base_version: 4, changes: ["x"] }, grant_problem: null }
+          ? { grant: { ...DRY_RUN, changes: ["x"] }, grant_problem: null }
           : found,
       );
     }
@@ -153,7 +156,7 @@ describe("a request for a larger machine (TASK-301)", () => {
       .filter((c) => c.path.endsWith("/approve"))
       .map((c) => c.body);
     expect(bodies).toContainEqual({ subset, dry_run: true });
-    expect(bodies).toContainEqual({ subset, base_version: 4 });
+    expect(bodies).toContainEqual({ subset, ...DRY_RUN });
   });
 
   it("offers what the machine setting permits", async () => {

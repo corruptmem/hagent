@@ -238,6 +238,7 @@ def check_terminal(command: Sequence[str]) -> None:
 type Check = Callable[[str, MachinePaths, MachineConfig], bool]
 
 _INT = re.compile(r"[1-9][0-9]{0,12}")
+_SHARE = r"[1-9][0-9]?%|100%"
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -255,11 +256,15 @@ def _idmap_base(value: str, _: MachinePaths, config: MachineConfig) -> bool:
 
 # Each config key that the outer shell may write, with its check.
 CONFIG_KEYS: Mapping[str, Check] = {
+    # The app writes MiB and a time of 100 ms. After a revert, it also writes back what
+    # a person set in Incus (``limits.kept_config``).
     "limits.memory": lambda v, _p, _c: (
-        re.fullmatch(r"[1-9][0-9]{0,7}MiB", v) is not None
+        re.fullmatch(rf"[1-9][0-9]{{0,7}}MiB|[1-9][0-9]{{0,15}}B|{_SHARE}", v)
+        is not None
     ),
     "limits.cpu.allowance": lambda v, _p, _c: (
-        re.fullmatch(r"[1-9][0-9]{0,4}ms/100ms", v) is not None
+        re.fullmatch(rf"[1-9][0-9]{{0,4}}ms/[1-9][0-9]{{0,4}}ms|{_SHARE}", v)
+        is not None
     ),
     "limits.processes": lambda v, _p, _c: _INT.fullmatch(v) is not None,
     "security.idmap.isolated": lambda v, _p, _c: v == "true",

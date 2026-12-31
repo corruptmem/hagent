@@ -5,6 +5,9 @@ Incus with the fake. The rule: no call of an agent changes a limit in Incus."""
 
 from __future__ import annotations
 
+import asyncio
+import json
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -13,6 +16,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.pool import DiskUse
+from helpers.wait import wait_until
 from test_machine_requests import Env
 from test_machine_requests import env as env  # noqa: PLC0414 - the fixture
 
@@ -166,8 +170,6 @@ async def test_deny_and_expiry_tell_the_agent_not_to_repeat(env: Env) -> None:
     await env.decide(agent, first, "deny", note="Use a smaller model first")
     second = await _ask(env, agent, memory_mib=2048)
     assert second["id"] != first["id"]
-    from datetime import timedelta  # noqa: PLC0415
-
     env.clock.shift = timedelta(days=30)
     assert env.machine.requests is not None
     assert await env.machine.requests.expire() == 1
@@ -330,6 +332,65 @@ async def test_an_undo_reads_the_use_of_the_disk_now(
     status, found = await env.decide(agent, request, "undo", decided_at=at)
     assert (status, _incus(env, agent)[3]) == (409, 20)
     assert "the machine uses 12 GiB now" in found["error"]["message"]
+
+
+async def test_nothing_else_ends_a_request_during_its_approval(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The approval changed Incus and did not save yet. A denial, a withdrawal and the
+    expiry wait for it, and then the request is approved."""
+    agent = await _own(env)
+    request = await _ask(env, agent, memory_mib=2048)
+    write, others = env.machine.write_limits, list[asyncio.Task[Any]]()
+    requests = env.machine.requests
+    assert requests is not None
+
+    async def overlap(*args: Any) -> None:
+        await write(*args)
+        ident = request["id"]
+        env.clock.shift = timedelta(days=30)
+        ends: list[Any] = [
+            env.decisions.deny(agent.id, ident, person=None, note=None),
+            requests.withdraw(agent.id, ident),
+            requests.expire(),
+        ]
+        others.extend(asyncio.create_task(end) for end in ends)
+        lock: Any = env.machine._agent_lock(agent.id)
+        await wait_until(lambda: len(lock._waiters or ()) == len(ends))
+
+    monkeypatch.setattr(env.machine, "write_limits", overlap)
+    status, found = await _approve(env, agent, request)
+    assert (status, found["state"]) == (200, "approved")
+    denied, withdrawn, expired = await asyncio.gather(*others, return_exceptions=True)
+    assert [getattr(e, "code", e) for e in (denied, withdrawn)] == ["conflict"] * 2
+    assert expired == 0
+    assert _incus(env, agent)[0] == "2048MiB"
+
+
+async def test_a_decision_keeps_an_earlier_change_that_failed(env: Env) -> None:
+    """Incus refuses the memory that a person set. An approval of processes does not
+    hide this fault, and also a later edit of the processes counts."""
+
+    async def edit(**limits: int) -> None:
+        current = await env.current(agent)
+        data = current.definition.to_data()
+        data["machine"]["limits"].update(limits)
+        new = AgentDefinition.from_json(json.dumps(data))
+        await env.h.agents.update(agent.id, new, current.version)
+        await env.machine.converge(agent.id)
+
+    agent = await _own(env)
+    await edit(processes=500)
+    env.fake.refused_config = {"limits.memory"}
+    await edit(memory_mib=768)
+    request = await _ask(env, agent, processes=3000)
+    assert (await _approve(env, agent, request))[0] == 200
+    assert _incus(env, agent)[::2] == ("1228MiB", "3000")
+    assert agent.id in env.machine._limit_faults
+    await edit(processes=500)
+    env.fake.refused_config = set()
+    await env.machine.converge(agent.id)
+    assert _incus(env, agent)[::2] == ("768MiB", "500")
 
 
 async def test_an_undo_gives_the_old_limits_back(env: Env) -> None:

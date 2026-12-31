@@ -3371,10 +3371,15 @@ no route that writes one.
   the app save the decision and the definition, in one transaction. When Incus fails, the
   answer is the error `machine_unavailable`. The app saves nothing, and the request stays
   as it was.
+- A denial, a withdrawal and the expiry of such a request take the same lock. So one of
+  them comes first, and the later one fails with `conflict`. The expiry tries again in
+  its next round.
 - When the app stops between the two steps, the machine keeps the limits that Incus has,
   and the person still has the card. The key `user.hagent.limits` holds the wanted limits
   before and after the decision until the save (section 6). So no later start writes over
   the live limits.
+- A decision changes the wanted limits only in its own fields. When Incus refused an
+  earlier change of another limit, that fault stays, and the app still tries again.
 - The decision holds `changes` (the text of each change), `written` (the values for
   Incus) and `before` (the old value of Incus and of the definition).
 - **Undo.** The app gives back the old value of Incus and the old value of the
