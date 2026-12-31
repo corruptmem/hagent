@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 26. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 27. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -56,9 +56,11 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # and for the temperatures of a climate. TASK-292.36: revision 24 adds the
 # snapshot field ``cost_day_start``. TASK-293.12: revision 25 adds the spend
 # comparison ``spend`` in the ``hello`` and the message ``spend``. TASK-293.4:
-# revision 26 adds the field ``result_key`` of the command ``invoke``.
+# revision 26 adds the field ``result_key`` of the command ``invoke``. TASK-300:
+# revision 27 adds the config files of HA: the messages ``config_files``,
+# ``config_files_result`` and ``config_files_state``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 26
+PROTOCOL_REVISION = 27
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
 # sends its own revision in this header of the upgrade request. No header means
 # an older integration: the app then leaves out what it cannot handle
@@ -74,6 +76,12 @@ OUTPUT_EVENT_RESULT = "output_event_result"
 # The longest wait for the answer. The integration fires at most 3 s after it got the
 # message, so an answer that is not here then does not come.
 EVENT_SECONDS = 5.0
+# TASK-300: a question of the app about the config files of HA, and its answer. The
+# integration sends the state after the hello and after a change of its option.
+# Neither message of the integration is a command, so it gets no response.
+CONFIG_FILES = "config_files"
+CONFIG_FILES_RESULT = "config_files_result"
+CONFIG_FILES_STATE = "config_files_state"
 # The command of the integration for the bytes of an image output.
 OUTPUT_IMAGE = "output_image"
 _EVENT_ERRORS = frozenset(

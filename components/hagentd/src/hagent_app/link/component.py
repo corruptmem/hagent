@@ -45,7 +45,7 @@ import logging
 import socket
 import sqlite3
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
@@ -55,6 +55,7 @@ from aiohttp import WSMsgType, web
 
 from hagent_app.agents import Agent, AgentReader, AgentSwitch
 from hagent_app.agents.models import AgentNotFoundError
+from hagent_app.ha.config_files import CODES, FILES_REVISION, FileError, LinkState
 from hagent_app.harness.descriptor import Feature, has
 from hagent_app.harness.turns import TURN_SOURCE_LIKE
 from hagent_app.http.errors import ApiError, json_response
@@ -64,6 +65,9 @@ from hagent_app.link import durations as duration_rows
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
     APPROVAL_DELIVERY,
+    CONFIG_FILES,
+    CONFIG_FILES_RESULT,
+    CONFIG_FILES_STATE,
     CREDIT,
     DATABASE,
     EVENT_SECONDS,
@@ -201,6 +205,10 @@ class InputPort(Protocol):
         ...
 
 
+# The answers of the integration to a message with an ID.
+_ANSWERS = frozenset({OUTPUT_EVENT_RESULT, CONFIG_FILES_RESULT})
+
+
 class _Connection:
     """One authenticated integration connection."""
 
@@ -222,6 +230,10 @@ class _Connection:
         # The events that wait for their answer, by event ID (TASK-272).
         self.fired: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.opened = 0
+        # The last ``config_files_state`` (TASK-300): the option of HA, and an ID of
+        # the start of HA.
+        self.files_allowed: bool | None = None
+        self.files_boot: str | None = None
         # True after ``close``: the app takes no more message.
         self.closed = False
 
@@ -442,7 +454,12 @@ class LinkComponent:
 
     async def _state(self, _request: web.Request) -> web.Response:
         """``GET api/integration/state``: the state for the UI, with no secret."""
-        return json_response({"connections": len(self._open())})
+        return json_response(
+            {
+                "connections": len(self._open()),
+                "config_files": self.files_state().name,
+            }
+        )
 
     async def _new_secret(self, request: web.Request) -> web.Response:
         """``POST api/integration/secret``: make a new secret, and answer like
@@ -573,7 +590,12 @@ class LinkComponent:
         if conn.closed:
             # A new secret came while the thread read the message.
             return
-        if isinstance(msg, dict) and msg.get("type") == OUTPUT_EVENT_RESULT:
+        if isinstance(msg, dict) and msg.get("type") == CONFIG_FILES_STATE:
+            allowed, boot = msg.get("allowed"), msg.get("boot")
+            conn.files_allowed = allowed if isinstance(allowed, bool) else None
+            conn.files_boot = boot if isinstance(boot, str) else None
+            return
+        if isinstance(msg, dict) and msg.get("type") in _ANSWERS:
             ident = msg.get("id")
             answer = conn.fired.get(ident) if isinstance(ident, str) else None
             if answer is not None and not answer.done():
@@ -787,6 +809,57 @@ class LinkComponent:
         error = event_error(answer.result())
         if error is not None:
             raise StoreError(*error)
+
+    # ------------------------------------------------- the config files of HA
+
+    def _files_conn(self) -> _Connection | None:
+        """The newest connection that knows the config files (TASK-300)."""
+        able = [c for c in self._open() if c.revision >= FILES_REVISION]
+        return max(able, key=lambda c: c.opened, default=None)
+
+    def files_state(self) -> LinkState:
+        """What the app knows of the config files of HA (``FilesLink``)."""
+        conn = self._files_conn()
+        if conn is None:
+            return LinkState(connected=bool(self._open()))
+        return LinkState(True, True, conn.files_allowed, conn.files_boot)
+
+    async def ask_files(
+        self,
+        op: str,
+        fields: Mapping[str, Any],
+        timeout: float,  # noqa: ASYNC109 - the deadline of the answer
+    ) -> dict[str, Any]:
+        """Send one question about the config files, and return the data of the
+        answer (``FilesLink``). Raise ``FileError``. The app sends a question one
+        time. A ``write`` with no answer is ``unsure``."""
+        problem, conn = self.files_state().problem, self._files_conn()
+        if problem is not None and (op != "status" or conn is None):
+            raise problem
+        assert conn is not None  # noqa: S101 - else there is a problem
+        ident = new_context_id()
+        answer = conn.fired[ident] = asyncio.get_running_loop().create_future()
+        try:
+            conn.send({"type": CONFIG_FILES, "id": ident, "op": op, **fields})
+            # As in ``send_event``: the end of the connection cancels the answer.
+            await asyncio.wait({answer}, timeout=timeout)
+            if not answer.done() or answer.cancelled():
+                msg = "the hagent integration in Home Assistant gave no answer"
+                raise FileError("unavailable", msg, unsure=op == "write")
+        finally:
+            del conn.fired[ident]
+        found = answer.result()
+        data, error = found.get("data"), found.get("error")
+        if found.get("ok") is True and isinstance(data, dict):
+            return data
+        code = error.get("code") if isinstance(error, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        raise FileError(
+            code if isinstance(code, str) and code in CODES else "failed",
+            message[:20_000]
+            if isinstance(message, str)
+            else "the hagent integration in Home Assistant sent a wrong answer",
+        )
 
     async def _default_on_timeout(self, agent_id: str) -> str:
         """``cancel`` for agents with control entities (the old outputs,

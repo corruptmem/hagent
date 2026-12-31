@@ -159,7 +159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bo
         return await client.call_encoded(RADIO_RECORDS, body, COMMAND_TIMEOUT)
 
     runtime.radio = RadioTap(hass, send_radio)
-    runtime.config_files.allowed = bool(entry.options.get(CONF_CONFIG_FILES, False))
+    runtime.config_files.allow(bool(entry.options.get(CONF_CONFIG_FILES, False)))
     runtime.radio.allowed = bool(entry.options.get(CONF_RADIO_TAP, True))
     entry.async_on_unload(runtime.radio.stop)
     used = entry.data
@@ -167,7 +167,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bo
     async def updated(hass: HomeAssistant, entry: HagentConfigEntry) -> None:
         """Load the entry again for a new address or a new secret. The options
         need no reload."""
-        runtime.config_files.allowed = bool(entry.options.get(CONF_CONFIG_FILES, False))
+        runtime.config_files.allow(bool(entry.options.get(CONF_CONFIG_FILES, False)))
         if entry.data != used:
             hass.config_entries.async_schedule_reload(entry.entry_id)
         elif runtime.radio is not None:

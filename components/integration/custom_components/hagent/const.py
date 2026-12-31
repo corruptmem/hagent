@@ -133,6 +133,9 @@ CONF_RADIO_TAP: Final = "radio_tap"
 CONF_CONFIG_FILES: Final = "config_files"
 CONFIG_FILES: Final = "config_files"
 CONFIG_FILES_RESULT: Final = "config_files_result"
+CONFIG_FILES_STATE: Final = "config_files_state"
+# The link revision that added these messages.
+CONFIG_FILES_REVISION: Final = 27
 # The repair issue of a change that a stop of HA cut, and that did not end.
 ISSUE_CONFIG_FILES: Final = "config_files_cut"
 # The model text of a managed device that sets none.

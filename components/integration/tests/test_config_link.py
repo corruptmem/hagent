@@ -61,8 +61,7 @@ async def test_the_option_is_off_by_default(
             assert found["error"]["code"] == "option_off"
             assert "Settings > Devices & services" in found["error"]["message"]
         handle.assert_not_called()
-    assert (await ask(link, 5, op="state"))["data"] == {"allowed": False}
-    status = await ask(link, 6, op="status", operation="operation-1")
+    status = await ask(link, 5, op="status", operation="operation-1")
     assert status["data"]["state"] == "unknown"
     assert int(fake_app.headers[REVISION_HEADER]) == 27
 
@@ -72,17 +71,31 @@ async def test_the_option_works_with_no_reload(
 ) -> None:
     allow(link, True)
     await hass.async_block_till_done()
-    assert (await ask(link, 1, op="state"))["data"] == {"allowed": True}
-    found = await ask(link, 2, op="read", path="configuration.yaml")
+    found = await ask(link, 1, op="read", path="configuration.yaml")
     assert found["data"]["content"] == "logger:\n"
-    found = await ask(link, 3, op="read", path="../x.yaml")
+    found = await ask(link, 2, op="read", path="../x.yaml")
     assert found["error"]["code"] == "bad_path"
-    found = await ask(link, 4, op="nothing")
+    found = await ask(link, 3, op="nothing")
     assert found["error"]["code"] == "bad_message"
     allow(link, False)
     await hass.async_block_till_done()
-    found = await ask(link, 5, op="read", path="configuration.yaml")
+    found = await ask(link, 4, op="read", path="configuration.yaml")
     assert found["error"]["code"] == "option_off"
+
+
+async def test_the_app_gets_the_option(
+    hass: HomeAssistant, fake_app: FakeApp, link: LinkWorld
+) -> None:
+    """After the hello and after each change. An older app gets nothing."""
+    assert link.messages == []
+    fake_app.revision = 27
+    await fake_app.drop()
+    await link.until(lambda: len(link.messages) == 1)
+    allow(link, True)
+    await link.until(lambda: len(link.messages) == 2)
+    assert [m["allowed"] for m in link.messages] == [False, True]
+    assert {m["type"] for m in link.messages} == {"config_files_state"}
+    assert len({m["boot"] for m in link.messages}) == 1
 
 
 async def test_a_write_starts_no_action_of_ha(

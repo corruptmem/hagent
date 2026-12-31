@@ -246,7 +246,8 @@ TEXTS: Mapping[str, str] = {
         "Ask the operator for a permission: {kind, reason, inbox}, and the"
         " field of the kind. ha_scope: ha, more HA scope. egress: a list of"
         " hosts, for example api.example.com:443. radio: no field, the radio"
-        " data. automations: {view, run, propose}. The decision comes in that inbox."
+        " data. automations: {view, run, propose}. config_files: no field, the config"
+        " files of HA. The decision comes in that inbox."
     ),
     "GET /requests": "Your requests.",
     "GET /requests/<id>": "One request.",
@@ -266,6 +267,14 @@ TEXTS: Mapping[str, str] = {
     "POST /automations/<entity_id>/run": (
         "Start an automation, or switch it on or off: {action, skip_condition}."
         " action: trigger, turn_on, turn_off."
+    ),
+    "GET /config-files": "The config files of HA that you may read.",
+    "GET /config-files/<path>": "The content of a config file, and its digest.",
+    "POST /config-files/changes": (
+        "Propose a change of config files: {files, reason, inbox}. A file:"
+        " {path, base, content}. base is the digest that you read, null for a new"
+        " file. content is the whole new content, null deletes the file. HA checks"
+        " it, then a person approves it."
     ),
     "GET /versions": "The saved versions of this machine.",
     "POST /versions": "Save a version: {label}.",

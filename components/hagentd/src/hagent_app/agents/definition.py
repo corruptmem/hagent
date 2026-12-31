@@ -58,6 +58,7 @@ TOOL_GROUPS = (
     "peer",
     "radio",
     "notes",
+    "config_files",
 )
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
@@ -623,6 +624,10 @@ class Tools(_Model):
     ``notes`` lets the agent write and delete the notes of all entities and
     devices (TASK-291). It is off by default. Each agent reads the notes in
     the directory without it.
+
+    ``config_files`` lets the agent read the config files of HA and propose
+    changes (TASK-300). A person approves each change. It is off by default.
+    ``ha.admin`` does not have it.
     """
 
     self_: bool = Field(default=False, alias="self")
@@ -630,6 +635,7 @@ class Tools(_Model):
     peer: bool = False
     radio: bool = False
     notes: bool = False
+    config_files: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True

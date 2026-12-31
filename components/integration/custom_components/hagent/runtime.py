@@ -712,6 +712,7 @@ class HagentRuntime:
                 if self.revision >= RADIO_REVISION
                 else None
             )
+        self.config_files.tell()
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         for agent_id in agents:
             self._signal_agent(agent_id)

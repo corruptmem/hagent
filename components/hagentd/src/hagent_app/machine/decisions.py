@@ -30,11 +30,13 @@ from hagent_app.agents.models import Agent, Amendment, DefinitionInvalidError
 from hagent_app.common.people import Person
 from hagent_app.machine import undo
 from hagent_app.machine.automation_decisions import AutomationDecisions
+from hagent_app.machine.file_decisions import FileDecisions
 from hagent_app.machine.grants import MAX_VERSION_NOTE, HAView, RequestError
 from hagent_app.machine.inbox import iso
 from hagent_app.machine.request_kinds import (
     CHANGE_KIND,
     CHANGE_KINDS,
+    FILE_KIND,
     KINDS,
     RequestKind,
 )
@@ -147,7 +149,24 @@ class RequestDecisions:
         """The decisions on the changes of this kind."""
         if kind == CHANGE_KIND.name:
             return self._automations()
+        if kind == FILE_KIND.name:
+            return self._files()
         raise RequestError("not_found", "the request has no change")
+
+    def _files(self) -> FileDecisions:
+        if self._machine.config_files is None:
+            raise RequestError("ha_unavailable", "the tools do not run")
+        return FileDecisions(self._machine.config_files)
+
+    async def activate(
+        self, agent_id: str, ident: str, *, person: Person | None, restart: bool
+    ) -> dict[str, Any]:
+        """Make a written change of config files active in HA: run its reload
+        actions, or restart HA. Raise ``RequestError``."""
+        agent = await self._service().get(agent_id)
+        return await self._files().activate(
+            agent, ident, person=person, restart=restart
+        )
 
     async def _changes_of(self, agent_id: str, ident: str) -> ChangeDecisions:
         row = await self._requests().db.run(lambda c: find(c, agent_id, ident))

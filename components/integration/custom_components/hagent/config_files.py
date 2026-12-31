@@ -337,6 +337,8 @@ class ConfigFiles:
         self._hass = hass
         self.folder = Folder(hass.config.config_dir)
         self._lock = asyncio.Lock()
+        # The checks of proposals run one at a time. A write does not wait for them.
+        self._check_lock = asyncio.Lock()
         self._running: set[str] = set()
         # The files of a cut write that did not end.
         self.cut: list[str] = []
@@ -422,7 +424,7 @@ class ConfigFiles:
 
     async def _check(self, msg: Mapping[str, Any]) -> dict[str, Any]:
         """Check a change that nobody approved yet. It writes nothing."""
-        async with self._lock:
+        async with self._check_lock:
             edits = await self._thread(self._edits, msg.get("files"))
             facts = await self._checked(edits)
         return {**facts, "files": [e.to_json() for e in edits]}
