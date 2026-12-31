@@ -18,10 +18,12 @@ from typing import TYPE_CHECKING, Final
 
 from aiohttp import web
 
+from hagent_app.machine.mirror import MirrorError
 from hagent_app.machine.origin import (
     MAX_TRANSFERS,
     ONLY_DELETES,
     STAGE,
+    TEXTS,
     OriginError,
     of_program,
     rule,
@@ -174,7 +176,15 @@ class OriginRoutes:
                     ) as (body, size),
                     self._repos.store(agent_id, name) as (key, way),
                 ):
-                    if of_program(push.branch):
+                    refusal: str | None
+                    offered: bool | None = None
+                    with contextlib.suppress(MirrorError):
+                        offered = await self._origins.offered(key, push.branch)
+                    if offered is None:
+                        refusal = TEXTS["git_failed"]
+                    elif offered and push.new != ZERO:
+                        refusal = "hagent made this branch; you can only delete it"
+                    elif offered or of_program(push.branch):
                         # The rule let only a delete pass.
                         refusal = await self._origins.delete_of_program(
                             key, revision, push

@@ -158,6 +158,11 @@ from hagent_app.machine.problems import (
 )
 from hagent_app.machine.radio_routes import RadioChannel
 from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
+from hagent_app.machine.releases import (
+    DOWNLOAD_SECONDS,
+    MAX_BUNDLE_BYTES,
+    TemplateReleases,
+)
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
@@ -200,6 +205,7 @@ from hagent_app.providers.prices import to_pusd
 from hagent_app.providers.provider_tools import ProviderAccess
 from hagent_app.redact import clean
 from hagent_app.router.models import MAX_WAITING_INPUTS
+from hagent_app.skills.fetch import HttpFetcher
 from hagent_app.storage.database import transaction
 from hagent_app.tools.basis import Definitions, Grounds
 
@@ -667,6 +673,18 @@ class MachineComponent:
                 self._redacted,
                 self._owner_of,
             ),
+        )
+        self.repos.releases = TemplateReleases(
+            self.repos.origins,
+            HttpFetcher(
+                max_bytes=MAX_BUNDLE_BYTES,
+                timeout=DOWNLOAD_SECONDS,
+                origins=config.image_origins,
+            ),
+            data_dir / WORK_DIR,
+            # The app binds ``default_image`` after the start of the parts.
+            image=lambda: self.default_image(),  # noqa: PLW0108 - bound later
+            started=self._image_address,
         )
         self.versions = MachineVersions(
             ctx.db,
@@ -2165,6 +2183,11 @@ class MachineComponent:
             return False
         inbox.added(agent_id)
         return True
+
+    async def _image_address(self, agent_id: str) -> tuple[str, str] | None:
+        """The address of the image that the agent started from, and of its file."""
+        found = None if self.images is None else await self.images.record(agent_id)
+        return None if found is None else (found.source.address, found.source.url)
 
     def _owner_of(self, agent_id: str, branch: str) -> Mapping[str, str] | None:
         # The app binds ``owner`` after the start of the parts.

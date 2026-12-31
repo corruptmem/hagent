@@ -1,0 +1,4 @@
+adc3c05dc4e0d7962c909434b1707b2358ffba57 etc/tmux.conf
+7796e5bdbebccdc8825fe0b5b2021438f51aa779 etc/profile.d/hagent.sh
+89c24250dfac3a7290e60924de61201cfaa8de36 etc/systemd/system/agentd.service
+ab7b746dd0274d0b1faf7069d556fff78c7d9af2 etc/systemd/system/service.d/10-hagent-env.conf

@@ -9464,6 +9464,7 @@ agent itself gives none. Nor does the first contact with a remote. With the auto
 
 - `main` is `null` when it did not move. `rewritten` says that the old commits are not in the
   new `main`. `commits` has the newest 20, and `count` is the number of all.
+- `template` is there only for a release of the template (section 21.13).
 - `branches` has at most 20. `count` is the number of commits that `main` does not have.
   `program`, `connected_by` and `title` are `null` when the access ended.
 - The titles, the authors and the names are data of other writers, and `note` says so. The
@@ -9479,6 +9480,67 @@ too, so a new branch with the same name is news. The app waits 30 s after the fi
 and looks once in a minute, so several changes give one item. It puts the item into the inbox
 first, and then moves the refs. When the inbox is full, it tries again. A stop between the
 two steps can give the same item twice. `machine/origin_news.py` holds these rules.
+
+### 21.13 A new release of the template (TASK-299.3)
+
+An agent that exists takes a newer version of its program with git, and keeps its changes.
+
+**Terms.**
+
+- **Template**: the program in `/srv/agent` of a machine image.
+- **Release**: the first commit of this repository in an image: the clean files of one
+  version. Its subject is `Start from <source> <version>`.
+- **Bundle**: a file that holds the commits of a git repository. The publisher puts the
+  release beside the image, at the address of the image with `.template.bundle` at its end.
+
+**The offer.** The app compares the image for new agents (the setting `default_image`) with
+each repository in the app. It makes a branch when all of this is true:
+
+- The image of the agent came from the same address. Only the tag of a GitHub release can
+  differ. The app sends no request when no agent has such an image, or when each one started
+  from this release.
+- `main` has a release of the same source. Then the repository is the program of the agent.
+- `main` says what the agent has: the first commit of the image, and each offer that the
+  agent merged. The new release is later than each of them and than the last offer, and no
+  commit of `main` has exactly its files. So a repository that the agent registers again
+  gives no older release.
+
+The branch is `template/<version>`. The app makes its commit in the store: the files of the
+release, with the newest release in `main` and the last offer as parents. So git finds the
+clean old files as the common base. The merge changes only what the publisher changed. An
+agent can leave out a release.
+
+**Rules.**
+
+- The app changes no file of the machine. The agent merges and starts its program again.
+- The hidden ref `refs/hagent/offered/<branch>` keeps the name and the commit of the last
+  offer. Only a branch with this name and this commit is an offer. A branch `template/...` of
+  the agent is a branch as each other one: when it has the name, the offer gets another one,
+  for example `template/v1.3.0-2`.
+- Nobody pushes to an offer, the agent deletes it, and it never goes to a remote. The
+  automatic copy shows it too. A deleted offer does not come back.
+- One offer at a time: a new one takes the place of the last one.
+- The request is a plain GET of a public file with the `User-Agent` of the app. It says
+  nothing about the installation. The app asks once a day, and one hour after a fault.
+- The bundle has at most 32 MiB. git checks each object. It is data of the publisher whom the
+  operator chose, and no signature proves it.
+- The item `origin_moved` (section 21.12) has a field `template` with the command for the
+  guide. It is a fixed text, because an older agent does not know the event.
+- The page Repositories shows the version, and if the agent took it or deleted it.
+
+**The update in the machine.** The release has the guide `image/UPDATE.md`, the script
+`image/update.sh` and, in `image/rootfs`, the parts outside `/srv/agent`: the service of the
+agent, its variables, `tmux.conf` and the login shell.
+
+- The agent merges in a second folder, `/srv/agent-next`. The program goes on with its files.
+- `apply` gets and checks the packages in a new temporary folder and saves each file that it will replace. Then
+  it swaps. A fault before the swap changes nothing, and a fault in it brings the older
+  program back. It never starts the agent again.
+- It replaces a file only when the file is as in a release. A file with own changes stays,
+  and the new one is beside it as `FILE.new`.
+- `/var/lib/agent-update` has the saved files, the packages of the older program and a copy of
+  the script. So `update.sh back` works from a shell when the agent does not answer, and
+  after a stop in the middle.
 
 ## 22. Planned stop and maintenance mode (TASK-288)
 

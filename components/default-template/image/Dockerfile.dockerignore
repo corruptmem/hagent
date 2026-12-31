@@ -16,3 +16,4 @@ agentd/src/agent_cli/.*
 agentd/skills/**/.*
 agentd/skills/**/__pycache__
 !image/rootfs
+!image/template

@@ -136,6 +136,12 @@ function RepoRow({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
           </>
         ) : null}
       </p>
+      {repo.template ? (
+        <p className="meta">
+          {MACHINE_REPO_TEXT.template}: {repo.template.version} ·{" "}
+          {MACHINE_REPO_TEXT.templateState[repo.template.state]}
+        </p>
+      ) : null}
       {origin ? (
         <OriginState agentId={agentId} repo={repo} origin={origin} />
       ) : null}

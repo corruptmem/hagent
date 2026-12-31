@@ -17,6 +17,11 @@ export interface MachineRepo {
   path: string | null;
   registered_at: string;
   way: RepoWay;
+  /** The last release of its template that the app offered to the agent. */
+  template?: {
+    version: string;
+    state: "offered" | "taken" | "refused";
+  } | null;
   /** null: the way is "copy". */
   origin: RepoOrigin | null;
   mirror: {

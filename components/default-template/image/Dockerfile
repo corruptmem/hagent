@@ -10,7 +10,16 @@ FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c89
 FROM debian AS files
 COPY image/rootfs/ /files/rootfs/
 COPY LICENSE agentd/ /files/agent/
-RUN chmod -R u=rwX,go=rX /files
+COPY image/template/ /files/agent/image/
+# The files outside /srv/agent that an older machine takes with a release
+# (image/template/UPDATE.md). The other ones belong to a new machine only.
+RUN mkdir -p /files/agent/image/rootfs; \
+    cd /files/rootfs; \
+    cp --parents etc/tmux.conf etc/profile.d/hagent.sh \
+        etc/systemd/system/agentd.service \
+        etc/systemd/system/service.d/10-hagent-env.conf \
+        /files/agent/image/rootfs/; \
+    chmod -R u=rwX,go=rX /files
 
 FROM debian
 SHELL ["/bin/sh", "-euc"]
@@ -74,6 +83,7 @@ RUN uv sync --frozen --no-dev; \
     git config user.name "hagent agent"; \
     git config user.email "agent@hagent.invalid"; \
     git add --all; \
+    # hagent finds the release of an agent with this text (machine/releases.py). \
     git commit --quiet -m "Start from hagent/components/default-template $VERSION" \
         -m "Source-Commit: $COMMIT"; \
     # IMAGE_VERSION is the version of the contract with hagent. \
