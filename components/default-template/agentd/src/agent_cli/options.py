@@ -1,12 +1,7 @@
-"""The manifest of this template, and the choices that the operator made from it.
+"""The settings and skills of this template, and the choices of the operator.
 
-The manifest tells hagent which skills and settings an agent of this image has. The
-build of the image writes it to ``/etc/hagent-manifest.json`` and beside the image:
-
-    python -m agent_cli.template
-
-The skills come from ``skills/*/SKILL.md``, and the settings from ``OPTIONS`` below. So
-the manifest cannot name a skill or a setting that the agent does not have.
+``OPTIONS`` below names the settings that the operator can choose. The build of the
+image writes them to the manifest with the skills (``image/manifest.py``).
 
 The app writes the choices of the operator to ``template.json`` in ``/hagent/run``. It
 holds only what the operator chose. An older app writes no such file.
@@ -17,7 +12,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,7 +21,7 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 
 from agent_cli.journal import log_cause
-from agent_cli.settings import METADATA, SKILLS, Settings
+from agent_cli.settings import METADATA, Settings
 
 log = logging.getLogger(__name__)
 FILE = "template.json"
@@ -141,17 +135,6 @@ def skill(file: Path) -> dict[str, Any]:
     }
 
 
-def manifest(folder: Path = SKILLS) -> dict[str, Any]:
-    return {
-        "manifest": 1,
-        "name": "Default agent",
-        "description": "Works in its own Debian machine with a shell. It can write"
-        " programs and services, and it can change itself.",
-        "skills": [skill(file) for file in sorted(folder.glob("*/SKILL.md"))],
-        "settings": list(OPTIONS),
-    }
-
-
 @dataclass(frozen=True, slots=True)
 class Choices:
     """What the operator chose. A name that is not here has its default."""
@@ -231,8 +214,3 @@ def switched_off(folder: Path, skills: Path) -> frozenset[str]:
         if entry["name"] not in chosen and not entry["default"]
     }
     return frozenset(off)
-
-
-if __name__ == "__main__":
-    json.dump(manifest(), sys.stdout, indent=1, ensure_ascii=False)
-    print()

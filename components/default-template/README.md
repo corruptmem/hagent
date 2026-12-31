@@ -255,9 +255,10 @@ first value that exists applies:
 A change of a skill applies from the next turn. After a change of a setting, the main
 session ends when no turn runs, and `agentd` starts it again.
 
-`src/agent_cli/template.py` makes the manifest from the files of `skills` and from its
-own list of settings. The build runs it. So the manifest always fits the image. To add a
-skill:
+`agentd/src/agent_cli/options.py` has the list of the settings, and it reads the choices
+in `template.json`. `image/manifest.py` makes the manifest from that list and from the
+files of `skills`. The build runs this script, and the image does not hold it. So the
+manifest always fits the image. To add a skill:
 
 1. Write `agentd/skills/<name>/SKILL.md`. The model reads the `description`. The operator
    reads `title` and `summary` of `metadata`. With `default: off` in `metadata`, the skill

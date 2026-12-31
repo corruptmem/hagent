@@ -58,12 +58,13 @@ warn_unreachable = true
 files = [
     "src",
     "tests",
+    "../image/manifest.py",
 ]
-mypy_path = ["src", "tests"]
+mypy_path = ["src", "tests", "../image"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "../image"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
