@@ -9,6 +9,7 @@ has the name, and this program sends it in the header ``Host`` to 127.0.0.1.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import http.client
 import json
 import secrets
@@ -182,8 +183,8 @@ class Home:
     # --------------------------------------------------------------- the agents
 
     def new_agent(self, name: str, brief: str, more: Mapping[str, Any]) -> str:
-        """Make an agent and wait until its program hears the rooms. ``more`` has
-        other fields of its definition."""
+        """Make an agent and wait until its machine runs. ``more`` has other fields of
+        its definition."""
         image = self.app("machine/new")["image"]
         check = self.app("machine/image/check", "POST", {"url": image})
         base = self.app("agents/defaults")["definition"]
@@ -192,17 +193,19 @@ class Home:
             "definition": {**base, **fields, **more},
             "image": {"url": check["address"], "sha256": check["sha256"]},
         }
+        agent = str(self.app("machine/agents", "POST", body)["id"])
+        route = f"agents/{agent}/machine/state"
 
-        def make() -> Any:
-            # After a delete, the container of the machine starts again.
-            try:
-                return self.app("machine/agents", "POST", body)
-            except RefusedError as err:
-                if err.status < 500:  # noqa: PLR2004 - a fault that can end
-                    raise
-                return None
+        def runs() -> bool:
+            now = self.app(route)
+            if now["failed"]:
+                # The machine of a deleted agent is free only after some seconds.
+                with contextlib.suppress(RefusedError):
+                    self.app(route, "POST", {"action": "start"})
+            return bool(now["state"] == "running")
 
-        return str(until(make, "free machine")["id"])
+        until(runs, f"machine of {name} that runs")
+        return agent
 
     def delete_agent(self, agent: str) -> None:
         self.app(f"agents/{agent}", "DELETE")
@@ -213,7 +216,6 @@ class Home:
         agent = self.new_agent(name, "The script of the room tests plays you.", {})
         slot = until(lambda: self._slot(agent), f"machine of {name}")
         route = f"agents/{agent}/machine/state"
-        until(lambda: self.app(route)["state"] == "running", f"start of {name}")
         self.app(route, "POST", {"action": "stop"})
         until(lambda: self.app(route)["state"] == "stopped", f"stop of {name}")
         self._played[agent] = slot

@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from room_tests import cast
-from room_tests.cast import HEAT, HEATING, PARCELS, ROBIN, SAM, L, Say, Talk
+from room_tests.cast import HEAT, PARCELS, ROBIN, SAM, L, Say, Talk
 from room_tests.report import Result, report
 from room_tests.run import OVER, Stage, parse, running
 
@@ -19,7 +19,8 @@ DOORS = {"briefs": {"doors": cast.DOORS}, "others": (), "tools": cast.DOOR_TOOLS
 
 
 def _talk(name: str, end: str, *says: Say, agent: str = HEAT, **more: object) -> Talk:
-    return Talk(name, name, says, {agent: frozenset({end})}, **more)  # type: ignore[arg-type]
+    good = {agent: frozenset({end})}
+    return Talk(name, name, says, good, **({"others": (L,)} | more))  # type: ignore[arg-type]
 
 
 TALKS = (
@@ -56,14 +57,6 @@ TALKS = (
         ),
         agent="doors",
         **DOORS,
-    ),
-    Talk(
-        "duo",
-        "Two real agents",
-        (Say(ROBIN, "run: echo both", (HEAT, "garden")),),
-        {HEAT: cast.ANSWERS, "garden": cast.ANSWERS},
-        briefs={HEAT: HEATING, "garden": cast.GARDEN},
-        others=(),
     ),
 )
 

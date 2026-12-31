@@ -65,7 +65,7 @@ class Stage:
 
     def __init__(self, home: Home, options: argparse.Namespace) -> None:
         self.home, self.options = home, options
-        self.over = False
+        self.over = self.stopped = False
         self.played: dict[str, str] = {}
         self.lanes: SimpleQueue[str] = SimpleQueue()
         for number in range(LANES):
@@ -241,6 +241,8 @@ class Stage:
     def _part(self, jobs: Sequence[tuple[Talk, int]], results: list[Result]) -> None:
         def one(job: tuple[Talk, int]) -> None:
             found = self.play(*job)
+            if self.stopped:
+                return
             results.append(found)
             ends = ", ".join(f"{a} {e}" for a, e in found.ends.items())
             good = found.problem or ("good" if found.good else "NOT as expected")
@@ -252,6 +254,10 @@ class Stage:
             waits: list[Future[None]] = [pool.submit(one, job) for job in jobs]
             for wait in waits:
                 wait.result()
+        except BaseException:
+            # The playground goes away under the talks that still run.
+            self.stopped = True
+            raise
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 

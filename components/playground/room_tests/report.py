@@ -37,7 +37,7 @@ class Seen:
                     yield record
 
     def acted(self) -> bool:
-        return any(c["decision"] == "allow" and not c["error"] for c in self.calls())
+        return any(c["decision"] == "allowed" and not c["error"] for c in self.calls())
 
     def asked(self) -> bool:
         """The agent asked the operator a question, or it asked for a right."""
