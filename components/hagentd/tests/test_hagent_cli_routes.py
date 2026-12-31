@@ -23,6 +23,10 @@ ONLY_API = {
     "POST /llm/openai/v1/responses",
     # It says only that the API runs.
     "GET /ha/api/",
+    # git uses them: the origin of a repository.
+    "GET /git/<name>.git/info/refs",
+    "POST /git/<name>.git/git-upload-pack",
+    "POST /git/<name>.git/git-receive-pack",
 }
 
 
@@ -48,6 +52,8 @@ def test_each_route_has_a_command() -> None:
     only_api = commands.pop("api")
     typed = {_same(r) for routes in commands.values() for r in routes}
     routes = {_same(r) for r in TEXTS}
-    assert routes - typed == ONLY_API, "add a command to components/hagent-cli"
+    assert routes - typed == {_same(r) for r in ONLY_API}, (
+        "add a command to components/hagent-cli"
+    )
     assert typed - routes == set(), "a command has a route that is gone"
     assert only_api == ONLY_API

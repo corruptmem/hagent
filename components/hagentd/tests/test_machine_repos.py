@@ -306,7 +306,7 @@ async def test_the_remote_comes_from_the_definition_only(env: Env) -> None:
     settings = MachineRepoSettings.model_validate(
         {"remote": {"url": GITHUB}}, strict=False
     )
-    env.repos.set_remotes(env.agent_id, {"climate-agent": settings})
+    await env.repos.set_remotes(env.agent_id, {"climate-agent": settings})
     await env.repos.idle()
     # The pusher asked for the secret of the remote of the definition.
     assert env.secrets == [GITHUB]
@@ -316,7 +316,7 @@ async def test_the_remote_comes_from_the_definition_only(env: Env) -> None:
     [channel] = await env.repos.channel_list(env.agent_id)
     assert "remote" not in channel
     assert GITHUB not in json.dumps(channel)
-    env.repos.set_remotes(env.agent_id, {})
+    await env.repos.set_remotes(env.agent_id, {})
     [view] = await env.repos.view(env.agent_id)
     assert view["remote"] is None
 

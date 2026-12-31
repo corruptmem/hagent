@@ -64,7 +64,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from hagent_app.backup.gate import GIT_WRITES
+from hagent_app.backup.gate import GIT_WRITES, Guard
 from hagent_app.machine.browse import BrowseError, Reader, walk
 from hagent_app.machine.sftp import Attrs, SftpError
 from hagent_app.skills.fetch import (
@@ -249,7 +249,9 @@ def _safe_part(part: str) -> bool:
 
 
 def _plain_dir(path: Path) -> bool:
-    return path.is_dir() and not path.is_symlink() and path.name not in {".", ".."}
+    """A folder of an agent or of a repository. A name with a dot is a work folder of
+    the app."""
+    return path.is_dir() and not path.is_symlink() and not path.name.startswith(".")
 
 
 def _join(base: bytes, *parts: bytes) -> bytes:
@@ -439,6 +441,10 @@ _OPTIONS = (
     *GIT_MEMORY_OPTIONS,
 )
 _FETCH_OPTIONS = ("protocol.file.allow=always",)
+# ``git fetch`` copies the commits, changes no ref and lists what it would change. So
+# the app can compare the settings again before a ref moves, and holds no lock during a
+# fetch. A ref cannot move to a commit that is not there.
+LIST_CHANGES = ("--dry-run", "--porcelain")
 
 
 class MirrorGit(GitFetcher):
@@ -497,6 +503,13 @@ class MirrorGit(GitFetcher):
             "GIT_OPTIONAL_LOCKS": "0",
         }
         return command, env
+
+
+def changes(text: str) -> list[tuple[str, str, str]]:
+    """The output of ``LIST_CHANGES``: each ref with its old and its new commit."""
+    # A line is ``<flag> <old> <new> <ref>``. The flag can be a space.
+    found = (line[2:].split(" ", 2) for line in text.split("\n") if line)
+    return [(ref, old, new) for old, new, ref in found]
 
 
 def _now() -> datetime:
@@ -682,12 +695,13 @@ class Mirror:
         agent_id: str,
         name: str,
         path: bytes,
-        lock: asyncio.Lock,
+        guard: Guard,
     ) -> MirrorState:
         """Read ``main`` of the repository at ``path`` and copy a new commit
         into the mirror. Return the new state; the state also holds each
-        error. ``lock`` guards the ref update of the mirror (the pusher reads
-        ``main`` under it). The caller sets the time limit."""
+        error. The refs of the mirror change inside ``guard``: it holds
+        ``GIT_WRITES`` and the lock under which the pusher reads ``main``. The
+        caller sets the time limit."""
         paths = self.paths(agent_id, name)
         state = await asyncio.to_thread(load_state, paths.folder)
         now = self._clock().isoformat()
@@ -704,7 +718,7 @@ class Mirror:
             ):
                 state = state.but(error=None, failures=0, retry_at=None)
             else:
-                state = await self._copy(reader, paths, tip, lock, state)
+                state = await self._copy(reader, paths, tip, guard, state)
         except MirrorError as err:
             state = self.failed(state, f"{err.code}: {err.message}")
         except SftpError as err:
@@ -735,7 +749,7 @@ class Mirror:
         reader: Reader,
         paths: MirrorPaths,
         tip: Tip,
-        lock: asyncio.Lock,
+        guard: Guard,
         state: MirrorState,
     ) -> MirrorState:
         assert tip.commit is not None  # noqa: S101 - checked by the caller
@@ -746,7 +760,7 @@ class Mirror:
             await self._fetch_files(reader, paths.quarantine, listed)
             await self._index_packs(paths, listed)
             await asyncio.to_thread(_write_ref, paths.quarantine, tip.commit)
-            return await self._fetch(paths, tip.commit, lock, state)
+            return await self._fetch(paths, tip.commit, guard, state)
         except MirrorError:
             # A bad object or a limit: copy again from nothing next time. A
             # read fault of the machine (``SftpError``) or a time limit keeps
@@ -869,29 +883,35 @@ class Mirror:
         return found if _SHA1.fullmatch(found.encode()) else None
 
     async def _fetch(
-        self, paths: MirrorPaths, commit: str, lock: asyncio.Lock, state: MirrorState
+        self, paths: MirrorPaths, commit: str, guard: Guard, state: MirrorState
     ) -> MirrorState:
         """Fetch ``commit`` from the quarantine into the mirror and move
         ``main`` when it is a fast-forward."""
         async with GIT_WRITES.write():
-            await self._git.step(
+            out = await self._git.step(
                 paths.home,
                 paths.mirror,
                 "fetch",
-                "--quiet",
+                *LIST_CHANGES,
                 "--no-tags",
                 "--no-recurse-submodules",
-                "--no-write-fetch-head",
                 "--end-of-options",
                 f"file://{paths.quarantine}",
                 f"+{MAIN}:{INCOMING}",
                 options=_FETCH_OPTIONS,
                 watch=True,
             )
-        incoming = await self._resolve(paths, paths.mirror, INCOMING)
+        moves = changes(out)
+        incoming = (
+            moves[0][2] if moves else await self._resolve(paths, paths.mirror, INCOMING)
+        )
         if incoming != commit:
             raise MirrorError("changed", "the fetch gave another commit")
-        async with lock:
+        async with guard():
+            # It keeps the commit also when ``main`` does not move.
+            await self._git.step(
+                paths.home, paths.mirror, "update-ref", INCOMING, commit
+            )
             old = await self._resolve(paths, paths.mirror, MAIN)
             if old is not None and old != commit:
                 ahead = await self._git.step(
@@ -914,15 +934,14 @@ class Mirror:
                         diverged=True, error=None, failures=0, retry_at=None
                     )
             if old != commit:
-                async with GIT_WRITES.write():
-                    await self._git.step(
-                        paths.home,
-                        paths.mirror,
-                        "update-ref",
-                        MAIN,
-                        commit,
-                        old or _ZERO,
-                    )
+                await self._git.step(
+                    paths.home,
+                    paths.mirror,
+                    "update-ref",
+                    MAIN,
+                    commit,
+                    old or _ZERO,
+                )
         now = self._clock().isoformat()
         return state.but(
             commit=commit,

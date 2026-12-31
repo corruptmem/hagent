@@ -47,9 +47,10 @@ from hagent_app.login.sessions import DAY
 from hagent_app.machine.mirror import MirrorError
 from hagent_app.machine.repos import MachineRepos, get_repo
 from hagent_app.outside.access import PROPOSE, READ, Access, Accesses
-from hagent_app.outside.push import HEADS, Push, PushError
 from hagent_app.outside.service import OutsideError, OutsideService
-from hagent_app.outside.stores import KEPT, StoreLimits, Stores, conflict, current
+from hagent_app.outside.stores import KEPT, StoreLimits, Stores
+from hagent_app.repos.store import conflict, current
+from hagent_app.repos.wire import HEADS, Push, PushError
 from hagent_app.storage import transaction
 from hagent_app.storage.retention import record_run
 
@@ -73,8 +74,6 @@ MAX_RECENT: Final = 50
 KEEP_SECONDS: Final = 180 * DAY
 TICK_SECONDS: Final = 60.0
 TIDY_SECONDS: Final = 600.0
-# How often a push looks if its client is still there.
-GONE_SECONDS: Final = 0.5
 _HOUR: Final = 3600.0
 _FIRST_DELAY: Final = 60.0
 _MAX_DELAY: Final = 3600.0
@@ -773,25 +772,9 @@ class Proposals:
         borrow: Path | None,
         stop: Callable[[], bool],
     ) -> str | None:
-        """Give the push to git, and end git when ``stop`` says so. Return the code of
-        the fault. After each end, the ref says if the push worked."""
+        """``GitStore.receive_until`` on the store of an access."""
         _db, stores = self._parts()
-        task = asyncio.create_task(stores.receive(store, body, borrow))
-        try:
-            while not (await asyncio.wait([task], timeout=GONE_SECONDS))[0]:
-                if stop():
-                    return "gone"
-            await task
-        except MirrorError as err:
-            return err.code
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.wait([task])
-                if not task.cancelled():
-                    # Read the fault, else asyncio logs it.
-                    task.exception()
-        return None
+        return await stores.receive_until(store, body, borrow, stop)
 
     async def push(  # noqa: PLR0913, PLR0917 - one push
         self,

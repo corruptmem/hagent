@@ -42,6 +42,7 @@ import signal
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from hagent_app.backup.gate import Guard
 from hagent_app.repos.objects import loose_commit, unborn
 
 _LOG = logging.getLogger(__name__)
@@ -64,7 +65,10 @@ PUSH_SECONDS = 120.0
 # The error code of a push that the remote refused as no fast-forward, and
 # the reasons of ``git push --porcelain`` that give it.
 PUSH_REJECTED = "push_rejected"
-_NOT_FAST_FORWARD = (b"(non-fast-forward)", b"(fetch first)")
+_NOT_FAST_FORWARD = (b"(non-fast-forward)", b"(fetch first)", b"(stale info)")
+# The remote answered and refused the push, for example for a protected branch.
+PUSH_REFUSED = "push_refused"
+_REFUSED = b"[remote rejected]"
 LS_REMOTE_SECONDS = 30.0
 
 
@@ -254,27 +258,29 @@ class Git:
         seconds: float | None = None,
         config: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
+        guard: Guard | None = None,
     ) -> tuple[int, bytes, bytes]:
         """Run one command in a session of its own. A stop kills its whole
         process group. ``seconds`` replaces the time limit of the runner.
         ``config`` adds ``-c`` options after the hardened options. ``env``
         adds variables to the environment (the credential of a remote
-        step)."""
+        step). git starts inside ``guard``, and runs outside of it."""
         if not args or args[0] not in ALLOWED_COMMANDS:
             msg = f"git {args[0] if args else ''} is not allowed"
             raise GitError(msg, "git_refused")
         if not self.available():
             msg = "the git command is not installed"
             raise GitError(msg, "git_missing")
-        process = await asyncio.create_subprocess_exec(
-            *self.argv(*args, config=config),
-            env=self.environment() | dict(env or {}),
-            cwd=self.home,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-        )
+        async with contextlib.nullcontext() if guard is None else guard():
+            process = await asyncio.create_subprocess_exec(
+                *self.argv(*args, config=config),
+                env=self.environment() | dict(env or {}),
+                cwd=self.home,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
         limit = self._timeout if seconds is None else seconds
         try:
             async with asyncio.timeout(limit):
@@ -321,42 +327,52 @@ class Git:
             return None
         return await asyncio.to_thread(loose_commit, self.git_dir, self.ref)
 
-    async def push(
+    async def push(  # noqa: PLR0913 - one push
         self,
         url: str,
-        *,
+        *refspecs: str,
+        lease: str | None = None,
         env: Mapping[str, str] | None = None,
         config: Sequence[str] = (),
         protocols: Sequence[str] = REMOTE_PROTOCOLS,
         seconds: float = PUSH_SECONDS,
+        guard: Guard | None = None,
     ) -> None:
-        """Push the branch of the runner to the same branch of the remote at
-        ``url`` (TASK-66.11).
+        """Push ``refspecs`` to the remote at ``url`` (TASK-66.11). With none, push
+        the branch of the runner to the same branch.
 
-        No force: a remote that has other commits refuses the push. The app
-        never fetches, so it never merges them. ``env`` and ``config`` carry
+        No force: a remote that has other commits refuses the push. Only ``lease``
+        (``<ref>:<commit>``) lets git replace or delete this one ref, and only while
+        the remote still has this commit. ``env`` and ``config`` carry
         the credential (``repos/remote.py``). Raise ``GitError``; the caller
         removes each secret from its text. A refusal because the remote
-        branch is no ancestor has the code ``PUSH_REJECTED``.
+        branch is no ancestor has the code ``PUSH_REJECTED``. git starts inside
+        ``guard``.
         """
         args = (
             "push",
             "--quiet",
             "--porcelain",
+            *(() if lease is None else (f"--force-with-lease={lease}",)),
             "--",
             url,
-            f"{self.ref}:{self.ref}",
+            *(refspecs or (f"{self.ref}:{self.ref}",)),
         )
         code, out, err = await self._exec(
             args,
             seconds=seconds,
             config=(*_protocol_config(protocols), *config),
             env=env,
+            guard=guard,
         )
         if code != 0 and any(reason in out for reason in _NOT_FAST_FORWARD):
             text = out.decode("utf-8", errors="replace").strip()[:_ERROR_MAX]
             msg = f"git push was refused: {text}"
             raise GitError(msg, PUSH_REJECTED)
+        if code != 0 and _REFUSED in out:
+            text = (out + err).decode("utf-8", errors="replace").strip()[:_ERROR_MAX]
+            msg = f"the remote refused the push: {text}"
+            raise GitError(msg, PUSH_REFUSED)
         self._checked(args, code, out, err)
 
     async def ls_remote(

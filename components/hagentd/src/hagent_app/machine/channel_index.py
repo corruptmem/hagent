@@ -23,9 +23,15 @@ TEXTS: Mapping[str, str] = {
     "GET /self/repos": "The git repositories that you registered, with the mirror.",
     "GET /self/repos/<name>": "One registered git repository.",
     "PUT /self/repos/<name>": (
-        "Register a git repository: {path}, the folder that holds .git. The"
-        " app mirrors main and pushes it to the remote of the operator."
+        "Register a git repository. With an empty body {}, the app is its git origin at"
+        " /git/<name>.git. With {path}, the folder that holds .git, the app copies"
+        " main. Only the operator sets the remote."
     ),
+    "GET /git/<name>.git/info/refs": (
+        "The git origin of a repository, for git: git remote add origin <address>."
+    ),
+    "POST /git/<name>.git/git-upload-pack": "git fetch from the origin.",
+    "POST /git/<name>.git/git-receive-pack": "git push to the origin.",
     "DELETE /self/repos/<name>": "Remove a registration and its mirror.",
     "POST /self/repos/<name>/sync": "Ask the app to read main now, after a commit.",
     "GET /shutdown": (

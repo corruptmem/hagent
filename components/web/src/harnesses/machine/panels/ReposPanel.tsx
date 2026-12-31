@@ -1,11 +1,12 @@
 /**
  * The /repos panel (TASK-241.7, design-machine section 21): the git
  * repositories that the machine registered, the last mirrored commit, the
- * push state and the GitHub remote of each.
+ * push state and the GitHub remote of each, and how the commits get to the
+ * app (TASK-299.1): the automatic copy or the git origin.
  *
- * The machine registers a repository; only the operator sets its remote.
- * A save of the remote is one save of the definition
- * (`machine.repos.<name>.remote`, `changeDefinition.ts`). The agent never
+ * The machine registers a repository; only the operator sets its remote and
+ * its way. A save is one save of the definition
+ * (`machine.repos.<name>`, `changeDefinition.ts`). The agent never
  * takes part: the channel has no route that writes the definition.
  */
 import { Link } from "@tanstack/react-router";
@@ -18,13 +19,29 @@ import {
 import { useId, useState } from "react";
 import { request } from "../../../api/client";
 import { githubQuery } from "../../../api/github";
-import type { AgentRemote } from "../../../api/types";
+import type {
+  AgentRemote,
+  MachineRepoSettings,
+  RepoWay,
+} from "../../../api/types";
 import { formatDate } from "../../../components/dateTime";
 import { ErrorMessage } from "../../../components/ErrorMessage";
-import { EmptyState, Loading, StatusChip } from "../../../components/ui";
+import {
+  Dialog,
+  EmptyState,
+  Loading,
+  StatusChip,
+} from "../../../components/ui";
 import { MACHINE_REPO_TEXT, REMOTE_FIELDS } from "../../../help";
 import { changeDefinition } from "../changeDefinition";
-import { machineReposKey, withRemote, type MachineRepo } from "../machineRepos";
+import {
+  machineReposKey,
+  withRepo,
+  type MachineRepo,
+  type HistoryAnswer,
+  type OriginCheck,
+  type RepoOrigin,
+} from "../machineRepos";
 import type { PanelProps } from "./registry";
 
 const EMPTY: AgentRemote = { url: "", push: true, allow_public: false };
@@ -34,13 +51,13 @@ const base = (agentId: string) =>
 
 const short = (commit: string | null) => (commit ? commit.slice(0, 12) : "—");
 
-async function saveRemote(
+async function saveRepo(
   client: QueryClient,
   agentId: string,
   name: string,
-  remote: AgentRemote | null,
+  change: MachineRepoSettings,
 ) {
-  await changeDefinition(client, agentId, (d) => withRemote(d, name, remote));
+  await changeDefinition(client, agentId, (d) => withRepo(d, name, change));
   await client.invalidateQueries({ queryKey: machineReposKey(agentId) });
 }
 
@@ -81,24 +98,33 @@ function RepoRow({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
     onSuccess: () =>
       client.invalidateQueries({ queryKey: machineReposKey(agentId) }),
   });
-  const { mirror, push, remote } = repo;
+  const { mirror, origin, push, remote } = repo;
   return (
     <li className="machine-repo" aria-label={repo.name}>
       <div className="machine-repo-head">
-        <strong>{repo.name}</strong> <code>{repo.path}</code>
-        {mirror.diverged ? (
+        <strong>{repo.name}</strong>{" "}
+        {repo.path ? <code>{repo.path}</code> : null}
+        <StatusChip tone="neutral">
+          {origin ? MACHINE_REPO_TEXT.origin : MACHINE_REPO_TEXT.copy}
+        </StatusChip>
+        {!origin && mirror.diverged ? (
           <StatusChip tone="warning">History rewritten</StatusChip>
         ) : null}
-        {mirror.error ? (
+        {!origin && mirror.error ? (
           <StatusChip tone="error">Copy failed</StatusChip>
         ) : null}
-        {push.error ? <StatusChip tone="error">Push failed</StatusChip> : null}
+        {origin?.error ? (
+          <StatusChip tone="error">Fetch failed</StatusChip>
+        ) : null}
+        {(origin ? origin.push_error : push.error) ? (
+          <StatusChip tone="error">Push failed</StatusChip>
+        ) : null}
         {push.visibility === "public" ? (
           <StatusChip tone="warning">Public repository</StatusChip>
         ) : null}
       </div>
       <p className="meta">
-        Copied:{" "}
+        {origin ? "main" : "Copied"}:{" "}
         <code title={mirror.commit ?? undefined}>{short(mirror.commit)}</code>
         {mirror.mirrored_at ? ` · ${formatDate(mirror.mirrored_at)}` : ""}
         {remote ? (
@@ -110,24 +136,28 @@ function RepoRow({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
           </>
         ) : null}
       </p>
-      {mirror.diverged ? (
+      {origin ? (
+        <OriginState agentId={agentId} repo={repo} origin={origin} />
+      ) : null}
+      {!origin && mirror.diverged ? (
         <p role="alert">
           {MACHINE_REPO_TEXT.diverged} Machine:{" "}
           <code>{short(mirror.machine_commit)}</code>
         </p>
       ) : null}
-      {mirror.error ? (
+      {!origin && mirror.error ? (
         <p className="error-box" role="alert">
           {mirror.error}
           {mirror.retry_at ? ` Next try: ${formatDate(mirror.retry_at)}.` : ""}
         </p>
       ) : null}
-      {push.error ? (
+      {!origin && push.error ? (
         <p className="error-box" role="alert">
           {push.error}
           {push.retry_at ? ` Next try: ${formatDate(push.retry_at)}.` : ""}
         </p>
       ) : null}
+      <WayControl agentId={agentId} repo={repo} />
       <RemoteControl agentId={agentId} repo={repo} />
       <div className="toolbar">
         <button
@@ -138,11 +168,220 @@ function RepoRow({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
             sync.mutate();
           }}
         >
-          Copy now
+          {origin ? "Fetch now" : "Copy now"}
         </button>
       </div>
       <ErrorMessage error={sync.error} />
     </li>
+  );
+}
+
+/** The state of the app as the git origin. */
+function OriginState({
+  agentId,
+  repo,
+  origin,
+}: {
+  agentId: string;
+  repo: MachineRepo;
+  origin: RepoOrigin;
+}) {
+  // The dialog keeps the commits that it shows, also when the page loads new ones.
+  const [asks, setAsks] = useState<HistoryAnswer | null>(null);
+  const question =
+    repo.remote && origin.other_history && origin.other_store
+      ? {
+          url: repo.remote.url,
+          commit: origin.other_history,
+          store: origin.other_store,
+        }
+      : null;
+  return (
+    <>
+      <p className="meta">
+        Address: <code>{origin.address}</code>
+        {repo.remote && origin.fetched_at
+          ? ` · Fetched: ${formatDate(origin.fetched_at)}`
+          : ""}
+        {` · Branches: ${String(origin.branches)}`}
+        {origin.skipped > 0 ? ` · Not shown: ${String(origin.skipped)}` : ""}
+      </p>
+      {question ? (
+        <div role="alert">
+          <p>{MACHINE_REPO_TEXT.otherHistory}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setAsks(question);
+            }}
+          >
+            Compare and confirm
+          </button>
+        </div>
+      ) : origin.error ? (
+        <p className="error-box" role="alert">
+          {origin.error}
+          {origin.retry_at ? ` Next try: ${formatDate(origin.retry_at)}.` : ""}
+        </p>
+      ) : null}
+      {origin.push_error ? (
+        <p className="error-box" role="alert">
+          {origin.push_error}
+          {origin.push_error_at ? ` (${formatDate(origin.push_error_at)})` : ""}
+        </p>
+      ) : null}
+      {origin.beside_main > 0 ? (
+        <p role="alert">
+          {MACHINE_REPO_TEXT.besideMain} {origin.beside_main}
+        </p>
+      ) : origin.no_main ? (
+        <p role="alert">{MACHINE_REPO_TEXT.noMain}</p>
+      ) : null}
+      {origin.replaced ? (
+        <p className="muted">
+          {MACHINE_REPO_TEXT.replaced} <code>{origin.replaced}</code>
+          {origin.replaced_at ? ` · ${formatDate(origin.replaced_at)}` : ""}
+        </p>
+      ) : null}
+      {asks ? (
+        <GitHubWins
+          agentId={agentId}
+          repo={repo}
+          answer={asks}
+          onClose={() => {
+            setAsks(null);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** The choice between the automatic copy and the git origin. A change to the
+ * origin first compares the histories. */
+function WayControl({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
+  const client = useQueryClient();
+  const id = useId();
+  const [other, setOther] = useState<HistoryAnswer | null>(null);
+  const change = useMutation({
+    mutationFn: async (way: RepoWay) => {
+      if (way === "origin" && repo.remote) {
+        const found = await request<OriginCheck>(
+          "POST",
+          `${base(agentId)}/${encodeURIComponent(repo.name)}/origin/check`,
+        );
+        const { url, remote: commit, store } = found;
+        if (found.history === "other" && url && commit && store) {
+          setOther({ url, commit, store });
+          return;
+        }
+      }
+      await saveRepo(client, agentId, repo.name, { way });
+    },
+  });
+  const choice = (way: RepoWay, label: string, help: string, off = false) => (
+    <div>
+      <label className="switch">
+        <input
+          type="radio"
+          name={`${id}-way`}
+          checked={repo.way === way}
+          disabled={off || change.isPending}
+          aria-describedby={`${id}-${way}`}
+          onChange={() => {
+            change.mutate(way);
+          }}
+        />
+        <span>{label}</span>
+      </label>
+      <p className="muted" id={`${id}-${way}`}>
+        {help}
+      </p>
+    </div>
+  );
+  const T = MACHINE_REPO_TEXT;
+  return (
+    <fieldset aria-busy={change.isPending}>
+      <legend>{T.way}</legend>
+      {choice("copy", T.copy, repo.path ? T.copyHelp : T.noPath, !repo.path)}
+      {choice("origin", T.origin, T.originHelp)}
+      <p className="muted" role="note">
+        {T.whoCanPush}
+      </p>
+      <ErrorMessage error={change.error} />
+      {other ? (
+        <GitHubWins
+          agentId={agentId}
+          repo={repo}
+          answer={other}
+          onClose={() => {
+            setOther(null);
+          }}
+        />
+      ) : null}
+    </fieldset>
+  );
+}
+
+/** The operator confirms that the remote replaces main of the app. */
+function GitHubWins({
+  agentId,
+  repo,
+  answer,
+  onClose,
+}: {
+  agentId: string;
+  repo: MachineRepo;
+  answer: HistoryAnswer;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const accept = useMutation({
+    mutationFn: async () => {
+      await request(
+        "POST",
+        `${base(agentId)}/${encodeURIComponent(repo.name)}/origin/accept`,
+        answer,
+      );
+      if (repo.way === "origin")
+        await client.invalidateQueries({ queryKey: machineReposKey(agentId) });
+      else await saveRepo(client, agentId, repo.name, { way: "origin" });
+    },
+    onSuccess: onClose,
+    // After a change of a commit, the next question shows the new one.
+    onError: () =>
+      client.invalidateQueries({ queryKey: machineReposKey(agentId) }),
+  });
+  return (
+    <Dialog
+      label={MACHINE_REPO_TEXT.otherTitle}
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="danger"
+            disabled={accept.isPending}
+            aria-busy={accept.isPending}
+            onClick={() => {
+              accept.mutate();
+            }}
+          >
+            {MACHINE_REPO_TEXT.otherConfirm}
+          </button>
+        </>
+      }
+    >
+      <p>{MACHINE_REPO_TEXT.otherQuestion}</p>
+      <p className="meta">
+        App: <code>{short(answer.store)}</code> · GitHub:{" "}
+        <code>{short(answer.commit)}</code>
+      </p>
+      <ErrorMessage error={accept.error} />
+    </Dialog>
   );
 }
 
@@ -160,7 +399,8 @@ function RemoteControl({
   const current = repo.remote;
   const save = useMutation({
     mutationFn: (remote: AgentRemote | null) =>
-      saveRemote(client, agentId, repo.name, remote),
+      // The way stays: a new remote must not start a copy of an origin.
+      saveRepo(client, agentId, repo.name, { remote, way: repo.way }),
     onSuccess: () => {
       setDraft(null);
     },

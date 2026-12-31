@@ -8582,6 +8582,11 @@ its newest value, not by its name:
 The operator can push a git repository that is in a machine to GitHub.
 The app pushes, not the machine. The machine never gets a GitHub token.
 
+The commits get to the app in one of two ways. The operator chooses the way of each
+repository. With the **automatic copy**, the app reads `main` from the machine (sections
+21.3 to 21.5). With the **origin**, the agent uses git, and the app is the `origin` of the
+repository (section 21.11). The automatic copy is the default.
+
 ### 21.1 Terms
 
 - **Machine repository**: a git repository in the machine that the machine
@@ -8603,7 +8608,7 @@ The machine registers each repository through the channel:
 | --- | --- |
 | `GET /self/repos` | The registered repositories. |
 | `GET /self/repos/{name}` | One repository. |
-| `PUT /self/repos/{name}` | Registers or moves the repository. The body is `{"path": "/srv/climate-agent"}`. 201 for a new one, 200 for a known one. |
+| `PUT /self/repos/{name}` | Registers or moves the repository. The body is `{"path": "/srv/climate-agent"}`, or `{}` for the origin only. 201 for a new one, 200 for a known one. |
 | `DELETE /self/repos/{name}` | Removes the registration, the quarantine and the mirror. 204. |
 | `POST /self/repos/{name}/sync` | Asks for a sync soon. 202. |
 
@@ -8611,14 +8616,17 @@ A name has 1 to 64 characters: `a-z`, `0-9`, `_` and `-`. It starts with a
 letter or a digit. A path is absolute and has no `..` part. A machine has
 at most 16 repositories (a runaway bound). The 17th gives 413 `too_large`.
 
-The body of `PUT` takes only `path`. A body with `remote` or another key
+The body of `PUT` takes only `path`. With no `path`, the app never reads the files of
+the machine. A known repository then keeps its path: only the operator ends an automatic
+copy. A body with `remote` or another key
 gives 400 `bad_request`. Before the app stores the registration, it reads
 the repository through SFTP (15 s at most). A path that has no repository,
 a `.git` file, a shallow repository or a HEAD that does not name
 `refs/heads/main` gives 400 `bad_request` with the mirror code
 (section 21.3). An SFTP fault gives 502 `upstream_error`.
 
-The view of the channel holds `name`, `path`, `mirrored` (the commit of
+The view of the channel holds `name`, `path` (or `null`), `way` (`copy` or `origin`),
+`origin` (the address for git, or `null` with the way `copy`), `mirrored` (the commit of
 the mirror), `mirrored_at`, `diverged` and `error`. It has no remote. The
 `error` of the channel view is the error code and a fixed text for that
 code, for example `git_failed: git refused the copied objects`. An unknown
@@ -8663,9 +8671,10 @@ and no git process of the app reads a file of the machine.
    can name an object that no longer exists.
 5. **Ref.** The app writes `refs/heads/main` and `HEAD` of the quarantine
    itself.
-6. **Fetch.** `git fetch` copies `main` of the quarantine into the
-   staging ref `refs/hagent/incoming` of the mirror, with
-   `transfer.fsckObjects`. A corrupt object, or an object of `main` that is
+6. **Fetch.** `git fetch` copies the commits of `main` of the quarantine
+   into the mirror, with `transfer.fsckObjects`. It changes no ref. The app
+   then moves the staging ref `refs/hagent/incoming` of the mirror to `main`
+   of the quarantine. A corrupt object, or an object of `main` that is
    missing, stops the fetch (`git_failed`). Unreachable objects do not go
    into the mirror.
 7. **Fast-forward only.** When `main` of the mirror is an ancestor of the
@@ -8812,15 +8821,15 @@ machine").
 
 ### 21.9 Known gaps
 
-- Only `main` goes to the remote. Other branches and tags stay in the
-  machine.
+- The automatic copy sends only `main` to the remote. Other branches and tags stay in
+  the machine.
 - A `.git` file (a worktree or a submodule) is refused.
 - SHA-256 repositories and reftable repositories are refused.
 - A repository of more than 200 000 object files is refused. A
   `git gc` in the machine packs loose objects.
 - Nothing repacks the mirror (`gc.auto=0`). Each fetch adds objects, so
-  the mirror only grows. The quarantine has no such growth: each sync
-  deletes the files that the machine no longer has.
+  the mirror only grows with the automatic copy. The quarantine has no such growth: each
+  sync deletes the files that the machine no longer has.
 - After a rewrite of `main`, the operator must restore the old history in
   the machine. A delete and a new registration give a new mirror, but the
   push of the new history then fails: the app never forces, and the GitHub
@@ -8973,6 +8982,177 @@ uploads, fetches and pushes, and frees their places.
   about 10 s.
 - Two accesses that read a large repository just above the smallest speed can hold all
   places for 900 s.
+
+### 21.11 The app as the git origin (TASK-299.1)
+
+With the way `origin`, the repository in the machine has a normal origin:
+
+```sh
+hagent-cli repo set climate
+git remote add origin http://127.0.0.1:3180/git/climate.git
+git fetch origin
+git merge origin/main
+git push origin main
+```
+
+The app stands between the machine and GitHub. git in the machine asks for no credential,
+because the socket of the channel names the agent. The app never writes into the machine.
+
+**Terms.**
+
+- **Store**: the bare repository of the app that the agent sees as `origin`. It is the
+  mirror of section 21.1, so the readers of `main` do not change.
+- **Stage**: a hidden ref (`refs/hagent/push/<branch>`) with the commit of a push that the
+  app did not accept yet.
+- **Mark**: a hidden ref (`refs/hagent/agent/<branch>`) with the commit that the agent
+  pushed last to a branch.
+- **First contact**: the first fetch from a remote after a change of the remote or of the
+  way.
+
+**The way.** `machine.repos.<name>.way` is `copy` or `origin`. With no value, it is `copy`.
+There is one exception: a repository with no path and no remote uses the origin, because
+the app has nothing to copy. With `copy`, the address answers 403 with a sentence for the
+agent. With `origin`, the app reads no file of the machine, and `RemotePusher` pushes
+nothing. A definition with the value `copy` does not have the field, because an older
+release refuses a field that it does not know. Before a downgrade, set each repository to
+the automatic copy.
+
+**Who decides about a branch.** With a remote, the remote decides. A branch of the store
+moves only after a fetch, or after the remote took the push. With no remote, the store
+decides. `main` has one writer at a time: one lock serves the copy, the fetch and the push.
+
+**Fetch.**
+
+1. Each git command of the agent starts with a request for the refs. The app then fetches
+   all branches of the remote. One fetch serves the requests of 5 s. A second timer fetches
+   when the last fetch is 5 minutes old.
+2. `git fetch` copies the commits and lists the changes, but it changes no ref
+   (`--dry-run --porcelain`). The app then moves `refs/hagent/remote/*`, and after that
+   `refs/heads/*`. git deletes all old refs or none, and then moves all other refs or none.
+3. A branch that the remote deleted goes. `main` stays, because other parts read it. The
+   page then shows a warning. git cannot keep a branch `main/topic` beside `main`. So for a
+   remote that has no `main`, the app hides each branch `main/...`, sends no `main`, and
+   the page shows the number of these branches.
+4. The app hides the branches below `program/`: this name is for the connected programs.
+5. A remote that needs no credential works with no GitHub connection. A redirect ends the
+   fetch, so the token never goes to another address.
+
+When the fetch fails, the git command of the agent fails too: `hagent cannot reach the
+remote; nothing changed`. The app never shows old branches as new ones. The timer waits
+60 s after a failure, and at most one hour. A git command of the agent waits only 5 s.
+
+**Push.** A push changes one branch.
+
+1. The app fetches. When the remote moved, git refuses the push with its usual text:
+   `! [rejected] main -> main (fetch first)`.
+2. The app reads the command list and checks the rules. Then it gives git a command list of
+   its own that writes only the stage. git checks each object.
+3. The app pushes the commit to the remote.
+4. Only when the remote took it, the app moves the branch and the mark, and answers `ok`.
+
+When the connection to the remote ends in step 3, the app fetches again, and the branch of
+the remote gives the answer. When this fetch fails too, the agent reads that the result is
+not known. A stop of the app between step 3 and step 4 loses nothing: the next fetch sees
+the commit. Directly before step 3, the app writes the commit and the address of the
+remote in its state (`sent` and `sent_to`), so it knows that the agent made this commit. A
+stage alone proves nothing: the remote perhaps never got it.
+
+**Rules for a branch.**
+
+| Change | Rule |
+| --- | --- |
+| A push that adds commits | The app takes it |
+| A push with another history of `main`, also with `--force` | Refused: `non-fast-forward` |
+| A delete of `main` | Refused |
+| A push with another history of another branch, or its delete | Only while the branch is at its mark. The app tells the remote which commit it replaces (`--force-with-lease`), so a new commit of a person is safe |
+| A branch below `program/`, a tag, more than one branch | Refused |
+
+The switches of the remote apply to each branch: `push` off and a public remote with no
+`allow_public` refuse each push (section 21.7). Directly before each push, the app asks
+the remote with no credential if it is public. The push of the automatic copy does this
+too. When the app gets no answer, it refuses the push. The stored result is only for the
+page. An export can start after this question, and the push then waits for its end. The app
+compares the count of the starts and ends of all exports before git starts, and asks the
+remote again after a change.
+
+**A change of the remote during a command.** The app counts the changes of the remote and
+of the way. A **revision** is the remote and this number. Each request of git, each fetch
+of the timer and each copy takes the revision at its start, before it reads the request or
+waits for a lock. It uses this revision to its end.
+
+All changes of the refs of the store and all pushes to a remote go through one function,
+`RemotePusher.holding`. It takes the write gate (`GIT_WRITES`) and the ref lock, and then
+compares the revision with the one of now. A change of the remote takes the same ref lock.
+So a ref never moves, and a push never starts, for an old remote:
+
+- After a change, the command ends with a text, and the agent runs it again.
+- When git sent the commits before the change, the old remote can have them. The agent
+  reads this. The store keeps its last commit, so the new remote does not get the push.
+- No lock is held on the network: `git push` starts under the lock and runs outside of it.
+  So a slow remote does not stop a change. A change ends a push that git still checks.
+- The order is always the gate, then the lock. A change takes only the lock, so it does not
+  wait for an export.
+
+A `git push` makes two requests. When the change comes between them, the second request is
+for the new remote, as a push that starts after the change.
+
+**Another history.** At the first contact, the app compares `main` of the store and of the
+remote:
+
+- The remote has each commit of the store: the store takes the branches of the remote.
+- The store has more commits, or the remote has no `main`: the app sends its commits.
+- The histories differ: the remote wins, but only after the operator confirms it on the
+  page. Before that, the origin gives an error, no ref moves, and the remote gets no
+  branch. The answer counts only for the address, `main` of the remote and `main` of the
+  store that the operator saw. After a change of one of them, the app asks again.
+
+The old commit stays in `refs/hagent/replaced/main`, and the page shows it. After the first
+contact, a new history on GitHub replaces the one of the store with no question. The page
+and the log show the old commit.
+
+At the first contact, the branches of the remote replace the branches of the store. The app
+sends the branches of the agent that the remote does not have. When the remote refuses a
+branch, the branch stays in the store and the first contact is not complete. The origin
+gives an error until the remote takes the branch or the operator turns the push off. With
+the push off, these branches go from the store, and the machine still has them.
+
+A mark is only for the remote that got the commit from the app. So the agent does not own a
+branch of a new remote that another writer made, also not at the same commit. The marks
+stay when the operator changes back before the store moved, for example during the
+question about another history.
+
+**Who can offer code to the agent.** Each person who can push to `main` of the remote can
+offer code to the agent. The agent gets it with `git fetch`, and can merge and run it. The
+app does not check the content. So give the write access of the GitHub repository only to
+people who may change the agent.
+
+**Limits.** A fetch takes at most 120 s, and the first one 600 s. The push to the remote
+takes at most 120 s. A push of the agent has at most 1 GiB and 2,000,000 objects. A store has at
+most 2 GiB, all repositories of one agent 8 GiB, and a remote 2,000 branches. An agent has
+3 open git requests at most. Above 50 packs, the app makes one pack of them, at most once
+an hour.
+
+**Export, maintenance mode and stop.** Each git command that writes in the store runs
+inside `GIT_WRITES`, and a push to the remote starts inside it. An export that starts
+during a push waits for the running command.
+When GitHub has the commit already, the store moves after the export. In the maintenance
+mode, the channel answers 503, the app waits for an open push, and the timer does not
+fetch. A stop of the app ends git, but it waits for a move of the refs.
+
+**What the agent and the operator see.** The agent gets fixed texts. The text of git and
+the address of the remote go only to the operator, with no secret in them.
+`machine/origin.py` decides, `machine/origin_routes.py` has the routes, and
+`repos/serve.py`, `repos/store.py` and `repos/wire.py` move the bytes. The proposals of
+section 21.10 use the same three modules.
+
+**Known gaps.**
+
+- Tags and Git LFS do not go through the origin.
+- For a branch that a person deleted and made again at the same commit, the mark stays.
+- Between the fetch and the push of the app, a person can move `main` of the remote back.
+  The push then adds the dropped commits again.
+- The way back to the automatic copy needs a path. It goes on when `main` in the machine
+  has each commit of the store.
 
 ## 22. Planned stop and maintenance mode (TASK-288)
 

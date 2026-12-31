@@ -1048,10 +1048,22 @@ class MachineTemplate(_Model):
 class MachineRepoSettings(_Model):
     """The settings of one repository that a machine registered
     (design-machine section 21). ``remote`` is the GitHub repository that
-    gets ``main`` of the mirror. Only a person sets it: the machine never
-    sets or changes it, and a copy of the agent drops it."""
+    gets ``main`` of the mirror. ``way`` says how ``main`` gets to hagent
+    (section 21.11): ``copy`` is the automatic copy from the machine, and ``origin``
+    the git push of the agent. Only a person sets them: the machine never
+    sets or changes them, and a copy of the agent drops them."""
 
     remote: RemoteSettings | None = None
+    way: Literal["copy", "origin"] = "copy"
+
+    @model_serializer(mode="wrap")
+    def _leave_out_copy(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """The default is no key: an older release refuses a key that it does not
+        know."""
+        data = handler(self)
+        if isinstance(data, dict) and data.get("way") == "copy":
+            data.pop("way")
+        return data
 
 
 class MachineFields(_Model):

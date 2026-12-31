@@ -2,7 +2,8 @@
  * TASK-241.7: the /repos panel lists the git repositories of the machine,
  * the copied and the pushed commit and the errors. Only the operator sets
  * the remote: a save changes `machine.repos.<name>.remote` of the
- * definition.
+ * definition. TASK-299.1: the same for the way, with a question when GitHub has
+ * another history.
  */
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,7 +11,12 @@ import { describe, expect, it } from "vitest";
 import type { AgentDefinition } from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import { withRemote, type MachineRepo } from "./machineRepos";
+import {
+  withRepo,
+  type MachineRepo,
+  type OriginCheck,
+  type RepoOrigin,
+} from "./machineRepos";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const URL_A = "https://github.com/example-owner/climate-agent";
@@ -20,6 +26,8 @@ const repo = (more: Partial<MachineRepo> = {}): MachineRepo => ({
   name: "climate-agent",
   path: "/srv/climate-agent",
   registered_at: "2026-12-13T10:00:00+00:00",
+  way: "copy",
+  origin: null,
   mirror: {
     commit: "a".repeat(40),
     mirrored_at: "2026-12-13T10:01:00+00:00",
@@ -41,7 +49,38 @@ const repo = (more: Partial<MachineRepo> = {}): MachineRepo => ({
   ...more,
 });
 
-function app(repos: MachineRepo[], machine: Record<string, unknown> = {}) {
+const origin = (more: Partial<RepoOrigin> = {}): Partial<MachineRepo> => ({
+  way: "origin",
+  origin: {
+    address: "http://127.0.0.1:3180/git/climate-agent.git",
+    fetched_at: "2026-12-13T10:02:00+00:00",
+    branches: 3,
+    skipped: 0,
+    no_main: false,
+    beside_main: 0,
+    other_history: null,
+    other_store: null,
+    replaced: null,
+    replaced_at: null,
+    error: null,
+    retry_at: null,
+    push_error: null,
+    push_error_at: null,
+    ...more,
+  },
+});
+const REMOTE = { url: URL_A, push: true, allow_public: false };
+
+function app(
+  repos: MachineRepo[],
+  machine: Record<string, unknown> = {},
+  check: OriginCheck = {
+    history: "same",
+    url: null,
+    store: null,
+    remote: null,
+  },
+) {
   const agent = makeAgent();
   const definition = {
     ...agent.definition,
@@ -72,6 +111,10 @@ function app(repos: MachineRepo[], machine: Record<string, unknown> = {}) {
     }
     if (call.method === "POST" && path.endsWith("/sync"))
       return { status: 202, body: { queued: true } };
+    if (call.method === "POST" && path.endsWith("/origin/check"))
+      return { status: 200, body: check };
+    if (call.method === "POST" && path.endsWith("/origin/accept"))
+      return { status: 200, body: { accepted: true } };
     if (call.method !== "GET") return undefined;
     const body = found[path];
     return body === undefined ? undefined : { status: 200, body };
@@ -189,20 +232,146 @@ describe("the repositories of a machine (TASK-241.7)", () => {
   });
 });
 
-describe("withRemote", () => {
+describe("the way of a repository (TASK-299.1)", () => {
+  const saved = (calls: { method: string; body?: unknown }[]) => {
+    const put = calls.find((c) => c.method === "PUT");
+    return (put?.body as { definition: AgentDefinition } | undefined)
+      ?.definition.machine.repos;
+  };
+  const machine = { repos: { "climate-agent": { remote: REMOTE } } };
+
+  it("changes to the origin when the histories fit", async () => {
+    const { calls } = app([repo({ remote: REMOTE })], machine);
+    const panel = await open();
+    await userEvent.click(await panel.findByRole("radio", { name: "Origin" }));
+    await waitFor(() => {
+      expect(saved(calls)).toEqual({
+        "climate-agent": { remote: REMOTE, way: "origin" },
+      });
+    });
+    expect(calls.some((c) => c.path.endsWith("/origin/check"))).toBe(true);
+  });
+
+  it("asks first when GitHub has another history", async () => {
+    const { calls } = app([repo({ remote: REMOTE })], machine, {
+      history: "other",
+      url: URL_A,
+      store: "a".repeat(40),
+      remote: "c".repeat(40),
+    });
+    const panel = await open();
+    await userEvent.click(await panel.findByRole("radio", { name: "Origin" }));
+    const ask = async () =>
+      within(
+        await screen.findByRole("dialog", {
+          name: "GitHub has another history",
+        }),
+      );
+    let dialog = await ask();
+    expect(dialog.getByText(/GitHub wins/)).toBeVisible();
+    expect(dialog.getByText("a".repeat(12))).toBeVisible();
+    expect(dialog.getByText("c".repeat(12))).toBeVisible();
+    // No answer: no change.
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(saved(calls)).toBeUndefined();
+    expect(calls.some((c) => c.path.endsWith("/origin/accept"))).toBe(false);
+
+    await userEvent.click(panel.getByRole("radio", { name: "Origin" }));
+    dialog = await ask();
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Use the history of GitHub" }),
+    );
+    await waitFor(() => {
+      expect(saved(calls)?.["climate-agent"]?.way).toBe("origin");
+    });
+    const accept = calls.findIndex((c) => c.path.endsWith("/origin/accept"));
+    expect(calls[accept]?.body).toEqual({
+      url: URL_A,
+      commit: "c".repeat(40),
+      store: "a".repeat(40),
+    });
+    // The answer comes before the change.
+    expect(accept).toBeLessThan(calls.findIndex((c) => c.method === "PUT"));
+  });
+
+  it("asks also after a new remote of an origin", async () => {
+    const { calls } = app([
+      repo({
+        ...origin({
+          other_history: "c".repeat(40),
+          other_store: "b".repeat(40),
+          error: "other_history: another history",
+        }),
+        remote: REMOTE,
+      }),
+    ]);
+    const panel = await open();
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Compare and confirm" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Use the history of GitHub" }),
+    );
+    await waitFor(() => {
+      const accept = calls.find((c) => c.path.endsWith("/origin/accept"));
+      expect(accept?.body).toEqual({
+        url: URL_A,
+        commit: "c".repeat(40),
+        store: "b".repeat(40),
+      });
+    });
+    expect(saved(calls)).toBeUndefined();
+  });
+
+  it("keeps the origin when a repository with no folder gets a remote", async () => {
+    const { calls } = app([repo({ ...origin(), path: null })]);
+    const panel = await open();
+    expect(
+      await panel.findByRole("radio", { name: "Automatic copy" }),
+    ).toBeDisabled();
+    await userEvent.click(panel.getByRole("button", { name: "Set remote" }));
+    await userEvent.type(
+      panel.getByRole("textbox", { name: "GitHub repository" }),
+      URL_A,
+    );
+    await userEvent.click(panel.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(saved(calls)).toEqual({
+        "climate-agent": { remote: REMOTE, way: "origin" },
+      });
+    });
+  });
+});
+
+describe("withRepo", () => {
   const definition = {
     machine: { notify_critical: false },
   } as unknown as AgentDefinition;
 
   it("sets, keeps and removes one remote", () => {
     const remote = { url: ` ${URL_A} `, push: true, allow_public: false };
-    const one = withRemote(definition, "a", remote);
+    const one = withRepo(definition, "a", { remote });
     expect(one.machine.repos).toEqual({
       a: { remote: { ...remote, url: URL_A } },
     });
-    const two = withRemote(one, "b", { ...remote, url: URL_A });
+    const two = withRepo(one, "b", {
+      remote: { ...remote, url: URL_A },
+    });
     expect(Object.keys(two.machine.repos ?? {})).toEqual(["a", "b"]);
-    const back = withRemote(withRemote(two, "a", null), "b", null);
+    const way = withRepo(two, "a", { way: "origin" });
+    expect(way.machine.repos?.a).toEqual({
+      remote: { ...remote, url: URL_A },
+      way: "origin",
+    });
+    // The way stays without a remote, and the default is no field.
+    expect(withRepo(way, "a", { remote: null }).machine.repos?.a).toEqual({
+      way: "origin",
+    });
+    expect(withRepo(way, "a", { way: "copy" }).machine.repos?.a).toEqual({
+      remote: { ...remote, url: URL_A },
+    });
+    const none = { remote: null };
+    const back = withRepo(withRepo(two, "a", none), "b", none);
     expect(back.machine.repos).toBeUndefined();
     expect(definition.machine.repos).toBeUndefined();
   });
