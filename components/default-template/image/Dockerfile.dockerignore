@@ -12,7 +12,6 @@ agentd/src/agentd/.*
 !agentd/src/agent_cli/*.py
 agentd/src/agent_cli/.*
 !agentd/src/agent_cli/instructions.md
-!agentd/src/agent_cli/programs.md
 !agentd/skills
 agentd/skills/**/.*
 agentd/skills/**/__pycache__

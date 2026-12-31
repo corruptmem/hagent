@@ -319,8 +319,9 @@ is small (20 MB), and a fault in the agent does not end it.
   of tmux. So a sub-agent goes on when the main session starts again. `agentd` takes the
   exit code of each process that it adopted.
 - **Sub-agents.** The agent starts them itself, with the shell and `tmux`. There is no
-  tool for them. The section "Sub-agents" of `instructions.md` has the commands for
-  `agent-cli`, and `programs.md` beside it has the settings of Codex, Claude Code and pi.
+  tool for them. The skill `shell-and-sub-agents` has the commands for `agent-cli`, and its
+  file `programs.md` has the settings of Codex, Claude Code and pi. The rules for sub-agents
+  are in `instructions.md`, because the operator can switch the skill off.
   A sub-agent pays from the budget of the agent and has all its rights. `/etc/tmux.conf`
   gives each new session the trace of the turn that starts it. So the app shows the calls
   of the sub-agent under this turn.

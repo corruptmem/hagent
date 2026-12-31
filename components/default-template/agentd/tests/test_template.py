@@ -20,7 +20,7 @@ from test_prompt_cache import Chat, _marks, _read, _written
 
 from agent_cli import app
 from agent_cli.args import parse
-from agent_cli.settings import SKILLS, Settings
+from agent_cli.settings import INSTRUCTIONS, SKILLS, Settings
 from agent_cli.template import (
     OPTIONS,
     Choices,
@@ -78,6 +78,44 @@ def test_the_instructions_name_each_skill() -> None:
     assert text is not None
     named = re.findall(r"^- `([a-z0-9-]+)`: ", text.read_text(), re.M)
     assert sorted(set(named) & set(BUILT_IN)) == BUILT_IN
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        # Services and events
+        "Never read `default` from the shell or from a service",
+        "Never let code do this with a list of words or a pattern",
+        "Test each service and each watcher before you say that it works",
+        # The own program
+        "hagent-cli version save",
+        "import agentd, agent_cli.__main__",
+        "systemd-run --on-active=20 systemctl reload agentd",
+        "Do not change your model without the agreement of the operator",
+        # The own history
+        "Do not change or delete them",
+        # The shell
+        "Look at a path before you delete it",
+    ],
+)
+def test_the_instructions_have_the_safety_rules_of_the_skills(rule: str) -> None:
+    """The operator can switch each skill off."""
+    assert rule in " ".join(INSTRUCTIONS.read_text().split())
+
+
+def test_each_section_that_the_instructions_name_exists() -> None:
+    text = " ".join(INSTRUCTIONS.read_text().split())
+    named = re.findall(r'[Ss]ee "([^"]+)"', text)
+    sections = re.findall(r"^#+ (.+)$", INSTRUCTIONS.read_text(), re.MULTILINE)
+    assert named
+    assert {name for name in named if name != "Principles"} <= set(sections)
+
+
+def test_the_programs_of_the_skills_are_python() -> None:
+    files = sorted(SKILLS.glob("*/*.py"))
+    assert files
+    for file in files:
+        compile(file.read_text(), file, "exec")
 
 
 def test_the_defaults_of_the_manifest_are_the_ones_of_the_settings() -> None:

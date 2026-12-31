@@ -1,0 +1,109 @@
+---
+name: own-context
+description: >-
+  How to read the meter at the end of each call, and how to make your own context smaller.
+  Load it when the meter shows more than about 40,000 tokens of messages, when your cost of
+  today is high, before a new long task after another one, or when the operator speaks of
+  your context, your history, your memory or your cost.
+metadata:
+  title: Its own context
+  summary: >-
+    Keeps its own history short, so that long work costs less and it does not lose the
+    important facts.
+---
+Your **context** is all that a model call gets: the instructions, the messages of the past
+turns and the steps of this turn. You pay for all of it in **each** call.
+
+## Read the meter
+
+Each call ends with a block `<meter>`. Your program writes it.
+
+| Line | Use |
+|---|---|
+| `now` | the time. Look here and not at old messages |
+| `cost today` | what you spent of the daily budget. At the limit, all model calls stop |
+| `cost of this turn` | look here before you begin another large step |
+| `messages` | the size of your history. This is the part that you can change |
+| `last call` | the input of the last call, and how much of it the provider had in its **cache** |
+| `context window` | the most that the model can take |
+| `context edit` | what happened with your last edit. The line comes one time |
+
+Cached input costs about a tenth of the price. The cache works from the start of the context
+up to the first change. So an edit has a price: **the next call pays the full price for all
+that comes after the first changed message**. After that, each call is cheaper.
+
+## When to make it smaller
+
+Do it:
+
+- before a new long task, when the old one is done and its details do not matter;
+- when large results of tools are old: you used them, or you can get them again;
+- when many calls are still to come. An edit that removes a half pays for itself after
+  about ten more calls.
+
+Do not do it:
+
+- when the turn is nearly at its end or `messages` is below about 20,000 tokens;
+- in small steps: one large edit is cheaper than five small ones, and a change near the end
+  is cheaper than one near the start;
+- to hide a mistake, or a word of the operator.
+
+Your program also shortens the oldest part by itself at a limit. But it does not know what is
+important, and you do.
+
+## Write notes first
+
+What you remove is gone from your view. So first write what must stay into a file, for example
+`/srv/jobs/NAME/notes.md`: the goal in the words of the operator, the decisions with their
+reasons, what is done and checked, what is open, and the paths and IDs that you need. Notes are
+better than a long history also for work of many days: read the file at the start of a turn.
+
+The full text of each old turn stays in
+`/var/lib/agentd/sessions/main/turns/<year-month>/<number>-<id>/turn.jsonl`, so you can find a
+detail again with `rg` or `jq`.
+
+## Edit the context
+
+`$AGENTD_CONTEXT` is a JSON file with the messages. A turn for an `invocation` has none: its
+history is short. The part `12.0` is the first part of the
+message 12: `.[12].parts[0]` in jq. A tool result has its text in `content`.
+
+```sh
+# See the 10 largest parts
+agent-cli context --largest 10
+```
+
+Make a draft, check it, and then copy it over the file:
+
+```sh
+# Replace two old results by one sentence each, in a draft
+jq '.[12].parts[0].content = "(removed: the list of 400 entities. Notes: /srv/jobs/tank/notes.md)"
+  | .[16].parts[0].content = "(removed: the log. It had no error)"' "$AGENTD_CONTEXT" > /tmp/draft.json
+# Check the draft
+agent-cli context --largest 5 /tmp/draft.json
+```
+
+```sh
+# Use it: my next call has the smaller context
+cp /tmp/draft.json "$AGENTD_CONTEXT" && rm /tmp/draft.json
+```
+
+To remove whole old turns, delete the messages from the prompt of one turn up to the message
+before the prompt of a later turn: `jq 'del(.[2:30])'`. Look at `agent-cli context` first: the
+messages 2 and 30 must both be a `user-prompt`.
+
+Do the edit in one or two calls right after you looked: each call adds messages at the end, and
+the numbers of the old ones stay the same.
+
+What must stay:
+
+- the prompt of this turn, with no change;
+- each tool call together with its result. Shorten the `content` of the result, and do not
+  remove one of the two;
+- the last words of the operator, their decisions and their rules;
+- what you still need for this task.
+
+A bad file changes nothing: the old content comes back, and the meter gives the reason
+(`context edit: refused`). Your file is then in `context.refused.json` beside it. After a good
+one, the meter says `context edit: used` with the old and the new size. Tell the operator
+nothing about an edit, except when they asked for it.
