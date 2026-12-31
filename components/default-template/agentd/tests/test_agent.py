@@ -2221,9 +2221,8 @@ async def test_invocations_get_a_result_with_twenty_waiting_chat_items(
             await _until(
                 lambda: started.is_set() and holds(waiting[worker.MAX_HELD - 2])
             )
-            asked = {_invocation(fake, None, seconds=5): "ready" for _ in range(4)}
-            async with asyncio.timeout(4):
-                await _until(lambda: fake.results == asked)
+            asked = {_invocation(fake, None, seconds=600): "ready" for _ in range(4)}
+            await _until(lambda: fake.results == asked)
             assert fake.state(chat) == "leased"
             assert all(
                 fake.state(i) == "queued" for i in waiting[worker.MAX_HELD - 1 :]

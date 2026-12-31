@@ -278,48 +278,40 @@ async def test_a_failure_does_not_block_a_commit_and_retries(
 
 
 async def test_a_failed_push_retries_by_itself(rig: Rig) -> None:
-    """With the real clock: the retry timer pushes after the remote is
-    fixed, with no other call. A new pusher (an app restart: no timer) with
-    a stored retry time retries at that time after a nudge."""
+    """The retry timer pushes after the remote is fixed, with no other call. A new
+    pusher (an app restart: no timer) with a stored retry time retries at that time
+    after a nudge."""
     missing = rig.tmp / "later.git"
     rig.sources.remotes[REPO] = RemoteConfig(missing.as_uri())
     rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
 
-    def pusher(delay: float = 0.05) -> RemotePusher:
-        made = RemotePusher(
-            rig.service,
-            remote=rig.sources.remote,
-            secret=rig.sources.secret,
-            options=PushOptions(
-                protocols=("file",), public_check=False, base_delay=delay
-            ),
-        )
-        rig.service.on_commit = made.nudge
-        return made
-
-    first = pusher()
+    # The timers are real, but no push runs before the clock of the rig moves.
+    options = PushOptions(protocols=("file",), public_check=False, base_delay=0.05)
+    first = rig.pusher(options)
     sha = rig.commit(1)
     await first.idle()
     state = await first.state(REPO)
     assert state is not None and state.failures == 1
     rig.bare("later.git")
+    rig.clock.now += timedelta(seconds=0.05)
     await wait_until(lambda: _head_of(missing) == sha)
     await first.stop()
 
-    # The restart: a failure with a stored retry time 0.5 s ahead, and a
-    # new pusher with no timer. Its nudge comes before the retry time.
+    # The restart: a failure with a stored retry time, and a new pusher with no
+    # timer. Its nudge comes before the retry time.
     missing_two = rig.tmp / "other.git"
     rig.sources.remotes[REPO] = RemoteConfig(missing_two.as_uri())
-    second = pusher(0.5)
+    second = rig.pusher(options)
     failed = await second.push(REPO)
     assert failed is not None and failed.retry_at is not None
     await second.stop()
-    third = pusher(0.5)
+    third = rig.pusher(options)
     rig.bare("other.git")
     third.nudge(REPO)
     await third.idle()
     waiting = await third.state(REPO)
     assert waiting is not None and waiting.pushed != sha
+    rig.clock.now += timedelta(seconds=0.05)
     await wait_until(lambda: _head_of(missing_two) == sha)
     await third.stop()
 

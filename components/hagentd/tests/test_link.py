@@ -60,7 +60,7 @@ from helpers.agents import definition
 from helpers.jump_clock import jump_clock
 from helpers.tools import Harness, harness
 from helpers.turns_harness import TurnInput, TurnResult, turns_router
-from helpers.wait import WAIT_SECONDS, wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 from yarl import URL
 
 FIXTURE = Path(__file__).resolve().parents[3] / "docs" / "link-messages.json"
@@ -1947,7 +1947,7 @@ async def test_radio_records_reach_the_sink(env: Env, tmp_path: Path) -> None:
         counts = stats["counts"]
         assert (counts["messages"], counts["records"], counts["invalid"]) == (1, 2, 0)
         page: dict[str, Any] = {"records": []}
-        for _ in range(100):
+        for _ in polls():
             page = await store.records_after(after_seq=0)
             if len(page["records"]) == 2:
                 break
@@ -1971,7 +1971,7 @@ async def test_radio_records_reach_the_sink(env: Env, tmp_path: Path) -> None:
         # (TASK-254.2 fix round, I-4).
         await ws.close()
         down: list[dict[str, Any]] = []
-        for _ in range(100):
+        for _ in polls():
             down = [g for g in await store.gaps() if g["reason"] == "link_down"]
             if down:
                 break

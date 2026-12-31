@@ -47,6 +47,7 @@ from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import admission
 from helpers.jump_clock import jump_clock
 from helpers.other_kind import other_kind
+from helpers.wait import WAIT_SECONDS, polls
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from yarl import URL
@@ -380,7 +381,7 @@ async def _hook(
 async def _records(env: Env, count: int) -> list[Any]:
     """The call records, once ``count`` of them are there: the app writes a
     record after the answer."""
-    for _ in range(200):
+    for _ in polls():
         rows = await env.db("SELECT * FROM machine_port_calls ORDER BY id")
         if len(rows) >= count:
             return rows
@@ -1054,7 +1055,7 @@ async def test_a_body_that_stops_ends_with_408(
     )
     # aiohttp may read the rest of the body for its linger time (10 s)
     # before it closes the connection. The answer comes first.
-    answer = await asyncio.wait_for(reader.readline(), 5)
+    answer = await asyncio.wait_for(reader.readline(), WAIT_SECONDS)
     writer.close()
     assert answer.startswith(b"HTTP/1.1 408 ")
     assert upstream.requests == []
@@ -1095,7 +1096,7 @@ async def test_the_webhook_time_covers_the_body(
         f"POST /hooks/{agent.id}/hook/in HTTP/1.1\r\nHost: 127.0.0.1\r\n".encode()
         + b"Content-Length: 1000\r\n\r\n{",
     )
-    answer = await asyncio.wait_for(reader.readline(), 5)
+    answer = await asyncio.wait_for(reader.readline(), WAIT_SECONDS)
     writer.close()
     assert answer.startswith(b"HTTP/1.1 408 ")
     (row,) = await _records(env, 1)
@@ -1201,7 +1202,7 @@ async def test_a_short_answer_closes_the_connection(env: Env) -> None:
             _origin_port(await _origin(env, agent)),
             b"GET /app/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         )
-        data = await asyncio.wait_for(reader.read(), 5)
+        data = await asyncio.wait_for(reader.read(), WAIT_SECONDS)
         assert reader.at_eof()
         assert b"0123456789" in data
         writer.close()
@@ -1313,7 +1314,7 @@ async def test_a_trickle_body_ends_at_the_body_time(
 
     task = asyncio.create_task(trickle())
     try:
-        answer = await asyncio.wait_for(reader.readline(), 5)
+        answer = await asyncio.wait_for(reader.readline(), WAIT_SECONDS)
     finally:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

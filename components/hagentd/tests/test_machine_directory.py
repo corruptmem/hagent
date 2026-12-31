@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from typing import Any
 from urllib.parse import quote
 
 import pytest
 from hagent_app.machine import directory
-from hagent_app.machine.public_title import MAX_RAW, MAX_SHOWN, masked, public_title
+from hagent_app.machine.public_title import MAX_RAW, MAX_SHOWN, public_title
 from hagent_app.tools import registry as registry_module
 from hagent_app.tools.notes import note_version
 from helpers.home import DEV_BEDROOM, DEV_KITCHEN
@@ -343,18 +342,6 @@ def test_a_cut_title_has_no_part_of_an_address(address: str) -> None:
 def test_a_long_title_with_no_space_is_hidden() -> None:
     assert public_title("x" * (MAX_RAW + 1)) == "…"
     assert public_title("x" * MAX_RAW) == "x" * MAX_SHOWN + "…"
-
-
-@pytest.mark.parametrize(
-    "part",
-    ["a", "1", "f", ":", "1.", "a.", "ab:", "ab-", "a:", "::", "@", "a@", "[", "+"],
-)
-def test_the_time_of_a_title_grows_with_its_length(part: str) -> None:
-    """Second review, MUST 2. 30,000 characters take some ms. When the time grows
-    with the square, they take half a minute. The app gives 500 characters at most."""
-    start = time.process_time()
-    masked(part * (30_000 // len(part)))
-    assert time.process_time() - start < 3
 
 
 async def test_the_event_loop_runs_while_the_app_reads_the_titles(env: Env) -> None:

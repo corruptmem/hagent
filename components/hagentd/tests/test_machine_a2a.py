@@ -11,7 +11,6 @@ import asyncio
 import dataclasses
 import json
 import threading
-import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,7 +23,7 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.machine import a2a, bodies, port_proxy
 from hagent_app.machine.traffic import Tap
 from hagent_app.peers.rules import sender_refusal
-from helpers.wait import WAIT_SECONDS, wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from yarl import URL
@@ -162,7 +161,7 @@ async def _calls(env: Env) -> list[Any]:
     """The call records, once each has its status: the app writes the status
     after the answer."""
     rows: list[Any] = []
-    for _ in range(200):
+    for _ in polls():
         rows = [
             dict(r)
             for r in await env.db("SELECT * FROM machine_port_calls ORDER BY id")
@@ -456,7 +455,7 @@ async def test_a_queued_peer_message_of_a_machine_starts(env: Env) -> None:
         )
         return rows[0]["status"] not in {"queued", "running"}
 
-    for _ in range(100):
+    for _ in polls():
         if await ended():
             break
         await asyncio.sleep(0.05)
@@ -665,15 +664,15 @@ async def test_card_reads_share_the_encoded_bytes(
         return 200, {}, data
 
     monkeypatch.setattr(port_proxy, "fetch", fetch)
-    samples = []
     for n in range(3):
-        start = time.thread_time()
+        bodies = []
         for _ in range(100):
             response = await service._card(receiver, str(n), 8000, sender, Tap())
             assert response.status == 200
-        samples.append(time.thread_time() - start)
+            bodies.append(response.body)
+        # One fetch and one encoded card for all reads.
         assert calls == n + 1
-    assert min(samples) < 0.050, samples
+        assert all(body is bodies[0] for body in bodies)
 
 
 async def test_card_parse_error_status(

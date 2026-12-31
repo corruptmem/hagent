@@ -356,7 +356,13 @@ class LoginComponent:
             if _is_page_load(request):
                 target = safe_next(str(request.rel_url))
                 return _redirect(f"{LOGIN_PATH}?next={quote(target, safe='/')}")
-            raise ApiError(401, "login_required", "sign in to hagent") from None
+            # The hint is for a program that knows only the address of hagent
+            # (``outside/discovery``). It is the first answer that it gets.
+            msg = (
+                "sign in to hagent. A program outside hagent starts at /llms.txt, "
+                "with no sign-in"
+            )
+            raise ApiError(401, "login_required", msg) from None
 
     @contextmanager
     def enter(self, request: web.Request) -> Iterator[None]:

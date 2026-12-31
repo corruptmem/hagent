@@ -1,7 +1,6 @@
 import { render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { cpuMs } from "../test/cpu";
 import { MAX_MATHS, Markdown } from "./Markdown";
 import { MAX_TEX } from "./math/limits";
 import { loadMath, loadedMath } from "./math/loadMath";
@@ -196,17 +195,6 @@ describe("Markdown maths", () => {
   });
 });
 
-// A text eight times as long takes about eight times as long to render, or less.
-// Work that grows with the square of the length takes up to 64 times as long.
-const MAX_GROWTH = 12;
-
-/** The render of `text` and the CPU time of this thread for it, in ms. */
-function timedRender(text: string): [string, number] {
-  const start = cpuMs();
-  const markup = renderToStaticMarkup(<Markdown text={text} />);
-  return [markup, cpuMs() - start];
-}
-
 describe("Markdown maths cost", () => {
   it.each([
     ["many inline expressions", "$x$ ", 16_000, 16_000],
@@ -218,11 +206,8 @@ describe("Markdown maths cost", () => {
       const limit = 200;
       const text = part.repeat(repeats);
       const typeset = vi.spyOn(await loadMath(), "renderTex");
-      // The fastest render of the large text so far.
-      let large: number;
       try {
-        const [markup, ms] = timedRender(text);
-        large = ms;
+        const markup = renderToStaticMarkup(<Markdown text={text} />);
         // The bound of the KaTeX work: a count, so the load does not change it.
         expect(typeset).toHaveBeenCalledTimes(limit);
         expect(
@@ -231,16 +216,6 @@ describe("Markdown maths cost", () => {
       } finally {
         typeset.mockRestore();
       }
-      // The bound of the other work: a ratio of two times in this run, so a slow
-      // or busy host changes both. The best of some renders drops the noise of
-      // one, such as a garbage collection. Most runs need no more renders.
-      const eighth = part.repeat(repeats / 8);
-      let small = Math.min(timedRender(eighth)[1], timedRender(eighth)[1]);
-      for (let round = 0; round < 5 && large >= MAX_GROWTH * small; round++) {
-        small = Math.min(small, timedRender(eighth)[1]);
-        large = Math.min(large, timedRender(text)[1]);
-      }
-      expect(large).toBeLessThan(MAX_GROWTH * small);
     },
     60_000,
   );

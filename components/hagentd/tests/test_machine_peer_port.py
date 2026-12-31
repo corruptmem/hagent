@@ -22,6 +22,7 @@ import pytest
 from aiohttp import web
 from hagent_app.agents import Agent
 from hagent_app.peers.service import PeerError, PeerService
+from helpers.wait import polls
 from test_machine_a2a import Port, _calls, _peers
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env
@@ -51,7 +52,7 @@ async def _code_pair(env: Env, *, port: int | None) -> tuple[Agent, Agent, PeerS
 
 async def _ended(env: Env, invocation_id: str) -> dict[str, Any]:
     row: dict[str, Any] = {}
-    for _ in range(200):
+    for _ in polls():
         (found,) = await env.db(
             "SELECT status, error_code, error, machine_path, result FROM invocations"
             " WHERE id = ?",

@@ -125,6 +125,8 @@ commit it as `chore: release X.Y.Z`.
   out-of-scope call never reaches HA.
 - Never commit secrets or `.env` files.
 - Tests must not need a live HA instance or a provider API.
+- No test may depend on the speed or the load of the machine. Wait for an event
+  with a long guard time, use a fake clock or count the steps.
 - The repository is public. Do not commit personal names, entity IDs or
   details of a real home.
 - Do not link to local paths outside the repository.

@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import aiohttp
 import pytest
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_harness import Env, _status
 from test_machine_harness import env as env  # noqa: PLC0414 - the fixture
 from test_radio_stream import FakeFeed
@@ -162,7 +162,7 @@ async def test_the_off_switch_ends_the_open_requests(stuck: Env) -> None:
         requests = env.machine.channel._requests
         await wait_until(lambda: len(requests.get(agent_id, ())) == 4)
         await env.h.agents.set_enabled(agent_id, False)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(WAIT_SECONDS):
             message = await sockets[0].receive()
             assert message.type in {
                 aiohttp.WSMsgType.CLOSE,
