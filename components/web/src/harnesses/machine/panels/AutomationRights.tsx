@@ -19,7 +19,8 @@ import type {
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { Dialog, Icon } from "../../../components/ui";
-import { Section, type Saving } from "./PermissionsPanel";
+import type { Saving } from "../useSave";
+import { Section } from "./PermissionsPanel";
 
 const NONE: AutomationRights = {
   view: false,

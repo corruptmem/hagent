@@ -11,7 +11,9 @@ a container: ``mise run playground:test`` does.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -43,6 +45,7 @@ from hagent_app.machine.images import CONTRACT, Image, metadata_tar
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import command, parse_line
 from hagent_app.machine.lifecycle import Machines
+from hagent_app.machine.manifest import SUFFIX
 from hagent_app.providers.config import PROVIDERS, ProvidersConfig
 from hagent_app.settings.model import parse_patch
 from helpers.fake_providers import fixture
@@ -99,6 +102,8 @@ class FakeMachine:
     terminals: set[int] = field(default_factory=set)
     left: asyncio.Event = field(default_factory=asyncio.Event)
     starts: int = 0
+    # The manifest of its image. An image can have none.
+    manifest: str = ""
     use: Any = field(default_factory=FakeUse)
 
     async def start(self) -> None:
@@ -147,7 +152,8 @@ async def _serve(control: Path, machine: FakeMachine) -> None:
     reader, writer = await asyncio.open_unix_connection(str(control))
     hello = {
         "hello": "1",
-        "image": "IMAGE_VERSION=12\n",
+        "image": f"IMAGE_VERSION={CONTRACT}\nSOURCE=x\n",
+        "manifest": machine.manifest,
         "start": machine.starts,
         "limits": machine.use.limits(),
     }
@@ -172,7 +178,9 @@ async def _stream(
 
 
 @asynccontextmanager
-async def _playground(folder: Path, count: int = 2) -> AsyncIterator[Setup]:
+async def _playground(
+    folder: Path, count: int = 2, manifest: str = ""
+) -> AsyncIterator[Setup]:
     root, state = folder / "m", folder / "state"
     state.mkdir()
     for number in range(1, count + 1):
@@ -185,7 +193,7 @@ async def _playground(folder: Path, count: int = 2) -> AsyncIterator[Setup]:
     await api.setup()
     await web.UnixSite(api, str(state / "api.sock")).start()
     front = await server.front(str(sock), str(state / "api.sock"))
-    containers = [FakeMachine() for _ in range(count)]
+    containers = [FakeMachine(manifest=manifest) for _ in range(count)]
     loops = [
         asyncio.create_task(_container(root / "slots" / str(n) / "ctl/ctl.sock", m))
         for n, m in enumerate(containers, 1)
@@ -290,7 +298,7 @@ async def test_only_a_new_runner_frees_a_slot(monkeypatch: pytest.MonkeyPatch) -
     with tempfile.TemporaryDirectory(prefix="hp-") as name:
         folder = Path(name)
         (folder / "ctl").mkdir()
-        slot = incus.Slot(folder, lambda _text: None)
+        slot = incus.Slot(folder, lambda _contract, _manifest: None)
 
         async def runner(start: str) -> tuple[Any, Any]:
             path = str(folder / "ctl/ctl.sock")
@@ -514,10 +522,31 @@ async def test_a_restart_of_the_stand_in_keeps_the_machines(play: Setup) -> None
     assert again.images == play.server.images
 
 
-def test_the_image_passes_the_check_of_the_app(tmp_path: Path) -> None:
-    file = tmp_path / "image"
-    file.write_bytes(incus.image_file(f"IMAGE_VERSION={CONTRACT}\nSOURCE=x\n"))
-    assert CONTRACT in image_tar.inspect(file).values()
+@pytest.mark.parametrize("size", [0, 60_000])
+async def test_the_page_gets_the_image_and_its_manifest(size: int) -> None:
+    """TASK-297.1: the app takes the small image, and its manifest is the one of the
+    image in the container. Near its limit, the manifest is one long line."""
+    manifest = json.dumps({"manifest": 1, "name": "A", "x": "y" * size}) if size else ""
+    with tempfile.TemporaryDirectory(prefix="hp-") as name:
+        async with (
+            _playground(Path(name), count=1, manifest=manifest) as play,
+            TestClient(TestServer(play.server.files())) as http,
+        ):
+            address = f"/{incus.IMAGE_FILE}"
+            data = await (await http.get(address)).read()
+            digest = (await (await http.get(f"{address}.sha256")).text()).strip()
+            beside = await http.get(f"{address}{SUFFIX}")
+            shown = await beside.text() if beside.status == 200 else None
+        file = Path(name) / "small"
+        file.write_bytes(data)
+        found = image_tar.inspect(file)
+    assert digest == hashlib.sha256(data).hexdigest()
+    assert found["version"] == CONTRACT
+    if not size:
+        assert (beside.status, found["manifest"]) == (404, None)
+        return
+    assert shown == manifest
+    assert base64.b64decode(found["manifest"]).decode() == manifest
 
 
 # ------------------------------------------------------ the scripted model
