@@ -481,6 +481,12 @@ Each one fails with `scope_denied` until you have the right. Ask with
 - A person sees the difference and approves each change. No right goes past that. The
   answer `state: open` means that it waits. End the turn: the decision comes to you as
   a `request_decision`. Give a `--reason` that a person understands.
+- `unchecked` of the change names integrations that Home Assistant did not check yet. Look
+  at their options again yourself, and tell the operator the names. The full check runs
+  after the approval, before the write.
+- `no_undo` says why a person cannot undo the change. Tell the operator this reason. A
+  change that cannot be undone for another cause fails: read the error, and send smaller
+  changes or keep the line that it names.
 - `conflict` means that a file changed after you read it. Read it again, and make your
   change on the new content.
 - The write does not make the change active. `reload` and `restart` of the change say

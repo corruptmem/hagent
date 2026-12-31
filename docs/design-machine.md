@@ -4352,12 +4352,33 @@ again before the write. The check runs in a process of its own, on two copies of
 config folder: one from before and one from after the change. So the event loop of HA
 does not run the check, and a bad file never gets into the live folder.
 
+**The check is no sandbox.** The check of HA imports the Python code of integrations. This
+code has the rights of HA: it can read each file, write each file and use the network. The
+rules below keep it small, but they do not lock the code in:
+
+- Before the approval, the check imports only integrations whose code runs in HA already.
+  It never imports a custom component that HA did not load. `unchecked` names each
+  integration that it left out. The agent gets this list, and the card shows it.
+- After the approval and before the write, the check runs again, with each integration. So
+  an approval of a change that adds an integration also starts the code of this
+  integration, as a restart of HA does.
+- The process gets a small list of environment variables: the paths, the language, the time
+  zone and the variables that an `!env_var` of the configuration names. It never gets
+  `SUPERVISOR_TOKEN` or `HASSIO_TOKEN`. A configuration that uses one of these tokens gets
+  no change.
+- The process can use 1024 MiB of memory for its data, and 180 s.
+
+**The copy.** Each step of the copy goes over an open folder and follows no symlink. So a
+folder that another program replaces with a symlink cannot lead a write out of the copy.
+The tags `!include` and `!include_dir_...` read the copy, also with an absolute path or
+with `..`. When a tag reaches a changed file in another way, for example over a symlink,
+the check cannot see the change. The change then fails with `bad_request`.
+
 - The change fails when the configuration after it has a problem that it did not have
   before. The agent gets the text of HA with `bad_request`. The integration removes
   the values of `secrets.yaml` from this text.
-- The check ends after 180 s with an error.
 - The check installs no package. HA cannot check an integration whose package is not
-  there. The card names it (`unchecked`). HA installs the package at its next start.
+  there. `unchecked` names it too. HA installs the package at its next start.
 - The check cannot see a problem that occurs only at run time, for example a wrong
   password.
 
@@ -4368,17 +4389,18 @@ does not run the check, and a bad file never gets into the live folder.
 {"files": [{"path": "packages/heating.yaml", "action": "edit",
             "base": "<digest>", "digest": "<digest>", "ha_writes": false}],
  "digest": "<digest>", "reload": ["input_boolean.reload"], "restart": [],
- "unused": [], "unchecked": [], "active": null, "problem": null,
+ "unused": [], "unchecked": [], "no_undo": null, "active": null, "problem": null,
  "writing": false, "operation": null, "undoing": false}
 ```
 
 - In each of `files`, `base` is the digest of the old content and `digest` of the new
   one. `null` means no file.
-- The outer `digest` stands for each path with its old and its new digest. The approval names
-  it. The app then sends exactly the stored content, or nothing.
+- The outer `digest` stands for each path with its old and its new digest, and for
+  `no_undo`. The approval names it. The app then sends exactly the stored content, or nothing.
 - `ha_writes` is true for a file that HA writes itself, for example `scripts.yaml`.
 - `reload` and `restart` say what makes the change active. `unused` names the files
   that the configuration does not use.
+- `no_undo` says why an undo cannot work, or it is `null`. See "The way back".
 - The object holds no content. The content is in the table `machine_request_files`. It
   goes with the request.
 - The same open proposal again gives the same request. Another content is another
@@ -4395,26 +4417,52 @@ the event `file_change_refused`.
 **The write.** One write runs at a time, for all agents. The integration writes all
 files or none:
 
-1. It writes a **journal** with the old and the new contents to the disk.
+1. It writes a **journal** to the disk: the old and the new contents, and the decision
+   `commit`.
 2. It writes each new file next to its target, then renames it.
 3. It writes the result, then deletes the journal.
 
-When HA stops between the steps, the integration finds the journal at the next start.
-It writes the rest of the change, because the change passed its check. When a file has
-a third content then, it puts the old contents back and makes a repair issue. HA can
-read its configuration before the integration does this. So one start of HA can see a
-part of the files.
+The journal is the only truth about a write that did not end:
+
+- When a step fails, the integration first changes the decision in the journal to
+  `rollback`. Then it puts each old content back.
+- When the disk also refuses this, the journal stays, and the write is **pending**. The
+  card shows `writing`. The integration tries again at each question of the app and at
+  each start of HA. No other write starts before the end of this one.
+- When HA stops between the steps, the integration does what the journal says at the next
+  start. HA can read its configuration before that. So one start of HA can see a part of
+  the files.
+- When another program changed a file during the write, that file keeps its content, and
+  the others get the old one. The approval fails with `conflict`. A repair issue in HA
+  names the files.
+- The app says that nothing is written only when no file has the change.
 
 **No answer.** The app stores the operation before it calls HA. When no answer comes,
 the card shows `writing`. The app asks the integration for the result of this
 operation until it knows it, also after a restart. It never sends the write again. A
-person can end the wait after 420 s.
+person can end the wait after 420 s, but not while the integration answers that the write is
+pending.
 
 **Active or not.** The write reloads nothing. `active` is false until a person starts
 the reload or the restart on the card. The restart needs its own confirmation. The
 integration sends an ID of the start of HA. A new ID after the write means that HA
-restarted, so the change is active. The `request_decision` item also has `active`,
+restarted, so the change is active. This also counts for a result that the app gets after
+the restart. The `request_decision` item also has `active`,
 `reload`, `restart`, `unused` and `unchecked`.
+
+**The way back.** An undo is a write of the old content, with the same rules and the same
+check. So the integration looks at the undo before it accepts a proposal:
+
+- It refuses a change when the limits or the rules for the content would refuse the undo.
+  Examples: the old contents are more than 1 MiB together, or the change removes an
+  `!env_var` that no change can add again. The agent gets the reason.
+- A **repair** is a change that removes a problem of the configuration. Its undo would bring
+  the problem back, and the check would refuse it. A repair is possible, but it has no undo.
+  `no_undo` gives the reason. The card shows it before the approval, and has no Undo after
+  it.
+- The check after the approval can find another state of the undo, because it loads more
+  integrations. Then it writes nothing. The card shows the new state, and a person decides
+  again.
 
 **The undo.** A person can undo an approved change while each file is as the change
 left it. The integration checks the old content as each other write. Else the undo
