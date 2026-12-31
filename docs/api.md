@@ -269,6 +269,39 @@ also lists the ones of an ended access. With the login off, the list is empty.
 - `title`, `branch`, `program` and the names are data of the program. Each change of a
   proposal sends the event topic `programs`.
 
+**The texts for a program that knows only the address** (TASK-298). They tell a coding agent
+how to sign in, send messages and propose changes. They need no session:
+
+| Route | Content |
+|---|---|
+| `GET /llms.txt` | What hagent is, and a link to each skill. The format is [llms.txt](https://llmstxt.org), the type is `text/plain` |
+| `GET /.well-known/agent-skills/index.json` | The list of the skills in the format [Agent Skills Discovery 0.2.0](https://github.com/cloudflare/agent-skills-discovery-rfc) |
+| `GET /.well-known/agent-skills/{name}/SKILL.md` | One skill, as `text/markdown`: `hagent-connect`, `hagent-messages` or `hagent-changes` |
+
+A **skill** is a Markdown file with instructions for an AI agent.
+
+```json
+{"$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+ "skills": [{"name": "hagent-connect", "type": "skill-md", "description": "...",
+   "url": "/.well-known/agent-skills/hagent-connect/SKILL.md",
+   "digest": "sha256:<64 hex>"}]}
+```
+
+- The texts are public. They are the same in each installation, and they name no agent, no
+  repository, no person and no setting.
+- Each text holds the address of this hagent, so that a downloaded skill says where it
+  belongs. The address comes from `ingress.ui_origins`. The `Host` header only selects one of
+  these addresses. `digest` is the SHA-256 of the bytes that the same address serves.
+- `HEAD` works too. The answers have an `ETag` and `Cache-Control: no-cache`: a client can keep
+  a text, but it must ask each time if the text changed (304).
+- The answer is 404 `not_found` for an unknown skill. With the login off, and at an address
+  that is not an `https` origin of `ingress.ui_origins`, it is 404 for each of these routes.
+  No program can connect there, so the instructions would be wrong.
+- The answers have no CORS header: a page of another site cannot read them.
+
+The login page has a link to `/llms.txt` (`rel="describedby"`), because a program that opens
+the address of hagent lands there.
+
 **The sign-in of a program.** These routes follow OAuth 2.1. The app answers each other
 path of `.well-known/{tail}` with 404:
 

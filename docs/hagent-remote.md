@@ -4,6 +4,12 @@
 laptop or a server. It lists agents, sends messages, reads replies and reads files. It
 is not `hagent-cli`, which is the program of a machine (`docs/hagent-cli.md`).
 
+A coding agent does not need this document. hagent serves short instructions for it at
+`https://hagent.example/llms.txt`. Give the agent this address, or only the address of
+hagent. `docs/api.md` ("Connected programs") describes these texts. When you change a
+command here, change the skills in `components/hagentd/src/hagent_app/outside/discovery/`
+too. A test compares them with the program.
+
 ## Terms
 
 - **Connected program**: a program outside hagent that a person gave access.
