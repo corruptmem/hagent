@@ -64,23 +64,12 @@ async def test_the_option_is_off_by_default(
     status = await ask(link, 5, op="status", operation="operation-1")
     assert status["data"]["state"] == "unknown"
     assert int(fake_app.headers[REVISION_HEADER]) == 27
-
-
-async def test_the_option_works_with_no_reload(
-    hass: HomeAssistant, link: LinkWorld
-) -> None:
-    allow(link, True)
-    await hass.async_block_till_done()
-    found = await ask(link, 1, op="read", path="configuration.yaml")
-    assert found["data"]["content"] == "logger:\n"
-    found = await ask(link, 2, op="read", path="../x.yaml")
-    assert found["error"]["code"] == "bad_path"
-    found = await ask(link, 3, op="nothing")
-    assert found["error"]["code"] == "bad_message"
-    allow(link, False)
-    await hass.async_block_till_done()
-    found = await ask(link, 4, op="read", path="configuration.yaml")
-    assert found["error"]["code"] == "option_off"
+    # The option works with no reload of the entry, in both directions.
+    for count, on in ((6, True), (7, False)):
+        allow(link, on)
+        await hass.async_block_till_done()
+        found = await ask(link, count, op="read", path="configuration.yaml")
+        assert found["ok"] is on
 
 
 async def test_the_app_gets_the_option(

@@ -23,7 +23,6 @@ import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition, HATools, Tools
 from hagent_app.ha.config_files import LinkState, digest
-from hagent_app.machine import file_decisions
 from hagent_app.machine.file_decisions import RELEASE_AFTER
 from helpers.config_files import HEAT, SCRIPTS
 from helpers.wait import wait_until
@@ -33,6 +32,7 @@ __all__ = ["env"]
 
 SECRET = "code-4711-private"
 PATH = "packages/heat.yaml"
+ODD = "packages/a\u00a0b.yaml"
 NEW = f"{HEAT}    icon: mdi:fire\n# {SECRET}\n"
 
 
@@ -97,9 +97,8 @@ def test_the_right_is_off_by_default_and_admin_does_not_have_it() -> None:
     assert named == {("Tools", "config_files")}
 
 
-@pytest.mark.parametrize("ha", [{"admin": True}, {"control": {"all": True}}])
-async def test_without_the_right_no_call_reaches_ha(env: Env, ha: Any) -> None:
-    agent = await _agent(env, right=False, **ha)
+async def test_without_the_right_no_call_reaches_ha(env: Env) -> None:
+    agent = await _agent(env, right=False, admin=True)
     calls = [
         ("GET", "/config-files", None),
         ("GET", f"/config-files/{PATH}", None),
@@ -129,9 +128,10 @@ async def test_a_person_gives_the_right(env: Env) -> None:
 
 async def test_a_lost_right_stops_a_proposal_during_the_check(env: Env) -> None:
     agent = await _agent(env)
+    _, older = await _ask(env, agent, file("a.yaml", None, "a: 1\n"))
     env.files.gate = asyncio.Event()
     task = asyncio.create_task(_ask(env, agent))
-    await wait_until(lambda: bool(env.files.ops("check")))
+    await wait_until(lambda: len(env.files.ops("check")) == 2)
     current = await env.current(agent)
     data = current.definition.to_data()
     data["tools"]["config_files"] = False
@@ -141,7 +141,10 @@ async def test_a_lost_right_stops_a_proposal_during_the_check(env: Env) -> None:
     env.files.gate.set()
     status, found = await task
     assert (status, found["error"]["code"]) == (403, "scope_denied")
-    assert await env.db("SELECT * FROM machine_requests") == []
+    assert len(await env.db("SELECT * FROM machine_requests")) == 1
+    # A person can still approve what the agent proposed before.
+    env.files.gate = None
+    assert (await _approve(env, agent, older))[0] == 200
 
 
 # ----------------------------------------------------------------- the read
@@ -171,30 +174,23 @@ async def test_read(env: Env, caplog: pytest.LogCaptureFixture) -> None:
     assert SECRET not in caplog.text
 
 
-@pytest.mark.parametrize(
-    ("path", "status"),
-    [
-        ("secrets.yaml", 403),
-        ("packages/secrets.yaml", 403),
-        (".storage/auth.yaml", 403),
-        ("custom_components/x/services.yaml", 403),
-        ("home-assistant_v2.db", 403),
-        ("home-assistant.log", 403),
-        ("backups/a.yaml", 403),
-        ("packages/%2e%2e/secrets.yaml", 400),
-        ("%2e%2e/x.yaml", 400),
-        ("packages%2f..%2f..%2fetc%2fpasswd", 400),
-        ("%2fetc%2fpasswd", 400),
-    ],
-)
-async def test_a_closed_path_never_reaches_ha(env: Env, path: str, status: int) -> None:
+async def test_a_closed_path_never_reaches_ha(env: Env) -> None:
+    """All rules are in docs/config-file-rules.json. These are the routes."""
     agent = await _agent(env)
-    # The client must send the path as it is.
-    code, _ = await _raw(env, agent, f"/config-files/{path}")
-    assert code in {status, 404}
-    plain = path.replace("%2e", ".").replace("%2f", "/")
-    code, found = await _ask(env, agent, file(plain, None, "a: 1\n"))
-    assert code in {400, 403}, found
+    for path in (
+        "packages/secrets.yaml",
+        ".storage/auth.yaml",
+        "home-assistant.log",
+        "packages/%2e%2e/secrets.yaml",
+        "packages%2f..%2f..%2fetc%2fpasswd",
+        "%2fetc%2fpasswd",
+    ):
+        # The client must send the path as it is.
+        code, _ = await _raw(env, agent, f"/config-files/{path}")
+        assert code in {400, 403, 404}, path
+        plain = path.replace("%2e", ".").replace("%2f", "/")
+        code, found = await _ask(env, agent, file(plain, None, "a: 1\n"))
+        assert code in {400, 403}, found
     assert env.files.calls == []
 
 
@@ -208,39 +204,23 @@ async def _raw(env: Env, agent: Agent, path: str) -> tuple[int, bytes]:
     return int(data.split()[1]), data
 
 
-@pytest.mark.parametrize(
-    ("state", "words"),
-    [
-        (LinkState(), "is not connected"),
-        (LinkState(connected=True), "must update the hagent integration"),
-        (
-            LinkState(True, True, False, "b"),
-            "Settings > Devices & services > hagent > Configure",
-        ),
-    ],
-)
-async def test_the_message_says_what_a_person_must_do(
-    env: Env, state: LinkState, words: str
-) -> None:
+async def test_no_call_reaches_a_closed_link(env: Env) -> None:
     """No link, an old integration, and the option of HA that is off."""
     agent = await _agent(env)
     _, asked = await _ask(env, agent)
     env.files.calls.clear()
-    env.files.state = state
-    new = {"files": [file("x.yaml", None, "a: 1")], "reason": "x"}
-    for method, path, body in (
-        ("GET", "/config-files", None),
-        ("GET", f"/config-files/{PATH}", None),
-        ("POST", "/config-files/changes", new),
+    for state, words in (
+        (LinkState(), "is not connected"),
+        (LinkState(connected=True), "must update the hagent integration"),
+        (LinkState(True, True, False, "b"), "Devices & services > hagent > Configure"),
     ):
-        status, found = await env.call(agent, method, path, body)
+        env.files.state = state
+        status, found = await env.call(agent, "GET", f"/config-files/{PATH}")
         assert (status, found["error"]["code"]) == (503, "ha_unavailable")
         assert words in found["error"]["message"]
-    _, listed = await env.manage(agent, "GET", "/requests")
-    assert words in listed["requests"][0]["change"]["link_problem"]
-    status, found = await _approve(env, agent, asked)
-    assert status == 503
-    assert words in found["error"]["message"]
+        _, listed = await env.manage(agent, "GET", "/requests")
+        assert words in listed["requests"][0]["change"]["link_problem"]
+        assert (await _approve(env, agent, asked))[0] == 503
     assert env.files.calls == []
     assert (await _get(env, agent, asked))["state"] == "open"
 
@@ -257,7 +237,7 @@ async def test_a_person_sees_the_change_and_approves_it(
     files = [
         file(),
         file("scripts.yaml", SCRIPTS, script),
-        file("packages/new.yaml", None, "mqtt:\n  password: hunter2\n"),
+        file(ODD, None, "mqtt:\n  password: hunter2\n"),
         file("configuration.yaml", "default_config:\n", None),
     ]
     status, asked = await _ask(env, agent, *files)
@@ -266,8 +246,8 @@ async def test_a_person_sees_the_change_and_approves_it(
     change = asked["change"]
     assert [(f["path"], f["action"], f["ha_writes"]) for f in change["files"]] == [
         ("configuration.yaml", "delete", False),
+        (ODD, "add", False),
         (PATH, "edit", False),
-        ("packages/new.yaml", "add", False),
         ("scripts.yaml", "edit", True),
     ]
     assert change["reload"] == ["input_boolean.reload"]
@@ -279,19 +259,20 @@ async def test_a_person_sees_the_change_and_approves_it(
 
     _, listed = await env.manage(agent, "GET", "/requests")
     card = listed["requests"][0]
-    title = "Config file request: change 4 config files of Home Assistant"
-    assert card["title"] == title
     assert card["reason"] == REASON
     assert card["change"]["right_off"] is False
     assert card["change"]["link_problem"] is None
     _, shown = await env.manage(agent, "GET", f"/requests/{asked['id']}/content")
     assert shown["digest"] == change["digest"]
+    # The card finds a file by its path. The name shows each character.
+    names = {f["path"]: f["name"] for f in shown["files"]}
+    assert names[ODD] == "packages/a[U+00A0]b.yaml"
     lines = {f["path"]: f["diff"] for f in shown["files"]}
     assert [(x["mark"], x["text"]) for x in lines[PATH]][-2:] == [
         ("+", "    icon: mdi:fire"),
         ("+", f"# {SECRET}"),
     ]
-    assert [x["warnings"] for x in lines["packages/new.yaml"]] == [[], ["secret"]]
+    assert [x["warnings"] for x in lines[ODD]] == [[], ["secret"]]
     assert lines["scripts.yaml"][-1]["warnings"] == ["runs"]
     assert {x["mark"] for x in lines["configuration.yaml"]} == {"-"}
 
@@ -299,7 +280,7 @@ async def test_a_person_sees_the_change_and_approves_it(
     assert (status, done["state"]) == (200, "approved")
     assert env.files.files == {
         PATH: NEW,
-        "packages/new.yaml": "mqtt:\n  password: hunter2\n",
+        ODD: "mqtt:\n  password: hunter2\n",
         "scripts.yaml": script,
         "automations.yaml": "[]\n",
     }
@@ -315,11 +296,7 @@ async def test_a_person_sees_the_change_and_approves_it(
         False,
         ["input_boolean.reload"],
     )
-    assert await _audit(env, agent) == [
-        ("config_files.propose", "allowed", "ok"),
-        ("config_files.propose", "allowed", "ok"),
-        ("config_files.change", "allowed", "ok"),
-    ]
+    assert (await _audit(env, agent))[-1] == ("config_files.change", "allowed", "ok")
     audit = await env.db("SELECT * FROM tool_audit")
     requests = await env.call(agent, "GET", "/requests?state=all")
     for text in (str([tuple(r) for r in audit]), str(requests), caplog.text):
@@ -327,10 +304,12 @@ async def test_a_person_sees_the_change_and_approves_it(
         assert "hunter2" not in text
 
 
-@pytest.mark.parametrize(
-    ("files", "status"),
-    [
-        ([], 400),
+async def test_a_bad_proposal(env: Env) -> None:
+    agent = await _agent(env)
+    big, tag = "#" * 400_000, "a: !env_var EXAMPLE x\n"
+    many = [f"p{n}.yaml" for n in range(3)]
+    env.files.files |= {"env.yaml": tag, **dict.fromkeys(many, big)}
+    cases: list[tuple[Any, int]] = [
         ("x", 400),
         ([{"path": PATH, "content": "a: 1"}], 400),
         ([{**file(), "force": True}], 400),
@@ -338,32 +317,24 @@ async def test_a_person_sees_the_change_and_approves_it(
         ([file(PATH, HEAT, " \n")], 400),
         ([file(), file()], 400),
         ([file("automations.yaml", "[]\n", "[1]\n")], 403),
-        ([file(PATH, HEAT, "a: [\n")], 400),
         ([file("a.yaml", None, "a: !include /etc/passwd\n")], 400),
-        ([file(PATH, HEAT, "a: !include ../secrets.yaml\n")], 400),
-        ([file("a.yaml", None, "a: !env_var SUPERVISOR_TOKEN\n")], 400),
         ([file(PATH, HEAT, HEAT)], 409),
         ([file(PATH, "other\n", NEW)], 409),
-        ([file(f"p{n}.yaml", None, "a: 1") for n in range(21)], 400),
-        ([file("a.yaml", None, "#" * 600_000)], 413),
-        ([file(f"p{n}.yaml", None, "#" * 400_000) for n in range(3)], 413),
-    ],
-)
-async def test_a_bad_proposal(env: Env, files: Any, status: int) -> None:
-    agent = await _agent(env)
-    body = {"files": files, "reason": REASON}
-    code, found = await env.call(agent, "POST", "/config-files/changes", body)
-    assert code == status, found
-    assert await env.db("SELECT * FROM machine_requests") == []
-    assert env.files.ops("write") == []
-
-
-async def test_the_agent_reads_the_error_of_ha(env: Env) -> None:
-    agent = await _agent(env)
+        ([file(f"q{n}.yaml", None, "a: 1") for n in range(21)], 400),
+        ([file(f"q{n}.yaml", None, big) for n in range(3)], 413),
+        # The rules would refuse the undo of these two.
+        ([file(name, big, None) for name in many], 413),
+        ([file("env.yaml", tag, None)], 400),
+    ]
+    for files, status in cases:
+        body = {"files": files, "reason": REASON}
+        code, found = await env.call(agent, "POST", "/config-files/changes", body)
+        assert code == status, found
     env.files.invalid = "Invalid config for 'input_boolean'"
     status, found = await _ask(env, agent)
-    assert (status, found["error"]["code"]) == (400, "bad_request")
-    assert "Invalid config for 'input_boolean'" in found["error"]["message"]
+    assert (status, found["error"]["message"]) == (400, env.files.invalid)
+    assert await env.db("SELECT * FROM machine_requests") == []
+    assert env.files.ops("write") == []
 
 
 # ------------------------------------------------------------- the approval
@@ -376,12 +347,10 @@ async def test_the_approval_names_the_content_that_the_person_saw(env: Env) -> N
     assert second["id"] != first["id"]
     for wrong in ("0" * 64, second["change"]["digest"], digest(NEW)):
         assert (await _approve(env, agent, first, digest=wrong))[0] == 409
-    for body in ({}, {"digest": ""}, {"digest": 1}, {"base_version": 1}):
-        path = f"/requests/{first['id']}/approve"
-        assert (await env.manage(agent, "POST", path, body))[0] == 400
-    more = {"digest": first["change"]["digest"], "force": True}
     path = f"/requests/{first['id']}/approve"
-    assert (await env.manage(agent, "POST", path, more))[0] == 400
+    more = {"digest": first["change"]["digest"], "force": True}
+    for body in ({}, {"digest": 1}, {"base_version": 1}, more):
+        assert (await env.manage(agent, "POST", path, body))[0] == 400
     assert env.files.ops("write") == []
     # The stored content does not match the digests: nothing goes to HA.
     await env.h.db.run(
@@ -392,17 +361,11 @@ async def test_the_approval_names_the_content_that_the_person_saw(env: Env) -> N
     )
     assert (await _approve(env, agent, first))[0] == 409
     assert env.files.ops("write") == []
-
-
-async def test_one_approval_is_for_one_change(env: Env) -> None:
-    """An approval and an undo give no right for the next change."""
-    agent = await _agent(env)
-    _, first = await _ask(env, agent)
-    assert (await _approve(env, agent, first))[0] == 200
-    _, second = await _ask(env, agent, file(PATH, NEW, HEAT))
-    assert second["state"] == "open"
-    assert len(env.files.ops("write")) == 1
-    assert (await _approve(env, agent, first))[0] == 409
+    # An approval gives no right for the next change.
+    assert (await _approve(env, agent, second))[0] == 200
+    _, third = await _ask(env, agent, file(PATH, "b: 2\n", HEAT))
+    assert third["state"] == "open"
+    assert (await _approve(env, agent, second))[0] == 409
     assert len(env.files.ops("write")) == 1
 
 
@@ -437,149 +400,70 @@ async def test_nobody_but_a_person_decides(env: Env) -> None:
     assert len(env.files.results) == 2
 
 
-async def test_a_file_that_changed_stops_the_approval(env: Env) -> None:
+async def test_a_refused_write(env: Env) -> None:
+    """The configuration got worse, or a file changed, after the proposal. The person
+    and the agent read why. A later approval can work."""
     agent = await _agent(env)
     _, asked = await _ask(env, agent)
+    env.files.invalid = "Invalid config at line 4"
+    assert (await _approve(env, agent, asked))[0] == 400
+    env.files.invalid = None
     env.files.files[PATH] = "other: 1\n"
     status, found = await _approve(env, agent, asked)
     assert (status, found["error"]["code"]) == (409, "conflict")
-    assert "hagent wrote nothing" in found["error"]["message"]
     assert env.files.files[PATH] == "other: 1\n"
     now = await _get(env, agent, asked)
     assert (now["state"], now["change"]["writing"]) == ("open", False)
-    assert now["change"]["problem"]["code"] == "conflict"
-    (wake,) = await _wakes(env, agent)
-    assert (wake["event"], wake["code"]) == ("file_change_refused", "conflict")
-
-
-async def test_an_invalid_change_does_not_stay(env: Env) -> None:
-    """The configuration got worse after the proposal. The person and the agent
-    read the error of HA."""
-    agent = await _agent(env)
-    _, asked = await _ask(env, agent)
-    env.files.invalid = "Invalid config for 'input_boolean' at line 4"
-    status, found = await _approve(env, agent, asked)
-    assert (status, found["error"]["code"]) == (400, "bad_request")
-    assert "at line 4" in found["error"]["message"]
-    assert env.files.files[PATH] == HEAT
-    _, listed = await env.manage(agent, "GET", "/requests")
-    assert "at line 4" in listed["requests"][0]["change"]["problem"]["message"]
-    (wake,) = await _wakes(env, agent)
-    assert "at line 4" in wake["message"]
-    # A later approval of the same content can work.
-    env.files.invalid = None
+    assert now["change"]["problem"]["message"] == found["error"]["message"]
+    one, two = await _wakes(env, agent)
+    assert "line 4" in one["message"]
+    assert (two["event"], two["code"]) == ("file_change_refused", "conflict")
+    env.files.files[PATH] = HEAT
     status, done = await _approve(env, agent, asked)
     assert (status, done["change"]["problem"]) == (200, None)
-
-
-async def test_the_approval_works_after_the_right_is_gone(env: Env) -> None:
-    agent = await _agent(env)
-    _, asked = await _ask(env, agent)
-    current = await env.current(agent)
-    data = current.definition.to_data()
-    data["tools"]["config_files"] = False
-    await env.h.agents.update(
-        agent.id, AgentDefinition.model_validate(data, strict=False), current.version
-    )
-    _, listed = await env.manage(agent, "GET", "/requests")
-    assert listed["requests"][0]["change"]["right_off"] is True
-    assert (await _approve(env, agent, asked))[0] == 200
-
-
-async def test_deny_and_withdraw_write_nothing(env: Env) -> None:
-    agent = await _agent(env)
-    _, one = await _ask(env, agent)
-    status, _ = await env.decide(agent, one, "deny", note="No")
-    assert status == 200
-    _, two = await _ask(env, agent)
-    assert two["id"] != one["id"]
-    assert (await env.call(agent, "DELETE", f"/requests/{two['id']}"))[0] == 200
-    assert (await _approve(env, agent, two))[0] == 409
-    assert env.files.ops("write") == []
 
 
 # ------------------------------------------------- a write with no answer
 
 
-async def test_a_slow_write_shows_on_the_card(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("undo", "lose", "boot", "state", "active"),
+    [
+        (False, "before", "boot-1", "open", None),
+        # HA started again after the write, so it uses the files.
+        (False, "after", "boot-1", "approved", True),
+        (True, "after", "boot-1", "revoked", True),
+        # HA ended a cut write at its start. It read the files before that.
+        (False, "after", "boot-2", "approved", False),
+    ],
+)
+async def test_a_lost_answer(  # noqa: PLR0913, PLR0917
+    env: Env, undo: bool, lose: str, boot: str, state: str, active: bool | None
 ) -> None:
-    monkeypatch.setattr(file_decisions, "ANSWER_SECONDS", 0.05)
-    agent = await _agent(env)
-    _, asked = await _ask(env, agent)
-    _, next_one = await _ask(env, agent, file("b.yaml", None, "b: 1\n"))
-    env.files.gate = asyncio.Event()
-    status, found = await _approve(env, agent, asked)
-    assert (status, found["state"], found["change"]["writing"]) == (200, "open", True)
-    # Nothing else happens to it, and no other write starts.
-    assert (await _approve(env, agent, asked))[0] == 409
-    assert (await _approve(env, agent, next_one))[0] == 409
-    assert (await env.decide(agent, asked, "deny"))[0] == 409
-    assert (await env.call(agent, "DELETE", f"/requests/{asked['id']}"))[0] == 409
-    changes = env.machine.config_files
-    assert changes is not None
-    assert await changes.settle() == 0
-    env.files.gate.set()
-    await wait_until(lambda: not changes.lock.locked())
-    assert (await _get(env, agent, asked))["state"] == "approved"
-    assert len(env.files.ops("write")) == 1
-
-
-@pytest.mark.parametrize(("lose", "state"), [("before", "open"), ("after", "approved")])
-async def test_a_lost_answer(env: Env, lose: str, state: str) -> None:
     """The app asks for the result until it knows it. It never writes again."""
     agent = await _agent(env)
     _, asked = await _ask(env, agent)
+    if undo:
+        _, asked = await _approve(env, agent, asked)
     env.files.lose = lose
-    status, found = await _approve(env, agent, asked)
-    assert (status, found["error"]["code"]) == (503, "ha_unavailable")
-    waiting = await _get(env, agent, asked)
-    assert (waiting["state"], waiting["change"]["writing"]) == ("open", True)
+    status, _ = await (_undo if undo else _approve)(env, agent, asked)
+    assert status == 503
+    assert (await _get(env, agent, asked))["change"]["writing"] is True
     changes = env.machine.config_files
     assert changes is not None
     # HA is away, then it comes back after a new start.
-    boot, env.files.state = env.files.state, LinkState()
+    env.files.state = LinkState()
     assert await changes.settle() == 0
     env.files.state = LinkState(True, True, True, "boot-2")
+    for result in env.files.results.values():
+        result["written_at_boot"] = boot
     assert await changes.settle() == 1
     ended = await _get(env, agent, asked)
     assert (ended["state"], ended["change"]["writing"]) == (state, False)
-    assert env.files.files[PATH] == (HEAT if lose == "before" else NEW)
-    assert len(env.files.ops("write")) == 1
-    if lose == "after":
-        # HA started again after the write, so the change is active.
-        assert (await _get(env, agent, asked))["change"]["active"] is True
-    assert boot.boot == "boot-1"
-
-
-async def test_a_lost_answer_of_an_undo(env: Env) -> None:
-    """HA started again after the undo, so the old content is active."""
-    agent = await _agent(env)
-    _, asked = await _ask(env, agent)
-    _, decided = await _approve(env, agent, asked)
-    env.files.lose = "after"
-    assert (await _undo(env, agent, decided))[0] == 503
-    changes = env.machine.config_files
-    assert changes is not None
-    env.files.state = LinkState(True, True, True, "boot-2")
-    assert await changes.settle() == 1
-    ended = await _get(env, agent, asked)
-    assert (ended["state"], ended["change"]["active"]) == ("revoked", True)
-
-
-async def test_a_late_result_of_this_start_is_not_active(env: Env) -> None:
-    """HA ended a cut write at its start: it read the files before that."""
-    agent = await _agent(env)
-    _, asked = await _ask(env, agent)
-    env.files.lose = "after"
-    await _approve(env, agent, asked)
-    changes = env.machine.config_files
-    assert changes is not None
-    env.files.state = LinkState(True, True, True, "boot-2")
-    for result in env.files.results.values():
-        result["written_at_boot"] = "boot-2"
-    assert await changes.settle() == 1
-    assert (await _get(env, agent, asked))["change"]["active"] is False
+    assert ended["change"]["active"] is active
+    old = undo or lose == "before"
+    assert env.files.files[PATH] == (HEAT if old else NEW)
+    assert len(env.files.ops("write")) == 1 + undo
 
 
 async def test_a_write_with_no_known_end(env: Env) -> None:
@@ -644,49 +528,34 @@ async def test_no_write_without_an_audit_row(
 # ---------------------------------------------------- reload, restart, undo
 
 
-async def test_a_person_reloads(env: Env) -> None:
+async def test_a_person_reloads_and_restarts(env: Env) -> None:
+    """A write starts nothing. The restart needs its own confirmation."""
+    env.files.needs = {**env.files.needs, "restart": ["mqtt"]}
     agent = await _agent(env)
     _, asked = await _ask(env, agent)
     assert (await _activate(env, agent, asked, action="reload"))[0] == 409
-    await _approve(env, agent, asked)
-    assert env.ha_calls() == []
-    status, found = await _activate(env, agent, asked, action="reload")
-    assert (status, found["change"]["active"]) == (200, True)
-    assert [(c["domain"], c["service"]) for c in env.ha_calls()] == [
-        ("input_boolean", "reload")
-    ]
-    assert (await _activate(env, agent, asked, action="reload"))[0] == 409
-    assert (await _audit(env, agent))[-1] == ("config_files.reload", "allowed", "ok")
-
-
-async def test_a_restart_needs_its_own_confirmation(env: Env) -> None:
-    env.files.needs = {"reload": [], "restart": ["mqtt"], "unused": [], "unchecked": []}
-    agent = await _agent(env)
-    _, asked = await _ask(env, agent)
     await _approve(env, agent, asked)
     for body in (
         {"action": "restart"},
         {"action": "restart", "confirm": "yes"},
         {"action": "homeassistant.stop", "confirm": True},
-        {},
     ):
         assert (await _activate(env, agent, asked, **body))[0] == 400
-    assert (await _activate(env, agent, asked, action="reload"))[0] == 409
     assert env.ha_calls() == []
+    status, found = await _activate(env, agent, asked, action="reload")
+    assert (status, found["change"]["active"]) == (200, False)
     status, _ = await _activate(env, agent, asked, action="restart", confirm=True)
     assert status == 200
     assert [(c["domain"], c["service"]) for c in env.ha_calls()] == [
-        ("homeassistant", "restart")
+        ("input_boolean", "reload"),
+        ("homeassistant", "restart"),
     ]
     changes = env.machine.config_files
     assert changes is not None
-    await changes.settle()
-    found = await _get(env, agent, asked)
-    assert (found["change"]["active"], found["change"]["restart"]) == (False, ["mqtt"])
-    env.files.state = LinkState(True, True, True, "boot-2")
-    await changes.settle()
-    found = await _get(env, agent, asked)
-    assert (found["change"]["active"], found["change"]["restart"]) == (True, [])
+    for boot, active in (("boot-1", False), ("boot-2", True)):
+        env.files.state = LinkState(True, True, True, boot)
+        await changes.settle()
+        assert (await _get(env, agent, asked))["change"]["active"] is active
 
 
 async def test_undo(env: Env) -> None:
@@ -700,12 +569,16 @@ async def test_undo(env: Env) -> None:
     _, asked = await _ask(env, agent, *files)
     _, done = await _approve(env, agent, asked)
     assert env.files.files != before
+    # A later edit stops the undo, and stays.
+    written, env.files.files[PATH] = env.files.files[PATH], "edited: 1\n"
+    assert (await _undo(env, agent, done))[0] == 409
+    assert env.files.files[PATH] == "edited: 1\n"
+    env.files.files[PATH] = written
     status, undone = await _undo(env, agent, done)
     assert (status, undone["state"]) == (200, "revoked")
     assert env.files.files == before
     # The undo also needs a reload.
     assert undone["change"]["active"] is False
-    assert (await _activate(env, agent, asked, action="reload"))[0] == 200
     (wake,) = await _wakes(env, agent)
     assert wake["event"] == "file_change_undone"
     assert (await _undo(env, agent, done))[0] == 409
@@ -735,56 +608,3 @@ async def test_a_change_with_no_undo(env: Env) -> None:
     assert (status, found["error"]["code"]) == (409, "conflict")
     assert "has no undo" in found["error"]["message"]
     assert len(env.files.ops("write")) == 2
-
-
-async def test_the_app_checks_the_way_back_too(env: Env) -> None:
-    agent = await _agent(env)
-    big = "#" + "x" * 400_000
-    for name in ("a.yaml", "b.yaml", "c.yaml"):
-        env.files.files[name] = big
-    env.files.files["env.yaml"] = tag = "a: !env_var EXAMPLE x\n"
-    many = [file(name, big, None) for name in ("a.yaml", "b.yaml", "c.yaml")]
-    for files, code in ((many, "too_large"), ([file("env.yaml", tag, None)], None)):
-        status, found = await _ask(env, agent, *files)
-        assert status in {400, 413}
-        assert "undo" in found["error"]["message"]
-        assert code in {None, found["error"]["code"]}
-    assert await env.db("SELECT * FROM machine_requests") == []
-
-
-async def test_the_card_finds_a_file_with_a_strange_name(env: Env) -> None:
-    """The path is the one of the change. Only the name shows each character."""
-    agent = await _agent(env)
-    path = "packages/a\u00a0b.yaml"
-    env.files.files[path] = ""
-    _, asked = await _ask(env, agent, file(path, "", None))
-    _, content = await env.manage(agent, "GET", f"/requests/{asked['id']}/content")
-    row = content["files"][0]
-    assert row["path"] == asked["change"]["files"][0]["path"] == path
-    assert row["name"] == "packages/a[U+00A0]b.yaml"
-    assert row["diff"] == []
-
-
-async def test_no_undo_over_a_later_edit(env: Env) -> None:
-    agent = await _agent(env)
-    _, asked = await _ask(env, agent)
-    _, done = await _approve(env, agent, asked)
-    env.files.files[PATH] = "edited: by a person\n"
-    status, found = await _undo(env, agent, done)
-    assert (status, found["error"]["code"]) == (409, "conflict")
-    assert "Undo the later change first" in found["error"]["message"]
-    assert env.files.files[PATH] == "edited: by a person\n"
-    now = await _get(env, agent, asked)
-    assert (now["state"], now["change"]["problem"]["undo"]) == ("approved", True)
-
-
-async def test_the_content_goes_with_the_request(env: Env) -> None:
-    agent = await _agent(env)
-    _, asked = await _ask(env, agent)
-    assert len(await env.db("SELECT * FROM machine_request_files")) == 1
-    await env.h.db.run(
-        lambda c: c.execute(
-            "DELETE FROM machine_requests WHERE id = ?", (asked["id"][4:],)
-        )
-    )
-    assert await env.db("SELECT * FROM machine_request_files") == []

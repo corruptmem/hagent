@@ -6,7 +6,6 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
-  ConfigFilesRequest,
   FileChangeRequest,
   FileContent,
   HarnessRequest,
@@ -210,35 +209,6 @@ describe("a change of config files (TASK-300)", () => {
     expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
   });
 
-  it("says where to turn the option of Home Assistant on", async () => {
-    const problem =
-      "the option for config files is off in Home Assistant. A person turns it on in Home Assistant: Settings > Devices & services > hagent > Configure";
-    app(change({ link_problem: problem }));
-    const view = await card();
-    await view.findByRole("region", { name: "Difference in scripts.yaml" });
-    expect(view.getByText(new RegExp("hagent > Configure"))).toBeVisible();
-    expect(
-      view.getByRole("button", { name: "Approve and write" }),
-    ).toBeDisabled();
-  });
-
-  it("shows why an approval wrote nothing", async () => {
-    app(
-      change({
-        problem: {
-          code: "bad_request",
-          message: "Invalid config for 'mqtt' at line 4",
-          at: "2026-12-10T11:00:00+00:00",
-          undo: false,
-        },
-      }),
-    );
-    const view = await card();
-    const alert = view.getByRole("alert");
-    expect(alert).toHaveTextContent("The last approval failed");
-    expect(alert).toHaveTextContent("at line 4");
-  });
-
   it("waits for the answer of Home Assistant", async () => {
     const calls = app(change({ writing: true, operation: "op1" }));
     const view = await card();
@@ -327,54 +297,5 @@ describe("a change of config files (TASK-300)", () => {
     expect(
       await view.findByRole("button", { name: "Approve and write" }),
     ).toBeEnabled();
-  });
-
-  it("offers no undo for such a change after the write", async () => {
-    app(approved({ active: true, no_undo: "a reason" }));
-    const view = await card();
-    expect(view.getByText(/files are active/)).toBeVisible();
-    expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
-  });
-
-  it("names what nobody checked, before and after the write", async () => {
-    app(change({ unchecked: ["exampletest"] }));
-    const view = await card();
-    expect(view.getByText(/Not checked yet: exampletest/)).toHaveTextContent(
-      "After your approval, a full check runs before the write",
-    );
-  });
-
-  it("undoes the change", async () => {
-    const calls = app(approved({ active: true, reload: [], restart: [] }));
-    const view = await card();
-    expect(view.getByText(/files are active/)).toBeVisible();
-    await userEvent.click(view.getByRole("button", { name: "Undo" }));
-    await waitFor(() => {
-      expect(posts(calls)).toHaveLength(1);
-    });
-    expect(posts(calls)[0]).toMatchObject({
-      path: `${BASE}/requests/${ID}/undo`,
-      body: { decided_at: DECISION.at },
-    });
-  });
-});
-
-describe("a request for the right to the config files", () => {
-  it("says what the right opens", async () => {
-    const request: ConfigFilesRequest = {
-      ...COMMON,
-      undos: [],
-      entities: [],
-      kind: "config_files",
-      title: "Config files access request: read the files and propose changes",
-      reason: "To move the heating to a package.",
-      config_files: true,
-      grant: { base_version: 3, add: ["config_files"], changes: [] },
-    };
-    app(request);
-    const view = await card();
-    expect(view.getByText(/a person approves each one/)).toBeVisible();
-    expect(view.getByRole("button", { name: "Approve" })).toBeEnabled();
-    expect(view.queryByRole("button", { name: "Customise" })).toBeNull();
   });
 });

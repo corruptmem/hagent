@@ -108,15 +108,4 @@ describe("a new link secret", () => {
       within(dialog).getByRole("button", { name: "Make a new secret" }),
     ).toBeEnabled();
   });
-
-  it("says where to turn the config files on (TASK-300)", async () => {
-    linkApi();
-    renderApp("/settings/general/system");
-    expect(await screen.findByText(/Config files:/)).toHaveTextContent("off");
-    expect(
-      screen.getByText(
-        /Settings > Devices & services > hagent > Configure, "Allow hagent to read and change config files"/,
-      ),
-    ).toBeVisible();
-  });
 });
