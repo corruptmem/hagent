@@ -104,6 +104,8 @@ EMPTY = {
     "DELETE /requests/<id>",
     "GET /automations",
     "GET /automations/<entity_id>",
+    "GET /config-files",
+    "GET /config-files/<path>",
     "GET /versions",
     "GET /backup",
     "GET /radio/stream",
@@ -189,6 +191,10 @@ COMMANDS: dict[str, Any] = {
         "base": "a" * 64,
     },
     "POST /automations/<entity_id>/run": {"action": _many()},
+    "POST /config-files/changes": {
+        "files": [{"path": "packages/test.yaml", "base": None, "content": FILL}],
+        "reason": "test",
+    },
     "POST /versions": {"label": FILL},
     "PUT /backup": {"exclude": _many()},
 }
@@ -343,6 +349,8 @@ async def _request(
             sender = await env.machine_agent(
                 tools__ha={"control": {"areas": ["kitchen"]}, "automations": rights}
             )
+        elif template.startswith("/config-files"):
+            sender = await env.machine_agent(tools__config_files=True)
         else:
             sender = await env.machine_agent()
         if route == "PUT /self/repos/<name>":
@@ -404,6 +412,7 @@ async def test_a_route_takes_a_body_at_the_limit(
                         assert (
                             b"64000 characters" in raw
                             or b"too many service values" in raw
+                            or b"the limit is 524288" in raw
                         ), (route, raw[:150])
                     assert response.status < 500 and response.status != 405, (
                         route,
