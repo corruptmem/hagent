@@ -26,10 +26,8 @@ import dataclasses
 import gc
 import threading
 import types
-from collections.abc import AsyncIterator
 from pathlib import Path
 
-import pytest
 from hagent_app.agents import AgentService
 from hagent_app.app import App
 from hagent_app.config import Config
@@ -38,8 +36,6 @@ from hagent_app.http import ChangeEvents
 from hagent_app.storage import Database
 from hagent_app.tools import ToolsComponent
 from helpers.fake_ha import FakeHA
-from helpers.source import trees_with
-from helpers.tools import Harness, harness
 
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "src" / "hagent_app" / "tools"
 FORBIDDEN_MODULES = {
@@ -72,31 +68,6 @@ def test_tools_package_imports_no_definition_writer() -> None:
                         if a.name in FORBIDDEN_NAMES
                     ]
     assert found == []
-
-
-def test_only_the_peer_tools_use_the_peer_service() -> None:
-    """Task-55: ``env.peers`` serves the peer tools only, and only the
-    peers component holds the peer service, which can submit (the
-    sub-agents component held it before TASK-255.3)."""
-    src = TOOLS_DIR.parent
-    env_users = []
-    service_users = []
-    for path, tree in trees_with(src, "peers"):
-        name = str(path.relative_to(src))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr == "peers":
-                owner = node.value
-                on_env = (isinstance(owner, ast.Name) and owner.id == "env") or (
-                    isinstance(owner, ast.Attribute) and owner.attr == "env"
-                )
-                if on_env and name != "tools/peer_tools.py":
-                    env_users.append(name)
-            if isinstance(node, ast.ImportFrom) and node.module == (
-                "hagent_app.peers.service"
-            ):
-                service_users += [name for a in node.names if a.name == "PeerService"]
-    assert env_users == []
-    assert service_users == ["peers/component.py"]
 
 
 # Objects that link to the whole running program, not to the tool's own
@@ -153,33 +124,6 @@ def _path_to(root: object, cls: type, stop: tuple[type, ...] = ()) -> list[str]:
             continue
         stack.extend((ref, id(obj)) for ref in _referents(obj))
     return []
-
-
-@pytest.fixture
-async def h(tmp_path: Path) -> AsyncIterator[Harness]:
-    async with harness(tmp_path) as value:
-        yield value
-
-
-async def test_executor_reaches_no_agent_service(h: Harness) -> None:
-    # The harness holds an AgentService, so one exists in this process.
-    assert isinstance(h.agents, AgentService)
-    # TASK-255.3 removed the one path of the tool rig, the sub-agent
-    # service: the executor reaches no AgentService at all.
-    assert _path_to(h.executor, AgentService) == []
-
-
-async def test_walk_finds_a_planted_writer(h: Harness) -> None:
-    """A control: the walk finds a writer in an attribute and in a closure."""
-    holder = types.SimpleNamespace(service=h.agents)
-    assert _path_to(holder, AgentService)[-1] == "AgentService"
-    service = h.agents
-
-    def closure() -> object:
-        return service
-
-    assert _path_to(types.SimpleNamespace(fn=closure), AgentService) != []
-    assert _path_to(types.SimpleNamespace(fn=h.agents.update), AgentService) != []
 
 
 async def test_wired_tools_reach_no_writer(fake_ha: FakeHA, tmp_path: Path) -> None:

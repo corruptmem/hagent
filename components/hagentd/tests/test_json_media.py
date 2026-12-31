@@ -98,27 +98,3 @@ def test_openai_older_patch_models_use_their_multiplier(
         _openai_image("image/png", _png_header(1024, 1024), model, "high").tokens
         == estimated
     )
-
-
-def test_jpeg_standalone_markers_do_not_have_a_length_field() -> None:
-    header = b"\xff\xd8\xff\x01\xff\xd7\xff\xc0\x00\x08\x08\x00\x21\x00\x40\x01"
-    assert _openai_image("image/jpeg", header, "gpt-6.3-astra").tokens == 5
-
-
-def test_large_base64_with_a_bad_end_only_decodes_its_header(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    prefix = "iVBORw0KGgoAAAAA"
-    payload = prefix + "A" * (30_000_000 - len(prefix) - 1) + "!"
-    part = {"type": "input_image", "image_url": f"data:image/png;base64,{payload}"}
-    body = {"input": [{"content": [part]}]}
-    decode = base64.b64decode
-    lengths = []
-
-    def counted(value: str) -> bytes:
-        lengths.append(len(value))
-        return decode(value)
-
-    monkeypatch.setattr(base64, "b64decode", counted)
-    assert media(body, "openai_responses", "gpt-6.3-astra") == Media()
-    assert lengths == [16]

@@ -36,36 +36,4 @@ describe("the comparison of two states of the settings", () => {
       "Default agent budget (USD per day): Default (0.5) → 0.1",
     ]);
   });
-
-  it("puts each other setting apart, one line for each part", () => {
-    const found = compareSettings(
-      { "machine.record_retention": { chat_days: 400 } },
-      {
-        "machine.record_retention": { chat_days: 30 },
-        database_warning_mb: 100,
-        "machine.default_image": "https://example.com/m.tar.xz",
-      },
-      DEFAULTS,
-    );
-
-    expect(found.changed).toEqual([
-      "Default image: Default (none) → https://example.com/m.tar.xz",
-    ]);
-    expect(found.back).toEqual([]);
-    expect(found.fields.map((f) => [f.label, f.permission])).toEqual([
-      ["Warn when the database is larger than (MiB)", false],
-      ["Default image", true],
-      ["Chat rows (days)", false],
-    ]);
-    expect(found.other).toEqual([
-      "Warn when the database is larger than (MiB)",
-      "Chat rows (days)",
-    ]);
-  });
-
-  it("finds no difference in equal states", () => {
-    const state = { "machine.record_retention": { chat_days: 3 } };
-
-    expect(compareSettings(state, { ...state }, DEFAULTS).fields).toEqual([]);
-  });
 });

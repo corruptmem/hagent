@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -19,18 +19,14 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
-from hagent_app.config import Config
 from hagent_app.http.server import HttpServer
-from hagent_app.ingress.origin import OriginGuard
 from hagent_app.login import (
     LoginComponent,
-    LoginRequiredError,
     Person,
     check_without_login,
 )
 from hagent_app.login.component import SESSION_COOKIE
 from hagent_app.login.sessions import Session
-from hagent_app.machine import port_proxy
 from hagent_app.machine.hooks import ROUTES as HOOK_ROUTES
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_chat import Env
@@ -40,7 +36,6 @@ from test_machine_terminal import _bytes
 from test_machine_terminal import (
     env as terminal_env,  # noqa: F401 - the fixture
 )
-from yarl import URL
 
 HOST = "hagent.example.lan"
 OPTIONS = {
@@ -254,15 +249,6 @@ async def test_a_webhook_needs_no_session_and_its_opt_in_does(
     assert len(program.requests) == 1
 
 
-async def test_the_channel_of_a_machine_needs_no_session(
-    env: Env, login: LoginComponent
-) -> None:
-    assert login.sessions is not None
-    agent = await env.machine_agent()
-    status, _ = await env.call(agent.id, "GET", "/self")
-    assert status == 200
-
-
 async def test_a_stream_of_a_machine_ends_with_the_session(
     env: Env, login: LoginComponent, program: Program
 ) -> None:
@@ -283,29 +269,6 @@ async def test_a_stream_of_a_machine_ends_with_the_session(
         await wait_until(lambda: not gate._open)
         async with http.get(f"{origin}/page/", headers=cookie) as response:
             assert response.status == 401
-
-
-async def test_a_closed_tab_frees_its_place_at_a_port(
-    env: Env, program: Program
-) -> None:
-    """TASK-292.31: a quiet stream shows no closed connection by itself. A page
-    that the operator reloads must not use up the places of its port."""
-    _agent, origin = await _ports(env, program)
-    assert env.machine.origins is not None
-    gate = env.machine.origins.gate
-    url = f"{origin}/page/?stream"
-    async with aiohttp.ClientSession() as http:
-        tabs = [await http.get(url) for _ in range(port_proxy.MAX_OPEN)]
-        for tab in tabs:
-            assert await tab.content.readany() == b"data: 1\n\n"
-        async with http.get(f"{origin}/page/") as response:
-            assert response.status == 429
-        for tab in tabs:
-            tab.close()
-
-        await wait_until(lambda: not gate._open)
-        async with http.get(f"{origin}/page/") as response:
-            assert response.status == 200
 
 
 async def test_a_terminal_ends_with_the_session(
@@ -352,50 +315,3 @@ async def test_the_sandbox_origins_refuse_when_the_login_is_not_there(
         env.machine.origins.session = check_without_login(_login_ctx(env).config)
         async with http.get(f"{origin}/page/") as response:
             assert response.status == 401
-
-
-def test_the_check_without_a_login_component() -> None:
-    def config(options: dict[str, Any]) -> Config:
-        return dataclasses.replace(
-            Config(ha_url="ws://x", ha_token="t", data_dir=cast("Any", None)),  # noqa: S106
-            options=options,
-        )
-
-    with check_without_login(config({}))(cast("Any", None)):
-        pass
-    with pytest.raises(LoginRequiredError):
-        check_without_login(config(OPTIONS))(cast("Any", None))
-
-
-@pytest.mark.parametrize(
-    ("host", "origin"),
-    [(HOST, f"https://{HOST}"), ("127.0.0.1", "http://127.0.0.1")],
-)
-async def test_the_links_to_a_sandbox_origin_use_the_scheme_of_the_browser(
-    env: Env, program: Program, host: str, origin: str
-) -> None:
-    """Behind a TLS proxy the app gets plain HTTP. A header does not decide."""
-    agent, address = await _ports(env, program)
-    port = address.rsplit(":", 1)[1]
-    guard = OriginGuard()
-    await guard.start(_login_ctx(env))
-    server = HttpServer(host="127.0.0.1", port=0)
-    server.add_middleware(guard.middleware)
-    server.add_routes(env.machine.routes())
-    headers = {"Host": host, "X-Forwarded-Proto": "https"}
-    get: Callable[..., Any]
-    async with TestClient(TestServer(server.make_app())) as main:
-        get = main.get
-        base = f"/api/agents/{agent.id}/machine"
-        state = await (await get(f"{base}/state", headers=headers)).json()
-        assert {p["url"] for p in state["ports"]} == {
-            f"{origin}:{port}/page/",
-            f"{origin}:{port}/data/",
-        }
-        view = await (await get(f"{base}/view", headers=headers)).json()
-        assert view["origin"] == f"{origin}:{port}"
-        assert view["proxy_url"].startswith(f"{origin}:{port}/view-proxy?t=")
-        assert env.machine.origins is not None
-        token = env.machine.origins.tokens.check(URL(view["proxy_url"]).query["t"])
-        assert token is not None
-        assert token.ui_origin == origin

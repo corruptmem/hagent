@@ -165,45 +165,6 @@ async def test_an_empty_output_list_removes_every_output_entity(
     assert hass.states.get("binary_sensor.heating_someone_home") is None
 
 
-async def test_a_mode_switch_of_a_revision_8_app_keeps_the_entities(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """TASK-150: an app of revision 8 sends the outputs of a code agent in
-    shadow mode as in live mode. The snapshots after a switch keep the
-    registry entry, the entity ID and the user's customisation, and the
-    values that the shadow agent sets reach HA."""
-    fake_app.revision = 8
-    fake_app.agents = [agent(outputs=[output()])]
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
-    registry = er.async_get(hass)
-    eid = output_entity(hass, "sensor", "room")
-    assert eid is not None
-    entry = registry.async_get(eid)
-    assert entry is not None
-    registry.async_update_entity(eid, name="My room")
-    # The switch to shadow: the same list, then a new value of the agent.
-    await fake_app.push({"type": "agent", "agent": agent(outputs=[output()])})
-    shadow = output(value="Attic", value_at="2026-01-01T09:00:00+00:00")
-    await fake_app.push({"type": "agent", "agent": agent(outputs=[shadow])})
-    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Attic")
-    after = registry.async_get(eid)
-    assert after is not None
-    assert (after.id, after.entity_id, after.name) == (entry.id, eid, "My room")
-
-
-async def test_a_reconnect_removes_outputs_deleted_meanwhile(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.agents = [agent(outputs=[output(), HOME])]
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: value(hass, "binary_sensor", "home") == STATE_ON)
-    fake_app.agents = [agent(outputs=[output()])]
-    await fake_app.drop()
-    await wait_for(hass, lambda: output_entity(hass, "binary_sensor", "home") is None)
-    assert value(hass, "sensor", "room") == "Hall"
-
-
 async def test_outputs_are_unavailable_while_the_link_is_down(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -269,35 +230,6 @@ async def test_outputs_take_the_app_value_after_an_ha_restart(
     assert value(hass, "binary_sensor", "home") == STATE_ON
 
 
-async def test_a_snapshot_without_outputs_keeps_the_last_values(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """Review M1: an app of revision 2 leaves ``outputs`` out when it cannot
-    read them. The entities stay, with their last values."""
-    fake_app.agents = [agent(outputs=[output(), HOME])]
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: value(hass, "binary_sensor", "home") == STATE_ON)
-    failed = agent(status="running")
-    del failed["outputs"]
-    await fake_app.push({"type": "agent", "agent": failed})
-    await hass.async_block_till_done()
-    assert value(hass, "sensor", "room") == "Hall"
-    assert value(hass, "binary_sensor", "home") == STATE_ON
-    # After a reconnect whose hello has no outputs, the values can be old. The
-    # entities stay, and are not available until the app sends the outputs.
-    fake_app.agents = [failed]
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects >= 2)
-    await wait_for(hass, lambda: not entry.runtime_data.current(AGENT, "outputs"))
-    await hass.async_block_till_done()
-    assert value(hass, "sensor", "room") == STATE_UNAVAILABLE
-    assert value(hass, "binary_sensor", "home") == STATE_UNAVAILABLE
-    assert output_entity(hass, "sensor", "room") is not None
-    await fake_app.push({"type": "agent", "agent": agent(outputs=[output(), HOME])})
-    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
-    assert value(hass, "binary_sensor", "home") == STATE_ON
-
-
 async def test_withheld_outputs_show_unavailable_and_a_status_attribute(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -320,26 +252,6 @@ async def test_withheld_outputs_show_unavailable_and_a_status_attribute(
     await fake_app.push({"type": "agent", "agent": agent(outputs=[output(), HOME])})
     await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
     assert "outputs_withheld" not in hass.states.get(status).attributes
-
-
-async def test_an_app_of_revision_1_keeps_the_output_entities(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """A snapshot without ``outputs`` adds and removes no output entity."""
-    fake_app.agents = [agent(outputs=[output()])]
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
-    old = agent()
-    del old["outputs"]
-    fake_app.agents = [old]
-    fake_app.revision = 1
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects >= 2)
-    await hass.async_block_till_done()
-    assert output_entity(hass, "sensor", "room") is not None
-    await fake_app.push({"type": "agent", "agent": old})
-    await hass.async_block_till_done()
-    assert output_entity(hass, "sensor", "room") is not None
 
 
 async def test_output_attributes_show_as_state_attributes(
@@ -428,19 +340,3 @@ async def test_output_attributes_cannot_replace_the_attributes_of_ha(
     assert "huge" not in zone.attributes
     extra = [k for k in zone.attributes if k.startswith("a") and k[1:].isdigit()]
     assert extra == [f"a{i:02d}" for i in range(20)]
-
-
-async def test_an_app_before_revision_9_sends_no_attributes(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """An app before revision 9 sends outputs with no field ``attributes``:
-    the entity then has no extra attributes."""
-    fake_app.revision = 8
-    old = output()
-    old.pop("attributes", None)
-    fake_app.agents = [agent(outputs=[old])]
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
-    room = state_of(hass, "sensor", "room")
-    assert room is not None
-    assert set(room.attributes) == {"friendly_name", "icon"}

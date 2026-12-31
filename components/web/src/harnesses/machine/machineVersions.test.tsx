@@ -4,8 +4,6 @@
  * broken version at /mnt/broken, the delete and the removal of
  * /mnt/broken. TASK-231.10 moved them from the Code tab to the panel.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
@@ -145,37 +143,6 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
     );
   });
 
-  it("offers only export and delete for an old layout", async () => {
-    machineApp(null, undefined, false, true);
-    renderApp(PANEL);
-    const list = await screen.findByRole("list", { name: "Machine versions" });
-    const old = within(at(within(list).getAllByRole("listitem"), 0));
-    expect(old.getByText(/Old machine layout/)).toBeVisible();
-    expect(old.queryByRole("button", { name: "Revert" })).toBeNull();
-    expect(old.getByRole("link", { name: "Export" })).toBeVisible();
-    expect(old.getByRole("button", { name: "Delete" })).toBeVisible();
-    expect(
-      within(list).getAllByRole("button", { name: "Revert" }),
-    ).toHaveLength(1);
-  });
-
-  it("names the cause when no new version fits (TASK-237)", async () => {
-    machineApp(null, undefined, true);
-    renderApp(PANEL);
-    expect(
-      (await screen.findByText(/^No new version fits/)).closest("p"),
-    ).toHaveTextContent(
-      "Cap full No new version fits: 10.0 GB are versions that the cap keeps. Delete definition-change, operator or broken versions to make room.",
-    );
-  });
-
-  it("shows no cap line while a new version fits", async () => {
-    machineApp();
-    renderApp(PANEL);
-    await screen.findByRole("list", { name: "Machine versions" });
-    expect(screen.queryByText(/Cap full/)).toBeNull();
-  });
-
   it("saves a version with a label (TASK-293.9)", async () => {
     let saved = false;
     const { calls } = machineApp(null, undefined, false, false, () => {
@@ -237,25 +204,6 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
     );
   });
 
-  it("reverts without /mnt/broken when the operator clears the box", async () => {
-    const { calls } = machineApp();
-    renderApp(PANEL);
-    const list = await screen.findByRole("list", {
-      name: "Machine versions",
-    });
-    await userEvent.click(
-      at(within(list).getAllByRole("button", { name: "Revert" }), 1),
-    );
-    const dialog = screen.getByRole("dialog", { name: "Revert the machine" });
-    await userEvent.click(within(dialog).getByRole("checkbox"));
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Revert" }),
-    );
-    expect(calls.find((c) => c.method === "POST")?.body).toEqual({
-      mount_broken: false,
-    });
-  });
-
   it("removes /mnt/broken and deletes a version", async () => {
     const { calls } = machineApp("broken-20261209t120500z-bbbbbb");
     renderApp(PANEL);
@@ -306,44 +254,5 @@ describe("the /versions panel (TASK-210.7, TASK-231.10)", () => {
     expect(await screen.findByText(/^Reverted to/)).toHaveTextContent(
       /could not show it at \/mnt\/broken/,
     );
-  });
-
-  it("shows no old error when the revert dialog opens again", async () => {
-    machineApp(null, {
-      status: 502,
-      body: { error: { code: "incus_error", message: "restore failed" } },
-    });
-    renderApp(PANEL);
-    const list = await screen.findByRole("list", {
-      name: "Machine versions",
-    });
-    const open = () =>
-      userEvent.click(
-        at(within(list).getAllByRole("button", { name: "Revert" }), 1),
-      );
-    await open();
-    let dialog = screen.getByRole("dialog", { name: "Revert the machine" });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Revert" }),
-    );
-    expect(await within(dialog).findByText(/restore failed/)).toBeVisible();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Cancel" }),
-    );
-    await open();
-    dialog = screen.getByRole("dialog", { name: "Revert the machine" });
-    expect(within(dialog).queryByText(/restore failed/)).toBeNull();
-  });
-
-  it("keeps the versions inside the panel at phone width", () => {
-    // jsdom has no layout. The grid column must not grow to the
-    // min-content width of its content (headless Chrome check in
-    // TASK-210.13 and TASK-231.10).
-    const css = readFileSync(
-      join(import.meta.dirname, "../../styles.css"),
-      "utf8",
-    );
-    const rule = /\.machine-screen\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(rule).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
 });

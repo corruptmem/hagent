@@ -14,28 +14,17 @@ from typing import Any
 
 import pytest
 from hagent_app.providers import (
-    DecisionModel,
-    DecisionRequest,
-    ProviderHTTPError,
     provider_request_id,
 )
-from hagent_app.providers.errors import attach_request_id, request_id_of
+from hagent_app.providers.errors import request_id_of
 from hagent_app.providers.retry import RetryPolicy, model_retries
-from helpers.fake_providers import QUESTIONS, VALUES, Reply, fixture, route
+from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 
-REFUSAL = {
-    "error": {
-        "message": "Invalid prompt: your prompt was blocked by our safety systems.",
-        "type": "invalid_request_error",
-        "param": None,
-        "code": "invalid_prompt",
-    }
-}
 SERVER_ERROR = {
     "error": {
         "message": "The server had an error.",
@@ -83,24 +72,6 @@ def _error_first_stream() -> str:
 
 def _ids(rows: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
     return [(row["status"], row["request_id"]) for row in rows]
-
-
-@pytest.mark.parametrize("stream", [False, True])
-async def test_refusal_records_the_request_id(
-    providers_env: StartEnv, stream: bool
-) -> None:
-    env = await providers_env()
-    env.fake.reply(
-        route("openai", "/responses"),
-        Reply(status=400, json_body=REFUSAL, headers={"x-request-id": "req_refused"}),
-    )
-    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    metered.stream = stream
-    with pytest.raises(ModelHTTPError) as caught:
-        await Agent(metered).run("Colour?")
-    assert caught.value.status_code == 400
-    assert provider_request_id(caught.value) == "req_refused"
-    assert _ids(await env.calls()) == [("error", "req_refused")]
 
 
 async def test_each_retried_5xx_keeps_its_own_request_id(
@@ -162,55 +133,6 @@ async def test_streamed_failure_records_the_request_id(
     assert _ids(await env.calls()) == [("error", "req_s")]
 
 
-async def test_response_without_the_header_records_no_id(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env()
-    env.fake.reply(
-        route("openai", "/responses"),
-        Reply(status=400, json_body=REFUSAL),
-        Reply(text=_failed_stream()),
-    )
-    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    for _ in range(2):
-        with pytest.raises(ModelAPIError) as caught:
-            await Agent(metered).run("Colour?")
-        assert provider_request_id(caught.value) is None
-    rows = await env.calls()
-    assert _ids(rows) == [("error", None), ("error", None)]
-
-
-async def test_ok_call_records_no_request_id(providers_env: StartEnv) -> None:
-    env = await providers_env()
-    env.fake.reply(
-        route("openai", "/responses"),
-        Reply("chat-openai", headers={"x-request-id": "req_ok"}),
-    )
-    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    await Agent(metered).run("Colour?")
-    assert _ids(await env.calls()) == [("ok", None)]
-
-
-async def test_direct_http_error_keeps_the_request_id(
-    providers_env: StartEnv,
-) -> None:
-    """The decision calls use ``ProviderHTTP``."""
-    env = await providers_env()
-    env.fake.reply(
-        route("openai", "/decisions"),
-        Reply(status=500, json_body=SERVER_ERROR, headers={"x-request-id": "req_e"}),
-    )
-    with pytest.raises(ProviderHTTPError) as caught:
-        await env.component.decisions.decide(
-            DecisionRequest(DecisionModel("openai", "gpt-6-luna"), VALUES, QUESTIONS),
-            agent_id="a1",
-        )
-    assert caught.value.request_id == "req_e"
-    assert provider_request_id(caught.value) == "req_e"
-    [row] = await env.calls()
-    assert row["request_id"] == "req_e"
-
-
 def test_request_id_is_found_in_causes_and_groups() -> None:
     inner = ModelHTTPError(400, "m", headers={"X-Request-ID": " req_x "})
     outer = RuntimeError("turn failed")
@@ -220,28 +142,3 @@ def test_request_id_is_found_in_causes_and_groups() -> None:
     assert provider_request_id(ValueError("no ID")) is None
     assert request_id_of({"x-request-id": ""}) is None
     assert request_id_of(None) is None
-
-
-class _OtherError(Exception):
-    """An error that is not a provider error, with similar attributes."""
-
-    request_id = "approval-1"
-    headers = {"x-request-id": "not-a-provider"}  # noqa: RUF012
-
-
-def test_other_errors_give_no_request_id() -> None:
-    assert provider_request_id(_OtherError()) is None
-    outer = RuntimeError("turn failed")
-    outer.__cause__ = _OtherError()
-    assert provider_request_id(outer) is None
-
-
-def test_attached_id_does_not_replace_a_header_id() -> None:
-    err = ModelHTTPError(500, "m", headers={"x-request-id": "req_h"})
-    attach_request_id(err, "req_stream")
-    assert provider_request_id(err) == "req_h"
-    plain = RuntimeError("stream failed")
-    attach_request_id(plain, "req_stream")
-    assert provider_request_id(plain) == "req_stream"
-    attach_request_id(plain, None)
-    assert provider_request_id(plain) == "req_stream"

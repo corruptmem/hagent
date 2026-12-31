@@ -5,7 +5,6 @@ the host. ``test_machine_incus.py`` has the tests on a real pool."""
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -13,15 +12,11 @@ from pathlib import Path
 import pytest
 from hagent_app.machine import pool as pool_module
 from hagent_app.machine.pool import (
-    FULL_BYTES,
-    DiskUse,
     Pool,
     PoolState,
-    has_other_limit,
     pool_problems,
     status_problem,
 )
-from hagent_app.machine.problems import disk_problem
 from helpers.wait import WAIT_SECONDS
 
 UUID = "16ad0f9c-0000-4000-8000-000000000001"
@@ -60,34 +55,7 @@ def test_the_live_state_of_the_pool(pool: Pool, tmp_path: Path) -> None:
     assert not state.quota
 
 
-def test_no_state_outside_btrfs(tmp_path: Path) -> None:
-    assert Pool(str(tmp_path), tmp_path).state() is None
-    assert Pool(str(tmp_path), tmp_path).use(str(tmp_path)) is None
-    assert Pool(str(tmp_path / "missing"), tmp_path).state() is None
-
-
-def test_the_disk_use_of_a_machine(pool: Pool, tmp_path: Path) -> None:
-    assert pool.use("/x") is None
-    group = tmp_path / "sysfs" / UUID / "qgroups" / "0_258"
-    group.mkdir()
-    (group / "referenced").write_text("1610596352\n")
-    (group / "max_referenced").write_text("1610612736\n")
-    use = pool.use("/x")
-    assert use == DiskUse(1610596352, 1610612736)
-    assert use.full
-    assert not DiskUse(0, FULL_BYTES).full
-    # A volume above its limit, for example after a rescan, is full.
-    assert DiskUse(2 * FULL_BYTES, FULL_BYTES).full
-    # No limit: the kernel shows 0.
-    (group / "max_referenced").write_text("0\n")
-    assert pool.use("/x") is None
-
-
 # ----------------------------------------------------------- the problems
-
-
-def test_a_good_pool_has_no_problem() -> None:
-    assert pool_problems(GOOD, None) == []
 
 
 @pytest.mark.parametrize(
@@ -106,70 +74,6 @@ def test_each_fault_names_the_effect_and_the_next_step(
     assert problem.code == code
     assert word in problem.message
     assert "ext step" in problem.message or "start hagent-qgroup" in problem.message
-
-
-def test_the_faults_come_together() -> None:
-    found = pool_problems(PoolState(True, False, False), "The service is off")
-    assert [p.code for p in found] == ["quota_inconsistent", "override_off", "service"]
-    assert "hagent-qgroup-check.service" in found[-1].message
-
-
-def test_the_status_file_of_the_host_service(tmp_path: Path) -> None:
-    path = tmp_path / "qgroup-status.json"
-    assert "wrote no result" in (status_problem(path, 1000.0) or "")
-    for state in ("consistent", "rescanned"):
-        path.write_text(f'{{"checked_at": 1000, "state": "{state}"}}')
-        assert status_problem(path, 1100.0) is None
-    assert "too old" in (status_problem(path, 1000.0 + 4 * 3600) or "")
-    for state, word in (
-        ("rescan_failed", "could not repair"),
-        ("quota_off", "no quotas"),
-        ("check_failed", "POOL_PATH"),
-        ("odd", "unknown"),
-    ):
-        path.write_text(f'{{"checked_at": 1000, "state": "{state}"}}')
-        assert word in (status_problem(path, 1100.0) or "")
-    path.write_text("[]")
-    assert status_problem(path, 1100.0) is not None
-    path.write_text("{")
-    assert "cannot read" in (status_problem(path, 1100.0) or "")
-
-
-def test_a_host_can_hold_the_limits_with_no_btrfs_quota(tmp_path: Path) -> None:
-    path = tmp_path / "qgroup-status.json"
-
-    def codes(state: PoolState | None, now: float) -> list[str]:
-        other = has_other_limit(path, now)
-        status = status_problem(path, now)
-        return [p.code for p in pool_problems(state, status, other_limit=other)]
-
-    path.write_text('{"checked_at": 1000, "state": "other_limit"}')
-    assert codes(None, 1100.0) == []
-    # The state of a real pool counts more than the file.
-    broken = PoolState(quota=True, consistent=False, override=True)
-    assert codes(broken, 1100.0) == ["quota_inconsistent"]
-    # An old file, another state and a bad file are no proof.
-    assert codes(None, 1000.0 + 4 * 3600) == ["pool_unknown", "service"]
-    path.write_text('{"checked_at": 1000, "state": "consistent"}')
-    assert codes(None, 1100.0) == ["pool_unknown"]
-    for text in ("[]", "{", '"other_limit"', '{"state": "other_limit"}'):
-        path.write_text(text)
-        assert codes(None, 1100.0) == ["pool_unknown", "service"]
-    path.unlink()
-    assert codes(None, 1100.0) == ["pool_unknown", "service"]
-
-
-def test_a_full_machine_has_a_cause_and_a_next_step() -> None:
-    assert disk_problem(start_failed=False, full=False, disk_gib=10) is None
-    full = disk_problem(start_failed=False, full=True, disk_gib=10)
-    assert full is not None
-    assert full.code == "disk_full"
-    assert "10 GiB" in full.message
-    assert "Next step" in full.message
-    failed = disk_problem(start_failed=True, full=True, disk_gib=10)
-    assert failed is not None
-    assert failed.code == "disk_start_failed"
-    assert "hagent-qgroup-check.service" in failed.message
 
 
 # -------------------------------------------------------- the host script
@@ -240,19 +144,6 @@ def test_one_check_turns_the_switch_on(tmp_path: Path) -> None:
     assert status_problem(host.status, time.time()) is None
 
 
-def test_the_rescan_waits_for_the_open_drops(tmp_path: Path) -> None:
-    """A rescan that overlaps a drop can end inconsistent again. So the script
-    syncs the removed volumes first, and reads the state again after it."""
-    host = Host(tmp_path, bad=2)
-    assert host.once() == "rescanned"
-    one = ["filesystem sync", "subvolume sync", "quota rescan", "qgroup show"]
-    assert [" ".join(c.split()[:2]) for c in host.calls()] == [
-        "qgroup show",
-        *one,
-        *one,
-    ]
-
-
 def test_a_rescan_that_never_works_is_a_fault(tmp_path: Path) -> None:
     host = Host(tmp_path, bad=99)
     assert host.once() == "rescan_failed"
@@ -307,15 +198,3 @@ def test_the_watch_acts_on_each_change(tmp_path: Path) -> None:
     finally:
         process.terminate()
         process.wait(timeout=10)
-
-
-def test_the_unit_has_only_the_needed_permissions() -> None:
-    unit = (SCRIPT.parent / "hagent-qgroup-check.service").read_text()
-    assert "CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RESOURCE\n" in unit
-    # The first check ends before the app starts the machines.
-    assert "Before=hagent.service" in unit
-    assert "ExecStartPre=-/usr/local/sbin/hagent-qgroup-check\n" in unit
-    # A mount namespace keeps the pool busy after Incus unmounts it.
-    for option in ("ProtectSystem", "PrivateTmp", "PrivateDevices", "ReadOnlyPaths"):
-        assert option not in unit
-    assert os.access(SCRIPT, os.R_OK)

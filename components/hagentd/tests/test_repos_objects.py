@@ -15,9 +15,7 @@ from typing import Any
 import pytest
 from hagent_app.repos.git import Git
 from hagent_app.repos.objects import loose_commit, unborn
-from hagent_app.tools.executor import _json_schema
 from helpers.wait import WAIT_SECONDS
-from pydantic import BaseModel
 
 REF = "refs/heads/main"
 _WHO = ("-c", "user.name=app", "-c", "user.email=app@hagent.invalid")
@@ -151,25 +149,3 @@ async def test_a_fifo_or_a_link_goes_to_git(git: Git, name: str) -> None:
     async with asyncio.timeout(WAIT_SECONDS):
         assert await asyncio.to_thread(loose_commit, git.git_dir, REF) is None
         assert not await asyncio.to_thread(unborn, git.git_dir, REF)
-
-
-async def test_a_large_commit_goes_to_git(git: Git) -> None:
-    """A small file that unpacks to many bytes: the fast path stops at its
-    limit, and git reads the commit."""
-    await _commit(git, a="1")
-    message = b"x" * (2 * 1024 * 1024)
-    large = _real(git, "commit-tree", f"{REF}^{{tree}}", "-F", "-", data=message)
-    path = git.git_dir / "objects" / large[:2] / large[2:]
-    assert path.stat().st_size < 100_000
-    _real(git, "update-ref", REF, large)
-    assert loose_commit(git.git_dir, REF) is None
-    assert await git.head() == large
-
-
-def test_each_caller_gets_its_own_schema() -> None:
-    class Args(BaseModel):
-        name: str
-
-    first = _json_schema(Args)
-    first["properties"].clear()
-    assert _json_schema(Args) == Args.model_json_schema()

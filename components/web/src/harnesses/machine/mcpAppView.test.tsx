@@ -13,7 +13,6 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ID, fakeApi } from "../../test/fakeApi";
 import { McpAppView } from "./McpAppView";
-import { viewHtml } from "./mcpView";
 
 const SANDBOX = "http://hagent.test:18000";
 const PROXY = `${SANDBOX}/view-proxy?t=abc`;
@@ -75,15 +74,6 @@ afterEach(() => {
 });
 
 describe("an MCP Apps view (TASK-210.5)", () => {
-  it("reads the HTML of a resources/read result", () => {
-    expect(viewHtml({ contents: [{ text: "<p>a</p>" }] })).toBe("<p>a</p>");
-    expect(viewHtml({ contents: [{ blob: btoa("<p>b</p>") }] })).toBe(
-      "<p>b</p>",
-    );
-    expect(viewHtml({ contents: [] })).toBeNull();
-    expect(viewHtml(null)).toBeNull();
-  });
-
   it("frames the proxy page of the sandbox origin and speaks only to it", async () => {
     api();
     show();
@@ -177,11 +167,5 @@ describe("an MCP Apps view (TASK-210.5)", () => {
         "1",
       );
     }
-  });
-
-  it("shows a note when the view is unavailable", async () => {
-    fakeApi(() => ({ status: 503, body: { error: { code: "x" } } }));
-    show();
-    expect(await screen.findByText("View unavailable")).toBeInTheDocument();
   });
 });

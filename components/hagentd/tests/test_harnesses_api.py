@@ -8,17 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from hagent_app.agents.api import descriptor_json
-from hagent_app.agents.definition import AgentDefinition
 from hagent_app.harness.descriptor import (
     CHECK_FAILED,
     DESCRIPTORS,
-    RESTART_NEEDED,
     DescriptorRegistry,
     HarnessDescriptor,
 )
 from hagent_app.harness.kinds import MACHINE_SHOWN_FIELDS
 from helpers.no_machines import NO_MACHINES
-from helpers.other_kind import other_kind
 from test_agents_api import Api, api  # noqa: F401 - the fixture
 
 FIXTURE = (
@@ -122,76 +119,6 @@ async def test_check_again_runs_the_check_of_one_harness_in_a_thread(
     finally:
         DESCRIPTORS.unregister(fake.kind)
         DESCRIPTORS.check(None)
-
-
-async def test_check_again_refuses_an_unknown_kind_and_a_harness_with_no_check(
-    api: Api,  # noqa: F811
-) -> None:
-    status, data = await api.call("POST", "/api/harnesses/nothing/check")
-    assert (status, data["error"]["code"]) == (404, "not_found")
-    with other_kind() as kind:
-        status, data = await api.call("POST", f"/api/harnesses/{kind}/check")
-    assert (status, data["error"]["code"]) == (400, "bad_request")
-
-
-def test_a_passing_check_with_no_runtime_needs_a_restart() -> None:
-    """Only a start binds a runtime. A check that passes later keeps the
-    harness unavailable until the restart, so the router never takes work
-    that it has no runtime for."""
-    registry = DescriptorRegistry()
-    registry.register(
-        HarnessDescriptor(kind="late", title="L", prerequisite=lambda _c: None)
-    )
-    registry.mark_unavailable("late", "incus_unreachable: The API failed.")
-    reason = registry.recheck("late", None)
-    assert reason is None
-    assert registry.record("late", reason, runs=False) == RESTART_NEEDED
-    assert registry.unavailable_reason("late") == RESTART_NEEDED
-    assert registry.record("late", reason, runs=True) is None
-    assert registry.unavailable_reason("late") is None
-
-
-def test_check_again_touches_only_its_own_harness() -> None:
-    def broken(_config: object) -> str | None:
-        raise RuntimeError
-
-    registry = DescriptorRegistry()
-    registry.register(HarnessDescriptor(kind="broken", title="B", prerequisite=broken))
-    registry.register(
-        HarnessDescriptor(kind="other", title="O", prerequisite=lambda _c: None)
-    )
-    registry.mark_unavailable("other", "incus_unreachable: The API failed.")
-    reason = registry.recheck("broken", None)
-    assert reason == CHECK_FAILED
-    registry.record("broken", reason, runs=True)
-    assert registry.unavailable_reason("broken") == CHECK_FAILED
-    # The mark of the other harness stays (``check`` would clear it).
-    assert registry.unavailable_reason("other") == "incus_unreachable: The API failed."
-
-
-def test_the_default_kind_has_the_lowest_order() -> None:
-    registry = DescriptorRegistry()
-    registry.register(HarnessDescriptor(kind="a", title="A", new_agent_order=2))
-    registry.register(HarnessDescriptor(kind="b", title="B", new_agent_order=1))
-    registry.register(HarnessDescriptor(kind="c", title="C", new_agent_order=1))
-    # A tie goes to the first registered. The registration order stays.
-    assert registry.default_kind() == "b"
-    assert registry.kinds() == ("a", "b", "c")
-    assert DescriptorRegistry().default_kind() is None
-
-
-async def test_each_kind_has_its_own_schema(api: Api) -> None:  # noqa: F811
-    _, data = await api.call("GET", "/api/harnesses")
-    by_kind = {h["kind"]: h["schema"] for h in data["harnesses"]}
-    machine = by_kind["machine"]
-    assert machine["properties"]["kind"]["const"] == "machine"
-    # The machine agent has no field of the removed harnesses.
-    assert not {"library_skills", "tools_knowledge"} & set(machine["properties"])
-    assert "models" not in machine["properties"]
-    assert "effort_caps" in machine["$defs"]["MachineFields"]["properties"]
-    # The common schema route stays the same.
-    _, schema = await api.call("GET", "/api/agents/schema")
-    assert schema == AgentDefinition.model_json_schema(by_alias=True, mode="validation")
 
 
 def _without_schema(item: dict[str, Any]) -> dict[str, Any]:

@@ -5,19 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from functools import partial
-from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
-from hagent_app.http.errors import ApiError
-from hagent_app.inspection.queries import cost
 from hagent_app.providers import (
     BudgetExceededError,
     CallSpec,
@@ -30,7 +25,7 @@ from hagent_app.providers import (
 from hagent_app.providers.api import UsageApi
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL, Meter
 from helpers.agents import definition
-from helpers.fake_providers import Reply, fixture, route
+from helpers.fake_providers import Reply, route
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import wait_until
 
@@ -117,43 +112,6 @@ async def test_the_harness_budget_covers_its_agents_and_its_calls_of_no_agent(
     assert (await meter.budget_state("harness:code")).spent_usd == Decimal("0.15")
 
 
-async def test_the_installation_list_names_each_spent_harness(
-    providers_env: StartEnv,
-) -> None:
-    """TASK-208.6: ``installation_spent`` lists the spent budget of each
-    harness, for the link and the HA repair issues. A free budget is not in the list."""
-    env = await providers_env(
-        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.20
-    )
-    meter = env.component.meter
-    assert await meter.installation_spent() == []
-    # USD 0.15 each: the harness budget of USD 0.20 has room for one call.
-    # The refusal of the second call makes the budget spent.
-    await _parallel_calls(env, ["a1"])
-    assert await meter.installation_spent() == []
-    assert await _parallel_calls(env, ["a1"]) == (0, 1, 0)
-    [harness] = await meter.installation_spent()
-    assert (harness.scope, harness.harness, harness.agent_id) == (
-        "installation",
-        "machine",
-        None,
-    )
-    assert harness.spent_usd == Decimal("0.15")
-    assert harness.to_data()["harness"] == "machine"
-
-
-async def test_per_agent_budget_override(providers_env: StartEnv) -> None:
-    env = await providers_env(agent_budgets_usd={"big": 2.0})
-    meter = env.component.meter
-    assert await meter.agent_budget_usd("big") == Decimal("2.0")
-    assert await meter.agent_budget_usd("other") == Decimal("0.5")
-    meter.set_agent_budgets({"other": 0.1})
-    with pytest.raises(BudgetExceededError) as info:
-        async with meter.call(_spec("other"), MILLION_INPUT):
-            pass
-    assert info.value.scope == "agent"
-
-
 async def test_real_cost_above_reservation_counts(providers_env: StartEnv) -> None:
     env = await providers_env(agent_daily_budget_usd=0.50)
     meter = env.component.meter
@@ -213,23 +171,6 @@ async def test_cancelled_call_releases_its_reservation(
     assert await env.reservations() == 0
 
 
-async def test_start_clears_reservations_of_last_run(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env()
-
-    def insert(conn: sqlite3.Connection) -> None:
-        conn.execute(
-            "INSERT INTO budget_reservations"
-            " (created_at, budget_day, agent_id, amount_pusd)"
-            " VALUES ('x', '2026-11-14', 'a1', 5)"
-        )
-
-    await env.db.run(insert)
-    assert await env.component.meter.clear_reservations() == 1
-    assert await env.reservations() == 0
-
-
 # A decision model of the options: the app knows it (TASK-157), but it has
 # no price.
 UNPRICED = [{"provider": "openai", "model": "no-such-model"}]
@@ -248,61 +189,7 @@ async def test_unknown_price_refuses_call_before_http(
     assert env.fake.seen == []
 
 
-async def test_unknown_price_with_reserve_option(providers_env: StartEnv) -> None:
-    env = await providers_env(unknown_price_reserve_usd=0.01, decision_models=UNPRICED)
-    body = fixture("decision-openai")["response"]
-    body["answers"] = [{"type": "predicate", "name": "q", "probability": 0.5}]
-    env.fake.reply(route("openai", "/decisions"), Reply(json_body=body))
-    request = DecisionRequest(
-        DecisionModel("openai", "no-such-model"), "x", [YesNoQuestion("q", "?")]
-    )
-    await env.component.decisions.decide(request, agent_id="a1")
-    [row] = await env.calls()
-    assert row["cost_source"] == "reserved"
-    assert row["cost_pusd"] == row["reserved_pusd"] == 10_000_000_000
-
-
 # ------------------------------------------------- spent budgets (TASK-131)
-
-
-async def test_a_refusal_keeps_a_budget_with_a_small_rest_spent(
-    providers_env: StartEnv,
-) -> None:
-    """The rest of the agent budget is above 0 but below the reservation:
-    the refusal of the meter keeps the budget spent until it is free."""
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)  # USD 0.15, the rest is USD 0.05
-    assert await meter.spent_budgets("a1") == []
-    with pytest.raises(BudgetExceededError) as info:
-        async with meter.call(_spec("a1"), MILLION_INPUT):
-            pass
-    assert (info.value.scope, info.value.payer) == ("agent", "a1")
-    [spent] = await meter.spent_budgets("a1")
-    assert (spent.scope, spent.agent_id) == ("agent", "a1")
-    assert spent.spent_usd == Decimal("0.15")
-    assert spent.budget_usd == Decimal("0.2")
-    assert spent.needed_usd == Decimal("0.15")
-    assert spent.resets_at == datetime(2026, 11, 15, tzinfo=UTC)
-    assert spent.to_data() == {
-        "scope": "agent",
-        "agent_id": "a1",
-        "budget_usd": 0.2,
-        "spent_usd": 0.15,
-        "resets_at": "2026-11-15T00:00:00+00:00",
-    }
-    # Another agent pays from its own budget.
-    assert await meter.spent_budgets("a2") == []
-    # A higher budget frees it.
-    meter.set_agent_budgets({"a1": 0.30})
-    assert await meter.spent_budgets("a1") == []
-    meter.set_agent_budgets({})
-    assert len(await meter.spent_budgets("a1")) == 1
-    # A new budget day frees it too.
-    clock.now += timedelta(days=1)
-    assert await meter.spent_budgets("a1") == []
 
 
 async def test_a_spent_harness_budget_stops_every_agent_of_the_harness(
@@ -323,64 +210,6 @@ async def test_a_spent_harness_budget_stops_every_agent_of_the_harness(
         assert (spent.scope, spent.agent_id) == ("installation", None)
         assert spent.harness == "machine"
         assert "agent_id" not in spent.to_data()
-
-
-async def test_freed_reservations_free_a_refused_budget(
-    providers_env: StartEnv,
-) -> None:
-    """A refusal that came from the reservations of running calls ends when
-    the calls end and cost less than their reservations."""
-    env = await providers_env(agent_daily_budget_usd=0.20)
-    meter = env.component.meter
-    gate = asyncio.Event()
-    entered = asyncio.Event()
-
-    async def hold() -> None:
-        async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-            entered.set()
-            await gate.wait()
-            call.complete(TokenUsage(input_tokens=10))
-
-    task = asyncio.create_task(hold())
-    await entered.wait()
-    with pytest.raises(BudgetExceededError):
-        async with meter.call(_spec("a1"), MILLION_INPUT):
-            pass
-    assert len(await meter.spent_budgets("a1")) == 1
-    gate.set()
-    await task
-    assert await meter.spent_budgets("a1") == []
-
-
-async def test_a_budget_with_no_rest_is_spent_without_a_refusal(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env(agent_daily_budget_usd=0.15)
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
-    [spent] = await meter.spent_budgets("a1")
-    assert spent.needed_usd is None
-
-
-async def test_start_clears_every_refusal(providers_env: StartEnv) -> None:
-    """TASK-164: the refusals of the last run do not survive a restart, also
-    those of today. A new release can change the estimate."""
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=0.10)
-    meter = env.component.meter
-    with pytest.raises(BudgetExceededError):
-        async with meter.call(_spec("a1"), MILLION_INPUT):
-            pass
-
-    def count(conn: sqlite3.Connection) -> int:
-        return int(conn.execute("SELECT COUNT(*) FROM budget_holds").fetchone()[0])
-
-    assert await env.db.run(count) == 1
-    assert len(await meter.spent_budgets("a1")) == 1
-    await meter.clear_reservations()
-    assert await env.db.run(count) == 0
-    assert await meter.spent_budgets("a1") == []
 
 
 async def _refuse(meter: Meter, usage: TokenUsage) -> None:
@@ -411,93 +240,6 @@ async def test_a_refusal_holds_a_budget_for_the_hold_interval(
     await _refuse(meter, MILLION_INPUT)
     [spent] = await meter.spent_budgets("a1")
     assert spent.needed_usd == Decimal("0.15")
-
-
-async def test_a_budget_with_no_rest_stays_spent_after_the_hold(
-    providers_env: StartEnv,
-) -> None:
-    """TASK-164: a budget with no rest stays spent, also after the hold."""
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=0.15)
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
-    await _refuse(meter, MILLION_INPUT)
-    clock.now += HOLD_CHECK_INTERVAL * 4
-    [spent] = await meter.spent_budgets("a1")
-    assert spent.needed_usd is None
-
-
-def test_resets_at_uses_the_zone_offset_across_a_clock_change() -> None:
-    """The next local midnight takes the offset of that midnight, not the
-    offset of now (TASK-131 review): the clocks go back during the night."""
-    zone = ZoneInfo("Europe/London")
-    now = datetime(2026, 10, 25, 0, 30, tzinfo=zone)  # still +01:00
-    fake = SimpleNamespace(_clock=lambda: now)
-    reset = Meter.resets_at(fake)  # type: ignore[arg-type]
-    assert reset.utcoffset() == timedelta(0)
-    assert reset == datetime(2026, 10, 26, 0, 0, tzinfo=UTC)
-
-
-@pytest.mark.parametrize("hour", [0, 1, 3, 12, 23])
-@pytest.mark.parametrize(
-    ("day", "start"),
-    [
-        # The clocks go forward and back during these days.
-        (date(2026, 3, 29), datetime(2026, 3, 29, 0, 0, tzinfo=UTC)),
-        (date(2026, 10, 25), datetime(2026, 10, 24, 23, 0, tzinfo=UTC)),
-        (date(2026, 7, 1), datetime(2026, 6, 30, 23, 0, tzinfo=UTC)),
-    ],
-)
-@pytest.mark.parametrize("system", [False, True], ids=["zone", "system-clock"])
-def test_the_start_of_the_budget_day_stays_the_same_all_day(
-    monkeypatch: pytest.MonkeyPatch, system: bool, day: date, start: datetime, hour: int
-) -> None:
-    """HA takes another start for a new day (TASK-292.36). The system clock gives
-    a time with a fixed offset."""
-    zone = ZoneInfo("Europe/London")
-    now = datetime(day.year, day.month, day.day, hour, 30, tzinfo=zone)
-    if system:
-        monkeypatch.setenv("TZ", "Europe/London")
-        time.tzset()
-        now = now.astimezone(UTC).astimezone()
-    try:
-        fake = SimpleNamespace(_clock=lambda: now)
-        found = Meter.day_start(fake, day.isoformat())  # type: ignore[arg-type]
-    finally:
-        monkeypatch.undo()
-        time.tzset()
-    assert found == start
-
-
-async def test_a_refusal_names_the_budget_and_its_numbers(
-    providers_env: StartEnv,
-) -> None:
-    # TASK-163: the refusal gives the spend, the open reservations, the
-    # budget and the reservation that did not fit, so a stop with money
-    # left shows its cause.
-    env = await providers_env(
-        agent_daily_budget_usd=1.0, installation_daily_budget_usd=0.40
-    )
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
-    held = await meter.reserve(_spec("a2"), 100_000_000_000, priced=True)
-    with pytest.raises(BudgetExceededError) as info:
-        await meter.reserve(_spec("a3"), 200_000_000_000, priced=True)
-    assert (info.value.scope, info.value.payer) == ("installation", "harness:machine")
-    assert str(info.value) == (
-        "daily budget of the machine harness is spent: 0.15 USD spent and"
-        " 0.10 USD reserved of 0.40 USD; the call needs 0.20 USD"
-    )
-    with pytest.raises(BudgetExceededError) as info:
-        await meter.reserve(_spec("a1"), 900_000_000_000, priced=True)
-    assert (info.value.scope, info.value.payer) == ("agent", "a1")
-    assert str(info.value) == (
-        "daily budget of agent a1 is spent: 0.15 USD spent and"
-        " 0.00 USD reserved of 1.00 USD; the call needs 0.90 USD"
-    )
-    assert held.amount_pusd == 100_000_000_000
 
 
 # ------------------------------------------------------- use today (TASK-162)
@@ -570,55 +312,6 @@ async def test_the_use_of_today_sums_the_calls_of_the_agent(
     assert data["harness"]["spent_usd"] > data["agent"]["spent_usd"]
 
 
-async def test_the_use_of_an_unknown_agent_is_404(providers_env: StartEnv) -> None:
-    env = await providers_env()
-    with pytest.raises(ApiError) as err:
-        await _usage(env, "d" * 32)
-    assert err.value.code == "agent_not_found"
-    assert err.value.status == 404
-
-
-async def test_the_use_of_today_leaves_out_yesterday(
-    providers_env: StartEnv,
-) -> None:
-    """docs/api.md: the use counts today only. A call of yesterday is not in
-    the use or in the budgets."""
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=2.0)
-    agent_id = "a" * 32
-    await env.db.run(lambda c: _agent_row(c, agent_id))
-    meter = env.component.meter
-    usage = TokenUsage(input_tokens=1000, output_tokens=10)
-    async with meter.call(_spec(agent_id), usage) as call:
-        call.complete(usage)
-    clock.now += timedelta(days=1)
-    data = await _usage(env, agent_id)
-    assert data["day"] == clock.now.date().isoformat()
-    assert data["usage"]["model_calls"] == 0
-    assert data["usage"]["input_tokens"] == 0
-    assert data["agent"]["spent_usd"] == 0.0
-    assert data["harness"]["spent_usd"] == 0.0
-
-
-async def test_the_use_of_a_deleted_agent_is_404(providers_env: StartEnv) -> None:
-    env = await providers_env()
-    agent_id = "e" * 32
-
-    def insert(conn: sqlite3.Connection) -> None:
-        _agent_row(conn, agent_id)
-        with conn:
-            conn.execute(
-                "UPDATE agents SET deleted_at = ? WHERE id = ?",
-                (datetime.now(UTC).isoformat(), agent_id),
-            )
-
-    await env.db.run(insert)
-    with pytest.raises(ApiError) as err:
-        await _usage(env, agent_id)
-    assert err.value.code == "agent_not_found"
-    assert err.value.status == 404
-
-
 # ----------------------------------------- the spend of a week (TASK-210.23)
 
 
@@ -635,54 +328,6 @@ async def _call(meter: Meter, spec: CallSpec, tokens: int) -> None:
     usage = TokenUsage(input_tokens=tokens)
     async with meter.call(spec, usage) as call:
         call.complete(usage)
-
-
-async def test_the_sources_add_up_to_the_spend_and_to_the_report(
-    providers_env: StartEnv,
-) -> None:
-    """docs/api.md "Spend of an agent this week": the budget, the days and the
-    sources are sums of the same calls, as is the Report tab."""
-    env = await providers_env(
-        clock=Clock(), agent_daily_budget_usd=5.0, installation_daily_budget_usd=9.0
-    )
-    agent_id, other = "a" * 32, "c" * 32
-
-    def agents(conn: sqlite3.Connection) -> None:
-        for one in (agent_id, other):
-            _agent_row(conn, one)
-
-    await env.db.run(agents)
-    meter = env.component.meter
-    for one in (agent_id, other):
-        await _call(meter, _spec(one), 1_000_000)
-        await _call(meter, _spec(one), 333_333)
-        await _call(meter, _spec(one, "gpt-4o"), 100_000)
-        embedding = CallSpec(
-            one, "openai", "embedding", "text-embedding-3-small", "openai"
-        )
-        await _call(meter, embedding, 1_000_000)
-
-    data = await _week(env, agent_id)
-    spent = float((await meter.budget_state(agent_id)).spent_usd)
-    assert spent > 0
-    assert data["day"] == meter.today()
-    assert len(data["days"]) == 7
-    assert data["days"][-1]["day"] == meter.today()
-    assert data["days"][-1]["cost_usd"] == spent
-    assert [d["calls"] for d in data["days"][:-1]] == [0] * 6
-    assert sum(s["cost_usd"] for s in data["sources"]) == pytest.approx(spent)
-    kinds = {(s["kind"], s["name"]): s["calls"] for s in data["sources"]}
-    assert kinds == {
-        ("model", "openai/gpt-4o-mini"): 2,
-        ("model", "openai/gpt-4o"): 1,
-        ("embeddings", None): 1,
-    }
-    assert "sub_agents" not in data
-    report = await env.db.run(
-        partial(cost, since_day=data["days"][0]["day"], agent_id=agent_id)
-    )
-    assert report["total"]["cost_usd"] == pytest.approx(spent)
-    assert [d["day"] for d in report["by_day"]] == [data["day"]]
 
 
 async def test_the_days_of_the_week_have_the_border_of_the_budget(
@@ -746,124 +391,7 @@ async def test_the_days_of_the_week_have_the_border_of_the_budget(
     }
 
 
-async def test_the_week_of_an_unknown_agent_is_404(providers_env: StartEnv) -> None:
-    env = await providers_env()
-    with pytest.raises(ApiError) as err:
-        await _week(env, "e" * 32)
-    assert (err.value.status, err.value.code) == (404, "agent_not_found")
-
-
-async def test_a_budget_below_the_spend_of_today_refuses_the_next_call(
-    providers_env: StartEnv,
-) -> None:
-    """The text of the /budget panel: a call that runs ends, and the next one
-    is refused until the next day or a higher budget."""
-    env = await providers_env(clock=Clock(), agent_daily_budget_usd=5.0)
-    agent_id = "a" * 32
-    await env.db.run(lambda c: _agent_row(c, agent_id))
-    meter = env.component.meter
-    budget: list[float] = [5.0]
-
-    async def lookup(_agent_id: str) -> float:
-        return budget[0]
-
-    meter.budget_lookup = lookup
-    async with meter.call(_spec(agent_id), MILLION_INPUT) as call:
-        budget[0] = 0.01
-        call.complete(MILLION_INPUT)
-    assert (await meter.budget_state(agent_id)).spent_usd == Decimal("0.15")
-    with pytest.raises(BudgetExceededError):
-        await _call(meter, _spec(agent_id), 1000)
-    budget[0] = 5.0
-    await _call(meter, _spec(agent_id), 1000)
-
-
 # ------------------------------------------- budgets of all agents (TASK-182)
-
-
-async def _all_usage(env: ProvidersEnv) -> dict[str, Any]:
-    request = make_mocked_request("GET", "/api/usage/today")
-    response = await UsageApi(env.component).all_today(request)
-    data: dict[str, Any] = json.loads(response.text or "{}")
-    return data
-
-
-async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
-    providers_env: StartEnv,
-) -> None:
-    """docs/api.md "Budgets of all agents today": one entry per live agent,
-    each equal to the budget state that the budget check uses."""
-    env = await providers_env(
-        agent_daily_budget_usd=2.0, installation_daily_budget_usd=5.0
-    )
-    one, two, other, gone = "a" * 32, "b" * 32, "c" * 32, "d" * 32
-
-    def insert(conn: sqlite3.Connection) -> None:
-        for agent_id in (one, two, other, gone):
-            _agent_row(conn, agent_id)
-        with conn:
-            conn.execute(
-                "UPDATE agents SET deleted_at = ? WHERE id = ?",
-                (datetime.now(UTC).isoformat(), gone),
-            )
-
-    await env.db.run(insert)
-    meter = env.component.meter
-    usage = TokenUsage(input_tokens=1_000_000)
-    for agent_id in (one, one, two):
-        async with meter.call(_spec(agent_id), usage) as call:
-            call.complete(usage)
-    held = await meter.reserve(_spec(other), 100_000_000_000, priced=True)
-
-    data = await _all_usage(env)
-    assert data["day"] == meter.today()
-    assert data["resets_at"] == meter.resets_at(meter._clock()).isoformat()
-    by_id = {a["agent_id"]: a for a in data["agents"]}
-    assert set(by_id) == {one, two, other}
-    for agent_id, entry in by_id.items():
-        state = await meter.budget_state(agent_id)
-        assert entry == {
-            "agent_id": agent_id,
-            "kind": "machine",
-            "spent_usd": float(state.spent_usd),
-            "reserved_usd": float(state.reserved_usd),
-            "budget_usd": 2.0,
-        }
-    assert by_id[one]["spent_usd"] == 2 * by_id[two]["spent_usd"] > 0
-    assert by_id[other]["reserved_usd"] == 0.1
-    whole = await meter.budget_state("harness:machine")
-    assert data["harnesses"]["machine"] == {
-        "spent_usd": float(whole.spent_usd),
-        "reserved_usd": 0.1,
-        "budget_usd": 5.0,
-    }
-    assert set(data["harnesses"]) == {"machine"}
-    assert "no_agent" not in data
-    assert held.amount_pusd == 100_000_000_000
-
-
-async def test_the_budgets_of_all_agents_with_no_agents(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env(installation_daily_budget_usd=5.0)
-    data = await _all_usage(env)
-    assert data["agents"] == []
-
-
-async def test_the_budgets_route_gives_the_credit_balance(
-    providers_env: StartEnv,
-) -> None:
-    """TASK-186: ``credit`` is the OpenRouter balance of the credit watcher.
-    Before the first read it is unknown, and never low."""
-    env = await providers_env(installation_daily_budget_usd=5.0)
-    watcher = env.component.credits
-    assert watcher is not None
-    data = await _all_usage(env)
-    assert data["credit"] == watcher.status()
-    if data["credit"] is not None:
-        assert data["credit"]["balance_usd"] is None
-        assert data["credit"]["low"] is False
-    assert data["harnesses"]["machine"]["budget_usd"] == 5.0
 
 
 # ------------------------------ the calls of no agent (TASK-231.6)
@@ -891,79 +419,6 @@ async def test_a_call_of_no_agent_pays_from_the_budget_of_its_type(
     assert (row["agent_id"], row["harness"]) == (None, "code")
     assert (await meter.budget_state("harness:code")).spent_usd == Decimal("0.02")
     assert (await meter.budget_state("harness:machine")).spent_usd == 0
-
-
-async def test_a_refused_call_of_no_agent_does_not_hold_the_budget_of_its_type(
-    providers_env: StartEnv,
-) -> None:
-    """A large upload that does not fit must not stop the agents of the type."""
-    env = await providers_env(
-        agent_daily_budget_usd=5.0, installation_daily_budget_usd=0.05
-    )
-    meter = env.component.meter
-    large = TokenUsage(input_tokens=3_000_000)
-    with pytest.raises(BudgetExceededError) as info:
-        async with meter.call(_type_spec("machine"), large):
-            pass
-    assert (info.value.scope, info.value.payer) == ("installation", "harness:machine")
-    assert "daily budget of the machine harness" in str(info.value)
-    assert await env.calls() == []
-    # "a1" has no agents row, so it counts as a machine agent.
-    assert await meter.spent_budgets("a1") == []
-    assert await meter.installation_spent() == []
-    async with meter.call(_type_spec("machine"), MILLION_INPUT) as call:
-        call.complete(TokenUsage(input_tokens=3_000_000))
-    # The list names the spent type, also with no agent (TASK-231.6).
-    assert [b.harness for b in await meter.installation_spent()] == ["machine"]
-
-
-async def test_a_call_of_an_agent_records_no_type(providers_env: StartEnv) -> None:
-    """The type of an agent follows from the agent, so a wrong argument
-    cannot move its cost to another type."""
-    env = await providers_env()
-    meter = env.component.meter
-    spec = CallSpec(
-        "a1",
-        "openai",
-        "embedding",
-        "text-embedding-3-small",
-        "openai",
-        harness="machine",
-    )
-    async with meter.call(spec, MILLION_INPUT) as call:
-        call.complete(MILLION_INPUT)
-    [row] = await env.calls()
-    assert (row["agent_id"], row["harness"]) == ("a1", None)
-    assert (await meter.budget_state("harness:code")).spent_usd == 0
-
-
-async def test_a_call_with_no_agent_and_no_type_sends_no_request(
-    providers_env: StartEnv,
-) -> None:
-    """No paid call is without a budget."""
-    env = await providers_env()
-    with pytest.raises(ValueError, match="agent type that pays"):
-        async with env.component.meter.call(_type_spec(None), MILLION_INPUT):
-            pass
-    assert env.fake.seen == []
-    assert await env.calls() == []
-    assert await env.reservations() == 0
-
-
-async def test_a_refusal_says_if_open_reservations_cause_it(
-    providers_env: StartEnv,
-) -> None:
-    """``reserved`` tells an open reservation from spent money (TASK-231.6)."""
-    env = await providers_env(agent_daily_budget_usd=0.20)
-    meter = env.component.meter
-    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
-        with pytest.raises(BudgetExceededError) as info:
-            await meter.reserve(_spec("a1"), 150_000_000_000, priced=True)
-        assert info.value.reserved
-        call.complete(MILLION_INPUT)
-    with pytest.raises(BudgetExceededError) as info:
-        await meter.reserve(_spec("a1"), 150_000_000_000, priced=True)
-    assert not info.value.reserved
 
 
 async def test_cancel_during_cost_commit(

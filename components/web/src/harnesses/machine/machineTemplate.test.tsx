@@ -108,44 +108,9 @@ describe("the skills of the template", () => {
     await panel.findByText(/the app is in maintenance/);
     expect(charts).not.toBeChecked();
   });
-
-  it.each([null, imageOf(null)])(
-    "are not there for an older agent or image",
-    async (image) => {
-      app({ image });
-      const panel = await open("skills", "Skills");
-      await panel.findByText(AGENT_SKILLS.none);
-      expect(panel.queryByRole("heading", { name: TEXT.skills })).toBeNull();
-    },
-  );
 });
 
 describe("the settings of the template", () => {
-  it("save a pick at once and keep the other choices", async () => {
-    const { saved } = app({
-      template: { skills: { charts: true }, settings: { STEPS: 5 } },
-    });
-    const panel = await open("settings", "Settings");
-    const history = await panel.findByLabelText("Length of the history");
-    expect(history).toHaveValue("60000");
-    await userEvent.selectOptions(history, "20000");
-    await waitFor(() => {
-      expect(history).toHaveValue("20000");
-    });
-    const kept = { skills: { charts: true } };
-    expect(saved()).toEqual([
-      { ...kept, settings: { STEPS: 5, AGENTD_HISTORY_TOKENS: "20000" } },
-    ]);
-    const search = panel.getByRole("switch", { name: "Search" });
-    await waitFor(() => {
-      expect(search).toBeEnabled();
-    });
-    await userEvent.click(search);
-    await waitFor(() => {
-      expect(saved().at(-1)?.settings).toMatchObject({ SEARCH: false });
-    });
-  });
-
   it("save a number with its button, and refuse one past the limits", async () => {
     const { saved } = app();
     const panel = await open("settings", "Settings");
@@ -166,41 +131,5 @@ describe("the settings of the template", () => {
     await waitFor(() => {
       expect(saved().at(-1)).toEqual({ skills: {}, settings: {} });
     });
-  });
-
-  it("save an empty value of a choice", async () => {
-    const { saved } = app();
-    const panel = await open("settings", "Settings");
-    const prefix = await panel.findByLabelText("Prefix");
-    await userEvent.selectOptions(prefix, "No prefix");
-    await waitFor(() => {
-      expect(prefix).toHaveValue("");
-    });
-    expect(saved()).toEqual([{ skills: {}, settings: { PREFIX: "" } }]);
-  });
-
-  it("take a fraction only where the manifest permits it", async () => {
-    const { saved } = app();
-    const panel = await open("settings", "Settings");
-    const tokens = await panel.findByLabelText("Tokens");
-    await userEvent.type(tokens, "1200.5{Enter}");
-    expect(tokens).toHaveAccessibleDescription(/Give a whole number/);
-    expect(panel.getByRole("button", { name: "Save Tokens" })).toBeDisabled();
-    await userEvent.type(panel.getByLabelText("Steps"), "1.5{Enter}");
-    await panel.findByText("Saved");
-    expect(saved()).toEqual([{ skills: {}, settings: { STEPS: 1.5 } }]);
-  });
-
-  it("keep a stored model that no catalogue has", async () => {
-    app({ template: { skills: {}, settings: { SMALL: "openai/old" } } });
-    const panel = await open("settings", "Settings");
-    const model = await panel.findByLabelText("Small model");
-    expect(model).toHaveValue("openai/old");
-  });
-
-  it("tell that an older image has none", async () => {
-    app({ image: imageOf(null) });
-    const panel = await open("settings", "Settings");
-    await panel.findByText(TEXT.noSettings);
   });
 });

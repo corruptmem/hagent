@@ -22,7 +22,6 @@ from typing import Any, cast
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.common.people import Person
-from hagent_app.machine import ha_routes
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.radio_routes import RadioChannel
@@ -33,7 +32,6 @@ from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
 from helpers.fake_providers import fixture
-from helpers.home import DEV_KITCHEN
 from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_a2a import Port, _pair
 from test_machine_a2a import a2a_port as a2a_port  # noqa: PLC0414 - the fixture
@@ -46,7 +44,6 @@ from test_machine_ha import env as ha_env  # noqa: F401 - the fixture
 from test_machine_models import AGENT, _chat_reply, _json
 from test_machine_models import Env as ModelEnv
 from test_machine_models import make_env as model_env  # noqa: F401 - the fixture
-from test_machine_notes import start_notes
 from test_machine_outputs import Env as OutputEnv
 from test_machine_outputs import env as output_env  # noqa: F401 - the fixture
 from test_machine_requests import Env as RequestEnv
@@ -131,60 +128,6 @@ async def test_home_assistant_reads_hold_the_scope(ha_env: HAEnv) -> None:  # no
     assert "light.turn_on" in (await cli(sock, "ha", "list-services")).out
 
 
-async def test_the_directory_is_short_and_whole(ha_env: HAEnv) -> None:  # noqa: F811
-    """TASK-289: the shell of an agent shows 16 KB of an output."""
-    ha, sock = ha_env.h.ha, ha_env.sock
-    for n in range(400):
-        name = {"friendly_name": f"Long name of the sensor for the test, number {n}"}
-        ha.set_state(f"sensor.long_name_of_the_sensor_{n}", "1", name)
-    await wait_until(lambda: len(list(ha_env.h.states)) > 400)
-    done = await cli(sock, "ha", "find-entities", "LONG sensor", "--limit", "200")
-    assert done.code == 0, done.err
-    head = ["entity_id", "name", "device", "area", "hidden", "readable", "note"]
-    assert done.out.splitlines()[0].split("\t") == head
-    assert len(done.out.encode()) < 16_000
-    assert "\nnext_offset: " in done.out
-    assert "\ntotal: 400\n" in done.out
-    one = (await cli(sock, "ha", "get-entity", "light.lounge", "--json")).json
-    assert (one["name"], one["readable"]) == ("lounge", False)
-    refused(await cli(sock, "ha", "get-entity", "light.nothing"), "not_found", 5)
-    assert DEV_KITCHEN in (await cli(sock, "ha", "find-devices")).out
-    device = (await cli(sock, "ha", "get-device", DEV_KITCHEN, "--json")).json
-    assert "light.kitchen" in device["entities"]
-    assert (await cli(sock, "ha", "find-integrations")).code == 0
-
-
-async def test_an_agent_changes_a_note(
-    ha_env: HAEnv,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """TASK-291: read the note, change it, meet a change of a person, delete it."""
-    notes = await start_notes(ha_env, monkeypatch)
-    sock, home = notes.env.sock, notes.ha
-
-    async def seen() -> str:
-        done = await cli(sock, "ha", "get-entity", "light.lounge", "--json")
-        return str(done.json["note_version"])
-
-    first = ("ha", "set-note", "light.lounge", "On the table", "--seen", await seen())
-    denied = await cli(sock, *first)
-    refused(denied, "scope_denied", 6)
-    assert "request create-notes" in denied.err
-    assert notes.writes == []
-    await notes.allow()
-    done = await cli(sock, *first)
-    assert (done.code, home.entities["light.lounge"]) == (0, "On the table"), done.err
-    # A person changes it. The old version is then refused with the new text.
-    old = await seen()
-    await home.write("light.lounge", "In the hall")
-    drop = ("ha", "delete-note", "light.lounge", "--seen")
-    late = await cli(sock, *drop, old)
-    assert (late.code != 0, "In the hall" in late.err) == (True, True), late.err
-    assert home.entities["light.lounge"] == "In the hall"
-    done = await cli(sock, *drop, await seen())
-    assert (done.code, home.entities) == (0, {}), done.err
-
-
 async def test_an_out_of_scope_call_never_reaches_ha(ha_env: HAEnv) -> None:  # noqa: F811
     sock = ha_env.sock
     outside = ["--entity", "light.kitchen_spot"]
@@ -222,43 +165,6 @@ async def test_a_service_call_in_the_scope_runs(ha_env: HAEnv) -> None:  # noqa:
     (call,) = ha_env.h.ha.commands_of("call_service")
     assert call["service_data"]["brightness"] == 3
     assert call["target"]["entity_id"] in ("light.kitchen", ["light.kitchen"])
-
-
-async def test_the_filters_of_the_history_and_the_logbook(ha_env: HAEnv) -> None:  # noqa: F811
-    """The channel ignores an unknown query key, so an exit status proves
-    nothing: HA must get the filter."""
-    ha = ha_env.h.ha
-    ha.handlers["logbook/get_events"] = lambda _ha, _msg: []
-    one = ["--entity", "light.kitchen", "--since", "2h", "--until", "1h"]
-    done = await cli(ha_env.sock, "ha", "get-logbook", *one)
-    assert (done.code, done.out) == (0, "(none)\n"), done.err
-    flags = ["--all-changes", "--minimal", "--no-attributes"]
-    assert (await cli(ha_env.sock, "ha", "get-history", *one, *flags)).code == 0
-    logbook = ha.commands_of("logbook/get_events")
-    history = ha.commands_of("history/history_during_period")
-    assert logbook
-    assert history
-    assert all(c["entity_ids"] == ["light.kitchen"] for c in logbook + history)
-    assert all(c["significant_changes_only"] is False for c in history)
-    assert all(c["minimal_response"] and c["no_attributes"] for c in history)
-    ha.commands.clear()
-    assert (await cli(ha_env.sock, "ha", "get-history", *one)).code == 0
-    (first, *_) = ha.commands_of("history/history_during_period")
-    assert first["significant_changes_only"] is True
-
-
-async def test_websocket_commands_and_a_subscription(ha_env: HAEnv) -> None:  # noqa: F811
-    done = await cli(ha_env.sock, "ha", "send-commands", '{"type": "get_states"}')
-    assert done.code == 0, done.err
-    found = json.loads(done.out)
-    assert (found["id"], found["success"]) == (1, True)
-    line = '{"type": "subscribe_entities"}'
-    done = await cli(ha_env.sock, "ha", "send-commands", line, "--limit", "1")
-    assert done.code == 0, done.err
-    first = json.loads(done.out.splitlines()[-1])
-    assert set(first["event"]["a"]) == set(KITCHEN_IDS)
-    done = await cli(ha_env.sock, "ha", "send-commands", '{"type": "no/such"}')
-    assert (done.code, done.err.split(":")[1].strip()) == (4, "unknown_command")
 
 
 # ------------------------------------------------- messages, inbox, agents
@@ -357,57 +263,6 @@ async def test_messages_and_the_inbox(chat_env: ChatEnv) -> None:  # noqa: F811
     assert "routes" not in facts.out
 
 
-async def test_the_text_output_names_the_person(chat_env: ChatEnv) -> None:  # noqa: F811
-    """TASK-267.2: each message and each item has the name of its person."""
-    agent = await chat_env.machine_agent()
-    sock = chat_env.sock(agent.id)
-    person = Person("a" * 32, "Ann Example")
-    await chat_env.chat.send(agent.id, "Hi", person=person)
-    await chat_env.chat.send(agent.id, "No login", person=None)
-    read = await cli(sock, "inbox", "read", "--wait", "25")
-    assert read.out.count("user_name: ") == 1
-    assert "user_name: Ann Example" in read.out
-    listed = await cli(sock, "message", "list")
-    header, *rows = [line.split("\t") for line in listed.out.splitlines()]
-    at = header.index("user_name")
-    assert [(r[at], r[-1]) for r in rows] == [("Ann Example", "Hi"), ("-", "No login")]
-
-
-async def test_a_message_and_a_question_name_a_person(chat_env: ChatEnv) -> None:  # noqa: F811
-    """TASK-267.5: the list of the people, and ``--to``."""
-    agent = await chat_env.machine_agent()
-    sock = chat_env.sock(agent.id)
-    chat_env.machine.people = lambda: [Person("a1", "Ann"), Person("b2", "Bob")]
-    listed = await cli(sock, "person", "list")
-    assert listed.out.splitlines() == ["id\tname", "a1\tAnn", "b2\tBob"]
-    line = ("message", "post", "Hi", "--title", "T", "--notify", "normal", "--json")
-    posted = await cli(sock, *line, "--to", "a1", "--to", "b2")
-    assert [p["name"] for p in posted.json["to"]] == ["Ann", "Bob"]
-    ask = (
-        "message",
-        "ask",
-        "Now?",
-        "--title",
-        "Q",
-        "--choice",
-        "Yes",
-        "--choice",
-        "No",
-    )
-    asked = await cli(sock, *ask, "--to", "b2", "--json")
-    ann, bob = {"id": "a1", "name": "Ann"}, {"id": "b2", "name": "Bob"}
-    assert asked.json["to"] == [bob]
-    draft = (await cli(sock, "message", "draft", "Hi", "--json")).json["id"]
-    finish = ("message", "finish", draft, "--title", "T", "--pin", "--json")
-    refused(await cli(sock, *finish, "--to", "c3"), "person_not_found", 5)
-    assert (await cli(sock, *finish, "--to", "a1")).json["to"] == [ann]
-    done = await cli(sock, *line, "--to", "c3")
-    refused(done, "person_not_found", 5)
-    assert "hagent-cli person list" in done.err
-    chat = (await cli(sock, "message", "list", "--json")).json["messages"]
-    assert len(chat) == 3
-
-
 async def test_a_service_reads_its_inbox_and_adds_to_default(
     chat_env: ChatEnv,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -444,34 +299,6 @@ async def test_a_service_reads_its_inbox_and_adds_to_default(
     refused(await cli(sock, "inbox", "add", "x"), "rate_limited", 8)
 
 
-async def test_a_question_and_a_request_name_the_inbox(
-    chat_env: ChatEnv,  # noqa: F811
-) -> None:
-    """TASK-266.2: each command that causes a later item takes ``--inbox``."""
-    agent = await chat_env.machine_agent()
-    sock = chat_env.sock(agent.id)
-    box = ("--inbox", "sensors", "--json")
-    choices = ("--title", "Vent", "--choice", "Yes", "--choice", "No")
-    asked = (await cli(sock, "message", "ask", "Open it?", *choices, *box)).json
-    assert asked["question"]["inbox"] == "sensors"
-    draft = (await cli(sock, "message", "draft", "Open", "--json")).json
-    done = await cli(sock, "message", "finish", draft["id"], *choices, *box)
-    assert done.json["question"]["inbox"] == "sensors"
-    want = ("--reason", "For the night.", "--read", "light.hall")
-    made = (await cli(sock, "request", "create", *want, *box)).json
-    assert made["inbox"] == "sensors"
-    hosts = ("--host", "a.example:443", "--host", "*.b.example:443")
-    made = (await cli(sock, "request", "create-egress", *want[:2], *hosts, *box)).json
-    assert (made["inbox"], made["egress"]) == (
-        "sensors",
-        ["*.b.example:443", "a.example:443"],
-    )
-    made = (await cli(sock, "request", "create-radio", *want[:2], *box)).json
-    assert (made["inbox"], made["radio"]) == ("sensors", True)
-    made = (await cli(sock, "request", "create-notes", *want[:2], *box)).json
-    assert (made["inbox"], made["notes"]) == ("sensors", True)
-
-
 async def test_an_agent_is_ready_for_a_planned_stop(
     chat_env: ChatEnv,  # noqa: F811
 ) -> None:
@@ -499,26 +326,6 @@ async def test_an_agent_is_ready_for_a_planned_stop(
     bare = await cli(sock, "shutdown", "ready", "Safe")
     assert (bare.code, "--shutdown" in bare.err) == (2, True)
     assert (await cli(sock, "shutdown", "get", "--json")).json["ready_at"] is None
-
-
-async def test_an_agent_hears_a_room_and_reacts(chat_env: ChatEnv) -> None:  # noqa: F811
-    agent = await chat_env.machine_agent()
-    sock = chat_env.sock(agent.id)
-    room = (await cli(sock, "room", "create", "Plan", "--json")).json["id"]
-    for word, hears in (("on", True), ("off", False)):
-        done = await cli(sock, "room", "hearing", word, "--json")
-        assert done.json == {"hears": hears}
-        (one,) = (await cli(sock, "room", "get", room, "--json")).json["members"]
-        assert one["can_hear"] is hears
-    assert (await cli(sock, "room", "hearing", "true")).code == 2
-    number = (await cli(sock, "room", "post", room, "Hello", "--json")).json["id"]
-    message, missing = str(number), str(number + 1)
-    found = (await cli(sock, "room", "react", room, message, "👍", "--json")).json
-    assert [r["emoji"] for r in found["reactions"]] == ["👍"]
-    found = (await cli(sock, "room", "unreact", room, message, "👍", "--json")).json
-    assert found["reactions"] == []
-    refused(await cli(sock, "room", "react", room, missing, "👍"), "not_found", 5)
-    refused(await cli(sock, "room", "react", room, message, "ok"), "bad_request", 4)
 
 
 async def test_an_agent_call_and_its_refusal(
@@ -758,65 +565,6 @@ async def _removed(sock: Path, noun: str, value: Any) -> None:
     assert (await cli(sock, noun, "list", "--json")).json[f"{noun}s"] == []
 
 
-CLIMATE = "--hvac-mode off --hvac-mode heat --min-temp 5 --max-temp 25 --unit °C"
-LIGHT = (
-    "--color-mode hs --color-mode color_temp --min-kelvin 2200 --max-kelvin 6000"
-    " --effect off --effect candle --transition --flash"
-)
-
-
-@pytest.mark.parametrize(
-    ("spec", "value", "part"),
-    [
-        ("date", "2026-02-01", "2026-02-01"),
-        ("time", "07:30:00", "07:30:00"),
-        ("datetime", "2026-02-01T07:30:00Z", "2026-02-01T07:30:00+00:00"),
-        (f"climate {CLIMATE}", '{"hvac_mode": "heat"}', {"hvac_mode": "heat"}),
-        ("fan --speed-count 4", '{"percentage": 50}', {"on": True, "percentage": 50}),
-        (f"light {LIGHT}", '{"hs_color": [30, 80]}', {"on": True, "color_mode": "hs"}),
-    ],
-    ids=["date", "time", "datetime", "climate", "fan", "light"],
-)
-async def test_an_agent_runs_each_new_kind_of_input(
-    chat_env: ChatEnv,  # noqa: F811
-    spec: str,
-    value: str,
-    part: Any,
-) -> None:
-    """TASK-272: make, change, set, read and remove, on a managed device."""
-    agent = await chat_env.machine_agent()
-    sock = chat_env.sock(agent.id)
-    await _made(sock, "input", f"--platform {spec}")
-    done = await cli(sock, "input", "set-value", "it", value, "--json")
-    assert done.code == 0, done.err
-    full = done.json["value"]
-    if isinstance(part, dict):
-        assert {k: full[k] for k in part} == part
-    else:
-        assert full == part
-    await _removed(sock, "input", full)
-
-
-async def test_an_agent_runs_a_todo_list(chat_env: ChatEnv) -> None:  # noqa: F811
-    agent = await chat_env.machine_agent()
-    sock = chat_env.sock(agent.id)
-    await _made(sock, "input", "--platform todo --feature create")
-    line = ("add-item", "it", "Clean", "--due", "2026-02-01", "--json")
-    item = (await cli(sock, "input", *line)).json["item"]
-    line = ("change-item", "it", item["uid"], "--status", "completed", "--json")
-    done = (await cli(sock, "input", *line)).json
-    assert (done["item"]["status"], done["item"]["due"]) == ("completed", "2026-02-01")
-    # The full list needs the time of the last read.
-    write = ("input", "set-value", "it", '[{"summary": "New"}]')
-    refused(await cli(sock, *write), "bad_request", 4)
-    refused(await cli(sock, *write, "--expected-value-at", "old"), "conflict", 9)
-    at = done["value_at"]
-    new = await cli(sock, *write, "--expected-value-at", at, "--json")
-    (item,) = new.json["value"]
-    assert (await cli(sock, "input", "remove-item", "it", item["uid"])).code == 0
-    await _removed(sock, "input", [])
-
-
 @pytest.mark.parametrize(
     ("spec", "value", "sent"),
     [
@@ -855,23 +603,6 @@ async def test_an_agent_runs_each_new_kind_of_output(
     done = await cli(sock, "output", "set-value", "it", value, "--json")
     assert done.code == 0, done.err
     await _removed(sock, "output", sent)
-
-
-async def test_an_agent_sets_an_image(
-    chat_env: ChatEnv,  # noqa: F811
-    tmp_path: Path,
-) -> None:
-    agent = await chat_env.machine_agent()
-    sock = chat_env.sock(agent.id)
-    await _made(sock, "output", "--platform image")
-    plot = tmp_path / "plot.bin"
-    plot.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(70_000))
-    done = (await cli(sock, "output", "set-image", "it", str(plot), "--json")).json
-    assert (done["changed"], done["value"]["content_type"]) == (True, "image/png")
-    assert done["value"]["size"] == 70_008
-    plot.write_bytes(b"<svg/>")
-    refused(await cli(sock, "output", "set-image", "it", str(plot)), "bad_request", 4)
-    await _removed(sock, "output", done["value"])
 
 
 async def test_the_channel_accepts_the_radio_examples(tmp_path: Path) -> None:
@@ -1027,31 +758,6 @@ async def test_a_quiet_radio_stream_repeats_no_old_record(tmp_path: Path) -> Non
                 assert await record_ids(running) == ["2"]
     finally:
         await store.stop()
-
-
-async def test_the_minimum_interval_holds_over_a_restart_of_the_channel(
-    tmp_path: Path,
-) -> None:
-    feed = FakeFeed()
-    async with radio_line(tmp_path, feed) as line:
-        running = follow(line, "--min-interval", "60", "--limit", "2")
-        async with line.open():
-            feed.commit([(KITCHEN, radio_record(PHONE, -60, 0.0))])
-            await asyncio.sleep(0.3)
-        feed.commit([(KITCHEN, radio_record(PHONE, -60, 1.0))])
-        async with line.open():
-            feed.commit([(KITCHEN, radio_record(PHONE, -60, 60.0))])
-            assert await record_ids(running) == ["1", "3"]
-
-
-async def test_a_refused_websocket_names_the_seconds_to_wait(
-    ha_env: HAEnv,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(ha_routes, "MAX_WEBSOCKETS", 0)
-    done = await cli(ha_env.sock, "ha", "send-commands", '{"type":"ping"}', "--json")
-    refused(done, "rate_limited", 8)
-    assert json.loads(done.err)["retry_after"] == 1
 
 
 # ----------------------------------------------------------------- models

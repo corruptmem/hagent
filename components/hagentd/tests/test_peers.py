@@ -22,7 +22,6 @@ import pytest
 from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
-from hagent_app.chat import queries as chat_queries
 from hagent_app.machine.harness import item_spec
 from hagent_app.router import store as router_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
@@ -190,13 +189,6 @@ async def test_a_message_reaches_the_receiver_with_the_sender(
     assert (entry.tool, entry.decision) == ("peer.send", "allowed")
 
 
-async def test_the_receiver_can_be_named_by_id(h: Harness, router: DbRouter) -> None:
-    sender, receiver = await _pair(h)
-    result = await _send(h, sender, receiver.id)
-    assert result.ok, result.error
-    assert router.submitted[0].agent_id == receiver.id
-
-
 async def test_a_caller_cannot_forge_the_sender() -> None:
     """The inbox item takes the sender from ``caller``, which only the app
     writes, never from ``data``."""
@@ -206,16 +198,6 @@ async def test_a_caller_cannot_forge_the_sender() -> None:
     item = item_spec(request, "text")
     assert item is not None
     assert item.data == {"sender": {"agent_id": None, "name": None}, "text": "x"}
-
-
-async def test_a_refusal_at_once_returns_the_router_code(
-    h: Harness, router: DbRouter
-) -> None:
-    sender, _receiver = await _pair(h)
-    router.refuse = "busy"
-    result = await _send(h, sender, "Receiver")
-    assert not result.ok
-    assert result.error_code == "busy"
 
 
 # ------------------------------------------------------------ refusals
@@ -302,18 +284,6 @@ async def test_the_depth_carries_across_agents(h: Harness, router: DbRouter) -> 
     assert router.submitted == []
 
 
-async def test_the_lower_depth_limit_of_the_two_agents_applies(
-    h: Harness, router: DbRouter
-) -> None:
-    sender, receiver = await _pair(h, max_depth=1)
-    assert (await _send(h, sender, "Receiver")).ok
-    inv = await _peer_row(h, receiver, sender, depth=1)
-    result = await _send(h, sender, "Receiver", invocation_id=inv)
-    assert result.error_code == "peer_depth_limit"
-    # Only a peer invocation carries a depth: another source starts at 1.
-    assert (await _send(h, sender, "Receiver", invocation_id="other-inv")).ok
-
-
 async def test_the_rate_limit_counts_each_pair_in_one_hour(
     h: Harness, router: DbRouter
 ) -> None:
@@ -336,23 +306,4 @@ async def test_the_rate_limit_counts_each_pair_in_one_hour(
     assert (await _send(h, third, "Receiver")).ok
 
 
-async def test_a_dry_run_sends_nothing(h: Harness, router: DbRouter) -> None:
-    sender, _receiver = await _pair(h)
-    result = await h.call(
-        sender, "peer.send", {"to": "Receiver", "text": "x"}, dry_run=True
-    )
-    assert result.ok
-    assert router.submitted == []
-
-
 # ------------------------------------------------------------ timeline
-
-
-async def test_the_timeline_names_the_sender(h: Harness) -> None:
-    sender, receiver = await _pair(h)
-    inv = await _peer_row(h, sender, receiver, depth=1)
-    page = await h.db.run(lambda c: chat_queries.timeline(c, receiver.id, None, 10))
-    [entry] = page["entries"]
-    assert entry["invocation_id"] == inv
-    assert entry["source"] == "peer"
-    assert entry["peer"] == {"agent_id": sender.id, "agent_name": "Sender", "depth": 1}

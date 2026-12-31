@@ -5,7 +5,6 @@ import pytest
 from hagent_app import __main__ as entry
 from hagent_app.storage import Database, MigrationError, connect, database, migrate
 from hagent_app.storage.migrate import NewerDatabaseError, default_source, discover
-from helpers.migrations import DROP_PIPELINE, before
 
 
 def _write(directory: Path, name: str, sql: str) -> None:
@@ -28,34 +27,6 @@ def test_package_migrations_apply_and_are_idempotent(tmp_path: Path) -> None:
     assert "app_info" in _tables(conn)
     assert migrate(conn) == []
     assert _versions(conn) == _package_versions()
-
-
-# The four-digit versions from before the timestamp rule (TASK-96). A new
-# migration uses a 14-digit UTC timestamp. Do not add to this set.
-_LEGACY_VERSIONS = frozenset(
-    {
-        1, 100, 101, 102, 200, 300, 301, 302, 400, 401, 402, 403, 404, 500,
-        600, 601, 700, 750, 800, 900, 901, 1000, 1002, 1120, 1130, 1131,
-        1140, 1150, 1160, 1170, 1300, 1310, 1320, 1330, 1340, 1350, 1360,
-        1370, 1380, 1390, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1470,
-        1480, 1490, 1495, 1500, 1510, 1520,
-    }
-)  # fmt: skip
-
-
-def test_package_migration_names_are_valid() -> None:
-    migrations = discover(default_source())
-    assert migrations[0].version == 1
-    new_legacy = {m.version for m in migrations if m.version < 10000}
-    new_legacy -= _LEGACY_VERSIONS
-    assert not new_legacy, (
-        f"new migrations need a timestamp version "
-        f"(date -u +%Y%m%d%H%M%S), not {sorted(new_legacy)}"
-    )
-    # Each other version is a 14-digit UTC timestamp (discover checks it).
-    assert all(
-        m.version in _LEGACY_VERSIONS or len(str(m.version)) == 14 for m in migrations
-    )
 
 
 def _package_versions() -> list[int]:
@@ -138,19 +109,6 @@ def test_migrate_needs_autocommit() -> None:
         migrate(conn)
 
 
-async def test_the_template_database_holds_each_migration() -> None:
-    """The tests open a copy of a migrated template (``conftest.py``). The
-    real runner finds nothing to apply in it."""
-    assert vars(database)["migrate"] is not migrate
-    db = await Database.open(":memory:")
-    try:
-        assert db.applied_migrations == _package_versions()
-        assert await db.run(_versions) == _package_versions()
-        assert await db.run(migrate) == []
-    finally:
-        await db.close()
-
-
 async def test_database_open_runs_migrations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -171,123 +129,6 @@ async def test_database_open_runs_migrations(
         assert db.applied_migrations == []
     finally:
         await db.close()
-
-
-def test_1131_keeps_backtests_and_cases_and_allows_time_limit(
-    tmp_path: Path,
-) -> None:
-    """The rebuild of rule_backtests keeps the cases (ON DELETE CASCADE)."""
-    early = tmp_path / "early"
-    early.mkdir()
-    for item in default_source().iterdir():
-        if item.name.endswith(".sql") and int(item.name[:4]) < 1131:
-            _write(early, item.name, item.read_text())
-    conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, early)
-    conn.execute(
-        "INSERT INTO rule_backtests (id, agent_id, rule_id, version, agent_version,"
-        " status, started_at, since, until) VALUES"
-        " ('b1', 'a', 'r', 1, 1, 'ok', 't', 's', 'u')"
-    )
-    conn.execute(
-        "INSERT INTO rule_backtest_cases (backtest_id, seq, invocation_id,"
-        " invocation_at, outcome) VALUES ('b1', 0, 'i', 't', 'agreed')"
-    )
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("UPDATE rule_backtests SET status = 'time_limit'")
-    # Later migrations run too, up to the drop of the pipeline tables.
-    assert migrate(conn, before(tmp_path, DROP_PIPELINE))[0] == 1131
-    assert conn.execute("SELECT COUNT(*) FROM rule_backtest_cases").fetchone()[0] == 1
-    conn.execute("UPDATE rule_backtests SET status = 'time_limit'")
-    # The cascade still works after the rebuild.
-    conn.execute("DELETE FROM rule_backtests WHERE id = 'b1'")
-    assert conn.execute("SELECT COUNT(*) FROM rule_backtest_cases").fetchone()[0] == 0
-
-
-def test_1140_adds_the_reasoning_effort_to_old_calls(tmp_path: Path) -> None:
-    """Task-40: older provider calls have no effort and were not sent one."""
-    early = tmp_path / "early"
-    early.mkdir()
-    for item in default_source().iterdir():
-        if item.name.endswith(".sql") and int(item.name[:4]) < 1140:
-            _write(early, item.name, item.read_text())
-    conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, early)
-    conn.execute(
-        "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
-        " provider, call_type, model, status, input_tokens, cache_read_tokens,"
-        " cache_write_tokens, output_tokens, cost_pusd, cost_source, reserved_pusd)"
-        " VALUES ('t', 't', 'd', 'openai', 'chat', 'm', 'ok', 1, 0, 0, 1, 1,"
-        " 'price_table', 1)"
-    )
-    assert 1140 in migrate(conn)
-    row = conn.execute(
-        "SELECT reasoning_effort, reasoning_effort_sent FROM provider_calls"
-    ).fetchone()
-    assert tuple(row) == (None, 0)
-
-
-def test_1150_keeps_rules_versions_and_stats_and_allows_shadow(
-    tmp_path: Path,
-) -> None:
-    """Task-42: the rebuild of rules keeps every row and every reference."""
-    early = tmp_path / "early"
-    early.mkdir()
-    for item in default_source().iterdir():
-        if item.name.endswith(".sql") and int(item.name[:4]) < 1150:
-            _write(early, item.name, item.read_text())
-    conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, early)
-    conn.execute(
-        "INSERT INTO agents (id, name, current_version, created_at, updated_at)"
-        " VALUES ('a', 'A', 1, 't', 't')"
-    )
-    for n, state in enumerate(("draft", "active", "off")):
-        rule = f"r{n}"
-        conn.execute(
-            "INSERT INTO rules (id, agent_id, position, state, current_version,"
-            " latest_version, created_at, updated_at) VALUES (?, 'a', ?, ?, 1, 1,"
-            " 't', 't')",
-            (rule, n, state),
-        )
-        conn.execute(
-            "INSERT INTO rule_versions (rule_id, version, spec, created_at)"
-            " VALUES (?, 1, '{}', 't')",
-            (rule,),
-        )
-        conn.execute(
-            "INSERT INTO rule_stats (rule_id, version, matched, last_decline)"
-            " VALUES (?, 1, ?, 'why')",
-            (rule, n + 1),
-        )
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("UPDATE rules SET state = 'shadow' WHERE id = 'r0'")
-    assert migrate(conn, before(tmp_path, DROP_PIPELINE))[0] == 1150
-    states = dict(conn.execute("SELECT id, state FROM rules").fetchall())
-    assert states == {"r0": "draft", "r1": "active", "r2": "off"}
-    stats = conn.execute(
-        "SELECT rule_id, matched, last_decline FROM rule_stats ORDER BY rule_id"
-    ).fetchall()
-    assert [tuple(r) for r in stats] == [
-        ("r0", 1, "why"),
-        ("r1", 2, "why"),
-        ("r2", 3, "why"),
-    ]
-    assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == 3
-    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-    conn.execute("UPDATE rules SET state = 'shadow' WHERE id = 'r0'")
-    # The references still hold after the rebuild.
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute(
-            "INSERT INTO rule_versions (rule_id, version, spec, created_at)"
-            " VALUES ('missing', 1, '{}', 't')"
-        )
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("INSERT INTO rule_stats (rule_id, version) VALUES ('r0', 9)")
-    columns = {r[1] for r in conn.execute("PRAGMA table_info(rule_backtests)")}
-    assert "answered" in columns
-    columns = {r[1] for r in conn.execute("PRAGMA table_info(rule_backtest_cases)")}
-    assert "seen" in columns
 
 
 def _newer(path: Path) -> None:

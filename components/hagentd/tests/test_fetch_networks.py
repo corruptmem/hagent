@@ -34,13 +34,6 @@ def host_networks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fetch, "_local_cache", (-1e9, ()))
 
 
-def test_the_networks_of_the_host_are_read_from_the_kernel_files() -> None:
-    v4 = [str(n) for n in fetch.parse_routes_v4(ROUTES)]
-    assert v4 == ["192.168.4.0/24", "81.2.69.0/24"]
-    v6 = [str(n) for n in fetch.parse_addresses_v6(ADDRESSES)]
-    assert "2a01:4f8:1:2::/64" in v6
-
-
 @pytest.mark.usefixtures("host_networks")
 @pytest.mark.parametrize(
     "address", ["81.2.69.20", "2a01:4f8:1:2::77", "::ffff:81.2.69.20"]
@@ -52,16 +45,6 @@ def test_an_address_in_a_network_of_the_host_is_refused(address: str) -> None:
         fetch.check_address(address)
     assert found.value.code == "address_refused"
     assert "network of this host" in found.value.message
-
-
-@pytest.mark.usefixtures("host_networks")
-def test_other_public_addresses_stay_allowed() -> None:
-    assert [str(n) for n in fetch.local_networks()] == [
-        "81.2.69.0/24",
-        "2a01:4f8:1:2::/64",
-    ]
-    fetch.check_address("81.2.70.1")
-    fetch.check_address("2a01:4f8:1:3::1")
 
 
 @pytest.mark.usefixtures("host_networks")

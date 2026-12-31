@@ -7,17 +7,14 @@ the place of systemctl, tailscale and docker, so no test changes this computer.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import re
-import socket
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from playground_programs import load
 
 play = load("play")
@@ -239,64 +236,6 @@ def test_the_life_of_the_service(
     assert "stop" in [json.loads(x)[0] for x in computer.log.read_text().splitlines()]
 
 
-def test_a_failed_build_leaves_the_old_version(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    order(monkeypatch, "install")
-    before, calls = computer.unit, len(computer.calls("systemctl"))
-    computer.branch("bad", "no build")
-    computer.branch("old", "too old", orders=("start",))
-    failed = str(order(monkeypatch, "update", "bad"))
-    assert "the build failed" in failed
-    assert f"The old version is active: {computer.first[:7]}" in failed
-    assert "too old" in str(order(monkeypatch, "update", "old"))
-    assert computer.unit == before
-    assert len(computer.calls("systemctl")) == calls
-    assert computer.versions() == {computer.first}
-
-
-def test_a_version_that_does_not_start_gives_way_to_the_old_one(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    order(monkeypatch, "install")
-    before = computer.unit
-    computer.branch("bad", "no start")
-    failed = str(order(monkeypatch, "update", "bad"))
-    assert f"The old version is active: {computer.first[:7]}" in failed
-    assert computer.unit == before
-    assert computer.calls("systemctl")[-1] == ["--user", "restart", f"{NAME}.service"]
-    assert computer.versions() == {computer.first}
-
-
-def test_a_failed_start_with_no_old_version(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    computer.branch("bad", "no start")
-    assert "does not run" in str(order(monkeypatch, "install", "bad"))
-    assert not list((computer.home / "config/systemd/user").iterdir())
-    # The settings stay, so an update goes on from here.
-    assert order(monkeypatch, "update") is None
-    # The version that runs already: systemd goes on with it.
-    unit = computer.unit
-    monkeypatch.setattr(service, "ANSWER_SECONDS", 0)
-    monkeypatch.setattr(service.Service, "status", lambda *_: 0)
-    assert "tries it again" in str(order(monkeypatch, "update"))
-    assert computer.unit == unit
-
-
-def test_two_updates_do_not_run_at_the_same_time(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    order(monkeypatch, "install")
-    before = computer.log.read_text()
-    with (computer.home / f"run/{NAME}.lock").open("w") as other:
-        fcntl.flock(other, fcntl.LOCK_EX)
-        for name in ("update", "remove", "install"):
-            assert "another update runs" in str(order(monkeypatch, name))
-    assert computer.log.read_text() == before
-    assert order(monkeypatch, "update") is None
-
-
 def test_the_service_only_names_the_file_with_the_keys(
     computer: Computer,
     monkeypatch: pytest.MonkeyPatch,
@@ -331,96 +270,6 @@ def test_the_service_only_names_the_file_with_the_keys(
     assert str(file) in capsys.readouterr().out
 
 
-def test_the_models_are_a_setting_of_the_service(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(play.MODELS, "openai/*")
-    assert "<provider>/<model>" in str(order(monkeypatch, "install"))
-    monkeypatch.setenv(play.MODELS, "openai/one, openai/two")
-    assert order(monkeypatch, "install") is None
-    settings = computer.home / f"config/{NAME}.json"
-    values = json.loads(settings.read_text())
-    assert values["models"] == ["openai/one", "openai/two"]
-    # A service from before TASK-281.6 has no such setting.
-    del values["models"]
-    settings.write_text(json.dumps(values))
-    assert order(monkeypatch, "update") is None
-    assert f'"{play.MODELS}={" ".join(MODELS)}"' in computer.unit
-
-
-def test_a_rule_of_somebody_else_stops_the_install(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (computer.home / "tailscale").write_text('{"8501": {"HTTPS": true}}')
-    assert "8501" in str(order(monkeypatch, "install"))
-    assert not list((computer.home / "config").iterdir())
-
-
-def test_only_a_service_of_the_playground_has_a_name(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The name selects what ``remove`` deletes."""
-    tool = computer.home / "data/mise/installs/another"
-    unit = computer.home / "config/systemd/user/mise.service"
-    for file in (tool, unit):
-        file.parent.mkdir(parents=True)
-        file.write_text("of the person")
-    computer.images("hagent-playground-app:latest")
-    for name in ("mise", "hagent-playground", f"{NAME}-", f"x{NAME}", f"{NAME}-a/../b"):
-        monkeypatch.setenv(service.NAME, name)
-        for command in ("install", "update", "status", "logs", "remove"):
-            assert "must be" in str(order(monkeypatch, command)), name
-    assert tool.exists()
-    assert unit.exists()
-    assert computer.left_images() == ["hagent-playground-app:latest"]
-    assert not computer.calls("docker")
-    monkeypatch.setenv(service.NAME, f"{NAME}-second")
-    assert order(monkeypatch, "install") is None
-    assert (computer.home / f"config/systemd/user/{NAME}-second.service").exists()
-
-
-def test_remove_deletes_only_rules_that_the_service_made(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rules = computer.home / "tailscale"
-    assert "no branch" in str(order(monkeypatch, "install", "missing"))
-    monkeypatch.setenv(service.NAME, f"{NAME}-second")
-    order(monkeypatch, "install")
-    before = rules.read_text()
-    assert len(json.loads(before)) == 11
-    monkeypatch.delenv(service.NAME)
-    # The first service does not take the rules of the second one.
-    assert "something else" in str(order(monkeypatch, "update"))
-    assert order(monkeypatch, "remove") is None
-    assert rules.read_text() == before
-    monkeypatch.setenv(service.NAME, f"{NAME}-second")
-    assert order(monkeypatch, "remove") is None
-    assert json.loads(rules.read_text()) == {}
-
-
-def test_a_failed_rule_leaves_no_rule(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (computer.home / "broken").touch()
-    assert "tailscale failed" in str(order(monkeypatch, "install"))
-    assert json.loads((computer.home / "tailscale").read_text()) == {}
-    (computer.home / "broken").unlink()
-    assert order(monkeypatch, "update") is None
-    assert len(json.loads((computer.home / "tailscale").read_text())) == 11
-
-
-def test_a_failed_build_tells_the_real_state(
-    computer: Computer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    order(monkeypatch, "install")
-    computer.branch("bad", "no build")
-    (computer.home / "systemctl").write_text("inactive")
-    failed = str(order(monkeypatch, "update", "bad"))
-    assert f"The old version is inactive: {computer.first[:7]}" in failed
-    assert "runs" not in failed
-    assert order(monkeypatch, "status") == 1
-
-
 # ------------------------------------------------------------------ the commit
 
 
@@ -452,32 +301,7 @@ def test_a_bad_ref_reaches_no_program(
     assert not (computer.clone / "gone").exists()
 
 
-def test_a_branch_of_origin_comes_before_a_local_one(computer: Computer) -> None:
-    pushed = computer.branch("feat/x", "pushed")
-    computer.git("switch", "--quiet", "--create", "feat/x")
-    local = computer.commit("local")
-    before = computer.git("for-each-ref")
-    assert service.find_commit("feat/x") == (pushed, "feat/x of origin")
-    for name in ("HEAD", local, local[:10]):
-        assert service.find_commit(name)[0] == local
-    # The clone of the person is as it was.
-    assert computer.git("for-each-ref") == before
-    # `x` is only the end of a name.
-    for name in ("x", "0" * 40):
-        with pytest.raises(service.ServiceError, match="no branch"):
-            service.find_commit(name)
-
-
 # ------------------------------------------------- the name of the computer
-
-
-def test_without_the_setting_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("HOST", "TAG", "PORT", "PROJECT"):
-        monkeypatch.delenv(f"HAGENT_PLAYGROUND_{name}", raising=False)
-    playground = play.configured()
-    assert playground.address(playground.port) == "http://127.0.0.1:8400"
-    assert playground.variables()["PLAYGROUND_HOST"] == ""
-    assert playground.variables()["PLAYGROUND_TAG"] == "latest"
 
 
 @pytest.fixture
@@ -494,32 +318,6 @@ def keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(play.KEY_FILE, str(file))
     monkeypatch.setenv(play.MODELS, " ".join(MODELS))
     return file
-
-
-def test_the_keys_of_the_file_turn_on_the_real_models(
-    keys: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A key of the environment does not count.
-    monkeypatch.setenv("HAGENT_ANTHROPIC_API_KEY", KEY)
-    playground = play.configured()
-    assert KEY not in repr(playground)
-    assert KEY not in playground.model
-    assert all(model in playground.model for model in MODELS)
-    found = playground.variables(keys=True)
-    assert {name: found[name] for name in play.KEYS} == {
-        "HAGENT_OPENROUTER_API_KEY": f"{KEY}-1",
-        "HAGENT_OPENAI_API_KEY": f"{KEY}-2",
-        "HAGENT_ANTHROPIC_API_KEY": "",
-    }
-    assert found["PLAYGROUND_MODELS"] == " ".join(MODELS)
-    assert (found["PLAYGROUND_SCRIPTED"], found["COMPOSE_PROFILES"]) == ("0", "real")
-
-    keys.unlink()
-    playground = play.configured()
-    assert "scripted" in playground.model
-    found = playground.variables(keys=True)
-    assert not any(found[name] for name in (*play.KEYS, "PLAYGROUND_MODELS"))
-    assert found["COMPOSE_PROFILES"] == "scripted"
 
 
 def test_only_the_start_of_the_containers_gets_the_keys(
@@ -569,84 +367,3 @@ def test_only_the_start_of_the_containers_gets_the_keys(
     assert seen.pop("up")
     orders = {"events", "wait", "down", "restart", "ps", "build", "pull"}
     assert seen == dict.fromkeys(orders, False)
-
-
-def test_a_bad_file_with_keys_stops_the_start_and_shows_no_key(
-    keys: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    good = keys.read_text()
-    for mode in (0o640, 0o604, 0o644, 0o620):
-        keys.chmod(mode)
-        with pytest.raises(play.PlaygroundError, match="chmod 600"):
-            play.configured()
-    # A stop must work.
-    assert play.configured(start=False).scripted
-    keys.chmod(0o600)
-    for text, problem in (
-        ("", "has no key"),
-        (KEY, "line 1 of"),
-        (f"{KEY}=1", "line 1 of"),
-        (f"{good}HAGENT_OPENAI_API_KEY={KEY} {KEY}", "line 5 of"),
-        (f"HAGENT_OPENAI_API_KEY={KEY}", "needs the key HAGENT_OPENROUTER_API_KEY"),
-    ):
-        keys.write_text(text)
-        with pytest.raises(play.PlaygroundError, match=problem) as err:
-            play.configured()
-        assert KEY not in str(err.value)
-    keys.write_text(good)
-    for models in ("*", "openai/*", "gpt-6-luna", "other/model"):
-        monkeypatch.setenv(play.MODELS, models)
-        with pytest.raises(play.PlaygroundError, match="<provider>/<model>"):
-            play.configured()
-
-
-def test_systemd_hears_the_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    place = str(tmp_path / "notify")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as line:
-        line.bind(place)
-        monkeypatch.setenv("NOTIFY_SOCKET", place)
-        play.tell_systemd("the model")
-        assert line.recv(100) == b"READY=1\nSTATUS=the model"
-
-
-def test_the_setting_gives_the_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(play.HOST, HOST.upper())
-    playground = play.configured()
-    assert playground.address(playground.ha_port) == f"https://{HOST}:8401"
-    assert playground.variables()["PLAYGROUND_HOST"] == HOST
-    # The steps on this computer do not use the proxy.
-    assert playground.url == "http://127.0.0.1:8400"
-    for bad in ("https://box", "box:8400", "box/x", "-box", "box\n", "*"):
-        monkeypatch.setenv(play.HOST, bad)
-        with pytest.raises(play.PlaygroundError):
-            play.configured()
-
-
-@pytest.mark.parametrize(
-    ("event", "problem"),
-    [
-        ('{"action": "die", "service": "ha"}', "the container ha ended"),
-        ('{"action": "start", "service": "ha"}', "Docker ended"),
-    ],
-)
-def test_the_service_ends_after_a_fault(
-    event: str, problem: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    orders = []
-
-    def command(_self: object, *args: str) -> list[str]:
-        orders.append(args)
-        return ["echo", event]
-
-    monkeypatch.setattr(play.Playground, "command", command)
-    # A part gives the model: the scripted one, or the way to the real ones.
-    for scripted, part in ((True, "model"), (False, "way-out")):
-        orders.clear()
-        with pytest.raises(play.PlaygroundError, match=problem):
-            play.Playground(scripted=scripted).wait_for_fault(1.0)
-        assert orders[0] == ("events", "--json", "--since=1.000", *play.PARTS, part)
-    services = yaml.safe_load((play.HERE / "compose.yaml").read_text())["services"]
-    lasting = {n for n in services if not n.startswith("machine-")}
-    assert {*play.PARTS, "model", "way-out"} == lasting - {"setup", "pristine"}

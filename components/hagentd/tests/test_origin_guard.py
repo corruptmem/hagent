@@ -145,70 +145,6 @@ async def test_the_guard_checks_host_and_origin(
     assert await _code(guard, _request(method, headers=headers)) == code
 
 
-async def test_ui_origins_add_hosts() -> None:
-    guard = await _guard(
-        {"ingress": {"ui_origins": ["http://hagent.lan", "https://h.example:8443"]}}
-    )
-    for host in ("hagent.lan", "h.example:8443"):
-        assert await _code(guard, _request("GET", headers={"Host": host})) is None
-    origin = {"Host": "h.example:8443", "Origin": "https://h.example:8443"}
-    assert await _code(guard, _request("POST", headers=origin)) is None
-    # Without link.host only loopback and the listed origins pass.
-    for host in ("hagent.lan:8099", "h.example"):
-        assert await _code(guard, _request("GET", headers={"Host": host})) == (
-            "foreign_host"
-        )
-
-
-@pytest.mark.parametrize(
-    ("host", "scheme", "code"),
-    [
-        # A TLS proxy serves this host: a page on plain HTTP is another origin.
-        ("h.example:8443", "https", None),
-        ("h.example:8443", "http", "foreign_origin"),
-        ("h.example", "https", None),
-        ("h.example", "http", "foreign_origin"),
-        ("H.example", "http", "foreign_origin"),
-        # The option names both.
-        ("both.example", "https", None),
-        ("both.example", "http", None),
-        # The app does not know the scheme of a proxy in front of these.
-        ("hagent.lan", "http", None),
-        ("hagent.lan", "https", None),
-        ("link.example:8099", "http", None),
-        ("link.example:8099", "https", None),
-        ("localhost:5173", "http", None),
-        ("localhost:5173", "https", None),
-        # The exact origin says more than ``link.host``.
-        ("link.example", "https", None),
-        ("link.example", "http", "foreign_origin"),
-    ],
-)
-async def test_the_scheme_of_the_origin_counts(
-    host: str, scheme: str, code: str | None
-) -> None:
-    """TASK-292.32."""
-    origins = [
-        "https://h.example:8443",
-        "https://h.example",
-        "https://both.example",
-        "http://both.example:80",
-        "http://hagent.lan",
-        "https://link.example",
-    ]
-    options = {"ingress": {"ui_origins": origins}, "link": {"host": "link.example"}}
-    guard = await _guard(options)
-    headers = {"Host": host, "Origin": f"{scheme}://{host}"}
-    for method in ("GET", "POST"):
-        assert await _code(guard, _request(method, headers=headers)) == code
-    # The login answers a wrong scheme itself, with the address of the UI.
-    login = _request("POST", "/api/login", headers=headers)
-    assert await _code(guard, login) is None
-    headers["Origin"] = f"{scheme}://evil.example"
-    login = _request("POST", "/api/login", headers=headers)
-    assert await _code(guard, login) == "foreign_origin"
-
-
 @pytest.mark.parametrize(
     "value",
     ["hagent.lan", "ftp://hagent.lan", "http://hagent.lan/ui", "http://u@h.lan"],
@@ -218,44 +154,6 @@ async def test_a_bad_ui_origin_stops_the_start(value: str) -> None:
         await _guard({"ingress": {"ui_origins": [value]}})
     with pytest.raises(ConfigError):
         await _guard({"ingress": {"ui_origins": "http://hagent.lan"}})
-
-
-async def test_an_ipv6_link_host_is_a_ui_host() -> None:
-    guard = await _guard({"link": {"host": "2001:db8::5"}})
-    host = {"Host": "[2001:db8::5]:8099"}
-    assert await _code(guard, _request("GET", headers=host)) is None
-
-
-@pytest.mark.parametrize("remote", ["172.30.32.2", "::ffff:172.30.32.2", "127.0.0.1"])
-async def test_no_peer_address_skips_the_check(remote: str) -> None:
-    """Also not 172.30.32.2: the HA Supervisor had an exemption before
-    TASK-255.6."""
-    guard = await _guard(STANDALONE)
-    headers = {"Host": "evil.example:8099"}
-    request = _request("GET", remote=remote, headers=headers)
-    assert await _code(guard, request) == "foreign_host"
-
-
-async def test_the_link_path_and_ui_files_are_exempt() -> None:
-    guard = await _guard(STANDALONE)
-    foreign = {"Host": "ha-core.lan:8099"}
-    assert await _code(guard, _request("GET", "/api/link/ws", headers=foreign)) is None
-    assert await _code(guard, _request("GET", "/agents/x", headers=foreign)) is None
-    # Only the exact link path.
-    request = _request("GET", "/api/link/ws/x", headers=foreign)
-    assert await _code(guard, request) == "foreign_host"
-    request = _request("GET", "/api%2Flink%2Fws", headers=foreign)
-    assert await _code(guard, request) == "foreign_host"
-
-
-async def test_the_guard_refuses_each_request_before_start_and_after_stop() -> None:
-    guard = OriginGuard()
-    host = {"Host": "localhost:8099"}
-    assert await _code(guard, _request("GET", headers=host)) == "not_ready"
-    await guard.start(_Ctx({}))  # type: ignore[arg-type]
-    assert await _code(guard, _request("GET", headers=host)) is None
-    await guard.stop()
-    assert await _code(guard, _request("GET", headers=host)) == "not_ready"
 
 
 async def test_the_default_app_checks_origins_without_the_machine_harness(

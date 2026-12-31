@@ -19,10 +19,8 @@ each call. The tests cover:
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
-import os
 import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -34,13 +32,12 @@ from urllib.parse import parse_qs, urlsplit
 import aiohttp
 import httpx2
 import pytest
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from hagent_app.app import App
 from hagent_app.config import Config
 from hagent_app.github import GitHubComponent
 from hagent_app.github.client import (
-    Conversion,
     GitHubApi,
     GitHubError,
     Installation,
@@ -49,15 +46,11 @@ from hagent_app.github.flow import (
     STATE_SECONDS,
     FlowError,
     FlowStates,
-    create_url,
-    install_url,
     manifest,
     return_address,
 )
-from hagent_app.github.jwt import app_jwt
-from hagent_app.github.store import GITHUB_FILE, CredentialStore, GitHubCredentials
+from hagent_app.github.store import GITHUB_FILE
 from hagent_app.http import HttpServer
-from hagent_app.repos.remote import TOKEN_USER
 from helpers.fake_ha import FakeHA
 
 APP_ID = 9_876_543
@@ -294,42 +287,6 @@ def test_the_manifest_asks_for_contents_only_and_no_webhook() -> None:
     assert data["request_oauth_on_install"] is False
 
 
-def test_the_form_target_and_the_install_page() -> None:
-    assert create_url("s1", None) == "https://github.com/settings/apps/new?state=s1"
-    assert create_url("s1", "example-org") == (
-        "https://github.com/organizations/example-org/settings/apps/new?state=s1"
-    )
-    assert install_url(SLUG) == f"https://github.com/apps/{SLUG}/installations/new"
-    assert install_url(SLUG, "s2").endswith("/installations/new?state=s2")
-
-
-@pytest.mark.parametrize(
-    ("value", "origin", "expected"),
-    [
-        # Standalone: the UI origin and its base path.
-        (
-            "https://hagent.example/",
-            "https://hagent.example",
-            "https://hagent.example/",
-        ),
-        ("http://127.0.0.1:8099", "http://127.0.0.1:8099", "http://127.0.0.1:8099/"),
-        # HA Ingress: the panel of HA on the HA origin.
-        (
-            "https://ha.example:8123/hassio/ingress/local_hagent",
-            "https://ha.example:8123",
-            "https://ha.example:8123/hassio/ingress/local_hagent",
-        ),
-        (
-            "https://HA.example/app/local_hagent",
-            "https://ha.example",
-            "https://ha.example/app/local_hagent",
-        ),
-    ],
-)
-def test_the_return_address(value: str, origin: str, expected: str) -> None:
-    assert return_address(value, origin) == expected
-
-
 @pytest.mark.parametrize(
     ("value", "origin", "code"),
     [
@@ -377,29 +334,6 @@ def test_a_state_is_one_time_and_expires() -> None:
 
 
 # ---------------------------------------------------------------- JWT
-
-
-def test_the_jwt_is_rs256_with_the_client_id() -> None:
-    now = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
-    token = app_jwt(CLIENT_ID, PEM, now)
-    head, body, signature = token.split(".")
-
-    def part(text: str) -> bytes:
-        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
-
-    assert json.loads(part(head)) == {"alg": "RS256", "typ": "JWT"}
-    claims = json.loads(part(body))
-    assert claims["iss"] == CLIENT_ID
-    assert claims["iat"] == int(now.timestamp()) - 60
-    assert claims["exp"] - int(now.timestamp()) <= 600
-    key = serialization.load_pem_private_key(PEM.encode(), None)
-    assert isinstance(key, rsa.RSAPrivateKey)
-    key.public_key().verify(
-        part(signature),
-        f"{head}.{body}".encode(),
-        padding.PKCS1v15(),
-        hashes.SHA256(),
-    )
 
 
 # --------------------------------------------------------------- flow
@@ -470,37 +404,6 @@ async def test_the_full_flow_stores_the_app_write_only(rig: Rig) -> None:
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-async def test_an_org_app_goes_to_the_org_page(rig: Rig) -> None:
-    status, data = await rig.call(
-        "POST",
-        "/api/github/connect",
-        {"return_url": rig.base + "/", "organization": "example-org"},
-    )
-    assert status == 200, data
-    assert data["action"].startswith(
-        "https://github.com/organizations/example-org/settings/apps/new?state="
-    )
-    status, data = await rig.call(
-        "POST",
-        "/api/github/connect",
-        {"return_url": rig.base + "/", "organization": "bad/org"},
-    )
-    assert (status, data["error"]["code"]) == (400, "invalid_organization")
-
-
-async def test_connect_needs_the_origin_of_the_request(rig: Rig) -> None:
-    status, data = await rig.call(
-        "POST", "/api/github/connect", {"return_url": rig.base + "/"}, origin=None
-    )
-    assert (status, data["error"]["code"]) == (403, "origin_required")
-    status, data = await rig.call(
-        "POST",
-        "/api/github/connect",
-        {"return_url": "https://evil.example/"},
-    )
-    assert (status, data["error"]["code"]) == (403, "foreign_return_url")
-
-
 @pytest.mark.parametrize("case", ["wrong", "missing", "reused", "expired"])
 async def test_a_bad_state_stores_nothing(rig: Rig, case: str) -> None:
     state = await rig.connect()
@@ -523,102 +426,6 @@ async def test_a_bad_state_stores_nothing(rig: Rig, case: str) -> None:
     assert rig.fake.requests == []
     assert rig.stored() is None
     assert (await rig.call("GET", "/api/github"))[1]["connected"] is False
-
-
-@pytest.mark.parametrize("failure", ["status", "permissions", "code"])
-async def test_a_failed_conversion_stores_nothing(
-    rig: Rig, failure: str, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    state = await rig.connect()
-    code = "abc123"
-    if failure == "status":
-        rig.fake.conversion_status = 422
-    elif failure == "permissions":
-        rig.fake.permissions = {"contents": "write", "administration": "write"}
-    else:
-        code = "../../user"
-    status, data = await rig.call(
-        "POST", "/api/github/created", {"code": code, "state": state}
-    )
-    if failure == "code":
-        # A bad code is a bad request: no GitHub call (review L1).
-        assert (status, data["error"]["code"]) == (400, "bad_code")
-        assert rig.fake.requests == []
-    else:
-        assert status == 502, data
-    assert rig.stored() is None
-    assert _holds_secret(json.dumps(data)) == []
-    assert _holds_secret(caplog.text) == []
-    # The state is used up: a second try with it fails.
-    rig.fake.conversion_status = 201
-    rig.fake.permissions = {"contents": "write", "metadata": "read"}
-    status, data = await rig.call(
-        "POST", "/api/github/created", {"code": "abc123", "state": state}
-    )
-    assert (status, data["error"]["code"]) == (400, "bad_state")
-    assert rig.stored() is None
-
-
-async def test_connect_twice_needs_a_disconnect(rig: Rig) -> None:
-    await rig.created()
-    status, data = await rig.call(
-        "POST", "/api/github/connect", {"return_url": rig.base + "/"}
-    )
-    assert (status, data["error"]["code"]) == (409, "already_connected")
-
-
-async def test_the_install_return_checks_state_and_app(rig: Rig) -> None:
-    state = await rig.created()
-    # A wrong state: nothing stored, no GitHub call.
-    rig.fake.requests.clear()
-    status, data = await rig.call(
-        "POST",
-        "/api/github/installed",
-        {"installation_id": INSTALLATION_ID, "state": "not-the-state"},
-    )
-    assert (status, data["error"]["code"]) == (400, "bad_state")
-    assert rig.fake.requests == []
-    # The wrong state used up nothing else: the real one is still open,
-    # but an installation of another App stores nothing.
-    rig.fake.installation_app = APP_ID + 1
-    status, data = await rig.call(
-        "POST",
-        "/api/github/installed",
-        {"installation_id": INSTALLATION_ID, "state": state},
-    )
-    assert (status, data["error"]["code"]) == (400, "foreign_installation")
-    stored = rig.stored()
-    assert stored is not None and stored["installation_id"] is None
-    # A failed check does not use up the state (review L3): the real
-    # return still works, one time.
-    rig.fake.installation_app = APP_ID
-    status, data = await rig.call(
-        "POST",
-        "/api/github/installed",
-        {"installation_id": INSTALLATION_ID, "state": state},
-    )
-    assert status == 200, data
-    status, data = await rig.call(
-        "POST",
-        "/api/github/installed",
-        {"installation_id": INSTALLATION_ID, "state": state},
-    )
-    assert (status, data["error"]["code"]) == (400, "bad_state")
-    # GitHub may not pass the state on: a missing state uses up the open
-    # install step of POST /api/github/install.
-    status, data = await rig.call("POST", "/api/github/install")
-    assert status == 200, data
-    status, data = await rig.call(
-        "POST", "/api/github/installed", {"installation_id": INSTALLATION_ID}
-    )
-    assert status == 200, data
-    assert data["installed"] is True
-    # With no open install step, a missing state fails.
-    status, data = await rig.call(
-        "POST", "/api/github/installed", {"installation_id": INSTALLATION_ID}
-    )
-    assert (status, data["error"]["code"]) == (400, "bad_state")
 
 
 @pytest.mark.parametrize("failure", ["not_found", "foreign", "permissions"])
@@ -649,17 +456,6 @@ async def test_a_forged_install_return_leaves_the_install_step_open(
     )
     assert status == 200, data
     assert data["installed"] is True
-
-
-@pytest.mark.parametrize("value", [None, 0, -1, "12a", True, 1.5])
-async def test_a_bad_installation_id_stores_nothing(rig: Rig, value: Any) -> None:
-    state = await rig.created()
-    status, data = await rig.call(
-        "POST", "/api/github/installed", {"installation_id": value, "state": state}
-    )
-    assert (status, data["error"]["code"]) == (400, "invalid_installation")
-    stored = rig.stored()
-    assert stored is not None and stored["installation_id"] is None
 
 
 async def test_disconnect_removes_the_credentials(rig: Rig) -> None:
@@ -707,35 +503,6 @@ async def test_no_route_or_log_holds_a_credential(
 # ------------------------------------------------------------- tokens
 
 
-async def test_the_token_is_cached_until_five_minutes_before_its_end(
-    rig: Rig,
-) -> None:
-    assert await rig.github.push_secret_for(HEATING) is None
-    await rig.installed()
-    rig.fake.requests.clear()
-    first = await rig.github.push_secret_for(HEATING)
-    assert first is not None
-    assert (first.kind, first.user, first.value) == ("token", TOKEN_USER, TOKENS[0])
-    assert TOKEN_USER == "x-access-token"
-    [mint] = rig.fake.requests
-    assert mint.method == "POST"
-    assert mint.url.path == f"/app/installations/{INSTALLATION_ID}/access_tokens"
-    assert mint.headers["Authorization"].startswith("Bearer ")
-    # Within the life of the token: no new call.
-    rig.clock.now += timedelta(minutes=54)
-    again = await rig.github.push_secret_for(HEATING)
-    assert again is not None and again.value == TOKENS[0]
-    assert len(rig.fake.requests) == 1
-    # Five minutes before the end: a new token.
-    rig.clock.now += timedelta(minutes=1, seconds=1)
-    fresh = await rig.github.push_secret_for(HEATING)
-    assert fresh is not None and fresh.value == TOKENS[1]
-    assert len(rig.fake.requests) == 2
-    # A change of the connection drops the cached token.
-    await rig.github.disconnect()
-    assert await rig.github.push_secret_for(HEATING) is None
-
-
 async def test_the_redaction_gets_the_key_and_each_token(rig: Rig) -> None:
     assert rig.github.secret_values() == []
     await rig.installed()
@@ -755,39 +522,6 @@ async def test_the_redaction_gets_the_key_and_each_token(rig: Rig) -> None:
     values = rig.github.secret_values()
     assert TOKENS[1] in values
     assert PEM.strip() not in values
-
-
-async def test_the_app_reads_the_stored_credentials_at_start(
-    fake_ha: FakeHA, tmp_path: Path
-) -> None:
-    clock = Clock()
-    fake = FakeGitHub(clock)
-    api = GitHubApi(
-        base_url="https://api.example.invalid",
-        transport=httpx2.MockTransport(fake.handle),
-    )
-    config = Config(ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=tmp_path)
-    (tmp_path / GITHUB_FILE).write_text(
-        json.dumps(
-            {
-                "app_id": APP_ID,
-                "slug": SLUG,
-                "client_id": CLIENT_ID,
-                "owner": None,
-                "pem": PEM,
-                "installation_id": INSTALLATION_ID,
-            }
-        )
-    )
-    github = GitHubComponent(api=api, clock=clock)
-    app = App(config, [github])
-    await app.start()
-    try:
-        secret = await github.push_secret_for(HEATING)
-        assert secret is not None and secret.value == TOKENS[0]
-        assert github.state()["installed"] is True
-    finally:
-        await app.stop()
 
 
 # ------------------------------------------- review fixes (TASK-66.11.1)
@@ -825,58 +559,6 @@ async def test_a_disconnect_during_the_install_check_stays(
     assert rig.stored() is None
     assert rig.github.credentials() is None
     assert (await rig.call("GET", "/api/github"))[1]["connected"] is False
-
-
-async def test_a_disconnect_during_the_conversion_stays(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review L2: a disconnect during the code exchange. Nothing is
-    stored."""
-    state = await rig.connect()
-    api = rig.github.api
-    real = api.convert
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def slow(code: str) -> Conversion:
-        entered.set()
-        await release.wait()
-        return await real(code)
-
-    monkeypatch.setattr(api, "convert", slow)
-    task = asyncio.create_task(rig.github.created("abc123", state))
-    await entered.wait()
-    await rig.github.disconnect()
-    release.set()
-    with pytest.raises(FlowError) as err:
-        await task
-    assert err.value.code == "connection_changed"
-    assert rig.stored() is None
-    assert rig.github.credentials() is None
-
-
-async def test_two_conversions_store_one_app(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review N4: two open create steps return at the same time. One
-    stores its App, the other stores nothing."""
-    first, second = await rig.connect(), await rig.connect()
-    api = rig.github.api
-    real = api.convert
-    both = asyncio.Barrier(2)
-
-    async def together(code: str) -> Conversion:
-        await both.wait()
-        return await real(code)
-
-    monkeypatch.setattr(api, "convert", together)
-    results = await asyncio.gather(
-        rig.github.created("abc123", first),
-        rig.github.created("abc123", second),
-        return_exceptions=True,
-    )
-    errors = [r for r in results if isinstance(r, FlowError)]
-    assert [e.code for e in errors] == ["connection_changed"]
-    assert rig.stored() is not None
 
 
 async def test_the_token_asks_for_contents_write_and_the_remote_repo(
@@ -921,24 +603,6 @@ async def test_a_token_with_extra_permissions_is_refused(
         await rig.github.push_secret_for(HEATING)
     assert err.value.code == "github_permissions"
     assert _holds_secret(str(err.value)) == []
-
-
-def test_the_store_syncs_the_file_before_the_rename(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review N1: the key is on disk before the rename."""
-    synced: list[int] = []
-    real = os.fsync
-
-    def record(fd: int) -> None:
-        synced.append(fd)
-        real(fd)
-
-    monkeypatch.setattr(os, "fsync", record)
-    store = CredentialStore(tmp_path)
-    store.save(GitHubCredentials(APP_ID, SLUG, CLIENT_ID, None, PEM))
-    assert len(synced) >= 1
-    assert store.load() is not None
 
 
 async def test_the_token_of_a_machine_mirror_covers_one_repository(

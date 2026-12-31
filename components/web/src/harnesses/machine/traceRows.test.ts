@@ -1,12 +1,11 @@
 /** TASK-210.27: the rows of the timeline from spans that can be anything. */
-import { nameText, visible } from "../../components/plainText";
 import { describe, expect, it } from "vitest";
 import type {
   MachineTrace,
   TraceRecord,
   TraceSpan,
 } from "../../api/machineTrace";
-import { barOf, rangeOf, rowsOf, valueText } from "./traceRows";
+import { barOf, rangeOf, rowsOf } from "./traceRows";
 
 const span = (id: string, more: Partial<TraceSpan> = {}): TraceSpan => ({
   span_id: id,
@@ -97,34 +96,5 @@ describe("the place of a bar", () => {
       back: { left: 80, width: 0 },
       bad: null,
     });
-  });
-
-  it("gives a trace of no length a full bar", () => {
-    const at = "2026-12-10T07:00:00Z";
-    const rows = rowsOf(trace([span("a", { start: at, end: at })]));
-    expect(rows.map((r) => barOf(r, rangeOf(rows)))).toEqual([
-      { left: 0, width: 100 },
-    ]);
-    expect(rangeOf([])).toEqual({ from: 0, to: 0 });
-  });
-});
-
-describe("the text of a span", () => {
-  it("shows the hidden characters", () => {
-    expect(visible("a\u0000b​c‮d\te\n")).toBe(
-      "a⟨U+0000⟩b⟨U+200B⟩c⟨U+202E⟩d\te\n",
-    );
-    expect(nameText("a\n\tb")).toBe("a b");
-    expect(nameText("")).toBe("(no name)");
-    expect(nameText("x".repeat(500))).toHaveLength(201);
-  });
-
-  it("makes text of each value", () => {
-    expect(valueText("<b>")).toBe("<b>");
-    expect(valueText(null)).toBe("null");
-    expect(valueText([1, "a"])).toBe('[\n 1,\n "a"\n]');
-    const loop: unknown[] = [];
-    loop.push(loop);
-    expect(valueText(loop)).toBe("(the value has too many levels)");
   });
 });

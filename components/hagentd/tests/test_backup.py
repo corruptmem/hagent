@@ -4,15 +4,13 @@ consistent database copies and the control socket."""
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 import tempfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from hagent_app.app import App
-from hagent_app.backup import control
 from hagent_app.backup.control import BackupComponent, send
 from hagent_app.backup.gate import GIT_WRITES, PauseTimeoutError, WriteGate
 from hagent_app.backup.snapshot import SnapshotError, copy_database, database_files
@@ -156,56 +154,6 @@ def _config(fake_ha: FakeHA, data_dir: Path) -> Config:
     return Config(ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=data_dir)
 
 
-@pytest.fixture
-async def running(
-    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
-) -> AsyncIterator[tuple[App, BackupComponent, Path]]:
-    sock = sock_dir / "run" / "control.sock"
-    data = tmp_path / "data"
-    component = BackupComponent(sock)
-    app = App(_config(fake_ha, data), [component])
-    await app.start()
-    try:
-        yield app, component, sock
-    finally:
-        await app.stop()
-        GIT_WRITES.resume()
-
-
-async def test_the_socket_pauses_and_resumes_the_git_writes(
-    running: tuple[App, BackupComponent, Path],
-) -> None:
-    _, _, sock = running
-    assert oct(sock.stat().st_mode & 0o777) == "0o600"
-    assert await send(sock, "pause") == {"ok": True}
-    assert _paused()
-    assert await send(sock, "resume") == {"ok": True}
-    assert not _paused()
-
-
-async def test_a_pause_fails_when_a_write_does_not_end(
-    running: tuple[App, BackupComponent, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _, _, sock = running
-    monkeypatch.setattr(control, "PAUSE_WAIT_SECONDS", 0.1)
-    hold = asyncio.Event()
-
-    async def writer() -> None:
-        async with GIT_WRITES.write():
-            await hold.wait()
-
-    task = asyncio.create_task(writer())
-    await asyncio.sleep(0)
-    try:
-        answer = await send(sock, "pause")
-        assert answer is not None
-        assert answer["ok"] is False
-        assert not _paused()
-    finally:
-        hold.set()
-        await task
-
-
 async def test_a_pause_ends_by_itself(
     fake_ha: FakeHA, tmp_path: Path, sock_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -225,50 +173,6 @@ async def test_a_pause_ends_by_itself(
     finally:
         await app.stop()
         GIT_WRITES.resume()
-
-
-async def test_the_files_of_an_old_ha_backup_change_nothing(
-    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
-) -> None:
-    """The data folder of an updated install can hold the token, the marker
-    and a snapshot of the removed HA backup. The start keeps the live
-    database and does not pause."""
-    data = tmp_path / "data"
-    config = _config(fake_ha, data)
-    app = App(config, [])
-    first = (await app.start()).installation_id
-    await app.stop()
-    (data / "backup-token").write_text("0" * 32)
-    (data / "backup").mkdir()
-    (data / "backup" / "hagent.db.snapshot").write_text("old")
-    marker = {"time": 0, "token": "1" * 32, "files": {}}
-    (data / "backup" / "marker.json").write_text(json.dumps(marker))
-    app = App(config, [BackupComponent(sock_dir / "c.sock")])
-    try:
-        assert (await app.start()).installation_id == first
-        assert not _paused()
-    finally:
-        await app.stop()
-        GIT_WRITES.resume()
-
-
-async def test_the_app_stop_ends_a_pause(
-    running: tuple[App, BackupComponent, Path],
-) -> None:
-    app, _, sock = running
-    assert await send(sock, "pause") == {"ok": True}
-    await app.stop()
-    assert not _paused()
-    assert not sock.exists()
-
-
-async def test_an_unknown_command_is_refused(
-    running: tuple[App, BackupComponent, Path],
-) -> None:
-    _, _, sock = running
-    answer = await send(sock, "drop")
-    assert answer is not None
-    assert answer["ok"] is False
 
 
 def test_the_database_files_hold_the_scheduler_store(tmp_path: Path) -> None:

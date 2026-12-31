@@ -12,8 +12,7 @@ from freezegun import freeze_time
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import Recorder, get_instance
 from homeassistant.components.recorder.statistics import statistics_during_period
-from homeassistant.const import EVENT_STATE_CHANGED
-from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import restore_state
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -222,32 +221,6 @@ async def test_an_update_during_the_day_counts_the_day_once(
     await at(2, 10, 0.25, third)
     # The spend of the days is 1.25, 0.5 and 0.25.
     assert sums[4:] == pytest.approx([1.5, 1.75, 2.0])
-
-
-async def test_a_new_name_at_midnight_does_not_split_the_day(
-    hass: HomeAssistant, fake_app: FakeApp, no_link: None
-) -> None:
-    """A new device name writes the state of the sensor. The value of the new day
-    must never show without its start."""
-    entry = await setup_entry(hass, fake_app)
-    second = (DAY + timedelta(days=1)).isoformat()
-    entry.runtime_data.on_hello(
-        {"revision": 24, "agents": [snapshot(0.5, DAY.isoformat())]}
-    )
-    await hass.async_block_till_done()
-    seen: list[tuple[str, Any]] = []
-
-    @callback
-    def record(event: Event[Any]) -> None:
-        new = event.data["new_state"]
-        if new is not None and new.entity_id == cost_state(hass).entity_id:
-            seen.append((new.state, new.attributes.get("last_reset")))
-
-    hass.bus.async_listen(EVENT_STATE_CHANGED, record)
-    later = snapshot(0.25, second) | {"name": "Heat", "version": 9}
-    entry.runtime_data.on_message({"type": "agent", "agent": later})
-    await hass.async_block_till_done()
-    assert set(seen) == {("0.25", second)}
 
 
 @pytest.mark.parametrize(

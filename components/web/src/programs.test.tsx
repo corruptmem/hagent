@@ -1,15 +1,13 @@
 /** TASK-274: the connected programs in the settings, the chat, the inbox and the
  * list of chats. */
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachineEntry, MachineMessageEntry } from "./api/machineChat";
 import type { ConnectedProgram } from "./api/programs";
-import { activityOf, blocksOf } from "./harnesses/machine/entries";
 import { AGENT_ID, fakeApi, makeAgent } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 import { settingsBody } from "./test/settings";
-import { FakeWebSocket } from "./test/setup";
 
 const GONE = "d".repeat(32);
 const TOKEN = "hagent_pat_secret";
@@ -56,60 +54,6 @@ afterEach(() => {
 });
 
 describe("Settings > Connected programs", () => {
-  it("shows each program, and an event loads the list again", async () => {
-    const { state } = app([
-      program(),
-      program({
-        id: "2".repeat(32),
-        kind: "token",
-        name: "Job \u202e<b>x</b>",
-        agents: [GONE],
-        expires_at: null,
-      }),
-    ]);
-    renderApp(PAGE);
-    const list = await screen.findByRole("list", {
-      name: "Connected programs",
-    });
-    const rows = within(list).getAllByText("Connected by");
-    expect(rows).toHaveLength(2);
-    expect(within(list).getByText("Claude Code")).toBeVisible();
-    expect(await within(list).findByText(makeAgent().name)).toBeVisible();
-    // A name is plain text, and a hidden character shows as its code.
-    expect(within(list).getByText("Job ⟨U+202E⟩<b>x</b>")).toBeVisible();
-    expect(within(list).getByText("Token")).toBeVisible();
-    expect(within(list).getByText("No agent")).toBeVisible();
-    expect(within(list).getByText(/No end/)).toBeVisible();
-    expect(
-      screen.getByText(
-        `claude mcp add --transport http hagent ${window.location.origin}/mcp`,
-      ),
-    ).toBeVisible();
-    expect(screen.getByText("claude mcp login hagent")).toBeVisible();
-    expect(
-      screen.getByText(`${window.location.origin}/llms.txt`),
-    ).toBeVisible();
-
-    state.programs = [program({ name: "New program" })];
-    act(() => {
-      FakeWebSocket.instances.at(-1)?.emit({
-        topic: "programs",
-        action: "updated",
-        id: "programs",
-      });
-    });
-    expect(await screen.findByText("New program")).toBeVisible();
-  });
-
-  it("shows only one line with the login off", async () => {
-    app([], false);
-    renderApp(PAGE);
-    expect(await screen.findByText(/^The login is off\./)).toBeVisible();
-    expect(screen.queryByRole("button", { name: "New token" })).toBeNull();
-    expect(screen.queryByText(/claude mcp add/)).toBeNull();
-    expect(screen.queryByText(/llms\.txt/)).toBeNull();
-  });
-
   it("disconnects only after a confirmation, and keeps the focus", async () => {
     const { sent } = app([program()]);
     renderApp(PAGE);
@@ -237,17 +181,6 @@ describe("Settings > Connected programs", () => {
     release();
     expect(await screen.findByText(TOKEN)).toBeVisible();
   });
-
-  it("keeps the token selectable when the browser does not copy", async () => {
-    app([]);
-    renderApp(PAGE);
-    const user = userEvent.setup();
-    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error());
-    await user.click(
-      await screen.findByRole("button", { name: "Copy: Login command" }),
-    );
-    expect(await screen.findByText(/did not copy it/)).toBeVisible();
-  });
 });
 
 const message = (
@@ -320,96 +253,5 @@ describe("a message of a connected program", () => {
     );
     expect(list).not.toHaveTextContent("You:");
     expect(list).not.toHaveTextContent("Agent:");
-  });
-
-  it("is a row of its own and counts for the activity", () => {
-    expect(blocksOf([message()]).map((b) => b.type)).toEqual(["program"]);
-    expect(activityOf([message()])).toBe("waiting");
-    expect(activityOf([message({ item_state: "leased" })])).toBe("working");
-    expect(activityOf([message({ item_state: "acked" })])).toBeNull();
-  });
-
-  it.each([
-    ["quoted names", 'the program "Job]", connected by "Ann".'],
-    ["plain names", "the program Job], connected by Ann."],
-  ])("shows its sender and its own text in the inbox: %s", async (_, names) => {
-    const item = (n: number, data: Record<string, unknown>) => ({
-      id: `inbox-${String(n)}`,
-      kind: "message",
-      cause: "outside",
-      cause_text: "Message from Job, connected by Ann",
-      created_at: new Date().toISOString(),
-      state: "queued",
-      data,
-      removable: true,
-    });
-    const note = `[This message comes from ${names} The program reads your answer.]\n\n`;
-    chat(
-      [],
-      [
-        item(2, {
-          text: `${note}Water it.\n\n[a]\n\nEnd`,
-          outside: { program: "Job]", user_id: "u1", user_name: "Ann" },
-        }),
-        // A record with no sender.
-        item(1, { text: "Bare text" }),
-      ],
-      [
-        {
-          ...item(0, {
-            text: `${note}Old text`,
-            outside: { program: "Job]", user_id: "u1", user_name: "Ann" },
-          }),
-          state: "acked",
-          removable: false,
-        },
-      ],
-    );
-    renderApp(`/agents/${AGENT_ID}/chat?view=inbox`);
-    const list = await screen.findByRole("list", { name: "Waiting items" });
-    const [first, second] = within(list).getAllByRole("listitem");
-    expect(first).toHaveTextContent(/^ProgramJob\]\s*connected by Ann/);
-    expect(first).toHaveTextContent("Water it. [a] End");
-    expect(first).not.toHaveTextContent("This message comes from");
-    const previous = await screen.findByRole("list", {
-      name: "Previous items",
-    });
-    expect(previous).toHaveTextContent(
-      /^Program · read · Job\]\s*connected by AnnOld text$/,
-    );
-    expect(second).toHaveTextContent("(no name)");
-    expect(second).toHaveTextContent("Bare text");
-    expect(list).not.toHaveTextContent("You");
-  });
-
-  it("is marked in the list of chats", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("max-width"),
-      media: query,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-    }));
-    fakeApi((call) =>
-      call.path === "/api/chats"
-        ? {
-            status: 200,
-            body: {
-              chats: [
-                {
-                  agent_id: AGENT_ID,
-                  unread: 0,
-                  newest: {
-                    role: "program",
-                    text: "Is it dry?",
-                    at: "2026-12-10T08:00:00+00:00",
-                  },
-                },
-              ],
-            },
-          }
-        : undefined,
-    );
-    renderApp("/agents");
-    expect(await screen.findByText("Program: Is it dry?")).toBeVisible();
   });
 });

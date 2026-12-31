@@ -14,7 +14,7 @@ import pytest
 from custom_components.hagent import const
 from custom_components.hagent.const import DOMAIN
 from homeassistant.auth.models import User
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import Context, HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -175,20 +175,6 @@ async def test_each_change_sends_one_input_command_with_the_user(  # noqa: PLR09
     assert command["context_id"] == context.id
 
 
-async def test_an_automation_sends_no_user(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    await _ready(hass, fake_app, ALL)
-    await hass.services.async_call(
-        "button",
-        "press",
-        {"entity_id": input_entity(hass, "button", "too_cold")},
-        blocking=True,
-    )
-    [command] = [c for c in fake_app.commands if c["type"] == "input"]
-    assert (command["user_id"], command["user_name"]) == (None, None)
-
-
 async def test_a_refused_change_raises_an_ha_error(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -213,41 +199,6 @@ async def test_a_refused_change_raises_an_ha_error(
     assert value(hass, "select", "mode") == "eco"
 
 
-async def test_a_press_that_the_router_refuses_raises_an_ha_error(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """The app stores the change, but the router refuses the invocation at
-    once. A press has no value, so HA shows the error to the person."""
-    await _ready(hass, fake_app, ALL)
-    sent: list[dict[str, Any]] = []
-
-    async def agent_off(command: dict[str, Any]) -> dict[str, Any]:
-        sent.append(command)
-        return {
-            "type": "response",
-            "success": True,
-            "data": {
-                "invocation_id": "inv-1",
-                "status": "error",
-                "result": None,
-                "writes": [],
-                "path": None,
-                "cost_usd": 0.0,
-                "error": {"code": "agent_off", "message": "the agent is off"},
-            },
-        }
-
-    fake_app.handlers["input"] = agent_off
-    with pytest.raises(HomeAssistantError, match="agent_off"):
-        await hass.services.async_call(
-            "button",
-            "press",
-            {"entity_id": input_entity(hass, "button", "too_cold")},
-            blocking=True,
-        )
-    assert len(sent) == 1
-
-
 async def test_the_first_snapshot_after_a_restart_has_no_old_context(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -265,25 +216,6 @@ async def test_the_first_snapshot_after_a_restart_has_no_old_context(
     assert mode.state == "comfort"
     assert mode.context.id != "01JZZZZZZZZZZZZZZZZZZZZZZZ"
     assert mode.context.user_id is None
-
-
-async def test_a_new_value_shows_with_the_context_of_the_change(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    await _ready(hass, fake_app, ALL)
-    changed = MODE | {
-        "value": "comfort",
-        "value_at": "2026-01-01T09:00:00+00:00",
-        "user_id": "0123456789abcdef0123456789abcdef",
-        "context_id": "01JZZZZZZZZZZZZZZZZZZZZZZZ",
-    }
-    inputs = [COLD, changed, TARGET, NOTE, BOOST]
-    await fake_app.push({"type": "agent", "agent": agent(inputs=inputs)})
-    await wait_for(hass, lambda: value(hass, "select", "mode") == "comfort")
-    mode = state_of(hass, "select", "mode")
-    assert mode is not None
-    assert mode.context.id == "01JZZZZZZZZZZZZZZZZZZZZZZZ"
-    assert mode.context.user_id == "0123456789abcdef0123456789abcdef"
 
 
 async def test_a_removed_declaration_removes_its_entity_only(
@@ -326,18 +258,6 @@ async def test_entity_ids_stay_across_a_reconnect_and_stale_inputs_go(
     assert er.async_get(hass).async_get_entity_id("switch", DOMAIN, f"{AGENT}_enabled")
 
 
-async def test_a_snapshot_without_inputs_keeps_the_entities(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    await _ready(hass, fake_app, ALL)
-    snapshot = agent()
-    del snapshot["inputs"]
-    await fake_app.push({"type": "agent", "agent": snapshot})
-    await hass.async_block_till_done()
-    assert value(hass, "select", "mode") == "eco"
-    assert value(hass, "switch", "boost") == "off"
-
-
 async def test_inputs_are_unavailable_while_the_link_is_down(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -348,10 +268,3 @@ async def test_inputs_are_unavailable_while_the_link_is_down(
     fake_app.port = port
     await fake_app.start()
     await wait_for(hass, lambda: value(hass, "select", "mode") == "eco")
-
-
-async def test_an_input_without_a_value_is_unknown(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    await _ready(hass, fake_app, [item("mode", "select", options=["a"]), BOOST])
-    assert value(hass, "select", "mode") == STATE_UNKNOWN

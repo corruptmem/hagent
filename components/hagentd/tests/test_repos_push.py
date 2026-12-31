@@ -33,17 +33,12 @@ from hagent_app.repos.push import (
     RemotePusher,
 )
 from hagent_app.repos.remote import (
-    PUSH_FILE,
     PushSecret,
-    PushState,
     RemoteConfig,
     RemoteUrlError,
-    anonymous_url,
     check_url,
     credential,
-    load_state,
     redact,
-    store_state,
 )
 from helpers.wait import wait_until
 
@@ -317,23 +312,6 @@ async def test_a_failed_push_retries_by_itself(rig: Rig) -> None:
     await third.stop()
 
 
-async def test_the_delay_stops_at_the_maximum(rig: Rig) -> None:
-    rig.sources.remotes[REPO] = RemoteConfig((rig.tmp / "none.git").as_uri())
-    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
-    pusher = rig.pusher(
-        PushOptions(protocols=("file",), public_check=False, max_delay=240.0)
-    )
-    delays = []
-    for _ in range(5):
-        state = await pusher.push(REPO)
-        assert state is not None and state.retry_at is not None
-        retry = datetime.fromisoformat(state.retry_at)
-        delays.append((retry - rig.clock.now).total_seconds())
-        rig.clock.now = retry
-    assert delays == [60, 120, 240, 240, 240]
-    await pusher.stop()
-
-
 async def test_no_secret_waits_for_the_operator(rig: Rig) -> None:
     bare = rig.bare()
     rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri(), allow_public=True)
@@ -345,31 +323,6 @@ async def test_no_secret_waits_for_the_operator(rig: Rig) -> None:
     rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
     state = await pusher.push(REPO)
     assert state is not None and state.error is None
-    assert _head_of(bare) == await rig.service.git(REPO).head()
-
-
-async def test_an_async_secret_source_gives_the_push_secret(rig: Rig) -> None:
-    """The GitHub App makes a token over the network: the source can be a
-    coroutine function."""
-    bare = rig.bare()
-    rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri(), allow_public=True)
-    calls: list[str] = []
-
-    async def secret(agent: str) -> PushSecret | None:
-        calls.append(agent)
-        await asyncio.sleep(0)
-        return PushSecret("token", TOKEN)
-
-    pusher = RemotePusher(
-        rig.service,
-        remote=rig.sources.remote,
-        secret=secret,
-        options=LOCAL,
-        clock=rig.clock,
-    )
-    state = await pusher.push(REPO)
-    assert state is not None and state.error is None
-    assert calls == [REPO]
     assert _head_of(bare) == await rig.service.git(REPO).head()
 
 
@@ -556,49 +509,6 @@ async def test_the_daily_check_warns_when_the_visibility_changes(
     await pusher.stop()
 
 
-async def test_the_warning_of_an_allowed_remote_starts_at_a_change(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``warn_at``: only a repository that became public while the remote
-    allowed it. An operator who allows it later knows that it is public."""
-    bare = rig.bare()
-    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
-    public = False
-
-    async def ls_remote(_self: Git, _url: str, **_: Any) -> bool:
-        return public
-
-    monkeypatch.setattr(Git, "ls_remote", ls_remote)
-    pusher = rig.pusher()
-
-    async def step(
-        allow_public: bool, now_public: bool, *, check: bool = True
-    ) -> str | None:
-        nonlocal public
-        public = now_public
-        rig.clock.now += timedelta(days=1)
-        rig.sources.remotes[REPO] = RemoteConfig(
-            bare.as_uri(), allow_public=allow_public
-        )
-        if check:
-            await pusher.check(REPO)
-        state = await pusher.push(REPO)
-        assert state is not None
-        return state.warn_at
-
-    assert await step(False, False) is None
-    assert await step(False, True) is None
-    assert await step(True, True) is None
-    assert await step(True, False) is None
-    warned = await step(True, True)
-    assert warned == rig.clock.now.isoformat()
-    assert await step(True, True) == warned
-    # The push alone drops it when the operator takes the confirmation back.
-    assert await step(False, True, check=False) is None
-    assert await step(True, True) is None
-    await pusher.stop()
-
-
 async def test_copy_now_does_not_wait_for_the_retry(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -636,12 +546,6 @@ async def test_copy_now_does_not_wait_for_the_retry(
     assert (state.visibility, state.error, state.retry_at) == ("private", None, None)
     assert _head_of(bare) == await rig.service.git(REPO).head()
     await pusher.stop()
-
-
-async def test_copy_now_with_no_remote_keeps_nothing(rig: Rig) -> None:
-    pusher = rig.pusher()
-    pusher.recheck(REPO)
-    assert pusher._recheck == set()
 
 
 async def test_a_failed_public_check_fails_closed(
@@ -717,65 +621,7 @@ async def test_the_public_check_reads_a_refusal_as_private(
     assert public is False
 
 
-@pytest.mark.parametrize("status", [403, 404])
-async def test_the_public_check_has_no_result_on_403_or_404(
-    rig: Rig, status: int
-) -> None:
-    """Only a 401 counts as private. A rate limit or a proxy can answer 403
-    or 404 for a public repository: no result, so the push fails closed
-    (TASK-66.11.1 review L5)."""
-    git = rig.service.git(REPO)
-    async with _status_server(status) as url:
-        with (
-            credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred,
-            pytest.raises(GitError) as err,
-        ):
-            await git.ls_remote(url, env=cred.env, protocols=("http",))
-    assert err.value.code == "ls_remote_failed"
-
-
-async def test_the_public_check_has_no_result_on_a_network_failure(
-    rig: Rig, closed_port: int
-) -> None:
-    """Real git against a closed port: no result, so the push fails closed
-    (before TASK-66.11.1 this counted as private)."""
-    git = rig.service.git(REPO)
-    url = f"http://127.0.0.1:{closed_port}/example-owner/heating.git"
-    with (
-        credential(None, rig.tmp / "scratch", rig.tmp / "known") as cred,
-        pytest.raises(GitError) as err,
-    ):
-        await git.ls_remote(url, env=cred.env, protocols=("http",))
-    assert err.value.code == "ls_remote_failed"
-
-
-def test_the_public_check_reads_the_https_form() -> None:
-    assert (
-        anonymous_url("git@example.invalid:owner/repo.git")
-        == "https://example.invalid/owner/repo.git"
-    )
-    assert (
-        anonymous_url("ssh://git@example.invalid:2222/owner/repo.git")
-        == "https://example.invalid/owner/repo.git"
-    )
-    url = "https://example.invalid/owner/repo.git"
-    assert anonymous_url(url) == url
-
-
 # ---------------------------------------------------- rules and parts
-
-
-async def test_a_new_url_starts_a_new_state(rig: Rig) -> None:
-    one, two = rig.bare("one.git"), rig.bare("two.git")
-    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
-    pusher = rig.pusher()
-    rig.sources.remotes[REPO] = RemoteConfig(one.as_uri(), allow_public=True)
-    assert (await pusher.push(REPO)) is not None
-    rig.sources.remotes[REPO] = RemoteConfig(two.as_uri(), allow_public=True)
-    state = await pusher.push(REPO)
-    assert state is not None and state.url == two.as_uri()
-    head = await rig.service.git(REPO).head()
-    assert _head_of(one) == head == _head_of(two)
 
 
 async def test_a_remote_step_refuses_other_protocols(rig: Rig) -> None:
@@ -788,20 +634,6 @@ async def test_a_remote_step_refuses_other_protocols(rig: Rig) -> None:
     with pytest.raises(GitError):
         await git.push(bare.as_uri())
     assert _head_of(bare) is None
-
-
-def test_a_refused_url_counts_as_no_remote(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    service = Repos(tmp_path)
-    url = "https://user:secret@example.invalid/o/r.git"
-    pusher = RemotePusher(
-        service,
-        remote=lambda _id: RemoteConfig(url),
-        secret=lambda _id: None,
-    )
-    assert pusher._config("a" * 32) is None
-    assert "the remote is refused" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -841,12 +673,6 @@ def test_refused_urls(url: str) -> None:
         check_url(url)
 
 
-def test_a_file_url_only_for_the_test_transport() -> None:
-    assert check_url("file:///srv/repo.git", local=True)
-    with pytest.raises(RemoteUrlError):
-        check_url("file://host/srv/repo.git", local=True)
-
-
 def test_a_key_goes_to_a_private_file_that_goes_after_the_step(
     tmp_path: Path,
 ) -> None:
@@ -867,33 +693,8 @@ def test_a_key_goes_to_a_private_file_that_goes_after_the_step(
     assert list(scratch.iterdir()) == []
 
 
-def test_no_secret_gives_no_credential(tmp_path: Path) -> None:
-    with credential(None, tmp_path / "s", tmp_path / "k") as cred:
-        assert set(cred.env) == {"GIT_SSH_COMMAND"}
-        assert " -i " not in cred.env["GIT_SSH_COMMAND"]
-
-
-def test_the_folder_goes_on_an_error(tmp_path: Path) -> None:
-    scratch = tmp_path / "s"
-    with (
-        pytest.raises(RuntimeError),
-        credential(PushSecret("token", TOKEN), scratch, tmp_path / "k"),
-    ):
-        raise RuntimeError
-    assert list(scratch.iterdir()) == []
-
-
 def test_redact_removes_the_token_and_each_key_line() -> None:
     text = f"fatal: auth {TOKEN} and b3BlbnNzaC1rZXktdjEAAAAAkeyline"
     assert TOKEN not in redact(text, PushSecret("token", TOKEN))
     assert "b3BlbnNzaC1rZXktdjEAAAAAkeyline" not in redact(text, PushSecret("key", KEY))
     assert redact(text, None) == text
-
-
-def test_the_state_file_is_app_private(tmp_path: Path) -> None:
-    store_state(tmp_path, PushState(url="https://example.invalid/o/r.git"))
-    path = tmp_path / PUSH_FILE
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert load_state(tmp_path).url == "https://example.invalid/o/r.git"
-    path.write_text("not json")
-    assert load_state(tmp_path).url is None

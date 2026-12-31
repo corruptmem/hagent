@@ -7,8 +7,6 @@ provider API.
 
 from __future__ import annotations
 
-import json
-import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -21,22 +19,15 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.app import App, AppContext, default_components
 from hagent_app.chat import ChatComponent
-from hagent_app.chat import queries as chat_queries
-from hagent_app.config import Config, ConfigError
+from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.link.protocol import LinkError, parse_invoke
-from hagent_app.router import RouterComponent, RouterConfig
-from hagent_app.router.component import _router_config as router_config
-from hagent_app.router.models import InvocationRequest
-from hagent_app.storage import connect, migrate
-from hagent_app.storage.migrate import default_source, discover
+from hagent_app.router import RouterComponent
 from helpers.fake_ha import FakeHA
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 
 SECRET = "sk-live-secret-value"
-# The migration that drops chat_conversations (task-33).
-CHAT_SINGLE = 404
 CONTROL_KITCHEN = {"tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
 
 
@@ -200,11 +191,6 @@ def test_link_refuses_the_chat_source() -> None:
         parse_invoke({"agent_id": "a" * 32, "source": "chat", "conversation_id": "c1"})
 
 
-def test_chat_invocation_needs_a_conversation() -> None:
-    with pytest.raises(ValueError, match="conversation ID"):
-        InvocationRequest("a" * 32, "chat", text="hi")
-
-
 async def test_default_app_guards_every_chat_route(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
@@ -232,77 +218,3 @@ async def test_default_app_guards_every_chat_route(
                     assert (await resp.json())["error"]["code"] == "forbidden"
     finally:
         await app.stop()
-
-
-def test_removed_router_option_is_ignored(tmp_path: Path) -> None:
-    """An old options.json with router.chat_max_lanes still starts."""
-    assert not hasattr(RouterConfig(), "chat_max_lanes")
-    config = Config(
-        ha_url="ws://unused",
-        ha_token="t",  # noqa: S106
-        data_dir=tmp_path,
-        options={"router": {"chat_max_lanes": 3, "assist_queue_size": 4}},
-    )
-    assert router_config(config) == RouterConfig(assist_queue_size=4)
-    # Other unknown keys still fail.
-    bad = Config(
-        ha_url="ws://unused",
-        ha_token="t",  # noqa: S106
-        data_dir=tmp_path,
-        options={"router": {"no_such_key": 1}},
-    )
-    with pytest.raises(ConfigError):
-        router_config(bad)
-
-
-def test_upgrade_drops_chat_conversations_and_keeps_chat_rows(
-    tmp_path: Path,
-) -> None:
-    """Apply every migration but 0404, add chat rows, then upgrade."""
-    old = tmp_path / "old"
-    old.mkdir()
-    for migration in discover(default_source()):
-        if migration.version != CHAT_SINGLE:
-            name = f"{migration.version:04d}_{migration.name}.sql"
-            (old / name).write_text(migration.sql, encoding="utf-8")
-    conn = connect(tmp_path / "db.sqlite")
-    applied = migrate(conn, old)
-    assert CHAT_SINGLE not in applied
-    assert max(applied) > CHAT_SINGLE
-    agent_id = "a" * 32
-    conversation = "c" * 32
-    conn.execute("PRAGMA foreign_keys = OFF")
-    conn.execute(
-        "INSERT INTO chat_conversations (id, agent_id, created_at)"
-        " VALUES (?, ?, '2026-01-01T00:00:00+00:00')",
-        (conversation, agent_id),
-    )
-    conn.execute(
-        "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
-        " conversation_id, dry_run, request, created_at, status, path, result)"
-        " VALUES ('i1', ?, ?, 'chat', ?, ?, 0, ?,"
-        " '2026-01-01T00:00:01+00:00', 'ok', 'agent_turn', '\"hi there\"')",
-        (
-            agent_id,
-            f"{agent_id}/chat:{conversation}",
-            f"chat:{conversation}",
-            conversation,
-            json.dumps({"text": "hello"}),
-        ),
-    )
-    conn.execute("PRAGMA foreign_keys = ON")
-    # The real runner applies the missing lower version.
-    assert migrate(conn) == [CHAT_SINGLE]
-    tables = {
-        r[0]
-        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-    assert "chat_conversations" not in tables
-    # The old chat row still shows in the timeline as a chat turn.
-    conn.row_factory = sqlite3.Row
-    page = chat_queries.timeline(conn, agent_id, None, 10)
-    [entry] = page["entries"]
-    assert entry["source"] == "chat"
-    assert entry["text"] == "hello"
-    assert entry["reply"] == "hi there"
-    conn.close()

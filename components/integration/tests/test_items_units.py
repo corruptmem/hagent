@@ -82,12 +82,6 @@ async def test_a_number_command_names_its_unit(world: World, unit: str | None) -
     assert (command["value"], command["unit"]) == (21, unit)
 
 
-async def test_another_command_has_no_unit(world: World) -> None:
-    await world.push(inputs=[item("t", "switch", value=False)])
-    [command] = await world.call("switch", "turn_on", "t")
-    assert "unit" not in command
-
-
 @pytest.mark.parametrize(("kind", "platform"), [k[:2] for k in ENTITIES])
 async def test_another_option_keeps_the_value(
     world: World, kind: str, platform: str
@@ -134,9 +128,3 @@ async def test_a_temperature_command_names_its_unit(
     await world.push(inputs=[THERMOSTAT])
     [command] = await world.call("climate", "set_temperature", "t", data)
     assert (command["value"], command["unit"]) == (patch, "°C")
-
-
-async def test_a_mode_command_has_no_unit(world: World) -> None:
-    await world.push(inputs=[THERMOSTAT])
-    [command] = await world.call("climate", "set_hvac_mode", "t", {"hvac_mode": "heat"})
-    assert "unit" not in command

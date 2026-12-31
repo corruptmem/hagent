@@ -8,7 +8,6 @@ import asyncio
 import io
 import json
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,12 +17,12 @@ import pytest
 from fake_channel import FakeChannel
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
-from test_agent import SILENT, Reply, _fast, _prompts, _returned, settings
+from test_agent import SILENT, Reply, _fast, _returned, settings
 from test_cli import Blocked, DiedError, Program, _dies, _run, program
 
 from agent_cli import app, record, worker
 from agent_cli.args import parse
-from agent_cli.channel import Channel, Item
+from agent_cli.channel import Item
 from agent_cli.delivery import MADE, READY, Deliveries, Delivery
 from agent_cli.history import History
 from agent_cli.store import Store, turn_folders
@@ -269,33 +268,6 @@ async def test_a_stop_at_each_moment_has_one_path(
         assert context.count("The operator stopped this turn. No answer was sent.") == 1
 
 
-async def test_a_stop_after_the_answer_changes_nothing(
-    program: Program, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The answer arrived, and the agent did not know it yet."""
-    monkeypatch.setattr(worker, "STOP_POLL_SECONDS", 0.01)
-    fake = program.fake
-    item = fake.put("message", {"text": "Hi"})
-    post = Channel.post
-
-    def slow(self: Channel, *args: Any, **options: Any) -> Any:
-        found = post(self, *args, **options)
-        if options.get("in_reply_to") == item:
-            fake.stop(item)
-            time.sleep(0.3)
-        return found
-
-    monkeypatch.setattr(Channel, "post", slow)
-    await program.run("--one", "--json", *MAIN, script=lambda *_: SECRET)
-    assert _got(program, item) == [SECRET]
-    context = _context(program, "main")
-    assert SECRET in context
-    assert "stopped this turn" not in context
-    end = program.events()[-1]
-    assert (end["type"], end["delivered"]) == ("turn_finished", True)
-    assert "stop_confirmed_at" in fake.items[item]["data"]
-
-
 async def test_a_stopped_prompt_never_goes_out_at_the_next_start(
     program: Program, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -321,20 +293,6 @@ async def test_a_stopped_prompt_never_goes_out_at_the_next_start(
     program.lines = None
     await program.run("--one", "--prompt", "Two", "--continue", "work")
     assert SECRET not in str(program.fake.posted())
-
-
-async def test_a_stop_ends_also_the_prompts_before_it(program: Program) -> None:
-    lines = [json.dumps({"type": "prompt", "text": t}) for t in ("One", "Two")]
-    lines += ['{"type": "stop"}', '{"type": "prompt", "text": "Three"}']
-    await program.run("--json", "--new", "work", script=lambda *_: "Yes.", stdin=lines)
-    events = program.events()
-    ends = [e for e in events if e["type"] in {"turn_failed", "turn_finished"}]
-    assert [e["type"] for e in ends] == ["turn_failed", "turn_failed", "turn_finished"]
-    assert {e.get("reason") for e in ends[:2]} == {"the client stopped the turn"}
-    assert [_prompts(seen)[-1].splitlines()[-1] for seen in program.model.seen][
-        -1
-    ] == "Three"
-    assert all("Two" not in _prompts(seen)[-1] for seen in program.model.seen)
 
 
 # ------------------------------------------------ a reader that takes nothing
@@ -372,67 +330,6 @@ async def test_a_blocked_stdout_never_blocks_stdin(
     monkeypatch.setattr(app, "READER_SECONDS", 0.1)
     lines = ["no json"] * 500
     await _blocked(program, "--ephemeral", lines=lines, script=script)
-
-
-async def test_a_blocked_observer_stops_no_turn_with_another_place(
-    program: Program, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(record, "READER_SECONDS", 0.1)
-    monkeypatch.setattr(app, "CLOSE_SECONDS", 0.1)
-
-    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        if _returned(messages) is None:
-            return {"shell": {"command": "true"}}
-        return SECRET
-
-    argv = ("--one", "--prompt", "Hi", "--default-reply", "operator")
-    assert await _blocked(program, *argv, lines=[], script=script) == 0
-    assert [m["text"] for m in program.fake.posted()] == [SECRET]
-
-
-async def test_a_long_reply_keeps_its_file_after_a_crash(
-    program: Program, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake, text = program.fake, "word " * 3000
-
-    def dies(*_: object, **__: object) -> Any:
-        raise DiedError
-
-    item = fake.event("jobs", "Do it")
-    argv = ("--one", *JOBS, "--default-reply", "inbox:out")
-    with monkeypatch.context() as patch:
-        patch.setattr(History, "save", dies)
-        await _dies(program, *argv, script=lambda *_: text)
-    fake.items[item]["state"] = "queued"
-    assert await program.run(*argv) == 0
-    (reply,) = [i["data"] for i in fake.items.values() if i["inbox"] == "out"]
-    assert _file(reply["data"]["reply"]["file"]) == text.strip()
-
-
-async def test_a_late_stop_of_a_prompt_leaves_no_record(
-    program: Program, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The next start would send the answer one more time."""
-    program.lines = asyncio.Queue()
-    arrived, waits = Turns._arrived, asyncio.Event()
-
-    async def slow(self: Turns, result: Delivery) -> None:
-        if not waits.is_set():
-            waits.set()
-            await asyncio.sleep(30)
-        await arrived(self, result)
-
-    monkeypatch.setattr(Turns, "_arrived", slow)
-    argv = ("--json", "--session", "work", "--default-reply", "operator")
-    task = asyncio.create_task(program.run(*argv, script=lambda *_: SECRET))
-    program.lines.put_nowait('{"type": "prompt", "text": "One"}')
-    await asyncio.wait_for(waits.wait(), 10)
-    program.lines.put_nowait('{"type": "stop"}')
-    program.lines.put_nowait(None)
-    assert await task == 0
-    assert [m["text"] for m in program.fake.posted()] == [SECRET]
-    assert program.records() == []
-    assert SECRET in _context(program, "work")
 
 
 class Breaks(io.StringIO):

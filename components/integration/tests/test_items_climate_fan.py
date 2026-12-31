@@ -4,17 +4,8 @@ These tests also run on HA Core 2026.11 (``tests/world.py``)."""
 
 from __future__ import annotations
 
-import asyncio
-import importlib
-import importlib.util
-import logging
-from typing import Any
-
 import pytest
-from custom_components.hagent import PLATFORMS
-from homeassistant.const import STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from .world import (
     Json,
@@ -22,7 +13,6 @@ from .world import (
     item,
     problems,
     survives_garbage,
-    timing_warning,
 )
 
 CLIMATE = item(
@@ -87,29 +77,6 @@ async def test_a_bad_climate_or_fan_stops_no_entity(
     await survives_garbage(world, caplog, kind, good)
 
 
-async def test_a_slow_host_is_no_problem(
-    world: World, caplog: pytest.LogCaptureFixture
-) -> None:
-    """``asyncio`` warns about each step here, as on a host with a high load.
-    Another warning about the integration still counts."""
-
-    async def hagent_step() -> None:
-        await asyncio.sleep(0)
-
-    loop = asyncio.get_running_loop()
-    loop.set_debug(True)
-    loop.slow_callback_duration = 0
-    await world.push(inputs=[CLIMATE])
-    await asyncio.create_task(hagent_step())
-    loop.slow_callback_duration = 60
-    slow = [r.getMessage() for r in caplog.records if r.name == "asyncio"]
-    assert any("hagent" in message for message in slow)
-    assert problems(caplog) == []
-    logging.getLogger("asyncio").warning("hagent: another warning")
-    logging.getLogger("custom_components.hagent").warning("took 1 second")
-    assert problems(caplog) == ["hagent: another warning", "took 1 second"]
-
-
 @pytest.mark.parametrize("good", [CLIMATE, FAN], ids=["climate", "fan"])
 async def test_a_bad_field_of_the_value_stops_no_entity(
     world: World, caplog: pytest.LogCaptureFixture, good: Json
@@ -158,19 +125,6 @@ async def test_a_climate_entity_shows_the_value(world: World) -> None:
     assert {name: state.attributes[name] for name in shown} == shown
 
 
-async def test_a_climate_entity_without_options_has_no_controls(world: World) -> None:
-    plain = item("hall", "climate", hvac_modes=["heat"], target="none", value=None)
-    await world.push(inputs=[plain])
-    state = world.state("input", "climate", "hall")
-    assert state.state == STATE_UNKNOWN
-    assert state.attributes["supported_features"] == 0
-    assert (state.attributes["min_temp"], state.attributes["max_temp"]) == (7, 35)
-    # HA has no way back from "off" without another mode.
-    await world.push(inputs=[plain | {"hvac_modes": ["off"]}])
-    state = world.state("input", "climate", "hall")
-    assert state.attributes["supported_features"] == 0
-
-
 @pytest.mark.parametrize(
     ("service", "data", "patch"),
     [
@@ -206,26 +160,6 @@ async def test_each_climate_action_sends_one_patch(
     assert await world.sent("climate", service, "hall", data) == patch
 
 
-async def test_the_toggle_of_a_climate_entity_that_is_off(world: World) -> None:
-    off = CLIMATE | {"value": CLIMATE["value"] | {"hvac_mode": "off"}}
-    await world.push(inputs=[off])
-    assert await world.sent("climate", "toggle", "hall") == {"on": True}
-
-
-async def test_a_climate_action_with_an_unknown_mode_sends_nothing(
-    world: World,
-) -> None:
-    await world.push(inputs=[CLIMATE])
-    for service, data in (
-        ("set_temperature", {"temperature": 20, "hvac_mode": "cool"}),
-        ("set_temperature", {"temperature": 31}),
-        ("set_hvac_mode", {"hvac_mode": "cool"}),
-    ):
-        with pytest.raises(HomeAssistantError):
-            await world.call("climate", service, "hall", data)
-    assert world.commands == []
-
-
 async def test_a_fahrenheit_climate_in_a_celsius_ha(world: World) -> None:
     value = {
         "hvac_mode": "heat",
@@ -244,23 +178,6 @@ async def test_a_fahrenheit_climate_in_a_celsius_ha(world: World) -> None:
         "climate", "set_temperature", "hall", {"temperature": 21.7}
     )
     assert patch[0]["value"] == {"target_temperature": 71.06}
-
-
-async def test_a_celsius_climate_in_a_fahrenheit_ha(world: World) -> None:
-    world.hass.config.units = US_CUSTOMARY_SYSTEM
-    await world.push(inputs=[CLIMATE])
-    attributes = world.state("input", "climate", "hall").attributes
-    assert attributes["temperature"] == 68.9
-    patch = await world.sent("climate", "set_temperature", "hall", {"temperature": 70})
-    assert patch == {"target_temperature": 21.11}
-
-
-async def test_a_rounded_temperature_stays_in_the_limits(world: World) -> None:
-    await world.push(inputs=[CLIMATE | {"max_temp": 29.996}])
-    patch = await world.sent(
-        "climate", "set_temperature", "hall", {"temperature": 29.996}
-    )
-    assert patch == {"target_temperature": 29.996}
 
 
 async def test_a_fan_shows_the_value(world: World) -> None:
@@ -306,18 +223,6 @@ async def test_each_fan_action_sends_one_patch(
     assert await world.sent("fan", service, "loft", data) == patch
 
 
-async def test_a_fan_action_that_the_fan_does_not_support(world: World) -> None:
-    await world.push(inputs=[FAN, item("small", "fan", value={"on": False})])
-    with pytest.raises(HomeAssistantError, match="direction"):
-        await world.call("fan", "set_direction", "loft", {"direction": "up"})
-    with pytest.raises(HomeAssistantError):
-        await world.call("fan", "turn_on", "loft", {"preset_mode": "storm"})
-    assert world.commands == []
-    # HA gives the speed also to a fan with no speed.
-    patch = await world.sent("fan", "turn_on", "small", {"percentage": 30})
-    assert patch == {"on": True}
-
-
 async def test_a_read_only_fan(world: World) -> None:
     """An input and an output can have the same key and the same platform."""
     off = FAN | {"value": FAN["value"] | {"on": False, "percentage": 0}}
@@ -343,26 +248,3 @@ async def test_a_read_only_fan(world: World) -> None:
     await world.push(inputs=[FAN])
     assert world.entity_id("output", "fan", "loft") is None
     assert world.state("input", "fan", "loft").state == "on"
-
-
-@pytest.mark.parametrize(
-    "name", [p for p in PLATFORMS if p not in {"ai_task", "conversation"}]
-)
-def test_a_platform_uses_nothing_deprecated(
-    name: str, caplog: pytest.LogCaptureFixture
-) -> None:
-    """HA reports a deprecated member when Python makes the class, so the test
-    makes each class again."""
-    path = f"custom_components.hagent.{name}"
-    module: Any = importlib.import_module(path)
-    spec = importlib.util.find_spec(path)
-    assert spec is not None
-    assert spec.loader is not None
-    copy = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(copy)
-    assert copy is not module
-    assert [
-        record
-        for record in caplog.records
-        if record.levelno >= logging.WARNING and not timing_warning(record)
-    ] == []

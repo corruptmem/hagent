@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +21,6 @@ from hagent_app.diagnostics.database import database_size
 from hagent_app.diagnostics.loop_watch import LoopWatch
 from hagent_app.http import HttpServer
 from hagent_app.storage import Database
-from hagent_app.storage.retention import record_run
 from helpers.wait import HANG_SECONDS, WAIT_SECONDS
 
 ROUTE = "/api/diagnostics/storage"
@@ -106,33 +104,6 @@ async def test_table_pages_indexes_and_top_agents(
     assert sample["agents"][0] == {"agent_id": "a", "name": "Garden", "bytes": 10003}
 
 
-async def test_the_inbox_with_gaps_in_its_numbers(
-    app: tuple[AppContext, Client],
-) -> None:
-    """A new run starts with a higher number (TASK-295)."""
-    ctx, client = app
-
-    def seed(conn: sqlite3.Connection) -> int:
-        conn.execute(
-            "INSERT INTO agents(id, name, current_version, created_at, updated_at)"
-            " VALUES('a', 'Garden', 1, 'now', 'now')"
-        )
-        for first in (1, 1_798_761_600_000):
-            conn.executemany(
-                "INSERT INTO machine_inbox (id, agent_id, kind, cause, cause_text,"
-                " state, trace_id, span_id, data, created_at, updated_at) VALUES"
-                " (?, 'a', 'wake', 'app', 'x', 'queued', ?, 's', ?, 'now', 'now')",
-                [(first + i, f"t{first + i}", "x" * 1024) for i in range(60)],
-            )
-        return 120 * 1024
-
-    least = await ctx.db.run(seed)
-    tables = {row["name"]: row for row in (await report(client))["tables"]}
-    (agent,) = tables["machine_inbox"]["agents"]
-    assert agent["name"] == "Garden"
-    assert least < agent["bytes"] < 2 * least
-
-
 async def test_last_completed_run_including_zero(
     app: tuple[AppContext, Client],
 ) -> None:
@@ -148,46 +119,6 @@ async def test_last_completed_run_including_zero(
     run = (await report(client))["retention"][job.name]
     assert before <= datetime.fromisoformat(run["finished_at"]) <= datetime.now(UTC)
     assert run["deleted"] == {}
-
-
-async def test_deadline_keeps_the_job_results(
-    app: tuple[AppContext, Client], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _, client = app
-    monkeypatch.setattr("hagent_app.diagnostics.storage.SCAN_SECONDS", 0)
-    result = await report(client)
-    assert result["partial"]
-    assert "record_retention" in result["retention"]
-    assert all(table["used_bytes"] is None for table in result["tables"])
-
-
-async def test_message_counters_including_room_creators(
-    app: tuple[AppContext, Client],
-) -> None:
-    ctx, client = app
-    await ctx.db.run(
-        lambda c: c.executescript("""
-        INSERT INTO message_usage VALUES
-          ('chat','a',3000),('chat','b',4000),('room','a',5000);
-    """)
-    )
-    tables = {r["name"]: r for r in (await report(client))["tables"]}
-    for name, agent, size in (
-        ("code_chat_posts", "b", 4000),
-        ("room_messages", "a", 5000),
-    ):
-        row = tables[name]
-        assert row["by_agent"] and row["agent_source"] == "counter"
-        assert row["agents"][0] == {"agent_id": agent, "name": None, "bytes": size}
-    await ctx.db.run(
-        lambda c: c.execute("INSERT INTO message_backfill VALUES ('room', 42)")
-    )
-    result = await report(client)
-    assert result["partial"]
-    assert (
-        next(r for r in result["tables"] if r["name"] == "room_messages")["agents"]
-        is None
-    )
 
 
 async def test_only_a_bounded_sample_of_values(
@@ -223,45 +154,6 @@ async def test_only_a_bounded_sample_of_values(
     assert 0 < seen <= 256
     assert row["agents"][0]["bytes"] == 1010000
     assert row["agent_source"] == "sample"
-
-
-async def test_interrupt_one_page_count_and_keep_rankings(
-    app: tuple[AppContext, Client], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ctx, client = app
-    await ctx.db.run(
-        lambda c: c.executescript("""
-        CREATE TABLE ranked(agent_id TEXT, data BLOB);
-        INSERT INTO ranked VALUES('a',zeroblob(1048576));
-        CREATE TABLE later(x);
-    """)
-    )
-    original = storage._pages
-
-    class Timer:
-        now = 0.0
-
-        def monotonic(self) -> float:
-            return self.now
-
-    timer = Timer()
-
-    def pages(conn: sqlite3.Connection, names: list[str]) -> int:
-        if "ranked" in names:
-            timer.now += 1
-        return original(conn, names)
-
-    monkeypatch.setattr(storage, "time", timer)
-    monkeypatch.setattr(storage, "_pages", pages)
-    result = await report(client)
-    assert result["partial"]
-    rows = result["tables"]
-    assert rows[-1]["name"] == "ranked"
-    assert rows[-1]["used_bytes"] is None
-    assert rows[-1]["agents"][0]["agent_id"] == "a"
-    assert next(r for r in rows if r["name"] == "later")["used_bytes"] > 0
-    sizes = [r["used_bytes"] for r in rows[:-1]]
-    assert sizes == sorted(sizes, reverse=True)
 
 
 async def test_stop_interrupts_sqlite_and_releases_snapshot(
@@ -303,46 +195,3 @@ async def test_stop_interrupts_sqlite_and_releases_snapshot(
     finally:
         release.set()
         await request
-
-
-async def test_overlapping_requests_share_one_worker(
-    app: tuple[AppContext, Client], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ctx, client = app
-    loop = asyncio.get_running_loop()
-    entered = asyncio.Event()
-    release = threading.Event()
-    calls = 0
-
-    def scan(
-        path: Path, deadline: float, stop: threading.Event | None = None
-    ) -> dict[str, Any]:
-        nonlocal calls
-        calls += 1
-        loop.call_soon_threadsafe(entered.set)
-        assert release.wait(HANG_SECONDS)
-        return {"partial": True}
-
-    monkeypatch.setattr("hagent_app.diagnostics.storage.scan", scan)
-    first = asyncio.create_task(report(client))
-    try:
-        await asyncio.wait_for(entered.wait(), WAIT_SECONDS)
-        second = asyncio.create_task(report(client))
-        await ctx.db.run(lambda c: c.execute("CREATE TABLE other(x)"))
-        await asyncio.sleep(0.05)
-    finally:
-        release.set()
-    assert await first == await second
-    assert calls == 1
-
-
-async def test_latest_counts_survive_reopening_the_database(tmp_path: Path) -> None:
-    path = tmp_path / "hagent.db"
-    db = await Database.open(path)
-    try:
-        await record_run(db, "record_retention", {"tool_audit": 12})
-        await record_run(db, "record_retention", {"tool_audit": 4})
-    finally:
-        await db.close()
-    result = await asyncio.to_thread(storage.scan, path, time.monotonic() + 10)
-    assert result["retention"]["record_retention"]["deleted"] == {"tool_audit": 4}

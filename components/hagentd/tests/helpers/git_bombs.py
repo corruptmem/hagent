@@ -143,18 +143,3 @@ def delta_bomb(path: Path, *, size: int, chunk: int = 1024 * 1024) -> Path:
     (folder / f"pack-{pack_sum.hex()}.idx").write_bytes(bytes(index))
     _git(bare, "update-ref", "refs/heads/main", commit_id.hex())
     return bare
-
-
-def busy_pack(count: int, *, size: int = 16 * 1024 * 1024) -> bytes:
-    """A pack of about 50 bytes for each blob of ``size`` bytes."""
-    base = bytes(range(256)) * 256
-    base_id = _object_id("blob", base)
-    out = bytearray(b"PACK" + struct.pack(">II", 2, count + 1))
-    out += _header(3, len(base)) + zlib.compress(base)
-    # 0x80 copies 64 KiB from offset 0.
-    copies = b"\x80" * (size // len(base))
-    for number in range(count):
-        start = b"%08d" % number
-        delta = _varint(len(base)) + _varint(size + 8) + b"\x08" + start + copies
-        out += _header(7, len(delta)) + base_id + zlib.compress(delta)
-    return bytes(out) + hashlib.sha1(out).digest()  # noqa: S324

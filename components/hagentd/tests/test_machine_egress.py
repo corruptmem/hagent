@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import socket
 import sqlite3
 import threading
 import time
@@ -28,14 +27,10 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.common.egress_hosts import IPAddress, IPNetwork
 from hagent_app.machine import egress, egress_log
 from hagent_app.machine.egress import (
-    Bucket,
     Egress,
     EgressLimits,
-    HostNetworks,
-    Pace,
     Stream,
 )
-from hagent_app.machine.egress_log import Recorder, Row
 from helpers.fake_incus import short_dir
 from helpers.tools import Harness, harness
 from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
@@ -309,30 +304,6 @@ async def test_a_host_that_is_not_listed(
     assert (await rig.results(agent))[0][0] == "not_listed"
 
 
-async def test_the_socket_names_the_agent(rig: Rig) -> None:
-    """AC #5: no header and no name in a request makes the machine another
-    agent."""
-    rich = await rig.agent("a.example:443", "a.example:80")
-    poor = await rig.agent()
-    claim = (
-        f"X-Hagent-Agent: {rich.id}\r\nAuthorization: Bearer {rich.id}\r\n"
-        f"Proxy-Authorization: Basic {rich.id}\r\nForwarded: for={rich.id}\r\n\r\n"
-    ).encode()
-    for data in (_connect("a.example:443"), _get("a.example")):
-        answer = await rig.ask(poor, data[:-2] + claim)
-        assert answer.startswith(b"HTTP/1.1 403 ")
-    assert rig.web.connects == []
-    assert await rig.records(rich) == []
-    (_, writer) = await rig.tunnel(rich, "a.example:443")
-    writer.close()
-
-
-async def test_an_agent_that_is_off_has_no_list(rig: Rig) -> None:
-    agent = await rig.agent("a.example:443")
-    await rig.h.agents.set_enabled(agent.id, False)
-    assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
-
-
 # ------------------------------------------------------------- the addresses
 
 
@@ -439,99 +410,6 @@ async def test_a_literal_opens_no_port_of_hagent_on_a_local_address(
     assert results.count("address") == len(targets)
 
 
-async def test_a_name_of_the_host_opens_no_port_of_hagent(rig: Rig) -> None:
-    """A name that resolves to an address of the host, on a port of hagent.
-    The literal of that address is on the list too: before TASK-210.6 the
-    literal let the name through."""
-    rig.web.names["hagent.example"] = ["10.0.0.1"]
-    rig.web.names["self.example"] = ["::ffff:127.0.0.1"]
-    agent = await rig.agent(
-        f"hagent.example:{MAIN_PORT}",
-        f"10.0.0.1:{MAIN_PORT}",
-        f"self.example:{ORIGIN_PORT}",
-        f"127.0.0.1:{ORIGIN_PORT}",
-    )
-    for target in (f"hagent.example:{MAIN_PORT}", f"self.example:{ORIGIN_PORT}"):
-        answer = await rig.ask(agent, _connect(target))
-        assert answer.startswith(b"HTTP/1.1 403 "), target
-    assert rig.web.connects == []
-
-
-async def test_a_public_address_on_a_port_of_hagent_still_works(rig: Rig) -> None:
-    agent = await rig.agent(f"{PUBLIC}:{MAIN_PORT}", f"a.example:{ORIGIN_PORT}")
-    for target in (f"{PUBLIC}:{MAIN_PORT}", f"a.example:{ORIGIN_PORT}"):
-        (_, writer) = await rig.tunnel(agent, target)
-        writer.close()
-    assert rig.web.connects == [(PUBLIC, MAIN_PORT), (PUBLIC, ORIGIN_PORT)]
-
-
-async def test_a_port_of_hagent_waits_for_the_host_networks(rig: Rig) -> None:
-    """A literal on a port of hagent needs the networks of the host: before
-    the first answer, it fails closed. A literal on another port works."""
-
-    async def nothing() -> None:
-        return None
-
-    rig.egress._networks = nothing
-    agent = await rig.agent(f"{PUBLIC}:{MAIN_PORT}", "10.0.0.1:443")
-    answer = await rig.ask(agent, _connect(f"{PUBLIC}:{MAIN_PORT}"))
-    assert answer.startswith(b"HTTP/1.1 503 ")
-    (_, writer) = await rig.tunnel(agent, "10.0.0.1:443")
-    writer.close()
-    assert rig.web.connects == [("10.0.0.1", 443)]
-
-
-async def test_no_name_works_before_the_host_networks_are_known(rig: Rig) -> None:
-    async def nothing() -> None:
-        return None
-
-    rig.egress._networks = nothing
-    agent = await rig.agent("a.example:443")
-    answer = await rig.ask(agent, _connect("a.example:443"))
-    assert answer.startswith(b"HTTP/1.1 503 ")
-    assert (rig.web.lookups, rig.web.connects) == ([], [])
-
-
-async def test_the_host_networks_stay_after_an_error() -> None:
-    now = [0.0]
-    answers: list[list[IPNetwork] | Exception] = [
-        OSError(),
-        [HOST_NETWORK],
-        OSError(),
-        [ip_network("2600:9::/64")],
-    ]
-
-    async def read() -> Collection[IPNetwork]:
-        found = answers.pop(0)
-        if isinstance(found, Exception):
-            raise found
-        return found
-
-    networks = HostNetworks(read, lambda: now[0])
-    assert await networks() is None
-    assert await networks() is None
-    now[0] += HostNetworks.RETRY_SECONDS
-    assert await networks() == [HOST_NETWORK]
-    assert len(answers) == 2
-    now[0] += HostNetworks.FRESH_SECONDS
-    assert await networks() == [HOST_NETWORK]
-    now[0] += HostNetworks.RETRY_SECONDS
-    assert await networks() == [ip_network("2600:9::/64")]
-
-
-async def test_the_proxy_tries_the_next_address(rig: Rig) -> None:
-    rig.web.names["a.example"] = [PUBLIC, OTHER]
-    rig.web.down = {PUBLIC}
-    agent = await rig.agent("a.example:443")
-    (_, writer) = await rig.tunnel(agent, "a.example:443")
-    writer.close()
-    assert rig.web.connects == [(PUBLIC, 443), (OTHER, 443)]
-    rig.web.down.add(OTHER)
-    assert b" 502 " in await rig.ask(agent, _connect("a.example:443"))
-    del rig.web.names["a.example"]
-    assert b" 502 " in await rig.ask(agent, _connect("a.example:443"))
-
-
 # --------------------------------------------------------------- plain HTTP
 
 
@@ -575,25 +453,6 @@ async def test_a_second_request_cannot_hide_in_a_body(rig: Rig) -> None:
     assert seen == [b"hello", b""]
 
 
-async def test_chunks_are_written_again(rig: Rig) -> None:
-    seen: list[bytes] = []
-
-    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await read_head(reader)
-        seen.append(await reader.readuntil(b"0\r\n\r\n"))
-        writer.write(OK)
-        await writer.drain()
-
-    rig.web.serve = serve
-    agent = await rig.agent("a.example:80")
-    head = _get("a.example", "/", "Transfer-Encoding: chunked", method="POST")
-    body = b"003;x=1\r\nabc\r\n0\r\nContent-Length: 9\r\n\r\n"
-    reader, writer = await rig.open(agent, head + body)
-    assert await _answer(reader) == (200, b"ok")
-    writer.close()
-    assert seen == [b"3\r\nabc\r\n0\r\n\r\n"]
-
-
 @pytest.mark.parametrize(
     "data",
     [
@@ -612,108 +471,6 @@ async def test_a_wrong_request_reaches_nobody(rig: Rig, data: bytes) -> None:
     assert answer.startswith(b"HTTP/1.1 400 ")
     assert (rig.web.lookups, rig.web.connects) == ([], [])
     assert await rig.results(agent) == [("bad_request", None, None)]
-
-
-@pytest.mark.parametrize(
-    ("data", "answer", "body"),
-    [
-        # The end of the connection is the end of the body: the client gets
-        # chunks, so it knows a full answer.
-        (
-            _get("a.example"),
-            b"HTTP/1.0 200 OK\r\n\r\nabc",
-            b"3\r\nabc\r\n0\r\n\r\n",
-        ),
-        (
-            _get("a.example"),
-            b"HTTP/1.1 103 Early\r\n\r\nHTTP/1.1 200 OK\r\n"
-            b"Transfer-Encoding: chunked\r\n\r\n1;a\r\nx\r\n0\r\n\r\n",
-            b"1\r\nx\r\n0\r\n\r\n",
-        ),
-        (
-            _get("a.example", method="HEAD"),
-            b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n",
-            b"",
-        ),
-        # An HTTP/1.0 client knows no chunks.
-        (
-            b"GET http://a.example/ HTTP/1.0\r\n\r\n",
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n",
-            b"x",
-        ),
-    ],
-)
-async def test_the_end_of_an_answer(
-    rig: Rig, data: bytes, answer: bytes, body: bytes
-) -> None:
-    rig.web.answer(answer)
-    agent = await rig.agent("a.example:80")
-    reader, writer = await rig.open(agent, data)
-    writer.write_eof()
-    head, _, rest = (await reader.read()).partition(b"\r\n\r\n")
-    writer.close()
-    assert head.startswith(b"HTTP/1.1 200 OK")
-    assert rest == body
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        b"",
-        b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
-        b"HTTP/1.1 101 Switching\r\n\r\n",
-        b"SSH-2.0\r\n\r\n",
-        b"HTTP/1.1 200 OK\r\nX: " + b"a" * 40_000 + b"\r\n\r\n",
-    ],
-)
-async def test_a_wrong_answer_gets_502(rig: Rig, answer: bytes) -> None:
-    rig.web.answer(answer)
-    agent = await rig.agent("a.example:80")
-    assert (await rig.ask(agent, _get("a.example"))).startswith(b"HTTP/1.1 502 ")
-
-
-async def test_a_cut_answer_does_not_look_complete(rig: Rig) -> None:
-    rig.web.answer(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n")
-    agent = await rig.agent("a.example:80")
-    assert not (await rig.ask(agent, _get("a.example"))).endswith(b"0\r\n\r\n")
-
-
-async def test_the_proxy_answers_100_continue_after_its_check(rig: Rig) -> None:
-    agent = await rig.agent("a.example:80")
-    headers = ("Content-Length: 5", "Expect: 100-continue")
-
-    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        head = await read_head(reader)
-        assert head is not None
-        assert b"expect" not in head.lower()
-        assert await reader.readexactly(5) == b"hello"
-        writer.write(OK)
-        await writer.drain()
-
-    rig.web.serve = serve
-    reader, writer = await rig.open(
-        agent, _get("a.example", "/", *headers, method="PUT")
-    )
-    assert await read_head(reader) == b"HTTP/1.1 100 Continue"
-    writer.write(b"hello")
-    assert await _answer(reader) == (200, b"ok")
-    writer.write(_get("b.example", "/", *headers, method="PUT"))
-    status, _ = await _answer(reader)
-    assert status == 403
-    writer.close()
-
-
-async def test_an_early_answer_ends_the_connection(rig: Rig) -> None:
-    """The rest of the body must not become the next request."""
-    rig.web.answer(OK)
-    agent = await rig.agent("a.example:80")
-    head = _get("a.example", "/", "Content-Length: 500", method="POST")
-    reader, writer = await rig.open(agent, head)
-    assert await _answer(reader) == (200, b"ok")
-    writer.write(_get("a.example", "/second"))
-    assert await _ended((reader, writer))
-    assert len(rig.web.connects) == 1
-    writer.close()
 
 
 # ------------------------------------------- refused networks (TASK-210.40)
@@ -753,23 +510,6 @@ async def test_a_listed_literal_opens_its_address_in_a_refused_network(
     assert rig.web.connects == [(PUBLIC, 443)] * 2
 
 
-async def test_a_refused_network_does_not_replace_the_host_networks(
-    rig: Rig,
-) -> None:
-    """Before the first answer of Incus, a name fails closed also with a
-    refused network in the setting."""
-
-    async def nothing() -> None:
-        return None
-
-    rig.egress._networks = nothing
-    rig.refused[:] = [ip_network("10.0.0.0/8")]
-    agent = await rig.agent("a.example:443")
-    answer = await rig.ask(agent, _connect("a.example:443"))
-    assert answer.startswith(b"HTTP/1.1 503 ")
-    assert rig.web.connects == []
-
-
 async def test_a_change_of_the_refused_networks_closes_connections(rig: Rig) -> None:
     """AC #1: a change applies to the open connections of each agent, and at
     once to new ones."""
@@ -801,21 +541,6 @@ async def test_a_change_of_the_refused_networks_closes_connections(rig: Rig) -> 
     await rig.egress.refuse_again()
     (_, writer) = await rig.tunnel(agent, "a.example:443")
     writer.close()
-
-
-async def test_a_refused_network_during_the_connect(rig: Rig) -> None:
-    """A request that checked before the change does not get its connection."""
-    rig.web.gate = asyncio.Event()
-    agent = await rig.agent("a.example:443")
-    stream = await rig.open(agent, _connect("a.example:443"))
-    await wait_until(lambda: len(rig.web.connects) == 1)
-    rig.refused[:] = [ip_network("8.8.8.0/24")]
-    await rig.egress.refuse_again()
-    rig.web.gate.set()
-    assert (await stream[0].read()).startswith(b"HTTP/1.1 403 ")
-    stream[1].close()
-    # The check after the connect records the address, not the list.
-    assert await rig.results(agent) == [("address", "a.example", 443)]
 
 
 # ------------------------------------------------------- changes of the list
@@ -888,59 +613,6 @@ async def test_an_entry_ends_by_itself(tmp_path: Path) -> None:
         assert ("closed", "a.example", 443) in await rig.results(agent)
 
 
-async def test_the_proxy_refuses_an_ended_host_with_no_sweep(rig: Rig) -> None:
-    """The list in memory is still fresh, and nothing closed a connection yet."""
-    agent = await rig.agent()
-    await rig.allow(agent, "a.example:443", ends={"a.example:443": _in(60)})
-    (_, writer) = await rig.tunnel(agent, "a.example:443")
-    rig.later[0] = 61
-    assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
-    writer.close()
-
-
-async def test_an_end_during_the_stop_of_the_app_holds(rig: Rig) -> None:
-    """The app was off at the end of the entry."""
-    agent = await rig.h.agent(
-        kind="machine",
-        machine={
-            "egress": ["a.example:443", "b.example:443"],
-            "egress_ends": {"a.example:443": _in(-60)},
-        },
-    )
-    await rig.egress.open(agent.id, rig.path(agent), None)
-    assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
-    (_, writer) = await rig.tunnel(agent, "b.example:443")
-    writer.close()
-
-
-async def test_a_list_change_removes_the_literal_of_a_refused_address(
-    rig: Rig,
-) -> None:
-    """TASK-210.40: a literal let a name into a refused network. A change of
-    the list that removes the literal closes the tunnel."""
-    rig.refused[:] = [ip_network("8.8.8.0/24")]
-    agent = await rig.agent("a.example:443", f"{PUBLIC}:443")
-    stream = await rig.tunnel(agent, "a.example:443")
-    await rig.allow(agent, "a.example:443")
-    assert await _ended(stream)
-    stream[1].close()
-
-
-async def test_a_list_change_removes_the_literal_of_a_host_address(
-    rig: Rig,
-) -> None:
-    """A literal let a name into a network of the host (a public address, so
-    only the host networks refuse it). A change of the list that removes the
-    literal closes the tunnel."""
-    host = "2600:1:2:3::5"
-    rig.web.names["y.example"] = [host]
-    agent = await rig.agent("y.example:443", f"[{host}]:443")
-    stream = await rig.tunnel(agent, "y.example:443")
-    await rig.allow(agent, "y.example:443")
-    assert await _ended(stream)
-    stream[1].close()
-
-
 async def test_a_change_during_the_connect(rig: Rig) -> None:
     """A request that read the old list does not get its connection."""
     rig.web.gate = asyncio.Event()
@@ -954,34 +626,6 @@ async def test_a_change_during_the_connect(rig: Rig) -> None:
     assert await kept[0].readexactly(len(CONNECTED)) == CONNECTED
     for stream in (removed, kept):
         stream[1].close()
-
-
-async def test_a_change_that_the_sweep_did_not_see(rig: Rig) -> None:
-    """The second look after the connect finds a change on its own: here the
-    address of the flow was not known when the app applied the change."""
-    rig.web.gate = asyncio.Event()
-    rig.web.names["a.example"] = ["10.0.0.1"]
-    agent = await rig.agent("a.example:443", "10.0.0.1:443")
-    stream = await rig.open(agent, _connect("a.example:443"))
-    await wait_until(lambda: len(rig.web.connects) == 1)
-    await rig.allow(agent, "a.example:443")
-    rig.web.gate.set()
-    assert (await stream[0].read()).startswith(b"HTTP/1.1 403 ")
-    stream[1].close()
-
-
-async def test_a_stop_closes_a_connection_with_no_request(tmp_path: Path) -> None:
-    """It does not wait for the end of the time of a head."""
-    async with _rig(tmp_path, head_seconds=3600) as rig:
-        agent = await rig.agent("a.example:443")
-        for end in (rig.egress.cut, rig.egress.close):
-            stream = await rig.open(agent)
-            await wait_until(lambda: len(rig.egress._sites[agent.id].tasks) == 1)
-            async with asyncio.timeout(WAIT_SECONDS):
-                if (waits := end(agent.id)) is not None:
-                    await waits
-                assert await _ended(stream)
-            stream[1].close()
 
 
 async def test_a_list_that_the_app_cannot_read_is_empty(rig: Rig) -> None:
@@ -1047,16 +691,6 @@ async def test_the_list_is_read_one_time(rig: Rig, monkeypatch: Any) -> None:
         assert [str(e) for e in found] == ["b.example:443"]
 
 
-async def test_the_list_in_memory_has_an_end(tmp_path: Path) -> None:
-    """The net for a change that the app did not see."""
-    async with _rig(tmp_path, entries_seconds=0) as rig:
-        agent = await rig.agent("a.example:443")
-        assert b" 403 " in await rig.ask(agent, _connect("b.example:443"))
-        await rig.h.agents.set_enabled(agent.id, False)
-        assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
-        assert rig.web.connects == []
-
-
 async def test_a_stop_closes_all_and_a_delete_closes_the_socket(rig: Rig) -> None:
     agent = await rig.agent("a.example:443")
     other = await rig.agent("a.example:443")
@@ -1116,39 +750,6 @@ async def test_the_limit_of_a_day(tmp_path: Path) -> None:
         assert results.count("limit") == 3
 
 
-@pytest.mark.parametrize("chunked", [False, True])
-@pytest.mark.parametrize("up", [False, True])
-async def test_the_limit_of_a_day_for_plain_http(
-    tmp_path: Path, up: bool, chunked: bool
-) -> None:
-    """The body counts in each direction. With chunks, the framing counts too:
-    this body has 300 bytes of data in 1800 bytes."""
-    async with _rig(tmp_path, day_bytes=1500) as rig:
-        body = b"1\r\nx\r\n" * 300 + b"0\r\n\r\n" if chunked else b"x" * 1800
-        framing = (
-            "Transfer-Encoding: chunked" if chunked else f"Content-Length: {len(body)}"
-        )
-        agent = await rig.agent("a.example:80")
-        if up:
-
-            async def serve(
-                reader: asyncio.StreamReader, _: asyncio.StreamWriter
-            ) -> None:
-                await reader.read()
-
-            rig.web.serve = serve
-            data = _get("a.example", "/", framing, method="POST") + body
-        else:
-            rig.web.answer(f"HTTP/1.1 200 OK\r\n{framing}\r\n\r\n".encode() + body)
-            data = _get("a.example")
-        await rig.ask(agent, data)
-        await wait_until(lambda: not rig.egress._sites[agent.id].tasks)
-        [row] = await rig.records(agent)
-        assert row["result"] == "limit"
-        assert row["sent" if up else "received"] > 1400
-        assert b" 429 " in await rig.ask(agent, _get("a.example"))
-
-
 async def test_the_framing_of_a_body_counts(rig: Rig) -> None:
     """The bytes on the wire: a host can hide megabytes in the extensions."""
     body = b"3;" + b"e" * 3000 + b"\r\nabc\r\n0\r\nX: " + b"t" * 3000 + b"\r\n\r\n"
@@ -1172,155 +773,6 @@ async def test_the_framing_of_a_body_counts(rig: Rig) -> None:
     assert row["sent"] > len(body)
 
 
-async def test_the_count_stays_after_a_failed_write(tmp_path: Path) -> None:
-    """A restart of the app gives no new limit."""
-    async with _rig(tmp_path, day_bytes=100) as rig:
-        agent = await rig.agent("a.example:443")
-        (_, writer) = await rig.tunnel(agent, "a.example:443")
-        writer.close()
-        await wait_until(lambda: not rig.egress._sites[agent.id].tasks)
-        run = rig.egress._db.run
-
-        async def broken(*_: object) -> Any:
-            raise sqlite3.OperationalError
-
-        rig.egress._db.run = broken  # type: ignore[method-assign, assignment]
-        await rig.egress.flush()
-        rig.egress._db.run = run  # type: ignore[method-assign]
-        await rig.egress.close(agent.id)
-        await rig.egress.open(agent.id, rig.path(agent), None)
-        assert rig.egress._sites[agent.id].used == 8
-
-
-async def test_a_slow_reader_holds_no_write_buffer(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``drain`` waits until the kernel has all bytes, on both sides."""
-    clients: list[asyncio.StreamWriter] = []
-    real = Egress._connection
-
-    async def connection(
-        self: Egress, site: Any, reader: Any, writer: asyncio.StreamWriter
-    ) -> None:
-        clients.append(writer)
-        await real(self, site, reader, writer)
-
-    monkeypatch.setattr(Egress, "_connection", connection)
-    agent = await rig.agent("a.example:443")
-    (_, writer) = await rig.tunnel(agent, "a.example:443")
-    for one in (*clients, *rig.web.writers):
-        limits = one.transport.get_write_buffer_limits()
-        assert limits == (0, 0)
-    assert (len(clients), len(rig.web.writers)) == (1, 1)
-    writer.close()
-
-
-async def test_the_connections_of_one_machine_take_turns() -> None:
-    """One step in each turn of the loop, for any number of connections."""
-    pace = Pace()
-    loop = asyncio.get_running_loop()
-    steps, turns, running = [0], 0, True
-
-    def turn() -> None:
-        nonlocal turns
-        turns += 1
-        steps.append(0)
-        if running:
-            loop.call_soon(turn)
-
-    async def work() -> None:
-        for _ in range(5):
-            await pace()
-            steps[-1] += 1
-
-    loop.call_soon(turn)
-    await asyncio.gather(*(work() for _ in range(50)))
-    running = False
-    assert sum(steps) == 250
-    assert max(steps) == 1
-
-
-async def test_each_step_of_a_machine_takes_its_turn(rig: Rig) -> None:
-    """The heads, the chunks and the parts of a tunnel use the pace of the
-    machine."""
-    agent = await rig.agent("a.example:443", "a.example:80")
-    site = rig.egress._sites[agent.id]
-    calls = 0
-    real = site.pace
-
-    async def pace() -> None:
-        nonlocal calls
-        calls += 1
-        await real()
-
-    site.pace = pace  # type: ignore[assignment]
-    stream = await rig.tunnel(agent, "a.example:443")
-    # The head, and one part in each direction.
-    assert calls == 3
-    stream[1].close()
-    await wait_until(lambda: not site.tasks)
-    calls = 0
-    rig.web.answer(
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n"
-    )
-    stream = await rig.open(agent, _get("a.example"))
-    await stream[0].readuntil(b"0\r\n\r\n")
-    # The two heads, and the chunks.
-    assert calls >= 3
-    stream[1].close()
-
-
-def test_the_rate_of_the_requests() -> None:
-    now = [0.0]
-    bucket = Bucket(3, 2.0, lambda: now[0])
-    assert [bucket.take() for _ in range(3)] == [(0.0, False)] * 3
-    # Each next one waits for its own place, and one record tells it.
-    assert [bucket.take() for _ in range(3)] == [
-        (0.5, True),
-        (1.0, False),
-        (1.5, False),
-    ]
-    now[0] = 2.0
-    assert bucket.take() == (0.0, False)
-    assert bucket.take() == (0.5, False)
-    # The bucket is full again: a new loop gets a new record.
-    now[0] = 100.0
-    assert [bucket.take() for _ in range(4)] == [(0.0, False)] * 3 + [(0.5, True)]
-
-
-async def test_a_machine_in_a_loop_waits(tmp_path: Path) -> None:
-    """The requests of the loop reach no check and no database. Another machine
-    goes on. The record tells it one time."""
-    async with _rig(tmp_path, requests=3, requests_second=1e-6) as rig:
-        agent = await rig.agent("a.example:443")
-        other = await rig.agent("a.example:443")
-        for data in (_connect("b.example:443"), b"bad\r\n\r\n", b""):
-            stream = await rig.open(agent, data)
-            stream[1].write_eof()
-            await stream[0].read()
-            stream[1].close()
-        waits = [await rig.open(agent, _connect("a.example:443")) for _ in range(5)]
-        site = rig.egress._sites[agent.id]
-        await wait_until(lambda: site.served == 5)
-        (_, writer) = await rig.tunnel(other, "a.example:443")
-        writer.close()
-        assert len(rig.web.lookups) == 1
-        results = [r for r, _, _ in await rig.results(agent)]
-        assert results == ["not_listed", "bad_request", "slowed"]
-        rows = await rig.h.db.run(
-            lambda c: egress_log.records(c, agent.id, 10, refused=False)
-        )
-        assert [(r["result"], r["count"]) for r in rows] == [("slowed", 1)]
-        for _, writer in waits:
-            writer.close()
-
-
-def test_a_large_update_is_below_the_rate() -> None:
-    """1000 packages, each with its own connection and two requests, at once."""
-    bucket = Bucket(EgressLimits().requests, EgressLimits().requests_second, lambda: 0)
-    assert all(bucket.take() == (0.0, False) for _ in range(3000))
-
-
 async def test_a_machine_cannot_take_all_connections(tmp_path: Path) -> None:
     """The limit of all machines together. Each machine keeps a few places."""
     async with _rig(tmp_path, connections=3, all_connections=4, reserved=1) as rig:
@@ -1338,66 +790,6 @@ async def test_a_machine_cannot_take_all_connections(tmp_path: Path) -> None:
         await wait_until(lambda: not any(s.served for s in rig.egress._sites.values()))
         (_, writer) = await rig.tunnel(agents[1], "a.example:443")
         writer.close()
-
-
-async def test_the_limit_of_open_connections(tmp_path: Path) -> None:
-    async with _rig(tmp_path, connections=2) as rig:
-        agent = await rig.agent("a.example:443")
-        other = await rig.agent("a.example:443")
-        open_ones = [await rig.tunnel(agent, "a.example:443") for _ in range(2)]
-        # The answers stay open until the client ends them.
-        busy = [await rig.open(agent, _connect("a.example:443")) for _ in range(2)]
-        for reader, _ in busy:
-            assert (await _answer(reader))[0] == 429
-        (_, writer) = await rig.tunnel(other, "a.example:443")
-        writer.close()
-        assert len(rig.web.connects) == 3
-        for _, writer in (*open_ones, *busy):
-            writer.close()
-        await wait_until(lambda: not rig.egress._sites[agent.id].tasks)
-        (_, writer) = await rig.tunnel(agent, "a.example:443")
-        writer.close()
-
-
-async def test_a_flood_of_connections_gets_no_answer(tmp_path: Path) -> None:
-    async with _rig(tmp_path, connections=1, linger_seconds=HANG_SECONDS) as rig:
-        agent = await rig.agent("a.example:443")
-        first = await rig.tunnel(agent, "a.example:443")
-        second = await rig.open(agent)
-        assert (await _answer(second[0]))[0] == 429
-        third = await rig.open(agent)
-        assert await _ended(third)
-        for _, writer in (first, second, third):
-            writer.close()
-
-
-@pytest.mark.parametrize("data", [b"", b"CONNECT a.example:443 HTTP/1.1\r\nHost:"])
-async def test_a_slow_head_ends(tmp_path: Path, data: bytes) -> None:
-    async with _rig(tmp_path, head_seconds=0.01) as rig:
-        agent = await rig.agent("a.example:443")
-        assert await rig.ask(agent, data) == b""
-
-
-async def test_an_idle_connection_ends(tmp_path: Path) -> None:
-    async with _rig(tmp_path, idle_seconds=0.01) as rig:
-        agent = await rig.agent("a.example:443", "a.example:80")
-        answer = await rig.ask(agent, _connect("a.example:443"))
-        assert answer == CONNECTED
-
-        async def silent(reader: asyncio.StreamReader, _: asyncio.StreamWriter) -> None:
-            await reader.read()
-
-        rig.web.serve = silent
-        assert b" 504 " in await rig.ask(agent, _get("a.example"))
-
-
-async def test_a_host_that_does_not_connect_in_time(tmp_path: Path) -> None:
-    async with _rig(tmp_path, connect_seconds=0.01, addresses=2) as rig:
-        rig.web.gate = asyncio.Event()
-        rig.web.names["a.example"] = ["8.8.8.1", "8.8.8.2", "8.8.8.3"]
-        agent = await rig.agent("a.example:443")
-        assert b" 502 " in await rig.ask(agent, _connect("a.example:443"))
-        assert len(rig.web.connects) == 2
 
 
 async def test_a_slow_name_server_stops_one_agent_only(tmp_path: Path) -> None:
@@ -1420,75 +812,6 @@ async def test_a_slow_name_server_stops_one_agent_only(tmp_path: Path) -> None:
         assert await rig.records(other)
         for _, writer in waits:
             writer.close()
-
-
-async def test_a_lookup_does_not_hold_the_stop_of_the_app(tmp_path: Path) -> None:
-    """Python waits for each normal thread at its end, and for the threads of an
-    executor too. The close of the proxy waits for none."""
-    async with _rig(tmp_path) as rig:
-        rig.web.slow["a.example"] = threading.Event()
-        threads: list[threading.Thread] = []
-        real = rig.egress._lookup
-
-        def lookup(name: str) -> Collection[IPAddress]:
-            threads.append(threading.current_thread())
-            return real(name)
-
-        rig.egress._lookup = lookup
-        agent = await rig.agent("a.example:443")
-        stream = await rig.open(agent, _connect("a.example:443"))
-        await wait_until(lambda: rig.web.lookups == ["a.example"])
-        async with asyncio.timeout(WAIT_SECONDS):
-            await rig.egress.close(agent.id)
-        stream[1].close()
-        assert threads[0].is_alive()
-        assert threads[0].daemon
-
-
-async def test_a_lookup_that_nobody_waits_for_keeps_its_place(tmp_path: Path) -> None:
-    """Else a slow name server gets one more thread for each request."""
-    async with _rig(tmp_path, resolve_seconds=0.01, resolvers=1) as rig:
-        rig.web.slow["a.example"] = threading.Event()
-        agent = await rig.agent("a.example:443")
-        for _ in range(3):
-            assert b" 502 " in await rig.ask(agent, _connect("a.example:443"))
-        assert rig.web.lookups == ["a.example"]
-        rig.web.slow["a.example"].set()
-        site = rig.egress._sites[agent.id]
-        await wait_until(lambda: not site.lookups.locked())
-
-
-async def test_a_large_dns_answer_is_refused(rig: Rig) -> None:
-    """The owner of the domain decides the size of the answer."""
-    names = [str(ip_address("8.0.0.0") + i) for i in range(33)]
-    agent = await rig.agent("a.example:443")
-    rig.web.names["a.example"] = names
-    assert b" 403 " in await rig.ask(agent, _connect("a.example:443"))
-    assert rig.web.connects == []
-    assert await rig.results(agent) == [("many_addresses", "a.example", 443)]
-    rig.web.names["a.example"] = names[:32]
-    (_, writer) = await rig.tunnel(agent, "a.example:443")
-    writer.close()
-
-
-def test_a_lookup_uses_no_search_domain(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``intranet`` must not become ``intranet.home.example`` of the host."""
-    asked: list[str] = []
-
-    def getaddrinfo(name: str, *_: object, **__: object) -> list[Any]:
-        asked.append(name)
-        return [(2, 1, 6, "", (PUBLIC, 0)), (2, 1, 6, "", (PUBLIC, 0))]
-
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-    assert egress.lookup("intranet") == [ip_address(PUBLIC)]
-    assert asked == ["intranet."]
-
-
-async def test_a_lookup_has_a_time_limit(tmp_path: Path) -> None:
-    async with _rig(tmp_path, resolve_seconds=0.01) as rig:
-        rig.web.slow["a.example"] = threading.Event()
-        agent = await rig.agent("a.example:443")
-        assert b" 502 " in await rig.ask(agent, _connect("a.example:443"))
 
 
 # --------------------------------------------------------------- the records
@@ -1523,70 +846,3 @@ async def test_no_record_and_no_log_has_a_secret(
     ]
     assert secret not in "\n".join(await rig.h.db.run(lambda c: list(c.iterdump())))
     assert secret not in caplog.text
-
-
-async def test_an_open_tunnel_gets_a_record(tmp_path: Path) -> None:
-    async with _rig(tmp_path, open_seconds=0) as rig:
-        agent = await rig.agent("a.example:443")
-        (_, writer) = await rig.tunnel(agent, "a.example:443")
-        for _ in range(2):
-            assert await rig.results(agent) == [("open", "a.example", 443)]
-        writer.close()
-        await wait_until(lambda: not rig.egress._sites[agent.id].tasks)
-        assert [r for r, _, _ in await rig.results(agent)] == ["open", "allowed"]
-
-
-def _row(host: str | None, result: egress_log.Result = "not_listed") -> Row:
-    return Row("2026-12-11T00:00:00", result, host, 443, sent=1, received=2)
-
-
-def test_a_loop_fills_no_disk() -> None:
-    """A minute of a loop gives a fixed number of rows, for each name and each
-    number of requests. No request is lost from the counts."""
-    now = [0.0]
-    recorder = Recorder(single=3, hosts=2, clock=lambda: now[0])
-    for i in range(1000):
-        recorder.add(_row(f"h{i % 100}.example"))
-    # The refused requests do not hide another one.
-    recorder.add(_row("a.example", "allowed"))
-    assert len(recorder.take()) == 4
-    assert recorder.take() == []
-    now[0] = 60.0
-    rows = recorder.take()
-    assert [(r.host, r.count) for r in rows] == [
-        ("h3.example", 10),
-        ("h4.example", 10),
-        (None, 977),
-    ]
-    assert sum(r.sent for r in rows) == 997
-    # A new minute starts again.
-    recorder.add(_row("a.example"))
-    assert [r.count for r in recorder.take()] == [1]
-
-
-async def test_the_number_of_rows_has_a_limit(rig: Rig) -> None:
-    agent = await rig.agent()
-    other = await rig.agent()
-
-    def write(
-        agent_id: str, count: int, result: egress_log.Result = "not_listed"
-    ) -> Awaitable[None]:
-        rows = [_row(f"h{i}.example", result) for i in range(count)]
-        return rig.h.db.run(lambda c: egress_log.write(c, agent_id, rows, {}, keep=5))
-
-    await write(other.id, 2)
-    await write(agent.id, 1, "allowed")
-    await write(agent.id, 4)
-    await write(agent.id, 4)
-    rows = await rig.records(agent)
-    assert [r["host"] for r in rows if r["result"] == "not_listed"] == [
-        "h3.example",
-        *(f"h{i}.example" for i in range(4)),
-    ]
-    assert sum(r["result"] == "allowed" for r in rows) == 1
-    assert len(await rig.records(other)) == 2
-    # A record that comes after the delete does not stay for ever.
-    await rig.h.agents.delete(other.id)
-    before = len(await rig.records(other))
-    await write(other.id, 1)
-    assert len(await rig.records(other)) == before

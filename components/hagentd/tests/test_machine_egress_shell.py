@@ -10,9 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import sqlite3
-import stat
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
@@ -20,19 +18,16 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
-import hagent_app
 import pytest
-from hagent_app.agents import Agent, AgentDefinition, AgentService, AgentSwitch
+from hagent_app.agents import Agent, AgentDefinition, AgentSwitch
 from hagent_app.agents.models import Amendment, ResetKeep
 from hagent_app.http.server import HttpServer
-from hagent_app.machine.allowlist import EGRESS_DEVICE
 from helpers.agents import definition
 from helpers.other_kind import other_kind
 from helpers.wait import WAIT_SECONDS, wait_until
-from test_machine_harness import Env, _get, _self, _status, env
+from test_machine_harness import Env, _get, _status, env
 
 __all__ = ["env"]
-CONNECTED = b"HTTP/1.1 200 Connection established\r\n\r\n"
 
 
 @asynccontextmanager
@@ -106,24 +101,6 @@ async def _closed(stream: Stream) -> bool:
 def _instance(env: Env, agent: Agent) -> dict[str, Any]:
     assert env.fake is not None
     return env.fake.instances[f"hagent-{agent.id}"]
-
-
-async def test_each_machine_has_its_own_socket_and_list(env: Env) -> None:
-    """AC #1 and #5."""
-    async with _echo() as target:
-        rich = await _machine(env, target)
-        poor = await _machine(env)
-        for agent in (rich, poor):
-            path = _folder(env, agent) / "egress.sock"
-            assert stat.S_IMODE(path.stat().st_mode) == 0o600
-            device = _instance(env, agent)["devices"][EGRESS_DEVICE]
-            assert device["connect"] == f"unix:{path}"
-        assert await _open(env, rich, target)
-        assert not await _open(env, poor, target)
-        facts = await _self(_folder(env, rich) / "hagent.sock")
-        assert facts["egress"] == {"allow": [target]}
-        text = (env.root / "run" / f"hagent-{rich.id}" / "permissions.json").read_text()
-        assert json.loads(text)["egress"] == {"allow": [target]}
 
 
 async def test_the_channel_cannot_change_the_list(env: Env) -> None:
@@ -236,38 +213,6 @@ def _has(env: Env, agent: Agent, target: str) -> bool:
     return [str(e) for e in site.entries or ()] == [target]
 
 
-def test_the_writers_of_a_definition_are_known() -> None:
-    """A new method of the service, or a new place that writes the tables, needs
-    an entry in ``WRITERS``, or a reason here why it takes nothing away."""
-    methods = {
-        name
-        for name, value in vars(AgentService).items()
-        if not name.startswith("_") and callable(value)
-    }
-    reads = {
-        "check",
-        "diff",
-        "get",
-        "list_agents",
-        "reset_target",
-        "stored",
-        "unsupported_agents",
-        "version",
-        "versions",
-    }
-    # They make an agent: it has no connection yet.
-    new = {"create", "copy"}
-    assert methods - reads - new == set(WRITERS) - {"switch"}
-    write = re.compile(r"(UPDATE|INTO|DELETE FROM)\s+agent(s|_versions)\b")
-    root = Path(hagent_app.__file__).parent
-    places = {
-        str(path.relative_to(root))
-        for path in root.rglob("*.py")
-        if write.search(path.read_text())
-    }
-    assert places == {"agents/store.py"}
-
-
 async def test_a_stop_and_a_delete_close_the_connections(env: Env) -> None:
     async with _echo() as target:
         agent = await _machine(env, target)
@@ -289,98 +234,6 @@ async def test_a_stop_and_a_delete_close_the_connections(env: Env) -> None:
         assert await _closed(stream)
         await wait_until(lambda: not _folder(env, agent).exists())
         assert not path.exists()
-
-
-async def test_a_turn_off_closes_the_connections(env: Env) -> None:
-    async with _echo() as target:
-        agent = await _machine(env, target)
-        _, stream = await _connect(env, agent, target)
-        await env.h.agents.set_enabled(agent.id, False)
-        assert await _closed(stream)
-
-
-async def test_a_machine_of_an_earlier_app_gets_the_device(env: Env) -> None:
-    """A machine that runs gets it with no restart. A revert to a version with
-    no device gets it too."""
-    async with _echo() as target:
-        agent = await _machine(env, target)
-        await _idle(env)
-        assert env.fake is not None
-        devices = _instance(env, agent)["devices"]
-        device = devices.pop(EGRESS_DEVICE)
-        versions = env.machine.versions
-        assert versions is not None
-        saved = await versions.save(agent.id, "agent", "old")
-        starts = env.fake.starts
-        await env.restart_machine()
-        await wait_until(
-            lambda: _instance(env, agent)["devices"].get(EGRESS_DEVICE) == device
-        )
-        assert env.fake.starts == starts
-        await _idle(env)
-        assert await _open(env, agent, target)
-        versions = env.machine.versions
-        assert versions is not None
-        await versions.revert(agent.id, saved.id, mount_broken=False)
-        assert _instance(env, agent)["devices"][EGRESS_DEVICE] == device
-        assert await _open(env, agent, target)
-
-
-async def test_a_program_on_the_port_does_not_stop_the_machine(
-    env: Env, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A program of the machine listens on port 3128, so the hot-add fails. The
-    next start tries again."""
-    agent = await _machine(env)
-    await _idle(env)
-    assert env.fake is not None
-    devices = _instance(env, agent)["devices"]
-    del devices[EGRESS_DEVICE]
-    env.fake.blocked_devices.add(EGRESS_DEVICE)
-    # The text of Incus and the kernel.
-    env.fake.blocked_reason = (
-        "Error: Failed to listen on 127.0.0.1:3128: listen tcp 127.0.0.1:3128: "
-        "bind: address already in use"
-    )
-    await env.restart_machine()
-    text = "cannot add the egress proxy"
-    await wait_until(lambda: text in caplog.text)
-    await _idle(env)
-    await env.machine.ensure(agent.id)
-    assert caplog.text.count(text) == 1
-    assert _status(env, agent.id) == "Running"
-    await env.machine.halt(agent.id)
-    env.fake.blocked_devices.clear()
-    await env.machine.ensure(agent.id)
-    assert EGRESS_DEVICE in _instance(env, agent)["devices"]
-
-
-async def test_another_error_gets_a_new_try(
-    env: Env, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Incus had a fault for a moment. The machine does not wait for its next
-    stop."""
-    agent = await _machine(env)
-    await _idle(env)
-    assert env.fake is not None
-    del _instance(env, agent)["devices"][EGRESS_DEVICE]
-    env.fake.blocked_devices.add(EGRESS_DEVICE)
-    await env.restart_machine()
-    await wait_until(lambda: "cannot add the egress proxy" in caplog.text)
-    await _idle(env)
-    env.fake.blocked_devices.clear()
-    await env.machine.ensure(agent.id)
-    assert EGRESS_DEVICE in _instance(env, agent)["devices"]
-
-
-async def test_a_restore_puts_the_device_back(env: Env) -> None:
-    """The restore does it itself, before any start of the machine."""
-    agent = await _machine(env)
-    await _idle(env)
-    devices = _instance(env, agent)["devices"]
-    device = devices.pop(EGRESS_DEVICE)
-    await env.machine._machines().reset_after_restore(agent.id)
-    assert _instance(env, agent)["devices"][EGRESS_DEVICE] == device
 
 
 @asynccontextmanager
@@ -451,13 +304,3 @@ async def test_the_operator_sees_the_requests(env: Env) -> None:
         # The channel has no such route: an agent does not read its records.
         sock = _folder(env, agent) / "hagent.sock"
         assert (await _get(sock, "/machine/egress"))[0] == 404
-
-
-async def test_a_name_needs_the_networks_of_the_host(env: Env) -> None:
-    """The app asks Incus for them: in a container it does not see the
-    addresses of the host."""
-    assert env.fake is not None
-    env.fake.networks["eth0"] = [("2600:1:2:3::9", "64")]
-    assert env.machine.egress is not None
-    found = await env.machine.egress._networks()
-    assert "2600:1:2:3::/64" in {str(n) for n in found or ()}

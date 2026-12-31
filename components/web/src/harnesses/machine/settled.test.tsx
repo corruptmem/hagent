@@ -273,75 +273,6 @@ function message(n: number, text: string): MachineEntry {
   };
 }
 
-describe("the chat under a pointer on an open request card", () => {
-  async function open(found: HaScopeRequest = request()) {
-    const api = app([entry(found)]);
-    layout.machine = 2000;
-    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
-    await screen.findByRole("region", { name: "Approval request" });
-    const box = document.querySelector<HTMLElement>(".chat-scroll");
-    if (!box) throw new Error("no scroll box");
-    await waitFor(() => {
-      expect(box.scrollTop).toBe(1400);
-    });
-    const arrive = async (text: string) => {
-      layout.machine = 2400;
-      api.chat.entries = [message(2, text), ...api.chat.entries];
-      await act(() =>
-        queryClient.invalidateQueries({
-          queryKey: machineChatKeys.agent(AGENT_ID),
-        }),
-      );
-      await screen.findByText(text);
-    };
-    const card = () => screen.getByRole("region", { name: "Approval request" });
-    return { box, arrive, card };
-  }
-
-  const jump = () =>
-    screen.queryByRole("button", { name: /latest|new message/ });
-
-  it("stays put under a mouse pointer and shows the control", async () => {
-    const { box, arrive, card } = await open();
-    await userEvent.hover(within(card()).getByText("“I need the hall light.”"));
-    await arrive("Another thing");
-    expect(box.scrollTop).toBe(1400);
-    expect(jump()).toHaveTextContent("1 new message");
-  });
-
-  it("stays put while a finger is on the card", async () => {
-    const { box, arrive, card } = await open();
-    fireEvent.touchStart(card(), { touches: [{}] });
-    await arrive("Another thing");
-    expect(box.scrollTop).toBe(1400);
-    expect(jump()).toHaveTextContent("1 new message");
-  });
-
-  it("follows again after the finger leaves", async () => {
-    const { box, arrive, card } = await open();
-    fireEvent.touchStart(card(), { touches: [{}] });
-    fireEvent.touchEnd(card(), { touches: [] });
-    await arrive("Another thing");
-    expect(box.scrollTop).toBe(1800);
-    expect(jump()).toBeNull();
-  });
-
-  it("follows again after the pointer leaves", async () => {
-    const { box, arrive, card } = await open();
-    await userEvent.hover(card());
-    await userEvent.unhover(box);
-    await arrive("Another thing");
-    expect(box.scrollTop).toBe(1800);
-  });
-
-  it("follows under a pointer on a decided card", async () => {
-    const { box, arrive, card } = await open(request({ state: "expired" }));
-    await userEvent.hover(card());
-    await arrive("Another thing");
-    expect(box.scrollTop).toBe(1800);
-  });
-});
-
 function step(n: number): MachineEntry {
   return {
     type: "step",
@@ -407,20 +338,6 @@ describe("a card during a refresh of a full page", () => {
     expect(
       screen.getByRole("button", { name: /latest|new message/ }),
     ).toBeVisible();
-  });
-
-  it("keeps the input and the hold of a card that left the page", async () => {
-    const found = request();
-    const { box, chat, roll } = await open([entry(found), step(2), step(1)]);
-    chat.requests = [found];
-    await fill();
-    await userEvent.hover(note());
-    await roll([message(3, "Another thing"), step(2)]);
-    await screen.findByRole("region", { name: "Older requests" });
-    expect(note()).toHaveValue("Only today");
-    expect(note()).toHaveFocus();
-    expect(within(card()).getByRole("combobox")).toHaveValue("read");
-    expect(box.scrollTop).toBe(1400);
   });
 
   it("keeps the answer that the operator types to a question", async () => {

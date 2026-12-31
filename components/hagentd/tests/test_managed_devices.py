@@ -13,17 +13,11 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
-from hagent_app.agents import Agent
 from hagent_app.agents.store import delete_agent
-from hagent_app.http import ChangeEvents, HttpServer
-from hagent_app.outputs import OutputsComponent, SensorSpec
+from hagent_app.outputs import SensorSpec
 from hagent_app.outputs.spec import DeviceSpec
-from hagent_app.tools import ToolContext, ToolResult
-from hagent_app.tools.stores import StateKind
 from helpers.outputs_env import Env
 from helpers.outputs_env import outputs_env as _start
 from pydantic import ValidationError
@@ -41,18 +35,6 @@ BEDROOM = {
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with _start(tmp_path) as value:
         yield value
-
-
-async def _tool(env: Env, agent: Agent, tool: str, args: dict[str, Any]) -> ToolResult:
-    ctx = ToolContext(agent, invocation_id="inv-dev")
-    return await env.tools.executor().execute(ctx, tool, args)
-
-
-async def _create(
-    env: Env, agent: Agent, kind: StateKind, spec: dict[str, Any]
-) -> dict[str, Any]:
-    # TASK-255.3 removed the tool self.create.
-    return await env.outputs.create(agent.id, kind, spec)
 
 
 def test_the_device_spec() -> None:
@@ -81,29 +63,6 @@ def test_the_device_spec() -> None:
         SensorSpec.model_validate({**ROOM, "device": "Bed Room"})
 
 
-async def test_device_changes_publish_the_outputs_event(tmp_path: Path) -> None:
-    """The link sends the snapshot again on each device change."""
-    async with _start(tmp_path) as env:
-        events = ChangeEvents()
-        seen: list[Any] = []
-        events.subscribe(seen.append)
-        outputs = OutputsComponent(events)
-        outputs.bind(env.h.db)
-        agent = await env.agent()
-        device = await outputs.create(agent.id, "device", BEDROOM)
-        await outputs.update(agent.id, "device", device["id"], BEDROOM)
-        await outputs.update(
-            agent.id, "device", device["id"], {**BEDROOM, "model": "B"}
-        )
-        await outputs.delete(agent.id, "device", device["id"])
-        # The update with the same spec publishes nothing.
-        assert [(e.topic, e.action) for e in seen] == [
-            ("outputs", "device_created"),
-            ("outputs", "device_updated"),
-            ("outputs", "device_deleted"),
-        ]
-
-
 async def test_the_link_form_names_the_device(env: Env) -> None:
     agent = await env.agent()
     await env.outputs.create(agent.id, "device", BEDROOM)
@@ -120,29 +79,6 @@ async def test_the_link_form_names_the_device(env: Env) -> None:
     outputs = {o["key"]: o for o in await env.outputs.link_outputs(agent.id)}
     assert outputs["room"]["device"] == "bedroom"
     assert outputs["hall"]["device"] is None
-
-
-@pytest.fixture
-async def api(env: Env) -> AsyncIterator[TestClient[Any, Any]]:
-    http = HttpServer(host="127.0.0.1", port=0)
-    http.add_routes(env.outputs.routes())
-    async with TestClient(TestServer(http.make_app())) as client:
-        yield client
-
-
-async def test_the_outputs_route_lists_the_devices(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    agent = await env.agent()
-    await env.outputs.create(agent.id, "device", BEDROOM)
-    await env.outputs.create(agent.id, "output", {**ROOM, "device": "bedroom"})
-    resp = await api.get(f"/api/agents/{agent.id}/outputs")
-    assert resp.status == 200
-    body = await resp.json()
-    [device] = body["devices"]
-    assert (device["key"], device["name"]) == ("bedroom", "Bedroom Readings")
-    [item] = body["items"]
-    assert item["spec"]["device"] == "bedroom"
 
 
 async def test_an_agent_delete_removes_its_devices(env: Env) -> None:

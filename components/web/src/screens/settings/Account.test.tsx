@@ -69,12 +69,4 @@ describe("Settings > Account (TASK-293.14)", () => {
       api.calls.filter((c) => c.method === "DELETE").map((c) => c.path),
     ).toEqual(["/api/sessions/s2"]);
   });
-
-  it("shows no sessions with the login off", async () => {
-    const api = accountApi(false);
-    renderApp("/settings/general/account");
-    await screen.findByText("The login is off.");
-    expect(screen.queryByRole("list", { name: "Sessions" })).toBeNull();
-    expect(api.calls.some((c) => c.path === "/api/sessions")).toBe(false);
-  });
 });

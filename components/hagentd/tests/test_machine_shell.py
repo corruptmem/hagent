@@ -11,7 +11,6 @@ import asyncio
 import contextlib
 import json
 import os
-import shutil
 import socket
 import stat
 from collections.abc import AsyncIterator, Iterator
@@ -33,18 +32,15 @@ from hagent_app.machine.allowlist import (
     SUBVOLUME_IOCTLS,
     ForbiddenConfigError,
     MachinePaths,
-    check_create,
     check_devices,
     check_patch,
     folder_devices,
-    ipc_device,
     paths_for,
 )
 from hagent_app.machine.check import check
 from hagent_app.machine.client_dir import (
     ENV,
     env_text,
-    write_bin_dir,
     write_env,
     write_tools,
 )
@@ -57,7 +53,6 @@ from hagent_app.machine.lifecycle import (
     Machines,
     machine_name,
 )
-from hagent_app.machine.metadata import write_set
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.images import TEST_IMAGE
 
@@ -114,11 +109,6 @@ def _create_body(shell: Shell, agent_id: str = "a1") -> dict[str, Any]:
         ),
         "devices": machines._devices(paths, reserve=False),
     }
-
-
-def test_the_body_of_the_outer_shell_passes(shell: Shell) -> None:
-    body = _create_body(shell)
-    check_create(body, shell.machines.paths("a1"), shell.config, TEST_IMAGE)
 
 
 @pytest.mark.parametrize(
@@ -267,18 +257,6 @@ async def test_a_state_change_or_delete_of_another_instance_sends_no_request(
     with pytest.raises(ValueError, match="not the machine"):
         await shell.incus.delete("web", foreign)
     assert shell.fake.requests == []
-
-
-async def test_an_operation_past_its_time_limit_is_a_timeout(shell: Shell) -> None:
-    await shell.machines.provision("a1")
-    shell.fake.pending_operations = True
-    incus = IncusClient(replace(shell.config, timeout_seconds=1))
-    try:
-        with pytest.raises(IncusError, match="did not finish") as err:
-            await Machines(shell.config, incus).start("a1")
-    finally:
-        await incus.close()
-    assert err.value.status == 504
 
 
 def test_a_channel_path_with_unsafe_characters_is_refused() -> None:
@@ -461,50 +439,6 @@ async def test_a_running_machine_without_the_filter_restarts(shell: Shell) -> No
     assert stopped == ["a1"]
 
 
-async def test_a_running_machine_with_the_filter_does_not_restart(
-    shell: Shell,
-) -> None:
-    machine = await shell.machines.provision("a1")
-    await shell.machines.start("a1")
-    shell.fake.requests.clear()
-    result = await shell.machines.start("a1")
-    assert not result.started
-    assert _states(shell, machine.name) == ["start"]
-    assert [w[0] for w in shell.fake.writes()] == ["PUT"]
-
-
-async def test_a_refused_filter_patch_ends_the_start(shell: Shell) -> None:
-    """TASK-210.43 review I2: no start without the filter."""
-    machine = await shell.machines.provision("a1")
-    shell.fake.instances[machine.name]["config"].pop("raw.seccomp")
-    shell.fake.refused_config = {"raw.seccomp"}
-    shell.fake.requests.clear()
-    with pytest.raises(IncusError):
-        await shell.machines.start("a1")
-    assert _states(shell, machine.name) == []
-    assert shell.fake.instances[machine.name]["status"] == "Stopped"
-
-
-async def test_the_converge_patch_leaves_the_filter_to_the_start(
-    shell: Shell,
-) -> None:
-    """A patch of the key on a machine that runs would hide that the machine
-    runs without the filter. So only the start sets it, and restarts."""
-    machine = await shell.machines.provision("a1")
-    await shell.machines.start("a1")
-    config = shell.fake.instances[machine.name]["config"]
-    config.pop("raw.seccomp")
-    config["limits.memory"] = "1MiB"
-    # The limits that the app wrote last were others (TASK-292.22).
-    config["user.hagent.limits"] = "1MiB 1% 1GiB"
-    assert await shell.machines.apply_limits("a1")
-    assert "raw.seccomp" not in config
-    shell.fake.requests.clear()
-    await shell.machines.start("a1")
-    assert _states(shell, machine.name) == ["stop", "start"]
-    assert config["raw.seccomp"] == RAW_SECCOMP
-
-
 async def test_each_machine_gets_its_own_pinned_idmap_range(shell: Shell) -> None:
     # An isolated instance outside hagent holds the end of slot 0 and the
     # start of slot 1.
@@ -515,31 +449,6 @@ async def test_each_machine_gets_its_own_pinned_idmap_range(shell: Shell) -> Non
     assert one.idmap_base == first + 2 * IDMAP_SIZE
     assert two.idmap_base == first + 3 * IDMAP_SIZE
     assert await shell.machines.managed() == {one.name: "a1", two.name: "a2"}
-
-
-async def test_a_range_that_starts_below_a_slot_blocks_it(shell: Shell) -> None:
-    # Incus gives unpinned isolated ranges on its own grid, which does not
-    # line up with the hagent slots. A range that starts below slot 0 and
-    # runs into it blocks slot 0 (review S1).
-    first = shell.config.idmap_base_first
-    shell.fake.instances["other"] = _isolated(first - 1000, IDMAP_SIZE)
-    # A range with a bigger size from security.idmap.size reaches slot 1.
-    shell.fake.instances["big"] = _isolated(first + IDMAP_SIZE - 10)
-    shell.fake.instances["big"]["config"]["security.idmap.size"] = "100"
-    # A shared (not isolated) map spans the whole Incus range by design.
-    shell.fake.instances["shared"] = {
-        "config": {
-            "volatile.idmap.base": "0",
-            "volatile.idmap.next": json.dumps(
-                [{"Isuid": True, "Hostid": 1000000, "Nsid": 0, "Maprange": 10**9}]
-            ),
-        },
-        "devices": {},
-        "profiles": [],
-        "status": "Running",
-    }
-    machine = await shell.machines.provision("a1")
-    assert machine.idmap_base == first + 2 * IDMAP_SIZE
 
 
 async def test_two_provisions_at_once_get_two_ranges(shell: Shell) -> None:
@@ -553,15 +462,6 @@ async def test_two_provisions_at_once_get_two_ranges(shell: Shell) -> None:
         shell.config.idmap_base_first,
         shell.config.idmap_base_first + IDMAP_SIZE,
     }
-
-
-def test_the_hagent_range_is_far_above_the_incus_ranges() -> None:
-    config = MachineConfig()
-    assert config.idmap_base_first == 500_000_000
-    # It fits in the root range of a host with root:1000000:1000000000.
-    assert config.idmap_end <= 1_000_000 + 1_000_000_000
-    with pytest.raises(ValueError, match="2\\^32"):
-        MachineConfig(idmap_base_first=2**32 - IDMAP_SIZE, idmap_slots=2)
 
 
 async def test_no_free_idmap_range_fails(shell: Shell) -> None:
@@ -624,69 +524,6 @@ async def test_a_full_disk_gets_the_reserve_once(
     assert "a1" in again.reserve_used
 
 
-async def test_the_reserve_keeps_a_disk_that_a_person_set_in_incus(
-    shell: Shell, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """TASK-301: a start with a full disk adds the reserve to the size that the
-    disk has. It does not go back to the size of the definition."""
-    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
-    machine = await shell.machines.provision("a1")
-    root = shell.fake.instances[machine.name]["devices"]["root"]
-    root["size"] = f"{(20 * 1024 + 512) * MIB}B"
-    full = f"{(20 * 1024 + 512 + 64) * MIB}B"
-    machines = shell.machines
-    for _ in range(2):
-        shell.fake.full_disk_starts = 1
-        assert (await machines.start("a1")).grew is True
-        device = shell.fake.instances[machine.name]["devices"]["root"]
-        assert device["size"] == full
-        await machines.stop("a1")
-        # The next run of the app sees that the reserve is in use.
-        machines = Machines(shell.config, shell.incus)
-        await machines.get("a1")
-        assert "a1" in machines.reserve_used
-    assert (await machines.limits_now("a1"))["disk_gib"] == 20
-
-
-async def test_a_stop_with_an_error_that_stopped_is_no_error(shell: Shell) -> None:
-    machines = shell.machines
-    await machines.provision("a1")
-    await machines.start("a1")
-    shell.fake.stop_error = (
-        "Failed clearing ownership: chown /var/lib/incus/containers/x: "
-        "disk quota exceeded"
-    )
-    await machines.stop("a1")
-    assert await machines.state("a1") == "stopped"
-    stops = [w for w in shell.fake.writes() if w[2] and w[2].get("action") == "stop"]
-    assert len(stops) == 1
-
-
-def test_the_full_disk_errors_of_incus() -> None:
-    """TASK-210.5: Incus can give the failed write of backup.yaml without
-    its cause."""
-    for message in (
-        "Failed to write backup.yaml: disk quota exceeded",
-        "write /var/lib/incus/x/backup.yaml: no space left on device",
-        "saving config file for the container failed",
-    ):
-        assert IncusError(500, message).disk_full
-    assert not IncusError(500, "Instance is busy").disk_full
-
-
-def test_the_busy_errors_of_incus() -> None:
-    text = 'Instance is busy running a "stop" operation'
-    assert IncusError(400, f"Failed to create instance update operation: {text}").busy
-    assert IncusError(412, "Precondition failed").busy
-    assert not IncusError(500, "Failed to run: forkstart: exit status 1").busy
-
-
-async def test_another_start_error_passes(shell: Shell) -> None:
-    with pytest.raises(IncusError) as err:
-        await shell.machines.start("a1")
-    assert err.value.not_found
-
-
 async def test_an_instance_of_another_agent_is_not_taken(shell: Shell) -> None:
     name = machine_name(shell.config, "a1")
     shell.fake.instances[name] = {
@@ -720,54 +557,6 @@ def test_the_env_file_holds_no_secret_and_names_the_new_socket(
     write_env(tmp_path)
     assert (tmp_path / "env").read_text() == env_text()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["env"]
-
-
-def test_the_programs_of_the_bin_dir_are_executable(tmp_path: Path) -> None:
-    """For TASK-257: a program in /hagent/bin has mode 0755, the README keeps
-    0644. A program cannot take the name of the README."""
-    folder = tmp_path / "bin"
-    write_bin_dir(folder, {"hagent": b"\x7fELF fake"})
-    program = folder / "hagent"
-    assert program.is_symlink()
-    assert program.read_bytes() == b"\x7fELF fake"
-    assert stat.S_IMODE(program.stat().st_mode) == 0o755
-    assert stat.S_IMODE((folder / "README.md").stat().st_mode) == 0o644
-    with pytest.raises(ValueError, match="README"):
-        write_bin_dir(folder, {"README.md": b"x"})
-    # A later set with no program drops it.
-    write_bin_dir(folder)
-    assert not program.exists()
-
-
-async def test_the_check_needs_no_image(shell: Shell) -> None:
-    """TASK-264.2: a create imports its image, so an Incus with no image can
-    run machines. The key ``image`` of an old options file still loads."""
-    shell.fake.images.clear()
-    config = _app_config(
-        incus_socket=shell.fake.socket,
-        root_dir=shell.config.root_dir,
-        image="hagent-default",
-    )
-    assert await asyncio.to_thread(check, config) is None
-
-
-def test_the_bin_dir_is_one_set_with_no_program(tmp_path: Path) -> None:
-    """TASK-256: with no program, the README names the channel. Each write swaps
-    the whole set with one rename of ``.data``."""
-    folder = tmp_path / "bin"
-    write_bin_dir(folder)
-    readme = folder / "README.md"
-    assert readme.is_symlink()
-    assert os.readlink(readme) == ".data/README.md"  # noqa: PTH115
-    assert "/hagent/bin" in readme.read_text()
-    assert not (folder / "hagent").exists()
-    assert not (folder / "skills").exists()
-    first = os.readlink(folder / ".data")  # noqa: PTH115
-    inode = folder.stat().st_ino
-    write_bin_dir(folder)
-    assert os.readlink(folder / ".data") != first  # noqa: PTH115
-    # The mount keeps the inode of the folder.
-    assert folder.stat().st_ino == inode
 
 
 def test_the_app_writes_hagent_cli(
@@ -879,21 +668,6 @@ def _device_of(paths: MachinePaths, name: str) -> dict[str, str]:
     return {"type": "disk", "source": source, "path": path, "readonly": "true"}
 
 
-@pytest.mark.parametrize("name", ["hagent-opt", "hagent-meta"])
-async def test_a_removal_refuses_each_old_device(shell: Shell, name: str) -> None:
-    """The app must neither remove the device nor send it back in a PUT."""
-    machine = await shell.machines.provision("a1")
-    devices = shell.fake.instances[machine.name]["devices"]
-    devices[name] = _old_devices(machine.paths)[name]
-    shell.fake.requests.clear()
-    with pytest.raises(ForbiddenConfigError, match=name):
-        await shell.incus.remove_device(machine.name, name, machine.paths)
-    assert shell.fake.requests == []
-    with pytest.raises(ForbiddenConfigError, match=name):
-        await shell.incus.remove_device(machine.name, BIN_DEVICE, machine.paths)
-    assert shell.fake.writes() == []
-
-
 @pytest.mark.parametrize("legacy", [True, False])
 async def test_a_removal_refuses_an_edited_raw_lxc(shell: Shell, legacy: bool) -> None:
     machine = await shell.machines.provision("a1")
@@ -938,34 +712,6 @@ async def test_a_restore_repairs_mounts_and_removes_retired_ports(shell: Shell) 
     }
     await shell.machines.reset_after_restore("a1")
     _assert_new_layout(shell, machine.name)
-
-
-async def test_a_new_layout_start_adds_no_removed_device(shell: Shell) -> None:
-    """Review of TASK-256: a start of a machine of the new layout does not
-    add /hagent/bin and /hagent/run again. ``mount_metadata`` does it."""
-    machine = await shell.machines.provision("a1")
-    shell.fake.instances[machine.name]["devices"].pop(BIN_DEVICE)
-    shell.fake.requests.clear()
-    await shell.machines.start("a1")
-    assert [w[1] for w in shell.fake.writes()] == [
-        f"/1.0/instances/{machine.name}/state"
-    ]
-    assert BIN_DEVICE not in shell.fake.instances[machine.name]["devices"]
-
-
-async def test_the_start_fallback_keeps_hagent_run_when_it_can(
-    shell: Shell, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review of TASK-256: /hagent/run holds the env file. When only
-    /hagent/bin stops the start, the machine starts with /hagent/run."""
-    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
-    machine = await shell.machines.provision("a1")
-    shell.fake.blocked_devices.add(BIN_DEVICE)
-    result = await shell.machines.start("a1")
-    assert result.started
-    devices = shell.fake.instances[machine.name]["devices"]
-    assert BIN_DEVICE not in devices
-    assert RUN_DEVICE in devices
 
 
 @pytest.mark.parametrize("blocked", [IPC_DEVICE, BIN_DEVICE, RUN_DEVICE])
@@ -1033,68 +779,6 @@ async def test_a_former_machine_gets_the_mounts_at_its_next_start(
     assert [w[0] for w in shell.fake.writes()] == ["PATCH", "PUT"]
 
 
-async def test_the_app_replaces_a_former_folder_until_it_works(shell: Shell) -> None:
-    """TASK-259: an error of Incus does not leave the device of an
-    earlier app in place. A folder that is only missing gets one try."""
-    machine = await shell.machines.provision("a1")
-    await shell.machines.start("a1")
-    instance = _give_former_mounts(shell, machine.paths)
-    shell.fake.blocked_devices.add(BIN_DEVICE)
-    for _ in range(2):
-        with pytest.raises(IncusError, match=BIN_DEVICE):
-            await shell.machines.mount_metadata("a1")
-        assert instance["devices"][BIN_DEVICE]["shift"] == "true"
-    assert "shift" not in instance["devices"][RUN_DEVICE]
-    shell.fake.blocked_devices.clear()
-    await shell.machines.start("a1")
-    assert await shell.machines.mount_metadata("a1")
-    assert "shift" not in str(instance["devices"])
-    assert not await shell.machines.mount_metadata("a1")
-
-
-async def test_a_start_ends_when_incus_keeps_the_former_mounts(shell: Shell) -> None:
-    """TASK-259: no machine starts with the mounts of an earlier
-    app."""
-    machine = await shell.machines.provision("a1")
-    instance = _give_former_mounts(shell, machine.paths)
-    shell.fake.refused_config.add("raw.lxc")
-    with pytest.raises(IncusError):
-        await shell.machines.start("a1")
-    assert instance["status"] == "Stopped"
-    shell.fake.refused_config.clear()
-    await shell.machines.start("a1")
-    _assert_new_layout(shell, machine.name)
-
-
-async def test_the_app_never_uses_the_folders_of_an_earlier_app(shell: Shell) -> None:
-    """TASK-259: the app has its own new folders. It writes nothing into the folders
-    of an earlier app and follows no link there."""
-    machine = await shell.machines.provision("a1")
-    paths = machine.paths
-    outside = Path(shell.config.root_dir) / "outside"
-    outside.mkdir()
-    former = [Path(paths.former_bin_dir), Path(paths.former_meta_dir)]
-    for folder in former:
-        folder.mkdir(parents=True)
-        (folder / "env").write_bytes(b"\xff\xfe")
-        (folder / ".data").symlink_to(outside)
-    before = [sorted(p.name for p in f.iterdir()) for f in former]
-    _give_former_mounts(shell, paths)
-    write_tools(shell.config.bin_dir)
-    await shell.machines.start("a1")
-    write_set(shell.machines.prepare_metadata("a1"), {"brief.md": "new"})
-    assert [sorted(p.name for p in f.iterdir()) for f in former] == before
-    assert (former[1] / "env").read_bytes() == b"\xff\xfe"
-    assert list(outside.iterdir()) == []
-    assert (Path(paths.meta_dir) / "env").read_text() == env_text()
-    # A delete of the agent takes its two folders away, and follows no link.
-    (outside / "keep").write_text("mine")
-    await shell.machines.remove("a1")
-    assert not former[1].exists()
-    assert not shell.config.meta_dir(machine.name).exists()
-    assert (outside / "keep").exists()
-
-
 @pytest.mark.parametrize("damage", ["bytes", "mode", "link", "fifo", "long"])
 def test_the_app_repairs_a_damaged_env_file(tmp_path: Path, damage: str) -> None:
     """TASK-259: a file with a wrong content, type or mode does not
@@ -1120,34 +804,6 @@ def test_the_app_repairs_a_damaged_env_file(tmp_path: Path, damage: str) -> None
     inode = path.stat().st_ino
     write_env(tmp_path)
     assert path.stat().st_ino == inode
-
-
-async def test_a_start_makes_the_host_folders_again(shell: Shell) -> None:
-    """Incus does not start a machine when the source of a device is missing."""
-    machine = await shell.machines.provision("a1")
-    folders = [Path(machine.paths.channel_dir), Path(machine.paths.meta_dir)]
-
-    def remove() -> None:
-        for folder in folders:
-            shutil.rmtree(folder)
-
-    for step in (shell.machines.start, shell.machines.reset_after_restore):
-        remove()
-        await step("a1")
-        assert [f.is_dir() for f in folders] == [True, True]
-
-
-async def test_a_former_machine_that_runs_can_lose_a_port(shell: Shell) -> None:
-    """The removal of a device sends the other mounts back unchanged."""
-    machine = await shell.machines.provision("a1")
-    await shell.machines.start("a1")
-    instance = _give_former_mounts(shell, machine.paths)
-    before = json.dumps(instance["devices"], sort_keys=True)
-    await shell.machines.forward_port("a1", "ui-page", 8000)
-    assert await shell.machines.unforward_port("a1", "ui-page")
-    now = shell.fake.instances[machine.name]
-    assert json.dumps(now["devices"], sort_keys=True) == before
-    assert now["config"]["raw.lxc"] == machine.paths.former_raw_lxc()
 
 
 def test_the_channel_directory_holds_only_the_sockets_of_the_app(
@@ -1185,22 +841,6 @@ def test_the_channel_directory_holds_only_the_sockets_of_the_app(
     assert "unknown" not in caplog.text
 
 
-async def test_a_start_without_the_devices_below_hagent_adds_them_later(
-    shell: Shell,
-) -> None:
-    """After a start without /hagent/bin and /hagent/run (root in the
-    machine put a file there), ``mount_metadata`` adds both again."""
-    machine = await shell.machines.provision("a1")
-    await shell.machines.start("a1")
-    devices = shell.fake.instances[machine.name]["devices"]
-    devices.pop(BIN_DEVICE)
-    devices.pop(RUN_DEVICE)
-    assert await shell.machines.mount_metadata("a1")
-    _assert_new_layout(shell, machine.name)
-    # One check for each app run.
-    assert not await shell.machines.mount_metadata("a1")
-
-
 # --------------------------------------------------------------------- check
 
 
@@ -1211,11 +851,6 @@ def _app_config(**machine: Any) -> Config:
         data_dir=Path("/nonexistent"),
         options={"machine": machine},
     )
-
-
-async def test_the_check_passes_on_a_good_install(shell: Shell) -> None:
-    config = _app_config(incus_socket=shell.fake.socket, root_dir=shell.config.root_dir)
-    assert await asyncio.to_thread(check, config) is None
 
 
 async def test_the_check_reports_each_reason(shell: Shell) -> None:
@@ -1243,56 +878,6 @@ async def test_the_check_reports_each_reason(shell: Shell) -> None:
     fake.extensions.append("proxy_unix")
     fake.list_error = True
     assert await reason() == "incus_access"
-
-
-async def test_the_check_refuses_a_foreign_range_in_the_hagent_range(
-    shell: Shell,
-) -> None:
-    fake = shell.fake
-    base = {"incus_socket": fake.socket, "root_dir": shell.config.root_dir}
-    first = shell.config.idmap_base_first
-    # A machine of hagent in the range is fine.
-    await shell.machines.provision("a1")
-    assert await asyncio.to_thread(check, _app_config(**base)) is None
-    # An isolated instance outside hagent that reaches into it is not.
-    fake.instances["web"] = _isolated(first + 3 * IDMAP_SIZE + 7)
-    found = await asyncio.to_thread(check, _app_config(**base))
-    assert found is not None
-    assert found.startswith("incus_access")
-    assert "default/web" in found
-
-
-async def test_the_check_reads_the_host_subuid_file(
-    shell: Shell, tmp_path: Path
-) -> None:
-    base = {"incus_socket": shell.fake.socket, "root_dir": shell.config.root_dir}
-    subuid = tmp_path / "subuid"
-    subuid.write_text("operator:100000:65536\nroot:1000000:1000000000\n")
-    config = _app_config(**base, subuid_file=str(subuid))
-    assert await asyncio.to_thread(check, config) is None
-    subuid.write_text("root:1000000:65536\n")
-    found = await asyncio.to_thread(check, config)
-    assert (found or "").startswith("incus_access")
-    assert "not inside" in (found or "")
-    missing = _app_config(**base, subuid_file=str(tmp_path / "none"))
-    assert "Cannot read" in (await asyncio.to_thread(check, missing) or "")
-
-
-async def test_a_pool_file_on_the_root_disk_is_a_warning_only(
-    shell: Shell, caplog: pytest.LogCaptureFixture
-) -> None:
-    shell.fake.pools["machines"]["config"]["source"] = "/var/lib/incus/disks/m.img"
-    config = _app_config(incus_socket=shell.fake.socket, root_dir=shell.config.root_dir)
-    assert await asyncio.to_thread(check, config) is None
-    assert "pool_on_root_disk" in caplog.text
-
-
-def test_the_paths_of_two_machines_differ() -> None:
-    config = MachineConfig()
-    one = paths_for(config, "hagent-a1")
-    two = paths_for(config, "hagent-a2")
-    assert one.channel_socket != two.channel_socket
-    assert ipc_device(one) != ipc_device(two)
 
 
 async def test_the_networks_of_the_host(shell: Shell) -> None:

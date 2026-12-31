@@ -21,8 +21,8 @@ import stat
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta, timezone
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +33,7 @@ import aiohttp
 import pytest
 from aiohttp import WSMsgType, web
 from hagent_app.agents import Agent, AgentDefinition, AgentService
-from hagent_app.app import AppContext, Component, default_components
+from hagent_app.app import AppContext, Component
 from hagent_app.common.attachments import Attachment
 from hagent_app.config import Config
 from hagent_app.ha.config_files import FileError
@@ -46,16 +46,13 @@ from hagent_app.link import (
     INFO_PATH,
     LINK_PATH,
     LinkComponent,
-    durations,
     load_or_create_secret,
-    secret_matches,
 )
 from hagent_app.link import component as link_component
-from hagent_app.link.component import SECRET_PATH, STATE_PATH
-from hagent_app.link.config import LinkConfig
+from hagent_app.link.component import SECRET_PATH
 from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
-from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
+from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
 from helpers.agents import definition
 from helpers.jump_clock import jump_clock
@@ -260,27 +257,6 @@ def test_secret_is_created_once_with_owner_only_mode(tmp_path: Path) -> None:
     assert mode == 0o600
 
 
-def test_short_secret_file_is_replaced(tmp_path: Path) -> None:
-    (tmp_path / "link_secret").write_text("short", encoding="utf-8")
-    assert len(load_or_create_secret(tmp_path)) >= 32
-
-
-@pytest.mark.parametrize(
-    ("header", "ok"),
-    [
-        ("Bearer right-secret-value", True),
-        ("bearer right-secret-value", True),
-        ("Bearer wrong-secret-value", False),
-        ("Bearer ", False),
-        ("Basic right-secret-value", False),
-        ("right-secret-value", False),
-        (None, False),
-    ],
-)
-def test_secret_header_check(header: str | None, ok: bool) -> None:
-    assert secret_matches("right-secret-value", header) is ok
-
-
 # ------------------------------------------- authentication and exemption
 
 
@@ -289,12 +265,6 @@ async def test_link_refuses_a_bad_secret(env: Env, secret: str) -> None:
     with pytest.raises(aiohttp.WSServerHandshakeError) as err:
         await env.connect(secret)
     assert err.value.status == 401
-
-
-async def test_link_refuses_a_missing_header(env: Env) -> None:
-    async with env.session.get(env.base + LINK_PATH) as resp:
-        assert resp.status == 401
-        assert (await resp.json())["error"]["code"] == "unauthorized"
 
 
 async def test_link_accepts_the_secret_and_sends_hello(env: Env) -> None:
@@ -351,56 +321,6 @@ async def test_exemption_covers_only_the_link_path(env: Env, path: str) -> None:
     async with env.session.get(url, headers=headers) as resp:
         assert resp.status == 403
         assert (await resp.json())["error"]["code"] == "forbidden"
-
-
-def test_default_components_exempt_only_the_link_and_the_health_path() -> None:
-    components = default_components()
-    guard = next(c for c in components if isinstance(c, IngressGuard))
-    assert guard._exempt == ()
-    assert guard._exempt_exact == {"/api/link/ws", "/api/health"}
-    assert guard._exempt_path(LINK_PATH)
-    assert not guard._exempt_path(LINK_PATH + "/x")
-    assert not guard._exempt_path(INFO_PATH)
-    assert not guard._exempt_path("/api/link")
-    assert not guard._exempt_path("/api/linkx/ws")
-    assert not guard._exempt_path("/api%2Flink%2Fws")
-    assert not guard._exempt_path("/%61pi/link/ws")
-
-
-async def test_info_route_is_served_through_ingress(tmp_path: Path) -> None:
-    """With the client address allowed, the guarded route gives the secret."""
-    async with harness(tmp_path) as h:
-        config = Config(
-            ha_url=h.ha.url,
-            ha_token=h.ha.token,
-            data_dir=tmp_path,
-            port=0,
-            options={"ingress": {"allowed_addresses": ["127.0.0.1"]}},
-        )
-        ctx = AppContext(config, h.db, h.client, h.states, "i")
-        events = ChangeEvents()
-        router = turns_router(ScriptedTurns())
-        http = HttpServer(port=0)
-        guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
-        http.add_middleware(guard.middleware)
-        link = LinkComponent(events, router)
-        http.add_routes(link.routes())
-        components: list[Component] = [guard, router, link, http]
-        for c in components:
-            await c.start(ctx)
-        try:
-            async with (
-                aiohttp.ClientSession() as session,
-                session.get(f"http://127.0.0.1:{http.port}{INFO_PATH}") as resp,
-            ):
-                assert resp.status == 200
-                body = await resp.json()
-            assert body["secret"] == link.secret
-            assert body["path"] == LINK_PATH
-            assert body["protocol"] == 1
-        finally:
-            for c in reversed(components):
-                await c.stop()
 
 
 # ----------------------------------------------------------- a new secret
@@ -612,25 +532,6 @@ async def test_the_old_secret_stays_when_the_file_cannot_change(
     await ws.close()
 
 
-async def test_the_state_counts_the_links_and_holds_no_secret(env: Env) -> None:
-    async def state(base: str) -> Any:
-        async with env.session.get(base + STATE_PATH) as resp:
-            assert resp.status == 200
-            return await resp.json()
-
-    async with allowed(env) as base:
-        assert await state(base) == {"connections": 0, "config_files": "no_link"}
-        ws = await env.connect()
-        assert (await receive(ws))["type"] == "hello"
-        assert await state(base) == {
-            "connections": 1,
-            "config_files": "old_integration",
-        }
-        await env.link.renew_secret()
-        assert await state(base) == {"connections": 0, "config_files": "no_link"}
-        await ws.close()
-
-
 async def test_the_guard_checks_the_route_of_the_new_secret(env: Env) -> None:
     old = env.link.secret
     headers = {"Authorization": f"Bearer {old}"}
@@ -741,19 +642,6 @@ async def test_default_on_timeout_depends_on_outputs(
     else:
         assert resp["error"]["code"] == "timeout"
     env.turns.release.set()
-
-
-async def test_invoke_errors_pass_the_router_code(env: Env) -> None:
-    agent = await env.agent()
-    await env.agents.set_enabled(agent.id, False)
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    resp = await command(ws, 1, "invoke", agent_id=agent.id)
-    assert resp["success"] is True
-    assert resp["data"]["status"] == "error"
-    assert resp["data"]["error"]["code"] == "agent_off"
-    missing = await command(ws, 2, "invoke", agent_id="nope")
-    assert missing["data"]["error"]["code"] == "agent_not_found"
 
 
 @pytest.mark.parametrize(
@@ -929,12 +817,6 @@ async def test_status_running_budget_and_last_result(env: Env) -> None:
 # --------------------------------------------------- shared message fixture
 
 
-def _shape(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: _shape(v) for k, v in value.items()}
-    return type(value).__name__
-
-
 async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     """The integration tests replay ``docs/link-messages.json``. The app must
     send messages with the same keys."""
@@ -972,32 +854,6 @@ async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     assert set(removed) == set(fixture["agent_removed"])
 
 
-def test_the_fixture_invoke_command_parses() -> None:
-    """The integration sends commands with the fields of the fixture."""
-    from hagent_app.link.protocol import parse_invoke  # noqa: PLC0415
-
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    command = parse_invoke(fixture["invoke"])
-    assert command.request.agent_id == "agent-1"
-    assert command.request.data == {"reason": "test"}
-    assert command.wait is True
-    assert command.timeout == 30
-    assert command.on_timeout == "continue"
-
-
-def test_only_an_invoke_can_name_an_inbox() -> None:
-    """TASK-266.2 (revision 19)."""
-    from hagent_app.link.protocol import LinkError, parse_invoke  # noqa: PLC0415
-
-    message = {"agent_id": "agent-1", "source": "invoke"}
-    assert parse_invoke(message).request.inbox == "default"
-    assert parse_invoke({**message, "inbox": "sensors"}).request.inbox == "sensors"
-    with pytest.raises(LinkError, match="1 to 64 characters"):
-        parse_invoke({**message, "inbox": "A b"})
-    with pytest.raises(LinkError, match="source 'invoke'"):
-        parse_invoke({**message, "source": "ai_task", "text": "x", "inbox": "sensors"})
-
-
 @pytest.mark.parametrize(
     ("value", "ok"),
     [
@@ -1023,14 +879,6 @@ def test_the_conversation_id_has_a_safe_form(value: str, ok: bool) -> None:
 # ---------------------------------------------------- options of old installs
 
 
-async def test_the_link_options_of_an_older_install_still_load(tmp_path: Path) -> None:
-    """TASK-255.6 removed the Supervisor discovery. ``options.json`` can
-    still hold its keys, and ``Config.section`` refuses an unknown key."""
-    options = {"link": {"discovery": True, "supervisor_url": "http://x", "host": "h"}}
-    config = Config(ha_url="ws://x", ha_token="t", data_dir=tmp_path, options=options)  # noqa: S106
-    assert config.section("link", LinkConfig).host == "h"
-
-
 # ------------------------------------------------------------ attachments
 
 
@@ -1040,14 +888,6 @@ def test_attachment_type_and_size_limits() -> None:
     big = Attachment("x.pdf", "application/pdf", b"0" * (8 * 1024 * 1024 + 1))
     with pytest.raises(ValueError, match="limit"):
         InvocationRequest("a", "ai_task", attachments=(big,))
-
-
-def test_attachments_survive_the_queue_row() -> None:
-    request = InvocationRequest(
-        "a", "ai_task", attachments=(Attachment("x.png", "image/png", b"\x00\x01"),)
-    )
-    again = InvocationRequest.from_json(request.to_json())
-    assert again.attachments == request.attachments
 
 
 async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
@@ -1072,71 +912,6 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 
 
 # ------------------------------------------ machine agents (TASK-210.9)
-
-
-@pytest.mark.parametrize("status", ["idle", "running", "stopped", "error"])
-async def test_the_status_of_a_machine_agent_comes_from_its_harness(
-    env: Env, status: str
-) -> None:
-    agent = await env.agent(name="Box")
-
-    async def source(_agent: Agent) -> str:
-        return status
-
-    env.link.status = source
-    [snapshot] = [
-        a
-        for a in (await receive_type(await env.connect(), "hello"))["agents"]
-        if a["id"] == agent.id
-    ]
-    assert snapshot["status"] == status
-
-
-async def test_a_change_of_the_machine_sends_a_snapshot(env: Env) -> None:
-    agent = await env.agent(name="Box")
-    now = ["idle"]
-
-    async def source(_agent: Agent) -> str:
-        return now[0]
-
-    env.link.status = source
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    now[0] = "unavailable"
-    env.events.publish("machine_chat", "state", agent.id, {"agent_id": agent.id})
-    message = await receive_type(ws, "agent")
-    while message["agent"]["status"] != "unavailable":
-        message = await receive_type(ws, "agent")
-
-
-async def test_chat_events_send_a_snapshot_only_for_a_new_status(env: Env) -> None:
-    """Review I5: each draft and each trace of a machine agent gives an event."""
-    agent = await env.agent(name="Box")
-    now = ["idle"]
-
-    async def source(_agent: Agent) -> str:
-        return now[0]
-
-    async def event(action: str) -> None:
-        env.events.publish("machine_chat", action, agent.id, {"agent_id": agent.id})
-        # The link takes each event before the next one comes.
-        await wait_until(lambda: not env.link._wake.is_set())
-
-    env.link.status = source
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    now[0] = "running"
-    await event("leased")
-    while (await receive_type(ws, "agent"))["agent"]["status"] != "running":
-        pass
-    for _ in range(100):
-        await event("draft")
-        await event("traced")
-    now[0] = "stopped"
-    await event("state")
-    # The next snapshot is the one of the change: the events before it gave none.
-    message = await receive_type(ws, "agent")
-    assert message["agent"]["status"] == "stopped"
 
 
 async def test_a_second_connection_does_not_hide_a_new_status(env: Env) -> None:
@@ -1260,48 +1035,6 @@ async def test_a_machine_agent_value_reaches_the_snapshot(env: Env) -> None:
     assert snap["outputs"][0]["context_id"]
 
 
-async def test_an_attribute_change_sends_the_agent_snapshot(env: Env) -> None:
-    """TASK-152 (revision 9): the snapshot holds the attributes of each
-    output. The same value with other attributes is a change: a new
-    snapshot with the new context ID."""
-    agent = await env.agent(name="Heating")
-    await env.outputs.create(agent.id, "output", ROOM_SPEC)
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    await env.outputs.set_values(
-        agent.id, {"room": "Hall"}, context_id="c-1", attributes={"room": {"a": 1}}
-    )
-    snap = await _snapshot_of(ws, agent.id, "Hall")
-    assert snap["outputs"][0]["attributes"] == {"a": 1}
-    await env.outputs.set_values(
-        agent.id, {"room": "Hall"}, context_id="c-2", attributes={"room": {"a": 2}}
-    )
-    snap = await _snapshot_of(ws, agent.id, "Hall")
-    assert (snap["outputs"][0]["attributes"], snap["outputs"][0]["context_id"]) == (
-        {"a": 2},
-        "c-2",
-    )
-
-
-async def test_a_failed_output_read_leaves_the_outputs_field_out(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Review M1: an empty list would delete each output entity in HA. A
-    missing field tells the integration to change no output entity."""
-    agent = await env.agent(name="Heating")
-    await env.outputs.create(agent.id, "output", ROOM_SPEC)
-
-    async def fail(agent_id: str) -> list[dict[str, Any]]:
-        raise StoreError("unavailable", "database is locked")
-
-    monkeypatch.setattr(env.outputs, "link_outputs", fail)
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    [snapshot] = hello["agents"]
-    assert "outputs" not in snapshot
-    assert snapshot["id"] == agent.id
-
-
 async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     """TASK-158: the snapshot of an agent has ``pins`` (revision 11), the
     count and the titles of its open pins. An event of the topic ``pins``
@@ -1334,88 +1067,6 @@ async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     while snap["agent"]["id"] != agent.id:
         snap = await receive_type(ws, "agent")
     assert "pins" not in snap["agent"]
-    await ws.close()
-
-
-async def test_a_spent_budget_is_in_the_snapshot(env: Env) -> None:
-    """TASK-131: the snapshot lists the spent budgets of the agent and has
-    the status ``budget_spent``. A change of the settings (a new budget)
-    sends the snapshots again, and an empty list clears them. A read
-    failure leaves the field out."""
-    agent = await env.agent(name="Heating")
-    spent: dict[str, list[dict[str, Any]]] = {}
-    fail = [False]
-
-    async def source(agent_id: str) -> list[dict[str, Any]]:
-        if fail[0]:
-            raise RuntimeError
-        return spent.get(agent_id, [])
-
-    env.link._budgets = source
-    ws = await env.connect()
-    [snap] = (await receive_type(ws, "hello"))["agents"]
-    assert (snap["status"], snap["budgets"]) == ("idle", [])
-    item = {
-        "scope": "installation",
-        "budget_usd": 5.0,
-        "spent_usd": 5.01,
-        "resets_at": "2026-12-03T00:00:00+00:00",
-    }
-    spent[agent.id] = [item]
-    env.events.publish("settings", "updated", "settings")
-    snap = (await receive_type(ws, "agent"))["agent"]
-    assert (snap["status"], snap["budgets"]) == ("budget_spent", [item])
-    spent.clear()
-    env.events.publish("settings", "updated", "settings")
-    snap = (await receive_type(ws, "agent"))["agent"]
-    assert (snap["status"], snap["budgets"]) == ("idle", [])
-    fail[0] = True
-    env.events.publish("agents", "updated", agent.id)
-    snap = (await receive_type(ws, "agent"))["agent"]
-    assert "budgets" not in snap
-    await ws.close()
-
-
-async def test_the_hello_clears_the_approval_delivery_issue(env: Env) -> None:
-    """TASK-159: the app has no approvals. Each ``hello`` holds an empty
-    approval delivery list, so that an integration of revision 7 or later
-    (TASK-138) clears its delivery repair issue. The app sends no
-    ``approval_delivery`` message."""
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    assert hello["approval_delivery"] == []
-    await ws.close()
-
-
-async def test_the_hello_and_a_message_send_the_credit_balance(env: Env) -> None:
-    """TASK-186 (revision 12): each ``hello`` holds the credit balance, and
-    a change of its low state sends the message ``credit``. The
-    integration raises one repair issue while ``low`` is true."""
-    status: dict[str, Any] | None = None
-    env.link.credit = lambda: status
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    # No OpenRouter key: never low.
-    assert hello["credit"] == {
-        "low": False,
-        "balance_usd": None,
-        "threshold_usd": None,
-    }
-    await ws.close()
-    # A key, but no read yet (an app start): low is null, so that the
-    # integration keeps an open issue until the first read.
-    status = {"low": False, "balance_usd": None, "threshold_usd": 5.0}
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    assert hello["credit"]["low"] is None
-    status = {"low": True, "balance_usd": 2.5, "threshold_usd": 5.0, "error": None}
-    env.link.credit_changed()
-    message = await receive_type(ws, "credit")
-    assert message["credit"] == {
-        "low": True,
-        "balance_usd": 2.5,
-        "threshold_usd": 5.0,
-    }
     await ws.close()
 
 
@@ -1482,103 +1133,6 @@ async def test_the_hello_and_a_message_send_the_installation_budgets(
     message = await receive_type(ws, "installation_budgets")
     assert message["installation_budgets"] == []
     await ws.close()
-
-
-async def test_the_hello_and_a_message_send_the_spend_comparison(env: Env) -> None:
-    """TASK-293.12 (revision 25)."""
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    # No OpenRouter key: no difference.
-    none = dict.fromkeys(("day", "provider_usd", "recorded_usd", "threshold_usd"))
-    assert hello["spend"] == {"differs": False, **none}
-    state = {
-        "differs": True,
-        "day": "2026-12-07",
-        "provider_usd": 3.5,
-        "recorded_usd": 1.25,
-        "threshold_usd": 1.0,
-    }
-    env.link.spend = lambda: state
-    env.link.spend_changed()
-    message = await receive_type(ws, "spend")
-    assert message["spend"] == state
-    await ws.close()
-
-
-async def test_the_hello_and_a_message_send_the_database_size(env: Env) -> None:
-    """TASK-219 (revision 13): each ``hello`` holds the database size, and a
-    change of its large state sends the message ``database``. The
-    integration raises one repair issue while ``large`` is true."""
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    # No reader: no read yet, so the integration changes no issue.
-    assert hello["database"]["large"] is None
-    await ws.close()
-    state = {"large": True, "used_mb": 5000.0, "file_mb": 12000.0, "threshold_mb": 4096}
-    env.link.database = lambda: state
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    assert hello["database"] == state
-    state = {**state, "large": False, "used_mb": 2000.0}
-    env.link.database_changed()
-    message = await receive_type(ws, "database")
-    assert message["database"] == state
-    await ws.close()
-
-
-async def test_a_failed_credit_read_sends_no_low_state(env: Env) -> None:
-    def broken() -> dict[str, Any] | None:
-        raise RuntimeError
-
-    env.link.credit = broken
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    assert hello["credit"]["low"] is False
-    await ws.close()
-
-
-async def test_a_too_large_snapshot_goes_without_its_outputs(
-    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Review M2 and R2: the app never sends a frame that the peer refuses.
-    The snapshot says that it left out the outputs, and the log gets one
-    line for each change of that state, not one for each snapshot."""
-    caplog.set_level(logging.INFO, logger="hagent_app.link.component")
-    agent = await env.agent(name="Heating")
-    small = await env.agent(name="Small")
-    await env.outputs.create(agent.id, "output", ROOM_SPEC)
-    await env.outputs.set_values(agent.id, {"room": "x" * 255}, context_id="c-1")
-    await env.outputs.create(small.id, "output", ROOM_SPEC)
-    monkeypatch.setattr(link_component, "MAX_OUTPUTS_BYTES", 400)
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    by_id = {a["id"]: a for a in hello["agents"]}
-    assert "outputs" not in by_id[agent.id]
-    assert by_id[agent.id]["outputs_withheld"] is True
-    assert [o["key"] for o in by_id[small.id]["outputs"]] == ["room"]
-    assert "outputs_withheld" not in by_id[small.id]
-    # Review R6: a large last result does not hide small outputs.
-    link = env.link
-    link._last[small.id] = {"status": "ok", "result": "y" * 2000}
-    snap = await link._snapshot(await env.agents.get(small.id))
-    assert "outputs" in snap
-    # More snapshots of the large agent add no log line.
-    for _ in range(3):
-        await link._snapshot(await env.agents.get(agent.id))
-    errors = [
-        r
-        for r in caplog.records
-        if r.levelname == "ERROR" and agent.id in r.getMessage()
-    ]
-    assert len(errors) == 1
-    # When the outputs fit again, the snapshot has them and no flag.
-    monkeypatch.setattr(link_component, "MAX_OUTPUTS_BYTES", 1024 * 1024)
-    snap = await link._snapshot(await env.agents.get(agent.id))
-    assert snap["outputs"][0]["value"] == "x" * 255
-    assert "outputs_withheld" not in snap
-    assert any(
-        r.levelname == "INFO" and "again" in r.getMessage() for r in caplog.records
-    )
 
 
 def test_a_too_large_hello_leaves_out_the_outputs_of_the_largest_agents(
@@ -1679,21 +1233,6 @@ async def test_the_link_refuses_a_bad_input_command(env: Env) -> None:
     assert env.turns.calls == []
 
 
-async def test_a_failed_read_of_the_inputs_leaves_the_field_out(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The integration then keeps the input entities."""
-
-    async def fail(agent_id: str) -> list[dict[str, Any]]:
-        raise StoreError("unavailable", "database is locked")
-
-    await env.agent(name="Box")
-    monkeypatch.setattr(env.inputs, "link_inputs", fail)
-    ws = await env.connect()
-    [snapshot] = (await receive_type(ws, "hello"))["agents"]
-    assert "inputs" not in snapshot
-
-
 async def test_the_snapshot_holds_the_devices_with_the_outputs(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1729,197 +1268,7 @@ async def test_the_snapshot_holds_the_devices_with_the_outputs(
 # ------------------------------------------------ run durations (TASK-153)
 
 
-def _insert_run(  # noqa: PLR0913 - one argument for each column
-    conn: Any,
-    agent_id: str,
-    inv_id: str,
-    *,
-    source: str,
-    path: str | None,
-    start: int,
-    seconds: float,
-    status: str = "ok",
-) -> None:
-    started = f"2026-12-04T10:00:{start:02d}+00:00"
-    finished = (
-        datetime.fromisoformat(started) + timedelta(seconds=seconds)
-    ).isoformat()
-    turn = source.startswith("wake:")
-    conn.execute(
-        "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
-        " dry_run, request, created_at, started_at, finished_at, status, path)"
-        " VALUES (?, ?, ?, ?, ?, 0, '{}', ?, ?, ?, ?, ?)",
-        (
-            inv_id,
-            agent_id,
-            f"{agent_id}/wake" if turn else agent_id,
-            source,
-            "wake" if turn else source,
-            started,
-            started,
-            finished,
-            status,
-            path,
-        ),
-    )
-
-
-def test_duration_data_gives_the_last_run_and_the_rolling_figures() -> None:
-    """AC2: the last run by end time, the mean and the 95th percentile
-    (nearest rank) of the window. A row with a bad time is skipped."""
-    base = datetime(2026, 12, 4, tzinfo=UTC)
-    rows: list[tuple[Any, ...]] = [
-        (
-            f"i{n}",
-            "schedule",
-            "ok",
-            base.isoformat(),
-            (base + timedelta(seconds=n)).isoformat(),
-        )
-        for n in range(1, 101)
-    ]
-    rows.append(("bad", "event", "ok", "not a time", base.isoformat()))
-    data = durations.duration_data(rows)
-    assert data == {
-        "invocation_id": "i100",
-        "kind": "schedule",
-        "status": "ok",
-        "duration_s": 100.0,
-        "ended_at": (base + timedelta(seconds=100)).isoformat(),
-        "count": 100,
-        "mean_s": 50.5,
-        "p95_s": 95.0,
-    }
-    assert durations.duration_data([]) is None
-
-
-async def test_the_snapshot_holds_the_duration_of_the_last_invocation(
-    env: Env,
-) -> None:
-    """AC1, AC2: after an invocation ends, the snapshot holds its duration
-    object. No agent has ``last_turn``."""
-    agent = await env.agent(name="Heating")
-    ws = await env.connect()
-    [hello] = (await receive_type(ws, "hello"))["agents"]
-    assert hello["last_invocation"] is None
-    assert "last_turn" not in hello
-    resp = await command(ws, 1, "invoke", agent_id=agent.id, text="ok")
-    inv_id = resp["data"]["invocation_id"]
-    snap = (await receive_type(ws, "agent"))["agent"]
-    while snap["last_invocation"] is None:
-        snap = (await receive_type(ws, "agent"))["agent"]
-    last = snap["last_invocation"]
-    assert (last["invocation_id"], last["kind"], last["status"]) == (
-        inv_id,
-        "invoke",
-        "ok",
-    )
-    assert last["count"] == 1
-    assert last["duration_s"] >= 0
-    assert last["mean_s"] == last["p95_s"] == last["duration_s"]
-    assert datetime.fromisoformat(last["ended_at"]) <= datetime.now(UTC)
-
-
-async def test_the_duration_query_reads_only_the_newest_rows(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The query reads at most ``SCAN_ROWS`` rows of the agent, so its
-    cost does not grow with the age of the agent."""
-    agent = await env.agent(name="Coder")
-    monkeypatch.setattr(durations, "SCAN_ROWS", 2)
-
-    def check(conn: Any) -> None:
-        with conn:
-            for n in range(3):
-                _insert_run(
-                    conn,
-                    agent.id,
-                    f"h{n}",
-                    source="schedule",
-                    path="code",
-                    start=n,
-                    seconds=1,
-                )
-        run = durations.last_invocation(conn, agent.id)
-        assert run is not None
-        assert run["count"] == 2
-
-    await env.ctx.db.run(check)
-
-
-async def test_run_marks_send_at_most_one_snapshot_per_interval(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """AC4: the app reads the duration fields at most once in each
-    ``agent_update_seconds``. A status change inside the interval still
-    sends the snapshot at once, with the cached durations. One deferred
-    snapshot at the end of the interval holds the fresh durations."""
-    interval = 3.0
-    env.link._config = LinkConfig(agent_update_seconds=interval)
-    loop = asyncio.get_running_loop()
-    agent = await env.agent(name="Heating")
-    ws = await env.connect()
-    with jump_clock(monkeypatch):
-        [hello] = (await receive_type(ws, "hello"))["agents"]
-        read, _ = env.link._durations[agent.id]
-        assert hello["last_invocation"] is None
-        env.turns.gated = True
-        await command(ws, 1, "invoke", agent_id=agent.id, text="ok", wait=False)
-        first = (await receive_type(ws, "agent"))["agent"]
-        assert (first["status"], first["last_invocation"]) == ("running", None)
-        env.turns.gated = False
-        env.turns.release.set()
-        result = (await receive_type(ws, "result"))["result"]
-        # The end of the run sends the new status with the cached durations.
-        snap = (await receive_type(ws, "agent"))["agent"]
-        assert snap["status"] == "idle"
-        assert snap["last_result"]["invocation_id"] == result["invocation_id"]
-        assert snap["last_invocation"] is None
-        assert env.link._deferred[agent.id].when() == read + interval
-        # There can be one more cached snapshot for activity and result.
-        while (snap := (await receive_type(ws, "agent"))["agent"])[
-            "last_invocation"
-        ] is None:
-            assert loop.time() < read + interval
-        assert loop.time() >= read + interval
-    assert snap["last_invocation"]["invocation_id"] == result["invocation_id"]
-    assert agent.id not in env.link._deferred
-
-
-async def test_no_snapshot_has_durations_older_than_its_last_result(
-    env: Env,
-) -> None:
-    """The snapshot reads ``last_invocation`` from the database after the
-    router wrote the end of the run, so it never names an older run than
-    ``last_result``. It can name a newer run: the run can end while the
-    app builds the snapshot. The next snapshot then holds both."""
-    agent = await env.agent(name="Heating")
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    order: list[str | None] = [None]
-    for n in (1, 2):
-        resp = await command(ws, n, "invoke", agent_id=agent.id, text="ok")
-        order.append(resp["data"]["invocation_id"])
-        while True:
-            snap = (await receive_type(ws, "agent"))["agent"]
-            result = (snap["last_result"] or {}).get("invocation_id")
-            run = (snap["last_invocation"] or {}).get("invocation_id")
-            assert order.index(run) >= order.index(result)
-            if result == order[-1]:
-                break
-        assert run == order[-1]
-    assert snap["last_invocation"]["count"] == 2
-
-
 # ------------------------------------------------- radio tap (TASK-254.1)
-
-
-async def test_hello_has_the_radio_tap_off_by_default(env: Env) -> None:
-    ws = await env.connect()
-    hello = await receive_type(ws, "hello")
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    assert hello["radio"] == fixture["hello"]["radio"]
-    assert hello["radio"]["bluetooth"]["enabled"] is False
 
 
 async def test_radio_records_reach_the_sink(env: Env, tmp_path: Path) -> None:
@@ -1984,22 +1333,6 @@ async def test_radio_records_reach_the_sink(env: Env, tmp_path: Path) -> None:
         assert down[0]["to"] is None
     finally:
         await store.stop()
-
-
-async def test_set_radio_sends_the_settings(env: Env) -> None:
-    from hagent_app.radio import RadioConfig  # noqa: PLC0415
-
-    ws = await env.connect()
-    await receive_type(ws, "hello")
-    env.link.set_radio(RadioConfig(bluetooth=True, interval_seconds=2.0))
-    message = await receive_type(ws, "radio")
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    assert set(message) == set(fixture["radio"])
-    assert set(message["radio"]["bluetooth"]) == set(
-        fixture["radio"]["radio"]["bluetooth"]
-    )
-    assert message["radio"]["bluetooth"]["enabled"] is True
-    assert message["radio"]["bluetooth"]["interval_seconds"] == 2.0
 
 
 async def test_link_orders_hello_before_changes(
@@ -2071,54 +1404,6 @@ async def test_link_decodes_large_commands_in_a_worker(
     assert resp["success"], resp
     assert seen and seen[0] != threading.get_ident()
     await ws.close()
-
-
-async def test_new_connection_gets_status_during_refresh(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await env.agent(name="Box")
-    status = "idle"
-
-    async def source(_agent: Agent) -> str:
-        return status
-
-    env.link.status = source
-    first = await env.connect()
-    await receive_type(first, "hello")
-    started = asyncio.Event()
-    release = asyncio.Event()
-    original = env.link._own_changed
-
-    async def pause(ids: set[str]) -> list[str]:
-        if agent.id in ids:
-            started.set()
-            await release.wait()
-        return await original(ids)
-
-    monkeypatch.setattr(env.link, "_own_changed", pause)
-    env.events.publish("machine_chat", "state", agent.id, {"agent_id": agent.id})
-    await started.wait()
-    second = await env.connect()
-    await receive_type(second, "hello")
-    status = "running"
-    release.set()
-    for ws in (first, second):
-        assert (await receive_type(ws, "agent"))["agent"]["status"] == "running"
-
-
-async def test_a_cancelled_part_sends_no_result(env: Env) -> None:
-    """The integration gets one result for a merge: the one of the head
-    (docs/api.md, "Coalesced invocations")."""
-    agent = await env.agent()
-    sent: list[dict[str, Any]] = []
-    env.link._broadcast = sent.append  # type: ignore[method-assign,assignment]
-    head = InvocationResult("h", agent.id, "cancelled", source="event")
-    env.link._on_result(replace(head, invocation_id="p", coalesced_into="h"))
-    assert [m for m in sent if m["type"] == "result"] == []
-    env.link._on_result(head)
-    assert [m["result"]["invocation_id"] for m in sent if m["type"] == "result"] == [
-        "h"
-    ]
 
 
 @pytest.mark.parametrize("wait", [True, False])

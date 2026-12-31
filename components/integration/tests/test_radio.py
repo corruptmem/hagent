@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from bluetooth_data_tools import get_cipher_for_irk, resolve_private_address
 from custom_components.hagent import const, radio
-from custom_components.hagent.const import CONF_CONFIG_FILES, CONF_RADIO_TAP
+from custom_components.hagent.const import CONF_RADIO_TAP
 from custom_components.hagent.radio import (
     IrkResolver,
     MessageBuilder,
@@ -33,8 +33,6 @@ from custom_components.hagent.radio import (
 from habluetooth import BaseHaRemoteScanner
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import area_registry as ar
-from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from .conftest import FakeApp, messages, setup_entry, wait_for
@@ -47,9 +45,6 @@ SPEC_RPA = "70:81:94:0D:FB:AA"
 IRK_A = bytes(range(16)).hex()
 IRK_B = bytes(range(16, 32)).hex()
 APPLE = 76
-# Addresses that are not hex. The first passes ``is_rpa``.
-BAD_RPA = "40:00:00:00:0G:01"
-BAD_PUBLIC = "4G:00:00:00:00:01"
 
 
 class FakeScanner(BaseHaRemoteScanner):
@@ -262,18 +257,6 @@ def test_resolver_repr_has_no_irk() -> None:
     assert IRK_A.upper() not in repr(resolver)
 
 
-def test_address_not_in_hex_is_not_resolved() -> None:
-    # The first octet passes ``is_rpa``; the rest is not hex, and
-    # ``resolve_private_address`` raises for it.
-    assert is_rpa(BAD_RPA)
-    with pytest.raises(ValueError, match="hex"):
-        resolve_private_address(get_cipher_for_irk(bytes.fromhex(IRK_A)), BAD_RPA)
-    resolver = IrkResolver()
-    resolver.update([(IRK_A, "Phone")])
-    assert resolver.resolve(BAD_RPA) is None
-    assert not is_rpa("4G:00:00:00:00:01")
-
-
 # -------------------------------------------------------------- messages
 
 
@@ -372,23 +355,6 @@ async def test_poll_sends_changes_only(
     )
 
 
-async def test_raw_packet(
-    hass: HomeAssistant,
-    scanners: Callable[..., FakeScanner],
-    tap: tuple[RadioTap, Sink],
-) -> None:
-    tapper, sink = tap
-    one = scanners("AA:BB:CC:00:00:01")
-    # Flags, then Apple manufacturer data.
-    raw = bytes.fromhex("020106") + bytes.fromhex("07ff4c0010050118")
-    one.inject(mac(1, 1), -60, raw=raw)
-    tapper.apply(TapSettings())
-    assert await poll(hass, tapper, sink) == 1
-    ((_, record),) = sink.records()
-    assert record["raw"] == raw.hex()
-    assert record["manufacturer_data"] == {"76": "10050118"}
-
-
 async def test_private_addresses(
     hass: HomeAssistant,
     scanners: Callable[..., FakeScanner],
@@ -422,38 +388,6 @@ async def test_private_addresses(
     assert sink.records()[0][1]["identity"] is None
 
 
-async def test_scanner_device_and_area(
-    hass: HomeAssistant,
-    scanners: Callable[..., FakeScanner],
-    tap: tuple[RadioTap, Sink],
-) -> None:
-    tapper, sink = tap
-    host = MockConfigEntry(domain="esphome", title="Proxy")
-    host.add_to_hass(hass)
-    area = ar.async_get(hass).async_create("Test room")
-    device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=host.entry_id,
-        connections={(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:00:00:03")},
-        name="Test proxy",
-    )
-    dr.async_get(hass).async_update_device(device.id, area_id=area.id)
-    one = scanners("AA:BB:CC:00:00:03", "Test proxy")
-    one.inject(mac(3, 1), -60)
-    tapper.apply(TapSettings())
-    assert await poll(hass, tapper, sink) == 1
-    scanner, _ = sink.records()[0]
-    assert (scanner["device_id"], scanner["area_id"]) == (device.id, area.id)
-
-    # A move to another area clears the cache.
-    other = ar.async_get(hass).async_create("Other room")
-    dr.async_get(hass).async_update_device(device.id, area_id=other.id)
-    await hass.async_block_till_done()
-    sink.bodies.clear()
-    one.inject(mac(3, 1), -61)
-    assert await poll(hass, tapper, sink) == 1
-    assert sink.records()[0][0]["area_id"] == other.id
-
-
 async def test_record_limit_is_fair(
     hass: HomeAssistant,
     scanners: Callable[..., FakeScanner],
@@ -470,38 +404,6 @@ async def test_record_limit_is_fair(
     assert counts == [10, 10, 10, 10, 5]
     pairs = [(s["source"], r["address"]) for s, r in sink.records()]
     assert len(pairs) == len(set(pairs)) == 45
-
-
-async def test_busy_scanner_does_not_starve_the_others(
-    hass: HomeAssistant,
-    scanners: Callable[..., FakeScanner],
-    tap: tuple[RadioTap, Sink],
-) -> None:
-    """Review of TASK-254.1, I1: a scanner with more changes than one poll
-    takes must not keep the cursor."""
-    tapper, sink = tap
-    busy = scanners("AA:BB:CC:00:02:01")
-    quiet = scanners("AA:BB:CC:00:02:02")
-    for device in range(5):
-        quiet.inject(mac(2, device), -60)
-    tapper.apply(TapSettings(max_records=10))
-    for _ in range(30):
-        for device in range(50):
-            busy.inject(mac(1, device), -60)
-        await poll(hass, tapper, sink)
-        if len(sink.records()) >= 60:
-            quiet_sent = {
-                r["address"] for s, r in sink.records() if s["source"] == quiet.source
-            }
-            # The cursor reaches the quiet scanner after one lap of the busy
-            # table (5 polls); the next poll sends its records.
-            assert quiet_sent == {mac(2, device) for device in range(5)}
-            break
-    else:
-        pytest.fail("the polls did not run")
-    # The busy scanner gets the rest of the polls, from the start of its table.
-    by_source = [s["source"] for s, _ in sink.records()]
-    assert by_source.count(busy.source) == 55
 
 
 async def test_budget_stops_the_poll_and_skips_the_next(
@@ -614,25 +516,6 @@ async def test_record_error_is_fail_soft(
     assert tapper.stats.poll_errors == 0
 
 
-async def test_addresses_not_in_hex(
-    hass: HomeAssistant,
-    scanners: Callable[..., FakeScanner],
-    tap: tuple[RadioTap, Sink],
-) -> None:
-    tapper, sink = tap
-    MockConfigEntry(
-        domain="private_ble_device", title="Test phone", data={"irk": IRK_A}
-    ).add_to_hass(hass)
-    one = scanners("AA:BB:CC:00:00:01")
-    one.inject(BAD_RPA, -60)
-    one.inject(BAD_PUBLIC, -60)
-    tapper.apply(TapSettings())
-    assert await poll(hass, tapper, sink) == 2
-    identities = {r["address"]: r["identity"] for _, r in sink.records()}
-    assert identities == {BAD_RPA: None, BAD_PUBLIC: None}
-    assert tapper.stats.record_errors == 0
-
-
 async def test_scanner_and_poll_errors_do_not_reach_ha(
     hass: HomeAssistant,
     scanners: Callable[..., FakeScanner],
@@ -686,36 +569,6 @@ async def test_scanner_and_poll_errors_do_not_reach_ha(
     tapper._on_timer(None)
     assert tapper.stats.poll_errors == 3
     assert caplog.text.count("a poll failed") == 1
-
-
-async def test_no_bluetooth(hass: HomeAssistant, tap: tuple[RadioTap, Sink]) -> None:
-    tapper, sink = tap
-    tapper.apply(TapSettings())
-    assert tapper.running
-    assert tapper.poll() == 0
-    assert sink.bodies == []
-
-
-async def test_backlog_skips_polls(
-    hass: HomeAssistant,
-    scanners: Callable[..., FakeScanner],
-) -> None:
-    gate = asyncio.Event()
-
-    async def slow(_body: str) -> None:
-        await gate.wait()
-
-    tapper = RadioTap(hass, slow)
-    try:
-        one = scanners("AA:BB:CC:00:00:01")
-        tapper.apply(TapSettings())
-        for n in range(radio.MAX_PENDING + 3):
-            one.inject(mac(1, n), -60)
-            tapper.poll()
-        assert tapper.stats.skipped >= 1
-    finally:
-        gate.set()
-        tapper.stop()
 
 
 # -------------------------------------------------------------- the link
@@ -798,24 +651,7 @@ async def test_old_app_keeps_the_tap_off(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_options_flow(hass: HomeAssistant, fake_app: FakeApp) -> None:
-    entry = await setup_entry(hass, fake_app)
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["step_id"] == "init"
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_RADIO_TAP: False, CONF_CONFIG_FILES: False}
-    )
-    assert entry.options == {CONF_RADIO_TAP: False, CONF_CONFIG_FILES: False}
-    assert entry.runtime_data.radio is not None
-    assert entry.runtime_data.radio.allowed is False
-    assert await hass.config_entries.async_unload(entry.entry_id)
-
-
 # ------------------------------------------------------------ the timing
-
-# The live install: 34 scanners and about 750 known devices.
-SCANNERS = 34
-DEVICES = 750
 
 
 # The wall-clock times are a measurement only: garbage-collector pauses

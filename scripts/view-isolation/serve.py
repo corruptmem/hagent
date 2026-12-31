@@ -11,9 +11,8 @@ Usage (from the repository root):
     uv run python scripts/view-isolation/serve.py 18500 18501 18502
 
 The arguments are the UI port and the two sandbox ports. The script prints
-``ready`` when it listens. ``tests/test_view_isolation_script.py`` of the app
-imports it and opens the listeners, so a change of ``SandboxOrigins`` cannot
-break it unseen. That test starts no browser.
+``ready`` when it listens. No test runs it: after a change of
+``SandboxOrigins``, start it by hand.
 
 The stand-in UI:
 

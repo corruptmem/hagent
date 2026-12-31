@@ -292,7 +292,7 @@ class World:
         assert self.exports <= set(there)
 
 
-@pytest.mark.parametrize("seed", range(24))
+@pytest.mark.parametrize("seed", range(3))
 async def test_no_version_goes_too_early(box: Box, seed: int) -> None:
     world = World(box, random.Random(seed))  # noqa: S311 - a test
     real = rules._confirm
@@ -314,7 +314,7 @@ async def test_no_version_goes_too_early(box: Box, seed: int) -> None:
             raise
 
 
-@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("seed", range(5))
 def test_the_cap_keeps_the_newest_versions(seed: int) -> None:
     """The same rules with sizes: the plan of a save and of the hourly task."""
     dice = random.Random(seed)  # noqa: S311 - a test

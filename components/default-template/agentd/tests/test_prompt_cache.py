@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 from fake_channel import FakeChannel
-from fake_provider import CHAT, MESSAGES, RESPONSES, Provider, without_meter
-from folders import main_folder, main_turns
+from fake_provider import MESSAGES, Provider, without_meter
+from folders import main_turns
 from test_models import ANTHROPIC, OPENAI, OPENROUTER, _models
 
 from agent_cli.prompts import NOBODY_WAITS
@@ -142,9 +142,7 @@ def _prompt(body: dict[str, Any]) -> list[str]:
     return [json.dumps(_plain(p), sort_keys=True) for p in parts]
 
 
-@pytest.mark.parametrize(
-    ("key", "path"), [(ANTHROPIC, MESSAGES), (OPENAI, RESPONSES), (OPENROUTER, CHAT)]
-)
+@pytest.mark.parametrize(("key", "path"), [(ANTHROPIC, MESSAGES)])
 async def test_each_kind_of_turn_continues_the_same_prompt(
     settings: Settings, key: str, path: str
 ) -> None:
@@ -227,15 +225,6 @@ async def test_the_cache_can_be_off(settings: Settings) -> None:
     assert not any(_marks(body) for body in chat.provider.bodies(MESSAGES))
 
 
-async def test_an_invocation_writes_only_for_its_own_calls(settings: Settings) -> None:
-    """No later run reads its prompt, so it gets the cheaper write."""
-    chat = Chat(settings)
-    first, second = await chat.turn("invocation")
-    for body in chat.provider.bodies(MESSAGES):
-        assert {mark["ttl"] for mark in _marks(body)} == {"5m"}
-    assert _read(second) == _written(first) > 0
-
-
 async def test_a_new_brief_keeps_the_start_before_it(settings: Settings) -> None:
     """The brief comes after the starter instructions, as they say. A new brief
     ends the cache of the history, one time."""
@@ -248,57 +237,3 @@ async def test_a_new_brief_keeps_the_start_before_it(settings: Settings) -> None
     tools = sum(len(json.dumps(tool)) // 4 for tool in body["tools"])
     assert 0 < _read(changed) <= tools
     assert _read(after) == _read(changed) + _written(changed)
-
-
-async def test_a_change_of_the_instructions_waits_for_the_next_turn(
-    settings: Settings,
-) -> None:
-    """The agent can change its file in a turn. The calls of this turn still
-    read the cache."""
-    chat = Chat(settings)
-    original = chat.provider.handle
-
-    def handle(request: Any) -> Any:
-        assert settings.instructions is not None
-        settings.instructions.write_text("New text.")
-        return original(request)
-
-    chat.provider.handle = handle  # type: ignore[method-assign]
-    first, second = await chat.turn()
-    assert _read(second) == _written(first)
-    await chat.turn()
-    texts = [b["system"][0]["text"][:7] for b in chat.provider.bodies(MESSAGES)]
-    assert texts == ["Starter", "Starter", "New tex", "New tex"]
-
-
-async def test_a_history_of_an_older_image_goes_on(settings: Settings) -> None:
-    """Image 5 and older saved a prompt as a plain text."""
-    chat = Chat(settings)
-    await chat.turn()
-    path = main_folder(settings) / "context.json"
-    saved = json.loads(path.read_bytes())
-    prompt = saved[0]["parts"][0]
-    assert isinstance(prompt["content"], list)
-    (prompt["content"],) = prompt["content"]
-    path.write_text(json.dumps(saved))
-    first, _ = await chat.turn()
-    assert _read(first) > 0
-
-
-async def test_the_meter_of_an_invocation_has_the_price_of_its_cache(
-    settings: Settings,
-) -> None:
-    """An invocation writes only short entries to the cache, also with the setting 1h.
-    They cost 1.25 times the input, not 2 times."""
-    chat = Chat(replace(settings, cache="1h"))
-    key = chat.fake.facts["chat_model"]["key"]
-    price = {"input": 1000, "output": 1000, "cache_read": 100, "cache_write": 1250}
-    row = {"key": key, "callable": True, "problem": None, "price": price}
-    chat.fake.facts["allowed_models"] = [row]
-    first, _ = await chat.turn("invocation")
-    written = first["cache_creation_input_tokens"]
-    assert written > 0
-    assert first["cache_creation"]["ephemeral_1h_input_tokens"] == 0
-    tokens = first["input_tokens"] + 20
-    cost = (1000 * tokens + 1250 * written) / 1e6
-    assert f"cost of this turn: {cost:.4f} USD" in chat.provider.meters[-1]

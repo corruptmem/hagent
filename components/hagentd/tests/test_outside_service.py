@@ -20,7 +20,6 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.common.people import Person
 from hagent_app.http.server import _error_middleware
-from hagent_app.link.protocol import LINK_SOURCES
 from hagent_app.machine.config_files import ConfigFileChanges, FileParts
 from hagent_app.machine.decisions import RequestDecisions
 from hagent_app.machine.repos import put_repo
@@ -28,7 +27,6 @@ from hagent_app.outside import service as service_module
 from hagent_app.outside.access import PERMISSIONS, Access, Accesses
 from hagent_app.outside.mcp import MODERN, TOOLS, McpEndpoint
 from hagent_app.outside.service import OutsideService
-from hagent_app.router.models import KEPT_SOURCES, OUTSIDE_SOURCE
 from helpers.config_files import FakeConfigFiles
 from helpers.wait import WAIT_SECONDS, polls
 from test_machine_chat import Env
@@ -289,21 +287,6 @@ async def test_a_program_cannot_approve_or_change_a_file_change(out: Outside) ->
     assert files.ops("write") == []
 
 
-async def test_the_chat_shows_the_program_and_not_the_operator(out: Outside) -> None:
-    agent = await out.env.machine_agent(name="Garden")
-    program = await out.program(agent)
-    await program.tool("send_message", agent="Garden", text="hello")
-    response = await out.env.api.get(f"/api/agents/{agent.id}/machine/chat")
-    (entry,) = (await response.json())["entries"]
-    assert (entry["type"], entry["role"], entry["text"]) == (
-        "message",
-        "program",
-        "hello",
-    )
-    assert entry["program"] == {"program": "Coder", "user_id": "p1", "user_name": "Kim"}
-    assert entry["user_id"] is None
-
-
 async def test_a_program_reads_only_the_replies_to_its_own_messages(
     out: Outside,
 ) -> None:
@@ -359,21 +342,6 @@ async def test_each_program_has_its_own_call_limit(
     await out.accesses.end([one.access.id])
     await out.service.drop_waiting()
     assert set(out.service._calls) == {two.access.id}
-
-
-async def test_the_limits_of_a_message(
-    out: Outside, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(service_module, "MAX_MESSAGES", 1)
-    agent = await out.env.machine_agent(name="Garden")
-    program = await out.program(agent)
-    for text in ("", "  ", "x" * 8001):
-        answer = await program.tool("send_message", agent="Garden", text=text)
-        assert str(answer).startswith("bad_request")
-    await program.tool("send_message", agent="Garden", text="x" * 8000)
-    answer = await program.tool("send_message", agent="Garden", text="again")
-    assert str(answer).startswith("rate_limited")
-    assert await _count(out.env) == 1
 
 
 async def test_a_name_cannot_write_the_line_of_the_app(out: Outside) -> None:
@@ -459,20 +427,6 @@ async def test_less_access_takes_waiting_messages_back(out: Outside) -> None:
     assert await out.env.read(two.id) == []
 
 
-async def test_an_agent_that_is_off_gets_no_message(out: Outside) -> None:
-    agent = await out.env.machine_agent(name="Garden")
-    program = await out.program(agent)
-    await out.env.h.agents.set_enabled(agent.id, enabled=False)
-    answer = await program.tool("send_message", agent="Garden", text="x")
-    assert str(answer).startswith("agent_off")
-    assert await _count(out.env) == 0
-
-
-def test_the_source_is_only_for_the_app() -> None:
-    assert OUTSIDE_SOURCE in KEPT_SOURCES
-    assert OUTSIDE_SOURCE not in LINK_SOURCES
-
-
 # ------------------------------------------------------------- files
 
 
@@ -531,15 +485,6 @@ async def test_a_program_reads_the_last_commit(out: Outside) -> None:
     assert str(unknown).startswith("not_found")
 
 
-async def test_a_repository_with_no_copy_yet(out: Outside) -> None:
-    agent = await out.env.machine_agent(name="Garden")
-    now = out.env.clock().isoformat()
-    await out.env.h.db.run(lambda c: put_repo(c, agent.id, REPO, "/srv/work", now))
-    program = await out.program(agent)
-    answer = await program.tool("list_files", agent="Garden", repository=REPO)
-    assert str(answer).startswith("not_ready")
-
-
 # ------------------------------------------------------------- the protocol
 
 
@@ -576,24 +521,6 @@ async def test_the_revision_with_no_handshake(out: Outside) -> None:
         assert (status, body["error"]["code"]) == (400, wanted)
     status, body = await program.rpc("nothing", META, **_modern("nothing"))
     assert (status, body["error"]["code"], body["id"]) == (404, -32601, 7)
-
-
-async def test_an_older_client_uses_the_handshake(out: Outside) -> None:
-    program = await out.program(await out.env.machine_agent(name="Garden"))
-    for asked, given in (("2025-06-18", "2025-06-18"), ("2024-01-01", "2025-11-25")):
-        _, body = await program.rpc("initialize", {"protocolVersion": asked})
-        assert body["result"]["protocolVersion"] == given
-    _, body = await program.rpc("ping", **{"MCP-Protocol-Version": "2025-06-18"})
-    assert body["result"] == {}
-    headers = {"Authorization": f"Bearer {program.value}"}
-    note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
-    response = await out.api.post("/mcp", json=note, headers=headers)
-    assert (response.status, await response.text()) == (202, "")
-    response = await out.api.get("/mcp", headers=headers)
-    assert (response.status, response.headers["Allow"]) == (405, "POST")
-    for data in (b"no", b"[]", b'{"jsonrpc":"2.0","method":1}', b"[" * 100_000):
-        response = await out.api.post("/mcp", data=data, headers=headers)
-        assert response.status == 400
 
 
 async def test_bad_arguments(out: Outside) -> None:

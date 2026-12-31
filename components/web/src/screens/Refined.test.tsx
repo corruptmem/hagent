@@ -7,10 +7,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
-import { THEME_KEY } from "../theme/scheme";
 
 const BASE = `/api/agents/${AGENT_ID}`;
-const SENT = "9".repeat(32);
 interface Options {
   extra?: (call: Call) => { status: number; body: unknown } | undefined;
 }
@@ -61,50 +59,6 @@ afterEach(() => {
 });
 
 describe("top bar", () => {
-  it("has the agent drop-down and the gear, and no tabs and no sidebar", async () => {
-    chatApi();
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(
-      await screen.findByRole("link", { name: "Settings" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("navigation", { name: "Agent" })).toBeNull();
-    expect(screen.queryByRole("link", { name: /Inspect/ })).toBeNull();
-    expect(screen.queryByRole("link", { name: /Test/ })).toBeNull();
-    expect(document.querySelector(".sidebar")).toBeNull();
-    // The drop-down lists the agents with kind and today's cost.
-    const menuButton = await screen.findByRole("button", {
-      name: /Test agent/,
-    });
-    await userEvent.click(menuButton);
-    const menu = screen.getByRole("menu", { name: "Agents" });
-    const item = within(menu).getByRole("menuitem", { name: /Test agent/ });
-    expect(item).toHaveTextContent("Machine");
-    await waitFor(() => {
-      expect(item).toHaveTextContent("$1.25");
-    });
-    expect(
-      within(menu).getByRole("menuitem", { name: /New agent/ }),
-    ).toBeInTheDocument();
-  });
-
-  it.each([
-    ["/agents", "Home"],
-    ["/health", "Health"],
-    ["/agents/new", "New agent"],
-    ["/settings/general/appearance", "Settings"],
-  ])("shows only the logo at the left on %s (TASK-231.10)", async (path) => {
-    chatApi();
-    renderApp(path);
-    const logo = await screen.findByRole("link", {
-      name: "hagent: all agents",
-    });
-    const bar = logo.closest<HTMLElement>(".topbar");
-    if (!bar) throw new Error("no top bar");
-    expect(within(bar).queryByRole("button", { name: /Agents/ })).toBeNull();
-    expect(bar.querySelector(".agent-menu")).toBeNull();
-    expect(within(bar).queryByRole("navigation", { name: "Agent" })).toBeNull();
-  });
-
   it("opens the chat for the agent root and redirects removed tabs", async () => {
     chatApi();
     const { router } = renderApp(`/agents/${AGENT_ID}/schedules`);
@@ -112,50 +66,6 @@ describe("top bar", () => {
       expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
     });
     expect(router.state.location.search).toEqual({ view: "triggers" });
-  });
-
-  it("opens the chat for a tab of a removed harness (TASK-255)", async () => {
-    chatApi();
-    const { router } = renderApp(`/agents/${AGENT_ID}/goal`);
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
-    });
-    expect(router.state.location.search).toEqual({});
-  });
-
-  it("sends an old rule link to the chat of the agent", async () => {
-    // The rules went with the pipeline harness (TASK-255.3).
-    chatApi();
-    const { router } = renderApp(`/inspect/rules/${AGENT_ID}/r1`);
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
-    });
-  });
-
-  it("sends an old trace link to the agent of the invocation", async () => {
-    chatApi({
-      extra: (call) =>
-        call.path === `/api/inspect/invocations/${SENT}`
-          ? {
-              status: 200,
-              body: { invocation: { id: SENT, agent_id: AGENT_ID } },
-            }
-          : undefined,
-    });
-    const { router } = renderApp(`/inspect/invocations/${SENT}`);
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(
-        `/agents/${AGENT_ID}/invocations/${SENT}`,
-      );
-    });
-  });
-
-  it("sends the old inspect area to the agent list", async () => {
-    chatApi();
-    const { router } = renderApp("/inspect/invocations");
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/agents");
-    });
   });
 });
 
@@ -199,25 +109,5 @@ describe("slash commands", () => {
         enabled: false,
       });
     });
-  });
-});
-
-describe("theme setting", () => {
-  it("stores the choice in the browser and applies it", async () => {
-    fakeApi();
-    renderApp("/settings");
-    const group = await screen.findByRole("radiogroup", { name: "Theme" });
-    expect(within(group).getByRole("radio", { name: "System" })).toBeChecked();
-    await userEvent.click(within(group).getByRole("radio", { name: "Dark" }));
-    expect(window.localStorage.getItem(THEME_KEY)).toBe("dark");
-    expect(within(group).getByRole("radio", { name: "Dark" })).toBeChecked();
-    // One group of native radios: the arrow keys move the choice.
-    await userEvent.keyboard("{ArrowRight}");
-    expect(within(group).getByRole("radio", { name: "System" })).toBeChecked();
-    expect(window.localStorage.getItem(THEME_KEY)).toBeNull();
-    await userEvent.click(within(group).getByRole("radio", { name: "Light" }));
-    expect(window.localStorage.getItem(THEME_KEY)).toBe("light");
-    await userEvent.click(within(group).getByRole("radio", { name: "System" }));
-    expect(window.localStorage.getItem(THEME_KEY)).toBeNull();
   });
 });

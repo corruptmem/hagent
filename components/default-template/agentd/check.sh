@@ -11,11 +11,10 @@ uv run --no-sync ruff format --check . ../image ../scenes ../scenes/agent/hagent
 uv run --no-sync mypy &
 types=$!
 status=0
-# Most of the time of a test is CPU time, most of it for the imports of the
-# processes that a test starts. So 4 workers need more than 2 minutes. A small
-# host keeps 4; a large one uses up to 10. Set HAGENT_AGENT_WORKERS to change it.
+# The start of a worker costs CPU time. A small host uses 4 workers; a large one
+# uses up to 6. Set HAGENT_AGENT_WORKERS to change it.
 cpus=$(nproc)
-workers=$((cpus < 4 ? 4 : cpus > 10 ? 10 : cpus))
+workers=$((cpus < 4 ? 4 : cpus > 6 ? 6 : cpus))
 uv run --no-sync pytest -c pyproject.toml -q -n "${HAGENT_AGENT_WORKERS:-$workers}" \
     --dist worksteal tests ../scenes/tests || status=$?
 wait "$types" || status=$?

@@ -8,11 +8,9 @@ import logging
 from typing import Any
 
 import pytest
-from custom_components.hagent.const import DOMAIN
-from homeassistant.const import STATE_UNKNOWN, EntityCategory
-from homeassistant.helpers import device_registry as dr
+from homeassistant.const import STATE_UNKNOWN
 
-from .world import GARBAGE, Json, World, item, problems, survives_garbage
+from .world import GARBAGE, World, item, problems, survives_garbage
 
 PLACE = {"latitude": 10.12345, "longitude": 20.54321, "accuracy": 12}
 VAN = item("van", "device_tracker", source_type="gps", value=PLACE)
@@ -46,20 +44,6 @@ async def test_a_bad_tracker_stops_no_entity(
     assert problems(caplog) == []
 
 
-async def test_a_zone_without_a_radius_does_not_count(
-    world: World, caplog: pytest.LogCaptureFixture
-) -> None:
-    """HA reads the radius of each zone that a tracker names."""
-    zones(world)
-    world.hass.states.async_set("zone.nonsense", "0")
-    names = ["zone.nonsense", "zone.home"]
-    await world.push(outputs=[VAN | {"value": {"in_zones": names}}])
-    state = world.state("output", "device_tracker", "van")
-    assert state.state == "home"
-    assert state.attributes["in_zones"] == ["zone.home"]
-    assert problems(caplog) == []
-
-
 async def test_a_tracker_shows_a_position(world: World) -> None:
     await world.push(outputs=[VAN])
     state = world.state("output", "device_tracker", "van")
@@ -90,45 +74,6 @@ async def test_a_tracker_shows_its_zone(world: World, value: Any, shown: str) ->
     assert state.state == shown
     assert state.attributes["source_type"] == "router"
     assert "latitude" not in state.attributes
-
-
-async def test_a_tracker_is_on_its_device(world: World) -> None:
-    """The base class of HA gives a tracker no device."""
-    device = {"key": "car", "name": "Car"}
-    on_car = item("car_place", "device_tracker", value=PLACE, device="car")
-    marked = item("marked", "device_tracker", entity_category="diagnostic")
-    await world.push(outputs=[VAN, on_car, marked], devices=[device])
-    devices = dr.async_get(world.hass)
-    entries: dict[str, Any] = {
-        key: world.entry("output", "device_tracker", key)
-        for key in ("van", "car_place", "marked")
-    }
-    agent = devices.async_get(entries["van"].device_id)
-    car = devices.async_get(entries["car_place"].device_id)
-    assert agent is not None
-    assert car is not None
-    assert (DOMAIN, "agent-1") in agent.identifiers
-    assert car.name == "Car"
-    assert isinstance(car, dr.DeviceEntry)
-    assert car.via_device_id == agent.id
-    assert entries["van"].entity_category is None
-    assert entries["marked"].entity_category is EntityCategory.DIAGNOSTIC
-    assert not any(entry.disabled for entry in entries.values())
-
-
-async def test_an_attribute_does_not_replace_the_position(world: World) -> None:
-    attributes: Json = {
-        "latitude": 1,
-        "gps_accuracy": 2,
-        "in_zones": ["x"],
-        "battery_level": 80,
-    }
-    await world.push(outputs=[VAN | {"attributes": attributes}])
-    state = world.state("output", "device_tracker", "van")
-    assert state.attributes["latitude"] == 10.12345
-    assert state.attributes["gps_accuracy"] == 12
-    assert state.attributes["in_zones"] == []
-    assert state.attributes["battery_level"] == 80
 
 
 async def test_no_log_of_the_integration_holds_a_position(

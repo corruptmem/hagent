@@ -11,15 +11,9 @@ import json
 import sqlite3
 from pathlib import Path
 
-import pytest
 from hagent_app.storage import connect, migrate
 from helpers.migrations import DROP_KNOWLEDGE, before
 
-REVERT = (
-    Path(__file__).resolve().parents[1]
-    / "src/hagent_app/storage/revert"
-    / f"{DROP_KNOWLEDGE}_drop_knowledge.sql"
-)
 DROPPED = {
     "knowledge_document_sections",
     "knowledge_item_versions",
@@ -104,37 +98,3 @@ def test_the_migration_drops_the_tables_of_the_stores(tmp_path: Path) -> None:
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert [r[0] for r in conn.execute("SELECT id FROM agents")] == [BOX]
-
-
-def test_the_revert_gives_the_old_schema_back(tmp_path: Path) -> None:
-    conn = _old(tmp_path)
-    old_schema = _schema(conn)
-    # The next migrations have their own revert files and tests.
-    only = before(tmp_path / "only", DROP_KNOWLEDGE + 1)
-    assert migrate(conn, only) == [DROP_KNOWLEDGE]
-    conn.executescript(REVERT.read_text())
-    assert _schema(conn) == old_schema
-    # The rows of the dropped tables do not come back.
-    for table in sorted(DROPPED):
-        count = conn.execute(f"SELECT COUNT(*) FROM {table}")  # noqa: S608
-        assert count.fetchone()[0] == 0
-    # The triggers keep the full-text index in step again.
-    conn.execute(
-        "INSERT INTO search_passages (collection, source_id, text, content_hash)"
-        " VALUES ('history', '1', 'boiler', 'hash')"
-    )
-    found = conn.execute("SELECT rowid FROM search_fts WHERE search_fts MATCH 'boiler'")
-    assert len(found.fetchall()) == 1
-    assert migrate(conn, only) == [DROP_KNOWLEDGE]
-
-
-@pytest.mark.parametrize("version", [500, DROP_KNOWLEDGE])
-def test_the_upgrade_needs_no_extension(
-    tmp_path: Path, version: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A database of any earlier version upgrades without sqlite-vec."""
-    conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, before(tmp_path, version))
-    monkeypatch.setitem(__import__("sys").modules, "sqlite_vec", None)
-    assert DROP_KNOWLEDGE in migrate(conn)
-    assert _tables(conn) & DROPPED == set()

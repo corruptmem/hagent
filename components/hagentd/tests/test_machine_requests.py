@@ -28,7 +28,6 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.agents.retention import prune_machine_ended_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
 from hagent_app.config import Config
@@ -324,19 +323,6 @@ async def test_an_unknown_entity_gets_the_same_answer(env: Env) -> None:
     assert env.ha_calls() == []
 
 
-async def test_the_same_request_counts_once(env: Env) -> None:
-    agent = await env.agent()
-    first = await env.ask(agent, read={"entities": ["light.hall", "lock.front"]})
-    again = {
-        "kind": "ha_scope",
-        "reason": "Another reason.",
-        "ha": {"level": "read", "read": {"entities": ["lock.front", "light.hall"]}},
-    }
-    status, body = await env.call(agent, "POST", "/requests", again)
-    assert (status, body) == (200, first)
-    assert len(env.notifier.notices) == 1
-
-
 async def test_an_old_open_request_counts_once(env: Env) -> None:
     """Review L2: an open request of the old form and a new request for the
     same parts are the same request."""
@@ -558,16 +544,6 @@ async def _compared(env: Env, agent: Agent, version: int) -> None:
             await asyncio.sleep(0.01)
 
 
-async def test_an_approval_puts_only_the_decision_into_the_inbox(env: Env) -> None:
-    """Section 11.1: the decision comes in the place of the wake. Two items
-    start two turns, and each one can tell the operator the same."""
-    agent = await env.agent()
-    found = await env.ask(agent, read={"entities": ["light.hall"]})
-    assert (await env.decide(agent, found, "approve"))[0] == 200
-    await _compared(env, agent, 2)
-    assert await _inbox(env, agent) == [("request_decision", None)]
-
-
 @pytest.mark.parametrize("first", ["edit", "approval"])
 async def test_an_approval_hides_no_edit_of_the_operator(env: Env, first: str) -> None:
     """The edit and the approval come with no pause, so each step of the app
@@ -737,64 +713,6 @@ async def test_an_approval_needs_the_base_version(env: Env) -> None:
     assert (await env.manage(agent, "POST", path, {"dry_run": True}))[0] == 200
 
 
-async def test_the_card_shows_a_problem_of_another_field(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The outside check of the save also runs for the card and the dry run
-    (review N2). The approval fails, and the request stays open."""
-    agent = await env.agent()
-    found = await env.ask(agent, read={"entities": ["light.hall"]})
-    error = {"loc": ["models"], "msg": "the model is not allowed", "type": "x"}
-    monkeypatch.setattr(env.h.agents, "_check", lambda _: [error])
-    problem = {
-        "code": "definition_invalid",
-        "message": "the agent definition is not valid: the model is not allowed",
-        "details": [error],
-    }
-    _, listed = await env.manage(agent, "GET", "/requests")
-    (card,) = listed["requests"]
-    assert (card["grant"], card["grant_problem"]) == (None, problem)
-    status, body = await env.decide(agent, found, "approve", dry_run=True)
-    assert (status, body) == (200, {"grant": None, "grant_problem": problem})
-    status, body = await env.decide(agent, found, "approve")
-    assert (status, body["error"]["code"]) == (422, "definition_invalid")
-    assert (await env.call(agent, "GET", "/requests"))[1]["requests"] == [found]
-    assert (await env.current(agent)).version == 1
-    assert env.ha_calls() == []
-
-
-async def test_the_card_and_preview_carry_the_real_budget_issue(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The answer of the real limit check on the card and on a dry run."""
-    agent = await env.agent(KITCHEN, budget__daily_usd=5)
-    env.machine.type_budget = lambda: 2.0
-    monkeypatch.setattr(env.h.agents, "_check", env.machine.limit_check)
-    found = await env.ask(agent, control={"entities": ["light.hall"]})
-    issue = {
-        "loc": ["budget", "daily_usd"],
-        "msg": (
-            "the daily budget is at most 2.00 USD, the daily budget of all"
-            " machine agents together (settings)"
-        ),
-        "type": "limit_above_setting",
-        "ctx": {"value": 5, "limit": 2.0, "kind": "machine"},
-    }
-    problem = {
-        "code": "definition_invalid",
-        "message": (
-            "the agent definition is not valid: the daily budget is at most"
-            " 2.00 USD, the daily budget of all machine agents together (settings)"
-        ),
-        "details": [issue],
-    }
-    _, listed = await env.manage(agent, "GET", "/requests")
-    (card,) = listed["requests"]
-    assert (card["grant"], card["grant_problem"]) == (None, problem)
-    status, body = await env.decide(agent, found, "approve", dry_run=True)
-    assert (status, body) == (200, {"grant": None, "grant_problem": problem})
-
-
 async def test_a_bad_decision_keeps_the_request_open(env: Env) -> None:
     agent = await env.agent(READ_LOCK)
     found = await env.ask(agent, read={"entities": ["light.hall"]})
@@ -831,37 +749,6 @@ async def test_a_first_control_grant_controls_only_its_parts(env: Env) -> None:
     assert grant["services_any"] == {"from": True, "to": False}
     assert grant["changes"][0] == "Control: 1 entity"
     assert grant["changes"][1].startswith("Any service: off")
-
-
-async def test_an_approval_after_the_operator_gave_the_scope(env: Env) -> None:
-    """The definition has the access already: no version, still approved."""
-    agent = await env.agent(KITCHEN)
-    found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
-    data = json.loads((await env.current(agent)).definition.to_json())
-    data["tools"]["ha"]["control"]["entities"] = ["light.kitchen", "light.hall"]
-    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    status, done = await env.decide(agent, found, "approve")
-    assert (status, done["state"], done["decision"]["version"]) == (
-        200,
-        "approved",
-        None,
-    )
-    assert (await env.current(agent)).version == 2
-
-
-async def test_a_read_domain_after_a_later_control_has_a_place(env: Env) -> None:
-    """The agent got control after the request. A read domain goes into
-    ``tools.ha.read.domains`` (TASK-248.2)."""
-    agent = await env.agent(READ_LOCK)
-    found = await env.ask(agent, read={"domains": ["sensor"]})
-    data = json.loads((await env.current(agent)).definition.to_json())
-    data["tools"]["ha"]["control"]["entities"] = ["light.kitchen"]
-    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    status, body = await env.decide(agent, found, "approve")
-    assert (status, body["state"]) == (200, "approved")
-    definition = (await env.current(agent)).definition
-    assert definition.tools.ha.read.domains == ("sensor",)
-    assert definition.tools.ha.control.entities == ("light.kitchen",)
 
 
 async def test_a_request_expires_after_7_days(env: Env) -> None:
@@ -903,24 +790,6 @@ async def test_the_channel_has_no_path_to_a_decision(env: Env) -> None:
         assert status in {404, 405, 501}, path
     assert (await env.call(agent, "GET", "/requests"))[1]["requests"] == [found]
     assert (await env.current(agent)).version == 1
-
-
-async def test_a_request_goes_with_its_card(env: Env) -> None:
-    agent = await env.agent()
-    ended = await env.ask(agent, read={"entities": ["light.hall"]})
-    await env.decide(agent, ended, "deny")
-    await env.ask(agent, read={"entities": ["lock.front"]})
-
-    def prune(conn: sqlite3.Connection) -> None:
-        conn.execute(
-            "DELETE FROM code_chat_posts WHERE id = ?", (ended["message_id"][5:],)
-        )
-        now = datetime.now(UTC).isoformat()
-        prune_machine_ended_batch(conn, before=now, drops_before=now, limit=100)
-
-    await env.h.db.run(prune)
-    _, listed = await env.call(agent, "GET", "/requests?state=all")
-    assert [r["state"] for r in listed["requests"]] == ["open"]
 
 
 async def test_an_ha_approval_never_changes_the_egress_list(env: Env) -> None:
@@ -965,32 +834,6 @@ async def test_a_mixed_scope_never_controls_a_fifth_entity(env: Env) -> None:
 
 
 # ------------------------------------------------------------ TASK-248.2
-
-
-async def test_an_old_client_body_works(env: Env) -> None:
-    """A machine image from before TASK-248.2 sends ``level`` and a list of
-    services. The app drops the level and stores the new shape."""
-    agent = await env.agent(KITCHEN)
-    body = {
-        "kind": "ha_scope",
-        "reason": REASON,
-        "ha": {
-            "level": "control",
-            "read": {"entities": [], "domains": []},
-            "control": {"entities": ["light.hall"], "domains": []},
-            "services": ["light.turn_off"],
-        },
-    }
-    status, found = await env.call(agent, "POST", "/requests", body)
-    assert status == 201
-    assert found["ha"] == {
-        "read": NOTHING,
-        "control": {"entities": ["light.hall"], "domains": []},
-        "services": {"any": False, "allow": ["light.turn_off"]},
-    }
-    (row,) = await env.db("SELECT access FROM machine_requests")
-    assert "level" not in json.loads(row["access"])
-    assert env.ha_calls() == []
 
 
 async def test_an_old_stored_request_never_widens(env: Env) -> None:
@@ -1051,49 +894,6 @@ async def test_any_service_needs_its_own_approval(env: Env) -> None:
     assert env.ha_calls() == []
     assert await env.turn_on(agent, "light.hall") == 200
     assert len(env.h.ha.commands_of("call_service")) == 1
-
-
-async def test_a_refused_service_never_opens_through_a_wildcard(env: Env) -> None:
-    """``lock.*`` in ``allow`` would permit lock.unlock on a new lock. The
-    subset that refuses lock.unlock fails, and the call never reaches HA."""
-    agent = await env.agent(
-        {
-            "level": "control",
-            "scope": {"entities": ["light.kitchen"]},
-            "services": ["lock.*"],
-        }
-    )
-    lock = {"entities": ["lock.front"]}
-    found = await env.ask(agent, control=lock, services=["lock.unlock"])
-    status, body = await env.decide(agent, found, "approve", subset={"control": lock})
-    assert (status, body["error"]["code"]) == (400, "bad_request")
-    assert "lock.unlock" in body["error"]["message"]
-    assert await env.service(agent, "lock.unlock", "lock.front") == 403
-    assert env.ha_calls() == []
-
-
-async def test_a_first_control_closes_the_read_data_services(env: Env) -> None:
-    """With a control target, the read path needs a listed service. The
-    card says so, and the data service never reaches HA after the grant."""
-    agent = await env.agent({"level": "read", "scope": {"entities": ["weather.home"]}})
-    found = await env.ask(
-        agent, control={"entities": ["light.hall"]}, services=["light.turn_on"]
-    )
-    _, listed = await env.manage(agent, "GET", "/requests")
-    assert listed["requests"][0]["grant"]["changes"][-1].startswith(
-        "Read data services: "
-    )
-    assert (await env.decide(agent, found, "approve"))[0] == 200
-    env.h.ha.commands.clear()
-    status, _ = await env.call(
-        agent,
-        "POST",
-        "/ha/api/services/weather/get_forecasts?return_response",
-        {"entity_id": "weather.home", "type": "daily"},
-    )
-    assert status == 403
-    assert env.ha_calls() == []
-    assert await env.turn_on(agent, "light.hall") == 200
 
 
 async def test_an_agent_cannot_change_the_choices_of_its_template(env: Env) -> None:

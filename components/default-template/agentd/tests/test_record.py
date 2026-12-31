@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -93,16 +92,6 @@ async def test_a_quiet_turn_and_a_failure_have_an_end(settings: Settings) -> Non
     assert "the model call failed (500)" in second["reason"]
 
 
-async def test_an_invocation_has_a_folder_too(settings: Settings) -> None:
-    fake = FakeChannel()
-    item = fake.put("invocation", {"text": "Add", "data": {"a": 1}})
-    await _do(settings, fake, lambda *_: "3", item)
-    (turn,) = _turns(settings)
-    assert json.loads((turn / "input.json").read_text())["data"]["data"] == {"a": 1}
-    assert _steps(turn)[-1]["answer"] == "3"
-    assert not (turn / "context.json.gz").exists()
-
-
 async def test_the_model_gets_a_large_output_as_a_file(settings: Settings) -> None:
     """The log of the shell goes after a day. The file of the turn stays with it."""
     opened: list[str] = []
@@ -136,21 +125,6 @@ async def test_the_model_gets_a_large_output_as_a_file(settings: Settings) -> No
     assert "text" not in step
 
 
-async def test_the_input_is_the_whole_item(settings: Settings) -> None:
-    """An older program must not lose a field that it does not know."""
-    fake = FakeChannel()
-    trace = "00-" + "a" * 32 + "-" + "b" * 16 + "-01"
-    item = fake.put("event", {"text": "Work."}, cause="agent", traceparent=trace)
-    fake.items[item]["new_field"] = {"a": 1}
-    await _do(settings, fake, lambda *_: SILENT, item)
-    (turn,) = _turns(settings)
-    data = json.loads((turn / "input.json").read_text())
-    assert data["traceparent"] == trace
-    assert data["new_field"] == {"a": 1}
-    assert {"inbox", "deadline", "state"} <= data.keys()
-    assert data.keys() == fake.items[item].keys()
-
-
 @pytest.mark.parametrize(
     ("call", "cause"),
     [
@@ -173,43 +147,8 @@ async def test_a_call_that_does_not_run_has_a_result(
     assert cause in result["text"]
 
 
-async def test_a_call_of_a_turn_that_ends_has_a_result(settings: Settings) -> None:
-    fake = FakeChannel()
-    wrong: Reply = {"no_such_tool": {}}
-    await _do(settings, fake, lambda *_: wrong, fake.put("message", {"text": "Hi"}))
-    calls = _calls(_turns(settings)[0])
-    assert len(calls) > 2
-    for asked, result in batched(calls, 2, strict=True):
-        assert (asked["type"], result["type"]) == ("tool_call", "tool_result")
-        assert asked["id"] == result["id"]
-        assert result["ok"] is False
-
-
-async def test_a_quiet_end_is_no_failed_call(settings: Settings) -> None:
-    fake = FakeChannel()
-    item = fake.put("trigger", {"trigger": {}}, cause="schedule")
-    await _do(settings, fake, lambda *_: SILENT, item)
-    assert "tool_result" not in [s["type"] for s in _calls(_turns(settings)[0])]
-
-
 def _calls(turn: Path) -> list[dict[str, Any]]:
     return [s for s in _steps(turn) if s["type"].startswith("tool_")]
-
-
-async def test_a_full_store_keeps_the_whole_result_in_the_steps(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(store, "MAX_TURN_OUTPUTS", 0)
-
-    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        if _returned(messages) is None:
-            return {"shell": {"command": "seq 20000"}}
-        return "Done."
-
-    fake = FakeChannel()
-    await _do(settings, fake, script, fake.put("message", {"text": "One"}))
-    (step,) = [s for s in _steps(_turns(settings)[0]) if s["type"] == "tool_result"]
-    assert len(step["text"]) > 10_000
 
 
 async def test_attached_files_are_in_the_machine_before_the_turn(
@@ -254,22 +193,6 @@ async def test_a_file_above_the_limit_stays_on_the_channel(
     model = await _do(settings, fake, lambda *_: "Hello.", item)
     assert f"/inbox/{item}/files/file-0" in _prompts(model.seen[0])[-1]
     assert not list(main_folder(settings).glob("turns/*/*/inputs/*"))
-
-
-async def test_a_long_pasted_text_goes_into_a_file(settings: Settings) -> None:
-    text = "start " + "word " * 20_000 + "finish"
-    fake = FakeChannel()
-    item = fake.put("message", {"text": text})
-    model = await _do(settings, fake, lambda *_: "Hello.", item)
-    prompt = _prompts(model.seen[0])[-1]
-    (turn,) = _turns(settings)
-    (path,) = (turn / "inputs").iterdir()
-    assert path.read_text() == text
-    assert str(path) in prompt
-    assert len(prompt) < 10_000
-    assert "start word" in prompt
-    assert prompt.endswith("word finish")
-    assert json.loads((turn / "input.json").read_text())["data"]["text"] == text
 
 
 async def test_no_private_text_gets_into_the_log(

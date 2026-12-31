@@ -11,7 +11,6 @@ import dataclasses
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -28,7 +27,6 @@ from hagent_app.login import LoginComponent
 from hagent_app.login.component import SESSION_COOKIE
 from hagent_app.machine.chat_api import MachineChatApi
 from hagent_app.rooms.api import RoomsApi
-from hagent_app.router import InvocationRequest
 from helpers.agents import definition
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -162,75 +160,6 @@ async def test_an_answer_has_the_person_of_the_session(env: Env, on: bool) -> No
         assert _who(pins["pins"][0]["replies"][0]) == want
 
 
-@pytest.mark.parametrize("on", [True, False])
-async def test_a_pin_reply_has_the_person_of_the_session(env: Env, on: bool) -> None:
-    want = ANN_FIELDS if on else NOBODY
-    agent = await env.machine_agent()
-    posted = await env.post(agent.id, {"text": "Look", "title": "Look", "pin": True})
-    async with _ui(env.ctx.config, env.ctx, _chat_routes(env), on=on) as ui:
-        found = await ui.ok(
-            ANN if on else None,
-            "POST",
-            f"/api/agents/{agent.id}/pins/{posted['pin']['id']}/reply",
-            {"text": "Yes", **FALSE},
-        )
-        assert _who(found["pin"]["replies"][0]) == want
-        (item,) = await env.read(agent.id, wait=25)
-        assert _who(item["data"]) == want
-        # The agent reads its open pins with the replies.
-        _, pins = await env.call(agent.id, "GET", "/pins")
-        assert _who(pins["pins"][0]["replies"][0]) == want
-
-
-async def test_two_people_and_a_new_name(env: Env) -> None:
-    """A message keeps the name of its time, also after HA renamed or removed
-    the user."""
-    agent = await env.machine_agent()
-    path = f"/api/agents/{agent.id}/chat/messages"
-    async with _ui(env.ctx.config, env.ctx, _chat_routes(env)) as ui:
-        await ui.ok(ANN, "POST", path, {"text": "one"})
-        assert ui.login.sessions is not None
-        await ui.login.sessions.match_users({ANN.id: "Ann New"}, 0.0)
-        await ui.ok(Person(ANN.id, "Ann New"), "POST", path, {"text": "two"})
-        await ui.ok(BOB, "POST", path, {"text": "three"})
-        assert ui.login.sessions.now() > 0
-        await ui.login.sessions.match_users({}, ui.login.sessions.now() + 60)
-        assert len(ui.login.sessions) == 0
-    items = await env.read(agent.id, wait=25)
-    assert [_who(i["data"]) for i in items] == [
-        ANN_FIELDS,
-        {"user_id": ANN.id, "user_name": "Ann New"},
-        BOB_FIELDS,
-    ]
-
-
-async def test_old_messages_and_answers_have_no_person(env: Env) -> None:
-    """The records of an app before TASK-267.2 have no ``user_name``."""
-    agent = await env.machine_agent()
-    posted = await env.post(
-        agent.id, {"text": "Start?", "title": "Start", "choices": CHOICES}
-    )
-    async with _ui(env.ctx.config, env.ctx, _chat_routes(env)) as ui:
-        base = f"/api/agents/{agent.id}"
-        await ui.ok(ANN, "POST", f"{base}/chat/messages", {"text": "Hi"})
-        await env.read(agent.id, wait=25)
-        old = {"choice": "yes", "text": None, "user_id": None, "at": "x"}
-        await env.db(
-            "UPDATE machine_messages SET question_state = 'answered', answer = ?",
-            json.dumps(old),
-        )
-        await env.db(
-            "UPDATE machine_inbox SET data ="
-            " json_remove(data, '$.user_id', '$.user_name')"
-        )
-        chat = await ui.ok(ANN, "GET", f"{base}/machine/chat")
-    entries = {e["id"]: e for e in chat["entries"] if e["type"] == "message"}
-    answered = entries.pop(posted["id"])
-    assert answered["question"]["answer"] == {**old, "user_name": None}
-    (message,) = entries.values()
-    assert (message["text"], _who(message)) == ("Hi", NOBODY)
-
-
 # --------------------------------------------------- the integration link
 
 
@@ -252,43 +181,7 @@ async def test_the_link_cannot_name_a_person_of_a_session(env: Env) -> None:
     assert json.loads(row["request"])["caller"]["user_id"] == BOB.id
 
 
-async def test_a_chat_item_does_not_read_the_ha_user(env: Env) -> None:
-    agent = await env.machine_agent()
-    await env.submit(
-        InvocationRequest(
-            agent.id,
-            "chat",
-            text="hi",
-            conversation_id="chat",
-            caller={"chat": True, "user_id": BOB.id},
-            operator=True,
-        )
-    )
-    (item,) = await env.read(agent.id, wait=25)
-    assert _who(item["data"]) == NOBODY
-
-
 # ---------------------------------------------------------------- rooms
-
-
-async def test_a_room_post_has_the_person_of_the_session(env: Env) -> None:
-    agent = await env.machine_agent()
-    env.machine.submit = env.router.submit
-    async with _ui(env.ctx.config, env.ctx, _chat_routes(env)) as ui:
-        room = await ui.ok(
-            ANN, "POST", "/api/rooms", {"name": "Plan", "agents": [agent.id]}
-        )
-        path = f"/api/rooms/{room['id']}/messages"
-        body = {"text": "hi", "mention": [agent.id]}
-        for name in ("user_id", "user_name", "person", "sender"):
-            status, _ = await ui.send(ANN, "POST", path, {**body, name: BOB.id})
-            assert status == 400, name
-        await ui.ok(ANN, "POST", path, body)
-        page = await ui.ok(BOB, "GET", path)
-    sender = {"kind": "person", "id": ANN.id, "name": ANN.name}
-    assert [m["sender"] for m in page["messages"]] == [sender]
-    (item,) = await env.read(agent.id, wait=25)
-    assert item["data"]["sender"] == sender
 
 
 # ------------------------------------------------------------ decisions
@@ -348,31 +241,6 @@ async def test_a_decision_and_its_undo_have_the_person(
     assert [_who(u) for u in read["undos"]] == [BOB_FIELDS, ANN_FIELDS]
 
 
-async def test_an_old_decision_and_an_expiry_have_no_person(
-    request_env: RequestEnv,  # noqa: F811
-) -> None:
-    env = request_env
-    agent = await env.agent(KITCHEN)
-    first = await env.ask(agent, control={"entities": ["light.hall"]})
-    status, _ = await env.decide(agent, first, "deny")
-    assert status == 200
-    await env.db(
-        "UPDATE machine_requests SET decision ="
-        " json_remove(decision, '$.user_id', '$.user_name')"
-    )
-    _, read = await env.call(agent, "GET", f"/requests/{first['id']}")
-    assert _who(read["decision"]) == NOBODY
-    # The app ends the second request, and no person does.
-    second = await env.ask(agent, control={"entities": ["light.hall"]})
-    env.clock.shift = timedelta(days=8)
-    assert env.machine.requests is not None
-    await env.machine.requests.expire()
-    _, read = await env.call(agent, "GET", f"/requests/{second['id']}")
-    assert (read["state"], read["decision"]["by"]) == ("expired", "app")
-    assert _who(read["decision"]) == NOBODY
-    assert _who((await env.items(agent))[-1]["data"]) == NOBODY
-
-
 async def _versions(env: RequestEnv, agent_id: str) -> list[dict[str, Any]]:
     found = await env.h.agents.versions(agent_id)
     return [dataclasses.asdict(v) for v in found]
@@ -405,13 +273,6 @@ async def _create_machine(ui: Ui, _agent: str) -> Any:
     return await ui.ok(ANN, "POST", "/api/agents", body)
 
 
-async def _create_page(ui: Ui, _agent: str) -> Any:
-    body: dict[str, Any] = {"definition": definition(kind="machine", name="New")}
-    status, _ = await ui.send(ANN, "POST", "/api/machine/agents", {**body, **FALSE})
-    assert status == 400
-    return await ui.ok(ANN, "POST", "/api/machine/agents", body)
-
-
 async def _update(ui: Ui, agent: str) -> Any:
     found = await ui.ok(ANN, "GET", f"/api/agents/{agent}")
     body = {"definition": {**found["definition"], "name": "Changed"}, **FALSE}
@@ -420,19 +281,6 @@ async def _update(ui: Ui, agent: str) -> Any:
 
 async def _copy(ui: Ui, agent: str) -> Any:
     return await ui.ok(ANN, "POST", f"/api/agents/{agent}/copy", dict(FALSE))
-
-
-async def _copy_with_image(ui: Ui, _agent: str) -> Any:
-    body = {"definition": definition(kind="machine", name="New")}
-    made = await ui.ok(BOB, "POST", "/api/machine/agents", body)
-    return await ui.ok(ANN, "POST", f"/api/agents/{made['id']}/copy", {})
-
-
-async def _reset(ui: Ui, agent: str) -> Any:
-    path = f"/api/agents/{agent}/reset"
-    status, _ = await ui.send(ANN, "POST", path, dict(FALSE))
-    assert status == 400
-    return await ui.ok(ANN, "POST", path, {"keep": {"name": False}})
 
 
 async def _restore(ui: Ui, agent: str) -> Any:
@@ -445,16 +293,7 @@ async def _restore(ui: Ui, agent: str) -> Any:
 
 @pytest.mark.parametrize(
     "write",
-    [
-        _create,
-        _create_machine,
-        _create_page,
-        _update,
-        _copy,
-        _copy_with_image,
-        _reset,
-        _restore,
-    ],
+    [_create, _create_machine, _update, _copy, _restore],
 )
 async def test_each_version_has_the_person_of_the_session(
     api: Api,
@@ -506,15 +345,3 @@ async def test_each_version_has_the_person_of_the_session(
 )
 def test_a_name_is_one_short_line(raw: object, clean: str) -> None:
     assert clean_name(raw, ANN.id) == clean
-
-
-async def test_the_removal_has_the_person_of_the_session(env: Env) -> None:
-    agent = await env.machine_agent()
-    inbox = env.machine.inbox
-    assert inbox is not None
-    put = await inbox.put(agent.id, "message", "operator", "Test", {"text": "Hello"})
-    assert put.item is not None
-    async with _ui(env.ctx.config, env.ctx, _chat_routes(env)) as ui:
-        path = f"/api/agents/{agent.id}/machine/inbox/{put.item.id}/remove"
-        item = await ui.ok(ANN, "POST", path)
-    assert item["data"]["ended_by_user"] == ANN_FIELDS

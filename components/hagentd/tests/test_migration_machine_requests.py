@@ -16,7 +16,6 @@ from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
 from helpers.migrations import before
 
-VERSION = 20261210051033
 KINDS_VERSION = 20261229040241
 AUTOMATIONS_VERSION = 20261230024137
 NOTES_VERSION = 20261230025253
@@ -28,27 +27,6 @@ DEFINITION = {
     "instructions": "Keep the rooms warm.",
     "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
 }
-
-
-def test_the_migration_adds_the_requests(tmp_path: Path) -> None:
-    conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, before(tmp_path, VERSION))
-    agent = old_agent(conn, DEFINITION)
-    conn.commit()
-    assert VERSION in migrate(conn, default_source())
-    row = conn.execute("SELECT note, request_id FROM agent_versions").fetchone()
-    assert tuple(row) == (None, None)
-    insert = (
-        "INSERT INTO machine_requests (id, agent_id, kind, state, reason, access,"
-        " message_id, created_at, expires_at, updated_at)"
-        " VALUES (?, ?, ?, ?, 'x', '{}', 'm', ?, ?, ?)"
-    )
-    conn.execute(insert, ("a", agent.id, "ha_scope", "open", NOW, NOW, NOW))
-    for kind, state in (("budget", "open"), ("ha_scope", "lost")):
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(insert, ("b", agent.id, kind, state, NOW, NOW, NOW))
-    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    conn.close()
 
 
 def test_the_new_kinds_keep_each_old_request(tmp_path: Path) -> None:

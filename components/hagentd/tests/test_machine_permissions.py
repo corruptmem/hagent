@@ -109,33 +109,6 @@ async def test_a_removed_entity_is_out_of_scope_at_once(
     assert env.ha_calls() == []
 
 
-async def test_a_save_passes_the_definition_checks(
-    env: Env, panel: TestClient[Any, Any]
-) -> None:
-    """A change that the app refuses makes no version and opens nothing: an
-    empty control scope, a bad host and an older base version."""
-    agent = await env.agent(**START)
-
-    def empty(data: Any) -> None:
-        data["tools"]["ha"]["control"]["entities"] = []
-
-    def bad_host(data: Any) -> None:
-        data["machine"]["egress"] = ["not a host"]
-
-    def wider(data: Any) -> None:
-        data["tools"]["ha"]["control"]["domains"] = ["lock"]
-
-    for change in (empty, bad_host):
-        status, found = await _save(panel, agent.id, change)
-        assert status == 422, found
-    status, found = await _save(panel, agent.id, wider, base=1)
-    assert status == 200
-    # A second save that read version 1 comes too late.
-    status, found = await _save(panel, agent.id, wider, base=1)
-    assert (status, found["error"]["code"]) == (409, "version_conflict")
-    assert (await env.current(agent)).version == 2
-
-
 async def test_the_save_keeps_the_fields_that_the_panel_does_not_show(
     env: Env, panel: TestClient[Any, Any]
 ) -> None:

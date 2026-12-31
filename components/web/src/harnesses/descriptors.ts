@@ -4,7 +4,7 @@
  * descriptor for a feature, a tab, a command or a definition field. It
  * never compares the kind of an agent with a kind name: only the
  * components in the folder of one harness (`src/harnesses/<kind>/`) know
- * their own kind. `src/kindChecks.test.ts` enforces the rule.
+ * their own kind.
  */
 import { useQuery } from "@tanstack/react-query";
 import { harnessesQuery } from "../api/queries";

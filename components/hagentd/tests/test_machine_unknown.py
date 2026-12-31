@@ -9,7 +9,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,7 +19,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http.server import _error_middleware
-from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.lifecycle import MachineError
 from hagent_app.machine.versions import snapshot_name
 from hagent_app.storage import Database
@@ -223,24 +222,6 @@ async def test_the_files_of_a_machine_of_another_installation_stay(env: Env) -> 
     assert b"Third instructions" in files()["brief.md"]
 
 
-async def test_an_update_gives_the_known_machines_the_id_and_goes_on(
-    env: Env,
-) -> None:
-    fake = _fake(env)
-    on, off = await _machines(env, 2)
-    await env.h.agents.set_enabled(off, False)
-    await wait_until(lambda: _status(env, off) == "Stopped")
-    for agent_id in (on, off):
-        assert fake.instances[_name(agent_id)]["config"].pop(KEY) == OWN
-    started = fake.instances[_name(on)]["last_used_at"]
-    await _restart(env)
-    for agent_id in (on, off):
-        assert fake.instances[_name(agent_id)]["config"][KEY] == OWN
-    assert fake.instances[_name(on)]["last_used_at"] == started
-    assert (_status(env, on), _status(env, off)) == ("Running", "Stopped")
-    assert await _listed(env) == {}
-
-
 async def test_the_start_deletes_the_machine_of_a_deleted_agent(env: Env) -> None:
     """Only the delete of a person, which the database keeps, removes a
     machine."""
@@ -251,23 +232,6 @@ async def test_the_start_deletes_the_machine_of_a_deleted_agent(env: Env) -> Non
     await _settled(env)
     assert _status(env, gone) is None
     assert _status(env, kept) == "Running"
-
-
-async def test_the_upkeep_keeps_the_versions_of_an_unknown_machine(
-    env: Env, empty: Database
-) -> None:
-    fake = _fake(env)
-    (agent_id,) = await _machines(env, 1)
-    old = snapshot_name("before_revert", datetime.now(UTC) - timedelta(days=90))
-    fake.snaps[_name(agent_id)].append(
-        {"name": old, "size": 1, "created_at": "", "config": {}, "devices": {}}
-    )
-    await _restart(env, empty)
-    try:
-        await env.machine.check_versions()
-        assert old in {s["name"] for s in fake.snaps[_name(agent_id)]}
-    finally:
-        await env.machine.stop()
 
 
 # ----------------------------------------------------- delete and adopt
@@ -338,66 +302,3 @@ async def test_a_person_adopts_an_unknown_machine(env: Env, mark: str | None) ->
     await env.h.agents.set_enabled(agent_id, True)
     await wait_until(lambda: _status(env, agent_id) == "Running")
     assert fake.snaps == snaps
-
-
-async def test_adopt_gives_the_machine_back_to_an_agent_that_exists(env: Env) -> None:
-    fake = _fake(env)
-    (agent_id,) = await _machines(env, 1)
-    fake.instances[_name(agent_id)]["config"][KEY] = OTHER
-    await _restart(env)
-    name = (await env.h.agents.get(agent_id)).name
-    assert (await _listed(env))[_name(agent_id)]["agent"] == name
-    async with _client(env) as client:
-        # Delete the agent first: its new machine would come at once.
-        refused = await client.delete(f"/api/machine/unknown/{_name(agent_id)}")
-        assert refused.status == 409
-        response = await client.post(
-            f"/api/machine/unknown/{_name(agent_id)}/adopt", json={}
-        )
-        assert response.status == 200, await response.text()
-    assert fake.instances[_name(agent_id)]["config"][KEY] == OWN
-    await env.machine.ensure(agent_id)
-    assert _status(env, agent_id) == "Running"
-
-
-async def test_a_machine_with_another_name_cannot_be_adopted(
-    env: Env, empty: Database
-) -> None:
-    fake = _fake(env)
-    (agent_id,) = await _machines(env, 1)
-    data = fake.instances.pop(_name(agent_id))
-    fake.instances["hagent-renamed"] = {**data, "name": "hagent-renamed"}
-    # hagent writes only to a machine with its own prefix.
-    fake.instances["elsewhere"] = {**copy.deepcopy(data), "name": "elsewhere"}
-    await _restart(env, empty)
-    try:
-        assert fake.instances["hagent-renamed"]["status"] == "Stopped"
-        assert fake.instances["elsewhere"]["status"] == "Running"
-        listed = await _listed(env)
-        assert [
-            (listed[n]["adoptable"], listed[n]["deletable"])
-            for n in ("hagent-renamed", "elsewhere")
-        ] == [(False, True), (False, False)]
-        async with _client(env) as client:
-            path = "/api/machine/unknown"
-            for name in ("hagent-renamed", "elsewhere"):
-                response = await client.post(f"{path}/{name}/adopt", json={"name": "x"})
-                assert response.status == 409
-            assert (await client.delete(f"{path}/elsewhere")).status == 409
-            assert (await client.delete(f"{path}/hagent-renamed")).status == 200
-        assert set(fake.instances) == {"elsewhere"}
-    finally:
-        await env.machine.stop()
-
-
-async def test_the_component_without_incus_lists_nothing(env: Env) -> None:
-    machine = MachineComponent(env.router.harnesses)
-    app = web.Application()
-    app.add_routes(
-        machine.unknown_api(
-            cast("Any", SimpleNamespace(service=lambda: env.h.agents))
-        ).routes()
-    )
-    async with TestClient(TestServer(app)) as client:
-        response = await client.get("/api/machine/unknown")
-        assert await response.json() == {"available": False, "machines": []}

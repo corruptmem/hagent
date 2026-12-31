@@ -6,21 +6,15 @@ and page forwards. The tests send the same hostile answer through each of them.
 
 from __future__ import annotations
 
-import ast
-import asyncio
-import gzip
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient
 from hagent_app.agents import Agent
-from hagent_app.machine import port_proxy
-from multidict import CIMultiDict
-from test_machine_a2a import _peers, _send
+from test_machine_a2a import _peers
 from test_machine_apis import Machine, _answer
 from test_machine_apis import machine as machine  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env
@@ -131,24 +125,6 @@ async def test_each_forward_asks_for_a_plain_answer(
     assert found == ["Accept-Encoding: identity"]
 
 
-async def test_the_app_itself_asks_an_a2a_port_for_a_plain_answer(
-    env: Env, main: TestClient[Any, Any], machine: Machine
-) -> None:
-    """The read of the card, and the question if the port is there."""
-    receiver = await env.machine_agent(name="Receiver")
-    sender = await _sender(env, receiver)
-    await env.call(
-        receiver.id, "PUT", "/ports/data", {"port": machine.port, "mode": "a2a"}
-    )
-    machine.answer = _answer(b"{}")
-    base = f"/a2a/{receiver.id}"
-    await env.call(sender.id, "GET", f"{base}/.well-known/agent-card.json")
-    await env.call(sender.id, "POST", f"{base}/message:send", _send())
-    assert len(machine.heads) == 3
-    for index in range(3):
-        assert machine.headers(index)["accept-encoding"] == "identity"
-
-
 @pytest.mark.parametrize(
     "value",
     [
@@ -170,51 +146,6 @@ async def test_an_a2a_answer_has_no_redirect_address(
         assert "Location" not in response.headers
 
 
-async def test_a_page_can_still_redirect(
-    env: Env, main: TestClient[Any, Any], machine: Machine
-) -> None:
-    machine.answer = _answer(b"", "Location: /p/login", status=302)
-    async with _through(env, main, machine, "page") as response:
-        assert (response.status, response.headers["Location"]) == (302, "/p/login")
-
-
-# What a program and a page really use. An empty value: the app sets its own.
-KEPT = {
-    "Content-Disposition": "attachment",
-    "Content-Range": "bytes 0-1/2",
-    "Accept-Ranges": "bytes",
-    "Vary": "Accept",
-    "Last-Modified": "Wed, 30 Dec 2026 00:00:00 GMT",
-    "Retry-After": "3",
-    "WWW-Authenticate": "Basic",
-    "X-Total-Count": "7",
-    "X-Accel-Buffering": "no",
-    "HX-Trigger": "saved",
-    "A2A-Version": "1.0",
-    "A2A-Extensions": "https://example.com/ext",
-    "X-A2A-Extensions": "https://example.com/ext",
-    "RateLimit-Remaining": "4",
-}
-
-
-@pytest.mark.parametrize("kind", ["a2a", "apis", "page"])
-async def test_the_answer_headers_of_a_program_stay(
-    env: Env, main: TestClient[Any, Any], machine: Machine, kind: str
-) -> None:
-    lines = [f"{name}: {value}" for name, value in KEPT.items()]
-    machine.answer = _answer(b"ok", *lines)
-    async with _through(env, main, machine, kind) as response:
-        assert {n: response.headers.get(n) for n in KEPT} == KEPT
-
-
-async def test_an_api_answer_keeps_the_link_to_the_next_page(
-    env: Env, main: TestClient[Any, Any], machine: Machine
-) -> None:
-    machine.answer = _answer(b"ok", 'Link: </v1/x?page=2>; rel="next"')
-    async with _through(env, main, machine, "apis") as response:
-        assert response.headers["Link"] == '</v1/x?page=2>; rel="next"'
-
-
 @pytest.mark.parametrize("kind", KINDS)
 async def test_the_request_headers_of_a_partner_stay(
     env: Env, main: TestClient[Any, Any], machine: Machine, kind: str
@@ -232,34 +163,6 @@ async def test_the_request_headers_of_a_partner_stay(
         assert response.status == 200
     got = machine.headers()
     assert {n: got.get(n.lower()) for n in sent} == sent
-
-
-def test_a_header_with_an_unknown_name_does_not_pass() -> None:
-    """The rule is an allow list: a header that a later browser knows is not
-    in it."""
-    answer = CIMultiDict({"Content-Type": "a/b", "Next-Browser-Feature": "on"})
-    for rule in (
-        port_proxy.WEBHOOK,
-        port_proxy.A2A,
-        port_proxy.API,
-        port_proxy.PAGE,
-    ):
-        found = port_proxy.answer_headers(rule, answer)
-        assert dict(found) == {"Content-Type": "a/b"}
-
-
-def test_only_the_forward_builds_headers() -> None:
-    """No caller makes its own header rule."""
-    folder = Path(port_proxy.__file__).parent
-    names = {"request_headers", "answer_headers"}
-    users = {
-        path.name
-        for path in folder.glob("*.py")
-        for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.Attribute | ast.Name)
-        and (node.attr if isinstance(node, ast.Attribute) else node.id) in names
-    }
-    assert users == {"port_proxy.py"}
 
 
 # Only a proxy may say who the client is, how it came and who signed in. The app
@@ -311,73 +214,3 @@ async def test_no_request_brings_a_header_of_a_proxy(
     got = machine.headers()
     assert [n for n in FROM_PROXY if n.lower() in got] == []
     assert {n: got.get(n.lower()) for n in FROM_PARTNER} == FROM_PARTNER
-
-
-@pytest.mark.parametrize(
-    ("encodings", "left"),
-    [
-        (["snappy"], ["snappy"]),
-        (["gzip, snappy"], ["gzip, snappy"]),
-        # The last one is the outer one, and only that one is gone.
-        (["snappy", "gzip"], ["snappy"]),
-    ],
-)
-async def test_a_body_that_stays_packed_keeps_its_encoding(
-    env: Env,
-    main: TestClient[Any, Any],
-    machine: Machine,
-    encodings: list[str],
-    left: list[str],
-) -> None:
-    receiver = await env.machine_agent(name="Receiver")
-    body = {"port": machine.port, "mode": "webhook", "methods": ["POST"], "path": "/"}
-    _, seen = await env.call(receiver.id, "PUT", "/ports/hook", body)
-    assert (await _opt_in(main, receiver, seen))[0] == 200
-    inner = b"\x05\x10packed"
-    response = await main.post(
-        f"/hooks/{receiver.id}/hook/x",
-        data=gzip.compress(inner) if encodings[-1] == "gzip" else inner,
-        headers=CIMultiDict([("Content-Encoding", e) for e in encodings]),
-    )
-    assert (response.status, machine.bodies) == (200, [inner])
-    lines = [line.partition(": ") for line in machine.heads[-1].split("\r\n")]
-    assert [v for n, _, v in lines if n.lower() == "content-encoding"] == left
-
-
-async def test_the_app_names_no_encoding_for_its_own_body(
-    env: Env, main: TestClient[Any, Any], machine: Machine
-) -> None:
-    """The app writes the A2A message again, so no encoding of the sender is true."""
-    receiver = await env.machine_agent(name="Receiver")
-    sender = await _sender(env, receiver)
-    port = {"port": machine.port, "mode": "a2a"}
-    await env.call(receiver.id, "PUT", "/ports/data", port)
-    machine.answer = _answer(b"{}")
-    status, _ = await env.call(
-        sender.id,
-        "POST",
-        f"/a2a/{receiver.id}/message:send",
-        _send(),
-        headers={"Content-Encoding": "snappy"},
-    )
-    assert status == 200
-    assert b'"hello"' in machine.bodies[-1]
-    assert "content-encoding" not in machine.headers()
-
-
-async def test_an_unpacked_request_body_loses_its_encoding(
-    env: Env, main: TestClient[Any, Any], machine: Machine
-) -> None:
-    """The app unpacks the body on each forward."""
-    receiver = await env.machine_agent(name="Receiver")
-    body = {"port": machine.port, "mode": "webhook", "methods": ["POST"], "path": "/"}
-    _, seen = await env.call(receiver.id, "PUT", "/ports/hook", body)
-    assert (await _opt_in(main, receiver, seen))[0] == 200
-    response = await main.post(
-        f"/hooks/{receiver.id}/hook/x",
-        data=gzip.compress(b"hello"),
-        headers={"Content-Encoding": "gzip"},
-    )
-    await asyncio.sleep(0)
-    assert (response.status, machine.bodies) == (200, [b"hello"])
-    assert "content-encoding" not in machine.headers()

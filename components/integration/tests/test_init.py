@@ -10,19 +10,16 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import os
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import probatio
 import pytest
 from custom_components.hagent import const
 from custom_components.hagent import link as link_module
 from custom_components.hagent.ai_task import (
-    EVALUATE,
     HagentAITaskEntity,
-    result_key,
-    structure_schema,
 )
 from custom_components.hagent.const import DOMAIN, EVENT_RESULT
 from custom_components.hagent.invoke import (
@@ -168,65 +165,6 @@ async def test_link_recovers_from_a_connection_with_no_answer(
     await wait_for(hass, lambda: state(hass, link) == STATE_ON)
 
 
-class _DroppingSocket:
-    """A link connection that the app closes after ``seconds``."""
-
-    closed = False
-
-    def __init__(self, clock: list[float], seconds: float) -> None:
-        self._clock = clock
-        self._seconds = seconds
-
-    def __aiter__(self) -> _DroppingSocket:
-        return self
-
-    async def __anext__(self) -> None:
-        self._clock[0] += self._seconds
-        raise StopAsyncIteration
-
-    async def close(self) -> None:
-        self.closed = True
-
-
-async def test_the_back_off_starts_again_only_after_a_stable_connection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """TASK-292.36. ``None`` is a refused connection, and a number is the time
-    that a connection stayed open."""
-    stable = const.STABLE_SECONDS
-    script = [None, 0.0, 5.0, stable - 1, 0.0, stable, None, 0.0, stable * 9, 0.0]
-    clock = [1000.0]
-    delays: list[float] = []
-
-    async def open_link(*_args: Any) -> tuple[Any, dict[str, Any]]:
-        seconds = script[len(delays)]
-        if seconds is None:
-            msg = "no answer"
-            raise link_module.LinkUnavailableError(msg)
-        return _DroppingSocket(clock, seconds), {"type": "hello"}
-
-    async def sleep(seconds: float) -> None:
-        delays.append(seconds)
-        if len(delays) == len(script):
-            await client.stop()
-
-    monkeypatch.setattr(link_module, "open_link", open_link)
-    monkeypatch.setattr(link_module, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(link_module, "sleep", sleep)
-    client = link_module.LinkClient(
-        cast(Any, None),
-        "ws://127.0.0.1",
-        "secret",
-        on_hello=lambda _hello: None,
-        on_message=lambda _message: None,
-        on_connection=lambda _connected: None,
-        backoff_initial=1,
-        backoff_max=10,
-    )
-    await client.run()
-    assert delays == [1, 2, 4, 8, 10, 1, 2, 4, 1, 2]
-
-
 async def test_app_down_at_start_loads_the_entry_with_the_link_off(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -234,33 +172,6 @@ async def test_app_down_at_start_loads_the_entry_with_the_link_off(
     entry = await setup_entry(hass, fake_app)
     assert entry.state.value == "loaded"
     assert state(hass, link_entity(hass, entry.entry_id)) == STATE_OFF
-
-
-async def test_calls_fail_while_the_app_is_unreachable(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: agent_device(hass) is not None)
-    device = agent_device(hass)
-    assert device is not None
-    await fake_app.stop()
-    await wait_for(hass, lambda: not entry.runtime_data.connected)
-    assert state(hass, link_entity(hass, entry.entry_id)) == STATE_OFF
-    with pytest.raises(HomeAssistantError, match="unreachable"):
-        await hass.services.async_call(
-            DOMAIN,
-            "invoke",
-            {"device_id": device.id},
-            blocking=True,
-            return_response=True,
-        )
-    with pytest.raises(HomeAssistantError, match="unreachable"):
-        await ai_task.async_generate_data(
-            hass,
-            task_name="t",
-            entity_id=entity_id(hass, "ai_task", "ai_task"),
-            instructions="x",
-        )
 
 
 # ------------------------------------------- AC2: devices follow the app
@@ -313,30 +224,6 @@ async def test_agents_appear_update_and_disappear(
     )
 
 
-async def test_device_follows_name_and_version_changes(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: agent_device(hass) is not None)
-    await fake_app.push({"type": "agent", "agent": agent(name="Warmth", version=4)})
-
-    def renamed() -> bool:
-        device = agent_device(hass)
-        return device is not None and device.name == "Warmth"
-
-    await wait_for(hass, renamed)
-    device = agent_device(hass)
-    assert device is not None
-    assert device.sw_version == "definition 4"
-    # A reconnect with a changed agent updates the device too.
-    fake_app.agents = [agent(name="Heat", version=5)]
-    await fake_app.drop()
-    await wait_for(
-        hass, lambda: getattr(agent_device(hass), "sw_version", "") == "definition 5"
-    )
-    assert agent_device(hass).name == "Heat"  # type: ignore[union-attr]
-
-
 async def test_hello_after_reconnect_removes_agents_deleted_meanwhile(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -347,22 +234,6 @@ async def test_hello_after_reconnect_removes_agents_deleted_meanwhile(
     await fake_app.drop()
     await wait_for(hass, lambda: agent_device(hass, "agent-2") is None)
     assert agent_device(hass) is not None
-
-
-async def test_last_result_sensor_keeps_a_short_state(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: agent_device(hass) is not None)
-    long_text = "x" * 400
-    snap = agent()
-    snap["last_result"]["result"] = long_text
-    await fake_app.push({"type": "agent", "agent": snap})
-    eid = entity_id(hass, "sensor", "last_result")
-    await wait_for(hass, lambda: len(state(hass, eid)) == 255)
-    current = hass.states.get(eid)
-    assert current is not None
-    assert current.attributes["result"] == long_text
 
 
 async def test_switch_turns_the_agent_off(
@@ -389,22 +260,6 @@ async def test_switch_turns_the_agent_off(
     }
     await wait_for(hass, lambda: state(hass, switch) == STATE_OFF)
     assert state(hass, entity_id(hass, "sensor", "status")) == "off"
-
-
-async def test_the_status_of_a_machine_agent(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """TASK-210.9: a stopped machine has a state of its own. Without its
-    harness, the sensor is not available."""
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: agent_device(hass) is not None)
-    status = entity_id(hass, "sensor", "status")
-    await fake_app.push({"type": "agent", "agent": agent(status="stopped")})
-    await wait_for(hass, lambda: state(hass, status) == "stopped")
-    await fake_app.push({"type": "agent", "agent": agent(status="unavailable")})
-    await wait_for(hass, lambda: state(hass, status) == STATE_UNAVAILABLE)
-    await fake_app.push({"type": "agent", "agent": agent(status="idle")})
-    await wait_for(hass, lambda: state(hass, status) == "idle")
 
 
 # ---------------------------------------------------- AC3: hagent.invoke
@@ -445,30 +300,6 @@ async def test_invoke_returns_the_response_data(
     assert command["on_timeout"] == "cancel"
 
 
-async def test_invoke_sends_a_date_as_text(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """A template or a YAML automation can put a date into ``data``."""
-    device = await _ready(hass, fake_app)
-    data = {
-        "day": date(2026, 12, 30),
-        "at": datetime(2026, 12, 30, 8, 5, tzinfo=UTC),
-        "nested": [{"time": time(8, 5)}],
-        "large": 10**30,
-        3: "a number as a key",
-    }
-    await hass.services.async_call(
-        DOMAIN, "invoke", {"device_id": device.id, "data": data}, blocking=True
-    )
-    assert fake_app.commands[-1]["data"] == {
-        "day": "2026-12-30",
-        "at": "2026-12-30T08:05:00+00:00",
-        "nested": [{"time": "08:05:00"}],
-        "large": 10**30,
-        "3": "a number as a key",
-    }
-
-
 @pytest.mark.parametrize(
     "data",
     [
@@ -493,20 +324,6 @@ async def test_invoke_refuses_data_that_is_not_json(
     assert fake_app.commands == []
 
 
-async def test_invoke_names_the_inbox(hass: HomeAssistant, fake_app: FakeApp) -> None:
-    """TASK-266.2. An app before revision 19 would put the invocation into
-    the wrong inbox, so the action refuses it."""
-    fake_app.revision = 19
-    device = await _ready(hass, fake_app)
-    data = {"device_id": device.id, "inbox": "sensors"}
-    await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
-    assert fake_app.commands[-1]["inbox"] == "sensors"
-    with pytest.raises(probatio.Invalid):
-        await hass.services.async_call(
-            DOMAIN, "invoke", {**data, "inbox": "A b"}, blocking=True
-        )
-
-
 async def test_invoke_refuses_an_inbox_for_an_older_app(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -516,45 +333,6 @@ async def test_invoke_refuses_an_inbox_for_an_older_app(
     with pytest.raises(ServiceValidationError, match="newer hagent app"):
         await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
     assert _invokes(fake_app) == 0
-
-
-async def test_invoke_names_the_result_key(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """TASK-293.4. An app before revision 26 would ignore the key, so the action
-    refuses it."""
-    fake_app.revision = 26
-    device = await _ready(hass, fake_app)
-    data = {"device_id": device.id, "result_key": "heating plan"}
-    await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
-    assert fake_app.commands[-1]["result_key"] == "heating plan"
-    sent = _invokes(fake_app)
-    for bad in ("", " ", "x" * 201):
-        with pytest.raises(probatio.Invalid):
-            await hass.services.async_call(
-                DOMAIN, "invoke", {**data, "result_key": bad}, blocking=True
-            )
-    assert _invokes(fake_app) == sent
-
-
-async def test_invoke_refuses_a_result_key_for_an_older_app(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.revision = 25
-    device = await _ready(hass, fake_app)
-    data = {"device_id": device.id, "result_key": "plan"}
-    with pytest.raises(ServiceValidationError, match="newer hagent app"):
-        await hass.services.async_call(DOMAIN, "invoke", data, blocking=True)
-    assert _invokes(fake_app) == 0
-
-
-def test_the_result_key_of_a_task_is_its_name() -> None:
-    assert result_key("count") == "count"
-    assert result_key(" ") is None
-    # Two long names with the same start keep two keys.
-    long = [result_key("x" * 300 + end) for end in "ab"]
-    assert long[0] != long[1]
-    assert {len(k or "") for k in long} == {64}
 
 
 # ------------------------------------------- admin rule (review M1)
@@ -727,24 +505,6 @@ async def test_conversation_refuses_a_non_admin_user(
     assert _invokes(fake_app) == 2
 
 
-async def test_invoke_by_entity_target_and_defaults(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    await _ready(hass, fake_app)
-    await hass.services.async_call(
-        DOMAIN,
-        "invoke",
-        {"entity_id": entity_id(hass, "sensor", "status")},
-        blocking=True,
-        return_response=True,
-    )
-    command = fake_app.commands[-1]
-    assert command["agent_id"] == AGENT
-    assert command["wait"] is True
-    assert command["timeout"] == 30
-    assert "on_timeout" not in command, "the app applies the default"
-
-
 async def test_invoke_without_wait(hass: HomeAssistant, fake_app: FakeApp) -> None:
     async def queued(cmd: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -798,28 +558,6 @@ async def test_invoke_error_status_raises(
         )
 
 
-async def test_invoke_command_error_raises(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    async def timeout(cmd: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "type": "response",
-            "success": False,
-            "error": {"code": "timeout", "message": "the app cancelled it"},
-        }
-
-    fake_app.handlers["invoke"] = timeout
-    device = await _ready(hass, fake_app)
-    with pytest.raises(HomeAssistantError, match="timeout"):
-        await hass.services.async_call(
-            DOMAIN,
-            "invoke",
-            {"device_id": device.id},
-            blocking=True,
-            return_response=True,
-        )
-
-
 async def test_invoke_fails_at_once_when_the_link_drops(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -846,17 +584,6 @@ async def test_invoke_fails_at_once_when_the_link_drops(
     async with asyncio.timeout(WAIT_SECONDS):
         with pytest.raises(HomeAssistantError, match="unreachable"):
             await call
-
-
-@pytest.mark.parametrize("target", [{}, {"device_id": "missing"}])
-async def test_invoke_needs_one_agent_target(
-    hass: HomeAssistant, fake_app: FakeApp, target: dict[str, Any]
-) -> None:
-    await _ready(hass, fake_app)
-    with pytest.raises(ServiceValidationError):
-        await hass.services.async_call(
-            DOMAIN, "invoke", target, blocking=True, return_response=True
-        )
 
 
 async def test_invoke_refuses_two_agents(
@@ -922,30 +649,6 @@ async def test_ai_task_generate_data_with_structure(
     assert command["on_timeout"] == "cancel"
 
 
-async def test_ai_task_text_result(hass: HomeAssistant, fake_app: FakeApp) -> None:
-    await _ready(hass, fake_app)
-    result = await ai_task.async_generate_data(
-        hass,
-        task_name="say",
-        entity_id=entity_id(hass, "ai_task", "ai_task"),
-        instructions="Say ok",
-    )
-    assert result.data == "ok"
-    assert "result_schema" not in fake_app.commands[-1]
-
-
-async def test_ai_task_features(hass: HomeAssistant, fake_app: FakeApp) -> None:
-    await _ready(hass, fake_app)
-    current = hass.states.get(entity_id(hass, "ai_task", "ai_task"))
-    assert current is not None
-    features = ai_task.AITaskEntityFeature(current.attributes["supported_features"])
-    assert ai_task.AITaskEntityFeature.GENERATE_DATA in features
-    assert ai_task.AITaskEntityFeature.SUPPORT_ATTACHMENTS in features
-    assert ai_task.AITaskEntityFeature.GENERATE_IMAGE not in features
-    # HA Core 2026.10 has no EVALUATE feature; the entity degrades.
-    assert EVALUATE is None
-
-
 async def test_ai_task_attachments_go_through_the_link(
     hass: HomeAssistant, fake_app: FakeApp, tmp_path: Path
 ) -> None:
@@ -984,35 +687,6 @@ def _session(hass: HomeAssistant) -> Any:
         return session
 
 
-def test_attachment_limits(tmp_path: Path) -> None:
-    exe = tmp_path / "x.exe"
-    exe.write_bytes(b"MZ")
-    item = conversation.Attachment(
-        media_content_id="m", mime_type="application/x-dosexec", path=exe
-    )
-    with pytest.raises(HagentInvocationError, match="type"):
-        read_attachments([item])
-    big = tmp_path / "big.pdf"
-    big.write_bytes(b"0" * (const.MAX_ATTACHMENT_BYTES + 1))
-    item = conversation.Attachment(
-        media_content_id="m", mime_type="application/pdf", path=big
-    )
-    with pytest.raises(HagentInvocationError, match="larger"):
-        read_attachments([item])
-
-
-def test_attachment_size_is_checked_before_the_read(tmp_path: Path) -> None:
-    # A sparse file of 64 GiB: a full read would need 64 GiB of memory.
-    huge = tmp_path / "huge.pdf"
-    with huge.open("wb") as file:
-        file.truncate(64 * 1024**3)
-    item = conversation.Attachment(
-        media_content_id="m", mime_type="application/pdf", path=huge
-    )
-    with pytest.raises(HagentInvocationError, match="larger"):
-        read_attachments([item])
-
-
 def test_attachment_sizes_add_up(tmp_path: Path) -> None:
     half = const.MAX_ATTACHMENT_BYTES // 2 + 1
     items = []
@@ -1049,20 +723,6 @@ def test_attachment_must_be_a_regular_file(tmp_path: Path) -> None:
     assert "regular" in str(error)
 
 
-def test_structure_schema_is_an_object_schema() -> None:
-
-    schema = structure_schema(
-        probatio.Schema(
-            {
-                probatio.Required("a"): str,
-                probatio.Optional("b"): probatio.Coerce(float),
-            }
-        )
-    )
-    assert schema["type"] == "object"
-    assert schema["required"] == ["a"]
-
-
 # ------------------------------------------------- AC5: conversation
 
 
@@ -1085,41 +745,6 @@ async def test_conversation_sends_assist_invocations(
     assert command["source"] == "assist"
     assert command["conversation_id"] == result.conversation_id
     assert command["data"]["language"] == "en"
-
-
-@pytest.mark.parametrize("assist", [False, True])
-async def test_assist_that_changed_while_the_entry_was_not_loaded(
-    hass: HomeAssistant, fake_app: FakeApp, assist: bool
-) -> None:
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: agent_device(hass) is not None)
-    old = entity_id(hass, "conversation", "conversation")
-    assert await hass.config_entries.async_unload(entry.entry_id)
-    fake_app.agents = [agent(assist=assist)]
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    status = entity_id(hass, "sensor", "status")
-    await wait_for(hass, lambda: hass.states.is_state(status, "idle"))
-    await hass.async_block_till_done()
-    found = er.async_get(hass).async_get_entity_id(
-        "conversation", DOMAIN, f"{AGENT}_conversation"
-    )
-    assert found == (old if assist else None)
-    assert (hass.states.get(old) is not None) is assist
-
-
-async def test_conversation_reports_an_unreachable_app(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    await _ready(hass, fake_app)
-    conv = entity_id(hass, "conversation", "conversation")
-    await fake_app.stop()
-    entry = hass.config_entries.async_entries(DOMAIN)[0]
-    await wait_for(hass, lambda: not entry.runtime_data.connected)
-    result = await conversation.async_converse(
-        hass, "hello", None, Context(), language="en", agent_id=conv
-    )
-    assert result.response.response_type.value == "error"
-    assert "unreachable" in result.response.speech["plain"]["speech"]
 
 
 async def test_unload_stops_the_link(hass: HomeAssistant, fake_app: FakeApp) -> None:

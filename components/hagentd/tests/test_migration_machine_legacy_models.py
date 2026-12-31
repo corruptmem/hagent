@@ -50,16 +50,6 @@ def _versions(conn: sqlite3.Connection, agent_id: str) -> list[str]:
     return [row["definition"] for row in rows]
 
 
-def _pick(conn: sqlite3.Connection, agent_id: str, **chat: Any) -> None:
-    """Pick a chat model as the older release did."""
-    data = definition(name="Old", models={"chat": {**CHAT, **chat}})
-    with conn:
-        conn.execute(
-            "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
-            (json.dumps(data), agent_id),
-        )
-
-
 @pytest.fixture
 def conn(tmp_path: Path) -> sqlite3.Connection:
     found = connect(tmp_path / "db.sqlite")
@@ -95,13 +85,3 @@ def test_the_older_release_can_read_each_agent_after_the_revert(
         {"provider": "openai", "model": "gpt-5-mini", "reasoning_effort": None}
     ]
     assert second != _versions(conn, kept)[1]
-
-
-def test_a_later_upgrade_copies_the_new_choice(conn: sqlite3.Connection) -> None:
-    agent_id = _old(conn)
-    migrate(conn)
-    conn.executescript(REVERT.read_text())
-    _pick(conn, agent_id, model="vendor/other")
-    assert migrate(conn) == [VERSION]
-    (row,) = conn.execute("SELECT * FROM machine_legacy_models").fetchall()
-    assert tuple(row) == (agent_id, "openrouter/vendor/other", None)

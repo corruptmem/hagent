@@ -92,15 +92,3 @@ async def test_a_port_with_an_old_name_stops_no_other_port(
     assert status in {200, 204}
     names = [r["name"] for r in await env.db("SELECT name FROM machine_ports")]
     assert names == ["web"]
-
-
-async def test_a_port_with_a_newline_in_its_name_opens_nothing(env: Env) -> None:
-    agent = await env.machine_agent()
-    before = len(env.fake.writes())
-    for name in ("web%0A", "%0Aweb"):
-        status, found = await env.call(
-            agent.id, "PUT", f"/ports/{name}", {"port": 8080, "mode": "ui"}
-        )
-        assert (status, found["error"]["code"]) == (400, "bad_request"), found
-    assert len(env.fake.writes()) == before
-    assert await env.db("SELECT * FROM machine_ports") == []

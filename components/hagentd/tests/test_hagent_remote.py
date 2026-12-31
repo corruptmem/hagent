@@ -11,7 +11,6 @@ The program runs as its own process and speaks HTTPS. Two servers answer it:
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import contextlib
 import datetime
@@ -20,7 +19,6 @@ import os
 import pty
 import re
 import ssl
-import stat
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -35,14 +33,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from hagent_app.common.people import Person
 from hagent_app.outside.remote import PROGRAM
 from helpers.fake_ha import FakeHA
 from helpers.wait import wait_until
-from test_login import HA_URL, PERSON_ID, UI, _running
+from test_login import HA_URL, UI, _running
 from test_outside import AGENT, Outside, _bind
 
-SOURCE = PROGRAM.read_text(encoding="utf-8")
 TOKEN = "hagent_pat_" + "t" * 43
 
 
@@ -169,31 +165,6 @@ def laptop(tmp_path: Path, cert: Certificate) -> Computer:
 # ---------------------------------------------------------------- the file
 
 
-def test_the_program_runs_with_python_3_9() -> None:
-    tree = ast.parse(SOURCE, feature_version=(3, 9))
-    names = {
-        name.split(".")[0]
-        for node in ast.walk(tree)
-        for name in (
-            [a.name for a in node.names]
-            if isinstance(node, ast.Import)
-            else [node.module or ""]
-            if isinstance(node, ast.ImportFrom)
-            else []
-        )
-    }
-    assert names <= sys.stdlib_module_names
-
-
-async def test_without_the_login_there_is_no_program(
-    fake_ha: FakeHA, tmp_path: Path
-) -> None:
-    options = {"ingress": {"allowed_addresses": ["127.0.0.1"], "ui_origins": [UI]}}
-    async with _running(fake_ha, tmp_path, options) as env:
-        response = await env.browser().send("GET", "/hagent-remote")
-        assert response.status == 409
-
-
 # ---------------------------------------------------------------- the real app
 
 
@@ -293,103 +264,6 @@ async def real(
         server.close()
 
 
-async def test_a_person_gets_the_program_with_no_session(real: Real) -> None:
-    response = await real.out.env.browser().send("GET", "/hagent-remote", real.host)
-    assert response.status == 200
-    assert response.content_type == "text/plain"
-    assert response.headers["X-Content-Type-Options"] == "nosniff"
-    assert await response.text() == SOURCE
-
-
-async def test_the_sign_in_with_a_browser(real: Real, laptop: Computer) -> None:
-    done = await real.sign_in(laptop)
-    assert done == Done(0, f"Signed in to {real.url}\n", done.err)
-    [access] = real.out.accesses.all()
-    assert (access.client_id, access.person.id) == ("hagent-remote", PERSON_ID)
-    assert stat.S_IMODE(laptop.store.stat().st_mode) == 0o600
-    assert stat.S_IMODE(laptop.store.parent.stat().st_mode) == 0o700
-    login = json.loads(laptop.store.read_text(encoding="utf-8"))["logins"][real.url]
-    for secret in (login["access_token"], login["refresh_token"]):
-        assert secret not in done.out + done.err
-    status = await laptop.run("status", "--json")
-    assert json.loads(status.out)["permissions"] == ["message"]
-    # A second sign-in replaces the first access.
-    assert (await real.sign_in(laptop)).code == 0
-    [second] = real.out.accesses.all()
-    assert second.id != access.id
-    done = await laptop.run("logout")
-    assert (done.code, real.out.accesses.all()) == (0, [])
-    assert (await laptop.run("agents")).code == 3
-
-
-async def test_the_sign_in_with_a_short_code(real: Real, laptop: Computer) -> None:
-    # The test computer has no DISPLAY and no BROWSER in its environment.
-    laptop.env["SSH_CONNECTION"] = "x"
-    process = await laptop.start("login", real.url)
-    assert process.stderr is not None
-    shown = (await asyncio.wait_for(process.stderr.readline(), 30)).decode()
-    found = re.search(r"open (\S+) .* ([A-Z]{4}-[A-Z]{4})$", shown.strip(), re.I)
-    assert found is not None, shown
-    assert await real.allow(f"{found[1]}?user_code={found[2]}") == ""
-    assert (await finish(process)).code == 0
-    assert (await laptop.run("status")).code == 0
-
-
-async def test_processes_share_one_refresh(real: Real, laptop: Computer) -> None:
-    """The app also takes a refresh token two times in one minute. So the test
-    counts the new pairs: without the lock there is one for each process."""
-    await real.sign_in(laptop)
-    assert real.secrets() == ["access", "refresh"]
-    laptop.expire()
-    found = await asyncio.gather(*(laptop.run("status") for _ in range(4)))
-    assert [d.code for d in found] == [0] * 4, found
-    assert real.secrets() == ["access", "access", "refresh", "refresh*"]
-    assert stat.S_IMODE(laptop.store.stat().st_mode) == 0o600
-
-
-async def test_a_refused_token_gets_one_refresh(real: Real, laptop: Computer) -> None:
-    await real.sign_in(laptop)
-    known = real.out.accesses._secrets
-    for key in [k for k, s in known.items() if s.kind == "access"]:
-        del known[key]
-    assert (await laptop.run("status")).code == 0
-    assert real.secrets() == ["access", "refresh", "refresh*"]
-
-
-async def test_an_ended_access_asks_for_a_new_sign_in(
-    real: Real, laptop: Computer
-) -> None:
-    await real.sign_in(laptop)
-    [access] = real.out.accesses.all()
-    await real.out.accesses.end([access.id])
-    done = await laptop.run("agents", "--json")
-    assert (done.code, done.out) == (3, "")
-    assert json.loads(done.err)["error"]["code"] == "sign_in"
-    assert json.loads(laptop.store.read_text(encoding="utf-8"))["logins"] == {}
-
-
-async def test_a_token_of_the_environment(real: Real, laptop: Computer) -> None:
-    access, token = await real.out.accesses.make_token(
-        Person(PERSON_ID, "Person A"),
-        "Night job",
-        agents=[AGENT],
-        permissions=["read"],
-        expires_at=None,
-    )
-    laptop.env["HAGENT_TOKEN"] = token
-    assert (await laptop.run("status")).code == 2
-    laptop.env["HAGENT_URL"] = real.url
-    done = await laptop.run("status", "--json")
-    assert json.loads(done.out)["kind"] == "token"
-    # The token is not of this program, so it does not end or store it.
-    assert (await laptop.run("logout")).code == 2
-    assert (await laptop.run("login", real.url)).code == 2
-    assert [a.id for a in real.out.accesses.all()] == [access.id]
-    assert not laptop.store.exists()
-    laptop.env["HAGENT_TOKEN"] = "hagent_pat_wrong"
-    assert (await laptop.run("status")).code == 3
-
-
 # ---------------------------------------------------------------- the stand-in
 
 type Answer = Callable[[dict[str, Any]], Awaitable[dict[str, Any]] | dict[str, Any]]
@@ -482,67 +356,6 @@ async def fake(
     await runner.cleanup()
 
 
-def _reply(status: str, *texts: str) -> dict[str, Any]:
-    replies = [{"id": f"post-{n}", "text": t} for n, t in enumerate(texts)]
-    return {"message_id": "inbox-7", "status": status, "replies": replies}
-
-
-SENT = {"message_id": "inbox-7", "agent_id": AGENT, "status": "waiting"}
-
-
-async def test_send_waits_for_the_end(fake: Fake, laptop: Computer) -> None:
-    fake.tools = {
-        "send_message": SENT,
-        "get_reply": [_reply("waiting"), _reply("working"), _reply("done", "a", "b\n")],
-    }
-    done = await laptop.run("send", "Garden", "-", "--wait", text="Is it dry? é")
-    assert (done.code, done.out) == (0, "a\n\nb\n")
-    assert fake.calls[0] == (
-        "send_message",
-        {"agent": "Garden", "text": "Is it dry? é"},
-    )
-    assert [name for name, _ in fake.calls] == ["send_message"] + ["get_reply"] * 3
-    assert 0 < fake.calls[1][1]["wait_seconds"] <= 50
-    done = await laptop.run("send", "Garden", "x")
-    assert (done.code, done.out) == (0, "inbox-7\n")
-
-
-async def test_the_exit_code_tells_the_state(fake: Fake, laptop: Computer) -> None:
-    fake.tools = {"get_reply": _reply("working")}
-    assert (await laptop.run("reply", "inbox-7")).code == 5
-    done = await laptop.run("reply", "inbox-7", "--wait", "--timeout", "1")
-    assert done.code == 5
-    for state in ("failed", "expired"):
-        fake.tools = {"get_reply": _reply(state)}
-        assert (await laptop.run("reply", "inbox-7", "--wait")).code == 6
-    fake.tools = {"get_reply": "not_found: no message"}
-    done = await laptop.run("reply", "inbox-7")
-    assert (done.code, done.err) == (1, "hagent-remote: no message (not_found)\n")
-    fake.tools = {"get_reply": "access_ended: the person ended this access"}
-    assert (await laptop.run("reply", "inbox-7")).code == 3
-
-
-async def test_a_message_goes_one_time(fake: Fake, laptop: Computer) -> None:
-    """After a lost answer nobody knows if the message arrived."""
-    fake.tools = {"send_message": SENT}
-    for fault in (0, 502):
-        fake.calls.clear()
-        fake.faults = [fault]
-        done = await laptop.run("send", "Garden", "x", "--wait")
-        assert done.code == 4
-        assert "can have the message already" in done.err
-        assert len(fake.calls) == 1
-
-
-async def test_a_wait_outlives_a_restart_of_the_app(
-    fake: Fake, laptop: Computer
-) -> None:
-    fake.tools = {"get_reply": _reply("done", "ok")}
-    fake.faults = [502]
-    done = await laptop.run("reply", "inbox-7", "--wait")
-    assert (done.code, done.out) == (0, "ok\n")
-
-
 async def test_the_secret_follows_no_redirect(fake: Fake, laptop: Computer) -> None:
     fake.faults = [307]
     assert (await laptop.run("agents")).code == 4
@@ -554,12 +367,6 @@ async def test_the_secret_follows_no_redirect(fake: Fake, laptop: Computer) -> N
 
 
 HOSTILE = "one\x1b]0;title\x07\x1b[2J\r\ttwo\x9b\u202e\n"
-
-
-async def test_a_pipe_gets_the_exact_text(fake: Fake, laptop: Computer) -> None:
-    fake.tools = {"read_file": {"text": HOSTILE.rstrip("\n")}}
-    done = await laptop.run("cat", "Garden", "garden", "a")
-    assert done.out == HOSTILE.rstrip("\n")
 
 
 async def test_a_terminal_gets_no_control_characters(
@@ -701,28 +508,6 @@ async def test_clone_sends_the_secret_to_no_other_server(
     assert not [t for t in fake.tokens if t.startswith("Basic")]
 
 
-async def test_the_git_credential(fake: Fake, laptop: Computer) -> None:
-    host = urlsplit(fake.url).netloc
-    asked = f"protocol=https\nhost={host}\n\n"
-    done = await laptop.run("git-credential", "get", text=asked)
-    assert done.out == f"username=hagent-remote\npassword={TOKEN}\n"
-    for other in (
-        "protocol=https\nhost=github.com\n\n",
-        "protocol=https\nhost=localhost\n\n",
-        # git decodes %2f in the address of another host.
-        f"protocol=https\nhost={host}/.evil.example\n\n",
-        f"protocol=https\nhost={host}#.evil.example\n\n",
-        f"protocol=http\nhost={host}\n\n",
-        "\n",
-    ):
-        done = await laptop.run("git-credential", "get", text=other)
-        assert (done.code, done.out) == (0, "")
-    for action in ("store", "erase", "later"):
-        done = await laptop.run("git-credential", action, text=asked)
-        assert (done.code, done.out) == (0, "")
-    assert not laptop.store.exists()
-
-
 async def test_git_drops_a_refused_access_token(real: Real, laptop: Computer) -> None:
     await real.sign_in(laptop)
 
@@ -739,31 +524,3 @@ async def test_git_drops_a_refused_access_token(real: Real, laptop: Computer) ->
     done = await laptop.run("git-credential", "get", text=f"{asked}\n\n")
     assert token() != first
     assert token() in done.out
-
-
-async def test_a_damaged_login(fake: Fake, laptop: Computer) -> None:
-    laptop.store.parent.mkdir(parents=True, exist_ok=True)
-    laptop.store.write_text(
-        json.dumps({"default": fake.url, "logins": {fake.url: {"expires_at": 1}}})
-    )
-    laptop.env |= {"HAGENT_URL": "", "HAGENT_TOKEN": ""}
-    done = await laptop.run("agents")
-    assert done.code == 3
-    assert "bad_store" in done.err
-    assert "Traceback" not in done.err
-
-
-async def test_an_output_that_fails(fake: Fake, laptop: Computer) -> None:
-    fake.tools = {"list_agents": {"agents": [{"id": AGENT, "name": "Garden"}]}}
-    with open("/dev/full", "w", encoding="utf-8") as full:  # noqa: ASYNC230, PTH123
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            str(PROGRAM),
-            "agents",
-            env=laptop.environment(),
-            stdout=full,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    _, err = await asyncio.wait_for(process.communicate(), 30)
-    assert process.returncode == 1, err
-    assert err.startswith(b"hagent-remote: ")

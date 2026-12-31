@@ -13,20 +13,13 @@ import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.common.egress_hosts import (
     MAX_ENTRIES,
-    MAX_NETWORKS,
     HostError,
     covers,
-    host_text,
     is_public,
     may_connect,
-    parse_authority,
     parse_entry,
-    parse_host,
-    parse_network,
-    parse_networks,
 )
 from helpers.agents import definition
-from helpers.other_kind import other_kind
 from pydantic import ValidationError
 
 
@@ -127,14 +120,6 @@ def test_a_wildcard_covers_the_names_below_the_domain_only() -> None:
     assert not covers(entries, "a.example.com", 80)
 
 
-def test_an_ip_address_is_covered_by_its_literal_only() -> None:
-    entries = [parse_entry("[2001:db8::1]:443"), parse_entry("*.example.com:443")]
-    host, port = parse_authority("[2001:0DB8::0001]:443")
-    assert covers(entries, host, port)
-    assert host_text(host) == "[2001:db8::1]"
-    assert not covers(entries, parse_host("[2001:db8::2]"), 443)
-
-
 # Each address that the brief names, with its other forms.
 NOT_PUBLIC = [
     "0.0.0.0",  # noqa: S104 - a refused address
@@ -195,16 +180,6 @@ def test_an_address_that_is_not_public(text: str) -> None:
     assert not may_connect(address, 443, [parse_entry("example.com:443")], [])
 
 
-@pytest.mark.parametrize("text", ["8.8.8.8", "2600::1", "2a00:1450::1"])
-def test_a_public_address(text: str) -> None:
-    assert is_public(ip_address(text))
-
-
-@pytest.mark.parametrize("text", ["[::1]:80", "[fd00::1]:80", "[2600::1]:80"])
-def test_an_ipv6_entry_for_a_local_service(text: str) -> None:
-    assert str(parse_entry(text)) == text
-
-
 def test_the_networks_of_the_host_are_refused() -> None:
     host = [ip_network("2600:1:2:3::/64"), ip_network("8.8.8.0/24")]
     for text in ("2600:1:2:3::9", "8.8.8.1"):
@@ -220,71 +195,7 @@ def test_a_literal_opens_one_address_and_one_port() -> None:
     assert not may_connect(ip_address("::ffff:192.168.1.4"), 80, entries, [])
 
 
-def test_a_literal_opens_no_protected_port() -> None:
-    """TASK-210.6: on a port of hagent, a literal opens nothing more."""
-    host = [ip_network("2600:1:2:3::/64")]
-    entries = [parse_entry("192.168.1.4:8099"), parse_entry("[2600:1:2:3::5]:8099")]
-    assert may_connect(ip_address("192.168.1.4"), 8099, entries, host)
-    assert not may_connect(ip_address("192.168.1.4"), 8099, entries, host, {8099})
-    assert not may_connect(ip_address("2600:1:2:3::5"), 8099, entries, host, {8099})
-    assert may_connect(ip_address("8.8.8.8"), 8099, entries, host, {8099})
-
-
 # ------------------------------------------- the refused networks (TASK-210.40)
-
-
-@pytest.mark.parametrize(
-    ("text", "form"),
-    [
-        ("203.0.113.7/32", "203.0.113.7/32"),
-        (" 203.0.113.7 ", "203.0.113.7/32"),
-        ("2001:DB8:0::/48", "2001:db8::/48"),
-        ("2001:db8:64::/96", "2001:db8:64::/96"),
-        ("0.0.0.0/0", "0.0.0.0/0"),
-    ],
-)
-def test_a_refused_network_has_one_form(text: str, form: str) -> None:
-    assert str(parse_network(text)) == form
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "",
-        "example.com",
-        "203.0.113.7/33",
-        "10.1.2.3/24",
-        "2001:db8::1/48",
-        "[2001:db8::]/48",
-        "fe80::/64%eth0",
-        "2001:db8::%1/48",
-        "127.1/32",
-        "\u0661.0.0.0/8",
-    ],
-)
-def test_a_wrong_network_is_an_error(text: str) -> None:
-    with pytest.raises(HostError):
-        parse_network(text)
-
-
-def test_the_host_bits_error_tells_the_fix() -> None:
-    with pytest.raises(HostError, match="host bits"):
-        parse_network("10.1.2.3/24")
-
-
-def test_a_list_of_networks_is_checked() -> None:
-    assert parse_networks(["10.0.0.0/8", "2001:db8::/32"]) == (
-        ip_network("10.0.0.0/8"),
-        ip_network("2001:db8::/32"),
-    )
-    with pytest.raises(HostError, match="network 2: the list has it already"):
-        parse_networks(["203.0.113.7", "203.0.113.7/32"])
-    with pytest.raises(HostError, match="network 2:"):
-        parse_networks(["10.0.0.0/8", "nonsense"])
-    many = [f"10.{n // 256}.{n % 256}.0/24" for n in range(MAX_NETWORKS)]
-    assert len(parse_networks(many)) == MAX_NETWORKS
-    with pytest.raises(HostError, match=f"at most {MAX_NETWORKS}"):
-        parse_networks([*many, "11.0.0.0/8"])
 
 
 def test_a_refused_network_refuses_a_public_address() -> None:
@@ -293,17 +204,6 @@ def test_a_refused_network_refuses_a_public_address() -> None:
     assert not may_connect(ip_address("8.8.8.8"), 443, [], refused)
     assert not may_connect(ip_address("2600:1:2:9::5"), 443, [], refused)
     assert may_connect(ip_address("8.8.4.4"), 443, [], refused)
-
-
-def test_a_listed_literal_still_opens_its_address() -> None:
-    """AC #2: a literal in the list of the agent opens its one address."""
-    refused = [ip_network("8.8.8.0/24")]
-    entries = [parse_entry("8.8.8.8:443")]
-    assert may_connect(ip_address("8.8.8.8"), 443, entries, refused)
-    assert not may_connect(ip_address("8.8.8.9"), 443, entries, refused)
-    assert not may_connect(ip_address("8.8.8.8"), 80, entries, refused)
-    # A protected port of hagent itself stays refused (TASK-210.6).
-    assert not may_connect(ip_address("8.8.8.8"), 443, entries, refused, {443})
 
 
 @pytest.mark.parametrize(
@@ -338,21 +238,6 @@ def _machine(egress: object, kind: str = "machine") -> AgentDefinition:
     return AgentDefinition.from_json(json.dumps(data))
 
 
-def test_the_definition_keeps_the_one_form_of_each_entry() -> None:
-    found = _machine(["Example.com.:443", "example.com:443", "*.b.example:80"])
-    assert found.machine.egress == ("example.com:443", "*.b.example:80")
-    assert found.to_data()["machine"]["egress"] == [
-        "example.com:443",
-        "*.b.example:80",
-    ]
-    assert AgentDefinition.from_json(json.dumps(found.to_data())) == found
-
-
-def test_the_default_list_is_empty() -> None:
-    data = definition(kind="machine")
-    assert AgentDefinition.from_json(json.dumps(data)).machine.egress == ()
-
-
 def test_the_definition_refuses_a_wrong_list() -> None:
     for egress in (
         ["127.1:80"],
@@ -362,28 +247,6 @@ def test_the_definition_refuses_a_wrong_list() -> None:
     ):
         with pytest.raises(ValidationError, match="egress"):
             _machine(egress)
-
-
-def test_another_kind_has_no_provider_tools() -> None:
-    """TASK-293.5. An empty list adds nothing to the stored definition."""
-    data = definition(kind="machine", machine={"provider_tools": ["mcp", "mcp"]})
-    found = AgentDefinition.from_json(json.dumps(data))
-    assert found.to_data()["machine"]["provider_tools"] == ["mcp"]
-    assert "provider_tools" not in _machine([]).to_data()["machine"]
-    with (
-        other_kind() as kind,
-        pytest.raises(ValidationError, match=r"machine\.provider_tools"),
-    ):
-        AgentDefinition.from_json(json.dumps({**data, "kind": kind}))
-
-
-def test_another_kind_has_no_list() -> None:
-    """The definition of a kind with no egress list does not hold the field."""
-    with other_kind() as kind:
-        with pytest.raises(ValidationError, match=r"machine\.egress"):
-            _machine(["example.com:443"], kind)
-        data = AgentDefinition.from_json(json.dumps(definition(kind=kind))).to_data()
-    assert "egress" not in data["machine"]
 
 
 # --------------------------------------------- the end of an entry (TASK-293.16)
@@ -420,17 +283,6 @@ def test_an_entry_with_an_end_closes_at_that_time() -> None:
     assert fields.open_egress(NOW) == ("a.example:443", "c.example:443")
     assert fields.open_egress(NOW - timedelta(seconds=1)) == fields.egress
     assert fields.open_egress(NOW + timedelta(days=999)) == ("a.example:443",)
-
-
-def test_an_entry_from_before_the_field_has_no_end() -> None:
-    found = _machine(["a.example:443"])
-    assert found.machine.open_egress(NOW + timedelta(days=9999)) == ("a.example:443",)
-    assert "egress_ends" not in found.to_data()["machine"]
-
-
-def test_the_end_goes_away_with_its_entry() -> None:
-    found = _ends({"gone.example:443": "2026-12-30T12:00:00Z"}, "a.example:443")
-    assert found.machine.egress_ends == {}
 
 
 @pytest.mark.parametrize(

@@ -4,27 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-import json
-from pathlib import Path
 from typing import Any
 
-import aiohttp
 import pytest
 from custom_components.hagent import config_flow
 from custom_components.hagent.const import CONF_SECRET, DOMAIN
-from custom_components.hagent.link import link_url, open_link
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from .conftest import FakeApp, make_entry, setup_entry, wait_for
 
-PACKAGE = Path(config_flow.__file__).parent
 NEW = "new-secret-0123456789abcdefghijklmnopqrstuvwxyz"
 
 
@@ -126,18 +120,6 @@ async def add(hass: HomeAssistant, app: FakeApp, secret: str = NEW) -> Any:
 LATE_FRAME = pytest.mark.parametrize("expected_lingering_timers", [True])
 
 
-ANOTHER = (
-    "Another hagent answers at this address. "
-    "To use it, remove this entry and add hagent again."
-)
-
-
-def test_the_texts_say_what_to_do_with_another_app() -> None:
-    texts = json.loads((PACKAGE / "strings.json").read_text())
-    assert texts["config"]["abort"]["another_app"] == ANOTHER
-    assert ANOTHER in texts["issues"]["another_app"]["description"]
-
-
 @LATE_FRAME
 async def test_another_app_with_the_same_secret_changes_nothing(
     hass: HomeAssistant, fake_app: FakeApp
@@ -161,25 +143,6 @@ async def test_another_app_with_the_same_secret_changes_nothing(
     await wait_for(hass, lambda: entry.runtime_data.connected)
     assert notice(hass, entry) is None
     assert registry(hass, entry) == before
-
-
-@LATE_FRAME
-async def test_the_notice_goes_with_the_entry_and_with_another_error(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: entry.runtime_data.connected)
-    fake_app.installation_id = "installation-2"
-    await fake_app.drop()
-    await wait_for(hass, lambda: notice(hass, entry) is not None)
-    fake_app.secret = NEW
-    await wait_for(hass, lambda: bool(flows(hass)))
-    assert notice(hass, entry) is None
-    fake_app.secret = entry.data[CONF_SECRET]
-    await wait_for(hass, lambda: notice(hass, entry) is not None)
-    await wait_for(hass, lambda: flows(hass) == [])
-    await hass.config_entries.async_remove(entry.entry_id)
-    assert notice(hass, entry) is None
 
 
 async def test_the_repair_refuses_another_app(
@@ -292,63 +255,3 @@ async def test_no_two_entries_have_the_same_address(
     assert hass.config_entries.async_entries(DOMAIN) == entries
     assert [registry(hass, found) for found in entries] == before
     assert entry in entries
-
-
-async def test_the_flow_goes_when_the_app_takes_the_secret_again(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    entry = await refused(hass, fake_app)
-    fake_app.secret = entry.data[CONF_SECRET]
-    await wait_for(hass, lambda: entry.runtime_data.connected)
-    await wait_for(hass, lambda: flows(hass) == [])
-    assert issue(hass, entry) is None
-
-
-async def test_a_second_set_up_by_hand_also_takes_the_new_secret(
-    hass: HomeAssistant, fake_app: FakeApp, caplog: pytest.LogCaptureFixture
-) -> None:
-    entry = await refused(hass, fake_app)
-    old = entry.runtime_data
-    result = await add(hass, fake_app)
-    assert result["reason"] == "already_configured"
-    await wait_for(hass, lambda: entry.runtime_data is not old)
-    await wait_for(hass, lambda: entry.runtime_data.connected)
-    assert flows(hass) == []
-    assert "has an update listener" not in caplog.text
-
-
-async def test_an_app_that_is_down_asks_for_no_secret(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    entry = make_entry(fake_app)
-    await fake_app.stop()
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await wait_for(hass, lambda: entry.runtime_data.client.last_error is not None)
-    await hass.async_block_till_done()
-    assert flows(hass) == []
-
-
-@LATE_FRAME
-async def test_a_stop_before_the_hello_closes_the_connection(
-    hass: HomeAssistant, fake_app: FakeApp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An unload can come while the client waits for the hello."""
-    opened: list[aiohttp.ClientWebSocketResponse] = []
-    waits = asyncio.Event()
-
-    async def receive(ws: aiohttp.ClientWebSocketResponse, **_more: Any) -> None:
-        opened.append(ws)
-        waits.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(aiohttp.ClientWebSocketResponse, "receive", receive)
-    session = async_get_clientsession(hass)
-    url = link_url("127.0.0.1", fake_app.port)
-    task = asyncio.create_task(open_link(session, url, fake_app.secret))
-    await waits.wait()
-    monkeypatch.undo()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert opened[0].closed

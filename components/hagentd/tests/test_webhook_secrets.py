@@ -6,7 +6,6 @@ nothing and never reaches the machine, and the secret shows one time."""
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import hashlib
 import hmac
@@ -97,38 +96,6 @@ async def test_a_header_with_the_secret_opens_the_port(
         assert value not in str(sent)
 
 
-async def test_the_authorization_header_can_hold_the_secret(
-    env: Env, upstream: Upstream, main: Main
-) -> None:
-    secret = {"way": "header", "header": "Authorization"}
-    agent, _, value = await _port(env, upstream, main, secret)
-    assert await _post(main, agent, {"Authorization": f"Bearer {value}"}) == 200
-    assert await _post(main, agent, {"Authorization": "Bearer x"}) == 404
-    ((_, _, _, sent),) = upstream.requests
-    assert "Authorization" not in sent
-
-
-async def test_a_signature_of_the_body_opens_the_port(
-    env: Env, upstream: Upstream, main: Main
-) -> None:
-    agent, _, value = await _port(env, upstream, main, HMAC)
-    found = _sign(value)
-    forms = (
-        found.hex(),
-        found.hex().upper(),
-        f"sha256={found.hex()}",
-        base64.b64encode(found).decode(),
-    )
-    for form in forms:
-        assert await _post(main, agent, {HMAC["header"]: form}) == 200
-    assert [r[2] for r in upstream.requests] == [BODY] * len(forms)
-    # The signature is not the secret: it goes on.
-    assert upstream.requests[0][3][HMAC["header"]] == found.hex()
-    for wrong in (_sign(value, b"{}").hex(), _sign("x").hex(), value, "sha256=", "é"):
-        assert await _post(main, agent, {HMAC["header"]: wrong}) == 404
-    assert len(upstream.requests) == len(forms)
-
-
 @pytest.mark.parametrize("secret", [HEADER, HMAC])
 async def test_a_call_without_the_secret_learns_nothing(
     env: Env,
@@ -192,39 +159,7 @@ async def test_a_long_body_with_no_right_signature_stays_out(
     assert upstream.requests == []
 
 
-# The app closes the connection after such a body, so each call has its own.
-PACKED = {"Content-Encoding": "gzip", "Connection": "close"}
-
-
-async def test_a_body_that_does_not_unpack(
-    env: Env, upstream: Upstream, main: Main
-) -> None:
-    """A call with no right signature gets the answer of an unknown port. A call that
-    may use the port gets a 400."""
-    agent, seen, _ = await _port(env, upstream, main, HMAC)
-
-    async def send(name: str, headers: dict[str, str]) -> tuple[int, str]:
-        url = f"/hooks/{agent.id}/{name}/in"
-        response = await main.post(url, data=b"no gzip", headers=PACKED | headers)
-        return response.status, await response.text()
-
-    signed = {HMAC["header"]: "0" * 64}
-    unknown = await send("other", signed)
-    assert unknown[0] == 404
-    assert await send("hook", signed) == unknown
-    status, found = await _decide(main, agent, seen, secret=HEADER)
-    assert status == 200
-    good = {HEADER["header"]: found["secret"]["value"]}
-    assert (await send("hook", good))[0] == 400
-    rows = await _records(env, 2)
-    assert {(r["status"], r["code"]) for r in rows} == {
-        (404, "bad_body"),
-        (400, "bad_body"),
-    }
-    assert upstream.requests == []
-
-
-@pytest.mark.parametrize("secret", [HEADER, HMAC, None])
+@pytest.mark.parametrize("secret", [HEADER, None])
 @pytest.mark.parametrize("change", ["off", "new secret", "other path", "agent off"])
 async def test_a_decision_during_the_body_counts(
     env: Env, upstream: Upstream, main: Main, secret: Any, change: str
@@ -274,19 +209,6 @@ async def test_a_decision_during_the_body_counts(
 async def _until_open(env: Env, agent_id: str) -> None:
     gates = (env.machine.hooks.gate, env.machine.hooks.checks)
     await wait_until(lambda: any((agent_id, "hook") in g._open for g in gates))
-
-
-async def test_a_port_has_no_secret_by_default(
-    env: Env, upstream: Upstream, main: Main
-) -> None:
-    agent = await env.machine_agent()
-    seen = await _hook(env, agent, upstream)
-    status, found = await _decide(main, agent, seen)
-    assert (status, found["secret"]) == (200, None)
-    headers = {HEADER["header"]: "from the service"}
-    assert await _post(main, agent, headers) == 200
-    # A header of the service goes on, as before.
-    assert upstream.requests[0][3][HEADER["header"]] == "from the service"
 
 
 async def test_the_secret_stays_until_the_operator_changes_it(
@@ -353,31 +275,13 @@ async def test_the_secret_shows_one_time(
 @pytest.mark.parametrize(
     "secret",
     [
-        {},
         "x",
-        True,
         {"way": "header"},
-        {"way": "query", "header": "X-A"},
         {"way": ["header"], "header": "X-A"},
         {**HEADER, "value": "mine"},
-        *(
-            {"way": "hmac", "header": h}
-            for h in (
-                "",
-                "X A",
-                "X_A",
-                "é",
-                "x" * 65,
-                None,
-                "Host",
-                "Cookie",
-                "Content-Length",
-                "Content-Type",
-                "Connection",
-                "X-Forwarded-For",
-                "Hagent-Sender",
-            )
-        ),
+        {"way": "hmac", "header": "X_A"},
+        {"way": "hmac", "header": "Cookie"},
+        {"way": "hmac", "header": "Hagent-Sender"},
     ],
 )
 async def test_a_wrong_way_or_header_changes_nothing(

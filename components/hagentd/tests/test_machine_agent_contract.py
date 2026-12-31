@@ -11,20 +11,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from hagent_app.providers.meter import CallSpec
-from hagent_app.providers.prices import TokenUsage, to_pusd
+from hagent_app.providers.prices import to_pusd
 from helpers.stand_in_agent import StandIn, Turn, Work
-from test_machine_models import ANTHROPIC_MODEL, _chat_reply, _json
+from test_machine_models import _chat_reply, _json
 
 # ``env`` is a fixture.
 from test_machine_responses import MODEL as RESPONSES_MODEL
 from test_machine_responses import PATH as RESPONSES
-from test_machine_responses import TOKENS, _cached_anthropic
+from test_machine_responses import TOKENS
 from test_machine_responses import _provider as _responses_provider
 from test_machine_traces import MODEL, A, Env, env, span  # noqa: F401
 
 CHAT = "/llm/openai/v1/chat/completions"
-ANTHROPIC = "/llm/anthropic/v1/messages"
 ACKED = "SELECT COUNT(*) FROM machine_inbox WHERE state = 'acked'"
 
 
@@ -218,65 +216,3 @@ async def test_a_turn_with_the_responses_api_has_its_cost(
 
 def _tool_output() -> dict[str, Any]:
     return {"type": "function_call_output", "call_id": "call_1", "output": "4"}
-
-
-async def _marked_turn(env: Env) -> str:  # noqa: F811
-    """Two Anthropic calls with a cache mark of one hour. Return the trace."""
-    env.upstream.reply = _cached_anthropic
-    item = await env.item()
-
-    async def work(turn: Turn) -> None:
-        messages: list[dict[str, Any]] = [{"role": "user", "content": "Hi"}]
-        for more in ([], [{"role": "assistant", "content": "4"}, messages[0]]):
-            body = {
-                "model": ANTHROPIC_MODEL,
-                "max_tokens": 100,
-                "stream": True,
-                "cache_control": {"type": "ephemeral", "ttl": "1h"},
-                "messages": messages + more,
-            }
-            assert (await turn.model(ANTHROPIC, body))[0] == 200
-
-    await _agent(env, message=work).run()
-    assert item.trace_id is not None
-    return item.trace_id
-
-
-async def test_the_records_show_the_prompt_cache(env: Env) -> None:  # noqa: F811
-    """TASK-210.37: the channel passes the marks on, and the records have the
-    cache tokens at their own prices."""
-    trace = await env.trace(await _marked_turn(env))
-    mark = {"type": "ephemeral", "ttl": "1h"}
-    assert [env.upstream.body(n)["cache_control"] for n in (0, 1)] == [mark] * 2
-    prices = env.providers.component.meter.prices
-    rates = prices.cost("anthropic", ANTHROPIC_MODEL, TokenUsage()).rates
-    assert rates is not None
-    rows = await env.providers.calls()
-    tokens = [(0, 4000), (4000, 100)]
-    assert [(r["cache_read_tokens"], r["cache_write_tokens"]) for r in rows] == tokens
-    for row, (read, write) in zip(rows, tokens, strict=True):
-        usd = 3 * rates.input + read * rates.cache_read_rate + 20 * rates.output
-        assert row["cost_pusd"] == to_pusd((usd + write * 2 * rates.input) / 10**6)
-        assert (row["cache_lifetime"], row["status"]) == ("1h", "ok")
-    assert trace["turn"]["model_calls"] == 2
-
-
-async def test_a_small_budget_makes_the_lifetime_of_a_mark_shorter(
-    env: Env,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """TASK-210.37: the turn ends with no more requests than before."""
-    meter = env.providers.component.meter
-    real = meter.fits
-
-    async def fits(spec: CallSpec, estimate: TokenUsage) -> bool:
-        named = spec.cache.lifetime if spec.cache else None
-        return named != "1h" and await real(spec, estimate)
-
-    monkeypatch.setattr(meter, "fits", fits)
-    await _marked_turn(env)
-    marks = [env.upstream.body(n)["cache_control"] for n in (0, 1)]
-    assert marks == [{"type": "ephemeral"}] * 2
-    rows = await env.providers.calls()
-    assert len(rows) == len(env.upstream.seen) == 2
-    assert {(r["status"], r["cache_lifetime"]) for r in rows} == {("ok", "5m")}

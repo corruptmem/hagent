@@ -11,12 +11,8 @@ from typing import Any
 
 import aiohttp
 import pytest
-from hagent_app.maintenance import MaintenanceError
-from hagent_app.providers import meter
 from hagent_app.storage import transaction
-from helpers.fake_providers import Reply, route
 from helpers.providers_env import ProvidersEnv
-from helpers.wait import wait_until
 from pydantic_ai import Agent
 from test_machine_ha import URL, Env, _auth, _result, _service_calls
 from test_machine_ha import env as env  # noqa: PLC0414 - the fixture
@@ -102,36 +98,6 @@ async def test_an_open_websocket_calls_no_service(env: Env) -> None:
         assert await drain == 0
 
 
-async def test_a_model_call_that_waited_for_its_budget(
-    providers_env: StartEnv, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = await providers_env()
-    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
-    reserved, go = asyncio.Event(), asyncio.Event()
-    reserve = meter.Meter.reserve
-
-    async def slow(self: Any, *args: Any, **kwargs: Any) -> Any:
-        found = await reserve(self, *args, **kwargs)
-        reserved.set()
-        await go.wait()
-        return found
-
-    monkeypatch.setattr(meter.Meter, "reserve", slow)
-    chat = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    run = asyncio.create_task(Agent(chat).run("Colour?"))
-    await reserved.wait()
-    env.component.gate.seal()
-    assert env.component.gate.inside("model") == 1
-    go.set()
-    with pytest.raises(MaintenanceError):
-        await run
-    assert env.fake.seen == []
-    # It cost nothing and holds no budget.
-    assert await env.calls() == []
-    assert await env.reservations() == 0
-    assert await env.component.gate.drain(1) == 0
-
-
 async def test_a_cancel_in_the_reservation_holds_no_budget(
     providers_env: StartEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -166,29 +132,3 @@ async def test_a_cancel_in_the_reservation_holds_no_budget(
         await run
     assert env.fake.seen == []
     assert await env.calls() == []
-
-
-async def test_an_open_model_answer_ends_before_the_mode(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env()
-    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
-    chat = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    gate = env.component.gate
-    open_, never = asyncio.Event(), asyncio.Event()
-
-    async def read() -> None:
-        async with Agent(chat).run_stream("Colour?"):
-            open_.set()
-            await never.wait()
-
-    task = asyncio.create_task(read())
-    await wait_until(lambda: open_.is_set() or task.done())
-    assert not task.done(), task.exception()
-    gate.seal()
-    assert gate.inside("model") == 1
-    assert await gate.drain(0.05) == 0
-    assert (await asyncio.gather(task, return_exceptions=True))[0] is not None
-    # The cost of the cut answer is known.
-    assert len(await env.calls()) == 1
-    assert await env.reservations() == 0

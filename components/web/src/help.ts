@@ -17,8 +17,7 @@
  * - Never write personal names, real entity IDs or details of a home. Use
  *   placeholders such as `light.<room>`.
  *
- * `src/help.test.tsx` fails when a definition field or a setting has no
- * entry here.
+ * Each definition field and each setting needs an entry here.
  */
 
 /** The label of the daily budget field of an agent definition (TASK-278). */

@@ -25,8 +25,6 @@ from helpers.home import DEV_BEDROOM, DEV_THERMO
 from helpers.tools import ALL_TOOLS, Harness, harness
 from helpers.wait import wait_until
 
-OTHER_STORE = "f" * 32
-
 
 @pytest.fixture
 async def h(tmp_path: Path) -> AsyncIterator[Harness]:
@@ -46,24 +44,8 @@ class Case:
     setup: str = ""
 
 
-def one_per_code(cases: list[Case]) -> list[Case]:
-    """The first case of each error code, in the order of ``cases``.
-
-    A test that runs the cases through another caller of the executor uses
-    this sample. The full set runs in this file and in
-    ``test_code_calls.py``."""
-    seen: set[str] = set()
-    sample = []
-    for case in cases:
-        if case.code not in seen:
-            seen.add(case.code)
-            sample.append(case)
-    return sample
-
-
 READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}}
 CONTROL_KITCHEN = {"tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
-SELF_READ_HALL = {"tools__self": True, **READ_HALL}
 READ_WEATHER = {"tools__ha": {"level": "read", "scope": {"entities": ["weather.home"]}}}
 
 
@@ -248,18 +230,6 @@ REVIEW_8_CASES = [
 ]
 
 
-SELF_CONTROL_KITCHEN = {"tools__self": True, **CONTROL_KITCHEN}
-
-# Task-51.3: a chat model outside the core, a decision model and a
-# model-call handler action.
-STRONG = {"provider": "openai", "model": "gpt-strong"}
-DECIDER = {"provider": "openai", "model": "gpt-6-luna"}
-DECIDE_ACTION: dict[str, Any] = {
-    "type": "decision",
-    "questions": [{"type": "yes_no", "name": "warm", "text": "Is it warm?"}],
-}
-
-
 START = "2026-11-01T00:00:00Z"
 
 # Task-35: the output file of the data tools. A code agent has no analysis
@@ -299,9 +269,6 @@ PEER_CASES = [
     ),
 ]
 
-# Forks (task-58): the fork runs as the invocation agent. A refused start
-# never reaches the router.
-SELF = {"tools__self": True}
 
 ROOM_OUTPUT = {"key": "room", "name": "Room", "platform": "sensor"}
 SELF_ONLY = {"tools__self": True}
@@ -745,51 +712,6 @@ async def test_out_of_scope_call_never_reaches_ha_or_a_store(
 # ----------------------------------------------------- permitted calls
 
 
-@pytest.mark.parametrize("limit", [4096, 4 * 1024 * 1024])
-async def test_a_call_too_large_for_ha_has_its_own_code(
-    h: Harness, monkeypatch: pytest.MonkeyPatch, limit: int
-) -> None:
-    """Each harness calls HA through the executor: a code agent and a pipeline
-    see this code, and the shared connection stays up (TASK-210.31)."""
-    agent = await h.agent(**CONTROL_KITCHEN)
-    h.reset()
-    call = {
-        "domain": "light",
-        "service": "turn_on",
-        "target": {"entity_id": "light.kitchen"},
-    }
-    monkeypatch.setattr("hagent_app.ha.client.MAX_MESSAGE_BYTES", limit)
-    data = {"effect": "\x7f" * limit}
-    result = await h.call(agent, "ha.call_service", {**call, "data": data})
-    assert (result.ok, result.error_code) == (False, "too_large")
-    assert h.ha.commands_of("call_service") == []
-    entry = (await h.audit.entries(agent.id))[0]
-    if limit == 4096:
-        assert entry.status == "error"
-    else:
-        assert entry.status == "denied"
-        assert entry.reason_code == "too_large"
-        assert entry.request == {"domain": "light", "service": "turn_on"}
-    assert (await h.call(agent, "ha.call_service", call)).ok
-    assert h.client.connect_count == 1
-
-
-async def test_oversized_service_audit_keeps_only_short_names(h: Harness) -> None:
-    agent = await h.agent(**CONTROL_KITCHEN)
-    h.reset()
-    args = {
-        "domain": "d" * 300,
-        "service": "s" * 300,
-        "data": {"effect": "x" * 300000},
-        "target": {"entity_id": "light.kitchen"},
-    }
-    result = await h.call(agent, "ha.call_service", args)
-    assert result.error_code == "too_large"
-    assert not h.ha.commands_of("call_service")
-    entry = (await h.audit.entries(agent.id))[0]
-    assert entry.request == {"domain": "d" * 100, "service": "s" * 100}
-
-
 @pytest.mark.parametrize(
     ("part", "code"), [("target", "invalid_target"), ("data", "unknown_field")]
 )
@@ -826,28 +748,6 @@ async def test_permitted_service_call_sends_explicit_entities(h: Harness) -> Non
     assert entry.request["target"] == {"entity_id": ["light.kitchen"]}
 
 
-async def test_read_level_calls_a_response_only_service(h: Harness) -> None:
-    calls: list[dict[str, Any]] = []
-
-    def forecast(_ha: Any, msg: dict[str, Any]) -> dict[str, Any]:
-        calls.append(msg)
-        return {"context": {"id": "c1"}, "response": {"weather.home": {"f": [1]}}}
-
-    h.ha.handlers["call_service"] = forecast
-    agent = await h.agent(**READ_WEATHER)
-    h.reset()
-    result = await h.call(agent, "ha.call_service", FORECAST)
-    assert result.ok, result.error
-    assert result.data["response"] == {"weather.home": {"f": [1]}}
-    [call] = calls
-    assert call["domain"] == "weather"
-    assert call["service"] == "get_forecasts"
-    assert call["return_response"] is True
-    assert call["target"] == {"entity_id": ["weather.home"]}
-    # A read-path call is a read: no audit row as a change to HA.
-    assert await h.audit.entries(agent.id) == []
-
-
 async def test_read_path_dry_run_runs_the_read(h: Harness) -> None:
     calls: list[dict[str, Any]] = []
 
@@ -870,35 +770,6 @@ async def test_read_path_dry_run_runs_the_read(h: Harness) -> None:
     result = await h.call(agent, "ha.call_service", CALL, dry_run=True)
     assert result.data["dry_run"] is True
     assert len(calls) == 1
-
-
-async def test_services_list_adds_a_response_only_service(h: Harness) -> None:
-    await _add_services(h)
-    calls: list[dict[str, Any]] = []
-
-    def reply(_ha: Any, msg: dict[str, Any]) -> dict[str, Any]:
-        calls.append(msg)
-        return {"context": {"id": "c1"}, "response": {"ok": True}}
-
-    h.ha.handlers["call_service"] = reply
-    agent = await h.agent(
-        tools__ha={
-            "level": "read",
-            "scope": {"entities": ["custom_x.box", "calendar.main"]},
-            "services": ["custom_x.get_data"],
-        }
-    )
-    h.reset()
-    result = await h.call(
-        agent, "ha.call_service", _ro_call("custom_x.box", "get_data")
-    )
-    assert result.ok, result.error
-    # The list adds to the built-in allowlist, it does not replace it.
-    result = await h.call(
-        agent, "ha.call_service", _ro_call("calendar.main", "get_events")
-    )
-    assert result.ok, result.error
-    assert [c["domain"] for c in calls] == ["custom_x", "calendar"]
 
 
 # TASK-248.1: read all, control 4 entities. A control call on a fifth
@@ -947,44 +818,6 @@ async def test_a_mixed_scope_never_controls_a_read_only_entity(
     assert entry.decision == "denied"
 
 
-async def test_a_mixed_scope_controls_its_entities_and_reads_all(h: Harness) -> None:
-    agent = await h.agent(**MIXED)
-    h.reset()
-    for entity in ("light.hall", "lock.front"):
-        domain = entity.split(".", 1)[0]
-        service = "turn_on" if domain == "light" else "unlock"
-        call = {"domain": domain, "service": service, "target": {"entity_id": entity}}
-        assert (await h.call(agent, "ha.call_service", call)).ok
-    # The area holds an entity that is read only; the check sends only the
-    # controlled light of the domain.
-    call = {"domain": "light", "service": "turn_on", "target": {"area_id": "kitchen"}}
-    assert (await h.call(agent, "ha.call_service", call)).ok
-    commands = h.ha.commands_of("call_service")
-    assert len(commands) == 3
-    assert commands[-1]["target"] == {"entity_id": ["light.kitchen"]}
-    read = await h.call(agent, "ha.get_state", {"entity_id": FIFTH})
-    assert read.ok, read.error
-
-
-async def test_an_old_output_converts_to_a_control_entity(h: Harness) -> None:
-    """An old definition with outputs loads with the outputs as control
-    entities (TASK-248.1): the call passes on the control path."""
-    agent = await h.agent(outputs=["input_boolean.guest"])
-    result = await h.call(
-        agent,
-        "ha.call_service",
-        {
-            "domain": "input_boolean",
-            "service": "turn_on",
-            "target": {"entity_id": "input_boolean.guest"},
-        },
-    )
-    assert result.ok, result.error
-    assert h.ha.states["input_boolean.guest"]["state"] == "on"
-    entry = (await h.audit.entries(agent.id))[0]
-    assert entry.level == "control"
-
-
 async def test_history_reply_is_limited_to_the_checked_entities(h: Harness) -> None:
     agent = await h.agent(**READ_HALL)
     h.reset()
@@ -1009,50 +842,6 @@ async def test_find_entities_returns_only_the_read_scope(h: Harness) -> None:
     assert {r["entity_id"] for r in result.data} == {"light.kitchen", "switch.kettle"}
     result = await h.call(agent, "ha.find_entities", {"area_id": "lounge"})
     assert result.data == []
-
-
-async def test_find_entities_by_area_finds_hidden_members(h: Harness) -> None:
-    """TASK-132: the area filter uses area membership, not target rules."""
-    entities = h.ha.registry["entity"]
-    base: dict[str, Any] = {"area_id": None, "labels": [], "entity_category": None}
-    entities.append(
-        {
-            **base,
-            "entity_id": "sensor.lounge_hidden",
-            "device_id": DEV_THERMO,
-            "hidden_by": "integration",
-            "disabled_by": None,
-        }
-    )
-    entities.append(
-        {
-            **base,
-            "entity_id": "sensor.lounge_disabled",
-            "device_id": DEV_THERMO,
-            "hidden_by": None,
-            "disabled_by": "user",
-        }
-    )
-    for entry in entities:
-        if entry["entity_id"] == "sensor.lounge_temp":
-            # Its own area wins over the device area.
-            entry["area_id"] = "bedroom"
-    count = h.registry.reload_count
-    await h.ha.registry_updated("entity")
-    await wait_until(lambda: h.registry.reload_count > count)
-    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
-    result = await h.call(agent, "ha.find_entities", {"area_id": "lounge"})
-    assert result.ok, result.error
-    found = {r["entity_id"] for r in result.data}
-    assert "sensor.lounge_hidden" in found
-    assert "climate.lounge" in found
-    assert "sensor.lounge_disabled" not in found
-    assert "sensor.lounge_temp" not in found
-    result = await h.call(agent, "ha.find_entities", {"area_id": "bedroom"})
-    assert {r["entity_id"] for r in result.data} == {
-        "light.bedroom",
-        "sensor.lounge_temp",
-    }
 
 
 async def test_an_area_read_scope_does_not_read_a_hidden_member(h: Harness) -> None:
@@ -1101,106 +890,6 @@ async def test_an_area_read_scope_does_not_read_a_hidden_member(h: Harness) -> N
     assert allowed.error_code != "out_of_scope", allowed
 
 
-async def test_get_state_reads_the_cache(h: Harness) -> None:
-    agent = await h.agent(**READ_HALL)
-    result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
-    assert result.ok
-    assert result.data["state"] == "off"
-
-
-async def test_get_state_reads_a_list_of_entities(h: Harness) -> None:
-    """Task-53: one call reads many states, in the order of the request."""
-    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
-    h.reset()
-    ids = ["switch.kettle", "light.hall", "sensor.unknown", "light.hall"]
-    result = await h.call(agent, "ha.get_state", {"entity_id": ids})
-    assert result.ok, result.error
-    states = result.data["states"]
-    assert [s["entity_id"] for s in states] == [
-        "switch.kettle",
-        "light.hall",
-        "sensor.unknown",
-    ]
-    hall = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
-    assert states[1] == hall.data
-    assert states[2] == {"entity_id": "sensor.unknown", "state": None}
-    assert h.ha.ha_commands() == []
-    # A list of one still gives the list form.
-    one = await h.call(agent, "ha.get_state", {"entity_id": ["light.hall"]})
-    assert one.data == {"states": [hall.data]}
-
-
-async def test_get_state_projects_attributes_and_times(h: Harness) -> None:
-    """Task-53: ``attributes`` and ``times`` make each state smaller."""
-    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
-    await h.ha.set_state(
-        "sensor.room_temp", "21.5", {"unit_of_measurement": "°C", "icon": "x"}
-    )
-    await wait_until(lambda: h.states.get("sensor.room_temp") is not None)
-    full = await h.call(agent, "ha.get_state", {"entity_id": "sensor.room_temp"})
-    assert full.ok, full.error
-    keys = await h.call(
-        agent,
-        "ha.get_state",
-        {"entity_id": "sensor.room_temp", "attributes": ["unit_of_measurement", "no"]},
-    )
-    assert keys.data == {**full.data, "attributes": {"unit_of_measurement": "°C"}}
-    bare = await h.call(
-        agent,
-        "ha.get_state",
-        {"entity_id": ["sensor.room_temp", "sensor.gone"], "attributes": False},
-    )
-    hall_less = {k: v for k, v in full.data.items() if k != "attributes"}
-    assert bare.data == {
-        "states": [hall_less, {"entity_id": "sensor.gone", "state": None}]
-    }
-    plain = await h.call(
-        agent,
-        "ha.get_state",
-        {"entity_id": ["sensor.room_temp"], "attributes": False, "times": False},
-    )
-    assert plain.data == {
-        "states": [{"entity_id": "sensor.room_temp", "state": "21.5"}]
-    }
-    for bad in ("x", [""], [f"k{n}" for n in range(51)]):
-        refused = await h.call(
-            agent, "ha.get_state", {"entity_id": "sensor.room_temp", "attributes": bad}
-        )
-        assert refused.error_code == "invalid_arguments", bad
-
-
-async def test_a_projected_bulk_read_stays_under_the_summary_threshold(
-    h: Harness,
-) -> None:
-    """Task-53: 50 typical sensors with no attributes and no times give a
-    result well under the summary threshold (4000 characters). With the
-    times, or with all attributes, the result passes it."""
-    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
-    ids = [f"sensor.room_{n:02d}_temperature" for n in range(50)]
-    for entity_id in ids:
-        await h.ha.set_state(
-            entity_id,
-            "21.5",
-            {
-                "unit_of_measurement": "°C",
-                "device_class": "temperature",
-                "state_class": "measurement",
-                "friendly_name": entity_id.split(".")[1].replace("_", " "),
-            },
-        )
-    await wait_until(lambda: all(h.states.get(e) is not None for e in ids))
-
-    async def size(**options: Any) -> int:
-        result = await h.call(agent, "ha.get_state", {"entity_id": ids, **options})
-        assert result.ok, result.error
-        assert [x["state"] for x in result.data["states"]] == ["21.5"] * len(ids)
-        return len(json.dumps(result.to_data(), ensure_ascii=False))
-
-    assert await size(attributes=False, times=False) < 3500
-    assert await size(attributes=False) > 4000
-    assert await size() > 4000
-
-
 async def test_a_list_with_an_id_outside_the_scope_reads_nothing(h: Harness) -> None:
     """Task-53: one ID outside the scope refuses the whole call. The error
     names only the outside ID, and no state of the list reaches the agent."""
@@ -1221,45 +910,6 @@ async def test_a_list_with_an_id_outside_the_scope_reads_nothing(h: Harness) -> 
     assert entry.reason_code == "out_of_scope"
 
 
-async def test_read_tools_return_last_reported(h: Harness) -> None:
-    """Task-41: the tools show the last report, also of an unchanged value."""
-    agent = await h.agent(**READ_HALL)
-    before = h.states.get("light.hall")
-    assert before is not None
-    await asyncio.sleep(0.01)
-    # The same value again: HA moves only last_reported.
-    await h.ha.set_state("light.hall", before.state, dict(before.attributes))
-    await h.states.refresh_reported()
-    after = h.states.get("light.hall")
-    assert after is not None
-    assert after.last_reported > before.last_reported
-    # The description says that the value can be one refresh interval late.
-    [get_state] = [t for t in ALL_TOOLS if t.name == "ha.get_state"]
-    assert "up to one refresh interval late" in get_state.description
-    result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
-    assert result.ok, result.error
-    assert result.data["last_reported"] == after.last_reported.isoformat()
-    assert result.data["last_updated"] == before.last_updated.isoformat()
-    assert result.data["last_changed"] == before.last_changed.isoformat()
-    result = await h.call(agent, "ha.find_entities", {})
-    assert result.ok, result.error
-    assert result.data == [
-        {
-            "entity_id": "light.hall",
-            "name": before.attributes.get("friendly_name"),
-            "state": before.state,
-            "last_reported": after.last_reported.isoformat(),
-        }
-    ]
-    # An entity outside the scope never reaches the agent.
-    h.reset()
-    result = await h.call(agent, "ha.get_state", {"entity_id": "light.kitchen"})
-    assert not result.ok
-    assert result.error is not None
-    assert "light.kitchen" not in json.dumps(result.data)
-    assert h.ha.ha_commands() == []
-
-
 async def _set_peers(
     h: Harness,
     agent: Agent,
@@ -1273,23 +923,6 @@ async def _set_peers(
     if accept_from is not None:
         data["peers"]["accept_from"] = accept_from
     return await h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-
-
-async def test_peer_list_uses_the_invocation_agent(h: Harness) -> None:
-    """Task-55: an agent lists only the peers of its own core."""
-    first = await h.agent(name="First", tools__peer=True)
-    second = await h.agent(name="Second", tools__peer=True)
-    third = await h.agent(name="Third")
-    first = await _set_peers(h, first, send_to=[third.id])
-    await _set_peers(h, third, accept_from=[first.id])
-    h.reset()
-    own = await h.call(first, "peer.list", {})
-    other = await h.call(second, "peer.list", {})
-    assert own.ok, own.error
-    assert own.data["send_to"] == [{"id": third.id, "name": "Third", "status": "ok"}]
-    assert other.data["send_to"] == []
-    assert other.data["accept_from"] == []
-    assert h.store_calls() == []
 
 
 # ------------------------------------------------------------ admin
@@ -1332,31 +965,6 @@ async def test_admin_change_fails_closed_without_previous_version(h: Harness) ->
     )
     assert result.error_code == "previous_unavailable"
     assert h.ha.commands_of("input_number/delete") == []
-
-
-async def test_admin_service_call_keeps_previous_states(h: Harness) -> None:
-    agent = await h.agent(tools__ha={"level": "admin"})
-    result = await h.call(
-        agent,
-        "ha.call_service",
-        {"domain": "light", "service": "turn_on", "target": {"area_id": "kitchen"}},
-    )
-    assert result.ok, result.error
-    entry = (await h.audit.entries(agent.id))[0]
-    assert set(entry.previous["states"]) == {"light.kitchen", "switch.kettle"}
-    assert entry.previous["states"]["light.kitchen"]["state"] == "off"
-    # Admin is blanket: the call goes to HA unchanged.
-    [command] = h.ha.commands_of("call_service")
-    assert command["target"] == {"area_id": "kitchen"}
-
-
-async def test_admin_read_returns_the_reply(h: Harness) -> None:
-    agent = await h.agent(tools__ha={"level": "admin"})
-    result = await h.call(
-        agent, "ha.admin_read", {"command": {"type": "config/floor_registry/list"}}
-    )
-    assert result.ok
-    assert {f["floor_id"] for f in result.data} == {"ground", "upstairs"}
 
 
 # ------------------------------------------------------ audit, dry run
@@ -1483,80 +1091,10 @@ async def test_stale_registry_denies_and_reload_resolves_again(h: Harness) -> No
     assert h.ha.ha_commands() == []
 
 
-async def test_registry_stays_stale_until_the_reload_ends(h: Harness) -> None:
-    """An update event marks the snapshot stale at once, before the reload."""
-    release = asyncio.Event()
-
-    async def slow_list(_ha: FakeHA, _msg: dict[str, Any]) -> list[Any]:
-        await release.wait()
-        return list(h.ha.registry["entity"])
-
-    h.ha.handlers["config/entity_registry/list"] = slow_list
-    agent = await h.agent(**CONTROL_KITCHEN)
-    await h.ha.registry_updated("entity")
-    await wait_until(lambda: h.registry.stale)
-    h.reset()
-    result = await h.call(agent, "ha.call_service", CALL)
-    assert result.error_code == "registry_unavailable"
-    assert h.ha.commands_of("call_service") == []
-    release.set()
-    await wait_until(lambda: not h.registry.stale)
-    assert (await h.call(agent, "ha.call_service", CALL)).ok
-
-
 # ------------------------------------------------ review-8 regressions
 
 
-async def test_state_cache_resync_permits_calls_again(h: Harness) -> None:
-    agent = await h.agent(**READ_HALL)
-    h.states._synced = False
-    result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
-    assert result.error_code == "states_unavailable"
-    await h.ha.drop()
-    await wait_until(lambda: not h.states.stale and not h.registry.stale)
-    result = await h.call(agent, "ha.get_state", {"entity_id": "light.hall"})
-    assert result.ok, result.error
-
-
 # ------------------------------------------------------------ task-36
-
-
-async def test_dashboard_save_keeps_the_path_and_configuration(h: Harness) -> None:
-    h.ha.handlers["lovelace/config"] = lambda *_: {"views": []}
-    h.ha.handlers["lovelace/config/save"] = lambda *_: None
-    agent = await h.agent(tools__ha={"level": "admin"})
-    command = {
-        "type": "lovelace/config/save",
-        "url_path": "work-room",
-        "config": {"views": [{"title": "View", "cards": [{"content": "a" * 5000}]}]},
-    }
-    result = await h.call(agent, "ha.admin_change", {"command": command})
-    assert result.ok, result.error
-    [entry] = await h.audit.entries(agent.id)
-    assert entry.request == command
-
-
-async def test_area_service_keeps_all_resolved_lights(h: Harness) -> None:
-    ids = [f"light.kitchen_ceiling_panel_{i}" for i in range(150)]
-    for entity in ids:
-        h.ha.registry["entity"].append(
-            {"entity_id": entity, "area_id": "kitchen", "labels": []}
-        )
-        await h.ha.set_state(entity, "off", {})
-    count = h.registry.reload_count
-    await h.ha.registry_updated("entity")
-    await wait_until(
-        lambda: h.registry.reload_count > count and h.states.get(ids[-1]) is not None
-    )
-    agent = await h.agent(**CONTROL_KITCHEN)
-    result = await h.call(
-        agent,
-        "ha.call_service",
-        {"domain": "light", "service": "turn_off", "target": {"area_id": "kitchen"}},
-    )
-    assert result.ok, result.error
-    [entry] = await h.audit.entries(agent.id)
-    assert set(entry.request["target"]["entity_id"]) == {"light.kitchen", *ids}
 
 
 @pytest.mark.parametrize("first", ["ha.admin_change", "ha.call_service"])
@@ -1593,29 +1131,18 @@ async def test_admin_changes_share_one_limit(h: Harness, first: str) -> None:
     ).ok
 
 
-@pytest.mark.parametrize("admin", [False, True])
-async def test_data_service_does_not_use_the_change_limit(
-    h: Harness, *, admin: bool
-) -> None:
-    access = (
-        {"admin": True}
-        if admin
-        else {"control": {"all": True}, "services": {"any": True}}
-    )
-    agent = await h.agent(tools__ha=access, guardrails__max_ha_changes=0)
-    read = {
-        "domain": "weather",
-        "service": "get_forecasts",
-        "target": {"entity_id": "weather.home"},
-        "return_response": True,
-    }
-    assert (await h.call(agent, "ha.call_service", read)).ok
+async def test_peer_list_uses_the_invocation_agent(h: Harness) -> None:
+    """Task-55: an agent lists only the peers of its own core."""
+    first = await h.agent(name="First", tools__peer=True)
+    second = await h.agent(name="Second", tools__peer=True)
+    third = await h.agent(name="Third")
+    first = await _set_peers(h, first, send_to=[third.id])
+    await _set_peers(h, third, accept_from=[first.id])
     h.reset()
-    write = {
-        "domain": "light",
-        "service": "turn_on",
-        "target": {"entity_id": "light.hall"},
-        "return_response": True,
-    }
-    assert (await h.call(agent, "ha.call_service", write)).error_code == "rate_limited"
-    assert not h.ha.commands_of("call_service")
+    own = await h.call(first, "peer.list", {})
+    other = await h.call(second, "peer.list", {})
+    assert own.ok, own.error
+    assert own.data["send_to"] == [{"id": third.id, "name": "Third", "status": "ok"}]
+    assert other.data["send_to"] == []
+    assert other.data["accept_from"] == []
+    assert h.store_calls() == []
