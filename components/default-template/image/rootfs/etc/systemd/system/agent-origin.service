@@ -1,0 +1,19 @@
+[Unit]
+Description=Make hagent the git origin of the agent
+# set-origin makes this file when its work is done.
+ConditionPathExists=!/var/lib/agentd/origin-is-set
+StartLimitIntervalSec=0
+
+[Service]
+# Not oneshot: the start of the machine must not wait for it.
+Type=exec
+ExecStart=/usr/local/lib/hagent/set-origin
+Restart=on-failure
+RestartSec=10
+RestartSteps=6
+RestartMaxDelaySec=3600
+StateDirectory=agentd
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

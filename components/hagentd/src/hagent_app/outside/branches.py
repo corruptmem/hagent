@@ -71,6 +71,7 @@ _OLD_STORE = re.compile(r"([0-9a-f]{32})\.git")
 _ENDED: Final = "a person ended or changed the access of this program"
 _FAULT: Final = "hagent could not take the push; try again later"
 _GONE: Final = "the client went away"
+_NO_ROOM: Final = "the connected programs use too much disk space of this agent"
 _OFF: Final = "the agent is turned off"
 _MOVED: Final = "the branch moved; push again"
 _NO_BRANCH: Final = "hagent has no such branch"
@@ -305,8 +306,11 @@ class ProgramBranches:
         ):
             await git.remove(path)
             there = {}
-        if there == wanted and await git.whole(path):
+        whole = await git.whole(path)
+        if there == wanted and whole:
             return
+        if not whole and not await repos.origins.room_of_view(key_of(agent_id, name)):
+            raise RepoError("too_large", _NO_ROOM)
         await git.init(path)
         await git.move(
             path,
@@ -379,6 +383,12 @@ class ProgramBranches:
             branch = f"{namespace(access.id, access.program)}/{push.branch}"
             try:
                 if push.new != ZERO:
+                    if not await self._room(agent_id, name, size):
+                        # The view keeps the replaced commits of the program.
+                        await self.git.remove(view)
+                        await self._follow(repos, now, agent_id, name, view)
+                        if not await self._room(agent_id, name, size):
+                            raise PushError(_NO_ROOM, push)
                     async with place():
                         await self._receive(
                             repos, access, key, push, body, size, view, stop
@@ -394,6 +404,12 @@ class ProgramBranches:
         if refused is not None:
             raise PushError(refused, push)
         return branch
+
+    async def _room(self, agent_id: str, name: str, size: int) -> bool:
+        # The step can drop objects of the store, so it needs the lock: another push
+        # writes its objects before its ref. The view and the store get the commits.
+        async with self._repos().store(agent_id, name) as (key, _way):
+            return await self._repos().origins.room_of_programs(key, 2 * size)
 
     async def _check(
         self, repos: MachineRepos, key: str, push: Push, view: Path
@@ -430,9 +446,6 @@ class ProgramBranches:
     ) -> None:
         """Let git check the push and write it into the view."""
         git = self.git
-        if not await repos.origins.room_of_programs(key, 2 * size):
-            msg = "the branches of the programs use too much disk space"
-            raise PushError(msg, push)
         if stop():
             raise PushError(_GONE, push)
         try:

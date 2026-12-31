@@ -412,8 +412,8 @@ a program finds and calls tools. `api.md` ("Connected programs") lists the tools
   git. They are public, so they hold nothing of the installation. With the login off, they
   do not exist. `api.md` ("Connected programs") describes them.
 - No program writes a file of an agent directly. It clones a repository with git and
-  pushes a branch. The branch becomes a **proposal**: the agent gets a message, and it merges
-  or declines the change (`design-machine.md` section 21.10).
+  pushes a branch. The agent sees the branch in its own git origin. It gets a message, and
+  it merges the branch or not (`design-machine.md` section 21.10).
 
 ### 6.2 Installation
 

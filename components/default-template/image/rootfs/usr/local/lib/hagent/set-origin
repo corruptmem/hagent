@@ -1,0 +1,22 @@
+#!/bin/sh
+# Make hagent the git origin of /srv/agent, at the first start of the machine.
+# agent-origin.service runs it until it works. It changes nothing of an agent that
+# has another origin already.
+set -eu
+name=agent
+address="http://127.0.0.1:3180/git/$name.git"
+end() {
+    echo "$1"
+    touch /var/lib/agentd/origin-is-set
+    exit 0
+}
+
+cd /srv/agent
+now=$(git remote get-url origin 2> /dev/null || true)
+[ -z "$now" ] || [ "$now" = "$address" ] || end "/srv/agent has another origin"
+# With no path, hagent is the origin.
+answer=$(/hagent/bin/hagent-cli repo set "$name" --json)
+echo "$answer" | grep -Eq '"way": *"origin"' || end "hagent is not the origin of $name"
+[ -n "$now" ] || git remote add origin "$address"
+git push --quiet --set-upstream origin main
+end "hagent is the origin of /srv/agent"

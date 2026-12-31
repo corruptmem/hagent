@@ -2389,7 +2389,9 @@ outside address before it opens.",
         notes: "The field way of the answer says how your commits get to hagent. origin: use the \
 address in the field origin with git, for example git remote add origin <origin>, git fetch origin \
 and git push origin main. git needs no credential. copy: hagent reads the branch main from PATH, \
-and the origin is closed. Only the operator changes the way of a repository and sets its remote.",
+and takes no push of it. In both ways, http://127.0.0.1:3180/git/NAME.git gives git the branches \
+program/PROGRAM/BRANCH that connected programs pushed. Merge one, or delete it with git push \
+ADDRESS --delete BRANCH. Only the operator changes the way of a repository and sets its remote.",
         ..DEFAULT
     },
     Command {

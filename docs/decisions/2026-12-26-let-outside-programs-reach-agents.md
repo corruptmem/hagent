@@ -20,7 +20,7 @@ text of an attacker, and its secret lies on another computer.
 | Access | The record of this decision: the person, the agents and the permissions. |
 | Authorisation server | The part of OAuth that asks the person and gives out the secrets. |
 | MCP | Model Context Protocol, a standard with which a program finds and calls tools. |
-| Proposal | A git branch that a program pushes, and that the agent can merge. |
+| Branch of a program | A git branch that a program pushes, and that the agent can merge. |
 
 ## Decision
 
@@ -44,8 +44,10 @@ text of an attacker, and its secret lies on another computer.
   nobody committed, for example keys. The MCP tools read the last commit of `main` and hide the
   secrets that the app knows. `git clone` gives the full history and hides nothing. The consent
   page says so.
-- **A program changes files only through a proposal.** It pushes a branch to a separate
-  repository of the app. The agent fetches the branch, reviews it, tests it and merges it.
+- **A program changes files only through a branch of its own.** It pushes the branch to
+  hagent. The agent fetches it from its git origin, reviews it, tests it and merges it.
+  TASK-299.2 removed the first form, a **proposal** with a state and its own commands: git
+  has branches, merges and deletes already.
 
 Trade-offs:
 

@@ -83,7 +83,6 @@ variables for each later `fetch` and `push`.
 | `ls AGENT REPO [PATH]` | List a folder of a repository |
 | `cat AGENT REPO PATH` | Print a text file of a repository |
 | `clone AGENT REPO [DIR]` | Clone a repository with git |
-| `proposals` | List the changes that this program proposed |
 | `git-credential get\|store\|erase` | Give git the secret. `clone` sets it up |
 
 - `AGENT` is the name or the ID of an agent.

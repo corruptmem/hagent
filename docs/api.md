@@ -252,23 +252,6 @@ There are at most 200 programs (409 `too_many`).
 `DELETE api/programs/{program_id}` ends it at once. Both give 404 `not_found` for an unknown
 ID. Each change sends the event topic `programs`.
 
-`GET api/programs/proposals` lists the changes that the programs proposed
-(`design-machine.md` section 21.10): the open ones first, then the newest, at most 50. It
-also lists the ones of an ended access. With the login off, the list is empty.
-
-```json
-{"proposals": [{"id": "prop-<32 hex>", "program": "Claude Code",
-   "user_name": "Person A", "agent_id": "<agent ID>", "repository": "garden",
-   "branch": "fix/water", "commit": "<40 hex>", "title": "Water later",
-   "state": "declined", "note": "The tests fail",
-   "created_at": "...", "updated_at": "..."}]}
-```
-
-- `state` is `open`, `merged`, `declined` or `withdrawn`. `note` is the reason of the
-  agent for `declined`, else `null`.
-- `title`, `branch`, `program` and the names are data of the program. Each change of a
-  proposal sends the event topic `programs`.
-
 **The texts for a program that knows only the address** (TASK-298). They tell a coding agent
 how to sign in, send messages and propose changes. They need no session:
 
@@ -331,14 +314,10 @@ their handshake. It holds no state between requests.
 | `get_reply` | `message` | `message_id`, `wait_seconds` |
 | `list_files` | `read` | `agent`, `repository`, `path` |
 | `read_file` | `read` | `agent`, `repository`, `path` |
-| `list_proposals` | `propose` | none |
 
 - `agent` is the ID or the name of an agent of the access.
-- `list_agents` gives `git_urls` for each agent when the access has `read`: the name of each
+- `list_agents` gives `permissions`: what the access allows. It gives `git_urls` for each agent when the access has `read`: the name of each
   repository and its address for `git clone`.
-- `list_proposals` gives the proposals of this access: `id`, `agent_id`, `repository`,
-  `branch`, `commit`, `title`, `state` (`open`, `merged`, `declined` or `withdrawn`),
-  `note`, `created_at`, `updated_at` and `ended_at`.
 - `send_message` and `get_reply` give `{"message_id", "agent_id", "status", "replies"}`.
   `status` is `waiting`, `working`, `done` or `failed`.
 - A program can send 120 messages in an hour. A git push counts as one.
@@ -360,8 +339,8 @@ their handshake. It holds no state between requests.
 | `POST /git/{agent}/{repository}/git-receive-pack` | `propose` |
 
 `{repository}` is the name of the repository with `.git` at its end.
-A clone gives `main` only. A push takes one branch that is not `main`, and it makes or
-updates a **proposal**: a change that the agent can merge or decline.
+A clone gives `main` and the branches of the program. A push makes, moves or deletes one
+branch that is not `main`. The agent sees it as `program/<program>/<branch>` of its origin.
 `design-machine.md` section 21.10 gives the rules, the limits and the errors.
 
 **The command-line program.** `GET /hagent-remote` gives `hagent-remote` as plain text
@@ -6364,7 +6343,7 @@ one scan. The response has these fields.
 - `retention` gives the last completed run of each scheduled cleanup
   of the main database. The radio store has its own cleanup.
   The keys are `agent_retention`, `record_retention`, `files`, `traces`,
-  `scheduler`, `proposals` and `versions`. Each value is null until the
+  `scheduler` and `versions`. Each value is null until the
   first run after the update. Then it holds `finished_at` in UTC and
   `deleted`, a map of counts by table or kind of item. The counts cover
   direct deletions, including orphan files and snapshots. A missing count
@@ -6403,7 +6382,7 @@ Each later message has this form:
 | `agents` | `deleted` | none |
 | `settings` | `updated` | none. `id` is `settings`. The app sends it after each change of the settings or of an API key. |
 | `maintenance` | `updated` | none. `id` is `maintenance`. The app sends it after each change of a planned stop or of the maintenance mode, also when an agent is ready (TASK-288). |
-| `programs` | `updated` | none. `id` is `programs`. The access of a connected program or a proposal changed. |
+| `programs` | `updated` | none. `id` is `programs`. The access of a connected program changed. |
 | `github` | `updated` | none. `id` is `github`. The app sends it after each change of the GitHub connection (TASK-66.11.1). |
 | `invocations` | `activity` | `running`: the number of invocations of the agent that run now. The app sends it when an invocation starts or ends. `id` is the agent ID. |
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |

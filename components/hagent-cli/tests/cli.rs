@@ -785,15 +785,6 @@ fn a_text_output_has_no_control_characters() {
     fs::remove_file(path).unwrap();
 }
 
-#[test]
-fn the_help_of_a_bundle_speaks_of_no_event() {
-    let channel = drafts(None);
-    let found = channel.run(&["proposal", "bundle", "--help"], b"");
-    let line = found.out.lines().find(|l| l.contains("not_ready")).unwrap();
-    assert!(line.contains("not ready yet"), "{line}");
-    assert!(!line.contains("event"), "{line}");
-}
-
 /// The one JSON object on stderr.
 fn error_of(found: &Done) -> Value {
     assert_eq!(found.err.lines().count(), 1, "{}", found.err);

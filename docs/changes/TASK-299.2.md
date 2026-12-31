@@ -1,0 +1,5 @@
+- A connected program pushes a plain git branch, and the agent sees it as `program/<program>/<branch>` of its origin (TASK-299.2). The agent uses `git fetch origin`, `git merge` and `git push origin --delete`. The branch stays in hagent and never goes to GitHub. A program can replace and delete only its own branches, and never changes `main`.
+- The agent gets one inbox item (`origin_moved`) when another writer adds commits to `main` or a program pushes a branch. Several changes in a short time give one item.
+- With the automatic copy, the agent can now fetch `main` and the branches of the programs from the address of its repository. Its push stays closed.
+- Removed: the proposals of connected programs, with `hagent-cli proposal`, `hagent-remote proposals`, the MCP tool `list_proposals`, the routes `/proposals` and `api/programs/proposals`, and the list in the settings. At its start, the app makes a branch of each open proposal. Make a backup of the data folder before the update: this is the way back.
+- A new machine of the default agent has hagent as the git origin of its own code in `/srv/agent`.

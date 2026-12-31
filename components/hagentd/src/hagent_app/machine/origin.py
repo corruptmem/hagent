@@ -977,13 +977,26 @@ class Origins:
     async def room_of_programs(self, key: str, more: int) -> bool:
         """The programs can fill half of a store and half of the space of an agent. So
         they never stop the agent."""
-        repo, limits = self.repo(key), self.limits
-        if await asyncio.to_thread(_size, repo) + more > limits.store_bytes // 2:
-            await self.store.pack(repo)
-            if await asyncio.to_thread(_size, repo) + more > limits.store_bytes // 2:
-                return False
+        repo = self.repo(key)
+        for again in (True, False):
+            size = await asyncio.to_thread(_size, repo)
+            if size + more <= self.limits.store_bytes // 2 and await self._half_free(
+                repo, more
+            ):
+                return True
+            if again:
+                # Without the commits that no branch has any more.
+                await self.store.pack(repo)
+        return False
+
+    async def room_of_view(self, key: str) -> bool:
+        """A new view of a program can be as large as the store."""
+        repo = self.repo(key)
+        return await self._half_free(repo, await asyncio.to_thread(_size, repo))
+
+    async def _half_free(self, repo: Path, more: int) -> bool:
         total = await asyncio.to_thread(_size, repo.parent.parent)
-        return total + more <= limits.agent_bytes // 2
+        return total + more <= self.limits.agent_bytes // 2
 
     async def push(  # noqa: PLR0911, PLR0913 - a return for each answer
         self,

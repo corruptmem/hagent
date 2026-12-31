@@ -59,7 +59,6 @@ from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.maintenance.service import Maintenance
 from hagent_app.outputs import OutputsComponent
-from hagent_app.outside.proposals import Proposals
 from hagent_app.pins import store as pin_store
 from hagent_app.pins.component import MAX_NOTICES, PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
@@ -227,9 +226,6 @@ async def chat_env(  # noqa: PLR0915 - one start for each part
             # The routes of the config files need a link to HA (TASK-300).
             tools.files = machine.files_link = FakeConfigFiles()
             await tools.start(ctx)
-            proposals = Proposals(machine)
-            await proposals.start(h.db, tmp_path, None, None)
-            machine.proposals = proposals
         chat = ChatComponent(router)
         pins = PinsComponent(chat)
         notifier = FakeNotifier()
@@ -293,7 +289,6 @@ async def chat_env(  # noqa: PLR0915 - one start for each part
             await router.stop()
             await machine.stop()
             if tools is not None:
-                await proposals.stop()
                 await tools.stop()
             await pins.stop()
             await asyncio.to_thread(DESCRIPTORS.check, NO_MACHINES)

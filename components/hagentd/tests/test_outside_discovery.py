@@ -293,8 +293,6 @@ def test_the_tables_are_the_ones_of_the_program_and_the_tools() -> None:
         )
     }
     known = {t.name: set(t.schema["properties"]) for t in TOOLS}
-    # The skill about changes has the proposals.
-    assert known.pop("list_proposals") == set()
     assert tools == known
     codes = {int(n) for n in re.findall(r"^\| (\d) \| ", messages, re.M)}
     assert codes == {
