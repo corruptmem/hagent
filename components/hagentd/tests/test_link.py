@@ -36,6 +36,7 @@ from hagent_app.agents import Agent, AgentDefinition, AgentService
 from hagent_app.app import AppContext, Component, default_components
 from hagent_app.common.attachments import Attachment
 from hagent_app.config import Config
+from hagent_app.ha.config_files import FileError
 from hagent_app.http import ApiError, HttpServer
 from hagent_app.http.events import ChangeEvents
 from hagent_app.ingress import IngressGuard
@@ -618,12 +619,15 @@ async def test_the_state_counts_the_links_and_holds_no_secret(env: Env) -> None:
             return await resp.json()
 
     async with allowed(env) as base:
-        assert await state(base) == {"connections": 0}
+        assert await state(base) == {"connections": 0, "config_files": "no_link"}
         ws = await env.connect()
         assert (await receive(ws))["type"] == "hello"
-        assert await state(base) == {"connections": 1}
+        assert await state(base) == {
+            "connections": 1,
+            "config_files": "old_integration",
+        }
         await env.link.renew_secret()
-        assert await state(base) == {"connections": 0}
+        assert await state(base) == {"connections": 0, "config_files": "no_link"}
         await ws.close()
 
 
@@ -1166,7 +1170,7 @@ async def test_hello_keeps_protocol_1_and_adds_the_revision(env: Env) -> None:
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 26)
+    assert (hello["protocol"], hello["revision"]) == (1, 27)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -2186,3 +2190,67 @@ async def test_an_invoke_carries_its_result_key(env: Env) -> None:
     answer = await command(ws, ident + 1, "invoke", agent_id=agent.id, **fields)
     assert answer["error"]["code"] == "invalid_message"
     assert await keys() == want
+
+
+# ----------------------------------------------------- the config files of HA
+
+
+async def test_the_config_files_over_the_link(env: Env) -> None:
+    """TASK-300: a question with an ID, and one answer without a response."""
+    link = env.link
+    assert link.files_state().name == "no_link"
+    old = await env.connect(revision=PROTOCOL_REVISION - 1)
+    assert (await receive(old))["type"] == "hello"
+    assert link.files_state().name == "old_integration"
+    with pytest.raises(FileError, match="must update the hagent integration"):
+        await link.ask_files("list", {}, 1)
+    ws = await env.connect(revision=PROTOCOL_REVISION)
+    assert (await receive(ws))["type"] == "hello"
+    assert link.files_state().name == "unknown"
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    state = {"type": "config_files_state", "allowed": False, "boot": "b1"}
+    await ws.send_json(state)
+    await wait_until(lambda: link.files_state().name == "off")
+    with pytest.raises(FileError, match="Configure"):
+        await link.ask_files("write", {}, 1)
+    await ws.send_json({**state, "allowed": True})
+    await wait_until(lambda: link.files_state().name == "on")
+    assert link.files_state().boot == "b1"
+
+    async def answer(**fields: Any) -> dict[str, Any]:
+        asked = await receive_type(ws, "config_files")
+        await ws.send_json({"type": "config_files_result", "id": asked["id"], **fields})
+        return asked
+
+    asking = asyncio.create_task(link.ask_files("read", {"path": "a.yaml"}, 5))
+    asked = await answer(ok=True, data={"content": "x"})
+    assert (asked["op"], asked["path"]) == ("read", "a.yaml")
+    assert await asking == {"content": "x"}
+    assert set(state) == set(fixture["config_files_state"])
+    assert set(asked) - {"path"} <= set(fixture["config_files"])
+    for error, code in (
+        ({"code": "invalid", "message": "line 4"}, "invalid"),
+        ({"code": "new_code", "message": "line 4"}, "failed"),
+    ):
+        asking = asyncio.create_task(link.ask_files("write", {}, 5))
+        await answer(ok=False, error=error)
+        with pytest.raises(FileError, match="line 4") as err:
+            await asking
+        assert (err.value.code, err.value.unsure) == (code, False)
+    asking = asyncio.create_task(link.ask_files("write", {}, 5))
+    await answer()
+    with pytest.raises(FileError, match="wrong answer"):
+        await asking
+    # No answer in time, and a cut connection: nobody knows what HA did.
+    with pytest.raises(FileError) as err:
+        await link.ask_files("write", {}, 0.05)
+    assert err.value.unsure
+    asking = asyncio.create_task(link.ask_files("write", {}, 5))
+    while (await receive_type(ws, "config_files"))["op"] != "write":
+        pass
+    await ws.close()
+    with pytest.raises(FileError) as err:
+        await asking
+    assert err.value.unsure
+    await wait_until(lambda: link.files_state().name == "old_integration")
+    await old.close()

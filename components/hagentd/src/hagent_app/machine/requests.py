@@ -36,7 +36,6 @@ from hagent_app.machine.inbox import Inbox, InboxError, inbox_name, insert_item,
 from hagent_app.machine.messages import APP_UNPIN, Messages, post_id
 from hagent_app.machine.request_kinds import (
     CARD_KINDS,
-    CHANGE_KIND,
     CardKind,
     parse_request,
 )
@@ -80,6 +79,11 @@ def parse_id(value: Any) -> str | None:
 def kind_of(row: sqlite3.Row) -> CardKind[Any]:
     """The kind of a stored request."""
     return CARD_KINDS[row["kind"]]
+
+
+def is_change(row: sqlite3.Row) -> bool:
+    """True if an approval writes something into HA."""
+    return kind_of(row).writes
 
 
 def access_of(row: sqlite3.Row) -> Any:
@@ -157,7 +161,7 @@ def find_open(
 
 def not_writing(row: sqlite3.Row) -> None:
     """Raise ``conflict`` while the app writes the change to HA (TASK-290)."""
-    if row["kind"] == CHANGE_KIND.name and access_of(row).started is not None:
+    if is_change(row) and access_of(row).started is not None:
         msg = (
             f"hagent waits for the answer of Home Assistant about the change "
             f"{request_id(row['id'])}. A person can end the wait on its card"

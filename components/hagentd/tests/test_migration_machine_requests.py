@@ -20,6 +20,7 @@ VERSION = 20261210051033
 KINDS_VERSION = 20261229040241
 AUTOMATIONS_VERSION = 20261230024137
 NOTES_VERSION = 20261230025253
+FILES_VERSION = 20261231141601
 NOW = "2026-12-10T00:00:00+00:00"
 DEFINITION = {
     "kind": "machine",
@@ -121,11 +122,16 @@ def test_the_automations_keep_each_old_request(tmp_path: Path) -> None:
     assert AUTOMATIONS_VERSION in migrate(conn, default_source())
     assert [dict(r) for r in conn.execute(read)] == old
     found = {r["name"] for r in conn.execute(indexes)}
-    assert found == names | {"machine_requests_operation"}
-    for number, kind in ((20, "automations"), (21, "automation_change")):
+    assert found == names | {
+        "machine_requests_operation",
+        "machine_requests_file_operation",
+        "machine_requests_files",
+    }
+    kinds = ("automations", "automation_change", "config_files", "file_change")
+    for number, kind in enumerate(kinds, start=20):
         conn.execute(insert, (number, kind, agent.id, kind, NOW, NOW, NOW))
     with pytest.raises(sqlite3.IntegrityError):
-        conn.execute(insert, (22, "b", agent.id, "budget", NOW, NOW, NOW))
+        conn.execute(insert, (30, "b", agent.id, "budget", NOW, NOW, NOW))
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()
@@ -167,4 +173,45 @@ def test_the_notes_change_no_request(tmp_path: Path) -> None:
         " IN ('notes.set', 'notes.restore') ORDER BY id DESC"
     ).fetchall()
     assert "tool_audit_notes" in str([tuple(r) for r in plan])
+    conn.close()
+
+
+def test_the_config_files_keep_each_request(tmp_path: Path) -> None:
+    """TASK-300: the table is built again. The rows and the pending operation of an
+    automation stay. The contents of a change go with its request."""
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, before(tmp_path, FILES_VERSION))
+    agent = old_agent(conn, DEFINITION)
+    insert = (
+        "INSERT INTO machine_requests (rowid, id, agent_id, kind, state, reason,"
+        " access, message_id, decision, created_at, expires_at, updated_at, undos,"
+        " inbox, seen_version) VALUES"
+        " (?, ?, ?, ?, 'open', 'x', ?, 'm', '{}', ?, ?, ?, '[1]', 'sensors', 4)"
+    )
+    pending = '{"automation_id": "7", "started": {"id": "o"}}'
+    for number, kind, access in (
+        (9, "notes", "true"),
+        (4, "automation_change", pending),
+    ):
+        conn.execute(insert, (number, kind, agent.id, kind, access, NOW, NOW, NOW))
+    conn.commit()
+    read = "SELECT rowid AS n, * FROM machine_requests ORDER BY rowid"
+    old = [tuple(r) for r in conn.execute(read)]
+    assert FILES_VERSION in migrate(conn, default_source())
+    assert [tuple(r) for r in conn.execute(read)] == old
+    started = '{"started": {"id": "o"}}'
+    row = (20, "f", agent.id, "file_change", started, NOW, NOW, NOW)
+    conn.execute(insert, row)
+    for again in (
+        (21, "b", agent.id, "automation_change", pending, NOW, NOW, NOW),
+        (22, "c", agent.id, "file_change", started, NOW, NOW, NOW),
+    ):
+        with pytest.raises(sqlite3.IntegrityError):  # one pending operation
+            conn.execute(insert, again)
+    conn.execute("INSERT INTO machine_request_files VALUES ('f', 'a.yaml', 'x', NULL)")
+    conn.execute("DELETE FROM machine_requests WHERE id = 'automation_change'")
+    count = "SELECT count(*) FROM machine_request_files"
+    assert conn.execute(count).fetchone()[0] == 1
+    conn.execute("DELETE FROM machine_requests WHERE id = 'f'")
+    assert conn.execute(count).fetchone()[0] == 0
     conn.close()

@@ -1,9 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1, revision 26 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 27 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
-    "revision": 26,
+    "revision": 27,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -364,5 +364,40 @@
     "id": 7,
     "success": true,
     "data": {}
+  },
+  "config_files": {
+    "type": "config_files",
+    "id": "0123456789abcdef0123456789abcdef",
+    "op": "write",
+    "operation": "fedcba9876543210fedcba9876543210",
+    "undo": false,
+    "no_undo": null,
+    "files": [
+      {
+        "path": "packages/heating.yaml",
+        "base": "0000000000000000000000000000000000000000000000000000000000000000",
+        "content": "input_boolean:\n  frost_guard:\n"
+      }
+    ]
+  },
+  "config_files_result": {
+    "type": "config_files_result",
+    "id": "0123456789abcdef0123456789abcdef",
+    "ok": true,
+    "data": {
+      "state": "done",
+      "boot": "boot-1",
+      "written_at_boot": "boot-1",
+      "reload": ["input_boolean.reload"],
+      "restart": [],
+      "unused": [],
+      "unchecked": [],
+      "no_undo": null
+    }
+  },
+  "config_files_state": {
+    "type": "config_files_state",
+    "allowed": true,
+    "boot": "boot-1"
   }
 }

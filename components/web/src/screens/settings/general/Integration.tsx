@@ -40,6 +40,17 @@ export function Integration() {
           {INTEGRATION.newSecret}…
         </button>
       </div>
+      {state.data && state.data.connections > 0 ? (
+        <>
+          <p>
+            {INTEGRATION.filesLabel}{" "}
+            {INTEGRATION.filesState[state.data.config_files]}
+          </p>
+          {INTEGRATION.files[state.data.config_files] ? (
+            <p>{INTEGRATION.files[state.data.config_files]}</p>
+          ) : null}
+        </>
+      ) : null}
       {open ? (
         <NewSecretDialog
           onClose={() => {

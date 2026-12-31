@@ -173,6 +173,9 @@ END
 # A request for a larger machine. Give the new total, not the difference.
 # See "The limits of your machine".
 /hagent/bin/hagent-cli request create-limits --reason 'The import needs 1.5 GiB at its peak' --memory 2048
+
+# A request for the right to the config files of Home Assistant. See "Config files".
+/hagent/bin/hagent-cli request create-config-files --reason 'To move the heating to a package'
 ```
 
 - These commands do not wait. End the turn after a question or a request.
@@ -181,8 +184,9 @@ END
   `conflict` means that the allowlist has each host already. It does not say that
   the host answers.
 - An older app does not know `request create-egress`, `request create-radio`,
-  `request create-notes`, `request create-automations` and `request create-limits`.
-  Then ask the operator in the chat.
+  `request create-notes`, `request create-automations`,
+  `request create-config-files` and `request create-limits`. Then ask the operator in
+  the chat.
 - A command that failed sent nothing. Read its error, and tell the operator in
   another way when they must know.
 - Do not repeat a message in your answer: the chat shows both.
@@ -461,6 +465,43 @@ An automation is a rule of Home Assistant: triggers, conditions and actions.
   repeat it in a room or to another agent.
 - An automation can call you (`hagent.invoke`). Do not make a loop: an automation
   that starts you must not start because of your own work.
+
+### Config files
+
+Home Assistant reads its YAML files (`configuration.yaml`, `packages/`, `scripts.yaml`
+and others) from its config folder. `hagent-cli help config-file` lists the commands.
+Each one fails with `scope_denied` until you have the right. Ask with
+`hagent-cli request create-config-files`.
+
+- For an automation, use the automation commands. Use the files only for what has no
+  other means, for example a helper, a template sensor or a package.
+- Read the file first: `hagent-cli config-file get PATH --output FILE`. Keep the
+  digest. Change only what the job needs, and keep the comments.
+- Send all files of one change in one `hagent-cli config-file propose`. Home Assistant
+  gets all of them or none. A new file must also be in the configuration: look for
+  `packages: !include_dir_named packages` or an `!include` that takes it. A new
+  `!include` cannot use `..` or an absolute path.
+- Home Assistant checks the whole configuration first. That can take some minutes. If
+  the command fails with `bad_request`, read the errors, correct the files and send
+  the change again.
+- A person sees the difference and approves each change. No right goes past that. The
+  answer `state: open` means that it waits. End the turn: the decision comes to you as
+  a `request_decision`. Give a `--reason` that a person understands.
+- `unchecked` of the change names integrations that Home Assistant did not check yet. Look
+  at their options again yourself, and tell the operator the names. The full check runs
+  after the approval, before the write.
+- `no_undo` says why a person cannot undo the change. Tell the operator this reason. A
+  change that cannot be undone for another cause fails: read the error, and send smaller
+  changes or keep the line that it names.
+- `conflict` means that a file changed after you read it. Read it again, and make your
+  change on the new content.
+- The write does not make the change active. `reload` and `restart` of the change say
+  what is necessary. A person starts it from the card. Tell the operator.
+- Never write a password, a key or a token into a file. Write `!secret NAME`, and ask
+  the operator to add NAME to `secrets.yaml`. You cannot read or change that file.
+- A file can hold private data. Do not repeat it in a room or to another agent.
+- `ha_unavailable` can mean that the option for config files is off in Home Assistant.
+  The message says where to turn it on. Tell the operator these words.
 
 ## The limits of your machine
 

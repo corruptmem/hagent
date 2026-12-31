@@ -325,7 +325,8 @@ export interface HaGrant extends RequestGrant {
 }
 
 /** The grant of a request for hosts or for the radio data (TASK-260): `add`
- * names the hosts that go into `machine.egress`, or `radio` or `notes`. For the
+ * names the hosts that go into `machine.egress`, or `radio`, `notes` or
+ * `config_files`. For the
  * rights on automations it names `view`, `run`, `run:<entity ID>` and `propose`. */
 export interface PartGrant extends RequestGrant {
   add: string[];
@@ -446,6 +447,12 @@ export interface NotesRequest extends RequestOf<boolean, PartGrant> {
   notes: boolean;
 }
 
+/** A request for the right to the config files of HA (TASK-300). */
+export interface ConfigFilesRequest extends RequestOf<boolean, PartGrant> {
+  kind: "config_files";
+  config_files: boolean;
+}
+
 /** A request for rights on the automations of HA (TASK-290). */
 export interface AutomationsRequest extends RequestOf<
   AutomationAccess,
@@ -461,6 +468,7 @@ export type AccessRequest =
   | EgressRequest
   | RadioRequest
   | NotesRequest
+  | ConfigFilesRequest
   | AutomationsRequest;
 
 /** The facts of a new or changed automation. The content is not here: the card
@@ -511,10 +519,82 @@ export interface LimitsRequest extends RequestOf<LimitsAccess, RequestGrant> {
   } | null;
 }
 
+/** One file of a change of config files. */
+export interface ChangedFile {
+  path: string;
+  action: "add" | "edit" | "delete";
+  /** The digests of the content before and after. Null is no file. */
+  base: string | null;
+  digest: string | null;
+  /** True for a file that HA writes itself, for example `scripts.yaml`. */
+  ha_writes: boolean;
+}
+
+/** The facts of a change of config files (TASK-300). The content is not here:
+ * the card reads it on its own (`FileContent`). */
+export interface FileChange {
+  files: ChangedFile[];
+  /** An approval names it. It stands for each path with its old and new content. */
+  digest: string;
+  /** The reload actions that make the change active, for example
+   * `input_boolean.reload`. */
+  reload: string[];
+  /** The integrations that need a restart of HA. */
+  restart: string[];
+  /** The files that the configuration does not use. */
+  unused: string[];
+  /** The integrations that the check left out. Before the write: HA does not run
+   * them yet, or their package is not there. After the write: only the package. */
+  unchecked: string[];
+  /** Why an undo of the change cannot work, or null. The digest covers it. */
+  no_undo: string | null;
+  /** Null before the write. False while a reload or a restart is necessary. */
+  active: boolean | null;
+  /** Why the last approval or undo wrote nothing. */
+  problem: {
+    code: string;
+    message: string;
+    at: string;
+    undo: boolean;
+  } | null;
+  /** As in `AutomationChange`. */
+  writing: boolean;
+  operation: string | null;
+  undoing: boolean;
+  right_off: boolean;
+  /** Why no write can work now, for example the option of HA that is off. */
+  link_problem: string | null;
+}
+
+/** A change of config files (TASK-300). It changes no definition. */
+export interface FileChangeRequest extends RequestOf<null, never> {
+  kind: "file_change";
+  change: FileChange;
+}
+
+/** `secret`: the line looks like a secret. `uses_secret`: it uses a value of
+ * `secrets.yaml`. `runs`: it can start programs or send data out. */
+export type LineWarning = "secret" | "uses_secret" | "runs";
+
+export interface FileLine {
+  mark: " " | "-" | "+" | "@";
+  text: string;
+  warnings: LineWarning[];
+}
+
+/** What the operator sees of a change of config files. */
+export interface FileContent {
+  digest: string;
+  /** `path` is the one of `ChangedFile`. `name` shows each hidden character. */
+  files: { path: string; name: string; diff: FileLine[] }[];
+}
+
+/** A request whose approval writes something into HA. */
+export type ChangeRequest = AutomationChangeRequest | FileChangeRequest;
+
 /** A harness request: the agent asks for a permission, for a larger machine, or to
- * write an automation. */
-export type HarnessRequest =
-  AccessRequest | AutomationChangeRequest | LimitsRequest;
+ * write an automation or config files. */
+export type HarnessRequest = AccessRequest | ChangeRequest | LimitsRequest;
 
 /** What the operator sees of a new or changed automation. */
 export interface AutomationContent {
@@ -765,7 +845,25 @@ export const machineChatApi = {
       "GET",
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/content`,
     ),
-  /** Write the automation. `digest` names the content that the operator saw:
+  /** The content of a change of config files (TASK-300). */
+  fileContent: (agentId: string, requestId: string) =>
+    request<FileContent>(
+      "GET",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/content`,
+    ),
+  /** Make a written change of config files active. A restart of HA needs its own
+   * confirmation. */
+  activate: (
+    agentId: string,
+    requestId: string,
+    body: { action: "reload" } | { action: "restart"; confirm: true },
+  ) =>
+    request<HarnessRequest>(
+      "POST",
+      `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/activate`,
+      body,
+    ),
+  /** Write the change. `digest` names the content that the operator saw:
    * the app writes this content or nothing. */
   approveChange: (
     agentId: string,
@@ -799,7 +897,7 @@ export const machineChatApi = {
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/undo`,
       { decided_at: decidedAt, ...target },
     ),
-  /** End the wait for the answer of HA about an automation. `operation` is the
+  /** End the wait for the answer of HA about a change. `operation` is the
    * one that the card shows. The app refuses another one. */
   release: (agentId: string, requestId: string, operation: string) =>
     request<HarnessRequest>(
@@ -873,6 +971,8 @@ export const machineChatKeys = {
     ["machine-chat", agentId, "turns", filters] as const,
   turn: (agentId: string, traceId: string) =>
     ["machine-chat", agentId, "turn", traceId] as const,
+  files: (agentId: string, requestId: string) =>
+    ["machine-chat", agentId, "files", requestId] as const,
   automation: (agentId: string, requestId: string) =>
     ["machine-chat", agentId, "automation", requestId] as const,
   grant: (agentId: string, requestId: string, subset: string) =>

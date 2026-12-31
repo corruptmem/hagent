@@ -68,6 +68,7 @@ from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.check import own_config
 from hagent_app.machine.client_dir import write_tools
 from hagent_app.machine.config import MachineConfig
+from hagent_app.machine.config_files import ConfigFileChanges, FileParts
 from hagent_app.machine.definition_wake import put_wake
 from hagent_app.machine.directory import Directory
 from hagent_app.machine.egress import Egress, EgressLimits, HostNetworks
@@ -204,6 +205,7 @@ if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentDefinition
     from hagent_app.agents.component import AgentsComponent
     from hagent_app.app import AppContext
+    from hagent_app.ha.config_files import FilesLink
     from hagent_app.harness.interface import HarnessRuntimes
     from hagent_app.http.events import ChangeEvents
     from hagent_app.inputs.component import InputsComponent
@@ -363,6 +365,10 @@ class MachineComponent:
         self.requests: Requests | None = None
         # The automations of HA (TASK-290). ``RequestDecisions`` approves them.
         self.automations: Automations | None = None
+        # The config files of HA (TASK-300). ``RequestDecisions`` approves a change.
+        # ``app.py`` sets the link.
+        self.config_files: ConfigFileChanges | None = None
+        self.files_link: FilesLink | None = None
         # The pin notices and the pin change events (``PinsComponent``).
         # The app binds it; without it a message sends no notice.
         self.pins: PinHooks | None = None
@@ -607,6 +613,18 @@ class MachineComponent:
                     count=self._count_ha,
                 )
             )
+        if self._tools is not None and self.files_link is not None:
+            self.config_files = ConfigFileChanges(
+                FileParts(
+                    reader=self._reader,
+                    link=self.files_link,
+                    ha=ctx.ha,
+                    audit=self._audit,
+                    messages=self.messages,
+                    requests=self.requests,
+                    count=self._count_ha,
+                )
+            )
         ingress = ctx.config.section("ingress", IngressConfig)
         self.origins = SandboxOrigins(
             ctx.db,
@@ -648,6 +666,7 @@ class MachineComponent:
             self.browse.reader,
             secret_for=self._repo_secret,
             moved=self._repo_moved,
+            resting=lambda: self.gate.closed,
         )
         self.versions = MachineVersions(
             ctx.db,
@@ -689,6 +708,7 @@ class MachineComponent:
                 requests=self.requests,
                 a2a=self.a2a,
                 automations=self.automations,
+                config_files=self.config_files,
                 executor=self._executor,
                 apis=self.apis,
                 outputs=self.outputs,
@@ -732,6 +752,7 @@ class MachineComponent:
             self.versions = None
             self.inbox = self.messages = self.options = None
             self.files = self.requests = self.automations = None
+            self.config_files = None
             self.repos = None
             return
         await self.origins.start()
@@ -1838,7 +1859,7 @@ class MachineComponent:
             await self.versions.finish_revert(agent_id)
         await self._machines().claim(agent_id)
         if self.repos is not None:
-            self.repos.set_remotes(agent_id, agent.definition.machine.repos)
+            await self.repos.set_remotes(agent_id, agent.definition.machine.repos)
         if self._config is not None:
             self._limits[agent_id] = effective(
                 self._config, agent.definition.machine.limits
@@ -2162,6 +2183,8 @@ class MachineComponent:
                     await self.requests.expire()
                 if self.automations is not None:
                     await self.automations.settle()
+                if self.config_files is not None:
+                    await self.config_files.settle()
                 if (
                     self.files is not None
                     and loop.time() - pruned >= FILE_PRUNE_SECONDS

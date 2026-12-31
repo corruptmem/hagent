@@ -820,6 +820,7 @@ which check applies. "Budget" says whether the call pays.
 | `/ha/api/...`, `/ha/api/websocket` | native | HA level and scope of design section 8 | no |
 | `/directory/...` | hagent | none: each agent, names and notes only (section 5.18) | no |
 | `/notes/...` | hagent | the right `tools.notes` of the definition (section 5.19) | no |
+| `/config-files/...` | hagent | the right `tools.config_files` of the definition (section 5.20) | no |
 | `/outputs/...` | hagent | the agent's own outputs and devices | no |
 | `/inputs/...` | hagent | the agent's own managed inputs | no |
 | `/self` | hagent | the agent itself | no |
@@ -2917,6 +2918,7 @@ read.
 | `machine.template` | `template.json` (section 3.6). The definition view does not show it: the skills panel and the settings panel edit it (TASK-297.1). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 | `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
+| `tools.config_files` | The `/config-files` paths (section 5.20) and `GET /self/scope`. The permissions panel has a switch for it (TASK-300). |
 | `guardrails.max_ha_changes` | The HA path (section 5.2). The executor limits service calls that can change HA and admin changes. |
 | `guardrails.max_outputs`, `guardrails.max_output_changes`, `guardrails.output_keys`, `guardrails.output_platforms` | The `/outputs` routes and the managed inputs (section 5.3). |
 
@@ -2970,15 +2972,18 @@ field in the body, in the request object and in the decision (TASK-260):
 | `egress` | `egress`: a list of 1 to 20 hosts, for example `["api.example.com:443"]` | `machine.egress` (section 10.1) |
 | `radio` | `radio`: `true`. The body can leave it out. | `tools.radio` (section 5.12) |
 | `notes` | `notes`: `true`. The body can leave it out. | `tools.notes` (section 5.19) |
+| `config_files` | `config_files`: `true`. The body can leave it out. | `tools.config_files` (section 5.20) |
 | `automations` | `automations`: an object with `view: true`, `run` (`true`, or a list of 1 to 50 automations) and `propose: true`. At least one of them. | `tools.ha.automations` (section 5.17) |
 | `automation_change` | `change`: the facts of a new or changed automation | HA, not the definition (section 5.17). `POST /requests` does not take this kind. |
+| `file_change` | `change`: the facts of a change of config files | HA, not the definition (section 5.20). `POST /requests` does not take this kind. |
 | `limits` | `limits`: an object with one or more of `memory_mib`, `disk_gib`, `cpus` and `processes`, for example `{"memory_mib": 2048}` | `machine.limits`, and the limits of the machine in Incus (below, "Requests for a larger machine") |
 
 The rules of this section apply to each kind: the routes, the limits, the
 card, the decision, the expiry and the undo. The rules that name `ha` or HA
 apply to `ha_scope` only. "Requests for hosts, the radio data and notes" below
-gives the rules of `egress`, `radio`, `notes` and `automations`. Section 5.17 gives the
-rules of `automation_change`. "Requests for a larger machine" gives the rules of `limits`.
+gives the rules of `egress`, `radio`, `notes`, `config_files` and `automations`.
+Section 5.17 gives the rules of `automation_change`, and section 5.20 the rules of
+`file_change`. "Requests for a larger machine" gives the rules of `limits`.
 
 Request object:
 
@@ -3282,8 +3287,8 @@ The chat and the decision:
     inbox.
 
 **Requests for hosts, the radio data and notes** (TASK-260, TASK-291). A **part**
-is one host of `machine.egress`, or one of the switches `tools.radio` and
-`tools.notes`. For `automations` (TASK-290), a part is `view`, `run` (each
+is one host of `machine.egress`, or one of the switches `tools.radio`,
+`tools.notes` and `tools.config_files`. For `automations` (TASK-290), a part is `view`, `run` (each
 automation), `run:<entity ID>` or `propose`. An agent cannot ask for `change`:
 the app refuses it with `request_not_allowed`.
 
@@ -3332,7 +3337,7 @@ the app refuses it with `request_not_allowed`.
   HA is not connected.
 
 `machine/request_kinds.py` holds the list of the kinds, and
-`machine/part_grants.py` the rules of `egress`, `radio` and `notes`.
+`machine/part_grants.py` the rules of `egress`, `radio`, `notes` and `config_files`.
 `machine/automation_grants.py` has the rules of `automations`.
 
 **Requests for a larger machine** (TASK-301). An agent asks for more memory, disk, CPU
@@ -4352,6 +4357,197 @@ never is an order. They also say that the agent tells the operator what it chang
 `available`, `read`, `get`, `set`, the name of the event and the domain of the services.
 Another integration needs one more class with these six members, and its services in the
 refusal of `ha.call_service` (`tools/scope.py`). The routes, the right and the log stay.
+
+### 5.20 Config files: `/config-files/...` (TASK-300)
+
+A **config file** is a YAML file in the config folder of HA, for example
+`configuration.yaml` or `packages/heating.yaml`. A template file (`.jinja`) is one
+too. The right is `tools.config_files`. It is off by default. `tools.ha.admin` does
+not include it. It opens these routes:
+
+| Request | Function |
+|---|---|
+| `GET /config-files` | `{"files": [{"path", "size", "read_only", "ha_writes"}], "truncated"}`. At most 2000 files. |
+| `GET /config-files/<path>` | `{"path", "content", "digest", "read_only", "ha_writes"}` |
+| `POST /config-files/changes` | Body: `{"files": [{"path", "base", "content"}], "reason", "inbox"}`. Propose a change. |
+
+- `base` is the digest that the agent read: the SHA-256 of the file. `base: null`
+  means a new file. `content` is the whole new content. `content: null` deletes the
+  file.
+- The channel has no route that approves a change, and none that reloads or restarts
+  HA. No setting and no right writes with no question.
+- A call without the right gives `scope_denied` and never reaches HA
+  (`test_machine_config_files.py`).
+- A **link problem** gives `ha_unavailable`: no connection, an integration before
+  link revision 27, or the option of HA that is off. The message says what a person
+  must do, and where.
+
+**Two switches.** The operator of hagent gives the right to one agent. A person with
+access to the settings of HA turns on the option "Allow hagent to read and change
+config files" of the integration. Both are off by default. Without the option, the
+integration touches no file.
+
+**What is closed.** No agent can read, change or include these paths:
+
+- Each name that starts with a dot, for example `.storage`.
+- Each name that starts with `secret`, for example `secrets.yaml`.
+- The folders `appdaemon`, `backup`, `backups`, `custom_components`, `deps`,
+  `esphome`, `media`, `node_modules`, `pyscript`, `python_scripts`, `tts`, `www` and
+  `zigbee2mqtt`.
+- Each file that does not end in `.yaml`, `.yml` or `.jinja`. This closes the
+  databases and the logs.
+- Each path with `..`, and each symlink.
+
+A change cannot add an `!env_var`, an `!include` of a closed path or an `!include` with
+`..`. One that the file has already can stay.
+Without this rule, a change could show a closed file in HA. `automations.yaml` is
+read-only here: the routes of section 5.17 change it.
+
+The app and the integration each have their own code for these rules
+(`ha/config_files.py`, `config_rules.py`). Neither trusts the other. Both run the
+cases of `docs/config-file-rules.json`. The integration opens each folder below the
+one before, and never follows a symlink.
+
+**Private data.** The agent can read a password that a person typed in a YAML file
+outside `secrets.yaml`. The panel and the card of the request say so.
+
+**The check.** HA checks the whole configuration before a person sees the change, and
+again before the write. The check runs in a process of its own, on two copies of the
+config folder: one from before and one from after the change. So the event loop of HA
+does not run the check, and a bad file never gets into the live folder.
+
+**The check is no sandbox.** The check of HA imports the Python code of integrations. This
+code has the rights of HA: it can read each file, write each file and use the network. The
+rules below keep it small, but they do not lock the code in:
+
+- Before the approval, the check imports only integrations that are set up in HA. It is
+  not sufficient that HA imported a module of an integration, for example for the dialog
+  that adds it. `unchecked` names each
+  integration that it left out. The agent gets this list, and the card shows it.
+- After the approval and before the write, the check runs again, with each integration. So
+  an approval of a change that adds an integration also starts the code of this
+  integration, as a restart of HA does.
+- The process gets a small list of environment variables: the paths, the language, the time
+  zone and the variables that an `!env_var` of the configuration names. The loader of HA
+  finds these tags in the files that it loads. So the check uses the same value as HA, and
+  a file that HA does not load has no effect. The process never gets
+  `SUPERVISOR_TOKEN` or `HASSIO_TOKEN`. A configuration that uses one of these tokens gets
+  no change.
+- The process can use 1024 MiB of memory for its data, and 180 s.
+
+**The copy.** Each step of the copy goes over an open folder and follows no symlink. So a
+folder that another program replaces with a symlink cannot lead a write out of the copy.
+The tags `!include` and `!include_dir_...` read the copy, also with an absolute path or
+with `..`. The check goes through each part of the path, as HA does. So a folder that is
+not there breaks the path, also when the next part is `..`. When a tag reaches a changed file in another way, for example over a symlink,
+the check cannot see the change. The change then fails with `bad_request`.
+
+- The change fails when the configuration after it has a problem that it did not have
+  before. The agent gets the text of HA with `bad_request`. The integration removes
+  the values of `secrets.yaml` from this text.
+- The check installs no package. HA cannot check an integration whose package is not
+  there. `unchecked` names it too. HA installs the package at its next start.
+- The check cannot see a problem that occurs only at run time, for example a wrong
+  password.
+
+**A proposal.** The answer is a harness request of the kind `file_change`
+(section 5.10). Its field `change` is:
+
+```json
+{"files": [{"path": "packages/heating.yaml", "action": "edit",
+            "base": "<digest>", "digest": "<digest>", "ha_writes": false}],
+ "digest": "<digest>", "reload": ["input_boolean.reload"], "restart": [],
+ "unused": [], "unchecked": [], "no_undo": null, "active": null, "problem": null,
+ "writing": false, "operation": null, "undoing": false}
+```
+
+- In each of `files`, `base` is the digest of the old content and `digest` of the new
+  one. `null` means no file.
+- The outer `digest` stands for each path with its old and its new digest, and for
+  `no_undo`. The approval names it. The app then sends exactly the stored content, or nothing.
+- `ha_writes` is true for a file that HA writes itself, for example `scripts.yaml`.
+- `reload` and `restart` say what makes the change active. `unused` names the files
+  that the configuration does not use.
+- `no_undo` says why an undo cannot work, or it is `null`. See "The way back".
+- The object holds no content. The content is in the table `machine_request_files`. It
+  goes with the request.
+- The same open proposal again gives the same request. Another content is another
+  request, and the open one stays as it is. So no agent and no connected program can
+  change what a person sees on a card.
+
+**The approval.** The rules are the rules of an automation (section 5.17): the same
+people decide on the same routes, and an approval also works after the agent lost the
+right. The integration compares each file with its old digest. When one differs,
+it writes nothing, and the approval fails with `conflict`. After a refusal, the
+request stays open, the card shows the reason, and the agent gets a `wake` item with
+the event `file_change_refused`.
+
+**The write.** One write runs at a time, for all agents. The integration writes all
+files or none:
+
+1. It writes a **journal** to the disk: the old and the new contents, the mode and the
+   owner of each file, and the decision `commit`.
+2. It writes each new file next to its target, then renames it.
+3. It writes the result, then deletes the journal.
+
+The journal is the only truth about a write that did not end:
+
+- When a step fails, the integration first changes the decision in the journal to
+  `rollback`. Then it puts each old content back.
+- When the disk also refuses this, the journal stays, and the write is **pending**. The
+  card shows `writing`. The integration tries again at each question of the app and at
+  each start of HA. No other write starts before the end of this one.
+- When HA stops between the steps, the integration does what the journal says at the next
+  start. HA can read its configuration before that. So one start of HA can see a part of
+  the files.
+- When another program changed a file during the write, that file keeps its content, and
+  the others get the old one. The approval fails with `conflict`. A repair issue in HA
+  names the files.
+- The app says that nothing is written only when no file has the change.
+
+**The mode and the owner.** Each file keeps its mode, its user and its group. A deleted
+file gets them back when a write fails, and at an undo. When HA has no right to set the
+owner, the file belongs to HA. Its group and all others then get only the rights that both
+had, and the log of HA has a warning. When the integration does not know the old mode at an
+undo, only HA can read the file.
+
+**No answer.** The app stores the operation before it calls HA. When no answer comes,
+the card shows `writing`. The app asks the integration for the result of this
+operation until it knows it, also after a restart. It never sends the write again. A
+person can end the wait after 420 s, but not while the integration answers that the write is
+pending.
+
+**Active or not.** The write reloads nothing. `active` is false until a person starts
+the reload or the restart on the card. The restart needs its own confirmation. The
+integration sends an ID of the start of HA. A new ID after the write means that HA
+restarted, so the change is active. This also counts for a result that the app gets after
+the restart. The `request_decision` item also has `active`,
+`reload`, `restart`, `unused` and `unchecked`.
+
+**The way back.** An undo is a write of the old content, with the same rules and the same
+check. So the integration looks at the undo before it accepts a proposal:
+
+- It refuses a change when the limits or the rules for the content would refuse the undo.
+  Examples: the old contents are more than 1 MiB together, or the change removes an
+  `!env_var` or an `!include` with `..`, which no change can add again. The agent gets the reason.
+- A **repair** is a change that removes a problem of the configuration. Its undo would bring
+  the problem back, and the check would refuse it. A repair is possible, but it has no undo.
+  `no_undo` gives the reason. The card shows it before the approval, and has no Undo after
+  it.
+- The check after the approval can find another state of the undo, because it loads more
+  integrations. Then it writes nothing. The card shows the new state, and a person decides
+  again.
+
+**The undo.** A person can undo an approved change while each file is as the change
+left it. The integration checks the old content as each other write. Else the undo
+fails with `conflict`. The agent gets a `wake` item with the event
+`file_change_undone`.
+
+**The records.** Each call, each proposal, each write and each reload has a row in the
+audit log with the paths and the digests. No row and no log line has a content.
+
+`tools/config_file_tools.py` has the two reads. `machine/config_files.py` and
+`machine/file_decisions.py` have the change.
 
 ## 6. Limits
 
@@ -6196,9 +6392,10 @@ of another harness.
 | `GET api/agents/{id}/machine/requests?state=<open or all>` | none | `200` with `{"requests": [<request with "entities" and "grant">]}` |
 | `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>", "subset": <optional, shape of the field of the kind>, "dry_run": <optional, default false>, "base_version": <integer>}` | `200` with `<request>` and the new definition version. Without `subset`, the app grants the whole request. With `subset`, it grants that part (section 5.10, "Partial approval"); the state is `partially_approved`, or `approved` when the subset holds the whole request. With `dry_run: true`, the app saves nothing and returns `{"grant", "grant_problem"}` for the subset, so the card can show the grant of a selection. `base_version` is the definition version of the grant that the operator saw. It is required, except with `dry_run: true`. 400 `bad_request` (no `base_version`; the subset is empty, not a subset of the request, or opens a part that it leaves out); 409 `conflict` (not open); 409 `version_conflict` (the definition changed after `base_version`); 503 `ha_unavailable` (the app cannot resolve the current scope); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
 | `POST api/agents/{id}/machine/requests/{request_id}/deny` | `{"note": "<optional>"}` | `200` with `<request>`. 409 `conflict`. |
-| `GET api/agents/{id}/machine/requests/{request_id}/content` | none | Only for `automation_change`: `200` with `{"digest", "name", "diff", "names"}` (section 5.17, `docs/api.md`). 404 `not_found` for another kind. |
+| `GET api/agents/{id}/machine/requests/{request_id}/content` | none | For `automation_change`: `200` with `{"digest", "name", "diff", "names"}` (section 5.17, `docs/api.md`). For `file_change`: `200` with `{"digest", "files"}` (section 5.20). 404 `not_found` for another kind. |
+| `POST api/agents/{id}/machine/requests/{request_id}/activate` | `{"action": "reload"}` or `{"action": "restart", "confirm": true}` | Only for `file_change`. `200` with `<request>`. 400 `bad_request` (a restart with no `confirm: true`); 409 `conflict` (nothing to do). |
 
-For `automation_change`, the body of `approve` is `{"digest": "<digest>", "note":
+For `automation_change` and `file_change`, the body of `approve` is `{"digest": "<digest>", "note":
 "<optional>"}` with no other field.
 
 The UI form of a request adds `title`: the app text that names the permission,
@@ -6206,9 +6403,9 @@ as in the pin. It adds `entities`: for each requested entity, the
 entity ID, the friendly name and `known` (HA knows it). It also adds
 `grant`: `{"base_version", "read_add", "control_add", "services_add",
 "services_any", "changes"}`, the changes that an approval of the whole
-request makes now (section 5.10, TASK-248.2). For the kinds `egress` and
-`radio` and `notes`, `entities` is empty and `grant` is `{"base_version", "add",
-"changes"}`: `add` lists the hosts, or `radio` or `notes`.
+request makes now (section 5.10, TASK-248.2). For the kinds `egress`,
+`radio`, `notes` and `config_files`, `entities` is empty and `grant` is
+`{"base_version", "add", "changes"}`: `add` lists the hosts, or the name of the kind.
 
 - `read_add` and `control_add` hold the entities and domains that go into
   `tools.ha.read` and `tools.ha.control`. `services_add` holds the names
@@ -8704,6 +8901,11 @@ its newest value, not by its name:
 The operator can push a git repository that is in a machine to GitHub.
 The app pushes, not the machine. The machine never gets a GitHub token.
 
+The commits get to the app in one of two ways. The operator chooses the way of each
+repository. With the **automatic copy**, the app reads `main` from the machine (sections
+21.3 to 21.5). With the **origin**, the agent uses git, and the app is the `origin` of the
+repository (section 21.11). The automatic copy is the default.
+
 ### 21.1 Terms
 
 - **Machine repository**: a git repository in the machine that the machine
@@ -8725,7 +8927,7 @@ The machine registers each repository through the channel:
 | --- | --- |
 | `GET /self/repos` | The registered repositories. |
 | `GET /self/repos/{name}` | One repository. |
-| `PUT /self/repos/{name}` | Registers or moves the repository. The body is `{"path": "/srv/climate-agent"}`. 201 for a new one, 200 for a known one. |
+| `PUT /self/repos/{name}` | Registers or moves the repository. The body is `{"path": "/srv/climate-agent"}`, or `{}` for the origin only. 201 for a new one, 200 for a known one. |
 | `DELETE /self/repos/{name}` | Removes the registration, the quarantine and the mirror. 204. |
 | `POST /self/repos/{name}/sync` | Asks for a sync soon. 202. |
 
@@ -8733,14 +8935,17 @@ A name has 1 to 64 characters: `a-z`, `0-9`, `_` and `-`. It starts with a
 letter or a digit. A path is absolute and has no `..` part. A machine has
 at most 16 repositories (a runaway bound). The 17th gives 413 `too_large`.
 
-The body of `PUT` takes only `path`. A body with `remote` or another key
+The body of `PUT` takes only `path`. With no `path`, the app never reads the files of
+the machine. A known repository then keeps its path: only the operator ends an automatic
+copy. A body with `remote` or another key
 gives 400 `bad_request`. Before the app stores the registration, it reads
 the repository through SFTP (15 s at most). A path that has no repository,
 a `.git` file, a shallow repository or a HEAD that does not name
 `refs/heads/main` gives 400 `bad_request` with the mirror code
 (section 21.3). An SFTP fault gives 502 `upstream_error`.
 
-The view of the channel holds `name`, `path`, `mirrored` (the commit of
+The view of the channel holds `name`, `path` (or `null`), `way` (`copy` or `origin`),
+`origin` (the address for git, or `null` with the way `copy`), `mirrored` (the commit of
 the mirror), `mirrored_at`, `diverged` and `error`. It has no remote. The
 `error` of the channel view is the error code and a fixed text for that
 code, for example `git_failed: git refused the copied objects`. An unknown
@@ -8785,9 +8990,10 @@ and no git process of the app reads a file of the machine.
    can name an object that no longer exists.
 5. **Ref.** The app writes `refs/heads/main` and `HEAD` of the quarantine
    itself.
-6. **Fetch.** `git fetch` copies `main` of the quarantine into the
-   staging ref `refs/hagent/incoming` of the mirror, with
-   `transfer.fsckObjects`. A corrupt object, or an object of `main` that is
+6. **Fetch.** `git fetch` copies the commits of `main` of the quarantine
+   into the mirror, with `transfer.fsckObjects`. It changes no ref. The app
+   then moves the staging ref `refs/hagent/incoming` of the mirror to `main`
+   of the quarantine. A corrupt object, or an object of `main` that is
    missing, stops the fetch (`git_failed`). Unreachable objects do not go
    into the mirror.
 7. **Fast-forward only.** When `main` of the mirror is an ancestor of the
@@ -8934,15 +9140,15 @@ machine").
 
 ### 21.9 Known gaps
 
-- Only `main` goes to the remote. Other branches and tags stay in the
-  machine.
+- The automatic copy sends only `main` to the remote. Other branches and tags stay in
+  the machine.
 - A `.git` file (a worktree or a submodule) is refused.
 - SHA-256 repositories and reftable repositories are refused.
 - A repository of more than 200 000 object files is refused. A
   `git gc` in the machine packs loose objects.
 - Nothing repacks the mirror (`gc.auto=0`). Each fetch adds objects, so
-  the mirror only grows. The quarantine has no such growth: each sync
-  deletes the files that the machine no longer has.
+  the mirror only grows with the automatic copy. The quarantine has no such growth: each
+  sync deletes the files that the machine no longer has.
 - After a rewrite of `main`, the operator must restore the old history in
   the machine. A delete and a new registration give a new mirror, but the
   push of the new history then fails: the app never forces, and the GitHub
@@ -9095,6 +9301,177 @@ uploads, fetches and pushes, and frees their places.
   about 10 s.
 - Two accesses that read a large repository just above the smallest speed can hold all
   places for 900 s.
+
+### 21.11 The app as the git origin (TASK-299.1)
+
+With the way `origin`, the repository in the machine has a normal origin:
+
+```sh
+hagent-cli repo set climate
+git remote add origin http://127.0.0.1:3180/git/climate.git
+git fetch origin
+git merge origin/main
+git push origin main
+```
+
+The app stands between the machine and GitHub. git in the machine asks for no credential,
+because the socket of the channel names the agent. The app never writes into the machine.
+
+**Terms.**
+
+- **Store**: the bare repository of the app that the agent sees as `origin`. It is the
+  mirror of section 21.1, so the readers of `main` do not change.
+- **Stage**: a hidden ref (`refs/hagent/push/<branch>`) with the commit of a push that the
+  app did not accept yet.
+- **Mark**: a hidden ref (`refs/hagent/agent/<branch>`) with the commit that the agent
+  pushed last to a branch.
+- **First contact**: the first fetch from a remote after a change of the remote or of the
+  way.
+
+**The way.** `machine.repos.<name>.way` is `copy` or `origin`. With no value, it is `copy`.
+There is one exception: a repository with no path and no remote uses the origin, because
+the app has nothing to copy. With `copy`, the address answers 403 with a sentence for the
+agent. With `origin`, the app reads no file of the machine, and `RemotePusher` pushes
+nothing. A definition with the value `copy` does not have the field, because an older
+release refuses a field that it does not know. Before a downgrade, set each repository to
+the automatic copy.
+
+**Who decides about a branch.** With a remote, the remote decides. A branch of the store
+moves only after a fetch, or after the remote took the push. With no remote, the store
+decides. `main` has one writer at a time: one lock serves the copy, the fetch and the push.
+
+**Fetch.**
+
+1. Each git command of the agent starts with a request for the refs. The app then fetches
+   all branches of the remote. One fetch serves the requests of 5 s. A second timer fetches
+   when the last fetch is 5 minutes old.
+2. `git fetch` copies the commits and lists the changes, but it changes no ref
+   (`--dry-run --porcelain`). The app then moves `refs/hagent/remote/*`, and after that
+   `refs/heads/*`. git deletes all old refs or none, and then moves all other refs or none.
+3. A branch that the remote deleted goes. `main` stays, because other parts read it. The
+   page then shows a warning. git cannot keep a branch `main/topic` beside `main`. So for a
+   remote that has no `main`, the app hides each branch `main/...`, sends no `main`, and
+   the page shows the number of these branches.
+4. The app hides the branches below `program/`: this name is for the connected programs.
+5. A remote that needs no credential works with no GitHub connection. A redirect ends the
+   fetch, so the token never goes to another address.
+
+When the fetch fails, the git command of the agent fails too: `hagent cannot reach the
+remote; nothing changed`. The app never shows old branches as new ones. The timer waits
+60 s after a failure, and at most one hour. A git command of the agent waits only 5 s.
+
+**Push.** A push changes one branch.
+
+1. The app fetches. When the remote moved, git refuses the push with its usual text:
+   `! [rejected] main -> main (fetch first)`.
+2. The app reads the command list and checks the rules. Then it gives git a command list of
+   its own that writes only the stage. git checks each object.
+3. The app pushes the commit to the remote.
+4. Only when the remote took it, the app moves the branch and the mark, and answers `ok`.
+
+When the connection to the remote ends in step 3, the app fetches again, and the branch of
+the remote gives the answer. When this fetch fails too, the agent reads that the result is
+not known. A stop of the app between step 3 and step 4 loses nothing: the next fetch sees
+the commit. Directly before step 3, the app writes the commit and the address of the
+remote in its state (`sent` and `sent_to`), so it knows that the agent made this commit. A
+stage alone proves nothing: the remote perhaps never got it.
+
+**Rules for a branch.**
+
+| Change | Rule |
+| --- | --- |
+| A push that adds commits | The app takes it |
+| A push with another history of `main`, also with `--force` | Refused: `non-fast-forward` |
+| A delete of `main` | Refused |
+| A push with another history of another branch, or its delete | Only while the branch is at its mark. The app tells the remote which commit it replaces (`--force-with-lease`), so a new commit of a person is safe |
+| A branch below `program/`, a tag, more than one branch | Refused |
+
+The switches of the remote apply to each branch: `push` off and a public remote with no
+`allow_public` refuse each push (section 21.7). Directly before each push, the app asks
+the remote with no credential if it is public. The push of the automatic copy does this
+too. When the app gets no answer, it refuses the push. The stored result is only for the
+page. An export can start after this question, and the push then waits for its end. The app
+compares the count of the starts and ends of all exports before git starts, and asks the
+remote again after a change.
+
+**A change of the remote during a command.** The app counts the changes of the remote and
+of the way. A **revision** is the remote and this number. Each request of git, each fetch
+of the timer and each copy takes the revision at its start, before it reads the request or
+waits for a lock. It uses this revision to its end.
+
+All changes of the refs of the store and all pushes to a remote go through one function,
+`RemotePusher.holding`. It takes the write gate (`GIT_WRITES`) and the ref lock, and then
+compares the revision with the one of now. A change of the remote takes the same ref lock.
+So a ref never moves, and a push never starts, for an old remote:
+
+- After a change, the command ends with a text, and the agent runs it again.
+- When git sent the commits before the change, the old remote can have them. The agent
+  reads this. The store keeps its last commit, so the new remote does not get the push.
+- No lock is held on the network: `git push` starts under the lock and runs outside of it.
+  So a slow remote does not stop a change. A change ends a push that git still checks.
+- The order is always the gate, then the lock. A change takes only the lock, so it does not
+  wait for an export.
+
+A `git push` makes two requests. When the change comes between them, the second request is
+for the new remote, as a push that starts after the change.
+
+**Another history.** At the first contact, the app compares `main` of the store and of the
+remote:
+
+- The remote has each commit of the store: the store takes the branches of the remote.
+- The store has more commits, or the remote has no `main`: the app sends its commits.
+- The histories differ: the remote wins, but only after the operator confirms it on the
+  page. Before that, the origin gives an error, no ref moves, and the remote gets no
+  branch. The answer counts only for the address, `main` of the remote and `main` of the
+  store that the operator saw. After a change of one of them, the app asks again.
+
+The old commit stays in `refs/hagent/replaced/main`, and the page shows it. After the first
+contact, a new history on GitHub replaces the one of the store with no question. The page
+and the log show the old commit.
+
+At the first contact, the branches of the remote replace the branches of the store. The app
+sends the branches of the agent that the remote does not have. When the remote refuses a
+branch, the branch stays in the store and the first contact is not complete. The origin
+gives an error until the remote takes the branch or the operator turns the push off. With
+the push off, these branches go from the store, and the machine still has them.
+
+A mark is only for the remote that got the commit from the app. So the agent does not own a
+branch of a new remote that another writer made, also not at the same commit. The marks
+stay when the operator changes back before the store moved, for example during the
+question about another history.
+
+**Who can offer code to the agent.** Each person who can push to `main` of the remote can
+offer code to the agent. The agent gets it with `git fetch`, and can merge and run it. The
+app does not check the content. So give the write access of the GitHub repository only to
+people who may change the agent.
+
+**Limits.** A fetch takes at most 120 s, and the first one 600 s. The push to the remote
+takes at most 120 s. A push of the agent has at most 1 GiB and 2,000,000 objects. A store has at
+most 2 GiB, all repositories of one agent 8 GiB, and a remote 2,000 branches. An agent has
+3 open git requests at most. Above 50 packs, the app makes one pack of them, at most once
+an hour.
+
+**Export, maintenance mode and stop.** Each git command that writes in the store runs
+inside `GIT_WRITES`, and a push to the remote starts inside it. An export that starts
+during a push waits for the running command.
+When GitHub has the commit already, the store moves after the export. In the maintenance
+mode, the channel answers 503, the app waits for an open push, and the timer does not
+fetch. A stop of the app ends git, but it waits for a move of the refs.
+
+**What the agent and the operator see.** The agent gets fixed texts. The text of git and
+the address of the remote go only to the operator, with no secret in them.
+`machine/origin.py` decides, `machine/origin_routes.py` has the routes, and
+`repos/serve.py`, `repos/store.py` and `repos/wire.py` move the bytes. The proposals of
+section 21.10 use the same three modules.
+
+**Known gaps.**
+
+- Tags and Git LFS do not go through the origin.
+- For a branch that a person deleted and made again at the same commit, the mark stays.
+- Between the fetch and the push of the app, a person can move `main` of the remote back.
+  The push then adds the dropped commits again.
+- The way back to the automatic copy needs a path. It goes on when `main` in the machine
+  has each commit of the store.
 
 ## 22. Planned stop and maintenance mode (TASK-288)
 

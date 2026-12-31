@@ -20,8 +20,11 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+
+# What a step that changes a ref runs in: ``WriteGate.write``, or more than this.
+type Guard = Callable[[], AbstractAsyncContextManager[None]]
 
 
 class PauseTimeoutError(Exception):
@@ -33,6 +36,9 @@ class WriteGate:
 
     def __init__(self) -> None:
         self.paused_at: float | None = None
+        # It moves with each start and each end of a pause. A caller that checked
+        # something before a wait compares it after the wait.
+        self.generation = 0
         self._active = 0
         self._open: list[asyncio.Future[None]] = []
         self._idle: list[asyncio.Future[None]] = []
@@ -72,6 +78,7 @@ class WriteGate:
         end in ``seconds``. The gate is then open again.
         """
         self.paused_at = time.monotonic()
+        self.generation += 1
         deadline = time.monotonic() + seconds
         try:
             while self._active > 0:
@@ -91,6 +98,7 @@ class WriteGate:
     def resume(self) -> None:
         """Open the gate. The waiting write commands run."""
         self.paused_at = None
+        self.generation += 1
         _wake(self._open)
 
 

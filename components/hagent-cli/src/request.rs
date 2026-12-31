@@ -167,6 +167,9 @@ fn parts(
     if has("cpus") {
         limits(args, body)?;
     }
+    if path == "/config-files/changes" {
+        config_files(args, body)?;
+    }
     if path.contains("/message:") {
         message(args, body)?;
     }
@@ -272,6 +275,50 @@ fn limits(args: &Args, body: &mut Map<String, Value>) -> Result<()> {
             "give one or more of --memory, --disk, --cpus and --processes",
         ));
     }
+    Ok(())
+}
+
+/// The field `files` of a change of config files.
+fn config_files(args: &Args, body: &mut Map<String, Value>) -> Result<()> {
+    let split = |name: &str| -> Result<Vec<(String, String)>> {
+        let pairs = args.texts(name).into_iter().map(|pair| {
+            let (path, value) = pair.split_once('=').ok_or_else(|| {
+                Failure::usage(format!("--{name} {pair:?} has no = after the path"))
+            })?;
+            Ok((path.to_owned(), value.to_owned()))
+        });
+        pairs.collect()
+    };
+    let mut bases: Map<String, Value> = Map::new();
+    for (path, digest) in split("base")? {
+        bases.insert(path, Value::from(digest));
+    }
+    let mut files = Vec::new();
+    for (path, local) in split("file")? {
+        let content = std::fs::read(&local).map_err(|e| Failure::local(format!("{local}: {e}")))?;
+        let content = String::from_utf8(content)
+            .map_err(|_| Failure::usage(format!("{local} is not UTF-8 text")))?;
+        let base = bases.remove(&path).unwrap_or(Value::Null);
+        files.push(json!({"path": path, "base": base, "content": content}));
+    }
+    for path in args.texts("delete") {
+        let base = bases
+            .remove(path)
+            .ok_or_else(|| Failure::usage(format!("--delete {path} needs --base {path}=DIGEST")))?;
+        files.push(json!({"path": path, "base": base, "content": null}));
+    }
+    if let Some(path) = bases.keys().next() {
+        return Err(Failure::usage(format!(
+            "--base {path} has no --file or --delete for this path"
+        )));
+    }
+    if files.is_empty() {
+        if body.contains_key("files") {
+            return Ok(());
+        }
+        return Err(Failure::usage("give --file or --delete, or --body"));
+    }
+    body.insert("files".to_owned(), Value::Array(files));
     Ok(())
 }
 

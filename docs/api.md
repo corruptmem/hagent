@@ -566,6 +566,7 @@ every default value.
 | `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). A machine agent does not need it: its channel has the peer routes. |
 | `tools.radio` | true or false | `false` | TASK-254.3. The `radio` tools and the `/radio` paths of the machine channel: the scanners, the devices and the RSSI history of the radio store, and the event triggers with `radio_events` (design section 8 and section 12). A machine agent reads it (`docs/design-machine.md` section 5.12). |
 | `tools.notes` | true or false | `false` | TASK-291. The right to write, change and delete the notes of all entities and devices in HA (`docs/design-machine.md` section 5.17). Each machine agent can read the notes without it. |
+| `tools.config_files` | true or false | `false` | TASK-300. The right to read the config files of HA and to propose changes (`docs/design-machine.md` section 5.20). A person approves each change. `tools.ha.admin` does not include it. |
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
 | `tools.ha.control` | scope | empty | TASK-248. The entities that the agent can control. Control implies read. See "HA scope". |
 | `tools.ha.services.any` | true or false | `false` | TASK-248. True permits each service that is not indirect. It never permits an indirect service. |
@@ -588,7 +589,7 @@ every default value.
 | `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress`, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256), `disk_gib` (1 to 65536) and `processes` (100 to 1000000); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`, `processes`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
-| `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
+| `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). `way` is `copy` (the app copies `main` from the machine) or `origin` (the app is the git origin of the repository, TASK-299.1, design-machine section 21.11). The data does not have the key with `copy`, the default. The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
 | `machine.template` | object | `{}` | TASK-297.1. What the operator chose for the template in the machine image: `{"skills": {"<name>": true}, "settings": {"<key>": <value>}}`. At most 50 entries each. A value is true or false, a number, a text of one line (at most 1,000 characters) or null. The manifest of the image has the names, the types and the defaults. A create refuses a choice that the manifest does not take (`definition_invalid` with the type `template_choice`). A later save does not check it; the machine then does not get this choice. The data of an agent with no choice does not have the key. Only the operator changes it. Design-machine section 3.5.1 has the rules. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The app gives the skills to the machine (see "Skills"). A save does not check that the skill exists. |
 
@@ -1869,6 +1870,8 @@ permission:
   `egress` is a list of 1 to 20 hosts (`host:port` or `*.domain:port`).
 - `radio`: the radio data (`tools.radio`). The field `radio` is `true`.
 - `notes`: the right to change notes (`tools.notes`). The field `notes` is `true`.
+- `config_files`: the right to the config files of HA (`tools.config_files`, TASK-300).
+  The field `config_files` is `true`.
 - `automations`: rights on the automations of HA (TASK-290). The field
   `automations` has at least one of `view: true`, `run` (`true`, or a list of entity
   IDs) and `propose: true`.
@@ -1881,6 +1884,23 @@ permission:
   `operation` is the ID of the write or the undo that waits, else `null`. `undoing` is
   true for an undo. `target` is the entity that has the ID in HA now, or `null`. `right_off` is true when
   the agent could not send this change now: an approval still works. `grant` is `null`.
+- `file_change`: a change of config files of HA (TASK-300). The field `change` is
+  `{"files", "digest", "reload", "restart", "unused", "unchecked", "no_undo", "active", "problem",
+  "writing", "operation", "undoing", "right_off", "link_problem"}`. Each of `files` is
+  `{"path", "action", "base", "digest", "ha_writes"}`. `action` is `add`, `edit` or
+  `delete`. `base` and `digest` are the digests of the old and the new content, or `null`
+  for no file. `ha_writes` is true for a
+  file that HA writes itself. `reload` lists the reload actions that make the change
+  active, and `restart` the integrations that need a restart of HA. `unused` lists the
+  files that the configuration does not use. `unchecked` lists the integrations that
+  HA did not check: before the write, the ones that HA does not run yet, and always the
+  ones with no package. `no_undo` is `null`, or the reason why an undo cannot work. The
+  digest of the change covers it. When it changes after the approval, the approval fails
+  with `conflict`, and the request has a new digest. `active` is `null` before the write, and false while a reload or
+  a restart is necessary. `problem` is `null`, or `{"code", "message", "at", "undo"}`: why
+  the last approval or undo wrote nothing. `link_problem` is `null`, or the text that
+  says why no write can work now, for example the option of HA that is off. The other
+  fields are as for `automation_change`. `grant` is `null`.
 
 `GET api/agents/{id}/machine/requests?state=<open or all>`
 
@@ -1958,9 +1978,9 @@ of `state` is `open`.
   model that is not allowed.
 - For `automations`, `entities` names the automations of `run`. `grant` has the
   form below. `add` holds `view`, `run`, `run:<entity ID>` or `propose`.
-- For `egress`, `radio` and `notes`, `entities` is empty and `grant` is
+- For `egress`, `radio`, `notes` and `config_files`, `entities` is empty and `grant` is
   `{"base_version", "add", "changes"}`. `add` lists the hosts that an approval
-  adds to `machine.egress`, or it is `["radio"]` or `["notes"]`. `changes` starts
+  adds to `machine.egress`, or it is `["radio"]`, `["notes"]` or `["config_files"]`. `changes` starts
   with `Network: adds <n> hosts: <host>, ...`, `Radio: on ...` or `Notes: on ...`. A host of the
   request that is not in `add` is on the allowlist already. A line `Wildcard <host>: ...` says
   what each wildcard opens. A line `Local address <host>: ...` names each IP
@@ -2057,16 +2077,23 @@ definition changed after `base_version`); 422 `definition_invalid` (the
 definition has no place for a part); 503 `ha_unavailable` (the app has no
 current list of the HA entities). After an error, the request stays open.
 
-For `automation_change`, the body is `{"digest": "<digest>", "note": "..."}` with
+For `automation_change` and `file_change`, the body is `{"digest": "<digest>", "note": "..."}` with
 no other field. `digest` is the digest of the content that the operator saw. The app
 writes this content into HA, or nothing. The definition does not change. Errors: 400
 `bad_request` (HA refuses the content); 409 `conflict` (another digest, the request is
 not open, the automation or its entity ID changed in HA after the proposal, or
 another change of it waits for HA); 503 `ha_unavailable`.
 
+For `file_change`, HA checks the configuration first, so the answer can take some time.
+After 20 s, the answer is the request with `writing: true`, and the write goes on. More
+errors: 400 `bad_request` with the errors of HA in `message`; 409 `conflict` when a file
+changed after the proposal. After an error, the request stays open, and nothing is
+written.
+
 `GET api/agents/{id}/machine/requests/{request_id}/content`
 
-Only for `automation_change`. What the operator must see before an approval:
+Only for `automation_change` and `file_change`. What the operator must see before an
+approval. For `automation_change`:
 
 ```json
 {"digest": "<digest>", "name": "Night light",
@@ -2085,7 +2112,32 @@ Only for `automation_change`. What the operator must see before an approval:
   the blueprint is not in it. The list can be incomplete. `templates` is
   true when a template can name more.
 
+For `file_change`:
+
+```json
+{"digest": "<digest>",
+ "files": [{"path": "packages/heating.yaml", "name": "packages/heating.yaml",
+            "diff": [{"mark": "+", "text": "  password: x", "warnings": ["secret"]}]}]}
+```
+
+- `path` is the path in the field `change` of the request. Match the two files with it.
+  Show `name`: a hidden character of the path shows there as its number.
+- `mark` and `text` are as above. A line end that is not a plain one shows, and a last
+  line with no line end has the mark `[U+: no line end]`.
+- `warnings` lists `secret` (the line looks like a secret), `uses_secret` (it uses a value
+  of `secrets.yaml`) and `runs` (it can start a program or send data). A line with
+  no warning can still have such an effect.
+
 Errors: 404 `not_found` (also for a request of another kind).
+
+`POST api/agents/{id}/machine/requests/{request_id}/activate`
+
+Only for `file_change` with `active: false`. The body is `{"action": "reload"}`: the app
+calls the actions of `reload` in HA. Or it is `{"action": "restart", "confirm": true}`:
+the app restarts HA. `active` becomes true when HA runs again. Returns the request.
+Errors: 400 `bad_request` (another action, or a restart with no `confirm: true`); 404
+`not_found`; 409 `conflict` (nothing to do); 502 `upstream_error` (HA refused the
+action); 503 `ha_unavailable`.
 
 `POST api/agents/{id}/machine/requests/{request_id}/deny`
 
@@ -2095,12 +2147,12 @@ change. Returns the request (200). Errors: 400 `bad_request`; 404
 
 `POST api/agents/{id}/machine/requests/{request_id}/release`
 
-Only for `automation_change` with `writing: true`. The body is `{"operation": "<ID>"}`
+Only for `automation_change` and `file_change` with `writing: true`. The body is `{"operation": "<ID>"}`
 with the `operation` that the card showed. A person ends the wait for HA. When HA shows the result, the app records it. Else the request goes back
 to its state before the write or the undo. A change with no question ends as
 `withdrawn`. HA can still make the change later. Returns the request. Errors: 404
 `not_found`; 409 `conflict` (nothing waits, another operation
-waits, or the write started less than 60 s ago).
+waits, or the write started less than 60 s ago, or 420 s for `file_change`).
 
 `POST api/agents/{id}/machine/requests/{request_id}/undo`
 
@@ -2139,6 +2191,8 @@ undoes a decision. The channel of the agent has no such route.
   app uses the entity ID of the change. The undo fails with 409 `conflict` when
   another entity has the ID in HA. HA has no write with a condition: an edit in HA in
   the milliseconds before the undo can be lost.
+- For `file_change`, the undo puts the old content of each file back. It fails with 409
+  `conflict` when a file is not as the change left it. The body has no `entity_id`.
 - Each entity that a later grant names keeps its current read and control
   access. The app keeps the part (an entity, a domain or `any`) that
   the entity needs, and gives the reason in `kept`.
@@ -2760,6 +2814,12 @@ run.
 ```json
 {"repos": [{"name": "climate-agent", "path": "/srv/climate-agent",
   "registered_at": "2026-12-13T18:00:00+00:00",
+  "way": "origin",
+  "origin": {"address": "http://127.0.0.1:3180/git/climate-agent.git",
+   "fetched_at": "2026-12-13T18:05:00+00:00", "branches": 3, "skipped": 0,
+   "no_main": false, "beside_main": 0, "other_history": null, "other_store": null,
+   "replaced": null, "replaced_at": null,
+   "error": null, "retry_at": null, "push_error": null, "push_error_at": null},
   "mirror": {"commit": "3f1c...", "mirrored_at": "2026-12-13T18:01:00+00:00",
    "machine_commit": "3f1c...", "seen_at": "2026-12-13T18:05:00+00:00",
    "diverged": false, "error": null, "retry_at": null},
@@ -2770,6 +2830,20 @@ run.
    "checked_at": "2026-12-13T18:01:03+00:00"}}]}
 ```
 
+- `path`: `null` when the machine gave no path. Then the app cannot copy.
+- `way`: how the commits get to the app, `copy` or `origin`.
+- `origin`: `null` with the way `copy`. `address`: the remote for git in the machine.
+  `skipped`: the branches of the remote that the app does not show (`program/...`, and
+  the ones of `beside_main`). `beside_main`: the number of branches `main/...` of a remote
+  that has no `main`. git cannot keep them beside the last `main` of the app.
+  `no_main`: the remote lost its `main`. `other_history`: `main` of a remote with another
+  history, and `other_store`: `main` of the app at this time. The app sends nothing and
+  waits for `origin/accept`. `replaced`: the old `main` that the
+  remote replaced. `error`: the last fetch, and `push_error`: the last push of the agent,
+  as `<code>: <text>`. The codes: `remote_unreachable`, `remote_denied`, `remote_moved`
+  (a redirect), `remote_bad`, `too_large`, `other_history`, `push_off`, `public_remote`,
+  `public_check_failed`, `no_push_secret`, `push_secret_failed`, `push_refused` (for
+  example a protected branch), `git_failed` and `timeout`.
 - `mirror.commit`: `main` of the mirror, the commit that the push sends.
   `machine_commit`: `main` in the machine at the last read (`seen_at`).
 - `mirror.diverged`: `main` in the machine is no descendant of the mirror
@@ -2798,8 +2872,37 @@ route sets or shows a remote.
 `POST api/agents/{id}/machine/repos/{name}/sync`
 
 A sync now, also before `retry_at` of the copy and of the push. A public remote is
-checked again. 202 `{"queued": true}`, or 404
+checked again. With the way `origin`, a fetch from the remote now. When the remote lost its
+`main`, the app sends the last one. 202 `{"queued": true}`, or 404
 `not_found` with no such repository.
+
+`POST api/agents/{id}/machine/repos/{name}/origin/check`
+
+Compare `main` of the app with `main` of the remote before a change to the way `origin`
+(TASK-299.1). The app fetches from the remote and moves no branch. The answer can take
+minutes.
+
+```json
+{"history": "other", "url": "https://github.com/owner/climate-agent",
+ "store": "3f1c...", "remote": "9ab2..."}
+```
+
+- `same`: the remote has each commit of the app.
+- `send`: the app has more commits, and sends them after the change.
+- `other`: the histories differ, or the app may not push its commits. After the change, the
+  remote replaces `main` of the app. The origin waits for `origin/accept`.
+
+404 `not_found`, 409 `remote_changed` when the operator changed the remote during the
+check, or 502 with a code of `origin.error`.
+
+`POST api/agents/{id}/machine/repos/{name}/origin/accept`
+
+The operator agrees that the remote replaces `main`. The body has the three values that
+the operator saw: `url`, `commit` (`remote` of the check, or `other_history`) and `store`
+(`store` of the check, or `other_store`). The app fetches from the remote and compares
+them. The answer counts only for these three values. 200 `{"accepted": true}`, 400
+`bad_request`, 404 `not_found`, 409 `conflict` when one of the values is another one now,
+409 `remote_changed`, or 502 with a code of `origin.error`. After a 409, check again.
 
 ### Files of a machine
 
@@ -5184,8 +5287,10 @@ the integration in HA.
   (`docs/link.md`).
 - `connections`: the number of open link connections.
 
-`GET api/integration/state` returns only `{"connections": 1}`, without the secret.
-Settings > System shows it.
+`GET api/integration/state` returns only `{"connections": 1, "config_files": "on"}`, without the secret.
+Settings > System shows it. `config_files` says if hagent can use the config files of HA
+(TASK-300): `on`, `off` (the option of HA is off), `unknown` (the integration did not say
+it yet), `no_link` or `old_integration`.
 
 ### A new secret
 

@@ -58,6 +58,7 @@ TOOL_GROUPS = (
     "peer",
     "radio",
     "notes",
+    "config_files",
 )
 
 # Services that run other actions. A ``read`` or ``control`` scope permits
@@ -623,6 +624,10 @@ class Tools(_Model):
     ``notes`` lets the agent write and delete the notes of all entities and
     devices (TASK-291). It is off by default. Each agent reads the notes in
     the directory without it.
+
+    ``config_files`` lets the agent read the config files of HA and propose
+    changes (TASK-300). A person approves each change. It is off by default.
+    ``ha.admin`` does not have it.
     """
 
     self_: bool = Field(default=False, alias="self")
@@ -630,6 +635,7 @@ class Tools(_Model):
     peer: bool = False
     radio: bool = False
     notes: bool = False
+    config_files: bool = False
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, populate_by_name=True
@@ -1051,10 +1057,22 @@ class MachineTemplate(_Model):
 class MachineRepoSettings(_Model):
     """The settings of one repository that a machine registered
     (design-machine section 21). ``remote`` is the GitHub repository that
-    gets ``main`` of the mirror. Only a person sets it: the machine never
-    sets or changes it, and a copy of the agent drops it."""
+    gets ``main`` of the mirror. ``way`` says how ``main`` gets to hagent
+    (section 21.11): ``copy`` is the automatic copy from the machine, and ``origin``
+    the git push of the agent. Only a person sets them: the machine never
+    sets or changes them, and a copy of the agent drops them."""
 
     remote: RemoteSettings | None = None
+    way: Literal["copy", "origin"] = "copy"
+
+    @model_serializer(mode="wrap")
+    def _leave_out_copy(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """The default is no key: an older release refuses a key that it does not
+        know."""
+        data = handler(self)
+        if isinstance(data, dict) and data.get("way") == "copy":
+            data.pop("way")
+        return data
 
 
 class MachineFields(_Model):

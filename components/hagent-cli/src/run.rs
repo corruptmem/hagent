@@ -42,6 +42,7 @@ pub fn run(args: &Args) -> Result<()> {
         Run::Commands => socket::commands(args),
         Run::Api => api(args),
         Run::PeerCall => peer_call(args),
+        Run::ConfigFile => config_file(args),
     }
 }
 
@@ -213,6 +214,23 @@ fn save(body: &mut Body, path: &str) -> Result<()> {
             Err(err)
         }
     }
+}
+
+/// A config file of HA. With `--output`, the content goes into the file and the
+/// other facts to stdout.
+fn config_file(args: &Args) -> Result<()> {
+    let body = send_json(args, &build(args)?, Watch::No)?;
+    let Some(path) = args.text("output") else {
+        return print(args, &body);
+    };
+    let mut json: Value =
+        serde_json::from_slice(&body).map_err(|e| Failure::local(format!("the answer: {e}")))?;
+    let content = json.as_object_mut().and_then(|o| o.remove("content"));
+    let Some(Value::String(content)) = content else {
+        return Err(Failure::local("the answer has no content"));
+    };
+    fs::write(path, content).map_err(|e| Failure::local(format!("{path}: {e}")))?;
+    print(args, json.to_string().as_bytes())
 }
 
 fn upload(args: &Args) -> Result<()> {

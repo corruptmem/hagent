@@ -63,8 +63,9 @@ NEW_SCOPE = (
 NEW_ACCESS = (
     "[The access that `granted` names applies now: the hosts through the egress"
     " proxy, `true` for the permission that `cause_text` names: the radio data"
-    " (`hagent-cli help radio`) or the notes (`hagent-cli help ha set-note`), or the"
-    " rights on the automations (`hagent-cli help automation`).]"
+    " (`hagent-cli help radio`), the notes (`hagent-cli help ha set-note`) or the"
+    " config files (`hagent-cli help config-file`), or the rights on the automations"
+    " (`hagent-cli help automation`).]"
 )
 
 # A new or changed automation. It gives no access.
@@ -107,6 +108,32 @@ LIMIT_NEWS = {
     "limits_changed": (
         "[The operator took back limits that you had. See that your services still run"
         " with the new ones. Do not ask for the same again at once.]"
+    ),
+}
+
+# A change of config files. The write reloads nothing.
+FILES_WRITTEN = (
+    "[A person approved your change, and Home Assistant has the files now. With"
+    " `active: false`, the change does nothing yet: `reload` and `restart` name what"
+    " must reload. Only a person can start that, with a button on the card. The"
+    " operator can wait for the result. Your text is the answer: say in short what"
+    " changed, and what a person must still do.]"
+)
+FILES_NOT_WRITTEN = (
+    "[Home Assistant did not get your change of the config files. Your text goes to"
+    " the operator: answer in short. Do not send the same change again, unless the"
+    " operator asks for it.]"
+)
+FILE_NEWS = {
+    "file_change_refused": (
+        "[A person approved your change, but nothing is written: `message` says why."
+        " Read the files again, correct the change and propose it again. A person"
+        " decides about the new one. Withdraw the old one with"
+        " `hagent-cli request withdraw`.]"
+    ),
+    "file_change_undone": (
+        "[A person undid your change: the files are as they were before it. Do not"
+        " propose it again, unless the operator asks for it.]"
     ),
 }
 
@@ -483,6 +510,8 @@ def _decision(item: Item) -> list[str]:
         parts.append(WRITTEN if approved else NOT_WRITTEN)
     elif data.get("kind") == "limits":
         parts += [NEW_LIMITS, APPROVED] if approved else [NO_LIMITS]
+    elif data.get("kind") == "file_change":
+        parts.append(FILES_WRITTEN if approved else FILES_NOT_WRITTEN)
     elif not approved:
         parts.append(REFUSED)
     elif data.get("version") is None:
@@ -524,7 +553,8 @@ def _other(
             parts.append(SAME_BRIEF)
     if changed:
         parts.append(NEW_DEFINITION)
-    if item.kind == "wake" and (news := LIMIT_NEWS.get(str(data.get("event")))):
+    news = {**FILE_NEWS, **LIMIT_NEWS}.get(str(data.get("event")))
+    if item.kind == "wake" and news:
         parts.append(news)
     return parts
 

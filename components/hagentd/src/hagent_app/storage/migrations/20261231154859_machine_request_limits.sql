@@ -6,6 +6,9 @@
 -- SQLite cannot change a CHECK constraint, so the table is built again with
 -- the same columns, rows and rowids, and the same indexes. A release before
 -- this one can read the table, but not a row of the new kind.
+--
+-- A later migration that builds machine_requests again must also make the
+-- trigger machine_requests_files again.
 
 CREATE TABLE machine_requests_new (
     id TEXT PRIMARY KEY,
@@ -48,3 +51,14 @@ CREATE UNIQUE INDEX machine_requests_operation
     ON machine_requests (json_extract(access, '$.automation_id'))
     WHERE kind = 'automation_change'
     AND json_extract(access, '$.started') IS NOT NULL;
+-- One pending operation on the config files for the whole app, for all agents
+-- and also after a restart.
+CREATE UNIQUE INDEX machine_requests_file_operation
+    ON machine_requests (kind)
+    WHERE kind = 'file_change'
+    AND json_extract(access, '$.started') IS NOT NULL;
+
+CREATE TRIGGER machine_requests_files AFTER DELETE ON machine_requests
+WHEN OLD.kind = 'file_change' BEGIN
+    DELETE FROM machine_request_files WHERE request_id = OLD.id;
+END;

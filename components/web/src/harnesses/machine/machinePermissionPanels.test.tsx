@@ -971,6 +971,20 @@ describe("/permissions (TASK-210.28)", () => {
     expect(saves()[0]?.definition.tools.notes).toBe(true);
   });
 
+  it("turns the right to the config files on (TASK-300)", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    const files = await panel.findByRole("switch", {
+      name: "Read config files and propose changes",
+    });
+    expect(files).not.toBeChecked();
+    await userEvent.click(files);
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.tools.config_files).toBe(true);
+  });
+
   it("shows the allowed models of the type with no edit, and edits peers", async () => {
     const { saves } = app(machine());
     const panel = await open("permissions", "Permissions");

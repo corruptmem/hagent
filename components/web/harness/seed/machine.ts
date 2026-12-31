@@ -39,6 +39,7 @@ import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/api/machineVersions";
 import { LIGHTING, MACHINE } from "./agents";
 import { automationContent, automationRequests } from "./automations";
+import { fileContent, fileRequests } from "./files";
 import { killProblem, limitRequests } from "./limits";
 import { trafficAnswer } from "./traffic";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
@@ -384,19 +385,22 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
   }),
 ];
 
-/** `?fault=automations`: the requests about automations (TASK-290). */
-const automations = () =>
-  new URLSearchParams(location.search).get("fault") === "automations";
-
-/** `?fault=limits`: the requests for a larger machine (TASK-301). */
-const limits = () =>
-  new URLSearchParams(location.search).get("fault") === "limits";
+/** `?fault=automations`: the requests about automations (TASK-290).
+ * `?fault=config-files`: the requests about config files (TASK-300).
+ * `?fault=limits`: the requests for a larger machine (TASK-301). */
+const changeRequests = () => {
+  const fault = new URLSearchParams(location.search).get("fault");
+  if (fault === "automations") return automationRequests;
+  if (fault === "limits") return limitRequests;
+  return fault === "config-files" ? fileRequests : null;
+};
 
 function chat(): MachineChatPage {
-  if (automations() || limits())
+  const changes = changeRequests();
+  if (changes)
     return {
       agent_id: MACHINE,
-      entries: (limits() ? limitRequests : automationRequests)
+      entries: changes
         .map((r, i): MachineEntry => ({
           type: "request",
           ...r,
@@ -1209,16 +1213,16 @@ export function machineAnswer(
   const traffic = /^traffic(?:\/(.+))?$/.exec(route);
   if (traffic) return trafficAnswer(traffic[1]);
   const content = /^requests\/(req-\w+)\/content$/.exec(route);
-  if (content) return automationContent(content[1] ?? "");
+  if (content)
+    return automationContent(content[1] ?? "") ?? fileContent(content[1] ?? "");
+  const changes = changeRequests();
   switch (route) {
     case "chat":
       return chat();
     case "requests":
-      if (automations() || limits())
+      if (changes)
         return {
-          requests: (limits() ? limitRequests : automationRequests).filter(
-            (r) => r.state === "open",
-          ),
+          requests: changes.filter((r) => r.state === "open"),
         };
       return {
         requests: approved.state === "open" ? [approved, REQUEST] : [REQUEST],

@@ -51,6 +51,7 @@ from hagent_app.machine.bodies import (
     read_body,
 )
 from hagent_app.machine.channel_index import route_list
+from hagent_app.machine.config_file_routes import ConfigFileRoutes
 from hagent_app.machine.directory_routes import DirectoryRoutes
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
@@ -59,6 +60,7 @@ from hagent_app.machine.input_routes import InputRoutes
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
 from hagent_app.machine.note_routes import NoteRoutes
+from hagent_app.machine.origin_routes import GIT_PREFIX, OriginRoutes
 from hagent_app.machine.output_routes import OutputRoutes
 from hagent_app.machine.proposal_routes import AgentProposals, ProposalRoutes
 from hagent_app.machine.radio_routes import RadioChannel, RadioRoutes
@@ -89,6 +91,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.a2a import A2a
     from hagent_app.machine.apis import PeerApis
     from hagent_app.machine.automations import Automations
+    from hagent_app.machine.config_files import ConfigFileChanges
     from hagent_app.machine.directory import Directory
     from hagent_app.machine.files import Files
     from hagent_app.machine.ha_api import HAGateway
@@ -251,6 +254,8 @@ class ChannelServices:
     requests: Requests | None = None
     # The automations of HA (TASK-290). It approves nothing.
     automations: Automations | None = None
+    # The config files of HA (TASK-300). It approves nothing.
+    config_files: ConfigFileChanges | None = None
     executor: Callable[[], ToolExecutor | None] = lambda: None
     # The versions and the backup exclusions (TASK-210.7).
     versions: MachineVersions | None = None
@@ -302,6 +307,9 @@ def _maintenance_refusal(path: str) -> web.Response:
     family = LLM_PATHS.get(path)
     if family is not None:
         return family_refusal(family, CODE, TEXT)
+    if path.startswith(GIT_PREFIX):
+        # git shows only plain text.
+        return web.Response(status=503, text=f"{TEXT}\n")
     return channel_error(CODE, TEXT, retry_after=60)
 
 
@@ -449,6 +457,8 @@ class ChannelServer:
         self._facts = facts
         self._total = total or Total()
         self._services = services or ChannelServices()
+        repos = self._services.repos
+        self._origins = None if repos is None else OriginRoutes(repos)
         self._sites: dict[str, _Site] = {}
         # Two opens for one agent must not both pass the check: the second
         # would unlink the socket of the first and leak its runner.
@@ -534,6 +544,13 @@ class ChannelServer:
                 channel_error,
                 lambda r: r.app[AGENT],
             ).add(app)
+        if services.config_files is not None:
+            ConfigFileRoutes(
+                services.config_files,
+                services.executor,
+                channel_error,
+                lambda r: r.app[AGENT],
+            ).add(app)
         if services.a2a is not None:
             A2aRoutes(services.a2a, channel_error, lambda r: r.app[AGENT]).add(app)
         if services.apis is not None:
@@ -559,6 +576,8 @@ class ChannelServer:
             ).add(app)
         if services.repos is not None:
             RepoRoutes(services.repos, channel_error, lambda r: r.app[AGENT]).add(app)
+        if self._origins is not None:
+            self._origins.add(app, agent_id)
         if services.proposals is not None:
             ProposalRoutes(
                 services.proposals, channel_error, lambda r: r.app[AGENT]

@@ -270,6 +270,9 @@ export interface AgentDefinition {
     radio?: boolean;
     /** The right to change the notes of entities and devices (TASK-291). */
     notes?: boolean;
+    /** The right to read the config files of HA and to propose changes
+     * (TASK-300). A person approves each change. */
+    config_files?: boolean;
     ha: HaTools;
   };
   assist: { enabled: boolean };
@@ -325,7 +328,14 @@ export type ProviderTool = "web_search" | "mcp" | "media_url";
 /** The settings of one git repository of a machine (TASK-241.7). */
 export interface MachineRepoSettings {
   remote?: AgentRemote | null;
+  /** How the commits get to the app (TASK-299.1). The app leaves the field
+   * out when it is "copy". */
+  way?: RepoWay;
 }
+
+/** copy: the app copies main from the machine. origin: the app is the git
+ * origin of the repository. */
+export type RepoWay = "copy" | "origin";
 
 /** The limits of one machine (docs/api.md, "machine.limits"). */
 export interface MachineLimits {

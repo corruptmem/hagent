@@ -8,6 +8,10 @@ typed field in the body, in the stored row and in a decision:
 - ``radio``: ``radio``, the radio permission (``part_grants.py``).
 - ``automations``: ``automations``, rights on the automations of HA
   (``automation_grants.py``, TASK-290).
+- ``config_files``: ``config_files``, the right to the config files of HA
+  (``part_grants.py``, TASK-300).
+- ``file_change``: one change of config files (TASK-300, ``config_files.py``). It
+  asks for no permission.
 - ``limits``: ``limits``, more memory, disk, CPU or processes for the machine
   (``limit_grants.py``, TASK-301).
 - ``automation_change``: one new or changed automation (TASK-290). It asks for
@@ -32,13 +36,15 @@ from typing import Any, Protocol
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.machine import (
     automation_grants,
+    file_change,
     grants,
     limit_grants,
     part_grants,
     undo,
 )
-from hagent_app.machine.automation_change import Change
+from hagent_app.machine.automation_change import Change, title_of
 from hagent_app.machine.automation_grants import AUTOMATION_RULES
+from hagent_app.machine.file_change import FileChange
 from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.machine.limit_grants import Wanted
 from hagent_app.machine.part_grants import PartKind, Parts
@@ -65,6 +71,8 @@ class CardKind[A](ABC):
     expired_note: str | None = None
     # True when the kind needs ``HAView.machine``.
     about_machine = False
+    # True if an approval writes something into HA (``ChangeKind``).
+    writes = False
 
     @abstractmethod
     def load(self, stored: Any) -> A:
@@ -320,7 +328,18 @@ class PartRequest(RequestKind[Parts]):
         return self.rules.plan(history, self.load(granted), others)
 
 
-class AutomationChangeKind(CardKind[Change]):
+class ChangeKind[A](CardKind[A]):
+    """A kind whose approval writes a change into HA. Its access has the pending
+    operation ``started`` (``operations.py``)."""
+
+    writes = True
+
+    @abstractmethod
+    def title_of(self, facts: Mapping[str, Any]) -> str:
+        """``title``, from the facts of the request object."""
+
+
+class AutomationChangeKind(ChangeKind[Change]):
     """The kind ``automation_change`` (``automation_change.py``). Its approval
     writes the automation into HA and changes no definition."""
 
@@ -342,6 +361,9 @@ class AutomationChangeKind(CardKind[Change]):
     def title(self, access: Change) -> str:
         return access.title
 
+    def title_of(self, facts: Mapping[str, Any]) -> str:
+        return title_of(facts)
+
     def entities(self, access: Change) -> list[str]:
         return [] if access.entity_id is None else [access.entity_id]
 
@@ -351,6 +373,38 @@ class AutomationChangeKind(CardKind[Change]):
         return None if stored is None else self.load(stored).facts()
 
     def same(self, one: Change, two: Change) -> bool:
+        return one.same(two)
+
+
+class FileChangeKind(ChangeKind[FileChange]):
+    """The kind ``file_change`` (``file_change.py``). Its approval writes config
+    files of HA and changes no definition."""
+
+    name = "file_change"
+    field = "change"
+    label = "Config file change"
+    card_text = (
+        "The agent asks to change config files of Home Assistant. "
+        "Approve or deny the change in the chat of the agent."
+    )
+
+    def load(self, stored: Any) -> FileChange:
+        return FileChange.from_json(stored)
+
+    def dump(self, access: FileChange) -> Any:
+        return access.to_json()
+
+    def title(self, access: FileChange) -> str:
+        return file_change.title_of(access.facts())
+
+    def title_of(self, facts: Mapping[str, Any]) -> str:
+        return file_change.title_of(facts)
+
+    def normal(self, stored: Any) -> Any:
+        """The facts of the change, with no content."""
+        return None if stored is None else self.load(stored).facts()
+
+    def same(self, one: FileChange, two: FileChange) -> bool:
         return one.same(two)
 
 
@@ -547,6 +601,27 @@ class LimitsRequest(RequestKind[Wanted]):
         raise RequestError("conflict", limit_grants.UNKNOWN_TEXT)
 
 
+class ConfigFilesRequest(PartRequest):
+    """The kind ``config_files``: ``true`` (TASK-300). It has one part, so the body
+    can leave the field out."""
+
+    name = field = "config_files"
+    label = "Config files access request"
+    card_text = (
+        "The agent asks to read the config files of Home Assistant and to propose "
+        "changes. Approve or deny the request in the chat of the agent."
+    )
+    held_text = "the agent already has the right to the config files"
+    optional_field = True
+    rules = part_grants.CONFIG_FILES_RULES
+
+    def load(self, stored: Any) -> Parts:
+        return (part_grants.CONFIG_FILES,) if stored else ()
+
+    def dump(self, access: Parts) -> Any:
+        return bool(access)
+
+
 # The kinds of ``POST /requests``.
 KINDS: Mapping[str, RequestKind[Any]] = {
     kind.name: kind
@@ -556,15 +631,22 @@ KINDS: Mapping[str, RequestKind[Any]] = {
         RadioRequest(),
         NotesRequest(),
         AutomationsRequest(),
+        ConfigFilesRequest(),
         LimitsRequest(),
     )
 }
 CHANGE_KIND = AutomationChangeKind()
+FILE_KIND = FileChangeKind()
+CHANGE_KINDS: Mapping[str, ChangeKind[Any]] = {
+    kind.name: kind for kind in (CHANGE_KIND, FILE_KIND)
+}
 # Each kind of a stored request.
-CARD_KINDS: Mapping[str, CardKind[Any]] = {**KINDS, CHANGE_KIND.name: CHANGE_KIND}
+CARD_KINDS: Mapping[str, CardKind[Any]] = {**KINDS, **CHANGE_KINDS}
 _NO_KIND = {
     CHANGE_KIND.name: "send an automation with POST /automations or PUT "
-    "/automations/<entity_id>, not as a request"
+    "/automations/<entity_id>, not as a request",
+    FILE_KIND.name: "send a change of the config files with POST "
+    "/config-files/changes, not as a request",
 }
 _COMMON_FIELDS = frozenset({"kind", "reason", "inbox"})
 

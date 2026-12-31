@@ -47,7 +47,8 @@
       },
       "peer": false,
       "radio": false,
-      "notes": false
+      "notes": false,
+      "config_files": false
     },
     "assist": {
       "enabled": false

@@ -24,9 +24,15 @@ TEXTS: Mapping[str, str] = {
     "GET /self/repos": "The git repositories that you registered, with the mirror.",
     "GET /self/repos/<name>": "One registered git repository.",
     "PUT /self/repos/<name>": (
-        "Register a git repository: {path}, the folder that holds .git. The"
-        " app mirrors main and pushes it to the remote of the operator."
+        "Register a git repository. With an empty body {}, the app is its git origin at"
+        " /git/<name>.git. With {path}, the folder that holds .git, the app copies"
+        " main. Only the operator sets the remote."
     ),
+    "GET /git/<name>.git/info/refs": (
+        "The git origin of a repository, for git: git remote add origin <address>."
+    ),
+    "POST /git/<name>.git/git-upload-pack": "git fetch from the origin.",
+    "POST /git/<name>.git/git-receive-pack": "git push to the origin.",
     "DELETE /self/repos/<name>": "Remove a registration and its mirror.",
     "POST /self/repos/<name>/sync": "Ask the app to read main now, after a commit.",
     "GET /shutdown": (
@@ -247,7 +253,8 @@ TEXTS: Mapping[str, str] = {
         "Ask the operator for a permission: {kind, reason, inbox}, and the"
         " field of the kind. ha_scope: ha, more HA scope. egress: a list of"
         " hosts, for example api.example.com:443. radio: no field, the radio"
-        " data. automations: {view, run, propose}. The decision comes in that inbox."
+        " data. automations: {view, run, propose}. config_files: no field, the config"
+        " files of HA. The decision comes in that inbox."
     ),
     "GET /requests": "Your requests.",
     "GET /requests/<id>": "One request.",
@@ -267,6 +274,14 @@ TEXTS: Mapping[str, str] = {
     "POST /automations/<entity_id>/run": (
         "Start an automation, or switch it on or off: {action, skip_condition}."
         " action: trigger, turn_on, turn_off."
+    ),
+    "GET /config-files": "The config files of HA that you may read.",
+    "GET /config-files/<path>": "The content of a config file, and its digest.",
+    "POST /config-files/changes": (
+        "Propose a change of config files: {files, reason, inbox}. A file:"
+        " {path, base, content}. base is the digest that you read, null for a new"
+        " file. content is the whole new content, null deletes the file. HA checks"
+        " it, then a person approves it."
     ),
     "GET /versions": "The saved versions of this machine.",
     "POST /versions": "Save a version: {label}.",

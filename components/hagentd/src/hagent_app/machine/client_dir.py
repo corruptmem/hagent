@@ -27,8 +27,9 @@ from hagent_app.machine.metadata import write_set
 
 # Section 3.3. The key and token values are dummy values: the channel
 # ignores them, and the identity comes from the socket.
+CHANNEL_URL = "http://127.0.0.1:3180"
 ENV: tuple[tuple[str, str], ...] = (
-    ("HAGENT_URL", "http://127.0.0.1:3180"),
+    ("HAGENT_URL", CHANNEL_URL),
     ("HAGENT_SOCKET", "/hagent/ipc/hagent.sock"),
     ("OPENAI_BASE_URL", "http://127.0.0.1:3180/llm/openai/v1"),
     ("OPENAI_API_KEY", "hagent"),

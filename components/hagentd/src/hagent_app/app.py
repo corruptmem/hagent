@@ -359,6 +359,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # TASK-254.4: the live radio streams of the machine channel.
     machine.radio = radio
     outputs.link_state = link.output_state
+    # TASK-300: the config files of HA.
+    tools.files = link
+    machine.files_link = link
     outputs.send_event = link.send_event
     outputs.integration_revision = link.integration_revision
     inputs.integration_revision = link.integration_revision

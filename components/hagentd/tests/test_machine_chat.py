@@ -69,6 +69,7 @@ from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router.models import InvocationResult
 from hagent_app.storage import message_limits
 from hagent_app.tools.component import ToolsComponent
+from helpers.config_files import FakeConfigFiles
 from helpers.fake_incus import FakeIncus, fake_incus, reserve_origin_ports, short_dir
 from helpers.images import TEST_IMAGE
 from helpers.no_machines import NO_MACHINES
@@ -223,6 +224,8 @@ async def chat_env(  # noqa: PLR0915 - one start for each part
         tools = ToolsComponent() if all_routes else None
         machine = MachineComponent(router.harnesses, tools=tools)
         if tools is not None:
+            # The routes of the config files need a link to HA (TASK-300).
+            tools.files = machine.files_link = FakeConfigFiles()
             await tools.start(ctx)
             proposals = Proposals(machine)
             await proposals.start(h.db, tmp_path, None, None)

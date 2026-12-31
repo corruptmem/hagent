@@ -131,6 +131,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Let the agent change notes",
     help: "On: the agent can write, change and delete the note of each entity and each device in Home Assistant. The app keeps the old text of each change, and you can put it back in the Outputs panel. Off: the agent can only read the notes. Each agent can always read them. The setting has no narrower form. Home Assistant needs the custom integration Entity Notes.",
   },
+  "tools.config_files": {
+    label: "Let the agent read config files and propose changes",
+    help: "On: the agent can read the YAML files in the config folder of Home Assistant, also a password that is typed in one of them. It can propose a change. A person sees the difference and approves each change; no setting goes past that. Off: the agent has no access. secrets.yaml, .storage, custom_components, the databases, the logs and the backups are always closed. Home Assistant also has its own option for this, which is off by default.",
+  },
   "peers.send_to": {
     label: "Peers that it may message",
     help: "The agents that this agent may send messages to. A message arrives only when the peer also accepts messages from this agent. Turn on the peer tool group too.",
@@ -608,6 +612,25 @@ export const INTEGRATION = {
   confirm:
     "The link to Home Assistant closes at once, and the entities of the agents are unavailable. Home Assistant asks for the new secret in the hagent entry. The link opens again when you enter it there. If Home Assistant does not ask, its hagent integration is older: add the integration again with the same address and the new secret.",
   once: "Copy the secret now and enter it in Home Assistant. This page does not show it again.",
+  filesLabel: "Config files:",
+  /** The access of hagent to the config files of HA (TASK-300). */
+  filesState: {
+    on: "on",
+    off: "off",
+    unknown: "no answer yet",
+    no_link: "not connected",
+    old_integration: "the integration is too old",
+  },
+  /** What a person must do. Null: nothing. */
+  files: {
+    on: null,
+    unknown: null,
+    off: 'The option for config files is off in Home Assistant, so no agent can read them or propose a change. To turn it on, open Home Assistant: Settings > Devices & services > hagent > Configure, "Allow hagent to read and change config files".',
+    no_link:
+      "The hagent integration is not connected, so no agent can use the config files.",
+    old_integration:
+      "The hagent integration in Home Assistant is too old for config files. Update it, then restart Home Assistant.",
+  },
 } as const;
 
 /** The section titles and introductions of the settings screen. */
@@ -971,11 +994,33 @@ export const REMOTE_FIELDS = {
 /** The repositories of a machine (TASK-241.7). */
 export const MACHINE_REPO_TEXT = {
   intro:
-    "The git repositories that the machine registered. The app copies the commits of main from the machine and pushes them to the GitHub repository that you set. The machine never gets the GitHub token.",
+    "The git repositories that the machine registered. The commits of main go to the GitHub repository that you set. The machine never gets the GitHub token.",
+  way: "How the commits get to the app",
+  copy: "Automatic copy",
+  copyHelp:
+    "The app reads main from the machine after each new commit and pushes it to GitHub.",
+  origin: "Origin",
+  originHelp:
+    "The app is the git origin of the repository. The agent uses git fetch, git merge and git push. It gets each branch of the GitHub repository.",
+  noPath:
+    "The machine registered no folder, so the app cannot copy this repository.",
+  whoCanPush:
+    "Each person who can push to main of the GitHub repository can offer code to this agent. The agent can merge and run this code.",
+  otherHistory:
+    "The GitHub repository has another history than the app. The app waits: it changes nothing until you confirm.",
+  otherTitle: "GitHub has another history",
+  otherQuestion:
+    "GitHub wins: main of the GitHub repository replaces main of the app. The app keeps the old commit, but the agent and the programs do not see it any more. The files in the machine do not change.",
+  otherConfirm: "Use the history of GitHub",
+  replaced: "GitHub replaced main. The old commit of the app:",
+  noMain:
+    "The GitHub repository has no branch main any more. The app keeps the last one. Fetch now sends it to GitHub again.",
+  besideMain:
+    "The GitHub repository has no branch main, but branches with names such as main/topic. git cannot keep these beside main. The app keeps its last main and hides them. Rename them on GitHub, then use Fetch now. Hidden branches:",
   empty:
     "The machine registered no git repository. The runner registers the git repository of each agent folder when it starts.",
   remoteHelp:
-    "Use https://github.com/<owner>/<repository>. Install the GitHub App on it. The app pushes main after each new commit. Only you change the remote: the agent cannot.",
+    "Use https://github.com/<owner>/<repository>. Install the GitHub App on it. Only you change the remote: the agent cannot.",
   allowPublicHelp:
     "The repository can hold notes and data of your home. The app pushes to a public repository only when this is on.",
   diverged:
@@ -1534,6 +1579,7 @@ export const HISTORY_LABELS: Record<string, string> = {
   "tools.ha.control.except.labels": "Control exceptions: labels",
   "tools.ha.control.except.domains": "Control exceptions: domains",
   "tools.notes": "Change notes",
+  "tools.config_files": "Config files",
   "machine.provider_tools": "Provider tools",
   "machine.effort_caps": "Effort limits",
   "machine.template": "Template choices",
@@ -1572,6 +1618,7 @@ export const PERMISSION_TEXT = {
   peer: "Message peer agents",
   radio: "Read the radio store",
   notes: "Change notes",
+  configFiles: "Read config files and propose changes",
   assist: "Assist",
   sendTo: (name: string) => `Send messages to ${name}`,
   acceptFrom: (name: string) => `Accept messages from ${name}`,

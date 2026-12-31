@@ -57,6 +57,9 @@ The skills of the machine agent change on the page until a reload
 The System health page shows the Machine disks card with no problem. Add
 `?fault=pool` for one problem of the machine pool (TASK-231.9).
 
+Add `?fault=config-files` for a machine chat with changes of the config files
+of Home Assistant (TASK-300).
+
 Add `?fault=planned`, `stopping`, `maintenance` or `maintenance-last` for a planned
 stop of all agents, for the maintenance mode and for the record of the last stop
 (TASK-288).

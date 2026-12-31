@@ -182,6 +182,11 @@ def diff(
     for a large content."""
     before = [] if old is None else to_yaml(old).splitlines()
     after = [] if new is None else to_yaml(new).splitlines()
+    return line_diff(before, after)
+
+
+def line_diff(before: list[str], after: list[str]) -> list[DiffLine]:
+    """The difference of two lists of lines (``diff``)."""
     if not before or not after or len(before) * len(after) > MAX_DIFF_WORK:
         return [("-", line) for line in before] + [("+", line) for line in after]
     found: list[DiffLine] = []

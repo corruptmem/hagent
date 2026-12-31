@@ -147,8 +147,10 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
+from .config_link import ConfigFilesLink
 from .const import (
     COMMAND_TIMEOUT,
+    CONFIG_FILES,
     CREDIT,
     DATABASE,
     DEVICE_MODEL,
@@ -552,6 +554,7 @@ class HagentRuntime:
         # connection, by agent. See ``current``.
         self._sent: set[tuple[str, str]] = set()
         self.events = EventInbox(self)
+        self.config_files = ConfigFilesLink(self)
 
     # ------------------------------------------------------------ state
 
@@ -709,6 +712,7 @@ class HagentRuntime:
                 if self.revision >= RADIO_REVISION
                 else None
             )
+        self.config_files.tell()
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         for agent_id in agents:
             self._signal_agent(agent_id)
@@ -754,6 +758,8 @@ class HagentRuntime:
             self._signal_agent(agent_id)
         elif kind == "output_event":
             self.events.receive(msg)
+        elif kind == CONFIG_FILES:
+            self.config_files.receive(msg)
         elif kind == "result" and not msg.get("delivered"):
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
         elif kind == ISSUE_APPROVAL_DELIVERY and isinstance(msg.get("problems"), list):
