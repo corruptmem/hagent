@@ -9085,13 +9085,16 @@ i.theme-window-card {
 .machine-terminal-screen {
   flex: 1;
   min-height: 0;
-  padding: 6px 4px 6px 8px;
   background: #0f1115;
   overflow: hidden;
+  /* A swipe scrolls the lines of the terminal. */
+  touch-action: none;
 }
 
+/* The padding is here: the fit of xterm.js counts it for this element only. */
 .machine-terminal-screen .xterm {
   height: 100%;
+  padding: 6px 4px 6px 8px;
 }
 
 /* Only a touch screen needs the row of keys. */
