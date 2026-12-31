@@ -604,6 +604,7 @@ class MachineComponent:
             self.browse.reader,
             secret_for=self._repo_secret,
             moved=self._repo_moved,
+            resting=lambda: self.gate.closed,
         )
         self.versions = MachineVersions(
             ctx.db,

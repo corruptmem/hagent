@@ -82,6 +82,7 @@ class GitHttp:
         *,
         name: str,
         who: str,
+        transfers: int = MAX_TRANSFERS,
     ) -> None:
         self._limits = limits
         # The folder for the bodies of the open requests.
@@ -89,7 +90,7 @@ class GitHttp:
         self._name = name
         self._who = who
         self._open: Counter[str] = Counter()
-        self._transfers = asyncio.Semaphore(MAX_TRANSFERS)
+        self._transfers = asyncio.Semaphore(transfers)
         # The bytes of all bodies on the disk.
         self._held = 0
         self._held_of: Counter[str] = Counter()

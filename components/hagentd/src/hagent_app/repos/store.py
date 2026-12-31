@@ -19,10 +19,11 @@ import asyncio
 import contextlib
 import os
 import shutil
+import tempfile
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,9 +106,12 @@ class StoreGit(MirrorGit):
         stdin: IO[bytes] | None = None,
         watch: bool = False,
         max_output: int = _CHUNK,
+        env: Mapping[str, str] | None = None,
     ) -> bytes:
-        """The output of ``git <args>`` on ``repo``. Raise ``MirrorError``."""
-        command, env = self._step(home, repo, args, options)
+        """The output of ``git <args>`` on ``repo``. ``env`` adds variables, for
+        example the credential of a remote. Raise ``MirrorError``."""
+        command, found = self._step(home, repo, args, options)
+        env = found | dict(env or {})
         if borrow is not None:
             env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(borrow / "objects")
         try:
@@ -123,11 +127,18 @@ class StoreGit(MirrorGit):
             raise MirrorError(err.code, err.message) from None
 
     async def stream(
-        self, home: Path, repo: Path, *args: str, stdin: IO[bytes] | None = None
+        self,
+        home: Path,
+        repo: Path,
+        *args: str,
+        stdin: IO[bytes] | None = None,
+        options: tuple[str, ...] = (),
     ) -> AsyncGenerator[bytes]:
         """The output of ``git upload-pack`` as it comes. Each end of the
         generator, also an early one, kills git. The caller sets the time limit."""
-        command, env = self._step(home, repo, ("upload-pack", *args), _UPLOAD)
+        command, env = self._step(
+            home, repo, ("upload-pack", *args), (*_UPLOAD, *options)
+        )
         # The app sets the version. The header of the client never goes into the
         # environment.
         env["GIT_PROTOCOL"] = "version=2"
@@ -156,13 +167,20 @@ class StoreGit(MirrorGit):
 class GitStore:
     """The git steps on bare repositories. ``work`` is a folder for the removed ones.
     git shows no ref below ``hidden``. The caller holds the lock of the repository for
-    each step that writes."""
+    each step that writes. With ``into_hidden``, a push can write a hidden ref: the
+    caller wrote the command list itself."""
 
     def __init__(
-        self, limits: ServeLimits, work: Path, hidden: tuple[str, ...] = ()
+        self,
+        limits: ServeLimits,
+        work: Path,
+        hidden: tuple[str, ...] = (),
+        *,
+        into_hidden: bool = False,
     ) -> None:
+        self._into_hidden = into_hidden
         self._work = work
-        self._hidden = tuple(f"receive.hideRefs={h.rstrip('/')}" for h in hidden)
+        self._hidden = tuple(f"transfer.hideRefs={h.rstrip('/')}" for h in hidden)
         self._git = StoreGit(limits.git)
         self._push_git = StoreGit(
             MirrorLimits(
@@ -201,7 +219,9 @@ class GitStore:
             prefix,
             max_output=_REFS_BYTES,
         )
-        lines = [line.split(" ", 1) for line in out.decode().splitlines()]
+        # Only ``\n`` ends a line: the name of a branch can hold other separators.
+        text = out.decode("utf-8", "surrogateescape")
+        lines = [line.split(" ", 1) for line in text.split("\n") if line]
         return {ref: ident for ident, ref in lines}
 
     async def has(self, repo: Path, commit: str) -> bool:
@@ -215,6 +235,10 @@ class GitStore:
                 raise
             return False
         return True
+
+    async def is_commit(self, repo: Path, ident: str) -> bool:
+        out = await self._git.run(home_of(repo), repo, "cat-file", "-t", ident)
+        return out.strip() == b"commit"
 
     async def reached(
         self, repo: Path, commit: str, head: str, borrow: Path | None = None
@@ -254,6 +278,84 @@ class GitStore:
         args = ("-d", ref) if commit is None else (ref, commit)
         async with GIT_WRITES.write():
             await self._git.run(home_of(repo), repo, "update-ref", "--no-deref", *args)
+
+    async def move(self, repo: Path, moves: Sequence[tuple[str, str, str]]) -> None:
+        """Move refs, each from its old to its new commit (``ZERO``: no ref). git
+        makes all deletes or none, and then all other moves or none. The deletes go
+        first: a new branch ``a/b`` needs the place of an old branch ``a``."""
+        gone = [f"delete {ref} {old}\n" for ref, old, new in moves if new == ZERO]
+        other = [
+            f"update {ref} {new} {old}\n" for ref, old, new in moves if new != ZERO
+        ]
+        async with GIT_WRITES.write():
+            # A cancel waits for the end, so it leaves no half of the moves.
+            task = asyncio.ensure_future(self._move(repo, (gone, other)))
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                while not task.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.wait([task])
+                if not task.cancelled():
+                    task.exception()  # Read it, else asyncio logs it.
+                raise
+
+    async def _move(self, repo: Path, steps: tuple[list[str], ...]) -> None:
+        for lines in filter(None, steps):
+            with tempfile.TemporaryFile(buffering=0) as text:
+                text.write("".join(lines).encode("utf-8", "surrogateescape"))
+                text.seek(0)
+                await self._git.run(
+                    home_of(repo),
+                    repo,
+                    "update-ref",
+                    "--no-deref",
+                    "--stdin",
+                    stdin=text,
+                )
+
+    async def fetch(  # noqa: PLR0913 - one fetch
+        self,
+        git: StoreGit,
+        repo: Path,
+        url: str,
+        refspec: str,
+        *,
+        env: Mapping[str, str],
+        options: tuple[str, ...],
+    ) -> None:
+        """Fetch the branches of ``refspec`` from a remote on another host, and drop the
+        refs that it lost. ``git`` has the limits. A redirect ends the fetch: it could
+        take the credential to another host."""
+        async with GIT_WRITES.write():
+            await git.run(
+                home_of(repo),
+                repo,
+                "fetch",
+                "--quiet",
+                "--prune",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--end-of-options",
+                url,
+                refspec,
+                options=(
+                    *options,
+                    "http.followRedirects=false",
+                    "http.lowSpeedLimit=1000",
+                    "http.lowSpeedTime=20",
+                    "transfer.bundleURI=false",
+                ),
+                watch=True,
+                env=env,
+            )
+
+    async def pack(self, repo: Path) -> None:
+        """Make one pack of what the refs reach, and drop the rest."""
+        for step in (("repack", "-a", "-d", "-l", "-q"), ("prune", "--expire=now")):
+            async with GIT_WRITES.write():
+                await self._push_git.run(home_of(repo), repo, *step)
 
     # ------------------------------------------------------------ a push
 
@@ -317,7 +419,7 @@ class GitStore:
                         borrow=borrow,
                         options=(
                             *_RECEIVE,
-                            *self._hidden,
+                            *(() if self._into_hidden else self._hidden),
                             f"receive.maxInputSize={self.limits.body_bytes}",
                         ),
                         stdin=body,
@@ -359,7 +461,13 @@ class GitStore:
     ) -> AsyncGenerator[bytes]:
         """``git upload-pack`` on a clean copy."""
         return self._git.stream(
-            home_of(main), main, "--strict", "--stateless-rpc", *args, stdin=stdin
+            home_of(main),
+            main,
+            "--strict",
+            "--stateless-rpc",
+            *args,
+            stdin=stdin,
+            options=self._hidden,
         )
 
 

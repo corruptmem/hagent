@@ -64,7 +64,10 @@ PUSH_SECONDS = 120.0
 # The error code of a push that the remote refused as no fast-forward, and
 # the reasons of ``git push --porcelain`` that give it.
 PUSH_REJECTED = "push_rejected"
-_NOT_FAST_FORWARD = (b"(non-fast-forward)", b"(fetch first)")
+_NOT_FAST_FORWARD = (b"(non-fast-forward)", b"(fetch first)", b"(stale info)")
+# The remote answered and refused the push, for example for a protected branch.
+PUSH_REFUSED = "push_refused"
+_REFUSED = b"[remote rejected]"
 LS_REMOTE_SECONDS = 30.0
 
 
@@ -321,20 +324,22 @@ class Git:
             return None
         return await asyncio.to_thread(loose_commit, self.git_dir, self.ref)
 
-    async def push(
+    async def push(  # noqa: PLR0913 - one push
         self,
         url: str,
-        *,
+        *refspecs: str,
+        lease: str | None = None,
         env: Mapping[str, str] | None = None,
         config: Sequence[str] = (),
         protocols: Sequence[str] = REMOTE_PROTOCOLS,
         seconds: float = PUSH_SECONDS,
     ) -> None:
-        """Push the branch of the runner to the same branch of the remote at
-        ``url`` (TASK-66.11).
+        """Push ``refspecs`` to the remote at ``url`` (TASK-66.11). With none, push
+        the branch of the runner to the same branch.
 
-        No force: a remote that has other commits refuses the push. The app
-        never fetches, so it never merges them. ``env`` and ``config`` carry
+        No force: a remote that has other commits refuses the push. Only ``lease``
+        (``<ref>:<commit>``) lets git replace or delete this one ref, and only while
+        the remote still has this commit. ``env`` and ``config`` carry
         the credential (``repos/remote.py``). Raise ``GitError``; the caller
         removes each secret from its text. A refusal because the remote
         branch is no ancestor has the code ``PUSH_REJECTED``.
@@ -343,9 +348,10 @@ class Git:
             "push",
             "--quiet",
             "--porcelain",
+            *(() if lease is None else (f"--force-with-lease={lease}",)),
             "--",
             url,
-            f"{self.ref}:{self.ref}",
+            *(refspecs or (f"{self.ref}:{self.ref}",)),
         )
         code, out, err = await self._exec(
             args,
@@ -357,6 +363,10 @@ class Git:
             text = out.decode("utf-8", errors="replace").strip()[:_ERROR_MAX]
             msg = f"git push was refused: {text}"
             raise GitError(msg, PUSH_REJECTED)
+        if code != 0 and _REFUSED in out:
+            text = (out + err).decode("utf-8", errors="replace").strip()[:_ERROR_MAX]
+            msg = f"the remote refused the push: {text}"
+            raise GitError(msg, PUSH_REFUSED)
         self._checked(args, code, out, err)
 
     async def ls_remote(

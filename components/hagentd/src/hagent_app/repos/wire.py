@@ -139,6 +139,9 @@ def read_push(
     problem = _problem(push) or rule(push)
     if problem is not None:
         raise PushError(problem, push)
+    if push.new == ZERO:
+        # A delete has no pack.
+        return push
     header = body.read(_PACK_HEADER)
     if len(header) != _PACK_HEADER or header[:4] != b"PACK":
         msg = "the push has no pack"
@@ -148,6 +151,14 @@ def read_push(
         msg = f"the push has more than {max_objects} objects"
         raise PushError(msg, push)
     return Push(push.old, push.new, push.ref, push.capabilities, count)
+
+
+def staged(push: Push, start: bytes, ref: str) -> bytes:
+    """``start`` (the bytes until the header of the pack) with a command list of the
+    app: make ``ref`` with the commit of the push."""
+    pack = start[int(start[:4], 16) + 4 :]
+    command = f"{ZERO} {push.new} {ref}\0report-status object-format=sha1"
+    return packet(command.encode()) + b"0000" + pack
 
 
 def _command(line: bytes) -> Push:

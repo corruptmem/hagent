@@ -249,7 +249,9 @@ def _safe_part(part: str) -> bool:
 
 
 def _plain_dir(path: Path) -> bool:
-    return path.is_dir() and not path.is_symlink() and path.name not in {".", ".."}
+    """A folder of an agent or of a repository. A name with a dot is a work folder of
+    the app."""
+    return path.is_dir() and not path.is_symlink() and not path.name.startswith(".")
 
 
 def _join(base: bytes, *parts: bytes) -> bytes:

@@ -31,6 +31,9 @@ Rules:
   text of git can name paths of the app; it stays in the management view
   and the log.
 - The pusher key of a repository is ``<agent ID>/<name>``.
+- The **way** of a repository says how ``main`` gets to the app: ``copy`` is all of the
+  above, and ``origin`` is the git push of the agent (``origin.py``, TASK-299.1). One
+  lock (``_sync_lock``) serves both, so ``main`` has one writer at a time.
 """
 
 from __future__ import annotations
@@ -40,8 +43,9 @@ import contextlib
 import functools
 import logging
 import re
+import shutil
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -50,8 +54,12 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 from hagent_app.agents.definition import MACHINE_REPO_NAME, MAX_MACHINE_REPOS
+from hagent_app.agents.store import find_agent
+from hagent_app.common.threads import run_to_end
 from hagent_app.machine.browse import BrowseError, Reader
+from hagent_app.machine.client_dir import CHANNEL_URL
 from hagent_app.machine.mirror import Mirror, MirrorError, MirrorState, read_tip
+from hagent_app.machine.origin import OriginError, Origins, OriginState, Way
 from hagent_app.repos.git import Git
 from hagent_app.repos.push import PushOptions, RemotePusher
 from hagent_app.repos.remote import (
@@ -96,9 +104,15 @@ _CHANNEL_TEXT = {
     "timeout": "the sync took longer than its limit",
     "read_failed": "the app could not read a file of the machine",
     "no_access": "the app may not read a file of the machine",
+    "no_path": "the repository has no path; register it again with its path",
     "busy": "too many reads of the machine run now; the app tries again",
 }
+_NO_PATH = _CHANNEL_TEXT["no_path"]
 _OTHER_TEXT = "the sync failed"
+_WAY_COPY = (
+    "hagent copies this repository from the machine (the automatic copy), so it is no "
+    "git origin; the operator can change this on the page of the repository"
+)
 
 type Connect = Callable[[str], AbstractAsyncContextManager[Reader]]
 type SecretFor = Callable[[str], Awaitable[PushSecret | None]]
@@ -117,6 +131,7 @@ class RepoError(Exception):
 @dataclass(frozen=True, slots=True)
 class Registration:
     name: str
+    # Empty: the machine gave no path, so the app never reads its files.
     path: str
     created_at: str
     updated_at: str
@@ -189,12 +204,15 @@ def get_repo(conn: sqlite3.Connection, agent_id: str, name: str) -> Registration
 
 
 def put_repo(
-    conn: sqlite3.Connection, agent_id: str, name: str, path: str, now: str
+    conn: sqlite3.Connection, agent_id: str, name: str, path: str | None, now: str
 ) -> tuple[Registration, bool]:
-    """Insert or change a registration. Return it and whether it is new.
+    """Insert or change a registration. Return it and whether it is new. With no
+    ``path``, an old registration keeps its path: only the operator ends a copy.
     Raise ``RepoError`` above ``MAX_MACHINE_REPOS``."""
     with transaction(conn):
         old = get_repo(conn, agent_id, name)
+        if path is None:
+            path = "" if old is None else old.path
         if old is None:
             (count,) = conn.execute(
                 "SELECT count(*) FROM machine_repos WHERE agent_id = ?", (agent_id,)
@@ -283,6 +301,7 @@ class MachineRepos:
         maintain_seconds: float = MAINTAIN_SECONDS,
         clock: Callable[[], datetime] = _now,
         moved: Callable[[str, str | None], None] = lambda _agent, _name: None,
+        resting: Callable[[], bool] = lambda: False,
     ) -> None:
         self._db = db
         self.mirror = mirror
@@ -294,7 +313,12 @@ class MachineRepos:
         self._poll_seconds = poll_seconds
         self._maintain_seconds = maintain_seconds
         self._clock = clock
+        # The maintenance mode is on: no fetch that nobody asked for.
+        self._resting = resting
         self._remotes: dict[str, dict[str, RemoteConfig]] = {}
+        # The repositories with the way ``origin`` of each agent whose definition the
+        # app read. Before that, no origin works: the app does not know the remote yet.
+        self._origin_names: dict[str, frozenset[str]] = {}
         self._ref_locks: dict[str, asyncio.Lock] = {}
         self._registrations: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
@@ -302,6 +326,8 @@ class MachineRepos:
         self._sync_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
+        # The operator asked for a fetch of these origins.
+        self._fetch_now: set[str] = set()
         self._agent_slots: dict[str, asyncio.Semaphore] = {}
         self._all_slots = asyncio.Semaphore(ALL_SYNCS)
         self.pusher = RemotePusher(
@@ -311,6 +337,17 @@ class MachineRepos:
             options=push_options,
             clock=clock,
             label="repository",
+            pushes=lambda key: not self._is_origin(key),
+        )
+        self.origins = Origins(
+            mirror,
+            remote=self._remote_of,
+            secret=self._secret_of,
+            pusher=self.pusher,
+            ref_lock=self._ref_lock,
+            moved=moved,
+            options=push_options,
+            clock=clock,
         )
 
     # -------------------------------------------------------- remotes
@@ -318,8 +355,8 @@ class MachineRepos:
     def set_remotes(
         self, agent_id: str, repos: Mapping[str, MachineRepoSettings]
     ) -> None:
-        """Keep the remotes of the definition of ``agent_id``. A new or
-        changed remote gets a push now."""
+        """Keep the remotes and the ways of the definition of ``agent_id``. A new or
+        changed remote gets a push now, or a fetch with the way ``origin``."""
         found = {
             name: RemoteConfig(s.remote.url, s.remote.push, s.remote.allow_public)
             for name, s in repos.items()
@@ -330,9 +367,55 @@ class MachineRepos:
             self._remotes[agent_id] = found
         else:
             self._remotes.pop(agent_id, None)
+        ways = frozenset(name for name, s in repos.items() if s.way == "origin")
+        before = self._origin_names.get(agent_id)
+        self._origin_names[agent_id] = ways
         for name, config in found.items():
             if old.get(name) != config:
                 self.pusher.nudge(key_of(agent_id, name))
+        # At the start of the app: each origin waited for this.
+        changed = ways ^ (before or frozenset())
+        changed |= {n for n in ways if old.get(n) != found.get(n)}
+        for name in changed:
+            self.nudge(agent_id, name)
+
+    def _is_origin(self, key: str) -> bool:
+        """The operator chose the way ``origin``."""
+        agent_id, name = _split(key)
+        return name in self._origin_names.get(agent_id, frozenset())
+
+    def way(self, agent_id: str, reg: Registration) -> Way:
+        """How ``main`` gets to the app. With no choice of the operator it is ``copy``,
+        but a repository with no path and no remote has nothing to copy. With a remote,
+        only the operator opens the origin: it shows each branch of the remote."""
+        key = key_of(agent_id, reg.name)
+        if self._is_origin(key) or (not reg.path and self._remote_of(key) is None):
+            return "origin"
+        return "copy"
+
+    @contextlib.asynccontextmanager
+    async def origin(self, agent_id: str, name: str) -> AsyncIterator[str]:
+        """The key of a repository that is a git origin, with its lock. Raise
+        ``RepoError``."""
+        await self._origin_reg(agent_id, name)
+        async with self._sync_lock(key_of(agent_id, name)):
+            # The wait can be long.
+            await self._origin_reg(agent_id, name)
+            yield key_of(agent_id, name)
+
+    async def _origin_reg(self, agent_id: str, name: str) -> Registration:
+        found = (
+            await self._db.run(lambda c: get_repo(c, agent_id, name))
+            if NAME.fullmatch(name)
+            else None
+        )
+        if found is None:
+            raise RepoError("not_found", "you registered no repository with this name")
+        if agent_id not in self._origin_names:
+            raise RepoError("not_ready", "the app is starting; try again")
+        if self.way(agent_id, found) == "copy":
+            raise RepoError("way_copy", _WAY_COPY)
+        return found
 
     def _remote_of(self, key: str) -> RemoteConfig | None:
         agent_id, name = _split(key)
@@ -360,6 +443,7 @@ class MachineRepos:
         each sync lock and ref lock of the agent, so no running step writes
         the folder again."""
         self._remotes.pop(agent_id, None)
+        self._origin_names.pop(agent_id, None)
         prefix = key_of(agent_id, "")
         keys = {
             k
@@ -383,6 +467,7 @@ class MachineRepos:
             self._sync_locks.pop(key, None)
             self._ref_locks.pop(key, None)
             self._again.discard(key)
+            self.origins.forget(key)
         self._agent_slots.pop(agent_id, None)
 
     async def sweep(self) -> None:
@@ -411,14 +496,16 @@ class MachineRepos:
     ) -> tuple[dict[str, Any], bool]:
         """``PUT /self/repos/{name}``. Raise ``RepoError``."""
         name = check_name(name)
-        if not isinstance(body, dict) or set(body) != {"path"}:
+        if not isinstance(body, dict) or not set(body) <= {"path"}:
             msg = (
                 "the body takes only {path}; the operator sets the remote of a "
                 "repository in the management UI"
             )
             raise RepoError("bad_request", msg)
-        path = check_path(body["path"])
-        await self._check(agent_id, path)
+        path = None
+        if "path" in body:
+            path = check_path(body["path"])
+            await self._check(agent_id, path)
         now = self._clock().isoformat()
         async with self._registration_lock(key_of(agent_id, name)):
             found, new = await self._db.run(
@@ -462,6 +549,7 @@ class MachineRepos:
             async with self._ref_lock(key):
                 await asyncio.to_thread(self.mirror.remove, agent_id, name)
             self._ref_locks.pop(key, None)
+            self.origins.forget(key)
         self._moved(agent_id, name)
 
     async def channel_list(self, agent_id: str) -> list[dict[str, Any]]:
@@ -478,13 +566,20 @@ class MachineRepos:
     def _channel_view(self, agent_id: str, reg: Registration) -> dict[str, Any]:
         """The view of the machine: the mirror state, not the remote."""
         state = self.mirror.state(agent_id, reg.name)
+        way = self.way(agent_id, reg)
+        error = channel_error(state.error)
+        if way == "origin":
+            fault = self.origins.state(key_of(agent_id, reg.name)).error
+            error = None if fault is None else OriginError.of(fault)
         return {
             "name": reg.name,
-            "path": reg.path,
+            "path": reg.path or None,
+            "way": way,
+            "origin": origin_url(reg.name) if way == "origin" else None,
             "mirrored": state.commit,
             "mirrored_at": state.mirrored_at,
             "diverged": state.diverged,
-            "error": channel_error(state.error),
+            "error": error,
         }
 
     async def ask_sync(self, agent_id: str, name: object) -> dict[str, Any]:
@@ -528,17 +623,53 @@ class MachineRepos:
         key = key_of(agent_id, name)
         while True:
             try:
-                async with (
-                    self._sync_lock(key),
-                    self._agent_slot(agent_id),
-                    self._all_slots,
-                ):
-                    self._again.discard(key)
-                    await self._sync(agent_id, name)
+                if not await self._sync_origin(agent_id, name):
+                    async with (
+                        self._sync_lock(key),
+                        self._agent_slot(agent_id),
+                        self._all_slots,
+                    ):
+                        self._again.discard(key)
+                        await self._sync(agent_id, name)
             except Exception:
                 _LOG.exception("machine repository %s: the sync failed", key)
             if key not in self._again:
                 return
+
+    async def _sync_origin(self, agent_id: str, name: str) -> bool:
+        """The sync of a repository with the way ``origin``: a fetch from the remote
+        when it is time. False: the way is ``copy``. It takes no place of the copies:
+        a git command of the agent must not wait for the copies of other machines."""
+        key = key_of(agent_id, name)
+        try:
+            async with self.origin(agent_id, name):
+                self._again.discard(key)
+                path = self.mirror.paths(agent_id, name).quarantine
+                await run_to_end(functools.partial(_rmtree, path))
+                if key in self._fetch_now:
+                    self._fetch_now.discard(key)
+                    with contextlib.suppress(OriginError):
+                        await self.origins.refresh(key, again=True)
+                elif not self._resting():
+                    await self.origins.idle_refresh(key)
+        except RepoError as err:
+            if err.code == "way_copy" or (
+                err.code == "not_ready" and await self._stored_copy(agent_id, name)
+            ):
+                return False
+            self._again.discard(key)
+        return True
+
+    async def _stored_copy(self, agent_id: str, name: str) -> bool:
+        """The app starts, and ``set_remotes`` did not run yet. A copy can go on. An
+        origin waits: the app does not know its remote, and a copy would write over
+        its ``main``."""
+        found = await self._db.run(lambda c: get_repo(c, agent_id, name))
+        agent = await self._db.run(lambda c: find_agent(c, agent_id))
+        if found is None or agent is None or not found.path:
+            return False
+        settings = agent.definition.machine.repos.get(name)
+        return settings is None or settings.way == "copy"
 
     async def sync(self, agent_id: str, name: str) -> MirrorState | None:
         """One sync of the repository now, unless one runs or its retry
@@ -556,7 +687,13 @@ class MachineRepos:
         found = await self._db.run(lambda c: get_repo(c, agent_id, name))
         if found is None:
             return None
+        if self.way(agent_id, found) == "origin":
+            return None
+        if agent_id in self._origin_names:
+            await self.origins.leave(key)
         state = await asyncio.to_thread(self.mirror.state, agent_id, name)
+        if not found.path:
+            return await self._failed(agent_id, name, f"no_path: {_NO_PATH}")
         retry = _time(state.retry_at)
         if retry is not None and self._clock() < retry:
             return None
@@ -605,6 +742,7 @@ class MachineRepos:
         ``maintain_seconds`` the maintenance pass of the push. The pass
         never waits for a sync."""
         try:
+            await self.origins.prepare()
             await self.sweep()
         except Exception:
             _LOG.exception("the sweep of machine repository folders failed")
@@ -675,8 +813,14 @@ class MachineRepos:
             out.append(
                 {
                     "name": reg.name,
-                    "path": reg.path,
+                    "path": reg.path or None,
                     "registered_at": reg.created_at,
+                    "way": self.way(agent_id, reg),
+                    "origin": _origin_view(
+                        reg.name, await asyncio.to_thread(self.origins.state, key)
+                    )
+                    if self.way(agent_id, reg) == "origin"
+                    else None,
                     "mirror": {
                         "commit": state.commit,
                         "mirrored_at": state.mirrored_at,
@@ -734,10 +878,15 @@ class MachineRepos:
 
     async def sync_now(self, agent_id: str, name: str) -> None:
         """The operator asks for a sync now: the retry wait ends, and a public
-        remote is checked again."""
+        remote is checked again. With the way ``origin``, a fetch from the remote. The
+        app then also sends ``main`` to a remote that has none."""
         found = await self._db.run(lambda c: get_repo(c, agent_id, name))
         if found is None:
             raise RepoError("not_found", "no repository with this name")
+        if self.way(agent_id, found) == "origin":
+            self._fetch_now.add(key_of(agent_id, name))
+            self.nudge(agent_id, name)
+            return
 
         def clear() -> None:
             state = self.mirror.state(agent_id, name)
@@ -747,6 +896,57 @@ class MachineRepos:
         await asyncio.to_thread(clear)
         self.pusher.recheck(key_of(agent_id, name))
         self.nudge(agent_id, name)
+
+    async def compare_origin(self, agent_id: str, name: str) -> dict[str, Any]:
+        """What a change to the way ``origin`` does to ``main``. It changes nothing.
+        Raise ``RepoError`` or ``OriginError``."""
+        found = await self._db.run(lambda c: get_repo(c, agent_id, name))
+        if found is None:
+            raise RepoError("not_found", "no repository with this name")
+        key = key_of(agent_id, name)
+        async with self._sync_lock(key):
+            return await self.origins.compare(key)
+
+    async def accept_origin(
+        self, agent_id: str, name: str, url: str, commit: str
+    ) -> None:
+        """The operator agrees that the remote replaces ``main``. Raise
+        ``RepoError``."""
+        found = await self._db.run(lambda c: get_repo(c, agent_id, name))
+        if found is None:
+            raise RepoError("not_found", "no repository with this name")
+        key = key_of(agent_id, name)
+        async with self._sync_lock(key):
+            if not await self.origins.accept(key, url, commit):
+                msg = "the remote changed after the check; check it again"
+                raise RepoError("conflict", msg)
+        self.nudge(agent_id, name)
+
+
+def origin_url(name: str) -> str:
+    """The address of ``origin`` in the machine."""
+    return f"{CHANNEL_URL}/git/{name}.git"
+
+
+def _rmtree(path: Path) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _origin_view(name: str, state: OriginState) -> dict[str, Any]:
+    return {
+        "address": origin_url(name),
+        "fetched_at": state.fetched_at,
+        "branches": state.branches,
+        "skipped": state.skipped,
+        "no_main": state.no_main,
+        "other_history": state.other,
+        "replaced": state.replaced,
+        "replaced_at": state.replaced_at,
+        "error": state.error,
+        "retry_at": state.retry_at,
+        "push_error": state.push_error,
+        "push_error_at": state.push_error_at,
+    }
 
 
 def channel_error(error: str | None) -> str | None:

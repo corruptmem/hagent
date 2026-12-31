@@ -92,6 +92,7 @@ PUBLIC_CHECK_FAILED = (
     "so it does not push"
 )
 SECRET_FAILED = "push_secret_failed"  # noqa: S105 - the prefix of a message
+PUSH_OFF = "push_off: the operator turned the push to the remote off"
 type SecretSource = Callable[[str], PushSecret | Awaitable[PushSecret | None] | None]
 
 
@@ -137,6 +138,12 @@ class PushOptions:
     check_every: timedelta = CHECK_EVERY
     # The public check. Off: each remote counts as private (tests).
     public_check: bool = True
+    # More ``-c`` options of git, for example the certificate of a test server.
+    config: Sequence[str] = ()
+
+
+class PushDeniedError(Exception):
+    """The app may not push to the remote now. The text starts with a code."""
 
 
 class RemotePusher:
@@ -152,9 +159,13 @@ class RemotePusher:
         options: PushOptions | None = None,
         clock: Callable[[], datetime] = _now,
         label: str = "repository",
+        pushes: Callable[[str], bool] = lambda _key: True,
     ) -> None:
         self._service = service
         self._label = label
+        # False for a key that another part pushes (``machine/origin.py``): then this
+        # one keeps only the public check and the state.
+        self._pushes = pushes
         self._remote = remote
         self._secret = secret
         self._options = options or PushOptions()
@@ -171,7 +182,7 @@ class RemotePusher:
     def nudge(self, key: str) -> None:
         """Start a push of ``key`` soon. It must not block: a sync
         calls it."""
-        if self._config(key) is None:
+        if self._config(key) is None or not self._pushes(key):
             return
         task = self._tasks.get(key)
         if task is not None and not task.done():
@@ -317,6 +328,7 @@ class RemotePusher:
                 public = await git.ls_remote(
                     anonymous_url(config.url),
                     env=cred.env,
+                    config=self._options.config,
                     protocols=self._options.protocols,
                 )
         except GitError as err:
@@ -357,7 +369,7 @@ class RemotePusher:
         ``None`` with no remote or no repository."""
         config = self._config(key)
         git_dir = self._service.git(key).git_dir
-        if config is None or not git_dir.is_dir():
+        if config is None or not self._pushes(key) or not git_dir.is_dir():
             return None
         async with self._lock(key):
             state = await self._for_url(git_dir, config)
@@ -375,6 +387,57 @@ class RemotePusher:
             state = await self._attempt(key, git_dir, config, state)
             await self._save(git_dir, state)
             return state
+
+    async def permit(self, key: str) -> tuple[RemoteConfig, PushSecret]:
+        """The remote and the secret for one push that another part makes, with the
+        rules of ``push``: the switch of the operator and the public check. Raise
+        ``PushDeniedError``."""
+        config = self._config(key)
+        if config is None:
+            raise PushDeniedError(PUSH_OFF)
+        git_dir = self._service.git(key).git_dir
+        async with self._lock(key):
+            state = await self._for_url(git_dir, config)
+            if state.visibility is None or (
+                state.visibility == "public" and not config.allow_public
+            ):
+                state = await self._checked(key, git_dir, config, state)
+                await self._save(git_dir, state)
+        if state.visibility is None:
+            raise PushDeniedError(PUBLIC_CHECK_FAILED)
+        if state.visibility == "public" and not config.allow_public:
+            raise PushDeniedError(PUBLIC_REMOTE)
+        try:
+            found = self._secret(key)
+            secret = await found if inspect.isawaitable(found) else found
+        except Exception as err:
+            text = f"{SECRET_FAILED}: {_secret_error(err)}"
+            raise PushDeniedError(text) from None
+        if secret is None:
+            raise PushDeniedError(NO_SECRET)
+        return config, secret
+
+    async def record(self, key: str, commit: str) -> None:
+        """Another part pushed ``commit`` as ``main``."""
+        config = self._config(key)
+        if config is None:
+            return
+        git_dir = self._service.git(key).git_dir
+        now = self._clock().isoformat()
+        async with self._lock(key):
+            state = await self._for_url(git_dir, config)
+            self._cancel_retry(key)
+            await self._save(
+                git_dir,
+                state.but(
+                    pushed=commit,
+                    pushed_at=now,
+                    attempt_at=now,
+                    error=None,
+                    failures=0,
+                    retry_at=None,
+                ),
+            )
 
     async def _gate(
         self, key: str, config: RemoteConfig, state: PushState
@@ -415,7 +478,10 @@ class RemotePusher:
         try:
             with credential(secret, self._scratch(), git_dir / KNOWN_HOSTS) as cred:
                 await git.push(
-                    config.url, env=cred.env, protocols=self._options.protocols
+                    config.url,
+                    env=cred.env,
+                    config=self._options.config,
+                    protocols=self._options.protocols,
                 )
         except (GitError, OSError) as err:
             return self._failed(key, state, redact(str(err), secret), now)
