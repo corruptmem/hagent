@@ -847,7 +847,7 @@ class MachineVersions:
                 await self._start_again(agent_id)
                 raise
             try:
-                await self._machines.reset_after_restore(agent_id)
+                await self._machines.reset_after_restore(agent_id, broken.id)
             except Exception:
                 # The machine holds the version, but not the values of the
                 # outer shell: go back to the broken version, so the error
@@ -921,7 +921,7 @@ class MachineVersions:
             await self._forget_revert(agent_id)
             return True
         await self._machines.restore(agent_id, revert.version)
-        await self._machines.reset_after_restore(agent_id)
+        await self._machines.reset_after_restore(agent_id, revert.broken)
         await self._end(agent_id, revert)
         _LOG.warning(
             "finished the revert of agent %s to %s; broken version %s",

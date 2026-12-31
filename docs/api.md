@@ -567,7 +567,7 @@ every default value.
 | `machine.egress_ends` | object: an entry of `machine.egress` and its end | `{}` | TASK-293.16. The end is an ISO 8601 time with its offset from UTC. A save writes it in UTC with whole seconds. After the end, the entry stays in the list, but it opens nothing. An entry that is not in this object has no end. A save removes the end of an entry that is not in `machine.egress`. The data of an agent with no end does not have the key. Send the object back with each save: without it, each entry has no end. |
 | `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress`, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
-| `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
+| `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256), `disk_gib` (1 to 65536) and `processes` (100 to 1000000); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`, `processes`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
 | `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). `way` is `copy` (the app copies `main` from the machine) or `origin` (the app is the git origin of the repository, TASK-299.1, design-machine section 21.11). The data does not have the key with `copy`, the default. The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
 | `machine.template` | object | `{}` | TASK-297.1. What the operator chose for the template in the machine image: `{"skills": {"<name>": true}, "settings": {"<key>": <value>}}`. At most 50 entries each. A value is true or false, a number, a text of one line (at most 1,000 characters) or null. The manifest of the image has the names, the types and the defaults. A create refuses a choice that the manifest does not take (`definition_invalid` with the type `template_choice`). A later save does not check it; the machine then does not get this choice. The data of an agent with no choice does not have the key. Only the operator changes it. Design-machine section 3.5.1 has the rules. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The app gives the skills to the machine (see "Skills"). A save does not check that the skill exists. |
@@ -1719,8 +1719,8 @@ The list is empty when the agent can work and there is no warning.
 
 - `code` is `disk_start_failed`, `disk_full`, `agent_not_started`, `inbox_not_read`,
   `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`,
-  `inbox_limit`, `remote_public` or `restart_needed`. A disk problem comes
-  first, then `inbox_not_read` and `inbox_behind`. `inbox_limit`,
+  `inbox_limit`, `memory_kills`, `remote_public` or `restart_needed`. A disk problem
+  comes first, then `memory_kills`, `inbox_not_read` and `inbox_behind`. `inbox_limit`,
   `remote_public` and `restart_needed` come last, in this order.
 - `remote_public` (TASK-66.11): the last check found the GitHub repository of a
   remote public (design-machine section 21.7). It stops no work of the agent.
@@ -1730,6 +1730,9 @@ The list is empty when the agent can work and there is no warning.
 - `restart_needed` (TASK-259): the machine runs since before an update of hagent
   that needs a restart of the machine. The agent works until then. The next start
   of the machine ends this problem.
+- `memory_kills` (TASK-301): the kernel stopped a process of the machine in the last 24
+  hours, because the memory of the machine was full. `message` has the number and the
+  memory limit. `since` is the time of the last one. The agent works.
 - `agent_not_started` (TASK-293.19): the program of the agent ended 3 times or more and
   did not read the inbox `default` in this time. `log` has the last lines of its log and
   the causes that systemd names, at most 13 lines with 300 characters each. The machine wrote them, so show them as plain text.
@@ -1962,6 +1965,20 @@ of `state` is `open`.
   what each wildcard opens. A line `Local address <host>: ...` names each IP
   address that is not on the internet. The entry opens the address, but not the
   ports of hagent itself.
+- For `limits` (TASK-301), the request has `limits`: the asked totals by field
+  (`memory_mib`, `disk_gib`, `cpus`, `processes`). `entities` is empty, and `grant` is
+  `{"base_version", "base_limits", "limits", "changes"}`. `base_limits` holds the live
+  limits that the grant starts from. A line of `changes` is, for example, `Memory:
+  1228 to 2048 MiB (1.7 times)`. An open request also has `machine`: `{"limits": [<row>],
+  "memory_kills", "memory_kills_day", "last_kill_at"}`, or null while the app cannot read
+  the machine. A row is `{"field", "unit", "now", "wanted", "factor", "used", "peak",
+  "setting", "needs_setting", "host_total", "host_free", "all_limits", "over_host"}`.
+  `all_limits` is the sum of this limit over all machines after the approval. `over_host`
+  is true when this sum is more than the host has. A number that the app does not know is
+  null. Above the machine setting or the host, `grant` is null, and `grant_problem` has
+  the code `conflict`.
+- The `decision` on a request for `limits` also has `changes`, `written` and `before` (design-machine
+  section 5.10).
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
   An approval with a `duration` also has `ends_at`, the end of the hosts. The key is
@@ -1996,12 +2013,18 @@ of `state` is `open`.
 are optional. The app saves the grant as a new definition version, and puts
 a `request_decision` item into the inbox.
 
+- `base_limits` is required for a request for `limits`, except with `dry_run: true`: the
+  value of the grant that the operator saw. When the machine has other limits now, the
+  approval fails with `conflict`. The app changes Incus first and saves after it. When
+  Incus fails, the approval and the undo fail with 503 `machine_unavailable`, and the app
+  saves nothing.
 - `subset` is the part that the operator approves, in the shape of the field
   of the kind. Without the field, the app grants the whole request. A `null`
   is a wrong subset: the approval and the dry run fail with 400. For `egress`, it
   is a list of hosts of the request. The app refuses a list that leaves out a
   host which a wildcard of the list covers, unless the agent could reach it
-  before. The other rules here are for `ha_scope`. A requested control entity
+  before. For `limits`, it is an object with some of the asked fields, each with at most
+  the asked value. The other rules here are for `ha_scope`. A requested control entity
   can be in `subset.read`: the agent then gets read access only.
   `subset.services.any` can be true only when the request asks for it. The
   app checks an old `level` field and ignores it.
@@ -2135,6 +2158,10 @@ undoes a decision. The channel of the agent has no such route.
   above, and it needs no HA data. When the undo would remove nothing and the agent
   still has a part of the grant, it fails with 409 `conflict`. The next rules
   are for `ha_scope`.
+- For `limits`, the undo gives the machine and the definition their old values back. It
+  keeps a limit that has another value now, and a limit when the machine uses more than
+  90 % of the old one. It fails with 409 `conflict` when it can give back no limit. The
+  agent gets a `limits_changed` wake.
 - For `automation_change`, the undo of an approval or of a change with no question
   puts the content before the change back into HA, or deletes a new automation. The
   state is then `revoked`. It fails with 409 `conflict` when HA has another content

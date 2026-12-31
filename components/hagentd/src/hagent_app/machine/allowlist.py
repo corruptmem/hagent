@@ -52,7 +52,11 @@ INSTALLATION_KEY = "user.hagent.installation_id"
 # The limits that the app wrote last (TASK-292.22). It tells a new limit of the
 # app from a limit that a person changed with Incus.
 LIMITS_KEY = "user.hagent.limits"
-_LIMITS = re.compile(r"\d+MiB \d+% \d+GiB \d+")
+# The size of the root disk with the reserve of a full disk (TASK-301). The reserve
+# is in use while the disk has this size, also when a person set the size before.
+RESERVE_KEY = "user.hagent.disk_reserve"
+# The wanted limits before and after a decision, or only one of them.
+_LIMITS = re.compile(r"\d+MiB \d+% \d+GiB \d+(; \d+MiB \d+% \d+GiB \d+)?")
 # The settings of the root disk that a person can add with Incus. The app keeps them
 # when it writes another size.
 ROOT_SETTING = re.compile(
@@ -61,7 +65,7 @@ ROOT_SETTING = re.compile(
 _ROOT_VALUE = re.compile(r"[0-9A-Za-z.,/ ]{0,64}", re.ASCII)
 # A place in the journal of a machine (TASK-210.24).
 CURSOR = re.compile(r"s=[0-9a-f]{1,32}(;[a-z]=[0-9a-f]{1,32}){1,8}", re.ASCII)
-# The only command that the app runs in a machine: the read of its journal
+# The command that the app runs in a machine: the read of its journal
 # (``journal.py``). Each argument has one form.
 _EXEC = tuple(
     re.compile(form, re.ASCII)
@@ -184,8 +188,26 @@ def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
     )
 
 
+# The lines of systemd about the services that lost a process to a memory kill
+# (TASK-301). The ID is SD_MESSAGE_UNIT_OUT_OF_MEMORY of systemd. No part changes.
+OOM_COMMAND = (
+    "/usr/bin/journalctl",
+    "--no-pager",
+    "--quiet",
+    "--output=json",
+    "--output-fields=MESSAGE",
+    "--lines=200",
+    "--since=-1d",
+    "--reverse",
+    "_PID=1",
+    "MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef",
+)
+
+
 def check_exec(command: Sequence[str]) -> None:
-    """Refuse each command but the read of the journal."""
+    """Refuse each command but the two reads of the journal."""
+    if tuple(command) == OOM_COMMAND:
+        return
     fixed = command[: len(_EXEC)]
     if (
         len(fixed) != len(_EXEC)
@@ -253,6 +275,7 @@ CONFIG_KEYS: Mapping[str, Check] = {
     AGENT_KEY: lambda v, _p, _c: _AGENT_ID.fullmatch(v) is not None,
     INSTALLATION_KEY: lambda v, _p, c: v == c.installation_id,
     LIMITS_KEY: lambda v, _p, _c: _LIMITS.fullmatch(v) is not None,
+    RESERVE_KEY: lambda v, _p, _c: re.fullmatch(r"[1-9][0-9]{0,15}B", v) is not None,
 }
 
 
@@ -491,16 +514,38 @@ RETIRED_DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]]
 }
 
 
+# The other forms of a limit that a person can set in Incus. Only a revert writes them,
+# and only the value that the machine had directly before it.
+_SHARE = r"[1-9][0-9]?%|100%"
+HAND_SET = {
+    "limits.memory": re.compile(rf"[1-9][0-9]{{0,15}}B|{_SHARE}"),
+    "limits.cpu.allowance": re.compile(
+        rf"[1-9][0-9]{{0,4}}ms/[1-9][0-9]{{0,4}}ms|{_SHARE}"
+    ),
+}
+
+
+def _hand_set(key: str, value: str, kept: Mapping[str, str]) -> bool:
+    form = HAND_SET.get(key)
+    return form is not None and kept.get(key) == value and bool(form.fullmatch(value))
+
+
 def check_config(
-    config: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+    config: Mapping[str, Any],
+    paths: MachinePaths,
+    settings: MachineConfig,
+    kept: Mapping[str, str] | None = None,
 ) -> None:
-    """Raise ``ForbiddenConfigError`` unless each key and value passes."""
+    """Raise ``ForbiddenConfigError`` unless each key and value passes. ``kept`` holds
+    the limits from before a revert: they can also have a form of ``HAND_SET``."""
     for key, value in config.items():
         check = CONFIG_KEYS.get(key)
         if check is None:
             msg = f"config key {key!r} is not on the allowlist"
             raise ForbiddenConfigError(msg)
-        if not isinstance(value, str) or not check(value, paths, settings):
+        if not isinstance(value, str) or not (
+            check(value, paths, settings) or _hand_set(key, value, kept or {})
+        ):
             msg = f"config value of {key!r} is not allowed"
             raise ForbiddenConfigError(msg)
 
@@ -563,8 +608,10 @@ def check_create(
     config = body.get("config", {})
     check_config(config, paths, settings)
     # Defence in depth: a create sets each key, so no machine starts without
-    # its limits, its isolated idmap or the hagent keys.
-    if not isinstance(config, Mapping) or set(config) != set(CONFIG_KEYS):
+    # its limits, its isolated idmap or the hagent keys. A new disk has no reserve.
+    if not isinstance(config, Mapping) or set(config) != set(CONFIG_KEYS) - {
+        RESERVE_KEY
+    }:
         msg = "a machine needs exactly the config keys of the outer shell"
         raise ForbiddenConfigError(msg)
     devices = body.get("devices", {})
@@ -575,12 +622,16 @@ def check_create(
 
 
 def check_patch(
-    body: Mapping[str, Any], paths: MachinePaths, settings: MachineConfig
+    body: Mapping[str, Any],
+    paths: MachinePaths,
+    settings: MachineConfig,
+    kept: Mapping[str, str] | None = None,
 ) -> None:
-    """Check the body of an instance patch. Raise ``ForbiddenConfigError``."""
+    """Check the body of an instance patch. Raise ``ForbiddenConfigError``.
+    ``kept``: see ``check_config``."""
     extra = set(body) - {"config", "devices"}
     if extra:
         msg = f"instance fields not allowed: {sorted(extra)}"
         raise ForbiddenConfigError(msg)
-    check_config(body.get("config", {}), paths, settings)
+    check_config(body.get("config", {}), paths, settings, kept)
     check_devices(body.get("devices", {}), paths)

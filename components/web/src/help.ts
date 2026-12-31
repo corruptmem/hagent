@@ -31,6 +31,7 @@ export const NEW_MACHINE_FIELD_LABELS = {
   "machine.limits.memory_mib": "Memory (MiB)",
   "machine.limits.cpus": "CPUs",
   "machine.limits.disk_gib": "Disk (GiB)",
+  "machine.limits.processes": "Processes",
 } as const;
 
 /** The text of one form field. */
@@ -165,6 +166,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   "machine.limits.disk_gib": {
     label: NEW_MACHINE_FIELD_LABELS["machine.limits.disk_gib"],
     help: "The root disk of the machine, without the image. Empty: the value of the machine settings. A value above the settings fails. 1 to 65,536.",
+  },
+  "machine.limits.processes": {
+    label: NEW_MACHINE_FIELD_LABELS["machine.limits.processes"],
+    help: "The most processes and threads of the machine together. Empty: the value of the machine settings. A value above the settings fails. 100 to 1,000,000.",
   },
   "machine.notify_critical": {
     label: "Allow critical notices",

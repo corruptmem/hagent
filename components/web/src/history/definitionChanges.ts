@@ -47,6 +47,7 @@ const NO_VALUE: Record<string, string> = {
   "machine.limits.memory_mib": HISTORY_TEXT.machineSettings,
   "machine.limits.cpus": HISTORY_TEXT.machineSettings,
   "machine.limits.disk_gib": HISTORY_TEXT.machineSettings,
+  "machine.limits.processes": HISTORY_TEXT.machineSettings,
 };
 
 /** A limit where no value means no limit at all. */

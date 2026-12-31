@@ -625,6 +625,23 @@ allowed. --json prints the whole answer of the route, as self get --json does.",
         example: "hagent-cli self get-scope",
         ..DEFAULT
     },
+    Command {
+        noun: "self",
+        verb: "get-limits",
+        about: "The limits of your machine, the use now, the peak and what a request can get.",
+        routes: &["GET /self/limits"],
+        errors: &["not_found"],
+        example: "hagent-cli self get-limits",
+        notes: "One row for memory, disk, cpu and processes. used and peak are the numbers of the \
+host for this machine, read each 30 seconds. The memory is without the file cache, and the disk \
+is without the image. peak counts from the start of the machine. most is the highest limit that a \
+person can give you now: above it, the operator must change the machine setting first. - is not \
+known. free and /proc in the machine can show other numbers. memory_kills is the number of \
+processes that the kernel stopped since the start of the machine, because its memory was full. \
+To get more: hagent-cli request create-limits.",
+        show: Show::Rows("limits", &["resource", "limit", "used", "peak", "most", "unit"]),
+        ..DEFAULT
+    },
     // ------------------------------------------------------------ inbox
     Command {
         noun: "inbox",
@@ -1185,6 +1202,31 @@ it. conflict means that you have the right already.",
         notes: "To change an automation, you need --view and --propose. To add one, --propose is enough. \
 You cannot ask for the right to change with no question: only the operator gives it. The decision comes later as \
 an inbox item of the kind request_decision. Do not wait for it. conflict means that you have each right already.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "request",
+        verb: "create-limits",
+        about: "Ask the operator for more memory, disk, CPU or processes for your machine.",
+        routes: &["POST /requests"],
+        args: &[
+            arg("reason", "TEXT", To::Body("reason"), Ty::Text, "Why you need it, and what you did first to use less.").req(),
+            arg("memory", "MIB", To::Part, Ty::Int, "The new memory limit in MiB."),
+            arg("disk", "GIB", To::Part, Ty::Int, "The new disk limit in GiB."),
+            arg("cpus", "NUMBER", To::Part, Ty::Num, "The new CPU limit, for example 1.5."),
+            arg("processes", "NUMBER", To::Part, Ty::Int, "The new limit of processes and threads."),
+            REQUEST_INBOX,
+        ],
+        fixed: &[("kind", "\"limits\"")],
+        errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
+        example: "hagent-cli request create-limits --reason 'The import needs 1.5 GB at its peak' --memory 2048",
+        notes: "Give the new total and not the difference: hagent-cli self get-limits shows the limits \
+now. A person can approve, approve less or deny. The change needs no restart. When needs_setting in the \
+answer names a limit, your number is above the machine setting: the operator must raise the setting first, \
+or can approve less. The decision comes later as an inbox item of the kind request_decision. Do not wait \
+for it, and do not ask again at once after a denial or an expiry. conflict means that a limit is already \
+as high as the one that you ask for.",
         check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
         ..DEFAULT
     },

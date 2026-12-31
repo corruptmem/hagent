@@ -77,7 +77,8 @@
       "limits": {
         "memory_mib": null,
         "cpus": null,
-        "disk_gib": null
+        "disk_gib": null,
+        "processes": null
       }
     }
   }

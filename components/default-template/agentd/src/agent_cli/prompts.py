@@ -80,6 +80,37 @@ NOT_WRITTEN = (
     " operator asks for it.]"
 )
 
+# More memory, disk, CPU or processes for the machine. It gives no access, and an
+# approval can leave the definition as it is.
+NEW_LIMITS = (
+    "[The limits in `changes` apply now, with no restart. `hagent-cli self"
+    " get-limits` shows them. A service with its own `MemoryMax=` keeps that one.]"
+)
+NO_LIMITS = (
+    "[Your machine keeps its limits. Do not ask for the same again at once: use less"
+    " first. Your text goes to the operator: say in short what you do now, or what you"
+    " cannot do with these limits.]"
+)
+# An item about the limits of the machine. One turn for it is enough.
+LIMIT_NEWS = {
+    "memory_kills": (
+        "[The kernel stopped a program because the machine had no memory left. Find"
+        " which one and why, and see that your services run again. Use less memory"
+        " first. When the work really needs more, ask with `hagent-cli request"
+        " create-limits`. See `The limits of your machine` in your instructions.]"
+    ),
+    "resource_high": (
+        "[This is a warning: nothing stopped yet. Look one time at what uses `resource`"
+        " and free some, or ask with `hagent-cli request create-limits` when the work"
+        " really needs more. When the use is normal, end the turn. Do not start a check"
+        " that repeats.]"
+    ),
+    "limits_changed": (
+        "[The operator took back limits that you had. See that your services still run"
+        " with the new ones. Do not ask for the same again at once.]"
+    ),
+}
+
 # A change of config files. The write reloads nothing.
 FILES_WRITTEN = (
     "[A person approved your change, and Home Assistant has the files now. With"
@@ -477,6 +508,8 @@ def _decision(item: Item) -> list[str]:
     approved = data.get("decision") in {"approved", "partially_approved"}
     if data.get("kind") == "automation_change":
         parts.append(WRITTEN if approved else NOT_WRITTEN)
+    elif data.get("kind") == "limits":
+        parts += [NEW_LIMITS, APPROVED] if approved else [NO_LIMITS]
     elif data.get("kind") == "file_change":
         parts.append(FILES_WRITTEN if approved else FILES_NOT_WRITTEN)
     elif not approved:
@@ -490,7 +523,10 @@ def _decision(item: Item) -> list[str]:
             data.get("kind") != "automations"
         )
         parts += [NEW_SCOPE if scope else NEW_ACCESS, APPROVED]
-    if note:
+    if note and data.get("decision") == "expired":
+        # Nobody decided, so the app wrote it.
+        parts.append(f"[{note}]")
+    elif note:
         parts.append(f"The operator writes about this decision:\n{note}")
     return parts
 
@@ -517,7 +553,8 @@ def _other(
             parts.append(SAME_BRIEF)
     if changed:
         parts.append(NEW_DEFINITION)
-    if item.kind == "wake" and (news := FILE_NEWS.get(str(data.get("event")))):
+    news = {**FILE_NEWS, **LIMIT_NEWS}.get(str(data.get("event")))
+    if item.kind == "wake" and news:
         parts.append(news)
     return parts
 

@@ -164,6 +164,9 @@ fn parts(
     if has("run-all") {
         rights(args, body);
     }
+    if has("cpus") {
+        limits(args, body)?;
+    }
     if path == "/config-files/changes" {
         config_files(args, body)?;
     }
@@ -250,6 +253,29 @@ fn rights(args: &Args, body: &mut Map<String, Value>) {
     if !(found.is_empty() && body.contains_key("automations")) {
         body.insert("automations".to_owned(), Value::Object(found));
     }
+}
+
+/// The field `limits` of a request for a larger machine.
+fn limits(args: &Args, body: &mut Map<String, Value>) -> Result<()> {
+    let mut found = Map::new();
+    for (name, field) in [
+        ("memory", "memory_mib"),
+        ("disk", "disk_gib"),
+        ("cpus", "cpus"),
+        ("processes", "processes"),
+    ] {
+        if let Some(value) = args.all(name).first() {
+            found.insert(field.to_owned(), (*value).clone());
+        }
+    }
+    if !found.is_empty() {
+        body.insert("limits".to_owned(), Value::Object(found));
+    } else if !body.contains_key("limits") {
+        return Err(Failure::usage(
+            "give one or more of --memory, --disk, --cpus and --processes",
+        ));
+    }
+    Ok(())
 }
 
 /// The field `files` of a change of config files.
@@ -409,6 +435,27 @@ mod tests {
                 "PUT /automations/automation.a".to_owned(),
                 json!({"base": "12", "reason": "r", "config": {"alias": 1}})
             )
+        );
+    }
+
+    #[test]
+    fn bodies_of_the_limits() {
+        let line = ["request", "create-limits", "--reason", "r"];
+        let more = [&line[..], &["--memory", "2048", "--cpus", "1.5"]].concat();
+        assert_eq!(
+            built(&more).1,
+            json!({"kind": "limits", "reason": "r",
+                "limits": {"memory_mib": 2048, "cpus": 1.5}})
+        );
+        let all = [&line[..], &["--disk", "20", "--processes", "4000"]].concat();
+        assert_eq!(
+            built(&all).1["limits"],
+            json!({"disk_gib": 20, "processes": 4000})
+        );
+        assert!(build(&parse_line(&line).unwrap()).is_err());
+        assert_eq!(
+            built(&["self", "get-limits"]).0,
+            "GET /self/limits".to_owned()
         );
     }
 

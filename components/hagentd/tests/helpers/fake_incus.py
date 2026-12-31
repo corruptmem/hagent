@@ -127,6 +127,16 @@ class FakeIncus:
     # The state call fails with "Invalid PID", as in a real machine that stops.
     invalid_pid: bool = False
     metrics: str = ""
+    # The host: 32 GiB of memory, 8 CPUs and a pool of 100 GiB.
+    host: dict[str, Any] = field(
+        default_factory=lambda: {
+            "memory": {"total": 32 * 2**30, "used": 12 * 2**30},
+            "cpu": {"total": 8},
+        }
+    )
+    space: dict[str, int] = field(
+        default_factory=lambda: {"total": 100 * 2**30, "used": 40 * 2**30}
+    )
     # The addresses of the interfaces of the host: (address, prefix length).
     # ``None``: the interface went away after the list.
     networks: dict[str, list[tuple[str, str]] | None] = field(
@@ -632,6 +642,12 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             fake.listeners.remove(ws)
         return ws
 
+    async def host_resources(_: web.Request) -> web.Response:
+        return _sync(fake.host)
+
+    async def pool_resources(_: web.Request) -> web.Response:
+        return _sync({"space": fake.space})
+
     async def metrics(_: web.Request) -> web.Response:
         return web.Response(text=fake.metrics)
 
@@ -703,6 +719,8 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
     app.router.add_post("/1.0/images", import_image)
     app.router.add_get("/1.0/events", events)
     app.router.add_get("/1.0/metrics", metrics)
+    app.router.add_get("/1.0/resources", host_resources)
+    app.router.add_get("/1.0/storage-pools/{pool}/resources", pool_resources)
     app.router.add_post("/1.0/instances/{name}/exec", execute)
     app.router.add_get("/1.0/operations/{id}/websocket", stream)
     app.router.add_get("/1.0", server)
