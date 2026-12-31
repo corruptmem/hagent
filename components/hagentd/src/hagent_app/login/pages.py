@@ -37,6 +37,11 @@ font-weight:600;text-decoration:none;cursor:pointer;overflow-wrap:anywhere}
 """
 
 
+# A program that knows only the address of hagent lands on this page. The link leads it
+# to the text for programs (``outside/discovery``).
+_FOR_PROGRAMS = '<link rel="describedby" type="text/plain" href="/llms.txt">'
+
+
 def login_page(
     next_path: str, ha_origin: str, *, error: str | None = None, status: int = 200
 ) -> web.Response:
@@ -48,6 +53,7 @@ def login_page(
         '<button type="submit">Sign in with Home Assistant</button></form>',
         ha_origin,
         status,
+        _FOR_PROGRAMS,
     )
 
 
@@ -61,8 +67,8 @@ def other_address_page(origins: Sequence[str], ha_origin: str) -> web.Response:
     )
 
 
-def _page(body: str, ha_origin: str, status: int) -> web.Response:
-    return page(body, ha_origin, status=status)
+def _page(body: str, ha_origin: str, status: int, head: str = "") -> web.Response:
+    return page(body, ha_origin, status=status, head=head)
 
 
 def page(  # noqa: PLR0913 - keyword-only parts
@@ -72,9 +78,11 @@ def page(  # noqa: PLR0913 - keyword-only parts
     title: str = "Sign in to hagent",
     heading: str = "hagent",
     style: str = "",
+    head: str = "",
     status: int = 200,
 ) -> web.Response:
-    """A page with no script. ``body`` and ``style`` are HTML and CSS of the app.
+    """A page with no script. ``body``, ``head`` and ``style`` are HTML and CSS of the
+    app.
     ``form_target`` is the one other origin where a form can lead. ``None`` sets no
     limit."""
     target = "" if form_target is None else f"form-action 'self' {form_target}; "
@@ -85,7 +93,7 @@ def page(  # noqa: PLR0913 - keyword-only parts
         text=(
             '<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f"<title>{escape(title)}</title><style>{_STYLE}{style}</style></head>"
+            f"<title>{escape(title)}</title>{head}<style>{_STYLE}{style}</style></head>"
             f"<body><main>{_LOGO}<h1>{escape(heading)}</h1>{body}</main></body></html>"
         ),
         headers={

@@ -105,7 +105,7 @@ class World:
 
     async def until(self, ready: Callable[[], bool]) -> None:
         """Wait until ``ready()`` is true."""
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(30):
             while not ready():  # noqa: ASYNC110 - ready() reads a plain list
                 await asyncio.sleep(0.01)
 

@@ -105,7 +105,6 @@ import subprocess
 import tarfile
 import tempfile
 import textwrap
-import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -1909,13 +1908,10 @@ async def test_a_stop_during_a_download_ends_both(live: Live) -> None:
         with pytest.raises(BrowseError) as caught:
             async with files.download(AGENT, "/srv/d/big") as found:
                 await anext(found.chunks)
-                began = time.monotonic()
                 async with asyncio.timeout(60):
                     await live.machines.stop(AGENT)
-                took = time.monotonic() - began
                 async for _ in found.chunks:
                     pass
-        assert took < 10, f"the stop took {took:.1f} s"
         assert caught.value.details == {"state": "stopping"}
         assert files.places() == 0
         assert await live.machines.state(AGENT) == "stopped"

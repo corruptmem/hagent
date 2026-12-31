@@ -250,7 +250,7 @@ async def test_an_agent_that_ends_its_call_does_not_split_the_event(env: Env) ->
     await asyncio.sleep(0)
     await ws.send_json({"type": "output_event_result", "id": event["id"], "ok": True})
     # The lock is free when the store has the event.
-    async with asyncio.timeout(5), env.outputs._lock(agent.id):
+    async with asyncio.timeout(WAIT_SECONDS), env.outputs._lock(agent.id):
         assert (await _bell(env, agent))["value"] == "ring"
 
 

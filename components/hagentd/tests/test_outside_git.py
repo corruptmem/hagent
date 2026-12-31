@@ -14,15 +14,14 @@ import hashlib
 import json
 import os
 import shutil
-import socket
 import struct
 import subprocess
 import sys
-import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
@@ -55,7 +54,7 @@ from hagent_app.repos.wire import packet, read_push
 from hagent_app.skills import fetch
 from helpers.fake_incus import short_dir
 from helpers.git_bombs import delta_bomb
-from helpers.wait import WAIT_SECONDS, wait_until
+from helpers.wait import WAIT_SECONDS, polls, wait_until
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 
@@ -242,7 +241,7 @@ class Git:
 
     async def messages(self, agent: Agent, count: int) -> list[dict[str, Any]]:
         """The data of the messages, once there are ``count``."""
-        for _ in range(400):
+        for _ in polls():
             rows = await self.env.db(
                 "SELECT data FROM machine_inbox WHERE agent_id = ? ORDER BY id",
                 agent.id,
@@ -762,7 +761,7 @@ async def test_the_end_takes_back_the_message(out: Git) -> None:
     await out.messages(agent, 1)
     await out.accesses.end([program.access.id])
     sql = "SELECT status FROM invocations WHERE id = ?"
-    for _ in range(200):
+    for _ in polls():
         (found,) = await out.env.db(sql, row.notice_id)
         if found["status"] == "cancelled":
             break
@@ -1263,7 +1262,7 @@ async def test_the_bodies_of_all_programs_have_a_limit(out: Git) -> None:
 
     tasks = [asyncio.create_task(send(p)) for p in programs[:2]]
     path = "info/refs?service=git-receive-pack"
-    for _ in range(200):
+    for _ in polls():
         if (await programs[2].raw(agent.id, path)).status == 503:
             break
         await asyncio.sleep(0.02)
@@ -1285,13 +1284,20 @@ async def test_a_body_stops_at_the_limit_of_all(out: Git) -> None:
     agent = await out.agent()
     program = await out.program(agent)
     _limit(out, body_bytes=100_000, bodies_bytes=150_000)
-    gate = asyncio.Event()
+    begun = 0
+    gate, refused = asyncio.Event(), asyncio.Event()
 
     async def slow() -> AsyncIterator[bytes]:
+        nonlocal begun
         yield _start()
+        begun += 1
+        if begun == 2:
+            gate.set()
         await gate.wait()
         yield bytes(80_000)
-        await asyncio.sleep(0.3)
+        # No upload ends before the app refused one, so both need their room at
+        # the same time.
+        await refused.wait()
 
     async def send() -> int:
         try:
@@ -1305,12 +1311,12 @@ async def test_a_body_stops_at_the_limit_of_all(out: Git) -> None:
             )
         except aiohttp.ClientConnectionError:
             return 503
+        finally:
+            refused.set()
         return response.status
 
-    tasks = [asyncio.create_task(send()) for _ in range(2)]
-    await asyncio.sleep(0.2)
-    gate.set()
-    assert 503 in await asyncio.gather(*tasks)
+    async with asyncio.timeout(WAIT_SECONDS):
+        assert 503 in await asyncio.gather(send(), send())
     # Each body gives its room back.
     path = "info/refs?service=git-receive-pack"
     assert (await program.raw(agent.id, path)).status == 200
@@ -1668,6 +1674,8 @@ async def test_a_reader_that_stops_gives_its_place_back(
                 for record in caplog.records
             )
         )
+        # The limit is only for the readers above, not for this one on a busy host.
+        monkeypatch.setattr(git_http, "SLOW_SECONDS", 2 * WAIT_SECONDS)
         await (await out.program(other)).clone(other)
     finally:
         for task in tasks:
@@ -1680,48 +1688,25 @@ async def test_a_reader_that_stops_gives_its_place_back(
 async def test_a_steady_slow_reader_gets_all(
     out: Git, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A proxy reads all the time at twice the smallest speed. It needs more
-    than ``SLOW_SECONDS`` in total, so only its speed saves it. A stall of the
-    host shorter than ``SLOW_SECONDS`` does not stop it."""
-    monkeypatch.setattr(git_http, "SLOW_SECONDS", 4.0)
-    monkeypatch.setattr(git_http, "MIN_SPEED", MIB // 4)
+    """A client reads at twice the smallest speed. It needs more than ``SLOW_SECONDS``
+    in total, so only its speed saves it. The clock of the app moves only with the
+    bytes, so the speed of the host does not count."""
+    now = 0.0
+    write = web.StreamResponse.write
+
+    async def slow(self: web.StreamResponse, data: bytes) -> None:
+        nonlocal now
+        await write(self, data)
+        now += len(data) / (2 * git_http.MIN_SPEED)
+
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(git_http, "time", clock)
+    monkeypatch.setattr(web.StreamResponse, "write", slow)
     agent = await out.agent()
     await commit(out.source(agent), "large", os.urandom(6 * MIB))
     await out.mirror(agent)
-    program = await out.program(agent)
-    base = out.api.make_url("/")
-
-    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        # A small receive buffer: the app waits for this reader, and does not
-        # put some MB in the buffers of the connection at once.
-        near = socket.socket()
-        near.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
-        near.setblocking(False)
-        await asyncio.get_running_loop().sock_connect(near, (base.host, base.port))
-        source, sink = await asyncio.open_connection(sock=near, limit=8192)
-
-        async def up() -> None:
-            while data := await reader.read(65_536):
-                sink.write(data)
-            sink.close()
-
-        async def down() -> None:
-            due = time.monotonic()
-            while data := await source.read(8192):
-                writer.write(data)
-                await writer.drain()
-                # The pace runs from read to read, with 0.5 s to catch up at
-                # most. So the time in which git makes the pack earns no burst.
-                due = max(due, time.monotonic() - 0.5) + len(data) / (MIB // 2)
-                await asyncio.sleep(max(0.0, due - time.monotonic()))
-            writer.close()
-
-        await asyncio.gather(up(), down(), return_exceptions=True)
-
-    async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
-        port = server.sockets[0].getsockname()[1]
-        url = program.url(agent).replace(f":{base.port}/", f":{port}/")
-        await git(out.root, "clone", "-q", url, str(out.root / "slow"))
+    await (await out.program(agent)).clone(agent)
+    assert now > 2 * git_http.SLOW_SECONDS
 
 
 async def test_the_end_of_an_access_frees_its_places(
@@ -1828,7 +1813,7 @@ async def test_a_message_does_not_wait_for_another_repository(out: Git) -> None:
         await asyncio.sleep(0.2)
         await _proposed(out, other)
         query = "SELECT 1 FROM machine_inbox WHERE agent_id = ?"
-        for _ in range(150):
+        for _ in polls():
             if found := await out.env.db(query, other.id):
                 break
             await asyncio.sleep(0.02)
@@ -1847,7 +1832,7 @@ async def test_the_first_look_comes_before_the_first_message(out: Git) -> None:
     await out.env.db("UPDATE outside_proposals SET notified = 0")
     await git(clone, "push", "-q", str(out.mirror_dir(agent)), f"{row.commit}:main")
     await out.start()
-    for _ in range(250):
+    for _ in polls():
         (now,) = await out.rows(agent)
         if now.state == "merged":
             break
@@ -1877,7 +1862,7 @@ async def test_a_refused_push_needs_no_upload(out: Git) -> None:
         )
         return response.status, await response.text()
 
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         status, text = await send(_start("main"))
         assert (status, "only the agent changes main" in text) == (200, True)
         # The try of the sign-in has nothing after it.
@@ -1988,12 +1973,12 @@ async def test_the_uploads_of_one_access(out: Git) -> None:
 
     tasks = [asyncio.create_task(send()) for _ in range(2)]
     done, open_ = await asyncio.wait(
-        tasks, timeout=5, return_when=asyncio.FIRST_COMPLETED
+        tasks, timeout=WAIT_SECONDS, return_when=asyncio.FIRST_COMPLETED
     )
     assert [t.result() for t in done] == [429]
     await git(clone, "push", "-q", "origin", "HEAD:fix")
     await out.accesses.end([program.access.id])
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         assert await asyncio.gather(*open_) == [403]
     gate.set()
 

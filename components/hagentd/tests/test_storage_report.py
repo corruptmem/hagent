@@ -17,11 +17,13 @@ from hagent_app.agents.retention import AgentRetentionComponent
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent, storage
+from hagent_app.diagnostics import component as component_module
 from hagent_app.diagnostics.database import database_size
 from hagent_app.diagnostics.loop_watch import LoopWatch
 from hagent_app.http import HttpServer
 from hagent_app.storage import Database
 from hagent_app.storage.retention import record_run
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS
 
 ROUTE = "/api/diagnostics/storage"
 type Client = TestClient[Any, Any]
@@ -34,8 +36,11 @@ def component() -> DiagnosticsComponent:
 
 @pytest.fixture
 async def app(
-    tmp_path: Path, component: DiagnosticsComponent
+    tmp_path: Path, component: DiagnosticsComponent, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[tuple[AppContext, Client]]:
+    # The limits of the app are below 2 s: a busy host can need more.
+    monkeypatch.setattr(storage, "SCAN_SECONDS", 2 * HANG_SECONDS)
+    monkeypatch.setattr(component_module, "ANSWER_SECONDS", 2 * HANG_SECONDS)
     config = Config(ha_url="http://ha.invalid", ha_token="t", data_dir=tmp_path)  # noqa: S106
     db = await Database.open(config.database_path)
     ctx = AppContext(config, db, None, None, "test")  # type: ignore[arg-type]
@@ -48,6 +53,10 @@ async def app(
     finally:
         await component.stop()
         await db.close()
+
+
+def test_the_scan_ends_before_the_answer() -> None:
+    assert storage.SCAN_SECONDS < component_module.ANSWER_SECONDS < 2
 
 
 async def report(client: Client) -> dict[str, Any]:
@@ -214,7 +223,6 @@ async def test_only_a_bounded_sample_of_values(
     assert 0 < seen <= 256
     assert row["agents"][0]["bytes"] == 1010000
     assert row["agent_source"] == "sample"
-    assert storage.SCAN_SECONDS < 2
 
 
 async def test_interrupt_one_page_count_and_keep_rankings(
@@ -284,9 +292,9 @@ async def test_stop_interrupts_sqlite_and_releases_snapshot(
     monkeypatch.setattr(storage, "_agents", rank)
     request = asyncio.create_task(report(client))
     try:
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), WAIT_SECONDS)
         await ctx.db.run(lambda c: c.execute("CREATE TABLE last_write(x)"))
-        await asyncio.wait_for(component.stop(), 0.75)
+        await asyncio.wait_for(component.stop(), WAIT_SECONDS)
         assert exited.is_set()
         busy = await ctx.db.run(
             lambda c: c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
@@ -312,13 +320,13 @@ async def test_overlapping_requests_share_one_worker(
         nonlocal calls
         calls += 1
         loop.call_soon_threadsafe(entered.set)
-        assert release.wait(5)
+        assert release.wait(HANG_SECONDS)
         return {"partial": True}
 
     monkeypatch.setattr("hagent_app.diagnostics.storage.scan", scan)
     first = asyncio.create_task(report(client))
     try:
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), WAIT_SECONDS)
         second = asyncio.create_task(report(client))
         await ctx.db.run(lambda c: c.execute("CREATE TABLE other(x)"))
         await asyncio.sleep(0.05)

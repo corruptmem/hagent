@@ -17,7 +17,7 @@ from hagent_app.machine.lifecycle import Machines, machine_name
 from hagent_app.machine.versions import VersionError
 from hagent_app.storage.database import transaction
 from helpers.fake_incus import FakeIncus
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_harness import Env, _self, _status
 from test_machine_harness import env as env  # noqa: PLC0414 - the fixture
 from test_machine_repair import _repair
@@ -401,8 +401,8 @@ async def test_a_slow_machine_does_not_hold_the_other_channels(env: Env) -> None
     config = env.machine._machines().config
     gate = _fake(env).slow_reads[machine_name(config, slow)] = asyncio.Event()
     try:
-        await asyncio.wait_for(env.restart_machine(), 5)
-        async with asyncio.timeout(5):
+        await asyncio.wait_for(env.restart_machine(), WAIT_SECONDS)
+        async with asyncio.timeout(WAIT_SECONDS):
             for agent_id in agents:
                 if agent_id != slow:
                     path = env.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
@@ -426,8 +426,8 @@ async def test_slow_starts_do_not_hold_the_channels_of_machines_that_run(
     gate = asyncio.Event()
     _fake(env).slow_reads = {machine_name(config, a): gate for a in agents[:-1]}
     try:
-        await asyncio.wait_for(env.restart_machine(), 5)
-        async with asyncio.timeout(5):
+        await asyncio.wait_for(env.restart_machine(), WAIT_SECONDS)
+        async with asyncio.timeout(WAIT_SECONDS):
             await wait_until(lambda: _open(env, running))
     finally:
         gate.set()

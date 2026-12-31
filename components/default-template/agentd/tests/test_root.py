@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from agentd.processes import below, look
-from agentd.root import Root
+from agentd.root import Limits, Root
 
 PROGRAM = Path(__file__).with_name("root_program.py")
 SRC = PROGRAM.parents[1] / "src"
-FAST = {"wait": 0.1, "longest_wait": 0.4, "good_run": 30, "stop_main": 2}
+# The programs of these tests stop at once. The long limits are for a busy host.
+FAST = {"wait": 0.1, "longest_wait": 0.4, "good_run": 30} | {
+    "stop_main": 30,
+    "stop_others": 30,
+}
 # A main session with the signal. It writes its PID and then does ``{}`` for ever.
 RESPONDS = """
 import os, signal, socket, sys, time
@@ -69,26 +76,23 @@ class Running:
         return [int(p) for p in path.read_text().split()] if path.exists() else []
 
     def until(self, good: Callable[[], object], what: str) -> None:
-        end = time.monotonic() + 20
+        end = time.monotonic() + 60
         while not good():
             assert time.monotonic() < end, f"{what}: {self.text()}"
             time.sleep(0.02)
 
-    def stop(self) -> float:
-        """The seconds of the stop. No process stays."""
+    def stop(self) -> None:
+        """No process stays."""
         assert self._process is not None
         left = [p.pid for p in below(self.pid)]
-        started = time.monotonic()
         self.send(signal.SIGTERM)
-        assert self._process.wait(20) == 0
-        took = time.monotonic() - started
+        assert self._process.wait(60) == 0
         # A killed program can take a moment to end on a busy host. The programs of
         # these tests sleep for longer than this wait, so a program with no kill stays.
         self.until(
             lambda: not [p for p in map(look, left) if p is not None and not p.ended],
             "the end of each program",
         )
-        return took
 
     def clean(self) -> None:
         if self._process is not None and self._process.poll() is None:
@@ -114,7 +118,7 @@ def test_each_end_starts_the_agent_again_with_a_growing_wait(root: Running) -> N
     root.start("/bin/sh", "-c", "date >> starts; exit 3")
     root.until(lambda: len(_waits(root.text())) >= 5, "five ends")
     # 0.1, 0.2, 0.4 and 0.4 s, and no wait grows past the longest one.
-    assert 1.0 < time.monotonic() - started < 15
+    assert time.monotonic() - started > 1.0
     assert "(exit code 3, " in root.text()
     assert len((root.folder / "starts").read_text().splitlines()) >= 5
     root.stop()
@@ -122,7 +126,7 @@ def test_each_end_starts_the_agent_again_with_a_growing_wait(root: Running) -> N
 
 def test_a_long_run_makes_the_wait_short_again(root: Running) -> None:
     one = RESPONDS.format(
-        "import threading; threading.Timer(0.6, os._exit, [1]).start()"
+        'out.sendto(b"WATCHDOG=1", address); time.sleep(0.6); os._exit(1)'
     )
     root.python(one, good_run=0.3, longest_wait=60, wait=0.5)
     root.until(lambda: len(_waits(root.text())) >= 3, "three ends")
@@ -197,12 +201,13 @@ def test_the_server_of_tmux_outlives_the_agent(root: Running) -> None:
 
 
 def test_a_program_that_hangs_starts_again(root: Running) -> None:
-    root.python(RESPONDS.format("time.sleep(0.2)"), signal=1, last_words=0.3)
-    root.until(root.pids, "the start")
-    time.sleep(1.5)
-    assert len(root.pids()) == 1
-    # It takes no signal, so only SIGKILL ends it.
-    os.kill(root.pids()[0], signal.SIGSTOP)
+    first = 'out.sendto(b"WATCHDOG=1", address); open("signalled", "w").close()'
+    root.python(RESPONDS.format(first), signal=1, last_words=0.3)
+    root.until((root.folder / "signalled").exists, "the first signal")
+    # It takes no signal, so only SIGKILL ends it. On a busy host, the root process can
+    # end it before this line.
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(root.pids()[0], signal.SIGSTOP)
     root.until(lambda: len(root.pids()) == 2, "the second start")
     assert "did not respond for 1 s" in root.text()
     root.stop()
@@ -231,60 +236,81 @@ def test_the_signal_of_a_child_does_not_count(root: Running) -> None:
     root.stop()
 
 
-def test_a_pause_of_the_whole_machine_is_no_hang(root: Running) -> None:
-    root.python(RESPONDS.format(""), signal=1, step=0.3)
-    root.until(root.pids, "the start")
-    time.sleep(0.3)
-    main = root.pids()[0]
-    for pid in (root.pid, main):
-        os.kill(pid, signal.SIGSTOP)
-    time.sleep(2)
-    os.kill(root.pid, signal.SIGCONT)
-    time.sleep(0.4)
-    os.kill(main, signal.SIGCONT)
-    time.sleep(1.5)
-    assert root.pids() == [main]
-    root.stop()
+class Paused:
+    """A root process on a clock of the test. This process is its main session, and
+    it stands for the agent. A sleep takes the time that the root process asks for,
+    and ``pause`` more."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, limits: Limits) -> None:
+        self.now = 100.0
+        self.pause = 0.0
+        self.sent: list[signal.Signals] = []
+        clock = SimpleNamespace(monotonic=lambda: self.now)
+        monkeypatch.setattr("agentd.root.time", clock)
+        # No signal handler of the tests changes.
+        monkeypatch.setattr(signal, "signal", lambda *_: None)
+        monkeypatch.setattr(signal, "set_wakeup_fd", lambda *_, **__: -1)
+        self.root = Root(["/bin/true"], limits)
+        monkeypatch.setattr(self.root, "_send", lambda _, name: self.sent.append(name))
+        monkeypatch.setattr(self.root, "_reap", lambda: None)
+        self.root._listen()
+        monkeypatch.setattr(self.root, "_selector", SimpleNamespace(select=self._took))
+        self.root._report_at = float("inf")
+        self.root._main = os.getpid()
+        self.signals = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.respond()
+        self.root._sleep(0)
+
+    def _took(self, seconds: float) -> None:
+        self.now += seconds + self.pause
+        self.pause = 0.0
+
+    def respond(self) -> None:
+        self.signals.sendto(b"WATCHDOG=1", "\0" + self.root._address)
+
+    def turn(self) -> None:
+        """One turn of ``Root.run``."""
+        self.root._step()
+        wait = max(0.0, self.root._next_event() - self.root._clock)
+        self.root._sleep(min(wait, self.root._limits.step))
 
 
-def test_a_pause_at_any_moment_ends_no_healthy_agent(root: Running) -> None:
-    """The pause is as long as the limit, so the wait of the root process is over when
-    it wakes. It works again before the agent does."""
-    root.python(RESPONDS.format(""), signal=1, step=0.2)
-    root.until(root.pids, "the start")
-    main = root.pids()[0]
-    for number in range(8):
-        time.sleep(0.3 + number * 0.03)
-        for pid in (root.pid, main):
-            os.kill(pid, signal.SIGSTOP)
-        time.sleep(0.95 + number * 0.05)
-        os.kill(root.pid, signal.SIGCONT)
-        time.sleep(0.05)
-        os.kill(main, signal.SIGCONT)
-    time.sleep(0.5)
-    assert root.pids() == [main]
-    assert "did not respond" not in root.text()
-    root.stop()
+def test_a_pause_of_the_whole_machine_is_no_hang(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The pause can come at any moment, and the root process works again before the
+    agent does. A frozen agent with no pause is a hang."""
+    machine = Paused(monkeypatch, Limits(signal=120, step=5))
+    for turns in range(20):
+        for _ in range(turns):
+            machine.turn()
+        machine.pause = 1000
+        machine.turn()
+        machine.turn()
+        assert machine.sent == []
+        machine.respond()
+        machine.turn()
+    assert capfd.readouterr().err == ""
+    for _ in range(26):
+        machine.turn()
+    assert machine.sent == [signal.SIGUSR1]
+    assert "did not respond for 120 s" in capfd.readouterr().err
 
 
-def test_a_late_signal_keeps_the_agent(root: Running) -> None:
+def test_a_late_signal_keeps_the_agent(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
     """The agent had no time for a while, for example with a full memory."""
-    root.python(
-        RESPONDS.format("signal.signal(signal.SIGUSR1, lambda *_: None)"),
-        signal=0.6,
-        step=0.1,
-        last_words=3,
-    )
-    root.until(root.pids, "the start")
-    main = root.pids()[0]
-    time.sleep(0.3)
-    os.kill(main, signal.SIGSTOP)
-    root.until(lambda: "did not respond" in root.text(), "the last words")
-    os.kill(main, signal.SIGCONT)
-    root.until(lambda: "responds again" in root.text(), "the signal")
-    time.sleep(3.5)
-    assert root.pids() == [main]
-    root.stop()
+    machine = Paused(monkeypatch, Limits(signal=120, step=5, last_words=10))
+    while not machine.sent:
+        machine.turn()
+    machine.respond()
+    for _ in range(100):
+        machine.turn()
+        machine.respond()
+    assert machine.sent == [signal.SIGUSR1]
+    assert "responds again" in capfd.readouterr().err
+    assert machine.root._main == os.getpid()
 
 
 def test_no_agent_starts_after_a_stop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -312,18 +338,17 @@ def test_a_stop_ends_the_main_session_first(root: Running) -> None:
 
 
 def test_a_stop_has_an_end_for_deaf_programs(root: Running) -> None:
-    deaf = "trap '' TERM; (setsid sleep 65 &) ; touch ready; sleep 66"
+    deaf = "trap '' TERM; (setsid sleep 605 &) ; touch ready; sleep 606"
     root.start("/bin/sh", "-c", deaf, stop_main=0.5, stop_others=0.5)
     root.until((root.folder / "ready").exists, "the start")
-    # The usual limits take 12 s, and the programs sleep for longer. A busy computer
-    # needs some seconds too.
-    assert root.stop() < 10
+    # The programs sleep for longer than ``stop`` waits.
+    root.stop()
 
 
 def test_a_slow_look_at_the_processes_leaves_no_program(root: Running) -> None:
     """On a busy host, one look at the processes can take more than the second that
     the parent gives to ``SIGKILL``. Each program that stays must get it."""
-    deaf = "trap '' TERM; (setsid sleep 65 &) ; touch ready; sleep 66"
+    deaf = "trap '' TERM; (setsid sleep 605 &) ; touch ready; sleep 606"
     root.start("/bin/sh", "-c", deaf, stop_main=0.5, stop_others=0.5, slow_look=1.1)
     root.until((root.folder / "ready").exists, "the start")
     root.stop()

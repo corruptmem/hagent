@@ -14,7 +14,7 @@ import pytest
 from hagent_app import __main__ as app_main
 from hagent_app.app import AppContext
 from helpers.fake_ha import FakeHA
-from helpers.wait import HANG_SECONDS
+from helpers.wait import HANG_SECONDS, WAIT_SECONDS
 
 # Runs the app as ``python -m hagent_app`` does. Each ``gc.collect`` writes one
 # line: whether the stall watch runs, and the objects that the collection
@@ -80,7 +80,7 @@ async def test_freeze_waits_for_the_first_states(calls: list[str]) -> None:
     await asyncio.sleep(0.01)
     assert calls == []
     states.ready.set()
-    await asyncio.wait_for(task, 5)
+    await asyncio.wait_for(task, WAIT_SECONDS)
     assert calls == ["collect", "freeze"]
 
 
@@ -89,7 +89,7 @@ async def test_no_freeze_after_a_stop_signal(calls: list[str]) -> None:
     task = asyncio.create_task(app_main.freeze_start_heap(_ctx(_States()), stop))
     await asyncio.sleep(0.01)
     stop.set()
-    await asyncio.wait_for(task, 5)
+    await asyncio.wait_for(task, WAIT_SECONDS)
     assert calls == []
 
 

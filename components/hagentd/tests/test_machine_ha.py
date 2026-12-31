@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import threading
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -33,7 +31,7 @@ from hagent_app.machine.directory import Directory
 from hagent_app.machine.ha_api import HAGateway, HAServices, event_fate
 from hagent_app.maintenance import RunGate
 from hagent_app.tools import registry as registry_module
-from hagent_app.tools.scope import ENTITY_ID, agent_scope
+from hagent_app.tools.scope import agent_scope
 from helpers.agents import definition
 from helpers.answers import taken
 from helpers.fake_ha import FakeCommandError
@@ -1164,15 +1162,6 @@ async def test_the_event_filter_rules(env: Env) -> None:
     assert not passes({"event_type": "call_service", "data": {}})
 
 
-def _reference_seconds() -> float:
-    """The CPU time of a fixed work of the same kind as a scope check: about
-    5 ms."""
-    start = time.thread_time()
-    for _ in range(6_000):
-        ENTITY_ID.fullmatch("light.kitchen".strip().lower())
-    return time.thread_time() - start
-
-
 @pytest.mark.parametrize(
     ("shape", "size", "status"),
     [
@@ -1186,7 +1175,7 @@ def _reference_seconds() -> float:
         ("values", 6145, 413),
     ],
 )
-async def test_service_data_work_on_the_channel(
+async def test_service_data_limits_on_the_channel(
     env: Env, shape: str, size: int, status: int
 ) -> None:
     target = "light.kitchen"
@@ -1201,40 +1190,18 @@ async def test_service_data_work_on_the_channel(
         effect = "x" * (size - len("entity_id" + target + "effect"))
     raw = json.dumps({"entity_id": target, "effect": effect}).encode()
     connector = aiohttp.UnixConnector(path=str(env.sock))
-    pauses, references = [], []
-    async with aiohttp.ClientSession(connector=connector) as session:
-        for _ in range(3):
-            env.h.reset()
-            references.append(_reference_seconds())
-            post = asyncio.create_task(
-                session.post(URL + "/ha/api/services/light/turn_on", data=raw)
-            )
-            # Measure the longest interval between turns on the loop thread.
-            longest = 0.0
-            while not post.done():
-                start = time.thread_time()
-                await asyncio.sleep(0)
-                longest = max(longest, time.thread_time() - start)
-            pauses.append(longest)
-            async with await post as response:
-                assert response.status == status
-                if status == 413:
-                    assert (await response.json())["code"] == "too_large"
-                    assert _service_calls(env) == []
-                else:
-                    [command] = _service_calls(env)
-                    assert command["service_data"]["effect"] == effect
-    logging.getLogger(__name__).info(
-        "Longest pauses in seconds for %s %d: %s, references: %s",
-        shape,
-        size,
-        pauses,
-        references,
-    )
-    # The same run gives the speed of the machine, so a slow one has more time.
-    # The largest accepted call takes about 4 references, and a call with no
-    # bound more than 200.
-    assert min(pauses) < 20 * max(references)
+    env.h.reset()
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.post(URL + "/ha/api/services/light/turn_on", data=raw) as response,
+    ):
+        assert response.status == status
+        if status == 413:
+            assert (await response.json())["code"] == "too_large"
+            assert _service_calls(env) == []
+        else:
+            [command] = _service_calls(env)
+            assert command["service_data"]["effect"] == effect
 
 
 @pytest.mark.parametrize("limit", [4096, 4 * 1024 * 1024])

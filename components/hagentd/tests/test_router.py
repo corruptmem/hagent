@@ -40,7 +40,7 @@ from hagent_app.tools import StateView
 from helpers.other_kind import other_kind
 from helpers.tools import Harness, harness
 from helpers.turns_harness import TurnInput, TurnResult, TurnsHarness, turns_router
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -366,7 +366,7 @@ async def test_a_cancel_before_the_first_step_is_recorded(env: Env) -> None:
     (job,) = next(iter(env.router._lanes.values())).running
     assert not job.begun
     assert await env.router.cancel(handle.invocation_id)
-    result = await asyncio.wait_for(handle.result(), 5)
+    result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
     assert result.status == "cancelled"
     assert (await env.row(handle.invocation_id))["status"] == "cancelled"
     assert env.turns.calls == []

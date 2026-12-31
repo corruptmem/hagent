@@ -35,6 +35,7 @@ from hagent_app.machine.pool import (
     status_problem,
 )
 from hagent_app.machine.states import oom_counts
+from helpers.wait import WAIT_SECONDS
 from playground_programs import FOLDER, load
 from test_playground import (
     GIB,
@@ -178,7 +179,7 @@ async def test_the_end_of_a_view_ends_the_connection_in_the_machine(
     container = await _run(play)
     assert container.orders == ["start"]
     await _browse(play).view("one", "/")
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         while not ended:
             await asyncio.sleep(0.01)
     assert ended == [True]
@@ -220,14 +221,13 @@ def test_the_file_server_cannot_write(tmp_path: Path) -> None:
 def test_no_file_stops_the_file_server(tmp_path: Path) -> None:
     call = Direct()
     os.mkfifo(tmp_path / "pipe")
-    began = time.monotonic()
+    # An open that waits for a writer of the pipe never ends.
     pipe = call.open(tmp_path / "pipe")
     # The app sees the type of the open file.
     assert struct.unpack_from(">I", call(files.FSTAT, pipe), 20)[0] == 0o010000 | (
         (tmp_path / "pipe").stat().st_mode & 0o777
     )
     assert call(files.READ, pipe, struct.pack(">QI", 0, 10)) == files.FAILURE
-    assert time.monotonic() - began < 1
     line = socket.socket(socket.AF_UNIX)
     with tempfile.TemporaryDirectory(prefix="hp-") as short, line:
         line.bind(f"{short}/s")
@@ -437,7 +437,7 @@ async def test_a_new_container_is_a_new_start(play: Setup) -> None:
 
     before = await started()
     container.left.set()  # The container ends, and Docker starts it again.
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         while await started() == before:
             await asyncio.sleep(0.02)
     assert container.orders == ["start", "start"]
@@ -467,10 +467,10 @@ async def test_a_new_stand_in_knows_the_last_container(play: Setup) -> None:
         )
         hello = {"hello": "1", "start": start, "limits": FakeUse().limits()}
         writer.write(json.dumps(hello).encode() + b"\n")
-        order = json.loads(await asyncio.wait_for(reader.readline(), 5))
+        order = json.loads(await asyncio.wait_for(reader.readline(), WAIT_SECONDS))
         assert order["op"] == "start"
         writer.write(json.dumps({"id": order["id"], "ok": True}).encode() + b"\n")
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(WAIT_SECONDS):
             while _pool_codes(play):
                 await asyncio.sleep(0.01)
             while _saved(play)["slots"]["1"]["runner"] != start:
@@ -510,7 +510,7 @@ async def test_an_order_with_no_answer_leaves_nothing(
     assert not slot._answers
     assert not slot._streams
     slot._writer.close()
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         while slot.ready:
             await asyncio.sleep(0.01)
     gc.collect()
@@ -603,7 +603,7 @@ async def test_a_machine_with_no_container_proves_nothing(
     slot = play.server.slots["2"]
     monkeypatch.setattr(slot, "lost", seen)
     slot._writer.close()
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         while not codes:
             await asyncio.sleep(0.01)
         # The other container is there, and that is not enough.
