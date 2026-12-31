@@ -177,19 +177,32 @@ them.
 processes called workers. The app uses 14 workers. The HA 2026.10 and
 2026.11 integration suites run at the same time with 8 and 2 workers,
 respectively. The four front-end checks run as separate tasks. ESLint uses
-2 threads and checks every file. Vitest uses 3 workers by default. The CLI
-channel tests use one process. The default agent runs its type check and
-tests in parallel as one more mise task.
+2 threads and checks every file. Vitest uses one worker for each 5 CPUs, at
+least 3 and at most 8. The CLI channel tests use one process. The default agent
+runs its type check and tests in parallel as one more mise task. Its tests use
+one worker for each CPU, at least 4 and at most 10.
 
 Set `HAGENT_TEST_WORKERS` to change the app worker count. Set
 `HAGENT_INTEGRATION_WORKERS` to set the worker count of each integration
-suite. Use zero to run a suite in one process. On a small host, run
+suite. Set `HAGENT_AGENT_WORKERS` and `VITEST_MAX_WORKERS` to change the
+other two counts. Use zero to run a Python suite in one process. On a small host, run
 `HAGENT_TEST_WORKERS=4 HAGENT_INTEGRATION_WORKERS=0 mise run -j 1 check`
 to reduce the worker counts and run the check tasks in sequence.
 
 Mise puts pytest temporary files in `/var/tmp` by default. On kraken,
 `/tmp` is a 32 GB memory-backed file system shared by all users. Set
 `PYTEST_DEBUG_TEMPROOT=/tmp` when it has enough free space for the tests.
+
+Two changes cut CPU time with no change to a test:
+
+- The HA test plugin turns on the debug mode of asyncio. In this mode, asyncio
+  records the stack of each task and future. The HA 2026.10 suite loads the
+  pytest plugin `short_stacks`, which keeps 2 frames of a stack. The plugin
+  must load before asyncio, so the task uses `python -m pytest -p short_stacks`.
+  A run without the plugin works, and uses more CPU time.
+- Testing Library prints the DOM for each failed try of `findBy` and `waitFor`.
+  `components/web/src/test/setup.ts` prints no DOM for a try. The last error of
+  a test still has it.
 
 ## Why the app loads the provider packages at its start
 

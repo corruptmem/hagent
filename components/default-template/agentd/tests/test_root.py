@@ -82,7 +82,12 @@ class Running:
         self.send(signal.SIGTERM)
         assert self._process.wait(20) == 0
         took = time.monotonic() - started
-        assert not [p for p in map(look, left) if p is not None and not p.ended]
+        # A killed program can take a moment to end on a busy host. The programs of
+        # these tests sleep for longer than this wait, so a program with no kill stays.
+        self.until(
+            lambda: not [p for p in map(look, left) if p is not None and not p.ended],
+            "the end of each program",
+        )
         return took
 
     def clean(self) -> None:
@@ -144,11 +149,21 @@ def test_orphans_go_on_and_get_their_end(root: Running) -> None:
         RESPONDS.format(
             "if len(open('pids').read().split()) == 1:\n"
             "    os.system('setsid sh -c \"echo \\\\$\\\\$ > job; sleep 61\" &')\n"
-            "    os.system('(exit 7) & (sleep 0.2; exit 8) &')"
+            "    os.system('(exit 7) & (sleep 0.2; exit 8) &')\n"
+            "    open('started', 'w').close()"
         )
     )
     job = root.folder / "job"
-    root.until(lambda: job.exists() and job.read_text().strip(), "the job")
+    # The job can write its PID before the main session starts the orphans.
+    # So the test also waits for the main session: only then can it end it.
+    root.until(
+        lambda: (
+            (root.folder / "started").exists()
+            and job.exists()
+            and job.read_text().strip()
+        ),
+        "the job and the orphans",
+    )
     pid = int(job.read_text())
     os.kill(root.pids()[0], signal.SIGKILL)
     root.until(lambda: len(root.pids()) == 2, "the second start")
@@ -165,10 +180,19 @@ def test_orphans_go_on_and_get_their_end(root: Running) -> None:
 def test_the_server_of_tmux_outlives_the_agent(root: Running) -> None:
     """tmux starts its server as a process with no parent."""
     tmux = "tmux -S ./socket"
-    root.start("/bin/sh", "-c", f"{tmux} new-session -d 'sleep 62'; exit 1", wait=5)
+    main = f"{tmux} new-session -d 'sleep 62'; exit 1"
+    # No second start during the test: it could make a new server in the place of a
+    # killed one.
+    root.start("/bin/sh", "-c", main, wait=60, longest_wait=60)
     root.until(lambda: _waits(root.text()), "the end of the agent")
-    names = {p.name.partition(":")[0] for p in below(root.pid)}
-    assert {"tmux", "sleep"} <= names
+    # The server starts the command of its pane after the client ended. On a busy
+    # host, the shell of the pane is not yet ``sleep``.
+    root.until(
+        lambda: (
+            {"tmux", "sleep"} <= {p.name.partition(":")[0] for p in below(root.pid)}
+        ),
+        "the command of the pane",
+    )
     root.stop()
 
 
@@ -296,6 +320,15 @@ def test_a_stop_has_an_end_for_deaf_programs(root: Running) -> None:
     assert root.stop() < 10
 
 
+def test_a_slow_look_at_the_processes_leaves_no_program(root: Running) -> None:
+    """On a busy host, one look at the processes can take more than the second that
+    the parent gives to ``SIGKILL``. Each program that stays must get it."""
+    deaf = "trap '' TERM; (setsid sleep 65 &) ; touch ready; sleep 66"
+    root.start("/bin/sh", "-c", deaf, stop_main=0.5, stop_others=0.5, slow_look=1.1)
+    root.until((root.folder / "ready").exists, "the start")
+    root.stop()
+
+
 def test_a_reload_starts_only_the_main_session_again(root: Running) -> None:
     root.python(
         RESPONDS.format(
@@ -314,11 +347,16 @@ def test_a_reload_starts_only_the_main_session_again(root: Running) -> None:
 
 
 def test_the_journal_shows_the_processes_and_no_command_line(root: Running) -> None:
-    root.start("/bin/sh", "-c", "sleep 68 & exec sleep 69.5", report=0.3)
-    root.until(lambda: "processes use" in root.text(), "a report")
-    time.sleep(1)
+    root.start("/bin/sh", "-c", "sleep 68 & exec sleep 69.5", report=2)
+
+    def both() -> list[str]:
+        # On a busy host, a first report can come before the shell started both.
+        return [x for x in root.text().splitlines() if " 2 processes use " in x]
+
+    root.until(both, "a report of both processes")
+    time.sleep(2.5)  # One more report time: nothing came or went, so no new line.
     root.stop()
-    (line,) = [x for x in root.text().splitlines() if "processes use" in x]
+    (line,) = both()
     assert line.startswith("<6>agentd: 2 processes use ")
     assert re.search(r"agent program\[\d+\] \d+ MB \d\.\d s", line)
     assert re.search(r"sleep\[\d+\] \d+ MB \d\.\d s", line)
